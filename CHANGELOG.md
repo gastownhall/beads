@@ -1009,6 +1009,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The proxied-server DSN now interpolates query parameters client-side**
+  ([#6360](https://github.com/gastownhall/beads/pull/6360)), the same setting
+  [#4617](https://github.com/gastownhall/beads/pull/4617) gave the plain
+  server-mode DSN. Every parameterized statement bd sends through the proxy
+  was a server-side PREPARE followed by an EXECUTE, two awaited round trips
+  for one row. With `interpolateParams` it is one. The driver still falls back
+  to a server-side prepare for any argument it cannot render safely, so
+  results are unchanged. Measured on a proxied Dolt 2.2.3 server at 254 ms
+  RTT with no other change, `bd ready` went from 17.7 s to 12.7 s. The
+  parameterized statements of the open path get the same cut, which is why
+  even `bd sql 'select 1'`, itself unparameterized, went from 12.3 s to 9.4 s.
+
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
   the bead's status, so a bead created with `bd create -a agent-x` (or given
