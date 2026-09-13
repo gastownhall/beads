@@ -1167,13 +1167,20 @@ bd bootstrap
     |     missing, in which case bootstrap refuses rather than strand the existing data
     |   • If database already exists: validates and reports status
     |
-    | If sync.remote points at a git repository, bootstrap verifies refs/dolt/data
+    | If sync.remote points at a git repository, bootstrap verifies the data ref
     | before cloning. Bootstrap exits non-zero when it cannot set up a database.
     |
     | Values starting with - in sync.remote or sync.git-remote are refused as invalid
     | remote URLs: bd init returns an error naming the key; bd bootstrap restores a
     | local backup or issues.jsonl when available, otherwise reports a blocked plan
     | without contacting the remote.
+    |
+    | Git-backed remotes keep the issue data on one git ref, refs/dolt/data by
+    | default. When it lives elsewhere (a branch such as refs/heads/beads-data, or
+    | refs/dolt/units/<name> in a repository that holds several databases), bootstrap
+    | reads sync.remote-ref from .beads/config.yaml; --ref overrides it for a clone
+    | whose config does not carry the key yet. The probe of a git repository, the
+    | clone, and the origin remote of a fresh database all follow that ref.
     |
     | This is the recommended command for:
     |   • Setting up beads on a fresh clone
@@ -1189,9 +1196,11 @@ bd bootstrap
     |   bd bootstrap --dry-run    # Show what would be done
     |   bd bootstrap --json       # Output plan as JSON
     |   bd bootstrap --yes        # Skip confirmation prompt
+    |   bd bootstrap --ref refs/dolt/units/team-a   # Data lives on that ref
     |
   flag --dry-run type=bool default="false" usage="Show what would be done without doing it"
   flag --non-interactive type=bool default="false" usage="Alias for --yes"
+  flag --ref type=string default="" usage="Full git ref (refs/...) that holds the Dolt data on a git-backed remote; default sync.remote-ref, else refs/dolt/data"
   flag --yes -y type=bool default="false" usage="Skip confirmation prompts (for CI/automation)"
 
 bd branch
@@ -2838,7 +2847,35 @@ bd dolt remote add
   short: "Add a Dolt remote"
   hidden: false
   runnable: true
+  long:
+    | Add a Dolt remote for push/pull replication.
+    |
+    | A git-backed remote (a git+https://, git+ssh://, git+file://, or git+http://
+    | URL, or a URL ending in .git that dolt rewrites to one of those: https://,
+    | http://, ssh://, file://, user@host:path, host/path, or a local path) keeps
+    | the issue data on one git ref of that repository, refs/dolt/data by default.
+    | --ref names another full ref for it: a branch such as refs/heads/beads-data
+    | for a host that only accepts pushes under refs/heads/, or a ref of your own
+    | such as refs/dolt/units/team-a when one repository holds several Dolt
+    | databases. Only a full ref starting with refs/ is accepted. The first push
+    | replaces the ref's tip with Dolt storage, so a branch or tag that already
+    | exists is taken only after confirmation (--yes without a terminal), and the
+    | repository's default branch is refused.
+    |
+    | For the remote named origin the ref is also written to .beads/config.yaml as
+    | sync.remote-ref, next to sync.remote, and read back when origin is re-added
+    | without --ref; bd bootstrap and bd init read it too. --ref refs/dolt/data
+    | clears the key. Re-adding a remote on a different ref replaces the remote
+    | after confirmation (--yes skips the prompt; without a terminal it is
+    | required).
+    |
+    | Examples:
+    |   bd dolt remote add origin git+ssh://git@github.com/org/repo.git
+    |   bd dolt remote add origin git+https://github.com/org/repo.git --ref refs/heads/beads-data
+    |   bd dolt remote add origin git+file:///srv/ledgers.git --ref refs/dolt/units/team-a
   flag --allow-git-origin type=bool default="false" usage="Allow adding a Dolt remote whose URL matches the git origin (proceed with a warning instead of aborting)"
+  flag --ref type=string default="" usage="Full git ref (refs/...) that holds the Dolt data on a git-backed remote; default refs/dolt/data. Saved as sync.remote-ref for origin"
+  flag --yes -y type=bool default="false" usage="Replace an existing remote without prompting (required without a terminal when the ref changes)"
 
 bd dolt remote list
   use: "list"
@@ -2866,10 +2903,11 @@ bd dolt remote reset-data
     | pre-squash store. This command rebuilds the remote's data plane so it holds
     | only live chunks:
     |
-    |   - Git-backed remotes (issue data riding a git remote under refs/dolt/data):
-    |     rebuilds a fresh store from local HEAD and replaces the remote's Dolt
-    |     data refs with it (through a Dolt sql-server it pushes the fresh store
-    |     to a temporary ref first, so the remote keeps its data until the new
+    |   - Git-backed remotes (issue data riding a git remote under refs/dolt/data,
+    |     or under the ref the remote was added with --ref): rebuilds a fresh
+    |     store from local HEAD and replaces the remote's Dolt data refs with it
+    |     (through a Dolt sql-server it pushes the fresh store to a temporary ref
+    |     first, so the remote keeps its data until the new
     |     store is complete, then restarts bd's own server, the shared server in
     |     shared-server mode, so that it rereads the remote; like bd dolt stop,
     |     the restart commits any uncommitted changes in every database that
@@ -4626,9 +4664,10 @@ bd init-safety
     |
     |   bd init                       Mint a new identity. Bootstraps from
     |                                 --remote or sync.remote if it has
-    |                                 refs/dolt/data. A remote derived from git
-    |                                 origin with refs/dolt/data is adopted only
-    |                                 with consent: bd init asks once, and
+    |                                 refs/dolt/data (or sync.remote-ref, when
+    |                                 set). A remote derived from git origin
+    |                                 with Dolt data on that ref is adopted
+    |                                 only with consent: bd init asks once, and
     |                                 refuses (exit 1) when it cannot ask.
     |
     |   bd init --yes                 Consent to adopting git origin's Dolt

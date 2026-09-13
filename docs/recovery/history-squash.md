@@ -127,9 +127,11 @@ That is how to shrink a *git-backed* remote (issue data riding your code
 remote under `refs/dolt/data`), where there is no fresh path to pick — the
 storage is the git repository itself, and its manifest lists every
 historical table file as current, so the full old store stays reachable
-even after the force-push. reset-data replaces the remote's Dolt data refs
-with the fresh store; code branches are untouched. On a native `file://`
-remote it clears the store directory and pushes again. It refuses a cloud
+even after the force-push. reset-data replaces the remote's Dolt data ref
+(the one the remote was added with, `refs/dolt/data` unless `--ref` named
+another) with the fresh store; code branches are untouched, and so are the
+refs of any other database kept in the same repository. On a native
+`file://` remote it clears the store directory and pushes again. It refuses a cloud
 or hosted remote (`aws://`, `gs://`, `dolthub://`, ...): replace that one as
 above.
 

@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage"
 )
 
 // Exit codes for init-safety refusals. Stable values so CI scripts can
@@ -337,7 +338,7 @@ func adoptionRefusalText(headline, remoteURL, written string) string {
 // complete destructive invocation — the ADR invariant bars runtime error
 // output from constructing a copy-pasteable override.
 func refusalMessageDivergence() string {
-	return `bd init refuses: remote 'origin' already has Dolt history (refs/dolt/data).
+	return `bd init refuses: remote 'origin' already has Dolt history (` + storage.EffectiveGitDataRef(resolveSyncRemoteRef()) + `).
 
   Why: this init mode would create or reuse local history instead of
        adopting the remote. --force / --reinit-local bypasses only the

@@ -163,26 +163,35 @@ func resetDataGitURL(remoteURL string) string {
 }
 
 // lsRemoteDoltDataRefs returns which of the Dolt data-plane refs currently
-// exist on the git remote at gitURL.
-func lsRemoteDoltDataRefs(ctx context.Context, gitURL string) ([]string, error) {
+// exist on the git remote at gitURL. dataRef is the ref the remote keeps its
+// data on ("" = refs/dolt/data).
+func lsRemoteDoltDataRefs(ctx context.Context, gitURL, dataRef string) ([]string, error) {
+	want := storage.EffectiveGitDataRef(dataRef)
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if err := checkRemoteNotOption("git remote", gitURL); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", gitURL, gitDoltDataRef, gitDoltInfoRef) // #nosec G204 -- URL from configured remote, after "--"
+	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", gitURL, want, gitDoltInfoRef) // #nosec G204 -- URL and ref from the configured remote, after "--"
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-remote %s failed: %s: %w", gitURL, strings.TrimSpace(string(out)), err)
 	}
+	return parseDoltDataRefs(out, want), nil
+}
+
+// parseDoltDataRefs keeps, out of ls-remote output, only the exact data ref
+// and the info ref: git ls-remote matches its arguments as patterns, and
+// only those two refs may ever be deleted.
+func parseDoltDataRefs(out []byte, dataRef string) []string {
 	var refs []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 {
+		if len(fields) == 2 && (fields[1] == dataRef || fields[1] == gitDoltInfoRef) {
 			refs = append(refs, fields[1])
 		}
 	}
-	return refs, nil
+	return refs
 }
 
 // deleteGitDoltDataRefs deletes refs on the git remote at gitURL. Git
@@ -242,10 +251,11 @@ Dolt remotes accumulate chunks monotonically, so the remote keeps the full
 pre-squash store. This command rebuilds the remote's data plane so it holds
 only live chunks:
 
-  - Git-backed remotes (issue data riding a git remote under refs/dolt/data):
-    rebuilds a fresh store from local HEAD and replaces the remote's Dolt
-    data refs with it (through a Dolt sql-server it pushes the fresh store
-    to a temporary ref first, so the remote keeps its data until the new
+  - Git-backed remotes (issue data riding a git remote under refs/dolt/data,
+    or under the ref the remote was added with --ref): rebuilds a fresh
+    store from local HEAD and replaces the remote's Dolt data refs with it
+    (through a Dolt sql-server it pushes the fresh store to a temporary ref
+    first, so the remote keeps its data until the new
     store is complete, then restarts bd's own server, the shared server in
     shared-server mode, so that it rereads the remote; like bd dolt stop,
     the restart commits any uncommitted changes in every database that
@@ -380,7 +390,7 @@ Examples:
 		switch kind {
 		case resetDataGitBacked:
 			gitURL := resetDataGitURL(url)
-			refs, lerr := lsRemoteDoltDataRefs(ctx, gitURL)
+			refs, lerr := lsRemoteDoltDataRefs(ctx, gitURL, ref)
 			if lerr != nil {
 				return HandleError("%v", lerr)
 			}

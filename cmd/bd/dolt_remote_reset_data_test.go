@@ -1011,7 +1011,7 @@ func TestResetDataGitCommandsRejectOptionRemote(t *testing.T) {
 	pwned := filepath.Join(t.TempDir(), "pwned")
 	gitURL := "--upload-pack=touch " + pwned + ";false"
 
-	if _, err := lsRemoteDoltDataRefs(context.Background(), gitURL); err == nil {
+	if _, err := lsRemoteDoltDataRefs(context.Background(), gitURL, ""); err == nil {
 		t.Error("lsRemoteDoltDataRefs accepted a remote starting with '-'")
 	}
 	if err := deleteGitDoltDataRefs(context.Background(), "--receive-pack=touch "+pwned+";false", []string{gitDoltDataRef}); err == nil {

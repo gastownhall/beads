@@ -121,11 +121,11 @@ func TestInitCloneRemoteHostOwnership(t *testing.T) {
 			checkBootstrapServerDB = func(bootstrapServerProbeConfig) bootstrapServerDBCheck {
 				return bootstrapServerDBCheck{Reachable: true}
 			}
-			remoteCloneViaServer = func(_ context.Context, _, _ string, ep bootstrapServerProbeConfig) error {
+			remoteCloneViaServer = func(_ context.Context, _, _, _ string, ep bootstrapServerProbeConfig) error {
 				server = &ep
 				return nil
 			}
-			remoteCloneViaCLI = func(context.Context, string, string, string) error {
+			remoteCloneViaCLI = func(context.Context, string, string, string, string) error {
 				cli = true
 				return nil
 			}
