@@ -194,6 +194,33 @@ func parseDoltDataRefs(out []byte, dataRef string) []string {
 	return refs
 }
 
+// resetDataTarget names what reset-data is about to replace: the remote's
+// URL and, for a git-backed remote, the ref its data lives on. The ref is
+// part of the name because one repository can hold several databases on
+// their own refs, and there the URL alone does not say which one goes. A
+// remote that is not git-backed has no ref and is named by its URL.
+func resetDataTarget(url string, kind resetDataKind, dataRef string) string {
+	if kind != resetDataGitBacked {
+		return url
+	}
+	return url + ", ref " + storage.EffectiveGitDataRef(dataRef)
+}
+
+// resetDataJSONRef is the ref reported in reset-data's JSON output: the
+// recorded ref of a git-backed remote in canonical form, empty when it is
+// the default (the key is then left out) and for every other kind of
+// remote. That is what `bd dolt remote add --json` reports and what `bd dolt
+// remote list --json` shows for a remote bd created, since bd canonicalizes
+// the ref before recording it; a remote added through dolt itself with an
+// explicit --ref refs/dolt/data lists verbatim. The refs that were deleted,
+// the default among them, are in deleted_refs.
+func resetDataJSONRef(kind resetDataKind, dataRef string) string {
+	if kind != resetDataGitBacked {
+		return ""
+	}
+	return canonicalGitDataRef(dataRef)
+}
+
 // deleteGitDoltDataRefs deletes refs on the git remote at gitURL. Git
 // client-side hooks are disabled for the push, same as bd's other internal
 // git invocations (GH#3724 class: a user's templated pre-push hook must not
@@ -359,11 +386,11 @@ Examples:
 		if !doltRemoteResetDataYes {
 			if !term.IsTerminal(int(os.Stdin.Fd())) {
 				return HandleErrorWithHint(
-					fmt.Sprintf("reset-data replaces all Dolt data stored on remote %q (%s)", name, url),
+					fmt.Sprintf("reset-data replaces all Dolt data stored on remote %q (%s)", name, resetDataTarget(url, kind, ref)),
 					"Re-run with --yes to confirm.")
 			}
 			fmt.Printf("This replaces all Dolt data stored on remote %q:\n", name)
-			fmt.Printf("  %s\n", url)
+			fmt.Printf("  %s\n", resetDataTarget(url, kind, ref))
 			fmt.Println("The remote is rebuilt from local HEAD, including any pending changes; other clones must re-clone.")
 			fmt.Print("Proceed? (y/N): ")
 			reader := bufio.NewReader(os.Stdin)
@@ -420,7 +447,7 @@ Examples:
 			return HandleError("push after reset failed (the remote's data refs were already removed — re-run bd dolt push --force --remote %s%s once the cause is fixed): %v", remote, note, perr)
 		}
 
-		return reportResetData(name, url, deletedRefs, clearedStore, nil)
+		return reportResetData(name, url, resetDataJSONRef(kind, ref), deletedRefs, clearedStore, nil)
 	},
 }
 
@@ -440,7 +467,7 @@ func resetDataThroughServer(ctx context.Context, st storage.DoltStorage, name, u
 	if unknown != nil {
 		return reportUnknownMove(name, unknown, refresh)
 	}
-	return reportResetData(name, url, replaced, false, refresh)
+	return reportResetData(name, url, resetDataJSONRef(resetDataGitBacked, ref), replaced, false, refresh)
 }
 
 // unknownMoveError marks a reset through a server whose data-ref move git
@@ -610,8 +637,9 @@ func resetDataProgressf(format string, args ...interface{}) {
 	}
 }
 
-// reportResetData prints reset-data's success report. refresh is nil for a
-// reset that ran no push through a Dolt sql-server's temporary remote. When
+// reportResetData prints reset-data's success report. jsonRef is the ref the
+// JSON result names (resetDataJSONRef), left out when empty. refresh is nil
+// for a reset that ran no push through a Dolt sql-server's temporary remote. When
 // the server may still hold its pre-reset view of the remote, because bd did
 // not restart it or restarting it failed, the report still says the data
 // plane was reset, and the command then fails with what to do about the
@@ -619,7 +647,7 @@ func resetDataProgressf(format string, args ...interface{}) {
 // failed restart), so that a command run after it does not push or pull
 // through that server. A server bd did not restart gets the hint not to run
 // reset-data again: the reset is done, and a re-run would end the same way.
-func reportResetData(name, url string, deletedRefs []string, clearedStore bool, refresh *resetDataServerRefresh) error {
+func reportResetData(name, url, jsonRef string, deletedRefs []string, clearedStore bool, refresh *resetDataServerRefresh) error {
 	failedRestart := refresh != nil && refresh.restartErr != nil
 	restartNeeded := refresh != nil && refresh.required != ""
 	if jsonOutput {
@@ -629,6 +657,9 @@ func reportResetData(name, url string, deletedRefs []string, clearedStore bool, 
 			"deleted_refs":  deletedRefs,
 			"cleared_store": clearedStore,
 			"pushed":        true,
+		}
+		if jsonRef != "" {
+			out["ref"] = jsonRef
 		}
 		if refresh != nil {
 			out["server_restarted"] = refresh.restarted
