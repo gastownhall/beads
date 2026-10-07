@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/githooksenv"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -26,14 +27,20 @@ import (
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
 
-// Ref names anchoring a git-backed Dolt remote's data plane, as published by
-// dolt's git blobstore (store/blobstore/git_refs.go: DoltDataRef and
-// DefaultInfoBranch). Pinned locally so the binary does not import that
-// package; TestResetDataRefNamesMatchDolt keeps the pin honest.
-const (
-	gitDoltDataRef = "refs/dolt/data"
-	gitDoltInfoRef = "refs/heads/__dolt_remote_info__"
-)
+// gitDoltDataRef is the default data ref of a git-backed Dolt remote, as
+// published by dolt's git blobstore (store/blobstore/git_refs.go:
+// DoltDataRef). Pinned locally so the binary does not import that package;
+// TestResetDataRefNamesMatchDolt keeps this pin and the info branch's
+// (config.DefaultDoltRemoteInfoBranch) honest.
+const gitDoltDataRef = "refs/dolt/data"
+
+// doltInfoRef is the marker ref dolt force-pushes on every push: the
+// DOLT_REMOTE_INFO_BRANCH override when one is set, dolt's default otherwise,
+// and "" when an empty override disables the marker, in which case the
+// default name is an ordinary branch that may hold data and is left alone.
+func doltInfoRef() string {
+	return config.DoltRemoteInfoRef()
+}
 
 // resetDataKind classifies how reset-data can replace the data plane behind
 // a remote URL.
@@ -172,7 +179,11 @@ func lsRemoteDoltDataRefs(ctx context.Context, gitURL, dataRef string) ([]string
 	if err := checkRemoteNotOption("git remote", gitURL); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", gitURL, want, gitDoltInfoRef) // #nosec G204 -- URL and ref from the configured remote, after "--"
+	args := []string{"ls-remote", "--", gitURL, want}
+	if info := doltInfoRef(); info != "" {
+		args = append(args, info)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- URL and ref from the configured remote, after "--"
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-remote %s failed: %s: %w", gitURL, strings.TrimSpace(string(out)), err)
@@ -181,13 +192,14 @@ func lsRemoteDoltDataRefs(ctx context.Context, gitURL, dataRef string) ([]string
 }
 
 // parseDoltDataRefs keeps, out of ls-remote output, only the exact data ref
-// and the info ref: git ls-remote matches its arguments as patterns, and
-// only those two refs may ever be deleted.
+// and the info ref (none when the marker is disabled): git ls-remote matches
+// its arguments as patterns, and only those refs may ever be deleted.
 func parseDoltDataRefs(out []byte, dataRef string) []string {
 	var refs []string
+	infoRef := doltInfoRef()
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && (fields[1] == dataRef || fields[1] == gitDoltInfoRef) {
+		if len(fields) == 2 && (fields[1] == dataRef || (infoRef != "" && fields[1] == infoRef)) {
 			refs = append(refs, fields[1])
 		}
 	}
