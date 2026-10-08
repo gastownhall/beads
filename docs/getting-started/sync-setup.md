@@ -141,23 +141,18 @@ bd bootstrap
 `bd bootstrap` auto-detects `refs/dolt/data` on origin, clones the Dolt database, and configures the remote. Verify with:
 
 ```bash
-bd list
-```
-
-```text
-○ your-project-fcd P1 Set up CI pipeline
-○ your-project-d6r P2 Add authentication
-```
-
-```bash
-bd history your-project-fcd
+bd list          # should show your issues
+bd history <id>  # should show history for a specific issue (needs one of your own IDs)
 ```
 
 If `bd bootstrap` succeeds, you're done — skip to [Day-to-day Sync](#day-to-day-sync).
 
 ### Manual path (if bootstrap fails)
 
-If automatic lookup fails, use a fresh, uninitialized clone. `bd bootstrap` leaves an existing database untouched.
+If `bd bootstrap` doesn't work (older bd versions, unusual remote configs), follow
+these steps instead. `bd init` defaults to embedded mode, where there is no Dolt
+server to stop or start — the steps below use `bd init`'s own `--remote` flag,
+which clones the remote's Dolt data in one step regardless of storage mode.
 
 **Step 1: Confirm the remote has beads data**
 
@@ -166,25 +161,16 @@ git ls-remote origin refs/dolt/data
 # Expected: <hash>  refs/dolt/data
 ```
 
-If the ref is missing, stop and confirm the remote with your team.
-
-**Step 2: Initialize beads**
+**Step 2: Initialize beads, cloning from the remote**
 
 ```bash
-git remote get-url origin
+bd init --remote git@github.com:org/repo.git
 ```
 
-```text
-https://github.com/org/repo.git
-```
-
-Remove any embedded credentials first because Beads saves the URL in project configuration.
-
-```bash
-bd init --remote https://github.com/org/repo.git
-```
-
-This clones the Dolt data and persists `sync.remote`.
+This clones the Dolt data from the remote's `refs/dolt/data` and persists
+`sync.remote`, so no separate `bd dolt remote add` step is needed afterward. If
+the remote genuinely has no Dolt data yet, `bd init` falls back to a fresh local
+database and says so.
 
 **Step 3: Verify**
 
