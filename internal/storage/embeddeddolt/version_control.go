@@ -268,8 +268,12 @@ func (s *EmbeddedDoltStore) ListBranches(ctx context.Context) ([]string, error) 
 // Version control operations
 // ---------------------------------------------------------------------------
 
-// commitAuthor returns the author string for merge commits.
-const commitAuthor = commitName + " <" + commitEmail + ">"
+// commitAuthor returns the author string for merge commits, resolved fresh
+// each call so it reflects any SetCommitIdentity override already in effect
+// (GH#7628) rather than a value baked in before cmd/bd calls it.
+func commitAuthor() string {
+	return defaultAuthorName + " <" + defaultAuthorEmail + ">"
+}
 
 func (s *EmbeddedDoltStore) CommitExists(ctx context.Context, commitHash string) (bool, error) {
 	var exists bool
@@ -363,7 +367,7 @@ func (s *EmbeddedDoltStore) Merge(ctx context.Context, branch string) ([]storage
 	var conflicts []storage.Conflict
 	err := s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
 		var err error
-		conflicts, err = versioncontrolops.Merge(ctx, db, branch, commitAuthor)
+		conflicts, err = versioncontrolops.Merge(ctx, db, branch, commitAuthor())
 		return err
 	})
 	if err == nil && len(conflicts) == 0 && !s.readOnly {
@@ -393,7 +397,7 @@ func (s *EmbeddedDoltStore) MergeWithStrategy(ctx context.Context, branch, strat
 	var conflicts []storage.Conflict
 	err := s.withMutatingPinnedDBConn(ctx, func(db versioncontrolops.DBConn) error {
 		var err error
-		conflicts, err = versioncontrolops.MergeWithStrategy(ctx, db, branch, commitAuthor, strategy)
+		conflicts, err = versioncontrolops.MergeWithStrategy(ctx, db, branch, commitAuthor(), strategy)
 		return err
 	})
 	if err != nil {
@@ -448,7 +452,7 @@ func (s *EmbeddedDoltStore) RecomputeAllBlockedCounts(ctx context.Context) (stor
 		if err := s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
 			return stageAndCommitAfterSQLCommit(ctx, db,
 				versioncontrolops.BlockedRecomputeStagedTables(),
-				versioncontrolops.BlockedRecomputeCommitMsg, commitAuthor)
+				versioncontrolops.BlockedRecomputeCommitMsg, commitAuthor())
 		}); err != nil {
 			return counts, err
 		}
@@ -783,7 +787,7 @@ func (s *EmbeddedDoltStore) recomputeBlockedAfterPull(ctx context.Context, preHe
 	}
 	return s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
 		return stageAndCommitAfterSQLCommit(ctx, db,
-			map[string]bool{"issues": true}, "bd: recompute is_blocked after pull", commitAuthor)
+			map[string]bool{"issues": true}, "bd: recompute is_blocked after pull", commitAuthor())
 	})
 }
 
