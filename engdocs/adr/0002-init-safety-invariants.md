@@ -128,6 +128,20 @@ an adoption policy up front (`--yes`, or `--no-adopt` /
 dedicated code (16) was considered and not allocated: a script that must not
 meet this refusal passes one of those flags.
 
+### Repointing to another database
+
+`bd init --reinit-local` with a `--database`, `--server-host` or
+`--server-port` that names a database other than the recorded one is a
+repoint (GH#6172). Invariant 2's local-data confirmation, and ADR-0004's
+missing-database guard, are about the database the workspace is configured
+for, at its configured endpoint, resolved once before the flags are promoted
+into the environment: never the target, and never an exported
+`BEADS_DOLT_SERVER_*` value. A populated configured database takes the same
+11/12 confirmation; a configured database that exists but cannot be read
+refuses the repoint with an ordinary error that no token or
+`--recreate-missing` lifts, so 10/11/12 keep their frozen meanings. A
+proceeding repoint prints one notice naming both databases.
+
 ### Deprecation cycle
 
 `--force` continues to work for ≥2 releases post-0.x, emitting a
