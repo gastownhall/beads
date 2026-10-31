@@ -158,7 +158,29 @@ func commentsOmittedHint(v interface{}) string {
 		d.CommentCount == nil || *d.CommentCount <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("bd: %s has %d comments not shown; add --include-comments\n", d.ID, *d.CommentCount)
+	n := *d.CommentCount
+	return fmt.Sprintf("Hint: %s has %d comment%s not shown; add --include-comments\n",
+		d.ID, n, pluralize(int(n)))
+}
+
+// writeCommentsOmittedHints emits commentsOmittedHint for every withheld
+// detail, one line per issue, on stderr. Gated on !quietFlag: --quiet is
+// documented as "Suppress non-essential output (errors only)" (main.go), and
+// the package's other non-error stderr notices honour it the same way
+// (printContributorRoutingNotice, tips.go, metrics.go). A consumer that
+// merges streams (2>&1, CombinedOutput()) gets these lines ahead of the
+// JSON, so --quiet is the documented escape hatch and it has to work.
+// Shared by both show routes — embedded here and proxied-server in
+// show_proxied_server.go — so neither mode keeps the #5078 blind spot.
+func writeCommentsOmittedHints(allDetails []interface{}) {
+	if quietFlag {
+		return
+	}
+	for _, d := range allDetails {
+		if h := commentsOmittedHint(d); h != "" {
+			fmt.Fprint(os.Stderr, h)
+		}
+	}
 }
 
 var showCmd = &cobra.Command{
@@ -473,11 +495,7 @@ var showCmd = &cobra.Command{
 
 		if jsonOutput {
 			if len(allDetails) > 0 {
-				for _, d := range allDetails {
-					if h := commentsOmittedHint(d); h != "" {
-						fmt.Fprint(os.Stderr, h)
-					}
-				}
+				writeCommentsOmittedHints(allDetails)
 				if jerr := outputJSON(allDetails); jerr != nil {
 					return jerr
 				}
