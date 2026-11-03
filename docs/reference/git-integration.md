@@ -144,50 +144,34 @@ hooks {
 
 ### Hook Timeout
 
-The hook shim applies a soft deadline to `bd hooks run` when a compatible
-helper is available. It
-uses `timeout` or `gtimeout` only after a successful identity probe for GNU
-coreutils or uutils coreutils (same command line, same exit status), avoiding
-the incompatible `timeout.exe` that native Windows can place on `PATH`. At the
-configured deadline the coreutils helper sends `TERM` to `bd` and its process
-group, which holds the chained hook and the `bd export` or `bd import` that
-`bd` waits on. Without one, the Perl fallback runs `bd` in a process group of
-its own and does the same, then sends the group `KILL` if `bd` is still
-running two seconds later. A Ctrl-C, hangup, or `TERM` that reaches the hook
-is passed on to that group. On Git for Windows a coreutils `timeout` (GNU or
-uutils) is the preferred deadline backend.
+Some hook work belongs to beads: pre-commit runs `bd export`, and post-merge
+and post-checkout run `bd import`. Each opens the database, and a stalled
+database must not hold your commit, merge, or checkout. `bd` gives each of
+these steps a deadline. When it passes, `bd` stops the step and prints a
+warning, and the git operation continues:
 
-The default deadline is **300 seconds** (5 minutes), which accommodates chained
-pre-commit pipelines (eslint, prettier, TypeScript compilation). Override it
-with the `BEADS_HOOK_TIMEOUT` environment variable:
-
-```bash
-# Set a longer timeout (in seconds)
-export BEADS_HOOK_TIMEOUT=600  # 10 minutes
-
-# Or set it per-invocation
-BEADS_HOOK_TIMEOUT=600 git commit -m "..."
+```text
+beads: pre-commit hook: bd export did not finish within 300s — continuing without it (raise BEADS_HOOK_TIMEOUT to wait longer)
 ```
 
-The value must be a positive whole number of seconds. Invalid values and zero
-produce a warning and use the 300-second default. These are soft process
-deadlines, not process-tree containment: a process that ignores `TERM` can
-outlive them. Both helpers run `bd` outside the terminal's foreground process
-group, so a chained hook that reads from the terminal is stopped until the
-deadline ends it. If neither a coreutils timeout nor Perl is available, the hook
-warns and runs directly without a deadline; that last-resort path can hang until
-the hook itself returns.
+The default is **300 seconds**. Override it with `BEADS_HOOK_TIMEOUT`, in
+positive whole seconds. Invalid values and zero produce a warning and use the
+default.
 
-Already-installed hook sections are not refreshed automatically. After upgrading
-to a release that changed the generated timeout probe — the name-only check,
-the uutils coreutils banner, or the Perl fallback that could not stop `bd`
-([#7753](https://github.com/gastownhall/beads/issues/7753)) — run
-`bd hooks install` once to refresh
-already-installed canonical hook sections. Automatic generated-policy adoption is
-tracked separately.
+```bash
+export BEADS_HOOK_TIMEOUT=60           # for every hook
+BEADS_HOOK_TIMEOUT=60 git commit -m "..."  # for one command
+```
 
-When the timeout is reached, beads prints a warning and lets the git
-operation proceed — the commit or push is not blocked.
+The deadline does not apply to your own chained hook (the `.old` hook beads
+runs before its own work). A slow linter or build runs to completion, and its
+exit status decides whether the commit or push goes ahead, just as without
+beads.
+
+The deadline is enforced inside `bd`, the same way on every platform. It does
+not need `timeout`, `gtimeout`, or Perl on the `PATH`. Hook sections installed
+by an older `bd` still wrap `bd hooks run` in a shell-side timeout that also
+covers the chained hook. Run `bd hooks install` once to refresh them.
 
 ## Conflict Resolution
 
