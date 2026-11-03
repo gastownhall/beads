@@ -51,9 +51,8 @@ exports_files(
     visibility = ["//scripts/gitattributespolicy:__pkg__"],
 )
 
-# //tests/hook_timeout_backends: the tracked git hooks whose managed section
-# it runs against real timeout implementations. //scripts:shell_scripts_test
-# runs pre-push's suite dispatch.
+# The tracked git hooks: //scripts:shell_scripts_test runs pre-push's suite
+# dispatch.
 exports_files(
     [
         ".githooks/post-checkout",
@@ -62,10 +61,7 @@ exports_files(
         ".githooks/pre-push",
         ".githooks/prepare-commit-msg",
     ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//tests/hook_timeout_backends:__pkg__",
-    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # //scripts:android_release_docs_test: the docs describing the android/arm64
@@ -490,7 +486,6 @@ filegroup(
         "//test/docsync:repo_doc_files",
         "//test/embedder:repo_doc_files",
         "//test/testmainconvention:repo_doc_files",
-        "//tests/hook_timeout_backends:repo_doc_files",
         "//tests/migration:repo_doc_files",
         "//tests/regression:repo_doc_files",
         "//tests/upgrade_smoke:repo_doc_files",
@@ -732,7 +727,6 @@ filegroup(
         "//test/docsync:repo_go_srcs",
         "//test/embedder:repo_go_srcs",
         "//test/testmainconvention:repo_go_srcs",
-        "//tests/hook_timeout_backends:repo_go_srcs",
         "//tests/migration:repo_go_srcs",
         "//tests/regression:repo_go_srcs",
         "//tests/upgrade_smoke:repo_go_srcs",
@@ -959,7 +953,6 @@ filegroup(
         "//test/docsync:repo_go_test_srcs",
         "//test/embedder:repo_go_test_srcs",
         "//test/testmainconvention:repo_go_test_srcs",
-        "//tests/hook_timeout_backends:repo_go_test_srcs",
         "//tests/migration:repo_go_test_srcs",
         "//tests/regression:repo_go_test_srcs",
         "//tests/upgrade_smoke:repo_go_test_srcs",
@@ -1195,7 +1188,6 @@ filegroup(
         "//test/docsync:repo_other_files",
         "//test/embedder:repo_other_files",
         "//test/testmainconvention:repo_other_files",
-        "//tests/hook_timeout_backends:repo_other_files",
         "//tests/migration:repo_other_files",
         "//tests/regression:repo_other_files",
         "//tests/upgrade_smoke:repo_other_files",
