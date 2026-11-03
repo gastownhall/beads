@@ -743,11 +743,11 @@ func TestPRCIGateRequiresWindowsGlobalPrimeOverride(t *testing.T) {
 	}
 }
 
-func TestPRCIGateRequiresGeneratedHookTimeoutProcessBoundary(t *testing.T) {
+func TestPRCIGateRequiresGeneratedHookProcessBoundary(t *testing.T) {
 	const (
 		jobName     = "pr-preflight-platforms"
 		stepName    = "Exercise generated Git hook timeout process boundary and go test's bd build fallback"
-		stepCommand = "go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookTimeoutProcessBoundary|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd"
+		stepCommand = "go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookProcessBoundary|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd"
 		gateKey     = "PR_PREFLIGHT_PLATFORMS"
 	)
 

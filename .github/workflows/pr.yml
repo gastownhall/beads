@@ -663,7 +663,7 @@ jobs:
         shell: bash
         env:
           GOCACHE: ${{ runner.temp }}/go-cache/non-race
-        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookTimeoutProcessBoundary|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd
+        run: go test '-tags=gms_pure_go' -count=1 -run '^(TestGeneratedHookProcessBoundary|TestGOMODCACHENotUnderTestHome|TestGoBuildBDCommandIsCWDIndependent)$' ./cmd/bd
 
       # This step recompiles ./cmd/bd's test binary. It must share the restored
       # GOCACHE with the hook-timeout/bd-build-fallback step above (same tags, same platform

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,68 +193,25 @@ func TestGenerateHookSection(t *testing.T) {
 	}
 }
 
-// TestGenerateHookSection_Timeout verifies the timeout wrapper around bd hooks run (GH#2453).
-func TestGenerateHookSection_Timeout(t *testing.T) {
-	section := generateHookSection("pre-push")
-
-	// The duration is configurable but must be validated before it reaches a
-	// helper command line.
-	if !strings.Contains(section, "BEADS_HOOK_TIMEOUT") {
-		t.Error("section missing BEADS_HOOK_TIMEOUT env var")
-	}
-	if !strings.Contains(section, fmt.Sprintf("%d", hookTimeoutSeconds)) {
-		t.Errorf("section missing default timeout %d", hookTimeoutSeconds)
-	}
-	if !strings.Contains(section, `*[^0-9]*`) && !strings.Contains(section, `*[!0-9]*`) {
-		t.Error("section missing positive-integer timeout validation")
-	}
-	if !strings.Contains(section, "invalid BEADS_HOOK_TIMEOUT") {
-		t.Error("section missing invalid-timeout warning")
-	}
-
-	// A name match is insufficient: native Windows has an incompatible
-	// timeout.exe. Require a successful GNU identity probe for timeout or
-	// gtimeout before invoking it.
-	if !strings.Contains(section, "for _bd_timeout_candidate in timeout gtimeout") {
-		t.Error("section missing ordered timeout/gtimeout capability probes")
-	}
-	if !strings.Contains(section, `if _bd_timeout_version="$("$_bd_timeout_candidate" --version 2>/dev/null)"; then`) {
-		t.Error("section does not require a successful version probe")
-	}
-	if !strings.Contains(section, `"timeout (GNU coreutils) "*`) {
-		t.Error("section missing GNU coreutils identity check")
-	}
-	if !strings.Contains(section, `"timeout (uutils coreutils) "*`) {
-		t.Error("section missing uutils coreutils identity check")
-	}
-	if !strings.Contains(section, `"$_bd_timeout_command" -- "$_bd_timeout"`) {
-		t.Error("section missing GNU timeout argv separator")
-	}
-	// The Perl fallback must supervise bd, not alarm+exec it: a pending alarm
-	// survives exec and the Go runtime ignores SIGALRM (GH#7753). It signals
-	// bd's own process group, because bd catches the first SIGTERM and keeps
-	// waiting on its children. TestGeneratedHookTimeoutProcessBoundary drives
-	// this program on a real Perl.
-	if strings.Contains(section, "alarm shift; exec @ARGV") {
-		t.Error("section still execs bd under a pending perl alarm")
-	}
-	for _, want := range []string{
-		"my $pid = fork;",
-		"setpgrp(0, 0); exec { $ARGV[0] } @ARGV",
-		"kill $sig, -$pid",
-		"for qw(HUP INT TERM)",
-		"exit 142 if $sent;",
-		`' -- "$_bd_timeout" bd hooks run pre-push "$@"; then`,
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("section missing perl supervisor fragment %q", want)
-		}
-	}
-	// The supervisor is one single-quoted shell word inside the managed
-	// section, so it must not end an orphaned section early (a blank line) or
-	// look like the shim's exec line.
+// TestGenerateHookSection_NoShellTimeout pins that the generated section runs
+// bd directly. The deadline lives in bd (hookWorkTimeoutDefault): the host's
+// timeout helpers behaved differently per platform (GH#5503, GH#5541,
+// GH#7753), and wrapping the whole run also bounded the user's chained hook
+// and let it through on expiry (GH#2732, GH#7087).
+func TestGenerateHookSection_NoShellTimeout(t *testing.T) {
 	for _, hookName := range managedHookNames {
-		for i, line := range strings.Split(strings.TrimSuffix(generateHookSection(hookName), "\n"), "\n") {
+		section := generateHookSection(hookName)
+		if want := `  if bd hooks run ` + hookName + ` "$@"; then`; !strings.Contains(section, want) {
+			t.Errorf("%s section does not run bd directly: missing %q\n%s", hookName, want, section)
+		}
+		for _, forbidden := range []string{"timeout", "perl", "_bd_timeout", "-eq 124", "-eq 142"} {
+			if strings.Contains(section, forbidden) {
+				t.Errorf("%s section still carries shell timeout code %q\n%s", hookName, forbidden, section)
+			}
+		}
+		// A blank line would end an orphaned section early, and an exec-prefixed
+		// line would look like the old shim's exec line.
+		for i, line := range strings.Split(strings.TrimSuffix(section, "\n"), "\n") {
 			if strings.TrimSpace(line) == "" {
 				t.Errorf("%s section line %d is blank", hookName, i+1)
 			}
@@ -263,26 +219,6 @@ func TestGenerateHookSection_Timeout(t *testing.T) {
 				t.Errorf("%s section line %d starts with exec: %q", hookName, i+1, line)
 			}
 		}
-	}
-	if !strings.Contains(section, "_bd_timeout_backend=perl") {
-		t.Error("section missing scoped perl backend marker")
-	}
-
-	// GNU deadline statuses and the Perl supervisor's 142 are scoped to the
-	// backend that can synthesize them. The direct fallback must not swallow a natural 124/142.
-	if !strings.Contains(section, `"$_bd_exit" -eq 124`) {
-		t.Error("section missing timeout exit code handling")
-	}
-	if !strings.Contains(section, `"$_bd_timeout_backend" = perl`) || !strings.Contains(section, `"$_bd_exit" -eq 142`) {
-		t.Error("section missing perl-scoped supervisor timeout exit code handling")
-	}
-	if !strings.Contains(section, "timed out") {
-		t.Error("section missing timeout warning message")
-	}
-
-	// Last-resort path is explicit when no timeout implementation is available.
-	if !strings.Contains(section, "running without timeout") {
-		t.Error("section missing clear fallback warning for systems without timeout support")
 	}
 }
 
@@ -367,7 +303,7 @@ func TestGenerateHookSection_DBNotInitialized(t *testing.T) {
 func TestGenerateHookSection_HookNameInMessages(t *testing.T) {
 	for _, hook := range managedHookNames {
 		section := generateHookSection(hook)
-		// Each hook's timeout and DB-missing messages should include the hook name
+		// Each hook's DB-missing message should include the hook name
 		if !strings.Contains(section, "hook '"+hook+"'") {
 			t.Errorf("section for %q missing hook name in warning messages", hook)
 		}

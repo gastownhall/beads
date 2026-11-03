@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Git hooks bound only beads' own work, from inside `bd`.** `bd export`
+  (pre-commit) and `bd import` (post-merge, post-checkout) run under the
+  `BEADS_HOOK_TIMEOUT` budget (default 300 seconds): at the deadline the child
+  and the processes it started get SIGTERM, then a kill two seconds later, and
+  the hook warns and lets the git operation continue. A Dolt server the child
+  auto-started keeps running. The chained `<hook>.old` now runs without a beads
+  deadline and its status reaches git unchanged. Under the old shell-side
+  timeout, a user's lint or build gate that ran past the budget was killed and
+  the commit or push went ahead as though it had passed. The generated hook
+  section no longer probes for `timeout`, `gtimeout` or Perl, and no longer
+  maps exit 124 or 142 to success (GH#7087). Installed sections keep the old
+  timeout until you run `bd hooks install`; `bd doctor` does not report them
+  as outdated.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the
