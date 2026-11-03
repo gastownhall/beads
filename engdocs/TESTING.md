@@ -15,7 +15,12 @@ ready when its Bazel lanes pass.
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk) as `bazel`; it
 reads `.bazelversion`. The pre-commit hook (nogo on staged packages) and the
-pre-push hook (the test lane) both need it.
+pre-push hook (the test lane) both need it. The flake's dev shell
+(`nix develop`) provides it. On NixOS, run Bazel through
+`nix develop .#bazel --command beads-fhs <command>` (for example
+`beads-fhs make test`): the pinned LLVM toolchain is prebuilt for a standard
+Linux layout, and without it every cgo action that misses the cache fails to
+build.
 
 Where actions run is per machine, never committed:
 
