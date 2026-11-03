@@ -100,6 +100,7 @@
                     bazelCommand
                     bash
                     coreutils
+                    curl
                     diffutils
                     findutils
                     gawk
@@ -110,15 +111,22 @@
                     gnutar
                     go_1_27
                     gzip
+                    jq
+                    openssl
                     perl
                     procps
                     python3
+                    unzip
                     which
                     xz
+                    yq-go
                     # Libraries the prebuilt LLVM binaries link against.
                     libxml2_13
                     stdenv.cc.cc.lib
                     zlib
+                    # The released bd binaries the upgrade and migration tests
+                    # download are built on Ubuntu 24.04 and link its ICU.
+                    icu74
                   ];
                 # beads-fhs <command> runs it in the sandbox; no arguments, a shell.
                 runScript = pkgs.writeShellScript "beads-fhs-run" ''
