@@ -52,6 +52,11 @@
 
       devShells = forAllSystems (
         pkgs:
+        let
+          # The Makefile, the git hooks and engdocs call `bazel`; nixpkgs'
+          # bazelisk installs only `bazelisk`.
+          bazelCommand = pkgs.writeShellScriptBin "bazel" ''exec ${pkgs.bazelisk}/bin/bazelisk "$@"'';
+        in
         {
           default = pkgs.mkShell {
             buildInputs = with pkgs; [
@@ -60,6 +65,10 @@
               gopls
               gotools
               golangci-lint
+              # Bazel is beads' build and test system, and the pre-commit and
+              # pre-push hooks call it (CLAUDE.md "Build, test, lint").
+              bazelisk
+              bazelCommand
             ];
             shellHook = ''
               echo "beads development shell"
