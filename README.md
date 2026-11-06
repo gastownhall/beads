@@ -79,6 +79,12 @@ This project uses bd (beads) for issue tracking.
 | `bd remember "a project insight"` | Store project memory that `bd prime` injects later. |
 | `bd remember some-key` | Recall an exact key, including long and dotted ones like `api.v2`; a missing key fails without storing anything. Use `--key some-key` to write single-word content, and `bd recall` for keys with other characters. |
 
+Date flags (`--defer`, `--due`, `bd defer --until`) and query date filters take
+compact durations (`+6h`, `-1d`), natural language (`tomorrow`, `next monday`)
+or an absolute time: `2025-01-15`, `2025-01-15 10:00`, `2025-01-15T10:00`,
+`2025-01-15 10:00:00`, `2025-01-15T10:00:00Z`. Times without a zone are local.
+Input that starts with a `YYYY-MM-DD` date in any other shape is rejected.
+
 ## 🔗 Hierarchy & Workflow
 
 Beads supports hierarchical IDs for epics:

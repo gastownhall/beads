@@ -3016,6 +3016,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd export` now exits non-zero and leaves the output file untouched, and
   auto-export keeps the previous JSONL with a warning and retries on the next
   write command. Previously both wrote records with those fields empty.
+- `--defer "2026-11-07 08:30"` (no seconds) is now stored as 08:30 on
+  2026-11-07 instead of 11:07 today (#8167). Date flags (`--defer`, `--due`,
+  `bd defer --until`) and query date filters accept `YYYY-MM-DD HH:MM` and
+  `YYYY-MM-DDTHH:MM`, read in local time like the forms with seconds. Input
+  that starts with a `YYYY-MM-DD` date but is not a supported form (an
+  invalid date such as `2026-02-30`, `08:30 PM`, a zone suffix on a minute
+  form, trailing text) is now an error instead of being read as a time
+  today.
 - **`bd setup` keeps a `.beads/recipes.toml` recipe's files inside the
   directory it runs in.** For a recipe from the workspace's
   `.beads/recipes.toml` (a custom recipe, or one that overrides `windsurf`,
