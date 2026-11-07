@@ -285,6 +285,7 @@
 40 12 TestLifecycleUpdateContract
 40 12 TestReaderListExcludeStatusAcceptsAWorkspaceCustomStatus
 40 12 TestReadyHidesChildrenOfUndatedDeferredParentAcrossTables
+40 12 TestScratchHeadProbeSucceedsOnABrandNewDatabase
 
 40 13 TestEmbeddedActivationDoesNotOpenTheEngine
 40 13 TestEmbeddedDepRekeyConvergesRenameChain
@@ -591,6 +592,7 @@
 40 32 TestEventsJournal_EmbeddedConcurrentGaplessNoDup
 40 32 TestFlattenKeepsCloneLocalFKs
 40 32 TestGetNextChildID
+40 32 TestIgnoredCursorScratchPendingDeletionIsSweptOnOpen
 40 32 TestRemoteVerbPlainRemoteKeepsAmbientEnv
 40 32 TestRowVersionContract
 40 32 TestWithPeerAuth_MissingRemoteFailsClosed
@@ -607,6 +609,7 @@
 40 33 TestEventsAutoPruneThrottleSkipsTheSecondPass
 40 33 TestFirstMintLeavesTheEpochTablesCommitted
 40 33 TestGetDependentRecordsEmbedded
+40 33 TestIgnoredCursorScratchTrackedAtHeadIsSweptOnOpen
 40 33 TestIncludeDeferredListsUndatedChildButNotDeferredParent
 40 33 TestPruneEventsBatchDeletesTheLowestSeqsOnly
 40 33 TestRestoreDatabaseRefusesNonBackupDirBeforeConnecting
