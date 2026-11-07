@@ -12,12 +12,13 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give
-// TODAY on the direct route when one id's write fails and the other ids still
-// run. Native fix C1 (bdp-cli-conflict-20261107-fixes-c-exit-flags) makes it
-// 1; until that ruling it is a pin, and the PR that lands C1 changes this
-// line. The proxied route's twin is proxied_lookup_failure_test.go's exitsZero.
-const deferPerIDFailureExitCode = 0
+// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give on
+// the direct route when one id's write fails and the other ids still run.
+// Native fix C1 (bdp-cli-conflict-20261107-fixes-c-exit-flags, #7972, #8919)
+// made it 1: an exit 0 told a script the issue was deferred when nothing was
+// written. The proxied route's twin is proxied_lookup_failure_test.go's
+// exitsZero.
+const deferPerIDFailureExitCode = 1
 
 // deferPerIDFailureStore fails the write for one id, which no real store does
 // on demand. The embedded nil DoltStorage makes any other call panic, so a
