@@ -2275,6 +2275,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of whatever server listened at that port, and it refused a server only a
   socket names for want of a port. It now dials the live socket first, else
   TCP, as the store does. `bd dolt drop-database` uses the same connection.
+- bd recognizes a running `dolt sql-server` when `ps` prints a blank state
+  column, as macOS 26 does for many processes. bd read the server's binary
+  path as its state, missed the server, and then refused to start the shared
+  server with `port ... is in use by a non-dolt process`, or removed a
+  healthy server's PID and port files (#7121, reported by @SimplicityGuy).
 - With several stores open in one process, the `bd.db.pool_open`,
   `pool_in_use`, `pool_idle` and `pool_max_open` gauges now report the pools
   of the stores open now, summed. Each store registered the gauges with its
