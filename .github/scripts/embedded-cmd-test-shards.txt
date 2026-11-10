@@ -52,6 +52,7 @@
 100 11 TestEmbeddedForkAutoContributorRoutedWrites
 100 11 TestEmbeddedHookChildrenRunTheHookBinary
 100 11 TestEmbeddedInitGitOriginAdoptionRequiresConsent
+100 11 TestEmbeddedCommitIdentityHonorsGitAuthor
 100 11 TestEmbeddedKVConcurrent
 100 11 TestEmbeddedMemoryBareKeyRecallsKeysDeriveKeyChanges
 100 11 TestEmbeddedMetadatalessWorkspaceAdoptsSoleDatabase

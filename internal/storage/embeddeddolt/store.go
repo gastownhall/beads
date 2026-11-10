@@ -91,12 +91,14 @@ type EmbeddedDoltStore struct {
 	// (e.g. the post-command autocommit net, or the commit itself) - only the
 	// migration step is skipped.
 	intent openIntent
-	// frozen marks a store opened via OpenForReadOnlyCommand while an active
-	// MIGRATION-FREEZE marker was found (dc-6jaq, GH#7634). Unlike readOnly,
-	// the store is still genuinely writable underneath — only the lazy
-	// defer-wake sweep checks this, so a frozen classified-read still
-	// answers from current state without incidentally committing a wake.
-	frozen bool
+	// committer is the Dolt commit identity this store writes under, resolved
+	// once at construction (versioncontrolops.ResolveCommitter, #7628): the
+	// session committer of every connection it opens and the --author of its
+	// explicit commits. Immutable after construction.
+	committer versioncontrolops.Committer
+	// deferWakeDisabled turns the lazy defer-wake sweep off for THIS store
+	// instance only (SetDeferWakeSweepEnabled); never process-global.
+	deferWakeDisabled atomic.Bool
 }
 
 // lenientSharedGateGuidance is the blunt migrate-or-adopt block shared by the
@@ -331,7 +333,7 @@ func (s *EmbeddedDoltStore) IsClosed() bool {
 // The dolthub/driver/v2 handles its own concurrency internally. File-level locking
 // is only used during bd init (via util.TryLock in the init command) to protect
 // one-time initialization steps — the store itself does not hold any lock.
-func newStore(ctx context.Context, beadsDir, database, branch string, intent openIntent, frozen bool) (*EmbeddedDoltStore, error) {
+func newStore(ctx context.Context, beadsDir, database, branch string, intent openIntent) (*EmbeddedDoltStore, error) {
 	if database == "" {
 		return nil, fmt.Errorf("embeddeddolt: database name must not be empty (caller should default to %q)", "beads")
 	}
@@ -348,14 +350,15 @@ func newStore(ctx context.Context, beadsDir, database, branch string, intent ope
 		return nil, fmt.Errorf("embeddeddolt: creating data directory: %w", err)
 	}
 
+	committer := versioncontrolops.ResolveCommitter("", "")
 	s := &EmbeddedDoltStore{
-		dataDir:  dataDir,
-		beadsDir: absBeadsDir,
-		database: database,
-		branch:   branch,
-		intent:   intent,
-		engine:   newEngineSlot(),
-		frozen:   frozen,
+		dataDir:   dataDir,
+		beadsDir:  absBeadsDir,
+		database:  database,
+		branch:    branch,
+		intent:    intent,
+		committer: committer,
+		engine:    newEngineSlot(committer),
 	}
 
 	if err := s.initSchema(ctx); err != nil {
@@ -411,16 +414,18 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		return nil, fmt.Errorf("%w at %s: %w", ErrNoEmbeddedDatabase, remedy.PrintedValue(dataDir), remedy.PrintedError(err))
 	}
 
+	committer := versioncontrolops.ResolveCommitter("", "")
 	s := &EmbeddedDoltStore{
-		dataDir:  dataDir,
-		beadsDir: absBeadsDir,
-		database: database,
-		branch:   branch,
-		readOnly: true,
-		engine:   newEngineSlot(),
+		dataDir:   dataDir,
+		beadsDir:  absBeadsDir,
+		database:  database,
+		branch:    branch,
+		readOnly:  true,
+		committer: committer,
+		engine:    newEngineSlot(committer),
 	}
 
-	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
+	db, cleanup, err := openSQL(ctx, dataDir, database, branch, s.committer)
 	if err != nil {
 		return nil, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}
@@ -693,7 +698,7 @@ func (s *EmbeddedDoltStore) ApplySchemaMigrations(ctx context.Context) (int, err
 }
 
 func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
-	db, cleanup, err := OpenSQL(ctx, s.dataDir, "", "")
+	db, cleanup, err := openSQL(ctx, s.dataDir, "", "", s.committer)
 	if err != nil {
 		return fmt.Errorf("embeddeddolt: open db: %w", err)
 	}
