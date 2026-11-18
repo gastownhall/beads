@@ -302,6 +302,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does, and reports the held-back count as `live_dependent_skipped` in
   `--json`. `bd purge` already sent `true`.
 
+- **Links and commands bd prints point at `gastownhall/beads`, not the
+  pre-move `steveyegge/beads`.** `bd doctor`'s Claude plugin install hint,
+  its upgrade command and latest-release lookup, its git-hooks fix text, the
+  `.beads/README.md` that `bd init` writes (whose install hint now uses
+  `curl -fsSL`, so an HTTP error page is not piped into `bash`), the
+  `bd setup aider` README and the nocgo reinstall hint named the old
+  repository, and worked only through GitHub's transfer redirect. A CI check
+  now refuses new references to the old repository outside the Go module
+  path. (#8426)
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the
