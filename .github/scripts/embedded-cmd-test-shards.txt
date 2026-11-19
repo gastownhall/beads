@@ -85,6 +85,7 @@
 100 19 TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles
 100 19 TestEmbeddedLabelConcurrent
 100 19 TestEmbeddedLeaseTTLFlagArmsTheLease
+100 19 TestEmbeddedListAcrossAHydrationBatchKeepsItsLimitPolicy
 100 19 TestEmbeddedNewDoltStore_StrictReadOnlyRefusesWritesOnFreshDatabase
 100 19 TestEmbeddedReclaimDryRunChangesNothing
 100 19 TestEmbeddedShowHead
