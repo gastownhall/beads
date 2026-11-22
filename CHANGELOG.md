@@ -2120,10 +2120,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GetEpicsEligibleForClosure` now returns a `{0, 0, false}` row for each
   childless open epic as well, on both backends; code that treated every row
   as closeable must filter on `EligibleForClose`.
-- **A pull over a git-protocol remote no longer leaves a declined merge
-  open** (#7849, #8503; thanks @rjgeng). When a server-mode pull went
-  through the dolt CLI (a git-protocol remote, or `bd federation sync` with
-  such a peer) and met a conflict bd does not auto-resolve, it committed the
 - **A pull through the dolt CLI no longer leaves a declined merge open**
   (#7839, #8503; supersedes #7849; thanks @rjgeng). In server mode,
   `bd dolt pull` and `bd sync` fetch a git-protocol remote, a remote with
