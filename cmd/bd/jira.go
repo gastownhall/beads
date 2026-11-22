@@ -57,6 +57,13 @@ Conflict Resolution:
   --prefer-local   Always prefer local beads version
   --prefer-jira    Always prefer Jira version
 
+Parents (Jira Cloud, jira.api_version 3):
+  Pull adopts Jira's parent: a parent moved in Jira replaces the bead's parent.
+  Push fills in a missing Jira parent from beads. A different Jira parent is
+  left alone and reported, unless --prefer-local replaces it. --prefer-jira
+  skips the parent pass. A parent Jira cannot take (hierarchy rules, several
+  parents) is skipped with a warning, and the issue is still created.
+
 Examples:
   bd jira sync --pull                # Import from Jira
   bd jira sync --push --create-only  # Push new issues only
@@ -283,6 +290,11 @@ func reconcileJiraParentsForStore(
 	if jt == nil || st == nil || result == nil {
 		return
 	}
+	// --prefer-jira: Jira wins every conflict, so push must not write Jira's
+	// parent either. The pull side adopts Jira's parent into beads.
+	if opts.ConflictResolution == tracker.ConflictExternal {
+		return
+	}
 
 	links, unresolvedWarnings, hierarchyErrors, err := buildJiraParentLinksForStore(ctx, st, jt, pushHooks, opts, preLinkedIDs, dryRun)
 	if err != nil {
@@ -301,20 +313,53 @@ func reconcileJiraParentsForStore(
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 		}
 	}
+	unsupported := make([]string, 0, len(hierarchyErrors))
 	for _, herr := range hierarchyErrors {
-		msg := fmt.Sprintf("parent reconcile: %v", herr)
-		result.Warnings = append(result.Warnings, msg)
-		result.Stats.Errors++
-		if !isJSON {
-			fmt.Fprintf(os.Stderr, "Warning: %s\n", msg)
+		unsupported = append(unsupported, herr.Error())
+	}
+	// Unsupported links are skips, reported once per run in a single warning;
+	// counting each as an error would fail every later push of the same tree.
+	warnUnsupported := func() {
+		if len(unsupported) == 0 {
+			return
 		}
+		msg := fmt.Sprintf("parent reconcile: skipped %d parent link%s Jira cannot represent (first: %s)",
+			len(unsupported), plural(len(unsupported)), unsupported[0])
+		result.Warnings = append(result.Warnings, msg)
 	}
 
 	if len(links) == 0 {
+		warnUnsupported()
+		return
+	}
+	if !jt.SupportsParentSync() {
+		msg := fmt.Sprintf("parent reconcile: skipped %d parent link%s: parent sync needs Jira Cloud (jira.api_version 3)",
+			len(links), plural(len(links)))
+		result.Warnings = append(result.Warnings, msg)
+		warnUnsupported()
 		return
 	}
 
-	stats, err := jt.ReconcileParents(ctx, links, dryRun)
+	// A parent Jira already has is replaced only when the caller said local
+	// wins (--prefer-local); otherwise push only fills a missing parent.
+	stats, err := jt.ReconcileParents(ctx, links, jira.ParentReconcileOptions{
+		DryRun:        dryRun,
+		AllowReparent: opts.ConflictResolution == tracker.ConflictLocal,
+	})
+	if stats != nil {
+		unsupported = append(unsupported, stats.Unsupported...)
+	}
+	warnUnsupported()
+	if stats != nil && len(stats.KeptJira) > 0 {
+		ids := make([]string, 0, len(stats.KeptJira))
+		for _, k := range stats.KeptJira {
+			ids = append(ids, fmt.Sprintf("%s (Jira: %s, beads: %s)", k.ChildBeadID, k.CurrentParentKey, firstNonEmpty(k.ParentIdentifier, k.ParentBeadID)))
+		}
+		sort.Strings(ids)
+		msg := fmt.Sprintf("parent reconcile: left %d Jira parent%s unchanged because they differ from beads: %s; run `bd jira sync --pull` to adopt Jira's parent or `--prefer-local` to push beads' parent",
+			len(ids), plural(len(ids)), strings.Join(ids, ", "))
+		result.Warnings = append(result.Warnings, msg)
+	}
 	if stats != nil && !isJSON {
 		if dryRun {
 			if stats.WouldUpdate > 0 {

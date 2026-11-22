@@ -194,12 +194,15 @@ func (s *memJiraTrackerStore) AddDependency(_ context.Context, dep *types.Depend
 
 // mockJiraRESTServer implements a stateful Jira v3 REST API for cmd/bd tests.
 type mockJiraRESTServer struct {
-	mu          sync.Mutex
-	projectKey  string
-	issues      map[string]*jira.Issue
-	nextNum     int
-	postCalls   []map[string]interface{}
-	putCalls    map[string][]map[string]interface{}
+	mu         sync.Mutex
+	projectKey string
+	issues     map[string]*jira.Issue
+	nextNum    int
+	postCalls  []map[string]interface{}
+	putCalls   map[string][]map[string]interface{}
+	// putLog records every PUT in order. putCalls is keyed by issue, so repeat
+	// PUTs to one key do not grow it and cannot prove a run wrote nothing.
+	putLog      []string
 	searchCalls int
 }
 
@@ -310,6 +313,7 @@ func (m *mockJiraRESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.putCalls[key] = append(m.putCalls[key], fields)
+		m.putLog = append(m.putLog, key)
 		if p, ok := fields["parent"].(map[string]interface{}); ok {
 			if pk, _ := p["key"].(string); pk != "" {
 				iss.Fields.Parent = &jira.ParentField{Key: pk}
@@ -394,8 +398,8 @@ func TestJiraSyncPushParentSubtreePreservesHierarchy(t *testing.T) {
 		t.Fatalf("dry-run Sync: %v", err)
 	}
 	reconcileJiraParentsForStore(ctx, st, jt, pushHooks, dryOpts, nil, true, true, dryRes)
-	if dryRes.Stats.Created != 2 || len(mock.postCalls) != 0 || len(mock.putCalls) != 0 {
-		t.Fatalf("dry-run mutated remote or wrong created count: stats=%+v posts=%d puts=%d", dryRes.Stats, len(mock.postCalls), len(mock.putCalls))
+	if dryRes.Stats.Created != 2 || len(mock.postCalls) != 0 || len(mock.putLog) != 0 {
+		t.Fatalf("dry-run mutated remote or wrong created count: stats=%+v posts=%d puts=%d", dryRes.Stats, len(mock.postCalls), len(mock.putLog))
 	}
 
 	// 2. Wet run with --parent bd-abc: creates bd-abc.1 and bd-abc.2 with parent=CORP-12345, reuses CORP-12345, leaves CORP-90001 untouched.
@@ -427,14 +431,14 @@ func TestJiraSyncPushParentSubtreePreservesHierarchy(t *testing.T) {
 	}
 
 	// 3. Re-run must be idempotent (0 creates, 0 updates, 0 PUTs).
-	putCountBefore := len(mock.putCalls)
+	putCountBefore := len(mock.putLog)
 	res2, err := engine.Sync(ctx, opts)
 	if err != nil {
 		t.Fatalf("second Sync: %v", err)
 	}
 	reconcileJiraParentsForStore(ctx, st, jt, pushHooks, opts, nil, false, true, res2)
-	if res2.Stats.Created != 0 || res2.Stats.Updated != 0 || len(mock.putCalls) != putCountBefore {
-		t.Fatalf("second run not idempotent: stats=%+v puts=%+v", res2.Stats, mock.putCalls)
+	if res2.Stats.Created != 0 || res2.Stats.Updated != 0 || len(mock.putLog) != putCountBefore {
+		t.Fatalf("second run not idempotent: stats=%+v puts=%+v", res2.Stats, mock.putLog)
 	}
 }
 
@@ -484,6 +488,12 @@ func TestJiraSyncPushChildBeforeNewParentReconcilesAndReparents(t *testing.T) {
 	if mock.issues[childKey].Fields.Parent == nil || mock.issues[childKey].Fields.Parent.Key != epicKey {
 		t.Fatalf("reconcile failed to wire %s -> %s, got %+v", childKey, epicKey, mock.issues[childKey].Fields.Parent)
 	}
+	// Nothing differed from beads, so there is nothing to warn about.
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "unchanged") || strings.Contains(w, "skipped") {
+			t.Errorf("a clean wire-up must not warn, got %q", w)
+		}
+	}
 
 	// Now reparent bd-child in Beads to an existing epic CORP-199 and push via --issues bd-child.
 	newEpicRef := srv.URL + "/browse/CORP-199"
@@ -492,7 +502,44 @@ func TestJiraSyncPushChildBeforeNewParentReconcilesAndReparents(t *testing.T) {
 	st.deps["bd-child"] = []*types.Dependency{{IssueID: "bd-child", DependsOnID: "bd-epic-2", Type: types.DepParentChild}}
 	st.mu.Unlock()
 
-	issuesOpts := tracker.SyncOptions{Push: true, IssueIDs: []string{"bd-child"}}
+	// A plain push only fills missing parents: Jira's parent is left alone and
+	// the difference is reported once, as a warning and not an error.
+	plainOpts := tracker.SyncOptions{Push: true, IssueIDs: []string{"bd-child"}}
+	parentPutsBefore := countParentPuts(mock)
+	resKeep, err := engine.Sync(ctx, plainOpts)
+	if err != nil {
+		t.Fatalf("plain Sync: %v", err)
+	}
+	reconcileJiraParentsForStore(ctx, st, jt, pushHooks, plainOpts, nil, false, true, resKeep)
+	if mock.issues[childKey].Fields.Parent == nil || mock.issues[childKey].Fields.Parent.Key != epicKey {
+		t.Fatalf("plain push changed Jira's parent: %s parent = %+v, want %s kept", childKey, mock.issues[childKey].Fields.Parent, epicKey)
+	}
+	if got := countParentPuts(mock); got != parentPutsBefore {
+		t.Errorf("plain push wrote a parent to Jira: parent PUTs %d -> %d", parentPutsBefore, got)
+	}
+	if resKeep.Stats.Errors != 0 {
+		t.Errorf("a differing Jira parent must not count as an error, stats=%+v warnings=%v", resKeep.Stats, resKeep.Warnings)
+	}
+	keptWarnings := 0
+	for _, w := range resKeep.Warnings {
+		if strings.Contains(w, "left 1 Jira parent unchanged") && strings.Contains(w, "bd-child") {
+			keptWarnings++
+		}
+	}
+	if keptWarnings != 1 {
+		t.Errorf("want one 'left 1 Jira parent unchanged' warning, got %v", resKeep.Warnings)
+	}
+
+	// --prefer-jira: Jira wins every conflict, so the reconcile pass stays out.
+	jiraWinsOpts := tracker.SyncOptions{Push: true, IssueIDs: []string{"bd-child"}, ConflictResolution: tracker.ConflictExternal}
+	resJira := &tracker.SyncResult{}
+	reconcileJiraParentsForStore(ctx, st, jt, pushHooks, jiraWinsOpts, nil, false, true, resJira)
+	if got := countParentPuts(mock); got != parentPutsBefore || len(resJira.Warnings) != 0 {
+		t.Errorf("--prefer-jira must skip the reconcile pass: parent PUTs %d -> %d, warnings %v", parentPutsBefore, got, resJira.Warnings)
+	}
+
+	// --prefer-local: beads wins, so the parent is replaced.
+	issuesOpts := tracker.SyncOptions{Push: true, IssueIDs: []string{"bd-child"}, ConflictResolution: tracker.ConflictLocal}
 	res2, err := engine.Sync(ctx, issuesOpts)
 	if err != nil {
 		t.Fatalf("reparent Sync: %v", err)
@@ -500,6 +547,96 @@ func TestJiraSyncPushChildBeforeNewParentReconcilesAndReparents(t *testing.T) {
 	reconcileJiraParentsForStore(ctx, st, jt, pushHooks, issuesOpts, nil, false, true, res2)
 	if mock.issues[childKey].Fields.Parent == nil || mock.issues[childKey].Fields.Parent.Key != "CORP-199" {
 		t.Fatalf("reparent failed: %s parent = %+v, want CORP-199", childKey, mock.issues[childKey].Fields.Parent)
+	}
+}
+
+// countParentPuts counts PUTs that carried a parent field, across all issues.
+func countParentPuts(m *mockJiraRESTServer) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, puts := range m.putCalls {
+		for _, fields := range puts {
+			if _, has := fields["parent"]; has {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A tree Jira cannot hold (a task under a task) must neither drop the child on
+// create nor fail every later push: the child is created without a parent, the
+// skip is reported once, and no run counts it as an error.
+func TestJiraSyncPushUnsupportedHierarchyCreatesParentlessAndDoesNotFailEachPush(t *testing.T) {
+	mock := newMockJiraRESTServer("CORP", 400)
+	mock.seed("CORP-400", "Task", "Linked parent task", "", time.Now().UTC().Add(time.Hour))
+	srv := httptest.NewServer(mock)
+	defer srv.Close()
+
+	setupJiraTestTrustWorkspace(t, srv.URL)
+	ctx := context.Background()
+
+	parentRef := srv.URL + "/browse/CORP-400"
+	st := newMemJiraTrackerStore(map[string]string{
+		"jira.url":     srv.URL,
+		"jira.project": "CORP",
+	})
+	st.addIssue(&types.Issue{ID: "bd-parent-task", Title: "Parent task", IssueType: types.TypeTask, Status: types.StatusOpen, ExternalRef: &parentRef})
+	st.addIssue(&types.Issue{ID: "bd-child-task", Title: "Child task", IssueType: types.TypeTask, Status: types.StatusOpen})
+	st.addParentChild("bd-child-task", "bd-parent-task")
+
+	jt := &jira.Tracker{}
+	if err := jt.Init(ctx, st); err != nil {
+		t.Fatalf("jt.Init: %v", err)
+	}
+	pushHooks := buildJiraPushHooksForStore(ctx, st)
+	engine := tracker.NewEngine(jt, st, "tester")
+	engine.PushHooks = pushHooks
+	opts := tracker.SyncOptions{Push: true, IssueIDs: []string{"bd-child-task"}}
+
+	for run := 1; run <= 3; run++ {
+		res, err := engine.Sync(ctx, opts)
+		if err != nil {
+			t.Fatalf("run %d Sync: %v", run, err)
+		}
+		reconcileJiraParentsForStore(ctx, st, jt, pushHooks, opts, nil, false, true, res)
+		if res.Stats.Errors != 0 {
+			t.Fatalf("run %d: unsupported hierarchy counted as an error: stats=%+v warnings=%v", run, res.Stats, res.Warnings)
+		}
+		if run == 1 {
+			if res.Stats.Created != 1 {
+				t.Fatalf("run 1: child must still be created, stats=%+v warnings=%v", res.Stats, res.Warnings)
+			}
+			if len(mock.postCalls) != 1 {
+				t.Fatalf("run 1: POST count = %d, want 1", len(mock.postCalls))
+			}
+			if _, has := mock.postCalls[0]["parent"]; has {
+				t.Errorf("run 1: POST carried a parent Jira cannot take: %v", mock.postCalls[0])
+			}
+		}
+		// The create warning appears once, on the run that created the child;
+		// the reconcile summary appears once per run.
+		createWarnings, summaryWarnings := 0, 0
+		for _, w := range res.Warnings {
+			if strings.Contains(w, "without a parent") {
+				createWarnings++
+			}
+			if strings.Contains(w, "skipped 1 parent link") {
+				summaryWarnings++
+			}
+		}
+		wantCreate := 0
+		if run == 1 {
+			wantCreate = 1
+		}
+		if createWarnings != wantCreate || summaryWarnings != 1 {
+			t.Errorf("run %d: create warnings=%d (want %d), summary warnings=%d (want 1): %v",
+				run, createWarnings, wantCreate, summaryWarnings, res.Warnings)
+		}
+	}
+	if got := countParentPuts(mock); got != 0 {
+		t.Errorf("an unsupported link must not be written, parent PUTs = %d", got)
 	}
 }
 

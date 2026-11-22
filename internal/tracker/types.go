@@ -217,6 +217,12 @@ type DependencyInfo struct {
 	ToIdentityKey   string
 	Type            string // Beads dependency type (blocks, related, duplicates, parent-child)
 	Source          DependencySource
+	// ReplaceExisting makes a parent-child dependency replace the dependent
+	// issue's existing parent-child edges instead of adding beside them, for
+	// trackers whose parent field is authoritative on pull (a child has at most
+	// one parent there). Ignored for other dependency types and for stores
+	// without ParentReplacer, which add the edge as before.
+	ReplaceExisting bool
 }
 
 // DependencySource identifies which tracker relationship produced a dependency.
