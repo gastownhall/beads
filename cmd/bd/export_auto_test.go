@@ -522,12 +522,10 @@ func TestMaybeAutoExportRebuildsRewoundJSONLWhenStoreUnchanged(t *testing.T) {
 	if fake.changedIssueIDsCalls != 0 {
 		t.Fatalf("drifted file must bypass incremental patch and force full export, got ChangedIssueIDs calls=%d", fake.changedIssueIDsCalls)
 	}
+	// Both rw-1 and rw-2 are exported again, so the digest matches the initial export.
 	repairedState := loadExportAutoState(beadsDir)
-	if repairedState.LastExportSHA256 == "" || repairedState.LastExportSHA256 == initialState.LastExportSHA256 {
-		// Both rw-1 and rw-2 are exported, so digest matches initial export.
-		if repairedState.LastExportSHA256 != initialState.LastExportSHA256 {
-			t.Fatalf("repaired LastExportSHA256 = %q, want %q", repairedState.LastExportSHA256, initialState.LastExportSHA256)
-		}
+	if repairedState.LastExportSHA256 != initialState.LastExportSHA256 {
+		t.Fatalf("repaired LastExportSHA256 = %q, want %q", repairedState.LastExportSHA256, initialState.LastExportSHA256)
 	}
 }
 
@@ -661,6 +659,75 @@ func TestMaybeAutoExportForcesFullExportWhenDiffStoreFileRewound(t *testing.T) {
 		if _, ok := titles[id]; !ok {
 			t.Fatalf("expected %s in repaired export, got %v", id, titles)
 		}
+	}
+}
+
+// TestMaybeAutoExportLegacyStateWithoutDigestKeepsIncrementalPath pins the
+// upgrade case: a state file written before LastExportSHA256 existed has no
+// digest, and a missing digest is not evidence that the file drifted. The run
+// must take the normal incremental path, which keeps a JSONL-only memory line
+// the full export's shrink guard would refuse to overwrite, and then record
+// the digest so the rewound-file protection starts from this export.
+func TestMaybeAutoExportLegacyStateWithoutDigestKeepsIncrementalPath(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "lg-1", Title: "One", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+				{ID: "lg-2", Title: "Two", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash:     "hash-2",
+		changedResult: storage.ChangedIssueIDs{Upserted: []string{"lg-2"}},
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	// Export written by the previous release: one issue plus a memory line that
+	// auto-export never produces but the incremental patch preserves.
+	writeJSONLLines(t, exportPath,
+		map[string]any{"_type": "issue", "id": "lg-1", "issue_type": "task", "title": "One"},
+		map[string]any{"_type": "memory", "key": "keep-me", "value": "private context"},
+	)
+	saveExportAutoState(beadsDir, &exportAutoState{
+		LastDoltCommit: "hash-1",
+		LastDiffAnchor: "head-commit-hash",
+		Timestamp:      time.Now().Add(-2 * time.Hour),
+		Issues:         1,
+	})
+	if got := loadExportAutoState(beadsDir); got.LastExportSHA256 != "" {
+		t.Fatalf("fixture must be a legacy state without a digest, got %q", got.LastExportSHA256)
+	}
+
+	for run := 1; run <= 2; run++ {
+		stderr := captureStderr(t, func() {
+			if err := maybeAutoExport(context.Background(), false); err != nil {
+				t.Fatalf("run %d maybeAutoExport: %v", run, err)
+			}
+		})
+		if strings.Contains(stderr, "refusing to overwrite") {
+			t.Fatalf("run %d: legacy state must not trip the shrink guard: %q", run, stderr)
+		}
+		titles := loadIssueTitles(t, exportPath)
+		if titles["lg-2"] != "Two" {
+			t.Fatalf("run %d: new record lg-2 missing from export: %v", run, titles)
+		}
+		if !strings.Contains(readFile(t, exportPath), "private context") {
+			t.Fatalf("run %d: JSONL-only memory line was lost", run)
+		}
+	}
+	if fake.changedIssueIDsCalls == 0 {
+		t.Fatal("legacy state must take the incremental path, ChangedIssueIDs was never called")
+	}
+	if got := loadExportAutoState(beadsDir); got.LastExportSHA256 == "" {
+		t.Fatal("upgrade run did not record LastExportSHA256")
 	}
 }
 

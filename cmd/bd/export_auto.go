@@ -341,10 +341,13 @@ func exportFileSHA256(path string) (hash string, exists bool, err error) {
 //   - If LastExportSHA256 is present, the file must exist with that exact digest.
 //   - If LastExportSHA256 is absent and the prior export was empty (0 issues and
 //     0 memories), the file must still be absent.
-//   - If LastExportSHA256 is absent on a non-empty legacy state file, parity cannot
-//     be verified without re-exporting, so drifted is true (forcing one full
-//     export that records LastExportSHA256 and avoiding incremental patches over a
-//     potentially stale file).
+//   - If LastExportSHA256 is absent on a non-empty state file (written before the
+//     digest existed, or after a failed hash of the written file), there is no
+//     recorded digest to compare, and a missing digest is not evidence of drift.
+//     Neither matches nor drifted is reported, so the run takes the normal
+//     throttled, incremental-capable path, which keeps records the full export's
+//     shrink guard would refuse to overwrite, and records the digest when it
+//     finishes. The rewound-file protection starts from that export.
 func exportFileMatchesState(path string, state *exportAutoState) (matches bool, drifted bool) {
 	if state == nil || state.LastDoltCommit == "" {
 		return false, false
@@ -366,7 +369,7 @@ func exportFileMatchesState(path string, state *exportAutoState) (matches bool, 
 		return matches, !matches
 	}
 
-	return false, true
+	return false, false
 }
 
 // storeStateHash returns the hash used for auto-export change detection.
