@@ -165,6 +165,7 @@ var YamlOnlyKeys = map[string]bool{
 	"linear.oauth_client_secret": true,
 	"jira.api_token":             true,
 	"gitlab.token":               true,
+	"gitea.token":                true,
 	"ado.pat":                    true,
 	"notion.token":               true,
 }
@@ -303,6 +304,7 @@ var secretKeyEnvVarHints = map[string]string{ //nolint:gosec // Values are envir
 	// can export MINIMAX_API_KEY instead (same resolution chain).
 	"ai.api_key":     "ANTHROPIC_API_KEY",
 	"github.token":   "GITHUB_TOKEN",
+	"gitea.token":    "GITEA_TOKEN",
 	"linear.api_key": "LINEAR_API_KEY",
 	"notion.token":   "NOTION_TOKEN",
 }
