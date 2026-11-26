@@ -78,6 +78,9 @@ func TestEmbeddedSupersede(t *testing.T) {
 		if issue.ClosedAt == nil {
 			t.Error("expected supersede close to set closed_at")
 		}
+		if want := "superseded by " + newIssue.ID; issue.CloseReason != want {
+			t.Errorf("expected close_reason %q, got %q", want, issue.CloseReason)
+		}
 	})
 
 	// ===== Creates supersedes link =====
