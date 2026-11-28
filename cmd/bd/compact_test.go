@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -451,6 +452,28 @@ func TestRunCompactApplySnapshotsBeforeOverwrite(t *testing.T) {
 	want := []string{"get", "eligibility", "snapshot:1", "update", "apply", "comment"}
 	if !reflect.DeepEqual(stub.calls, want) {
 		t.Fatalf("store calls = %v, want %v", stub.calls, want)
+	}
+}
+
+// AC-3: a failed archive aborts before any write, leaving the original intact.
+func TestRunCompactApplySnapshotFailureKeepsOriginal(t *testing.T) {
+	stub := newCompactApplyStub(0)
+	stub.snapshotErr = errors.New("disk full")
+	setupCompactApplyGlobals(t, stub.issue.ID, "A short summary.", false)
+
+	var err error
+	stderr := captureStderr(t, func() {
+		err = runCompactApply(context.Background(), stub)
+	})
+	if err == nil {
+		t.Fatal("runCompactApply succeeded although SnapshotIssue failed")
+	}
+	if !strings.Contains(stderr, "failed to archive pre-compaction snapshot") {
+		t.Fatalf("stderr = %q, want it to name the archive failure", stderr)
+	}
+	want := []string{"get", "eligibility", "snapshot:1"}
+	if !reflect.DeepEqual(stub.calls, want) {
+		t.Fatalf("store calls = %v, want %v (no write after a failed archive)", stub.calls, want)
 	}
 }
 
