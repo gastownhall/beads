@@ -6579,6 +6579,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for it, so upgrade every bd that shares the workspace, or run `bd dolt stop`
   before going back to an older one.
 
+### Fixed
+
+- **`bd admin compact --apply` now archives a restorable snapshot.** The
+  agent-driven apply path (`bd admin compact --apply --id <id> --summary
+  <file>`) overwrote the issue's description, design, notes and acceptance
+  criteria without archiving a pre-compaction snapshot first, so
+  `bd restore <id> --apply` refused with "no archived snapshot" and the
+  compaction could not be undone with bd (the `--auto` path already archived
+  one). Apply now archives the original content immediately before the
+  overwrite, and a failed archive aborts before anything is changed.
+  Re-compacting an issue already compacted at the tier with `--force` keeps
+  the existing snapshot, so `bd restore --apply` still restores the original
+  rather than an earlier summary. (#8647, reported by @Gruffuss)
+
 ## [1.3.4] - 2026-11-04
 
 First stable release of the 1.3.4 patch line. It ships the same code as

@@ -690,6 +690,23 @@ func runCompactApply(ctx context.Context, store storage.DoltStorage) error {
 		}
 	}
 
+	// Archive the original content BEFORE the destructive overwrite, so the
+	// compaction is reversible (bd restore --apply reads this snapshot), as
+	// compact.Compactor.CompactTier1 does for --auto. If archiving fails, abort
+	// with the original content intact rather than lose it.
+	//
+	// --force skips the eligibility check, so it can re-compact an issue
+	// already compacted at this tier. Its content is then an earlier summary,
+	// not the original: archiving it would make it the newest snapshot, and
+	// bd restore --apply (which applies the newest snapshot and steps the level
+	// back to 0) would put the earlier summary back as if it were the original.
+	// Keep the existing snapshot as the restore point instead.
+	if issue.CompactionLevel < compactTier {
+		if err := store.SnapshotIssue(ctx, compactID, compactTier); err != nil {
+			return HandleError("failed to archive pre-compaction snapshot: %v", err)
+		}
+	}
+
 	// Apply compaction
 	actor := compactActor
 	if actor == "" {

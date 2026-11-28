@@ -5,10 +5,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -330,6 +333,135 @@ func TestCompactProgressBar(t *testing.T) {
 
 func ptrTime(t time.Time) *time.Time {
 	return &t
+}
+
+// compactApplyStoreStub records the store calls runCompactApply makes, in
+// order, so tests can pin the archive-before-overwrite contract without a
+// Dolt server (GH#8647). Any method not overridden panics on the nil embedded
+// interface, so a new store dependency of runCompactApply cannot slip in
+// unnoticed.
+type compactApplyStoreStub struct {
+	storage.DoltStorage
+	issue       *types.Issue
+	eligible    bool
+	reason      string
+	snapshotErr error
+	calls       []string
+}
+
+func (s *compactApplyStoreStub) GetIssue(_ context.Context, _ string) (*types.Issue, error) {
+	s.calls = append(s.calls, "get")
+	return s.issue, nil
+}
+
+func (s *compactApplyStoreStub) CheckEligibility(_ context.Context, _ string, _ int) (bool, string, error) {
+	s.calls = append(s.calls, "eligibility")
+	return s.eligible, s.reason, nil
+}
+
+func (s *compactApplyStoreStub) SnapshotIssue(_ context.Context, _ string, tier int) error {
+	s.calls = append(s.calls, fmt.Sprintf("snapshot:%d", tier))
+	return s.snapshotErr
+}
+
+func (s *compactApplyStoreStub) UpdateIssue(_ context.Context, _ string, _ map[string]interface{}, _ string) error {
+	s.calls = append(s.calls, "update")
+	return nil
+}
+
+func (s *compactApplyStoreStub) ApplyCompaction(_ context.Context, _ string, _, _, _ int, _ string) error {
+	s.calls = append(s.calls, "apply")
+	return nil
+}
+
+func (s *compactApplyStoreStub) AddComment(_ context.Context, _, _, _ string) error {
+	s.calls = append(s.calls, "comment")
+	return nil
+}
+
+// runCompactApplyOnStub points the compact globals at one stub run and
+// restores them afterwards, the same save/restore the Dolt-backed
+// compact_apply_snapshot_test.go does.
+func runCompactApplyOnStub(t *testing.T, stub *compactApplyStoreStub, id, summaryPath string, force bool) error {
+	t.Helper()
+	savedID, savedSummary, savedForce, savedTier, savedActor, savedJSON := compactID, compactSummary, compactForce, compactTier, compactActor, jsonOutput
+	t.Cleanup(func() {
+		compactID, compactSummary, compactForce, compactTier, compactActor, jsonOutput = savedID, savedSummary, savedForce, savedTier, savedActor, savedJSON
+	})
+	compactID, compactSummary, compactForce, compactTier, compactActor, jsonOutput = id, summaryPath, force, 1, "test", false
+	return runCompactApply(context.Background(), stub)
+}
+
+func stubApplyIssue(id string, level int) *types.Issue {
+	return &types.Issue{
+		ID:              id,
+		Title:           "Stub issue",
+		Description:     "A description long enough that a summary is shorter than it. " + strings.Repeat("detail ", 20),
+		Status:          types.StatusClosed,
+		Priority:        2,
+		IssueType:       types.TypeTask,
+		CreatedAt:       time.Now().Add(-60 * 24 * time.Hour),
+		ClosedAt:        ptrTime(time.Now().Add(-35 * 24 * time.Hour)),
+		CompactionLevel: level,
+	}
+}
+
+// TestRunCompactApplySnapshotsBeforeOverwrite pins GH#8647: the --apply path
+// must archive the original content (SnapshotIssue) after validation and
+// before the destructive UpdateIssue, like the --auto path's compactor.
+func TestRunCompactApplySnapshotsBeforeOverwrite(t *testing.T) {
+	summaryPath := filepath.Join(t.TempDir(), "summary.txt")
+	if err := os.WriteFile(summaryPath, []byte("Short summary."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := &compactApplyStoreStub{issue: stubApplyIssue("bd-stub-snap-1", 0), eligible: true}
+	if err := runCompactApplyOnStub(t, stub, stub.issue.ID, summaryPath, false); err != nil {
+		t.Fatalf("runCompactApply: %v", err)
+	}
+	want := "get eligibility snapshot:1 update apply comment"
+	if got := strings.Join(stub.calls, " "); got != want {
+		t.Fatalf("store calls = %q, want %q: the snapshot must be archived before the overwrite", got, want)
+	}
+}
+
+// TestRunCompactApplyRefusalArchivesNothing pins the placement: a run refused
+// by validation archives nothing and touches no content.
+func TestRunCompactApplyRefusalArchivesNothing(t *testing.T) {
+	long := stubApplyIssue("bd-stub-refuse-1", 0).Description
+	for _, tc := range []struct {
+		name        string
+		eligible    bool
+		reason      string
+		summary     string
+		pathMissing bool
+	}{
+		{name: "ineligible without force", eligible: false, reason: "already compacted at tier 1 or higher", summary: "Short summary."},
+		{name: "summary not shorter", eligible: true, summary: long},
+		{name: "unreadable summary file", eligible: true, pathMissing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summaryPath := filepath.Join(t.TempDir(), "summary.txt")
+			if !tc.pathMissing {
+				if err := os.WriteFile(summaryPath, []byte(tc.summary), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stub := &compactApplyStoreStub{issue: stubApplyIssue("bd-stub-refuse-1", 0), eligible: tc.eligible, reason: tc.reason}
+			var runErr error
+			captureStderr(t, func() { runErr = runCompactApplyOnStub(t, stub, stub.issue.ID, summaryPath, false) })
+			if runErr == nil {
+				t.Fatalf("refused run succeeded: calls %v", stub.calls)
+			}
+			if code, ok := exitCodeFromError(runErr); !ok || code != 1 {
+				t.Fatalf("refusal exit code = %d, recognized %v; error %v", code, ok, runErr)
+			}
+			for _, call := range stub.calls {
+				if call == "snapshot:1" || call == "update" {
+					t.Fatalf("refused run archived or overwrote content: calls %v", stub.calls)
+				}
+			}
+		})
+	}
 }
 
 func TestCompactInitCommand(t *testing.T) {
