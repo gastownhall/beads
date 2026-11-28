@@ -141,9 +141,16 @@ type SweepRequest struct {
 	// hooked) plus every configured custom status whose category is not
 	// "done", with the same REQUIRED read of the custom statuses.
 	//
-	// Unlike ProtectReferenced it is a stored-edge lookup, not a text scan, so
-	// it costs one read of the edges pointing at the candidates and one of
-	// their sources. `bd purge` and `bd prune` always ask for it.
+	// THE CHAIN counts, not only the direct edge. A dependent that is not
+	// live is followed to its own dependents, whether or not the sweep
+	// selected it, so a closed epic is kept while an open bead sits anywhere
+	// under it: a closed sub-epic that the pattern or the cutoff left out
+	// does not hide its open child from the epic above.
+	//
+	// Unlike ProtectReferenced it is a stored-edge lookup, not a text scan. It
+	// costs one read of the edges pointing at the candidates and one of their
+	// sources, and one more of each for every level of closed dependents
+	// under them. `bd purge` and `bd prune` always ask for it.
 	ProtectLiveDependents bool
 	// Limit, when positive, caps how many rows ONE sweep deletes, taking the
 	// OLDEST-CLOSED first (closed_at ascending, then id). The rest are left
