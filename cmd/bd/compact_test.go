@@ -497,6 +497,26 @@ func TestRunCompactApplySnapshotFailureKeepsOriginal(t *testing.T) {
 	}
 }
 
+// TestRunCompactApplyForceRecompactKeepsOriginalSnapshot pins the --force
+// guard of GH#8647: re-compacting an issue already at this tier must NOT
+// archive a second snapshot. Its content is an earlier summary, not the
+// original, and bd restore --apply applies the newest snapshot, so archiving
+// it would put the earlier summary back as if it were the original.
+func TestRunCompactApplyForceRecompactKeepsOriginalSnapshot(t *testing.T) {
+	summaryPath := filepath.Join(t.TempDir(), "summary.txt")
+	if err := os.WriteFile(summaryPath, []byte("Second summary, different text."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := &compactApplyStoreStub{issue: stubApplyIssue("bd-stub-recompact-1", 1)}
+	if err := runCompactApplyOnStub(t, stub, stub.issue.ID, summaryPath, true); err != nil {
+		t.Fatalf("runCompactApply: %v", err)
+	}
+	want := "get update apply comment"
+	if got := strings.Join(stub.calls, " "); got != want {
+		t.Fatalf("store calls = %q, want %q: a forced re-compaction at the same tier must keep the existing snapshot as the restore point", got, want)
+	}
+}
+
 func TestCompactInitCommand(t *testing.T) {
 	if compactCmd == nil {
 		t.Fatal("compactCmd should be initialized")
