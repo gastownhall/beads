@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -26,28 +25,16 @@ type missingEmbeddedDatabaseError struct{ msg string }
 
 func (e *missingEmbeddedDatabaseError) Error() string { return e.msg }
 
-// embeddedDatabaseBehindSymlink reports whether beadsDir holds an embedded
-// database that is reached through a symbolic link: the embeddeddolt
-// directory, a database directory under it, or its .dolt marker. It is asked
-// only after embeddeddolt.HasRepository, which follows no link, found none.
-// Like that probe it looks for a .dolt directory with at least one entry and
-// reads nothing inside it.
-func embeddedDatabaseBehindSymlink(beadsDir string) bool {
-	root := filepath.Join(beadsDir, "embeddeddolt")
-	databases, err := os.ReadDir(root)
-	if err != nil {
-		return false
+// noDatabaseInWorkspaceError is how ensureStoreActive reports that refusal for
+// its own workspace, beadsDir, naming one remedy: bd bootstrap, which sets up
+// a workspace's database. When BEADS_DIR names the project root of an
+// initialized workspace instead of its .beads (GH#7034), where bd bootstrap
+// and bd init both refuse, it names the directory that was meant instead.
+func noDatabaseInWorkspaceError(beadsDir string) error {
+	if note := beadsDirAtProjectRootNote(os.Getenv("BEADS_DIR")); note != "" {
+		return fmt.Errorf("%w: %s holds no database\n%s", ErrNoBeadsDatabase, remedy.PrintedValue(beadsDir), note)
 	}
-	for _, database := range databases {
-		marker := filepath.Join(root, database.Name(), ".dolt")
-		if info, err := os.Stat(marker); err != nil || !info.IsDir() {
-			continue
-		}
-		if entries, err := os.ReadDir(marker); err == nil && len(entries) > 0 {
-			return true
-		}
-	}
-	return false
+	return fmt.Errorf("%w: %s holds no database (run 'bd bootstrap' to set one up)", ErrNoBeadsDatabase, remedy.PrintedValue(beadsDir))
 }
 
 // ensureDirectMode makes sure the CLI is operating in direct-storage mode.
@@ -82,29 +69,26 @@ func ensureStoreActiveWithContext(ctx context.Context) error {
 
 	// Use the factory to open the appropriate backend based on metadata.json
 	// configuration and build tags. It opens the database the workspace
-	// holds and creates none where the workspace holds no database. The
-	// commands that get here with no store active are the ones the root
-	// pre-run opens nothing for: bd prime, bd config show, and bd doctor
-	// --check=conventions and --check=pollution.
+	// holds, through the symbolic links the engine follows, and creates none
+	// where the workspace holds no database. The commands that get here with
+	// no store active are the ones the root pre-run opens nothing for: bd
+	// prime, bd config show, and bd doctor --check=conventions and
+	// --check=pollution.
 	// None of them is meant to create a workspace's database. One created
 	// for them is an empty one: in a clone that is not bootstrapped yet it
 	// sits where the real one belongs, and when BEADS_DIR names a project
 	// root by mistake (GH#7034) it lands in the project root, where a later
 	// command under the same mistake finds it as the workspace. Creating a
 	// database is the job of bd init and bd bootstrap.
+	//
+	// Only a store the factory read and found empty is "no database"; one it
+	// could not read failed to open, so bd prime prints its storage
+	// unavailable banner for it (gh#5877), as every other command reports it.
 	store, err := newExistingDoltStoreFromConfig(ctx, beadsDir)
-	var missing *missingEmbeddedDatabaseError
-	if errors.As(err, &missing) && embeddedDatabaseBehindSymlink(beadsDir) {
-		// The refusal's probe (embeddeddolt.HasRepository) does not follow
-		// symbolic links, and the root pre-run does: a workspace whose
-		// embeddeddolt directory is a link to another disk opens for every
-		// other command. A database is there, so open it as before.
-		store, err = newDoltStoreFromConfig(ctx, beadsDir)
-	}
 	if err != nil {
+		var missing *missingEmbeddedDatabaseError
 		if errors.As(err, &missing) {
-			return fmt.Errorf("%w: %s holds no database (run 'bd bootstrap' to set one up).\nHint: %s",
-				ErrNoBeadsDatabase, remedy.PrintedValue(beadsDir), diagHint())
+			return noDatabaseInWorkspaceError(beadsDir)
 		}
 		return fmt.Errorf("%w\nHint: %s", openStoreError(backendNameForErrorFraming(beadsDir), err), diagHint())
 	}

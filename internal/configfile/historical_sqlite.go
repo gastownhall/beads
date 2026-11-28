@@ -1,8 +1,10 @@
 package configfile
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +127,65 @@ func EmbeddedDoltDatabases(beadsDir string) []string {
 		}
 	}
 	return databases
+}
+
+// ProbeEmbeddedDoltRepository reports whether beadsDir holds an embedded Dolt
+// repository the engine serves, for an open that must not create one. It is
+// HasEmbeddedDoltRepository's .dolt marker probe with the engine's view of
+// symbolic links: it follows a link at embeddeddolt itself and at a
+// database's .dolt marker, and skips a database directory that is a link, as
+// the engine's data-directory scan lists entries without following links.
+// embeddeddolt.ProbeRepository forwards to it.
+//
+// Unlike HasEmbeddedDoltRepository it tells "none here" from "could not
+// look". It returns false with a nil error only when nothing exists at
+// embeddeddolt, or when it read every directory there and none holds a .dolt
+// directory with an entry. Any other failure to read is the error: permission
+// denied, an I/O error, a dangling link at embeddeddolt or at a database's
+// .dolt marker, or embeddeddolt not a directory. So a store that exists but
+// cannot be read is never taken for one that does not. A database found
+// counts even when another entry could not be read.
+func ProbeEmbeddedDoltRepository(beadsDir string) (bool, error) {
+	root := filepath.Join(beadsDir, "embeddeddolt")
+	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false, err
+	}
+	var unreadable error
+	for _, database := range entries {
+		if !database.IsDir() {
+			continue
+		}
+		marker := filepath.Join(root, database.Name(), ".dolt")
+		info, err := os.Stat(marker)
+		if err == nil && info.IsDir() {
+			var markerEntries []os.DirEntry
+			markerEntries, err = os.ReadDir(marker)
+			if err == nil && len(markerEntries) > 0 {
+				return true, nil
+			}
+		}
+		if err != nil && unreadable == nil && !embeddedDoltMarkerAbsent(marker, err) {
+			unreadable = err
+		}
+	}
+	return false, unreadable
+}
+
+// embeddedDoltMarkerAbsent reports whether err, from following the .dolt
+// marker at marker, means there is no marker: nothing at all at that path. A
+// marker that is a symbolic link to nothing (linked to a disk that is not
+// mounted) also fails to follow with fs.ErrNotExist, but it is there and
+// could not be read.
+func embeddedDoltMarkerAbsent(marker string, err error) bool {
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	_, lerr := os.Lstat(marker)
+	return errors.Is(lerr, fs.ErrNotExist)
 }
 
 // configuredHistoricalSQLiteWorkspace classifies a metadata-backed workspace

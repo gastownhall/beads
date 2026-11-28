@@ -179,11 +179,14 @@ func newDoltStoreFromConfig(ctx context.Context, beadsDir string) (storage.DoltS
 // one there. The routed open runs before the lookup it serves, so a created
 // database would outlive an id that misses, and `bd bootstrap` would then take
 // the empty database for the real one and skip the clone from sync.remote. The
-// probe is embeddeddolt.HasRepository, the adapter's own marker check. A
-// server-mode open already refuses a missing database: it does not set
-// CreateIfMissing. The lazy open of the workspace's own store
-// (ensureStoreActiveWithContext) uses it for the same reason: the commands
-// that open late are not the ones that create a database.
+// check is refuseMissingEmbeddedDatabase, on embeddeddolt.ProbeRepository, the
+// adapter's own marker probe. That probe follows the symbolic links the engine
+// follows, so a workspace whose embeddeddolt directory is a link opens here as
+// it does for the root pre-run, and a store it cannot read fails to open
+// instead of counting as no database. A server-mode open already refuses a
+// missing database: it does not set CreateIfMissing. The lazy open of the
+// workspace's own store (ensureStoreActiveWithContext) uses it for the same
+// reason: the commands that open late are not the ones that create a database.
 func newExistingDoltStoreFromConfig(ctx context.Context, beadsDir string) (storage.DoltStorage, error) {
 	return openDoltStoreFromConfig(ctx, beadsDir, true)
 }
@@ -204,8 +207,10 @@ func openDoltStoreFromConfig(ctx context.Context, beadsDir string, requireExisti
 	// refused open writes nothing. Without metadata Load writes nothing
 	// either, so that case, and unloadable metadata, are left to the check
 	// after Load.
-	if requireExisting && discovered != nil && selectsEmbeddedStore(beadsDir, discovered) && !embeddeddolt.HasRepository(beadsDir) {
-		return nil, errNoRoutedEmbeddedDatabase(beadsDir)
+	if requireExisting && discovered != nil && selectsEmbeddedStore(beadsDir, discovered) {
+		if err := refuseMissingEmbeddedDatabase(beadsDir); err != nil {
+			return nil, err
+		}
 	}
 	cfg, err := configfile.Load(beadsDir)
 	if err != nil {
@@ -235,8 +240,10 @@ func openDoltStoreFromConfig(ctx context.Context, beadsDir string, requireExisti
 	}
 	// Refuse before the sanitize migration below, which renames the legacy
 	// directory and rewrites metadata.json: a refused open writes nothing.
-	if requireExisting && !embeddeddolt.HasRepository(beadsDir) {
-		return nil, errNoRoutedEmbeddedDatabase(beadsDir)
+	if requireExisting {
+		if err := refuseMissingEmbeddedDatabase(beadsDir); err != nil {
+			return nil, err
+		}
 	}
 	database, err := embeddedDatabaseFromConfig(beadsDir, cfg, metadataAbsent)
 	if err != nil {
@@ -264,6 +271,22 @@ func embeddedDatabaseFromConfig(beadsDir string, cfg *configfile.Config, metadat
 		return "", err
 	}
 	return selection.Database, nil
+}
+
+// refuseMissingEmbeddedDatabase is newExistingDoltStoreFromConfig's check that
+// the embedded workspace beadsDir holds a database: errNoRoutedEmbeddedDatabase
+// when embeddeddolt.ProbeRepository read the store and found none, and the
+// probe's error when it could not read it, so an unreadable store is reported
+// as one that failed to open and never as one that holds no database.
+func refuseMissingEmbeddedDatabase(beadsDir string) error {
+	found, err := embeddeddolt.ProbeRepository(beadsDir)
+	if err != nil {
+		return fmt.Errorf("embeddeddolt: %w", remedy.PrintedError(err))
+	}
+	if !found {
+		return errNoRoutedEmbeddedDatabase(beadsDir)
+	}
+	return nil
 }
 
 // errNoRoutedEmbeddedDatabase refuses a routed write to beadsDir, an embedded
