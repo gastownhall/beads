@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -461,6 +462,38 @@ func TestRunCompactApplyRefusalArchivesNothing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunCompactApplySnapshotFailureKeepsOriginal pins the abort semantics of
+// GH#8647: when archiving the pre-compaction snapshot fails, --apply exits
+// non-zero with the archive error and none of the destructive follow-ups
+// (UpdateIssue, ApplyCompaction, AddComment) run, so the original content is
+// unchanged.
+func TestRunCompactApplySnapshotFailureKeepsOriginal(t *testing.T) {
+	summaryPath := filepath.Join(t.TempDir(), "summary.txt")
+	if err := os.WriteFile(summaryPath, []byte("Short summary."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := &compactApplyStoreStub{
+		issue:       stubApplyIssue("bd-stub-snapfail-1", 0),
+		eligible:    true,
+		snapshotErr: errors.New("disk full"),
+	}
+	var runErr error
+	stderr := captureStderr(t, func() { runErr = runCompactApplyOnStub(t, stub, stub.issue.ID, summaryPath, false) })
+	if runErr == nil {
+		t.Fatal("runCompactApply succeeded despite SnapshotIssue failing")
+	}
+	if code, ok := exitCodeFromError(runErr); !ok || code != 1 {
+		t.Fatalf("exit code = %d, recognized %v; error %v", code, ok, runErr)
+	}
+	if !strings.Contains(stderr, "failed to archive pre-compaction snapshot") {
+		t.Fatalf("stderr does not name the failed archive: %q", stderr)
+	}
+	want := "get eligibility snapshot:1"
+	if got := strings.Join(stub.calls, " "); got != want {
+		t.Fatalf("store calls = %q, want %q: the overwrite, its bookkeeping and the event comment must not run", got, want)
 	}
 }
 
