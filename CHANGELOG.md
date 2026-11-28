@@ -1616,7 +1616,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `protect_referenced` does, and `protect_live_dependents: false` buys the
   unprotected sweep. The Go client sends the member, a `false` included, to
   every server that advertises `issues.sweep.liveDependents`, so a caller of
-  the Sweeper role that asks for no protection still gets none.
+  the Sweeper role that asks for no protection still gets none. A server
+  that advertises the token but predates this release, as 1.4.0-rc.1
+  through 1.4.0-rc.4 do, still reads an absent member as `false`. No
+  capability tells the two defaults apart, only `bd_version`, so a raw
+  caller that depends on either answer sends the member. The `bd prune` of
+  those release candidates does not ask for the protection (see Changed)
+  and leaves the member out, so on a `bd connect` workspace whose `bd serve`
+  has this change it now gets the protected sweep, as the current `bd prune`
+  does, and reports the held-back count as `live_dependent_skipped` in
+  `--json`. `bd purge` already sent `true`.
 
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its

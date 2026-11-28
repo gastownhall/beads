@@ -10104,10 +10104,12 @@ components:
             flag that turns it off, so a caller that omits the member must not
             delete the closed parent of an open bead that neither command
             deletes. Sending `protect_live_dependents: false` buys the
-            unprotected sweep. A server that advertises the token and predates
-            this default (the 1.4.0 release candidates) reads an absent member
-            as `false`, and no token tells the two apart, so a caller that
-            depends on either answer sends the member.
+            unprotected sweep. Not every server that advertises the token has
+            this default: 1.4.0-rc.1 through 1.4.0-rc.4, and any later release
+            cut without this change, read an absent member as `false`. No
+            capability tells the two apart (only `bd_version` does, as for any
+            behavioral change tied to a release), so a caller that depends on
+            either answer sends the member.
         limit:
           type: integer
           format: int64
