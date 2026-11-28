@@ -161,7 +161,16 @@ func classifyLegacyDoltWorkspace(beadsDir string, cfg *configfile.Config, modes 
 			// command over an advisory, gitignored file. A genuinely absent
 			// witness is not present and still refuses below, preserving the
 			// pre-1.0 guard invariant.
-			warnUnreadableVersionWitness(beadsDir, version)
+			//
+			// A Homebrew --HEAD stamp (HEAD-<shortsha>) is admitted here like
+			// any other unreadable witness, but without the warning: bd writes
+			// the same stamp back on every run, so the warning repeated on
+			// every command with a 'bd doctor' remedy that cannot clear it
+			// (GH#5603). Only the warning is skipped; what this arm admits,
+			// and the refusals elsewhere, are unchanged for that stamp.
+			if !doctor.IsBrewHeadVersion(version) {
+				warnUnreadableVersionWitness(beadsDir, version)
+			}
 			return nil
 		}
 		return legacyUpgradeRefusal("legacy Dolt server workspace")
@@ -334,19 +343,11 @@ const (
 // ("1.1.0"), a release candidate ("v1.2.0-rc.1"), a build carrying metadata,
 // or a Go pseudo-version ("v1.1.1-0.20260805093327-bf97b73749ac"). All of
 // those are valid semantic versions, so the era comes from a semver parse
-// rather than from counting dots. The one non-semver shape a current build
-// stamps is a Homebrew --HEAD stamp ("HEAD-f925f3f"), read as current.
+// rather than from counting dots.
 func classifyVersionWitness(version string) witnessEra {
 	version = strings.TrimSpace(version)
 	if version == "" {
 		return witnessEraUnknown
-	}
-	// Only a current-era binary built from the homebrew-core formula stamps
-	// HEAD-<shortsha>: no pre-1.0 channel had a head spec. bd rewrites the
-	// same stamp on every run, so reading it as unknown warned on every
-	// command with a remedy that writes it back (GH#5603).
-	if doctor.IsBrewHeadVersion(version) {
-		return witnessEraCurrent
 	}
 	if canonical := "v" + strings.TrimPrefix(version, "v"); semver.IsValid(canonical) {
 		if semver.Major(canonical) == "v0" {

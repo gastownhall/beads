@@ -42,11 +42,6 @@ func TestClassifyVersionWitness(t *testing.T) {
 		{name: "prerelease and build metadata", version: "v2.0.0-beta.1+darwin.arm64", want: witnessEraCurrent},
 		{name: "major only", version: "v3", want: witnessEraCurrent},
 		{name: "surrounding whitespace", version: "  1.1.0\n", want: witnessEraCurrent},
-		// A Homebrew --HEAD build stamps its own shape, not semver (GH#5603).
-		{name: "brew head stamp", version: "HEAD-f925f3f", want: witnessEraCurrent},
-		{name: "bare brew head stamp", version: "HEAD", want: witnessEraCurrent},
-		{name: "brew head stamp with revision", version: "HEAD-f925f3f_1", want: witnessEraCurrent},
-		{name: "brew head stamp with newline", version: "HEAD-f925f3f\n", want: witnessEraCurrent},
 
 		{name: "historical server release", version: "0.62.0", want: witnessEraLegacy},
 		{name: "historical v-prefixed release", version: "v0.9.1", want: witnessEraLegacy},
@@ -58,6 +53,12 @@ func TestClassifyVersionWitness(t *testing.T) {
 		{name: "whitespace only", version: "   ", want: witnessEraUnknown},
 		{name: "genuine garbage", version: "not-a-version", want: witnessEraUnknown},
 		{name: "truncated binary noise", version: "\x00\x01\x02", want: witnessEraUnknown},
+		// A Homebrew --HEAD stamp is not a release and names no era: a pre-1.0
+		// --HEAD build could have written it too, so it stays unknown (GH#5603).
+		{name: "brew head stamp", version: "HEAD-f925f3f", want: witnessEraUnknown},
+		{name: "bare brew head stamp", version: "HEAD", want: witnessEraUnknown},
+		{name: "brew head stamp with revision", version: "HEAD-f925f3f_1", want: witnessEraUnknown},
+		{name: "brew head stamp with newline", version: "HEAD-f925f3f\n", want: witnessEraUnknown},
 		{name: "brew head lookalike dirty", version: "HEAD-f925f3f-dirty", want: witnessEraUnknown},
 		{name: "brew head lookalike non-hex", version: "HEAD-zzzzzzz", want: witnessEraUnknown},
 		{name: "brew head lookalike lowercase", version: "head", want: witnessEraUnknown},
@@ -281,7 +282,8 @@ func TestLegacyUpgradeGuardWarnsInsteadOfRefusingUnreadableWitness(t *testing.T)
 // order — guard, then trackBdVersion — to show the warning is one-shot: the
 // admitted command rewrites the witness with this binary's own version, so the
 // next command reads it cleanly. A Homebrew --HEAD stamp, which bd rewrites
-// identically every run, is read as current and never warns (GH#5603).
+// identically every run, is admitted in server mode without the warning
+// (GH#5603).
 func TestLegacyUpgradeGuardWarningIsSelfHealing(t *testing.T) {
 	pinLegacyUpgradeGuardEnv(t)
 	warnings := captureLegacyUpgradeWarnings(t)
@@ -330,49 +332,72 @@ func TestLegacyUpgradeGuardAdmitsBrewHeadStamp(t *testing.T) {
 	}
 }
 
-// TestLegacyUpgradeGuardBrewHeadStampMatchesReleaseWitness is the identity
-// invariant of the reclassification: in server and embedded mode alike, the
-// guard's outcome for a brew --HEAD stamp (error and warning bytes) equals its
-// outcome for a 1.x release witness, and the guard leaves the witness file's
-// hash unchanged.
+// brewHeadGuardOutcome runs the guard over a workspace write lays down with
+// witness and returns its error and warning text with the temp dir masked. It
+// fails the test if the guard changed the witness file.
+func brewHeadGuardOutcome(t *testing.T, write func(*testing.T, string) string, witness string) (errText, warning string) {
+	t.Helper()
+	warnings := captureLegacyUpgradeWarnings(t)
+	beadsDir := write(t, witness)
+	path := filepath.Join(beadsDir, localVersionFile)
+	hashBefore := witnessFileHash(t, path)
+	err := guardLegacyUpgradeWorkspace(beadsDir)
+	if hashAfter := witnessFileHash(t, path); hashAfter != hashBefore {
+		t.Fatalf("guard rewrote the %q witness: hash %s, want %s", witness, hashAfter, hashBefore)
+	}
+	// Each run has its own temp dir; compare outcomes with it masked.
+	if err != nil {
+		if !isLegacyUpgradeRefusal(err) {
+			t.Fatalf("guard(%q) = %v, want nil or a legacy upgrade refusal", witness, err)
+		}
+		errText = strings.ReplaceAll(err.Error(), beadsDir, "<beads>")
+	}
+	return errText, strings.ReplaceAll(warnings.String(), beadsDir, "<beads>")
+}
+
+// TestLegacyUpgradeGuardBrewHeadStampMatchesReleaseWitness pins the server
+// half of GH#5603: in server mode the guard's outcome for a brew --HEAD stamp
+// (error and warning bytes) equals its outcome for a 1.x release witness, and
+// the guard leaves the witness file's hash unchanged.
 func TestLegacyUpgradeGuardBrewHeadStampMatchesReleaseWitness(t *testing.T) {
 	pinLegacyUpgradeGuardEnv(t)
-	type outcome struct{ err, warning string }
-	guard := func(t *testing.T, write func(*testing.T, string) string, witness string) outcome {
-		t.Helper()
-		warnings := captureLegacyUpgradeWarnings(t)
-		beadsDir := write(t, witness)
-		path := filepath.Join(beadsDir, localVersionFile)
-		hashBefore := witnessFileHash(t, path)
-		err := guardLegacyUpgradeWorkspace(beadsDir)
-		if hashAfter := witnessFileHash(t, path); hashAfter != hashBefore {
-			t.Fatalf("guard rewrote the %q witness: hash %s, want %s", witness, hashAfter, hashBefore)
-		}
-		// Each run has its own temp dir; compare outcomes with it masked.
-		got := outcome{warning: strings.ReplaceAll(warnings.String(), beadsDir, "<beads>")}
-		if err != nil {
-			got.err = strings.ReplaceAll(err.Error(), beadsDir, "<beads>")
-		}
-		return got
+	releaseErr, releaseWarning := brewHeadGuardOutcome(t, writeSelectedServerWorkspace, "1.1.0")
+	if releaseErr != "" || releaseWarning != "" {
+		t.Fatalf("release witness outcome = (%q, %q), want admitted without a warning", releaseErr, releaseWarning)
 	}
-	modes := []struct {
-		name  string
-		write func(*testing.T, string) string
-	}{
-		{name: "server", write: writeSelectedServerWorkspace},
-		{name: "embedded", write: func(t *testing.T, witness string) string {
-			return writeDoltRootWorkspace(t, `{"backend":"dolt"}`, "", witness)
-		}},
-	}
-	for _, mode := range modes {
-		t.Run(mode.name, func(t *testing.T) {
-			release := guard(t, mode.write, "1.1.0")
-			if mode.name == "server" && release != (outcome{}) {
-				t.Fatalf("release witness outcome = %+v, want admitted without a warning", release)
+	for _, stamp := range []string{"HEAD-f925f3f", "HEAD"} {
+		t.Run(stamp, func(t *testing.T) {
+			if errText, warning := brewHeadGuardOutcome(t, writeSelectedServerWorkspace, stamp); errText != "" || warning != "" {
+				t.Fatalf("brew --HEAD outcome = (%q, %q), want the release witness outcome (admitted, no warning)", errText, warning)
 			}
-			// Identity: the stamp is indistinguishable from a release witness.
-			if head := guard(t, mode.write, "HEAD-f925f3f"); head != release {
-				t.Fatalf("brew --HEAD outcome = %+v, want the release witness outcome %+v", head, release)
+		})
+	}
+}
+
+// TestLegacyUpgradeGuardRefusesBrewHeadStampInEmbeddedLegacyRoot keeps the
+// embedded refusal: a pre-1.0 Homebrew --HEAD build could have left a
+// HEAD-<sha> witness beside an embedded .beads/dolt root, so the stamp is no
+// evidence of a current workspace there. The guard refuses it with the same
+// refusal it gives any other unreadable witness, warns nothing, and leaves the
+// witness file unchanged.
+func TestLegacyUpgradeGuardRefusesBrewHeadStampInEmbeddedLegacyRoot(t *testing.T) {
+	pinLegacyUpgradeGuardEnv(t)
+	embedded := func(t *testing.T, witness string) string {
+		return writeDoltRootWorkspace(t, `{"backend":"dolt"}`, "", witness)
+	}
+	unreadableErr, unreadableWarning := brewHeadGuardOutcome(t, embedded, "not-a-version")
+	if unreadableErr == "" || unreadableWarning != "" {
+		t.Fatalf("unreadable witness outcome = (%q, %q), want a refusal without a warning", unreadableErr, unreadableWarning)
+	}
+	for _, stamp := range []string{"HEAD-f925f3f", "HEAD"} {
+		t.Run(stamp, func(t *testing.T) {
+			errText, warning := brewHeadGuardOutcome(t, embedded, stamp)
+			if errText == "" {
+				t.Fatalf("guard admitted an embedded legacy Dolt root with witness %q, want the export/import refusal", stamp)
+			}
+			if errText != unreadableErr || warning != unreadableWarning {
+				t.Fatalf("brew --HEAD outcome = (%q, %q), want the unreadable witness outcome (%q, %q)",
+					errText, warning, unreadableErr, unreadableWarning)
 			}
 		})
 	}
@@ -425,7 +450,6 @@ func TestVersionWitnessRoundTrip(t *testing.T) {
 		"1.2.0+build.5",
 		"v1.1.1-0.20260805093327-bf97b73749ac",
 		"v2.0.0-beta.1+darwin.arm64",
-		"HEAD-f925f3f", // a Homebrew --HEAD build (GH#5603)
 	}
 
 	for _, version := range versions {
