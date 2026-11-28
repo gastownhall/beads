@@ -703,6 +703,14 @@ func runCompactApply(ctx context.Context, store storage.DoltStorage) error {
 		"acceptance_criteria": "",
 	}
 
+	// Archive the original content BEFORE the destructive overwrite, so the
+	// compaction is reversible (bd restore --apply reads this snapshot), as
+	// compact.Compactor.CompactTier1 does for --auto. If archiving fails, abort
+	// with the original content intact rather than lose it.
+	if err := store.SnapshotIssue(ctx, compactID, compactTier); err != nil {
+		return HandleError("failed to archive pre-compaction snapshot: %v", err)
+	}
+
 	if err := store.UpdateIssue(ctx, compactID, updates, actor); err != nil {
 		return HandleError("failed to update issue: %v", err)
 	}
