@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,27 +37,7 @@ func TestCompactApplyArchivesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summaryPath := filepath.Join(tmpDir, "summary.txt")
-	if err := os.WriteFile(summaryPath, []byte("A short summary."), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	saved := []any{compactID, compactSummary, compactForce, compactTier, compactActor, jsonOutput}
-	t.Cleanup(func() {
-		compactID = saved[0].(string)
-		compactSummary = saved[1].(string)
-		compactForce = saved[2].(bool)
-		compactTier = saved[3].(int)
-		compactActor = saved[4].(string)
-		jsonOutput = saved[5].(bool)
-	})
-	compactID = issue.ID
-	compactSummary = summaryPath
-	compactForce = true
-	compactTier = 1
-	compactActor = "test"
-	jsonOutput = true
-
+	setupCompactApplyGlobals(t, issue.ID, "A short summary.", true)
 	if err := runCompactApply(ctx, s); err != nil {
 		t.Fatalf("runCompactApply: %v", err)
 	}
@@ -104,7 +83,7 @@ func TestCompactApplyRestoreRoundTrip(t *testing.T) {
 		store, rootCtx, restoreApply = savedStore, savedRootCtx, savedRestoreApply
 	})
 
-	seed := func(t *testing.T, id string) *types.Issue {
+	seed := func(t *testing.T, id string, edits ...func(*types.Issue)) *types.Issue {
 		t.Helper()
 		issue := &types.Issue{
 			ID:                 id,
@@ -119,10 +98,23 @@ func TestCompactApplyRestoreRoundTrip(t *testing.T) {
 			CreatedAt:          time.Now().Add(-60 * 24 * time.Hour),
 			ClosedAt:           ptrTime(time.Now().Add(-35 * 24 * time.Hour)),
 		}
+		for _, edit := range edits {
+			edit(issue)
+		}
 		if err := s.CreateIssue(ctx, issue, "test"); err != nil {
 			t.Fatal(err)
 		}
 		return issue
+	}
+
+	countSnapshots := func(t *testing.T, id string) int {
+		t.Helper()
+		var n int
+		if err := s.UnderlyingDB().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM compaction_snapshots WHERE issue_id = ?", id).Scan(&n); err != nil {
+			t.Fatalf("count snapshots: %v", err)
+		}
+		return n
 	}
 
 	apply := func(t *testing.T, id, summary string, force bool) {
@@ -168,14 +160,55 @@ func TestCompactApplyRestoreRoundTrip(t *testing.T) {
 		apply(t, original.ID, "First summary.", false)
 		apply(t, original.ID, "Second, different summary.", true)
 
-		var n int
-		if err := s.UnderlyingDB().QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM compaction_snapshots WHERE issue_id = ?", original.ID).Scan(&n); err != nil {
-			t.Fatalf("count snapshots: %v", err)
-		}
-		if n != 1 {
+		if n := countSnapshots(t, original.ID); n != 1 {
 			t.Fatalf("compaction_snapshots rows for %s = %d, want 1 (the original only)", original.ID, n)
 		}
 		restoreAndCheck(t, s, original)
+	})
+
+	// The archive is the JSON of the title and the four text fields.
+	// compaction_snapshots.snapshot_json is a BLOB (65,535 bytes) while the
+	// issue text columns are LONGTEXT, so until #8054 widens the column the
+	// archive of an issue this large does not fit: compact --apply must then
+	// refuse and leave the issue as it was. Once the column holds it, the
+	// issue must round-trip like any other. Either way restore can undo every
+	// compaction: an archive made best-effort would compact this issue with
+	// no snapshot and fail here.
+	t.Run("oversized issue is refused unchanged or round-trips", func(t *testing.T) {
+		original := seed(t, "test-apply-rt-3", func(issue *types.Issue) {
+			issue.Description = strings.Repeat("0123456789abcdef\n", 4200) // 71,400 bytes; 75,600 as JSON
+		})
+		setupCompactApplyGlobals(t, original.ID, "A short summary.", false)
+
+		var err error
+		stderr := captureStderr(t, func() { err = runCompactApply(ctx, s) })
+		if err == nil {
+			if n := countSnapshots(t, original.ID); n != 1 {
+				t.Fatalf("compact --apply compacted %s with %d snapshot rows, want 1", original.ID, n)
+			}
+			restoreAndCheck(t, s, original)
+			t.Logf("%s (%d-byte description) was archived, compacted and restored", original.ID, len(original.Description))
+			return
+		}
+
+		if code, ok := exitCodeFromError(err); !ok || code != 1 {
+			t.Fatalf("exit code = %d, recognized %v; error %v", code, ok, err)
+		}
+		if !strings.Contains(stderr, "failed to archive pre-compaction snapshot") {
+			t.Fatalf("stderr = %.200q, want it to name the archive failure", stderr)
+		}
+		got, err := s.GetIssue(ctx, original.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.CompactionLevel != 0 || got.Description != original.Description || got.Design != original.Design ||
+			got.Notes != original.Notes || got.AcceptanceCriteria != original.AcceptanceCriteria {
+			t.Fatalf("a refused compact --apply changed %s: level %d, description %d bytes (want 0, %d bytes)",
+				original.ID, got.CompactionLevel, len(got.Description), len(original.Description))
+		}
+		if n := countSnapshots(t, original.ID); n != 0 {
+			t.Fatalf("compaction_snapshots rows for %s = %d after a refused archive, want 0", original.ID, n)
+		}
+		t.Logf("%s (%d-byte description) was refused unchanged: its archive does not fit snapshot_json", original.ID, len(original.Description))
 	})
 }
