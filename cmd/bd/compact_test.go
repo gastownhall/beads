@@ -480,6 +480,25 @@ func TestRunCompactApplySnapshotFailureKeepsOriginal(t *testing.T) {
 	}
 }
 
+// AC-4: --force re-compaction of an issue already at this tier keeps the
+// existing snapshot (the original) as the restore point instead of archiving
+// the earlier summary over it.
+func TestRunCompactApplyForceRecompactKeepsOriginalSnapshot(t *testing.T) {
+	stub := newCompactApplyStub(1)
+	setupCompactApplyGlobals(t, stub.issue.ID, "A different summary.", true)
+
+	_, err := captureStdoutWithError(t, func() error {
+		return runCompactApply(context.Background(), stub)
+	})
+	if err != nil {
+		t.Fatalf("runCompactApply: %v", err)
+	}
+	want := []string{"get", "update", "apply", "comment"}
+	if !reflect.DeepEqual(stub.calls, want) {
+		t.Fatalf("store calls = %v, want %v", stub.calls, want)
+	}
+}
+
 // AC-1 edge cases: a refused run archives nothing and writes nothing.
 func TestRunCompactApplyRefusalArchivesNothing(t *testing.T) {
 	tests := []struct {
