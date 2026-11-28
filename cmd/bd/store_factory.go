@@ -181,7 +181,9 @@ func newDoltStoreFromConfig(ctx context.Context, beadsDir string) (storage.DoltS
 // the empty database for the real one and skip the clone from sync.remote. The
 // probe is embeddeddolt.HasRepository, the adapter's own marker check. A
 // server-mode open already refuses a missing database: it does not set
-// CreateIfMissing.
+// CreateIfMissing. The lazy open of the workspace's own store
+// (ensureStoreActiveWithContext) uses it for the same reason: the commands
+// that open late are not the ones that create a database.
 func newExistingDoltStoreFromConfig(ctx context.Context, beadsDir string) (storage.DoltStorage, error) {
 	return openDoltStoreFromConfig(ctx, beadsDir, true)
 }
@@ -267,8 +269,8 @@ func embeddedDatabaseFromConfig(beadsDir string, cfg *configfile.Config, metadat
 // errNoRoutedEmbeddedDatabase refuses a routed write to beadsDir, an embedded
 // workspace that holds no database (newExistingDoltStoreFromConfig).
 func errNoRoutedEmbeddedDatabase(beadsDir string) error {
-	return fmt.Errorf("embeddeddolt: no embedded database at %s; a routed write does not create one (run 'bd bootstrap' in that repository first)",
-		remedy.PrintedValue(filepath.Join(beadsDir, "embeddeddolt")))
+	return &missingEmbeddedDatabaseError{msg: fmt.Sprintf("embeddeddolt: no embedded database at %s; a routed write does not create one (run 'bd bootstrap' in that repository first)",
+		remedy.PrintedValue(filepath.Join(beadsDir, "embeddeddolt")))}
 }
 
 // migrateHyphenatedDB renames a legacy hyphenated database directory and
