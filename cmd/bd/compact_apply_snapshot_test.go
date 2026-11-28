@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -89,4 +90,76 @@ func TestCompactApplyArchivesSnapshot(t *testing.T) {
 	if got.Description != original {
 		t.Fatalf("restore did not bring back original description: %q", got.Description)
 	}
+}
+
+// TestCompactApplyRestoreRoundTrip drives `bd restore --apply` after
+// `bd admin compact --apply --summary` against a real Dolt store.
+func TestCompactApplyRestoreRoundTrip(t *testing.T) {
+	tmpDir := t.TempDir()
+	s := newTestStore(t, filepath.Join(tmpDir, ".beads", "beads.db"))
+	ctx := context.Background()
+
+	savedStore, savedRootCtx, savedRestoreApply := store, rootCtx, restoreApply
+	t.Cleanup(func() {
+		store, rootCtx, restoreApply = savedStore, savedRootCtx, savedRestoreApply
+	})
+
+	seed := func(t *testing.T, id string) *types.Issue {
+		t.Helper()
+		issue := &types.Issue{
+			ID:                 id,
+			Title:              "Round trip",
+			Description:        "Original description. " + strings.Repeat("description detail ", 20),
+			Design:             "Original design. " + strings.Repeat("design detail ", 10),
+			Notes:              "Original notes. " + strings.Repeat("notes detail ", 10),
+			AcceptanceCriteria: "Original acceptance criteria. " + strings.Repeat("ac detail ", 10),
+			Status:             types.StatusClosed,
+			Priority:           2,
+			IssueType:          types.TypeTask,
+			CreatedAt:          time.Now().Add(-60 * 24 * time.Hour),
+			ClosedAt:           ptrTime(time.Now().Add(-35 * 24 * time.Hour)),
+		}
+		if err := s.CreateIssue(ctx, issue, "test"); err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	}
+
+	apply := func(t *testing.T, id, summary string, force bool) {
+		t.Helper()
+		setupCompactApplyGlobals(t, id, summary, force)
+		if _, err := captureStdoutWithError(t, func() error { return runCompactApply(ctx, s) }); err != nil {
+			t.Fatalf("runCompactApply(%q): %v", summary, err)
+		}
+	}
+
+	restoreAndCheck := func(t *testing.T, s *dolt.DoltStore, original *types.Issue) {
+		t.Helper()
+		store, rootCtx, restoreApply = s, ctx, true
+		// stderr is left uncaptured (it lands in the test log): captureStderr
+		// and captureStdoutWithError share stdioMutex and cannot nest.
+		if _, err := captureStdoutWithError(t, func() error {
+			return restoreCmd.RunE(restoreCmd, []string{original.ID})
+		}); err != nil {
+			t.Fatalf("bd restore --apply: %v", err)
+		}
+		got, err := s.GetIssue(ctx, original.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Description != original.Description || got.Design != original.Design ||
+			got.Notes != original.Notes || got.AcceptanceCriteria != original.AcceptanceCriteria {
+			t.Fatalf("restore did not bring back the original fields:\n desc=%q\n design=%q\n notes=%q\n ac=%q",
+				got.Description, got.Design, got.Notes, got.AcceptanceCriteria)
+		}
+		if got.CompactionLevel != 0 {
+			t.Fatalf("compaction level after restore = %d, want 0", got.CompactionLevel)
+		}
+	}
+
+	t.Run("apply then restore", func(t *testing.T) {
+		original := seed(t, "test-apply-rt-1")
+		apply(t, original.ID, "A short summary.", false)
+		restoreAndCheck(t, s, original)
+	})
 }
