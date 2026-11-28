@@ -162,4 +162,20 @@ func TestCompactApplyRestoreRoundTrip(t *testing.T) {
 		apply(t, original.ID, "A short summary.", false)
 		restoreAndCheck(t, s, original)
 	})
+
+	t.Run("forced re-compaction keeps the original", func(t *testing.T) {
+		original := seed(t, "test-apply-rt-2")
+		apply(t, original.ID, "First summary.", false)
+		apply(t, original.ID, "Second, different summary.", true)
+
+		var n int
+		if err := s.UnderlyingDB().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM compaction_snapshots WHERE issue_id = ?", original.ID).Scan(&n); err != nil {
+			t.Fatalf("count snapshots: %v", err)
+		}
+		if n != 1 {
+			t.Fatalf("compaction_snapshots rows for %s = %d, want 1 (the original only)", original.ID, n)
+		}
+		restoreAndCheck(t, s, original)
+	})
 }
