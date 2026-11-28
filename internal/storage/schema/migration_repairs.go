@@ -647,6 +647,45 @@ func ensureIssuesRigColumns(ctx context.Context, db DBConn) error {
 	return nil
 }
 
+// wispsLateColumnsMissing reports whether an existing wisps table lacks
+// no_history or started_at (gastownhall/beads#8392). The #6080 repair
+// reaches only a clone whose main cursor still has 0053 pending. wisps is
+// clone-local, so a follower clone can pull a main cursor that another clone
+// already advanced past 0053 while its own wisps keeps an older shape.
+// migrationWorkNeeded asks this at every open, so it reads the one table
+// through missingColumns (SHOW TABLES, then SHOW COLUMNS FROM wisps), never
+// INFORMATION_SCHEMA.COLUMNS, which Dolt answers by scanning every database
+// on the server (see showColumnExists). missingColumns also lists both
+// columns for an absent table, and an absent wisps needs nothing: ignored
+// migration 0001 creates the full shape. So only that answer, which a
+// healthy store never gives, pays a second table probe.
+func wispsLateColumnsMissing(ctx context.Context, db DBConn) (bool, error) {
+	late := []string{"no_history", "started_at"}
+	missing, err := missingColumns(ctx, db, "wisps", late)
+	if err != nil {
+		return false, fmt.Errorf("checking wisps late columns: %w", err)
+	}
+	if len(missing) < len(late) {
+		return len(missing) > 0, nil
+	}
+	exists, err := tableInCurrentDatabase(ctx, db, "wisps")
+	if err != nil {
+		return false, fmt.Errorf("checking wisps late columns: %w", err)
+	}
+	return exists, nil
+}
+
+// healWispsLateColumns is the open-time half of the #8392 repair. It runs
+// ensureWispsLateColumns only when wispsLateColumnsMissing reports drift, so
+// a healthy store pays the one table-local probe and no further statement.
+func healWispsLateColumns(ctx context.Context, db DBConn) error {
+	missing, err := wispsLateColumnsMissing(ctx, db)
+	if err != nil || !missing {
+		return err
+	}
+	return ensureWispsLateColumns(ctx, db)
+}
+
 // ensureWispsLateColumns repairs #6080: migration 0053 copies
 // wisps.no_history and wisps.started_at into issues with a fixed
 // INSERT ... SELECT, guarded only on wisps existing, so PREPARE fails with

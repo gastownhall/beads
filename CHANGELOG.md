@@ -2012,6 +2012,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rig wisps. bd now adds the missing columns right before 0053 runs, so
   stores stuck at v52 finish the upgrade on their next run. The migration
   files and their recorded content hashes are unchanged.
+- **A clone already past migration 0053 whose local `wisps` table lacks
+  `started_at` or `no_history` now heals on its next write-intent open**
+  (#8392). The #6080 repair runs only while 0053 is pending. A follower clone
+  can pull a schema cursor that another clone has already moved past 0053
+  while its own `wisps` table keeps an older shape. Before, no migration
+  reached it, and creating a wisp failed with `Error 1054 ... Unknown
+  column 'started_at' in 'wisps'`. The open now checks the `wisps`
+  shape and adds the missing columns. On a healthy store it reads only the
+  `wisps` table's own metadata (`SHOW TABLES`, `SHOW COLUMNS`) and runs no
+  DDL. No migration file or number is added.
 - **Proxied-server workspaces and `bd serve` refuse a database whose schema is
   ahead of the binary**, as embedded and server mode already did. An older
   `bd` that a newer `bd` had migrated past now stops with a schema-skew error

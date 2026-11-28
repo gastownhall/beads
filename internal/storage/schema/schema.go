@@ -1173,6 +1173,15 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return applied, fmt.Errorf("backfill custom tables: %w", err)
 	}
 
+	// #8392: the #6080 repair reaches only a clone whose main cursor still
+	// has 0053 pending. This one runs on the shape the main migrations leave
+	// and repairs a wisps table that a follower kept in an older shape while
+	// pulling a cursor already past 0053. wisps is dolt-ignored, so the pass
+	// stages nothing for it.
+	if err := healWispsLateColumns(ctx, db); err != nil {
+		return applied, fmt.Errorf("repairing wisps late columns: %w", err)
+	}
+
 	// #4259: rewrite any per-clone-random dependency ids (minted by 0043's
 	// DEFAULT (UUID()) before this fix) to the deterministic key, so independently
 	// migrated clones converge to byte-identical, merge-safe dependencies. Runs
@@ -1307,7 +1316,15 @@ func migrationWorkNeeded(ctx context.Context, db DBConn) (bool, error) {
 	if !hasIgnoredHash {
 		return true, nil
 	}
-	return needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	backfillNeeded, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	if err != nil || backfillNeeded {
+		return backfillNeeded, err
+	}
+	// A clone-local wisps table can lack the late columns with both cursors at
+	// latest (gastownhall/beads#8392), and no pending migration reaches it.
+	// This term sends such a store through the pass, which repairs it in
+	// healWispsLateColumns.
+	return wispsLateColumnsMissing(ctx, db)
 }
 
 func committableDirtyTables(ctx context.Context, db DBConn) (map[string]dirtyTableState, error) {

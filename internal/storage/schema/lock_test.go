@@ -256,6 +256,7 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectWispsLateColumnsProbe(mock, false)
 	// The seed inserted rows and no migration pass follows to commit them, so
 	// MigrateUp must commit the heal itself, scoped and labeled.
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('dolt_ignore')")).
@@ -302,6 +303,7 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectWispsLateColumnsProbe(mock, false)
 
 	applied, err := MigrateUp(context.Background(), db)
 	if err != nil {
@@ -464,6 +466,7 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		WillReturnRows(sqlmock.NewRows([]string{"hash"}))
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectWispsLateColumnsProbe(mock, false)
 	// rekeyDependencyIDs probes whether each edge table has an id column; this
 	// mocked world has no such table, so both probes return 0 and the re-key
 	// no-ops without scanning/updating rows.
@@ -554,6 +557,28 @@ func expectContentHashColumnExists(mock sqlmock.Sqlmock) {
 func expectScalar(mock sqlmock.Sqlmock, query, column string, value any) {
 	mock.ExpectQuery(regexp.QuoteMeta(query)).
 		WillReturnRows(sqlmock.NewRows([]string{column}).AddRow(value))
+}
+
+// expectWispsLateColumnsProbe mocks wispsLateColumnsMissing (#8392), which
+// runs after the custom-table backfill probes both as migrationWorkNeeded's
+// last term and in the pass: missingColumns' table probe and, when wisps
+// exists, its SHOW COLUMNS listing of columns. When the listing lacks both
+// late columns, or wisps is absent, the second table probe follows. A mocked
+// world with no local wisps table passes exists=false, which needs no repair.
+func expectWispsLateColumnsProbe(mock sqlmock.Sqlmock, exists bool, columns ...string) {
+	expectCursorProbe(mock, "wisps", exists)
+	present := map[string]bool{}
+	if exists {
+		rows := sqlmock.NewRows([]string{"Field", "Type", "Null", "Key", "Default", "Extra"})
+		for _, column := range columns {
+			rows.AddRow(column, "text", "YES", "", nil, "")
+			present[strings.ToLower(column)] = true
+		}
+		mock.ExpectQuery(`^SHOW COLUMNS FROM wisps$`).WillReturnRows(rows)
+	}
+	if !present["no_history"] && !present["started_at"] {
+		expectCursorProbe(mock, "wisps", exists)
+	}
 }
 
 // expectCursorProbe mocks the existence probe that migrationSource.currentVersion
