@@ -3618,3 +3618,71 @@ func TestBondProtoMolWithRefRefusesReusedRef(t *testing.T) {
 		t.Errorf("scout = %q/%q after the refused bond, want the claim untouched", scoutRow.Status, scoutRow.Assignee)
 	}
 }
+
+// TestBondProtoMolDistinctRefsAndNoRefBondAsBefore (GH#8656, AC-4): the reuse
+// guard refuses only a --ref whose IDs are taken. Distinct refs under the
+// same parent, and a bond with no --ref, must keep succeeding with exactly
+// the IDs, mappings and spawn counts they produced before the guard existed,
+// and neither may disturb the runs that came before it.
+func TestBondProtoMolDistinctRefsAndNoRefBondAsBefore(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	patrol := &types.Issue{Title: "Witness Patrol", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+	subgraph, _ := reusedRefArmSubgraph()
+
+	bondArm := func(t *testing.T, name, childRef string) *BondResult {
+		t.Helper()
+		result, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+			map[string]string{"name": strings.TrimPrefix(name, "arm-")}, childRef, "test", false, false)
+		if err != nil {
+			t.Fatalf("bond %s: %v", name, err)
+		}
+		return result
+	}
+
+	// Two distinct refs under one parent: the reporter's one-run-per-ref case.
+	ace := bondArm(t, "arm-ace", "arm-ace")
+	if ace.Spawned != 3 || ace.IDMapping[subgraph.Root.ID] != patrol.ID+".arm-ace" ||
+		ace.IDMapping["proto-arm.capture"] != patrol.ID+".arm-ace.capture" ||
+		ace.IDMapping["proto-arm.scout"] != patrol.ID+".arm-ace.scout" {
+		t.Errorf("arm-ace spawned %d with mapping %v, want the same three-ID run as before the guard", ace.Spawned, ace.IDMapping)
+	}
+	nux := bondArm(t, "arm-nux", "arm-nux")
+	if nux.Spawned != 3 || nux.IDMapping[subgraph.Root.ID] != patrol.ID+".arm-nux" {
+		t.Errorf("arm-nux spawned %d with mapping %v, want a fresh three-ID run", nux.Spawned, nux.IDMapping)
+	}
+
+	// A later bond leaves the earlier runs as it found them.
+	aceRoot, err := s.GetIssue(ctx, patrol.ID+".arm-ace")
+	if err != nil {
+		t.Fatalf("get arm-ace root: %v", err)
+	}
+	if !strings.Contains(aceRoot.Title, "ace") {
+		t.Errorf("arm-ace root title = %q after bonding arm-nux, want it still the ace run", aceRoot.Title)
+	}
+
+	// No --ref: IDs are minted, not fixed, so the guard never fires and the
+	// bond keeps today's shape - prefix-minted root and steps.
+	solo, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+		map[string]string{"name": "solo"}, "", "test", false, false)
+	if err != nil {
+		t.Fatalf("bond without --ref: %v", err)
+	}
+	if solo.Spawned != 3 {
+		t.Errorf("no-ref bond spawned %d, want 3", solo.Spawned)
+	}
+	soloRoot := solo.IDMapping[subgraph.Root.ID]
+	if soloRoot == "" || strings.Contains(soloRoot, ".") {
+		t.Errorf("no-ref root ID = %q, want a freshly minted prefix ID", soloRoot)
+	}
+	for _, id := range []string{ace.IDMapping[subgraph.Root.ID], nux.IDMapping[subgraph.Root.ID]} {
+		if soloRoot == id {
+			t.Errorf("no-ref root ID %q collides with the %q run", soloRoot, id)
+		}
+	}
+}
