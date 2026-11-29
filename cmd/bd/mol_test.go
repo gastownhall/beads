@@ -5,8 +5,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/formula"
 	"github.com/steveyegge/beads/internal/storage"
@@ -3449,5 +3453,131 @@ func TestBondProtoMolRefReuseRefusesExistingRun(t *testing.T) {
 	}
 	if root.Title != "run A" {
 		t.Errorf("existing run root title = %q, want %q (second bond overwrote the first run)", root.Title, "run A")
+	}
+}
+
+// bondRefRunSnapshot is what a refused re-bond must leave untouched: every
+// row of the run with its lifecycle fields, labels and dependency edges, and
+// the store's issue count.
+type bondRefRunSnapshot struct {
+	rows  map[string]string
+	count int
+}
+
+func snapshotBondRefRun(t *testing.T, ctx context.Context, s storage.DoltStorage, ids []string) bondRefRunSnapshot {
+	t.Helper()
+	snap := bondRefRunSnapshot{rows: map[string]string{}}
+	for _, id := range ids {
+		issue, err := s.GetIssue(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		labels, err := s.GetLabels(ctx, id)
+		if err != nil {
+			t.Fatalf("labels %s: %v", id, err)
+		}
+		sort.Strings(labels)
+		deps, err := s.GetDependencyRecords(ctx, id)
+		if err != nil {
+			t.Fatalf("deps %s: %v", id, err)
+		}
+		var edges []string
+		for _, d := range deps {
+			edges = append(edges, fmt.Sprintf("%s->%s:%s", d.IssueID, d.DependsOnID, d.Type))
+		}
+		sort.Strings(edges)
+		closedAt := ""
+		if issue.ClosedAt != nil {
+			closedAt = issue.ClosedAt.UTC().Format(time.RFC3339Nano)
+		}
+		snap.rows[id] = fmt.Sprintf("title=%q status=%s assignee=%q closed_at=%s close_reason=%q labels=%v deps=%v",
+			issue.Title, issue.Status, issue.Assignee, closedAt, issue.CloseReason, labels, edges)
+	}
+	all, err := s.SearchIssues(ctx, "", types.IssueFilter{})
+	if err != nil {
+		t.Fatalf("search issues: %v", err)
+	}
+	snap.count = len(all)
+	return snap
+}
+
+// TestBondProtoMolWithRefRefusesReusedRef (GH#8656): re-bonding a --ref that
+// already names a live run refuses with storage.ErrAlreadyExists, whether the
+// vars differ or not, and leaves a closed step closed and a claimed step
+// claimed - the upsert it used to fall into reopened and unassigned them.
+func TestBondProtoMolWithRefRefusesReusedRef(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	protoRoot := &types.Issue{
+		Title:     "Polecat Arm: {{polecat_name}}",
+		IssueType: types.TypeEpic,
+		Status:    types.StatusOpen,
+		Priority:  2,
+		Labels:    []string{MoleculeLabel},
+	}
+	if err := s.CreateIssue(ctx, protoRoot, "test"); err != nil {
+		t.Fatalf("create proto root: %v", err)
+	}
+	var protoSteps []*types.Issue
+	for _, title := range []string{"Capture {{polecat_name}}", "Report {{polecat_name}}"} {
+		step := &types.Issue{Title: title, IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2}
+		if err := s.CreateIssue(ctx, step, "test"); err != nil {
+			t.Fatalf("create proto step: %v", err)
+		}
+		if err := s.AddDependency(ctx, &types.Dependency{IssueID: step.ID, DependsOnID: protoRoot.ID, Type: types.DepParentChild}, "test"); err != nil {
+			t.Fatalf("add proto dependency: %v", err)
+		}
+		protoSteps = append(protoSteps, step)
+	}
+	patrol := &types.Issue{Title: "Witness Patrol", IssueType: types.TypeEpic, Status: types.StatusInProgress, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+
+	const childRef = "arm-{{polecat_name}}"
+	first, err := bondProtoMol(ctx, s, protoRoot, patrol, types.BondTypeParallel, map[string]string{"polecat_name": "ace"}, childRef, "test", false, true)
+	if err != nil {
+		t.Fatalf("first bond: %v", err)
+	}
+	runID := first.IDMapping[protoRoot.ID]
+	closedID := first.IDMapping[protoSteps[0].ID]
+	claimedID := first.IDMapping[protoSteps[1].ID]
+	if err := s.CloseIssue(ctx, closedID, "captured", "test", ""); err != nil {
+		t.Fatalf("close %s: %v", closedID, err)
+	}
+	if err := s.UpdateIssue(ctx, claimedID, map[string]interface{}{"status": types.StatusInProgress, "assignee": "ace"}, "ace"); err != nil {
+		t.Fatalf("claim %s: %v", claimedID, err)
+	}
+	runIDs := []string{runID, closedID, claimedID}
+	before := snapshotBondRefRun(t, ctx, s, runIDs)
+
+	// Different vars first, then the identical bond: both resolve to arm-ace.
+	for _, name := range []string{"nux", "ace"} {
+		t.Run("rebond with polecat_name="+name, func(t *testing.T) {
+			result, err := bondProtoMol(ctx, s, protoRoot, patrol, types.BondTypeParallel, map[string]string{"polecat_name": name}, "arm-ace", "test", false, true)
+			switch {
+			case err == nil:
+				t.Errorf("re-bond succeeded (id_mapping=%v), want a refusal because %s exists", result.IDMapping, runID)
+			case !errors.Is(err, storage.ErrAlreadyExists):
+				t.Errorf("error %q does not wrap storage.ErrAlreadyExists", err)
+			default:
+				for _, want := range []string{runID, `--ref "arm-ace"`} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not name %q", err, want)
+					}
+				}
+			}
+			after := snapshotBondRefRun(t, ctx, s, runIDs)
+			if after.count != before.count {
+				t.Errorf("issue count %d -> %d, want no rows added", before.count, after.count)
+			}
+			for _, id := range runIDs {
+				if after.rows[id] != before.rows[id] {
+					t.Errorf("%s changed:\n before %s\n after  %s", id, before.rows[id], after.rows[id])
+				}
+			}
+		})
 	}
 }
