@@ -661,7 +661,7 @@ bd close
   flag --reason -r type=string default="" usage="Reason for closing"
   flag --reason-file type=string default="" usage="Read close reason from file (use - for stdin)"
   flag --resolution type=string default="" hidden usage="Alias for --reason (Jira CLI convention)"
-  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --suggest-next type=bool default="false" usage="Show newly unblocked issues after closing"
 
 bd codex-hook
@@ -3415,9 +3415,16 @@ bd heartbeat
     | cross-machine claim visibility rides the issue's status and assignee, which do
     | commit.
     |
+    | A heartbeat sets the expiry to now plus the lease length it is given: --ttl, or
+    | the default without it. The length is per call, so a worker that claimed with
+    | --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
+    | lease back to the default.
+    |
     | Examples:
     |   bd heartbeat bd-123
     |   bd hb bd-123
+    |   bd heartbeat --ttl 2h bd-123
+  flag --ttl type=duration default="0s" usage="The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend"
 
 bd help
   use: "help [command]"
@@ -5934,6 +5941,13 @@ bd prune
     | --ignore-references to override (e.g., when bulk-decommissioning a
     | retired label across the rig).
     |
+    | Also skips closed beads a live bead still depends on through a parent-child,
+    | tracks or blocks edge: a closed epic whose child is still open, a closed bead
+    | a live convoy tracks, a closed blocker of a live bead. Live means any status
+    | that is not done. When any are held back, --json reports the count as
+    | live_dependent_skipped. --ignore-references does not turn this off; to remove
+    | such a bead on purpose use `bd delete`.
+    |
     | To delete closed ephemeral beads (wisps, transient molecules) use
     | `bd purge` instead.
     |
@@ -6176,6 +6190,7 @@ bd ready
   flag --pretty type=bool default="true" usage="Display issues in a tree format with status/priority symbols"
   flag --priority -p type=int default="0" usage="Filter by priority"
   flag --sort -s type=string default="priority" usage="Sort policy: priority (default), hybrid, oldest"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="Filter by issue type (task, bug, feature, epic, decision, merge-request). Aliases: mr→merge-request, feat→feature, mol→molecule, dec/adr→decision"
   flag --unassigned -u type=bool default="false" usage="Show only unassigned issues"
 
@@ -6212,6 +6227,11 @@ bd reclaim
     | least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
     | is not robbed of live work. Run it from a supervisor on a timer with a window
     | of roughly 2× the claim TTL.
+    |
+    | --dry-run lists the leases a sweep would revert and changes nothing: it applies
+    | the same grace window, scope filters and replica guard to the same snapshot, so
+    | the list is what a real run with the same flags would revert at that moment.
+    | Nothing is written, recorded or committed, and no hook fires.
     |
     | By default reclaim covers every stale lease THIS replica granted. The scope
     | filters below narrow it further, using the same label surface claiming is
@@ -6253,6 +6273,7 @@ bd reclaim
     |   bd reclaim                       # default grace window (2× the lease TTL)
     |   bd reclaim --older-than 10m      # reclaim leases expired >10m ago
     |   bd reclaim --older-than 0s       # reclaim every currently-expired lease
+    |   bd reclaim --dry-run             # list what a sweep would revert, change nothing
     |   bd reclaim --label lane-a        # only this machine's claim partition
     |   bd reclaim --label-any lane-a,lane-b --exclude-label pinned
     |   bd reclaim --assignee zelda --assignee epona   # only these workers' leases
@@ -6260,6 +6281,7 @@ bd reclaim
     |   bd reclaim --any-replica         # also reap leases granted by a departed replica
   flag --any-replica type=bool default="false" usage="Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')"
   flag --assignee -a type=stringSlice default="[]" usage="Only reclaim leases held by these assignees (repeatable)"
+  flag --dry-run type=bool default="false" usage="List the leases a sweep would revert and change nothing"
   flag --exclude-label type=stringSlice default="[]" usage="Never reclaim issues carrying ANY of these labels"
   flag --id type=stringSlice default="[]" usage="Only reclaim these issue IDs (repeatable)"
   flag --label -l type=stringSlice default="[]" usage="Only reclaim issues with ALL these labels (AND). Can combine with --label-any"
@@ -6768,7 +6790,7 @@ bd set-state
     |
     | This command:
     | 1. Creates an event bead recording the state change (source of truth)
-    | 2. Removes any existing label for the dimension
+    | 2. Removes every label of the dimension (each label starting with <dimension>:)
     | 3. Adds the new dimension:value label (fast lookup cache)
     |
     | State labels follow the convention <dimension>:<value>, for example:
@@ -6859,8 +6881,9 @@ bd show
   flag --as-of type=string default="" usage="Show issue as it existed at a specific commit hash or branch (requires Dolt; commit hashes must be the full 32-character hash from 'bd history', not a prefix)"
   flag --brief-deps type=bool default="false" usage="Reduce each dependency to its identity fields in JSON output (--json only; drops description, design, notes and acceptance criteria)"
   flag --children type=bool default="false" usage="Show only the children of this issue"
-  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only; 0, the default, renders every comment unchanged; N must be >= 0)"
+  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only, except that with --head it also sets how many comments --json carries; 0 renders every comment unchanged and is the default without --head; N must be >= 0)"
   flag --current type=bool default="false" usage="Show the currently active issue (in-progress, hooked, or last touched)"
+  flag --head type=bool default="false" usage="Show a short view of a long issue: the last 1 KB of the notes in place of the description, design, notes and acceptance criteria, and the last 3 comments (--comments-tail N changes the count), followed by one line naming what was withheld; the header, labels, metadata and dependency lists print as usual, and a comment is never cut. With --json the same subset is one object per issue: description, design and acceptance_criteria are absent, notes is the last 1 KB, comments holds the newest bodies, each dependency is reduced as by --brief-deps, and a withheld object counts what was left out (cannot be combined with --short, --long, --refs, --children, --thread, --as-of, --watch or --include-comments)"
   flag --id type=stringArray default="[]" usage="Issue ID (use for IDs that look like flags, e.g., --id=gt--xyz)"
   flag --include-comments type=bool default="false" usage="Stream full comment bodies in JSON output (--json only; may be slow on issues with many comments). Without it the comments field is absent entirely, not truncated: an issue with comments carries comment_count and comments_omitted=true, so check those before reading an absent comments field as none."
   flag --include-dependents type=bool default="false" usage="Stream full dependent issues in JSON output (--json only; may be slow on hub beads)"
@@ -7410,13 +7433,14 @@ bd update
   flag --persistent type=bool default="false" usage="Mark issue as persistent (promote wisp to regular issue)"
   flag --priority -p type=string default="" usage="Priority (0-4 or P0-P4, 0=highest)"
   flag --remove-label type=stringSlice default="[]" usage="Remove labels (repeatable)"
-  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --set-labels type=stringSlice default="[]" usage="Set labels, replacing all existing (repeatable)"
   flag --set-metadata type=stringArray default="[]" usage="Set metadata key=value (repeatable, e.g., --set-metadata team=platform)"
   flag --spec-id type=string default="" usage="Link to specification document"
   flag --status -s type=string default="" usage="New status"
   flag --stdin type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["stdin body-file" "stdin description-file" "stdin description" "stdin body" "stdin message"]} usage="Read description from stdin (alias for --body-file -)"
   flag --title type=string default="" usage="New title"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="New type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
   flag --unset-metadata type=stringArray default="[]" usage="Remove metadata key (repeatable, e.g., --unset-metadata team)"
 
