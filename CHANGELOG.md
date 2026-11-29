@@ -1608,6 +1608,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd gc`, `bd admin cleanup` and the stale-closed-issues `bd doctor --fix`
+  no longer delete a closed bead that a live bead still depends on.** The
+  three delete closed beads outside the sweep that `bd prune` and `bd purge`
+  run, and none of them asked for the protection those two have, so each
+  deleted the closed parent of an open child, the closed blocker of an open
+  bead and a closed bead an open one tracks, and left the live bead with no
+  edge. Each now keeps every closed bead that a bead in any status that is not
+  done depends on through a `parent-child`, `tracks` or `blocks` edge,
+  directly or through another closed bead it would have deleted. Each runs the
+  walk `bd prune` runs (`issueops.SweepRequest.ProtectLiveDependents`) over
+  its own candidates, so what it keeps follows from those candidates and is
+  not promised to match what `bd prune` keeps: `bd gc` and `bd admin cleanup`
+  select closed wisps as well as durable beads, where `bd prune` selects the
+  durable tier alone. Each prints one line with
+  the count when it kept any, and `bd gc --json` and `bd admin cleanup --json`
+  report it as `live_dependent_skipped`. A failed read of the protection fails
+  the command before it deletes anything, and so does a store that cannot
+  make the read. `bd admin cleanup --cascade` starts only from the beads it
+  selected, so it never starts from a kept one, but the descendants it reaches
+  are not checked against the hold-backs: it deletes every parent-child
+  descendant of a selected bead whatever its status. The decay of `bd gc` in
+  proxied-server mode does not keep them yet, and the `bd doctor` check still
+  counts them among the stale closed issues. `bd delete`
+  removes such a bead on purpose. When pinned beads and the hold-backs keep
+  every old closed bead, `bd gc` says none is left to delete rather than that
+  there are none.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,

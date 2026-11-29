@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -22,6 +23,10 @@ type CleanupEmptyResponse struct {
 	// RetentionRequired counts the closed issues kept because their type is
 	// one the workspace retains (types.retained); absent when none were.
 	RetentionRequired int `json:"retention_required,omitempty"`
+	// LiveDependentSkipped counts the closed issues kept because a live issue
+	// depends on them through a parent-child, tracks or blocks edge; absent
+	// when none were.
+	LiveDependentSkipped int `json:"live_dependent_skipped,omitempty"`
 }
 
 var cleanupCmd = &cobra.Command{
@@ -48,9 +53,19 @@ SAFETY:
 - Skips pinned issues, and issues of a type the workspace's types.retained
   setting names (their ids are idempotency keys; only bd prune/purge
   --retain-ids deletes them); --json reports the latter as retention_required
+- Skips closed issues a live issue depends on through a parent-child, tracks
+  or blocks edge, directly or through another closed issue cleanup selected
+  (a closed epic with an open child, a closed blocker of an open issue). It
+  runs the walk bd prune runs, over cleanup's own selection; --json reports
+  them as live_dependent_skipped, and bd delete removes one on purpose. So no
+  open issue loses its parent or its blocker, except under --cascade (below)
 - Supports --cascade, which also deletes
   parent-child descendants; other dependents survive (refused while
-  types.retained names a type, since a cascade could reach a retained issue)
+  types.retained names a type, since a cascade could reach a retained issue).
+  A cascade starts only from the issues selected for deletion, so it never
+  starts from an issue held back for a live dependent, but the descendants it
+  reaches are not checked against the hold-backs: it deletes every
+  parent-child descendant of a selected issue whatever its status
 - Shows preview of what will be deleted
 - Use --json for programmatic output
 
@@ -125,13 +140,20 @@ SEE ALSO:
 		if selection.RetentionRequired > 0 && !jsonOutput {
 			fmt.Println(retainedTypesKeptLine(selection.RetentionRequired, "closed issue(s)"))
 		}
+		if err := selection.holdBackLiveDependents(ctx, store); err != nil {
+			return HandleError("%v", err)
+		}
+		if selection.LiveDependent > 0 && !jsonOutput {
+			fmt.Println(liveDependentsKeptLine(selection.LiveDependent, "closed issue(s)"))
+		}
 
 		if len(selection.IDs) == 0 {
 			if jsonOutput {
 				result := CleanupEmptyResponse{
-					DeletedCount:      0,
-					Message:           "No closed issues to delete",
-					RetentionRequired: selection.RetentionRequired,
+					DeletedCount:         0,
+					Message:              "No closed issues to delete",
+					RetentionRequired:    selection.RetentionRequired,
+					LiveDependentSkipped: selection.LiveDependent,
 				}
 				if olderThanDays > 0 {
 					result.Filter = fmt.Sprintf("older than %d days", olderThanDays)
@@ -184,7 +206,7 @@ SEE ALSO:
 			fmt.Println()
 		}
 
-		if err := deleteBatchReporting(issueIDs, force, dryRun, cascade, jsonOutput, nil, retentionReport(selection.RetentionRequired)); err != nil {
+		if err := deleteBatchReporting(issueIDs, force, dryRun, cascade, jsonOutput, nil, retentionReport(selection.RetentionRequired, selection.LiveDependent)); err != nil {
 			return HandleError("%v", err)
 		}
 		return nil
@@ -201,10 +223,32 @@ func init() {
 }
 
 // cleanupSelection is what `bd admin cleanup` deletes and what it held back.
+// Issues holds the issues IDs names, in the same order.
 type cleanupSelection struct {
 	IDs               []string
+	Issues            []*types.Issue
 	Pinned            int
 	RetentionRequired int
+	LiveDependent     int
+}
+
+// holdBackLiveDependents narrows the selection to the issues no live issue
+// depends on (holdBackLiveDependents) and counts the rest in LiveDependent. It
+// runs after selectCleanupCandidates, so it reads the protection over what is
+// left once the pinned and retained issues are held back, the order the
+// Sweeper role applies. A failed read leaves the selection as it was and is
+// returned, and cleanup then fails before it deletes anything.
+func (s *cleanupSelection) holdBackLiveDependents(ctx context.Context, store storage.DoltStorage) error {
+	kept, held, err := holdBackLiveDependents(ctx, store, s.Issues)
+	if err != nil {
+		return err
+	}
+	s.Issues, s.LiveDependent = kept, held
+	s.IDs = make([]string, len(kept))
+	for i, issue := range kept {
+		s.IDs[i] = issue.ID
+	}
+	return nil
 }
 
 // selectCleanupCandidates narrows the closed issues `bd admin cleanup` found
@@ -233,6 +277,7 @@ func selectCleanupCandidates(closed []*types.Issue, retainedSetting string, casc
 	}
 	kept, retained := holdBackRetainedTypes(unpinned, retainedSetting)
 	selection.RetentionRequired = retained
+	selection.Issues = kept
 	selection.IDs = make([]string, len(kept))
 	for i, issue := range kept {
 		selection.IDs[i] = issue.ID

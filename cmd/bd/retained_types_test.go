@@ -91,15 +91,22 @@ func TestSelectCleanupCandidatesRefusesCascadeWhileTypesAreRetained(t *testing.T
 	}
 }
 
-// TestRetentionReportAppearsOnlyWhenSomethingWasKept pins the --json member
+// TestRetentionReportAppearsOnlyWhenSomethingWasKept pins the --json members
 // the bulk deletes outside the Sweeper role add: retention_required when they
-// held a retained bead back, and no member otherwise, so a workspace without
-// the setting sees its old shape.
+// held a retained bead back, live_dependent_skipped when they held back a bead
+// a live bead depends on, and no member otherwise, so a door that held nothing
+// back keeps its old shape.
 func TestRetentionReportAppearsOnlyWhenSomethingWasKept(t *testing.T) {
-	if report := retentionReport(0); report != nil {
-		t.Errorf("retentionReport(0) = %v, want nil", report)
+	if report := retentionReport(0, 0); report != nil {
+		t.Errorf("retentionReport(0, 0) = %v, want nil", report)
 	}
-	if report := retentionReport(2); report["retention_required"] != 2 || len(report) != 1 {
-		t.Errorf("retentionReport(2) = %v, want only retention_required 2", report)
+	if report := retentionReport(2, 0); report["retention_required"] != 2 || len(report) != 1 {
+		t.Errorf("retentionReport(2, 0) = %v, want only retention_required 2", report)
+	}
+	if report := retentionReport(0, 3); report["live_dependent_skipped"] != 3 || len(report) != 1 {
+		t.Errorf("retentionReport(0, 3) = %v, want only live_dependent_skipped 3", report)
+	}
+	if report := retentionReport(2, 3); report["retention_required"] != 2 || report["live_dependent_skipped"] != 3 || len(report) != 2 {
+		t.Errorf("retentionReport(2, 3) = %v, want retention_required 2 and live_dependent_skipped 3", report)
 	}
 }

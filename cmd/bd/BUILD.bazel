@@ -1056,6 +1056,8 @@ go_test(
         "list_watch_loop_test.go",
         "list_wisp_type_reachability_test.go",
         "lite_filter_spy_test.go",
+        "live_dependents_cleanup_server_test.go",
+        "live_dependents_embedded_test.go",
         "main_config_debug_test.go",
         "main_errors_test.go",
         "main_test.go",
