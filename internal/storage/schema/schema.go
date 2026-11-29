@@ -376,21 +376,29 @@ func CheckReadableDrift(ctx context.Context, db DBConn, table string, columns []
 // fails pins the pooled session to its catalog snapshot (be-bv7x). table is
 // a hardcoded identifier, never user input.
 func missingColumns(ctx context.Context, db DBConn, table string, columns []string) ([]string, error) {
-	exists, err := tableInCurrentDatabase(ctx, db, table)
+	_, missing, err := tableMissingColumns(ctx, db, table, columns)
+	return missing, err
+}
+
+// tableMissingColumns is missingColumns that also reports whether table
+// exists, for callers that treat an absent table differently from one
+// lacking columns (wispsLateColumnsMissing) without a second existence probe.
+func tableMissingColumns(ctx context.Context, db DBConn, table string, columns []string) (exists bool, missing []string, err error) {
+	exists, err = tableInCurrentDatabase(ctx, db, table)
 	if err != nil {
-		return nil, fmt.Errorf("checking table %s: %w", table, err)
+		return false, nil, fmt.Errorf("checking table %s: %w", table, err)
 	}
 	present := map[string]bool{}
 	if exists {
 		//nolint:gosec // G201: table is a hardcoded identifier, never user input.
 		rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM "+table)
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		defer func() { _ = rows.Close() }()
 		cols, err := rows.Columns()
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		// The first of SHOW COLUMNS' cells (Field, Type, Null, ...) is the name.
 		cells := make([]sql.RawBytes, len(cols))
@@ -400,23 +408,22 @@ func missingColumns(ctx context.Context, db DBConn, table string, columns []stri
 		}
 		for rows.Next() {
 			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("listing %s columns: %w", table, err)
+				return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 			}
 			if len(cells) > 0 {
 				present[strings.ToLower(string(cells[0]))] = true
 			}
 		}
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 	}
-	var missing []string
 	for _, column := range columns {
 		if !present[strings.ToLower(column)] {
 			missing = append(missing, column)
 		}
 	}
-	return missing, nil
+	return exists, missing, nil
 }
 
 type dirtyTableState struct {
@@ -1307,7 +1314,15 @@ func migrationWorkNeeded(ctx context.Context, db DBConn) (bool, error) {
 	if !hasIgnoredHash {
 		return true, nil
 	}
-	return needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	needsBackfill, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	if err != nil || needsBackfill {
+		return needsBackfill, err
+	}
+	// LAST: a clone already past 0053 never runs the pre-0053 repair that
+	// adds wisps' late columns, and wisps is clone-local, so only an
+	// open-time term reaches it (#8392). True only when healWispsLateColumns
+	// would ALTER something, or every open would take the locked path.
+	return wispsLateColumnsMissing(ctx, db)
 }
 
 func committableDirtyTables(ctx context.Context, db DBConn) (map[string]dirtyTableState, error) {
