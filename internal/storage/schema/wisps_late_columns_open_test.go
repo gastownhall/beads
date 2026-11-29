@@ -2,6 +2,7 @@ package schema
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,192 +12,230 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// TestWispsLateColumnsMissing pins the #8392 open-time probe: drift only when
-// an existing wisps table lacks no_history or started_at, with column names
-// compared case-insensitively.
-func TestWispsLateColumnsMissing(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		exists  bool
-		columns []string
-		want    bool
-	}{
-		{name: "wisps absent", exists: false, want: false},
-		{name: "both late columns present", exists: true, columns: []string{"id", "no_history", "started_at"}, want: false},
-		{name: "late columns in upper case", exists: true, columns: []string{"id", "NO_HISTORY", "Started_At"}, want: false},
-		{name: "started_at missing", exists: true, columns: []string{"id", "no_history"}, want: true},
-		{name: "no_history missing", exists: true, columns: []string{"id", "started_at"}, want: true},
-		{name: "both late columns missing", exists: true, columns: []string{"id"}, want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			if err != nil {
-				t.Fatalf("sqlmock.New: %v", err)
-			}
-			defer db.Close()
-			expectWispsLateColumnsProbe(mock, tc.exists, tc.columns...)
+// The #8392 open-time term: a clone whose cursors are already past 0053 never
+// runs the pre-0053 repair, so migrationWorkNeeded (and alreadyConverged,
+// which inherits it) must itself report a clone-local wisps table lacking
+// no_history or started_at. These tests pin the term's verdicts and its cost:
+// the schemata count, SHOW TABLES and SHOW COLUMNS FROM wisps only, never an
+// INFORMATION_SCHEMA.COLUMNS/TABLES scan, and no SHOW COLUMNS on an absent
+// table (be-bv7x).
 
-			got, err := wispsLateColumnsMissing(context.Background(), db)
-			if err != nil {
-				t.Fatalf("wispsLateColumnsMissing: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("wispsLateColumnsMissing(exists=%t, columns=%v) = %t, want %t", tc.exists, tc.columns, got, tc.want)
-			}
-			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Fatalf("unmet expectations: %v", err)
-			}
-		})
+// noInformationSchemaScanMatcher refuses INFORMATION_SCHEMA.COLUMNS and
+// INFORMATION_SCHEMA.TABLES (Dolt answers them by scanning every database on
+// the server) and otherwise matches expectations as regular expressions, as
+// sqlmock does by default.
+var noInformationSchemaScanMatcher = sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+	upper := strings.ToUpper(actual)
+	for _, banned := range []string{"INFORMATION_SCHEMA.COLUMNS", "INFORMATION_SCHEMA.TABLES"} {
+		if strings.Contains(upper, banned) {
+			return fmt.Errorf("query reads %s on the per-open path: %s", banned, actual)
+		}
 	}
+	return sqlmock.QueryMatcherRegexp.Match(expected, actual)
+})
 
-	t.Run("probe errors", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			expect func(sqlmock.Sqlmock, error)
-		}{
-			{name: "database probe", expect: func(mock sqlmock.Sqlmock, err error) {
-				mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
-					WillReturnError(err)
-			}},
-			{name: "column listing", expect: func(mock sqlmock.Sqlmock, err error) {
-				expectCursorProbe(mock, "wisps", true)
-				mock.ExpectQuery(`^SHOW COLUMNS FROM wisps$`).WillReturnError(err)
-			}},
-			{name: "second table probe", expect: func(mock sqlmock.Sqlmock, err error) {
-				expectCursorProbe(mock, "wisps", false)
-				mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
-					WillReturnError(err)
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				if err != nil {
-					t.Fatalf("sqlmock.New: %v", err)
-				}
-				defer db.Close()
-				driverErr := errors.New("probe failed")
-				tc.expect(mock, driverErr)
-
-				_, err = wispsLateColumnsMissing(context.Background(), db)
-				if !errors.Is(err, driverErr) || !strings.Contains(err.Error(), "checking wisps late columns") {
-					t.Fatalf("wispsLateColumnsMissing error = %v, want it to wrap %v", err, driverErr)
-				}
-			})
-		}
-	})
+func newNoInformationSchemaScanMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(noInformationSchemaScanMatcher))
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, mock
 }
 
-// TestHealWispsLateColumns pins the pass half of #8392: no statement past the
-// probe on a healthy wisps table, the 0023/0027 DDL for exactly the missing
-// column otherwise.
-func TestHealWispsLateColumns(t *testing.T) {
-	t.Run("nothing missing", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		if err != nil {
-			t.Fatalf("sqlmock.New: %v", err)
-		}
-		defer db.Close()
-		expectWispsLateColumnsProbe(mock, true, "id", "no_history", "started_at")
-
-		if err := healWispsLateColumns(context.Background(), db); err != nil {
-			t.Fatalf("healWispsLateColumns: %v", err)
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Fatalf("unmet expectations: %v", err)
-		}
-	})
-
-	t.Run("started_at missing", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		if err != nil {
-			t.Fatalf("sqlmock.New: %v", err)
-		}
-		defer db.Close()
-		expectWispsLateColumnsProbe(mock, true, "id", "no_history")
-		mock.ExpectQuery(`FROM INFORMATION_SCHEMA\.TABLES`).WithArgs("wisps").
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery(`FROM INFORMATION_SCHEMA\.COLUMNS`).WithArgs("wisps", "no_history").
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery(`FROM INFORMATION_SCHEMA\.COLUMNS`).WithArgs("wisps", "started_at").
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectExec(`ALTER TABLE wisps ADD COLUMN started_at DATETIME`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-
-		if err := healWispsLateColumns(context.Background(), db); err != nil {
-			t.Fatalf("healWispsLateColumns: %v", err)
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Fatalf("unmet expectations: %v", err)
-		}
-	})
+// expectMigrationWorkNeededBeforeWisps mocks every migrationWorkNeeded term
+// ahead of the wisps late-column probe on a database that needs nothing
+// else: both cursors at latest, both content_hash columns present, no
+// custom-status/type backfill pending.
+func expectMigrationWorkNeededBeforeWisps(mock sqlmock.Sqlmock) {
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", LatestVersion())
+	expectCursorProbe(mock, "ignored_schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM ignored_schema_migrations", "version", LatestIgnoredVersion())
+	expectIgnoredSentinelProbes(mock, true)
+	expectContentHashColumnExists(mock)
+	expectContentHashColumnExists(mock)
+	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
+	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
 }
 
-// catalogRefusingMatcher is the regexp matcher, except that it refuses any
-// statement reading INFORMATION_SCHEMA.COLUMNS or INFORMATION_SCHEMA.TABLES,
-// whichever expectation it is offered to. Dolt does not push their predicates
-// down, so each such read walks every database on the server.
-func catalogRefusingMatcher() sqlmock.QueryMatcher {
-	return sqlmock.QueryMatcherFunc(func(expected, actual string) error {
-		lower := strings.ToLower(actual)
-		if strings.Contains(lower, "information_schema.columns") || strings.Contains(lower, "information_schema.tables") {
-			return fmt.Errorf("sent a server-wide catalog read: %s", actual)
-		}
-		re, err := regexp.Compile(expected)
-		if err != nil {
-			return err
-		}
-		if !re.MatchString(actual) {
-			return fmt.Errorf("%q does not match %q", actual, expected)
-		}
-		return nil
-	})
+// expectWispsShapeProbe mocks the wisps late-column probe: the schemata
+// count and SHOW TABLES, then, only when wisps exists, one unfiltered SHOW
+// COLUMNS FROM wisps listing columns (plus an unrelated id column, so a probe
+// that took any row as presence fails).
+func expectWispsShapeProbe(mock sqlmock.Sqlmock, exists bool, columns ...string) {
+	expectCursorProbe(mock, "wisps", exists)
+	if !exists {
+		return
+	}
+	mock.ExpectQuery("^SHOW COLUMNS FROM wisps$").
+		WillReturnRows(showColumnsRows(append([]string{"id"}, columns...)...))
 }
 
-// TestMigrationWorkNeededWhenWispsLateColumnsMissing pins the gate: a store
-// with both cursors at latest, content_hash columns and custom tables in
-// place still needs a pass when its wisps table lacks a late column (#8392).
-// alreadyConverged inherits the answer, so the server fast path declines too.
-// Every store open asks this, so the whole check runs under a matcher that
-// refuses INFORMATION_SCHEMA.COLUMNS and INFORMATION_SCHEMA.TABLES reads.
-func TestMigrationWorkNeededWhenWispsLateColumnsMissing(t *testing.T) {
+func TestMigrationWorkNeededReportsWispsLateColumnDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		exists  bool
 		columns []string
 		want    bool
 	}{
-		{name: "healthy", exists: true, columns: []string{"id", "no_history", "started_at"}, want: false},
+		{name: "started_at missing", exists: true, columns: []string{"no_history"}, want: true},
+		{name: "no_history missing", exists: true, columns: []string{"started_at"}, want: true},
+		{name: "both missing", exists: true, want: true},
+		{name: "both present", exists: true, columns: []string{"no_history", "started_at"}, want: false},
+		{name: "names compare case-insensitively", exists: true, columns: []string{"NO_HISTORY", "Started_At"}, want: false},
+		// No SHOW COLUMNS is expected: one sent to an absent table would be
+		// an unexpected statement and fail the call.
 		{name: "wisps absent", exists: false, want: false},
-		{name: "started_at missing", exists: true, columns: []string{"id", "no_history"}, want: true},
-		{name: "both late columns missing", exists: true, columns: []string{"id"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(catalogRefusingMatcher()))
-			if err != nil {
-				t.Fatalf("sqlmock.New: %v", err)
-			}
-			defer db.Close()
-			expectCursorProbe(mock, "schema_migrations", true)
-			expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", LatestVersion())
-			expectCursorProbe(mock, "ignored_schema_migrations", true)
-			expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM ignored_schema_migrations", "version", LatestIgnoredVersion())
-			expectIgnoredSentinelProbes(mock, true)
-			expectContentHashColumnExists(mock)
-			expectContentHashColumnExists(mock)
-			expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
-			expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
-			expectWispsLateColumnsProbe(mock, tc.exists, tc.columns...)
+			db, mock := newNoInformationSchemaScanMockDB(t)
+			expectMigrationWorkNeededBeforeWisps(mock)
+			expectWispsShapeProbe(mock, tc.exists, tc.columns...)
 
 			needed, err := migrationWorkNeeded(context.Background(), db)
 			if err != nil {
 				t.Fatalf("migrationWorkNeeded: %v", err)
 			}
 			if needed != tc.want {
-				t.Errorf("migrationWorkNeeded = %t, want %t", needed, tc.want)
+				t.Fatalf("migrationWorkNeeded = %v, want %v (wisps exists=%v, columns %v)", needed, tc.want, tc.exists, tc.columns)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Fatalf("unmet expectations: %v", err)
+				t.Fatalf("unmet SQL expectations: %v", err)
 			}
 		})
+	}
+}
+
+func TestMigrationWorkNeededPropagatesWispsProbeErrors(t *testing.T) {
+	boom := errors.New("probe failed")
+	for _, tc := range []struct {
+		name   string
+		expect func(sqlmock.Sqlmock)
+	}{
+		{name: "SHOW TABLES fails", expect: func(mock sqlmock.Sqlmock) {
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("^SHOW TABLES$").WillReturnError(boom)
+		}},
+		{name: "SHOW COLUMNS fails", expect: func(mock sqlmock.Sqlmock) {
+			expectCursorProbe(mock, "wisps", true)
+			mock.ExpectQuery("^SHOW COLUMNS FROM wisps$").WillReturnError(boom)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newNoInformationSchemaScanMockDB(t)
+			expectMigrationWorkNeededBeforeWisps(mock)
+			tc.expect(mock)
+
+			_, err := migrationWorkNeeded(context.Background(), db)
+			if !errors.Is(err, boom) {
+				t.Fatalf("migrationWorkNeeded error = %v, want the wisps probe failure", err)
+			}
+		})
+	}
+}
+
+// TestAlreadyConvergedDeclinesOnWispsLateColumnDrift: the lock-free fast path
+// inherits the term, so a drifted clone takes the locked path, where the
+// heal runs. With the columns present the fast path still succeeds, and in
+// both cases it reads no INFORMATION_SCHEMA.COLUMNS/TABLES.
+func TestAlreadyConvergedDeclinesOnWispsLateColumnDrift(t *testing.T) {
+	t.Run("drifted", func(t *testing.T) {
+		db, mock := newNoInformationSchemaScanMockDB(t)
+		expectCurrentDatabase(mock, "testdb")
+		expectMigrationWorkNeededBeforeWisps(mock)
+		expectWispsShapeProbe(mock, true, "no_history")
+
+		converged, err := alreadyConverged(context.Background(), db, "testdb", nil)
+		if err != nil {
+			t.Fatalf("alreadyConverged: %v", err)
+		}
+		if converged {
+			t.Fatal("alreadyConverged = true with wisps lacking started_at, want false so the locked pass heals it")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
+
+	t.Run("healthy", func(t *testing.T) {
+		db, mock := newNoInformationSchemaScanMockDB(t)
+		expectCurrentDatabase(mock, "testdb")
+		expectMigrationWorkNeededBeforeWisps(mock)
+		expectWispsShapeProbe(mock, true, "no_history", "started_at")
+		expectDoltIgnoreRead(mock, unqualifiedDoltIgnore, seededIgnorePatterns(LatestVersion()))
+		expectIgnoredCursorGate(mock, "", false, nil, false)
+		expectMigrationLockProbe(mock, "testdb", 1)
+
+		converged, err := alreadyConverged(context.Background(), db, "testdb", nil)
+		if err != nil {
+			t.Fatalf("alreadyConverged: %v", err)
+		}
+		if !converged {
+			t.Fatal("alreadyConverged = false on a store whose wisps has both late columns, want true")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
+}
+
+// TestHealWispsLateColumnsAltersOnlyWhatIsMissing pins the heal's writes: one
+// ALTER per missing column, in list order, with the 0023/0027 definition,
+// and none when both columns are present or wisps is absent.
+func TestHealWispsLateColumnsAltersOnlyWhatIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		exists  bool
+		columns []string
+		alters  []string
+	}{
+		{name: "both missing", exists: true, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
+			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
+		}},
+		{name: "started_at missing", exists: true, columns: []string{"no_history"}, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
+		}},
+		{name: "no_history missing", exists: true, columns: []string{"started_at"}, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
+		}},
+		{name: "both present", exists: true, columns: []string{"no_history", "started_at"}},
+		{name: "wisps absent", exists: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newNoInformationSchemaScanMockDB(t)
+			expectWispsShapeProbe(mock, tc.exists, tc.columns...)
+			for _, alter := range tc.alters {
+				mock.ExpectExec("^" + regexp.QuoteMeta(alter) + "$").
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+
+			healed, err := healWispsLateColumns(context.Background(), db)
+			if err != nil {
+				t.Fatalf("healWispsLateColumns: %v", err)
+			}
+			if want := len(tc.alters) > 0; healed != want {
+				t.Fatalf("healWispsLateColumns = %v, want %v", healed, want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}
+
+func TestHealWispsLateColumnsNamesTheColumnItFailedOn(t *testing.T) {
+	db, mock := newNoInformationSchemaScanMockDB(t)
+	expectWispsShapeProbe(mock, true, "no_history")
+	boom := errors.New("alter refused")
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE wisps ADD COLUMN started_at DATETIME")).WillReturnError(boom)
+
+	_, err := healWispsLateColumns(context.Background(), db)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "healing wisps.started_at at open") {
+		t.Fatalf("healWispsLateColumns error = %v, want the ALTER failure naming wisps.started_at", err)
 	}
 }

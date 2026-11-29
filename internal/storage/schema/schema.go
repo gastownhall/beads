@@ -376,21 +376,29 @@ func CheckReadableDrift(ctx context.Context, db DBConn, table string, columns []
 // fails pins the pooled session to its catalog snapshot (be-bv7x). table is
 // a hardcoded identifier, never user input.
 func missingColumns(ctx context.Context, db DBConn, table string, columns []string) ([]string, error) {
-	exists, err := tableInCurrentDatabase(ctx, db, table)
+	_, missing, err := tableMissingColumns(ctx, db, table, columns)
+	return missing, err
+}
+
+// tableMissingColumns is missingColumns that also reports whether table
+// exists, for callers that treat an absent table differently from one
+// lacking columns (wispsLateColumnsMissing) without a second existence probe.
+func tableMissingColumns(ctx context.Context, db DBConn, table string, columns []string) (exists bool, missing []string, err error) {
+	exists, err = tableInCurrentDatabase(ctx, db, table)
 	if err != nil {
-		return nil, fmt.Errorf("checking table %s: %w", table, err)
+		return false, nil, fmt.Errorf("checking table %s: %w", table, err)
 	}
 	present := map[string]bool{}
 	if exists {
 		//nolint:gosec // G201: table is a hardcoded identifier, never user input.
 		rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM "+table)
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		defer func() { _ = rows.Close() }()
 		cols, err := rows.Columns()
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		// The first of SHOW COLUMNS' cells (Field, Type, Null, ...) is the name.
 		cells := make([]sql.RawBytes, len(cols))
@@ -400,23 +408,22 @@ func missingColumns(ctx context.Context, db DBConn, table string, columns []stri
 		}
 		for rows.Next() {
 			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("listing %s columns: %w", table, err)
+				return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 			}
 			if len(cells) > 0 {
 				present[strings.ToLower(string(cells[0]))] = true
 			}
 		}
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return exists, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 	}
-	var missing []string
 	for _, column := range columns {
 		if !present[strings.ToLower(column)] {
 			missing = append(missing, column)
 		}
 	}
-	return missing, nil
+	return exists, missing, nil
 }
 
 type dirtyTableState struct {
@@ -1173,13 +1180,20 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return applied, fmt.Errorf("backfill custom tables: %w", err)
 	}
 
-	// #8392: the #6080 repair reaches only a clone whose main cursor still
-	// has 0053 pending. This one runs on the shape the main migrations leave
-	// and repairs a wisps table that a follower kept in an older shape while
-	// pulling a cursor already past 0053. wisps is dolt-ignored, so the pass
-	// stages nothing for it.
-	if err := healWispsLateColumns(ctx, db); err != nil {
-		return applied, fmt.Errorf("repairing wisps late columns: %w", err)
+	// #8392: heal a clone-local wisps table that lacks its late columns on a
+	// clone whose cursor arrived past 0053 (a store below 53 was just fixed
+	// by the pre-0053 repair, so this finds nothing there). wisps is
+	// ignored, so there is nothing to commit, but the heal counts toward the
+	// returned total for the reason healTrackedIgnoredCursorTable's does:
+	// DoltStore.Open rebuilds its pool only when the total is non-zero, and a
+	// pooled session pinned before the ALTER keeps a root without the
+	// columns (be-itm5).
+	wispsHealed, err := healWispsLateColumns(ctx, db)
+	if err != nil {
+		return applied, err
+	}
+	if wispsHealed {
+		applied++
 	}
 
 	// #4259: rewrite any per-clone-random dependency ids (minted by 0043's
@@ -1316,14 +1330,14 @@ func migrationWorkNeeded(ctx context.Context, db DBConn) (bool, error) {
 	if !hasIgnoredHash {
 		return true, nil
 	}
-	backfillNeeded, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
-	if err != nil || backfillNeeded {
-		return backfillNeeded, err
+	needsBackfill, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	if err != nil || needsBackfill {
+		return needsBackfill, err
 	}
-	// A clone-local wisps table can lack the late columns with both cursors at
-	// latest (gastownhall/beads#8392), and no pending migration reaches it.
-	// This term sends such a store through the pass, which repairs it in
-	// healWispsLateColumns.
+	// LAST: a clone already past 0053 never runs the pre-0053 repair that
+	// adds wisps' late columns, and wisps is clone-local, so only an
+	// open-time term reaches it (#8392). True only when healWispsLateColumns
+	// would ALTER something, or every open would take the locked path.
 	return wispsLateColumnsMissing(ctx, db)
 }
 
