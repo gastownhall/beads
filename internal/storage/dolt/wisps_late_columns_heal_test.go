@@ -32,6 +32,10 @@ func TestDoltNew_WispsLateColumnsSelfHealAtLatestCursor_RealDolt(t *testing.T) {
 		drop []string
 	}{
 		{name: "both", drop: []string{"no_history", "started_at"}},
+		// One column missing, the other holding a non-default value: only
+		// the missing one is added and the survivor keeps its value.
+		{name: "started_at_only", drop: []string{"started_at"}},
+		{name: "no_history_only", drop: []string{"no_history"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
