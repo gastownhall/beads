@@ -901,3 +901,181 @@ func TestEmbeddedMemoryCorpusBudget(t *testing.T) {
 		}
 	})
 }
+
+// bdRememberEnv is bdRememberBuffers with extra environment entries, for the
+// cases that set a config key the way a host does (BD_...).
+func bdRememberEnv(t *testing.T, bd, dir string, extraEnv []string, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := exec.Command(bd, append([]string{"remember"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(bdEnv(dir), extraEnv...)
+	stdout, stderr, err := runCommandBuffers(t, cmd)
+	return stdout.String(), stderr.String(), err
+}
+
+// TestEmbeddedMemoryDeclinePattern exercises memories.decline-pattern and
+// memories.decline-reason against a real store, end to end: the two config
+// keys routed through `bd config set`, a pattern that does not compile refused
+// there, the refusal's sentence, stream and nonzero exit, the store left as it
+// was, and --force. The pure branch coverage lives in
+// memory_decline_pure_test.go; this is the wiring.
+func TestEmbeddedMemoryDeclinePattern(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	const loud = "You MUST test; NEVER skip, and MUST push"
+	const reason = "Write the rule as a plain imperative with its reason."
+
+	// ===== Pattern unset: the command prints and writes what it always did =====
+	t.Run("decline_off_is_silent", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "md")
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, loud, "--key", "loud")
+		if err != nil {
+			t.Fatalf("remember with no pattern failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "Remembered [loud]") {
+			t.Errorf("expected the shipped success line, got %q", stdout)
+		}
+		if strings.Contains(stderr, "decline") {
+			t.Errorf("pattern unset must print no decline line, got stderr %q", stderr)
+		}
+	})
+
+	// ===== Pattern set =====
+	dir, _, _ := bdInit(t, bd, "--prefix", "md")
+	configSet := func(key, value string) (string, error) {
+		cfg := exec.Command(bd, "config", "set", key, value)
+		cfg.Dir = dir
+		cfg.Env = bdEnv(dir)
+		out, err := cfg.CombinedOutput()
+		return string(out), err
+	}
+
+	// A pattern that does not compile is refused where it is set, so the store
+	// never holds one through this door.
+	if out, err := configSet("memories.decline-pattern", "(["); err == nil {
+		t.Fatalf("bd config set must refuse a pattern that does not compile, got:\n%s", out)
+	} else if !strings.Contains(out, "memories.decline-pattern must be a Go regular expression") {
+		t.Fatalf("the refusal must name the rule, got:\n%s", out)
+	}
+	for key, value := range map[string]string{
+		"memories.decline-pattern": `\b(MUST|NEVER)\b`,
+		"memories.decline-reason":  reason,
+	} {
+		if out, err := configSet(key, value); err != nil {
+			t.Fatalf("bd config set %s failed: %v\n%s", key, err, out)
+		} else if strings.Contains(out, "not a recognized") || strings.Contains(out, "Unrecognized") {
+			t.Fatalf("%s must be a recognized config key, got:\n%s", key, out)
+		}
+	}
+	wantLine := `bd remember: declined: the note matches memories.decline-pattern at "MUST", "NEVER". ` + reason
+
+	t.Run("match_refuses_and_writes_nothing", func(t *testing.T) {
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, loud, "--key", "loud")
+		if err == nil {
+			t.Fatalf("a note that matches the pattern must exit nonzero; stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, wantLine+"\n") {
+			t.Errorf("stderr = %q, want the line %q", stderr, wantLine)
+		}
+		if got := strings.Count(stderr, "declined"); got != 1 {
+			t.Errorf("the refusal must be said once, got %d times in %q", got, stderr)
+		}
+		if hint := "Hint: reword the note, or pass --force"; !strings.Contains(stderr, hint) {
+			t.Errorf("stderr = %q, want the hint %q", stderr, hint)
+		}
+		if strings.Contains(stdout, "Remembered") || strings.Contains(stdout, "Updated") {
+			t.Errorf("a declined write must print no success line, got stdout %q", stdout)
+		}
+		if out := bdMemories(t, bd, dir); !strings.Contains(out, "No memories stored") {
+			t.Errorf("a declined write must store nothing, got:\n%s", out)
+		}
+	})
+
+	t.Run("json_refusal_is_one_envelope_on_stdout", func(t *testing.T) {
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, loud, "--key", "loud", "--json")
+		if err == nil {
+			t.Fatalf("a declined write must exit nonzero under --json; stdout:\n%s", stdout)
+		}
+		if strings.Contains(stderr, "declined") {
+			t.Errorf("--json must not repeat the refusal on stderr, got %q", stderr)
+		}
+		var env map[string]interface{}
+		if jerr := json.Unmarshal([]byte(stdout), &env); jerr != nil {
+			t.Fatalf("stdout is not one JSON value: %v\n%s", jerr, stdout)
+		}
+		if data, ok := env["data"].(map[string]interface{}); ok {
+			env = data
+		}
+		if env["error"] != wantLine {
+			t.Errorf("error = %q, want %q", env["error"], wantLine)
+		}
+		if env["hint"] != "reword the note, or pass --force" {
+			t.Errorf("hint = %q, want the two ways out", env["hint"])
+		}
+	})
+
+	// A write the role refuses keeps the role's sentence: the pattern is not
+	// consulted for it, as the budget is not.
+	t.Run("blank_key_gets_the_validation_error_not_the_decline", func(t *testing.T) {
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, loud, "--key", "   ")
+		if err == nil {
+			t.Fatalf("a whitespace-only --key must be refused; stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, "memory key must not be empty") {
+			t.Errorf("stderr = %q, want the role's validation error", stderr)
+		}
+		if strings.Contains(stderr, "decline") {
+			t.Errorf("a write the role refuses must not be answered by the pattern, got stderr %q", stderr)
+		}
+	})
+
+	// Case as written: the same words in lower case are an ordinary note.
+	t.Run("no_match_writes_silently", func(t *testing.T) {
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, "you must test and never skip", "--key", "quiet")
+		if err != nil {
+			t.Fatalf("a note that does not match must be stored: %v\nstderr:\n%s", err, stderr)
+		}
+		if !strings.Contains(stdout, "Remembered [quiet]") {
+			t.Errorf("expected the shipped success line, got %q", stdout)
+		}
+		if strings.Contains(stderr, "decline") {
+			t.Errorf("a note that does not match must print no decline line, got stderr %q", stderr)
+		}
+	})
+
+	t.Run("force_stores_and_says_so", func(t *testing.T) {
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, loud, "--key", "loud", "--force")
+		if err != nil {
+			t.Fatalf("--force must store a matching note: %v\nstderr:\n%s", err, stderr)
+		}
+		if !strings.Contains(stdout, "Remembered [loud]") {
+			t.Errorf("expected the success line, got %q", stdout)
+		}
+		if want := `bd remember: the note matches memories.decline-pattern at "MUST", "NEVER" — stored anyway (--force)`; !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if out := bdRecall(t, bd, dir, "loud"); !strings.Contains(out, loud) {
+			t.Errorf("--force did not land the write, got %q", out)
+		}
+	})
+
+	// A pattern that reaches bd without passing bd config set (the
+	// environment here, a hand-edited config.yaml the same way) and does not
+	// compile refuses the write and names the setting.
+	t.Run("broken_pattern_refuses", func(t *testing.T) {
+		stdout, stderr, err := bdRememberEnv(t, bd, dir, []string{"BD_MEMORIES_DECLINE_PATTERN=(["}, "an ordinary note", "--key", "plain")
+		if err == nil {
+			t.Fatalf("a pattern that does not compile must refuse the write; stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, "bd remember: memories.decline-pattern does not compile (") {
+			t.Errorf("stderr = %q, want the does-not-compile refusal", stderr)
+		}
+		if out := bdRecallFail(t, bd, dir, "plain"); strings.Contains(out, "an ordinary note") {
+			t.Errorf("a refused write must store nothing, got %q", out)
+		}
+	})
+}

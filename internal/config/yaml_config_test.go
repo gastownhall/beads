@@ -2256,3 +2256,38 @@ func TestManageKeysAreYamlOnlyAndValidated(t *testing.T) {
 		t.Fatalf("hooks.manage written by SetYamlConfigInDir is not read back:\n%s", data)
 	}
 }
+
+// TestValidateYamlConfigValue_MemoriesDeclinePattern: bd config set refuses a
+// decline pattern that does not compile, because bd remember refuses every
+// write while one is stored. The empty value is the off setting.
+func TestValidateYamlConfigValue_MemoriesDeclinePattern(t *testing.T) {
+	for _, value := range []string{"", "TODO", `\b(MUST|NEVER)\b`, "(?i)secret"} {
+		if err := validateYamlConfigValue("memories.decline-pattern", value); err != nil {
+			t.Errorf("validateYamlConfigValue(%q) = %v, want nil", value, err)
+		}
+	}
+	for _, value := range []string{"([", "a(?=b)", "*"} {
+		err := validateYamlConfigValue("memories.decline-pattern", value)
+		if err == nil {
+			t.Errorf("validateYamlConfigValue(%q) = nil, want a refusal", value)
+			continue
+		}
+		if want := fmt.Sprintf("memories.decline-pattern must be a Go regular expression (RE2 syntax), got %q: ", value); !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("validateYamlConfigValue(%q) = %q, want the prefix %q", value, err.Error(), want)
+		}
+	}
+	// The reason is free text.
+	if err := validateYamlConfigValue("memories.decline-reason", "Any sentence at all ([."); err != nil {
+		t.Errorf("memories.decline-reason must take any text, got %v", err)
+	}
+}
+
+// TestMemoriesDeclineKeysAreYamlOnly: both settings are read through viper,
+// so a value stored in the database would be set and never read.
+func TestMemoriesDeclineKeysAreYamlOnly(t *testing.T) {
+	for _, key := range []string{"memories.decline-pattern", "memories.decline-reason"} {
+		if !IsYamlOnlyKey(key) {
+			t.Errorf("%s must be yaml-only: bd remember reads it through viper", key)
+		}
+	}
+}

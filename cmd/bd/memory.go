@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -111,7 +113,8 @@ func matchesKnownCommand(cmd *cobra.Command, insight string) (string, bool) {
 }
 
 // memoryForceFlag is `bd remember --force`: write even when the corpus budget
-// would be crossed. It only has meaning when memories.budget-chars is set.
+// would be crossed or the note matches the decline pattern. It only has meaning
+// when memories.budget-chars or memories.decline-pattern is set.
 var memoryForceFlag bool
 
 // memoryConfigInt reads an integer config key (stubbable for tests), the way
@@ -129,6 +132,98 @@ func memoryCorpusBudget() int {
 		return 0
 	}
 	return budget
+}
+
+// memoryDeclinePatternKey and memoryDeclineReasonKey name the second guard of
+// `bd remember`: a workspace sets a pattern, and a note whose content matches
+// it is declined with the workspace's own sentence. Both are unset by default.
+const (
+	memoryDeclinePatternKey = "memories.decline-pattern"
+	memoryDeclineReasonKey  = "memories.decline-reason"
+)
+
+// memoryDeclineMaxShown bounds how many distinct matches a decline line
+// quotes, so a note that matches a hundred times still gets one short line.
+const memoryDeclineMaxShown = 5
+
+// memoryConfigString reads a string config key (stubbable for tests), the
+// string twin of memoryConfigInt.
+var memoryConfigString = func(key string) string {
+	return config.GetString(key)
+}
+
+// memoryDeclineSettings resolves the two decline settings. An empty pattern,
+// the default, means the guard is off, whatever the reason holds.
+func memoryDeclineSettings() (pattern, reason string) {
+	return memoryConfigString(memoryDeclinePatternKey), strings.TrimSpace(memoryConfigString(memoryDeclineReasonKey))
+}
+
+// memoryDeclineMatches lists the distinct matches of re in content, in the
+// order they first occur, and how many distinct matches were left off the
+// list because it is capped at memoryDeclineMaxShown.
+func memoryDeclineMatches(re *regexp.Regexp, content string) (shown []string, more int) {
+	seen := map[string]bool{}
+	for _, m := range re.FindAllString(content, -1) {
+		if seen[m] {
+			continue
+		}
+		seen[m] = true
+		if len(shown) < memoryDeclineMaxShown {
+			shown = append(shown, strconv.Quote(m))
+		} else {
+			more++
+		}
+	}
+	return shown, more
+}
+
+// rememberDeclineVerdict is the whole decline decision as one pure function,
+// the way rememberBudgetVerdict is for the budget: given the workspace's
+// pattern and sentence, the note's content and --force, it answers with the
+// line to print (empty = say nothing) and whether the write must be refused.
+//
+// The pattern is a Go regexp matched against the content with case as written.
+// Four outcomes:
+//   - no pattern set: silent, and the command behaves as it did before the
+//     guard existed.
+//   - the content does not match: silent.
+//   - the content matches, no --force: refuse, quoting what matched and then
+//     the workspace's sentence, so the writer learns the rule at the moment
+//     it applies.
+//   - the content matches with --force: write, and say so, for the same reason
+//     a forced budget crossing says so.
+//
+// A pattern that does not compile is treated as a match of everything: the
+// write is refused (or, under --force, reported), because a guard that is
+// broken should not pass silently. `bd config set` refuses such a pattern, so
+// this is reached only when config.yaml or the environment was edited by hand.
+func rememberDeclineVerdict(pattern, reason, content string, force bool) (line string, refuse bool) {
+	if pattern == "" {
+		return "", false
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		if force {
+			return fmt.Sprintf("bd remember: %s does not compile (%v) — stored anyway (--force)", memoryDeclinePatternKey, err), false
+		}
+		return fmt.Sprintf("bd remember: %s does not compile (%v) — refused, because the note cannot be checked", memoryDeclinePatternKey, err), true
+	}
+	shown, more := memoryDeclineMatches(re, content)
+	if len(shown) == 0 {
+		return "", false
+	}
+	matched := strings.Join(shown, ", ")
+	if more > 0 {
+		matched += fmt.Sprintf(" and %d more", more)
+	}
+	if force {
+		return fmt.Sprintf("bd remember: the note matches %s at %s — stored anyway (--force)", memoryDeclinePatternKey, matched), false
+	}
+	line = fmt.Sprintf("bd remember: declined: the note matches %s at %s", memoryDeclinePatternKey, matched)
+	if reason != "" {
+		line += ". " + reason
+	}
+	return line, true
 }
 
 // memoryCorpusChars sums len(key)+len(content) over a corpus.
@@ -444,6 +539,12 @@ bd prime's --max-memory-chars also counts bytes, but of each memory as
 injected, formatting included, so a budget equal to that cap does not
 guarantee prime injects every memory; set the budget below it for that.
 
+Decline pattern (opt-in, off by default): set the memories.decline-pattern
+config key to a Go regular expression, and optionally memories.decline-reason
+to one sentence. A note whose content matches the pattern is refused with the
+matched text and that sentence, and --force overrides. The match is on the
+content only, with case as written. With the pattern unset nothing changes.
+
 Examples:
   bd remember "always run tests with -race flag"
   bd remember "Dolt phantom DBs hide in three places" --key dolt-phantoms
@@ -555,6 +656,31 @@ Examples:
 		// sentence, and a refused write crosses nothing.
 		budgetKey, budgetKeyErr := memoryapi.ResolveKey(memoryKeyFlag, insight)
 		var budgetLine string
+
+		// Decline pattern (memories.decline-pattern, opt-in, unset = off). It
+		// is a front-door policy like the budget and sits beside it for the
+		// same reasons, and before it because a declined note needs no read
+		// of the corpus. With the pattern unset the block prints nothing and
+		// reads nothing, which TestRememberDeclineVerdictOffIsSilent and the
+		// embedded decline_off_is_silent case pin. A write ResolveKey refuses
+		// skips it, as it skips the budget, so that refusal keeps its own
+		// sentence.
+		var declineLine string
+		if pattern, reason := memoryDeclineSettings(); pattern != "" && budgetKeyErr == nil {
+			line, refuse := rememberDeclineVerdict(pattern, reason, insight, memoryForceFlag)
+			if refuse {
+				// Said once, on one stream, as the budget refusal is.
+				const hint = "reword the note, or pass --force"
+				if jsonOutput {
+					jsonStdoutError(line, hint)
+				} else {
+					fmt.Fprintln(os.Stderr, line)
+					fmt.Fprintf(os.Stderr, "Hint: %s\n", hint)
+				}
+				return SilentExit()
+			}
+			declineLine = line
+		}
 		if budget := memoryCorpusBudget(); budget > 0 && budgetKeyErr == nil {
 			// ADVISORY, not atomic: this List and the Remember below are
 			// separate transactions, so two concurrent writers can both measure
@@ -617,6 +743,9 @@ Examples:
 			WarnError("%v", commitErr)
 		}
 
+		if declineLine != "" {
+			fmt.Fprintln(os.Stderr, declineLine)
+		}
 		if budgetLine != "" {
 			fmt.Fprintln(os.Stderr, budgetLine)
 		}
@@ -774,7 +903,7 @@ func truncateMemory(s string, maxLen int) string {
 
 func init() {
 	rememberCmd.Flags().StringVar(&memoryKeyFlag, "key", "", "Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place")
-	rememberCmd.Flags().BoolVar(&memoryForceFlag, "force", false, "Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)")
+	rememberCmd.Flags().BoolVar(&memoryForceFlag, "force", false, "Store even when the write would cross the memories.budget-chars corpus budget or the note matches memories.decline-pattern (no effect when neither is set)")
 
 	rootCmd.AddCommand(rememberCmd)
 	rootCmd.AddCommand(memoriesCmd)

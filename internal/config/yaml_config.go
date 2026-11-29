@@ -120,6 +120,12 @@ var YamlOnlyKeys = map[string]bool{
 	// so a DB-backed write would be set successfully and then never read.
 	"memories.budget-chars": true,
 
+	// Decline guard of `bd remember` (unset = off): a Go regexp and the
+	// sentence a declined write is answered with. Yaml for the same reason
+	// as the budget: both are read through viper (config.GetString).
+	"memories.decline-pattern": true,
+	"memories.decline-reason":  true,
+
 	// Validation settings (bd-t7jq)
 	// Values: "warn" | "error" | "none"
 	"validation.on-create": true,
@@ -1912,6 +1918,13 @@ func validateYamlConfigValue(key, value string) error {
 		}
 		if n < 0 {
 			return fmt.Errorf("memories.budget-chars must be a non-negative integer (0 = off), got %q", value)
+		}
+	case "memories.decline-pattern":
+		// bd remember refuses every write while a stored pattern does not
+		// compile, so refuse the pattern here, where the mistake is made. An
+		// empty value is the off setting.
+		if _, err := regexp.Compile(value); err != nil {
+			return fmt.Errorf("memories.decline-pattern must be a Go regular expression (RE2 syntax), got %q: %v", value, err)
 		}
 	}
 	return nil
