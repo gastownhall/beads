@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -284,4 +287,122 @@ func TestCloneSubgraphIntoRefusesTakenBondedIDs(t *testing.T) {
 			t.Errorf("invalid ref wrote %d issues and %d dependencies, want none", w.createCalls, w.depCalls)
 		}
 	})
+}
+
+// refUOW is a unit of work holding fixed rows in each plane. It embeds the
+// interfaces it does not serve, so an unexpected call panics and names itself.
+type refUOW struct {
+	uow.UnitOfWork
+	issues  map[string]bool
+	wisps   map[string]bool
+	readErr error // returned by every issue-plane read when set
+	writes  int
+}
+
+func (u *refUOW) IssueUseCase() domain.IssueUseCase           { return refUOWIssues{u: u} }
+func (u *refUOW) LabelUseCase() domain.LabelUseCase           { return nil }
+func (u *refUOW) DependencyUseCase() domain.DependencyUseCase { return refUOWDeps{u: u} }
+func (u *refUOW) CommentUseCase() domain.CommentUseCase       { return nil }
+func (u *refUOW) ConfigUseCase() domain.ConfigUseCase         { return refUOWConfig{} }
+
+type refUOWIssues struct {
+	domain.IssueUseCase
+	u *refUOW
+}
+
+func (s refUOWIssues) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	if s.u.readErr != nil {
+		return nil, s.u.readErr
+	}
+	if s.u.issues[id] {
+		return &types.Issue{ID: id}, nil
+	}
+	return nil, sql.ErrNoRows
+}
+
+func (s refUOWIssues) GetWisp(_ context.Context, id string) (*types.Issue, error) {
+	if s.u.wisps[id] {
+		return &types.Issue{ID: id, Ephemeral: true}, nil
+	}
+	return nil, sql.ErrNoRows
+}
+
+func (s refUOWIssues) CreateIssue(context.Context, domain.CreateIssueParams, string) (domain.CreateIssueResult, error) {
+	s.u.writes++
+	return domain.CreateIssueResult{}, nil
+}
+
+func (s refUOWIssues) CreateWisp(context.Context, domain.CreateIssueParams, string) (domain.CreateIssueResult, error) {
+	s.u.writes++
+	return domain.CreateIssueResult{}, nil
+}
+
+type refUOWDeps struct {
+	domain.DependencyUseCase
+	u *refUOW
+}
+
+func (d refUOWDeps) AddDependency(context.Context, *types.Dependency, string) error {
+	d.u.writes++
+	return nil
+}
+
+func (d refUOWDeps) AddWispDependency(context.Context, *types.Dependency, string) error {
+	d.u.writes++
+	return nil
+}
+
+type refUOWConfig struct{ domain.ConfigUseCase }
+
+func (refUOWConfig) GetConfig(context.Context, string) (string, error) { return "", nil }
+
+// TestUOWMolWriterRefusesTakenBondedIDs (GH#8656, proxied route): a --ref bond
+// through uowMolWriter refuses on an ID held in either plane and writes
+// nothing; a backend read error fails the bond rather than reading as free.
+func TestUOWMolWriterRefusesTakenBondedIDs(t *testing.T) {
+	mol := &types.Issue{ID: "r-0ar", Title: "epic"}
+	backendErr := errors.New("connection reset")
+
+	cases := []struct {
+		name      string
+		uw        *refUOW
+		wantTaken bool
+		wantErr   error
+		wantWrite bool
+	}{
+		{name: "issue row taken", uw: &refUOW{issues: map[string]bool{"r-0ar.run": true}}, wantTaken: true},
+		{name: "wisp row taken", uw: &refUOW{wisps: map[string]bool{"r-0ar.run.first": true}}, wantTaken: true},
+		{name: "backend error", uw: &refUOW{readErr: backendErr}, wantErr: backendErr},
+		{name: "free", uw: &refUOW{issues: map[string]bool{"r-0ar.other": true}}, wantWrite: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := bondTwoStepSubgraph()
+			opts, err := buildAttachCloneOpts(sub, mol, types.BondTypeParallel, nil, "run", "tester", false, true)
+			if err != nil {
+				t.Fatalf("buildAttachCloneOpts: %v", err)
+			}
+			_, err = cloneSubgraphInto(context.Background(), newUOWMolWriter(tc.uw), sub, opts)
+			switch {
+			case tc.wantTaken:
+				if !errors.Is(err, storage.ErrAlreadyExists) {
+					t.Fatalf("error = %v, want a refusal wrapping storage.ErrAlreadyExists", err)
+				}
+				if !strings.Contains(err.Error(), `--ref "run"`) {
+					t.Errorf("error %q does not name the ref", err)
+				}
+			case tc.wantErr != nil:
+				if !errors.Is(err, tc.wantErr) || errors.Is(err, storage.ErrAlreadyExists) {
+					t.Fatalf("error = %v, want the backend error, not a collision", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("cloneSubgraphInto: %v", err)
+				}
+			}
+			if tc.wantWrite != (tc.uw.writes > 0) {
+				t.Errorf("writes = %d, want writes=%v", tc.uw.writes, tc.wantWrite)
+			}
+		})
+	}
 }
