@@ -1621,8 +1621,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   issue ids; an edit to a record the store already has is replaced by the
   store's copy. A state file written by an earlier bd has no digest, and a
   missing digest is not treated as drift: that run exports as before and then
-  records the digest, so upgrading costs no extra full export and cannot trip
-  the shrink guard on a server-mode workspace whose JSONL holds a memory line.
+  records the digest. In server mode that is the incremental patch, so the
+  upgrade cannot trip the shrink guard on a workspace whose JSONL holds a
+  memory line. A store with no incremental path writes one full export on that
+  run.
 
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
