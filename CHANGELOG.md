@@ -1608,6 +1608,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd mol bond --ref` no longer overwrites an existing run.** A bond whose
+  `--ref` resolves to an ID that already exists (the run's root or any of its
+  steps, in either the issues or the wisps table) now fails with an error
+  naming the taken ID, and the existing run is unchanged. Previously it exited
+  0, reported the same `id_mapping`, and silently rewrote the run's root and
+  steps with the second bond's variables, reopening closed steps and dropping
+  claims. `--dry-run` does not check for the collision. (#8656)
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
