@@ -883,6 +883,15 @@ func cloneSubgraphInto(ctx context.Context, w molWriter, subgraph *TemplateSubgr
 		return nil, fmt.Errorf("checking custom types for subgraph: %w", err)
 	}
 
+	// A bonded spawn (--ref) mints fixed IDs, and CreateIssue upserts, so
+	// compute every ID up front and refuse before the first write if any is
+	// taken (GH#8656). Every ID, not only the root: a dotted ref can leave the
+	// root free while a step lands on an existing row.
+	bondedIDs, err := reserveBondedIDs(ctx, w, subgraph, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	idMapping := make(map[string]string)
 
 	// First pass: create all issues with new IDs
@@ -930,12 +939,8 @@ func cloneSubgraphInto(ctx context.Context, w molWriter, subgraph *TemplateSubgr
 			UpdatedAt: time.Now(),
 		}
 
-		// Generate custom ID for dynamic bonding if ParentID is set
-		if opts.ParentID != "" {
-			bondedID, err := generateBondedID(oldIssue.ID, subgraph.Root.ID, opts)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate bonded ID for %s: %w", oldIssue.ID, err)
-			}
+		// Custom ID for dynamic bonding (set only when ParentID is set)
+		if bondedID, ok := bondedIDs[oldIssue.ID]; ok {
 			newIssue.ID = bondedID
 		}
 
@@ -983,6 +988,67 @@ func cloneSubgraphInto(ctx context.Context, w molWriter, subgraph *TemplateSubgr
 		IDMapping: idMapping,
 		Created:   len(idMapping),
 	}, nil
+}
+
+// bondedIDTakenError refuses a --ref bond whose IDs already exist. It wraps
+// storage.ErrAlreadyExists so callers can test for the collision.
+type bondedIDTakenError struct {
+	ref    string
+	parent string
+	taken  []string
+}
+
+func (e *bondedIDTakenError) Error() string {
+	const shown = 3
+	list := e.taken
+	more := ""
+	if len(list) > shown {
+		more = fmt.Sprintf(" and %d more", len(list)-shown)
+		list = list[:shown]
+	}
+	verb := "already exists"
+	if len(e.taken) > 1 {
+		verb = "already exist"
+	}
+	return fmt.Sprintf("cannot bond --ref %q under %s: %s%s %s; a --ref names one run, so bonding again would overwrite it. Choose a different --ref (bd show %s shows the existing one)",
+		e.ref, e.parent, strings.Join(list, ", "), more, verb, e.taken[0])
+}
+
+func (e *bondedIDTakenError) Unwrap() error { return storage.ErrAlreadyExists }
+
+// reserveBondedIDs computes the fixed ID of every issue a bonded spawn will
+// create (the same set the create loop walks, RootOnly included) and refuses
+// if any of them names an existing row in either plane. It returns nil for a
+// spawn that is not bonded (opts.ParentID empty): those mint fresh IDs.
+func reserveBondedIDs(ctx context.Context, w molWriter, subgraph *TemplateSubgraph, opts CloneOptions) (map[string]string, error) {
+	if opts.ParentID == "" {
+		return nil, nil
+	}
+	bondedIDs := make(map[string]string, len(subgraph.Issues))
+	ids := make([]string, 0, len(subgraph.Issues))
+	for _, oldIssue := range subgraph.Issues {
+		if opts.RootOnly && oldIssue.ID != subgraph.Root.ID {
+			continue
+		}
+		bondedID, err := generateBondedID(oldIssue.ID, subgraph.Root.ID, opts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate bonded ID for %s: %w", oldIssue.ID, err)
+		}
+		bondedIDs[oldIssue.ID] = bondedID
+		ids = append(ids, bondedID)
+	}
+	taken, err := w.IssueIDsInUse(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("checking bonded IDs under %s: %w", opts.ParentID, err)
+	}
+	if len(taken) > 0 {
+		return nil, &bondedIDTakenError{
+			ref:    substituteVariables(opts.ChildRef, opts.Vars),
+			parent: opts.ParentID,
+			taken:  taken,
+		}
+	}
+	return bondedIDs, nil
 }
 
 // printTemplateTree prints the template structure as a tree.

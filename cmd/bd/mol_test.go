@@ -3408,3 +3408,46 @@ func advanceForTest(ctx context.Context, s storage.DoltStorage, closedStepID str
 	}
 	return continueResultOf(result), nil
 }
+
+// TestBondProtoMolRefReuseRefusesExistingRun (GH#8656): a second bond with a
+// --ref that already exists under the same parent must not silently fold into
+// the first run. It should fail and leave the first run's root unchanged.
+func TestBondProtoMolRefReuseRefusesExistingRun(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "r")
+
+	proto := &types.Issue{
+		Title:     "run {{title}}",
+		IssueType: types.TypeTask,
+		Status:    types.StatusOpen,
+		Priority:  2,
+		Labels:    []string{MoleculeLabel},
+	}
+	if err := s.CreateIssue(ctx, proto, "test"); err != nil {
+		t.Fatalf("create proto: %v", err)
+	}
+	epic := &types.Issue{Title: "Epic", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 1}
+	if err := s.CreateIssue(ctx, epic, "test"); err != nil {
+		t.Fatalf("create epic: %v", err)
+	}
+
+	first, err := bondProtoMol(ctx, s, proto, epic, types.BondTypeParallel, map[string]string{"title": "A"}, "run", "test", false, true)
+	if err != nil {
+		t.Fatalf("first bond: %v", err)
+	}
+	runID := first.IDMapping[proto.ID]
+
+	second, err := bondProtoMol(ctx, s, proto, epic, types.BondTypeParallel, map[string]string{"title": "B"}, "run", "test", false, true)
+	if err == nil {
+		t.Errorf("second bond with reused --ref succeeded (id_mapping=%v), want an error because %s already exists", second.IDMapping, runID)
+	}
+
+	root, err := s.GetIssue(ctx, runID)
+	if err != nil {
+		t.Fatalf("get %s: %v", runID, err)
+	}
+	if root.Title != "run A" {
+		t.Errorf("existing run root title = %q, want %q (second bond overwrote the first run)", root.Title, "run A")
+	}
+}
