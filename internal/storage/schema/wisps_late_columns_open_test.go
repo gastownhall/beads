@@ -185,28 +185,33 @@ func TestAlreadyConvergedDeclinesOnWispsLateColumnDrift(t *testing.T) {
 
 // TestHealWispsLateColumnsAltersOnlyWhatIsMissing pins the heal's writes: one
 // ALTER per missing column, in list order, with the 0023/0027 definition,
-// and none when both columns are present or wisps is absent.
+// and none when both columns are present or wisps is absent. It also pins
+// the heal's one log line, its only trace (the pass just counts it, and no
+// commit records an ignored table's ALTER): it names exactly the columns it
+// adds, and a heal with nothing to add logs nothing.
 func TestHealWispsLateColumnsAltersOnlyWhatIsMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		exists  bool
 		columns []string
 		alters  []string
+		logged  string
 	}{
 		{name: "both missing", exists: true, alters: []string{
 			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
 			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
-		}},
+		}, logged: "no_history, started_at"},
 		{name: "started_at missing", exists: true, columns: []string{"no_history"}, alters: []string{
 			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
-		}},
+		}, logged: "started_at"},
 		{name: "no_history missing", exists: true, columns: []string{"started_at"}, alters: []string{
 			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
-		}},
+		}, logged: "no_history"},
 		{name: "both present", exists: true, columns: []string{"no_history", "started_at"}},
 		{name: "wisps absent", exists: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
 			db, mock := newNoInformationSchemaScanMockDB(t)
 			expectWispsShapeProbe(mock, tc.exists, tc.columns...)
 			for _, alter := range tc.alters {
@@ -223,6 +228,14 @@ func TestHealWispsLateColumnsAltersOnlyWhatIsMissing(t *testing.T) {
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+			wantLog := ""
+			if tc.logged != "" {
+				wantLog = "schema: wisps on this clone lacks " + tc.logged +
+					" (its schema cursor arrived past 0053); adding (gastownhall/beads#8392)\n"
+			}
+			if got := logged.String(); got != wantLog {
+				t.Fatalf("healWispsLateColumns logged %q, want %q", got, wantLog)
 			}
 		})
 	}

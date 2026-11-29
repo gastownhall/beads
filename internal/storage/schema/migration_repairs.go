@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"slices"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/storage/depid"
 )
@@ -740,9 +742,19 @@ func wispsLateColumnsMissing(ctx context.Context, db DBConn) (bool, error) {
 // anything. No commit is needed: wisps is dolt-ignored.
 func healWispsLateColumns(ctx context.Context, db DBConn) (bool, error) {
 	missing, err := missingWispsLateColumns(ctx, db)
-	if err != nil {
+	if err != nil || len(missing) == 0 {
 		return false, err
 	}
+	names := make([]string, len(missing))
+	for i, col := range missing {
+		names[i] = col.name
+	}
+	// The pass only counts the heal and wisps is ignored, so no commit
+	// records it either: this line is the operator's one trace that the clone
+	// had drifted and that its wisps column order now differs from a fresh
+	// store's.
+	log.Printf("schema: wisps on this clone lacks %s (its schema cursor arrived past 0053); adding (gastownhall/beads#8392)",
+		strings.Join(names, ", "))
 	healed := false
 	for _, col := range missing {
 		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps ADD COLUMN "+col.name+" "+col.definition); err != nil {
