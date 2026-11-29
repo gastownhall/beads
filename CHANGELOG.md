@@ -1608,6 +1608,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Wisp writes no longer fail with Error 1054 on clones that pulled a schema
+  cursor past 0053.** The `wisps` table is dolt-ignored and therefore
+  clone-local, and migration 0053's repair that adds `started_at` and
+  `no_history` to an existing local `wisps` only runs while 0053 is pending —
+  so a clone whose `schema_migrations` cursor arrives already past 0053 (a
+  pull from an upgraded peer, an out-of-band copy) never runs it, keeps its
+  older `wisps` shape, and every wisp create and claim then fails with
+  `Unknown column 'started_at' in 'wisps'` (#8392). The next write-intent
+  open now probes the local `wisps` shape as part of its migration-work
+  check — the same open-time-repair shape the custom-status backfill uses,
+  using `SHOW COLUMNS` rather than the `INFORMATION_SCHEMA` scans Dolt
+  answers by walking every database on the server — and restores exactly the
+  missing columns with their original 0023/0027 definitions. Values in the
+  surviving columns are kept, nothing is committed (the table is
+  clone-local), and read-only and gateway opens stay unchanged until the
+  first write-intent open.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
