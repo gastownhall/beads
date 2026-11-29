@@ -3686,3 +3686,67 @@ func TestBondProtoMolDistinctRefsAndNoRefBondAsBefore(t *testing.T) {
 		}
 	}
 }
+
+// TestBondProtoMolDottedRefStepCollisionRefuses (GH#8656, AC-3): a dotted
+// --ref can park a live ID where a later, shorter --ref lands on a step
+// while its root stays free. The bond must refuse on the step collision
+// alone and create nothing - the shortened root ID must not exist. At base
+// the second bond succeeded, upserting over the dotted run's root.
+func TestBondProtoMolDottedRefStepCollisionRefuses(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	patrol := &types.Issue{Title: "Witness Patrol", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+	subgraph, _ := reusedRefArmSubgraph()
+
+	// A dotted --ref parks the arm's rooted run at patrolID.a.capture;
+	// patrolID.a itself stays free.
+	dotted, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+		map[string]string{"name": "ace"}, "a.capture", "test", false, false)
+	if err != nil {
+		t.Fatalf("dotted-ref bond: %v", err)
+	}
+	dottedRoot := dotted.IDMapping[subgraph.Root.ID]
+	if dottedRoot != patrol.ID+".a.capture" {
+		t.Fatalf("dotted root ID = %q, want %q", dottedRoot, patrol.ID+".a.capture")
+	}
+	dottedIDs := []string{dottedRoot, dotted.IDMapping["proto-arm.capture"], dotted.IDMapping["proto-arm.scout"]}
+	before, err := readReusedRefRunState(ctx, s, dottedIDs)
+	if err != nil {
+		t.Fatalf("snapshot dotted run: %v", err)
+	}
+
+	// The shortened --ref keeps its root patrolID.a free, but its capture
+	// step lands on the dotted run's root, so the whole bond must refuse.
+	second, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+		map[string]string{"name": "nux"}, "a", "test", false, false)
+	if err == nil {
+		t.Fatalf("shortened-ref bond succeeded (id_mapping=%v), want a refusal on the step collision", second.IDMapping)
+	}
+	if !errors.Is(err, storage.ErrAlreadyExists) {
+		t.Errorf("error = %v, want it to wrap storage.ErrAlreadyExists", err)
+	}
+	if !strings.Contains(err.Error(), dottedRoot) {
+		t.Errorf("error %q, want it to name the taken ID %q", err.Error(), dottedRoot)
+	}
+	if !strings.Contains(err.Error(), `--ref "a"`) {
+		t.Errorf("error %q, want it to name the ref", err.Error())
+	}
+
+	// The shortened bond's root ID must not exist: the refusal fires before
+	// the first write, so no half-run is left behind.
+	if _, err := s.GetIssue(ctx, patrol.ID+".a"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("shortened root %q after the refused bond: %v, want storage.ErrNotFound", patrol.ID+".a", err)
+	}
+
+	// The dotted run is exactly as it was.
+	after, err := readReusedRefRunState(ctx, s, dottedIDs)
+	if err != nil {
+		t.Fatalf("re-read dotted run: %v", err)
+	}
+	compareReusedRefRunState(t, before, after, dottedIDs)
+}
