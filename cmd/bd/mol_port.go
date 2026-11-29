@@ -57,6 +57,12 @@ type molWriter interface {
 	CloseIssue(ctx context.Context, id, reason, actor string) error
 	DeleteIssue(ctx context.Context, id, actor string) error
 	SetConfig(ctx context.Context, key, value string) error
+	// IssueIDsInUse returns the subset of ids naming an existing row in
+	// either plane (issues or wisps), read inside the writer's transaction.
+	// A --ref bond uses it before its first write to refuse rather than
+	// upsert onto a live run (GH#8656), so a read error must fail closed,
+	// not pass the IDs as free.
+	IssueIDsInUse(ctx context.Context, ids []string) ([]string, error)
 }
 
 type storeMolWriter struct {
@@ -99,6 +105,35 @@ func (w storeMolWriter) GetConfig(ctx context.Context, key string) (string, erro
 		return w.tx.GetConfig(ctx, key)
 	}
 	return w.DoltStorage.GetConfig(ctx, key)
+}
+
+// IssueIDsInUse reads each id through the bound transaction, following the
+// GetConfig rule above: the store's own GetIssue opens outside the
+// transaction on a second pool connection, which deadlocks under
+// MaxOpenConns=1 and shows a different snapshot than the writes the guard
+// protects. The transaction's GetIssue (issueops.GetIssueInTx) answers from
+// issues and then wisps, so both planes count as taken. ErrNotFound means
+// free; nil means taken; any other error fails the whole check closed.
+func (w storeMolWriter) IssueIDsInUse(ctx context.Context, ids []string) ([]string, error) {
+	var inUse []string
+	for _, id := range ids {
+		_, err := w.getIssueInTx(ctx, id)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("checking bonded id %s: %w", id, err)
+		}
+		inUse = append(inUse, id)
+	}
+	return inUse, nil
+}
+
+func (w storeMolWriter) getIssueInTx(ctx context.Context, id string) (*types.Issue, error) {
+	if w.tx != nil {
+		return w.tx.GetIssue(ctx, id)
+	}
+	return w.DoltStorage.GetIssue(ctx, id)
 }
 
 type uowMolReader struct {
@@ -337,6 +372,28 @@ func (w *uowMolWriter) isWisp(ctx context.Context, id string) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("determining wisp status for %s: %w", id, err)
+}
+
+// IssueIDsInUse reads each id from inside the unit of work through
+// workapi.GetIssueOrWisp, which probes both planes, and keeps the sentinel
+// intact. It deliberately does not reuse the inherited uowMolReader.GetIssue:
+// that method replaces storage.ErrNotFound with an unwrapped string, so the
+// guard could not tell "absent" from a backend error and would have to
+// match on prose. ErrNotFound means free; any other error fails the check
+// closed rather than letting the bond upsert onto a live run (GH#8656).
+func (w *uowMolWriter) IssueIDsInUse(ctx context.Context, ids []string) ([]string, error) {
+	var inUse []string
+	for _, id := range ids {
+		_, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(w.uw), id)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("checking bonded id %s: %w", id, err)
+		}
+		inUse = append(inUse, id)
+	}
+	return inUse, nil
 }
 
 func (w *uowMolWriter) CreateIssue(ctx context.Context, issue *types.Issue, actor string) error {

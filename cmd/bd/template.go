@@ -706,6 +706,30 @@ func marshalNoHTMLEscape(v interface{}) (json.RawMessage, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
+// bondedIDTakenShown caps the taken IDs a refusal message names by
+// themselves; any further collisions collapse into "and N more".
+const bondedIDTakenShown = 3
+
+// bondedIDTakenError is the refusal for a --ref whose bonded IDs already
+// exist (GH#8656). It wraps storage.ErrAlreadyExists so every route - the
+// direct one through HandleErrorRespectJSON, and any caller matching on the
+// sentinel - sees the collision as refused, and it names the substituted
+// ref, the parent, and enough of the taken IDs for the user to recognize the
+// run they almost overwrote.
+func bondedIDTakenError(opts CloneOptions, inUse []string) error {
+	taken := append([]string(nil), inUse...)
+	sort.Strings(taken)
+	shown := taken
+	more := ""
+	if len(shown) > bondedIDTakenShown {
+		more = fmt.Sprintf(", and %d more", len(shown)-bondedIDTakenShown)
+		shown = shown[:bondedIDTakenShown]
+	}
+	ref := substituteVariables(opts.ChildRef, opts.Vars)
+	return fmt.Errorf("%w: cannot bond --ref %q under %s: %s%s taken; a --ref names one bonded run, so bonding again would overwrite it. Choose a different --ref (bd show %s shows the existing one)",
+		storage.ErrAlreadyExists, ref, opts.ParentID, strings.Join(shown, ", "), more, shown[0])
+}
+
 // generateBondedID creates a custom ID for dynamically bonded molecules.
 // When bonding a proto to a parent molecule, this generates IDs like:
 //   - Root: parent.childref (e.g., "patrol-x7k.arm-ace")
@@ -885,6 +909,34 @@ func cloneSubgraphInto(ctx context.Context, w molWriter, subgraph *TemplateSubgr
 
 	idMapping := make(map[string]string)
 
+	// A --ref fixes every ID this clone would create. Both writer routes
+	// create by upsert, so landing on an existing ID silently overwrites
+	// the live run's root and steps (GH#8656). Resolve every bonded ID up
+	// front and refuse before the first write instead; the create loop
+	// below reuses this map, so no ID is minted twice.
+	bondedIDs := make(map[string]string)
+	if opts.ParentID != "" {
+		ids := make([]string, 0, len(subgraph.Issues))
+		for _, oldIssue := range subgraph.Issues {
+			if opts.RootOnly && oldIssue.ID != subgraph.Root.ID {
+				continue
+			}
+			bondedID, err := generateBondedID(oldIssue.ID, subgraph.Root.ID, opts)
+			if err != nil {
+				return nil, fmt.Errorf("failed to generate bonded ID for %s: %w", oldIssue.ID, err)
+			}
+			bondedIDs[oldIssue.ID] = bondedID
+			ids = append(ids, bondedID)
+		}
+		inUse, err := w.IssueIDsInUse(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("checking whether the bonded run already exists: %w", err)
+		}
+		if len(inUse) > 0 {
+			return nil, bondedIDTakenError(opts, inUse)
+		}
+	}
+
 	// First pass: create all issues with new IDs
 	for _, oldIssue := range subgraph.Issues {
 		// RootOnly: skip child issues, only create the root
@@ -930,14 +982,10 @@ func cloneSubgraphInto(ctx context.Context, w molWriter, subgraph *TemplateSubgr
 			UpdatedAt: time.Now(),
 		}
 
-		// Generate custom ID for dynamic bonding if ParentID is set
-		if opts.ParentID != "" {
-			bondedID, err := generateBondedID(oldIssue.ID, subgraph.Root.ID, opts)
-			if err != nil {
-				return nil, fmt.Errorf("failed to generate bonded ID for %s: %w", oldIssue.ID, err)
-			}
-			newIssue.ID = bondedID
-		}
+		// Dynamic bonding: the pre-pass above fixed this ID - after
+		// generateBondedID accepted it and the in-use check passed it - so
+		// reuse it instead of generating a second time.
+		newIssue.ID = bondedIDs[oldIssue.ID]
 
 		if err := w.CreateIssue(ctx, newIssue, opts.Actor); err != nil {
 			return nil, fmt.Errorf("failed to create issue from %s: %w", oldIssue.ID, err)
