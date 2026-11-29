@@ -3581,3 +3581,40 @@ func TestBondProtoMolWithRefRefusesReusedRef(t *testing.T) {
 		})
 	}
 }
+
+// TestBondProtoMolDistinctRefsAndNoRefStillBond (GH#8656 regression guard):
+// the collision check only refuses taken IDs. Distinct refs under one parent
+// and a bond without --ref still create the same IDs and counts as before.
+func TestBondProtoMolDistinctRefsAndNoRefStillBond(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	proto := &types.Issue{Title: "Arm: {{name}}", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2, Labels: []string{MoleculeLabel}}
+	if err := s.CreateIssue(ctx, proto, "test"); err != nil {
+		t.Fatalf("create proto: %v", err)
+	}
+	patrol := &types.Issue{Title: "Patrol", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+
+	for _, name := range []string{"ace", "nux"} {
+		result, err := bondProtoMol(ctx, s, proto, patrol, types.BondTypeParallel, map[string]string{"name": name}, "arm-{{name}}", "test", false, true)
+		if err != nil {
+			t.Fatalf("bond arm-%s: %v", name, err)
+		}
+		if want := patrol.ID + ".arm-" + name; result.IDMapping[proto.ID] != want || result.Spawned != 1 {
+			t.Errorf("arm-%s: id_mapping=%v spawned=%d, want %s and 1", name, result.IDMapping, result.Spawned, want)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		result, err := bondProtoMol(ctx, s, proto, patrol, types.BondTypeParallel, map[string]string{"name": "x"}, "", "test", false, true)
+		if err != nil {
+			t.Fatalf("bond without --ref #%d: %v", i+1, err)
+		}
+		if id := result.IDMapping[proto.ID]; result.Spawned != 1 || strings.HasPrefix(id, patrol.ID+".") {
+			t.Errorf("bond without --ref #%d: id=%s spawned=%d, want a fresh unbonded ID and 1", i+1, id, result.Spawned)
+		}
+	}
+}
