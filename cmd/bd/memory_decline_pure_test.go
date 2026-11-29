@@ -22,7 +22,7 @@ const declineTestReason = "Write the rule as a plain imperative with its reason.
 func TestRememberDeclineVerdictOffIsSilent(t *testing.T) {
 	for _, reason := range []string{"", declineTestReason} {
 		for _, force := range []bool{false, true} {
-			line, refuse := rememberDeclineVerdict("", reason, "You MUST do this and NEVER that", force)
+			line, refuse, _ := rememberDeclineVerdict("", reason, "You MUST do this and NEVER that", force)
 			if refuse || line != "" {
 				t.Fatalf("reason=%q force=%v: an unset pattern must be silent, got refuse=%v line=%q", reason, force, refuse, line)
 			}
@@ -36,7 +36,7 @@ func TestRememberDeclineVerdictOffIsSilent(t *testing.T) {
 func TestRememberDeclineVerdictNoMatchIsSilent(t *testing.T) {
 	for _, content := range []string{"run the tests before a push", "you must never skip the tests"} {
 		for _, force := range []bool{false, true} {
-			line, refuse := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, content, force)
+			line, refuse, _ := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, content, force)
 			if refuse || line != "" {
 				t.Fatalf("content=%q force=%v: no match must be silent, got refuse=%v line=%q", content, force, refuse, line)
 			}
@@ -48,20 +48,44 @@ func TestRememberDeclineVerdictNoMatchIsSilent(t *testing.T) {
 // distinct matches in the order they first occur, then the workspace's
 // sentence.
 func TestRememberDeclineVerdictMatchRefuses(t *testing.T) {
-	line, refuse := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, "You MUST test; NEVER skip, and MUST push", false)
-	if !refuse {
-		t.Fatalf("a match with no --force must refuse, got line %q", line)
+	line, refuse, broken := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, "You MUST test; NEVER skip, and MUST push", false)
+	if !refuse || broken {
+		t.Fatalf("a match with no --force must refuse as a match, got refuse=%v broken=%v line %q", refuse, broken, line)
 	}
 	want := `bd remember: declined: the note matches memories.decline-pattern at "MUST", "NEVER". ` + declineTestReason
 	if line != want {
 		t.Errorf("line = %q\nwant   %q", line, want)
+	}
+	if hint := memoryDeclineHint(broken, false); hint != "reword the note, or pass --force" {
+		t.Errorf("hint = %q, want the two ways out of a match", hint)
+	}
+}
+
+// TestRememberDeclineVerdictIgnoresEmptyMatches: an empty match declines
+// nothing, so a pattern that can match the empty string (a stray trailing
+// "|", an optional group, a bare flag group or anchor) leaves a note that has
+// no real match alone instead of declining it at "", and quotes only the text
+// it matches.
+func TestRememberDeclineVerdictIgnoresEmptyMatches(t *testing.T) {
+	for _, pattern := range []string{`MUST|NEVER|`, `(MUST)?`, `(?i)`, `\b`, `^`} {
+		for _, force := range []bool{false, true} {
+			line, refuse, _ := rememberDeclineVerdict(pattern, declineTestReason, "run the tests before a push", force)
+			if refuse || line != "" {
+				t.Errorf("pattern=%q force=%v: an empty match must be silent, got refuse=%v line=%q", pattern, force, refuse, line)
+			}
+		}
+	}
+	line, refuse, _ := rememberDeclineVerdict(`MUST|NEVER|`, "", "You MUST", false)
+	want := `bd remember: declined: the note matches memories.decline-pattern at "MUST"`
+	if !refuse || line != want {
+		t.Errorf("refuse=%v line = %q, want refuse=true and %q", refuse, line, want)
 	}
 }
 
 // TestRememberDeclineVerdictNoReason: the reason is optional, and without it
 // the sentence ends at the matches.
 func TestRememberDeclineVerdictNoReason(t *testing.T) {
-	line, refuse := rememberDeclineVerdict(`TODO`, "", "TODO: write this up", false)
+	line, refuse, _ := rememberDeclineVerdict(`TODO`, "", "TODO: write this up", false)
 	want := `bd remember: declined: the note matches memories.decline-pattern at "TODO"`
 	if !refuse || line != want {
 		t.Errorf("refuse=%v line = %q, want refuse=true and %q", refuse, line, want)
@@ -71,7 +95,7 @@ func TestRememberDeclineVerdictNoReason(t *testing.T) {
 // TestRememberDeclineVerdictCapsTheMatchesShown: seven distinct matches are
 // reported as five and a count, so the line stays one short line.
 func TestRememberDeclineVerdictCapsTheMatchesShown(t *testing.T) {
-	line, refuse := rememberDeclineVerdict(`[A-Z]{2}`, "", "AA BB CC DD EE FF GG AA", false)
+	line, refuse, _ := rememberDeclineVerdict(`[A-Z]{2}`, "", "AA BB CC DD EE FF GG AA", false)
 	want := `bd remember: declined: the note matches memories.decline-pattern at "AA", "BB", "CC", "DD", "EE" and 2 more`
 	if !refuse || line != want {
 		t.Errorf("refuse=%v line = %q, want refuse=true and %q", refuse, line, want)
@@ -82,7 +106,7 @@ func TestRememberDeclineVerdictCapsTheMatchesShown(t *testing.T) {
 // and still says what matched. The reason is left off, because nothing was
 // declined.
 func TestRememberDeclineVerdictForceWrites(t *testing.T) {
-	line, refuse := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, "You MUST test", true)
+	line, refuse, _ := rememberDeclineVerdict(`\b(MUST|NEVER)\b`, declineTestReason, "You MUST test", true)
 	if refuse {
 		t.Fatalf("--force must not refuse, got line %q", line)
 	}
@@ -94,18 +118,26 @@ func TestRememberDeclineVerdictForceWrites(t *testing.T) {
 
 // TestRememberDeclineVerdictBrokenPattern: a pattern that does not compile
 // refuses every write, matching or not, and names the setting; --force stores
-// and still says the pattern is broken.
+// and still says the pattern is broken. No rewording gets past a broken
+// pattern, so its hint names where the pattern is set: the environment
+// variable when it came from there, else the config key.
 func TestRememberDeclineVerdictBrokenPattern(t *testing.T) {
-	line, refuse := rememberDeclineVerdict(`([`, declineTestReason, "an ordinary note", false)
-	if !refuse {
-		t.Fatalf("a broken pattern must refuse, got line %q", line)
+	line, refuse, broken := rememberDeclineVerdict(`([`, declineTestReason, "an ordinary note", false)
+	if !refuse || !broken {
+		t.Fatalf("a broken pattern must refuse as broken, got refuse=%v broken=%v line %q", refuse, broken, line)
 	}
 	if !strings.HasPrefix(line, "bd remember: memories.decline-pattern does not compile (") || !strings.HasSuffix(line, "— refused, because the note cannot be checked") {
 		t.Errorf("line = %q, want the does-not-compile refusal", line)
 	}
-	line, refuse = rememberDeclineVerdict(`([`, declineTestReason, "an ordinary note", true)
-	if refuse {
-		t.Fatalf("--force must store under a broken pattern, got line %q", line)
+	if hint, want := memoryDeclineHint(broken, true), "fix or unset BD_MEMORIES_DECLINE_PATTERN, or pass --force"; hint != want {
+		t.Errorf("hint from the environment = %q, want %q", hint, want)
+	}
+	if hint, want := memoryDeclineHint(broken, false), "fix it with bd config set memories.decline-pattern <pattern>, remove it with bd config unset memories.decline-pattern, or pass --force"; hint != want {
+		t.Errorf("hint from config = %q, want %q", hint, want)
+	}
+	line, refuse, broken = rememberDeclineVerdict(`([`, declineTestReason, "an ordinary note", true)
+	if refuse || !broken {
+		t.Fatalf("--force must store under a broken pattern, got refuse=%v broken=%v line %q", refuse, broken, line)
 	}
 	if !strings.HasPrefix(line, "bd remember: memories.decline-pattern does not compile (") || !strings.HasSuffix(line, "— stored anyway (--force)") {
 		t.Errorf("line = %q, want the does-not-compile report", line)

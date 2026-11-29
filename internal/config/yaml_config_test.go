@@ -2291,3 +2291,60 @@ func TestMemoriesDeclineKeysAreYamlOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestSetYamlConfigInDir_DeclineKeysReadBackAsWritten: the decline pattern and
+// reason are text, so every writer path stores them as YAML strings. Written
+// plain, viper reads TRUE back as the bool true and 007 as the int 7, and bd
+// remember would enforce a pattern nobody set. The starting documents reach
+// each path: a comment-only file (the key is appended as text), an existing
+// section (a node is added), the key already set (its node is replaced), and
+// the flat dotted spelling some files carry (its line is rewritten). A numeric
+// key on the same writer keeps its plain spelling.
+func TestSetYamlConfigInDir_DeclineKeysReadBackAsWritten(t *testing.T) {
+	starts := map[string]string{
+		"comment_only":     "# workspace configuration\n",
+		"existing_section": "memories:\n  budget-chars: 100\n",
+		"already_set":      "memories:\n  decline-pattern: old\n  decline-reason: old\n",
+		"flat_dotted_key":  "memories.decline-pattern: old\nmemories.decline-reason: old\n",
+	}
+	values := []string{
+		"001", "007", "1.0", "1e3", "0x1F", ".inf", "TRUE", "False", "null", "~", "",
+		`\b(MUST|NEVER)\b`, "Say it as a plain imperative: why, then what.",
+	}
+	for name, start := range starts {
+		for _, key := range []string{"memories.decline-pattern", "memories.decline-reason"} {
+			for _, value := range values {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "config.yaml")
+				if err := os.WriteFile(path, []byte(start), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := SetYamlConfigInDir(dir, key, value); err != nil {
+					t.Fatalf("%s: SetYamlConfigInDir(%s, %q): %v", name, key, value, err)
+				}
+				reader := viper.New()
+				reader.SetConfigFile(path)
+				if err := reader.ReadInConfig(); err != nil {
+					data, _ := os.ReadFile(path)
+					t.Fatalf("%s: %s=%q left a file viper cannot read: %v\n%s", name, key, value, err, data)
+				}
+				if got := reader.GetString(key); got != value {
+					data, _ := os.ReadFile(path)
+					t.Errorf("%s: %s=%q reads back as %q\n%s", name, key, value, got, data)
+				}
+			}
+		}
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(starts["comment_only"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetYamlConfigInDir(dir, "memories.budget-chars", "250"); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "budget-chars: 250\n") {
+		t.Errorf("memories.budget-chars must keep its plain spelling, got:\n%s", data)
+	}
+}

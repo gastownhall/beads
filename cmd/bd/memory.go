@@ -142,6 +142,11 @@ const (
 	memoryDeclineReasonKey  = "memories.decline-reason"
 )
 
+// memoryDeclinePatternEnv is the variable viper's AutomaticEnv reads
+// memories.decline-pattern from. When it is set and not empty it outranks
+// every config file, and config.yaml does not show it.
+const memoryDeclinePatternEnv = "BD_MEMORIES_DECLINE_PATTERN"
+
 // memoryDeclineMaxShown bounds how many distinct matches a decline line
 // quotes, so a note that matches a hundred times still gets one short line.
 const memoryDeclineMaxShown = 5
@@ -158,12 +163,44 @@ func memoryDeclineSettings() (pattern, reason string) {
 	return memoryConfigString(memoryDeclinePatternKey), strings.TrimSpace(memoryConfigString(memoryDeclineReasonKey))
 }
 
+// memoryDeclinePatternFromEnv reports whether the pattern in force came from
+// memoryDeclinePatternEnv rather than a config file. viper skips an empty
+// variable, so only a non-empty one counts.
+func memoryDeclinePatternFromEnv() bool {
+	return os.Getenv(memoryDeclinePatternEnv) != ""
+}
+
+// memoryDeclineHint is the way out a decline refusal offers. A note that
+// matched can be reworded. A pattern that does not compile refuses every note,
+// so no rewording gets past it: the hint names where the pattern is set
+// instead, the environment variable when it came from there and the config
+// key otherwise.
+func memoryDeclineHint(broken, fromEnv bool) string {
+	switch {
+	case !broken:
+		return "reword the note, or pass --force"
+	case fromEnv:
+		return "fix or unset " + memoryDeclinePatternEnv + ", or pass --force"
+	default:
+		return "fix it with bd config set " + memoryDeclinePatternKey + " <pattern>, remove it with bd config unset " + memoryDeclinePatternKey + ", or pass --force"
+	}
+}
+
 // memoryDeclineMatches lists the distinct matches of re in content, in the
 // order they first occur, and how many distinct matches were left off the
 // list because it is capped at memoryDeclineMaxShown.
+//
+// An empty match does not count. It quotes nothing, and a pattern that can
+// match the empty string (a stray trailing "|", an optional group, a bare
+// anchor) would otherwise decline every note at "". Such a pattern declines
+// only where it matches text, so `MUST|NEVER|` behaves as `MUST|NEVER`.
 func memoryDeclineMatches(re *regexp.Regexp, content string) (shown []string, more int) {
 	seen := map[string]bool{}
-	for _, m := range re.FindAllString(content, -1) {
+	for _, span := range re.FindAllStringIndex(content, -1) {
+		if span[0] == span[1] {
+			continue
+		}
+		m := content[span[0]:span[1]]
 		if seen[m] {
 			continue
 		}
@@ -180,7 +217,13 @@ func memoryDeclineMatches(re *regexp.Regexp, content string) (shown []string, mo
 // rememberDeclineVerdict is the whole decline decision as one pure function,
 // the way rememberBudgetVerdict is for the budget: given the workspace's
 // pattern and sentence, the note's content and --force, it answers with the
-// line to print (empty = say nothing) and whether the write must be refused.
+// line to print (empty = say nothing), whether the write must be refused, and
+// whether the pattern is broken, which picks the refusal's hint
+// (memoryDeclineHint).
+//
+// The line can carry text a cloned repository's config.yaml sets: the
+// sentence, or a broken pattern, which the regexp error quotes. The caller
+// prints it to a terminal through remedy.PrintedText, as HandleError does.
 //
 // The pattern is a Go regexp matched against the content with case as written.
 // Four outcomes:
@@ -197,33 +240,33 @@ func memoryDeclineMatches(re *regexp.Regexp, content string) (shown []string, mo
 // write is refused (or, under --force, reported), because a guard that is
 // broken should not pass silently. `bd config set` refuses such a pattern, so
 // this is reached only when config.yaml or the environment was edited by hand.
-func rememberDeclineVerdict(pattern, reason, content string, force bool) (line string, refuse bool) {
+func rememberDeclineVerdict(pattern, reason, content string, force bool) (line string, refuse, broken bool) {
 	if pattern == "" {
-		return "", false
+		return "", false, false
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		if force {
-			return fmt.Sprintf("bd remember: %s does not compile (%v) — stored anyway (--force)", memoryDeclinePatternKey, err), false
+			return fmt.Sprintf("bd remember: %s does not compile (%v) — stored anyway (--force)", memoryDeclinePatternKey, err), false, true
 		}
-		return fmt.Sprintf("bd remember: %s does not compile (%v) — refused, because the note cannot be checked", memoryDeclinePatternKey, err), true
+		return fmt.Sprintf("bd remember: %s does not compile (%v) — refused, because the note cannot be checked", memoryDeclinePatternKey, err), true, true
 	}
 	shown, more := memoryDeclineMatches(re, content)
 	if len(shown) == 0 {
-		return "", false
+		return "", false, false
 	}
 	matched := strings.Join(shown, ", ")
 	if more > 0 {
 		matched += fmt.Sprintf(" and %d more", more)
 	}
 	if force {
-		return fmt.Sprintf("bd remember: the note matches %s at %s — stored anyway (--force)", memoryDeclinePatternKey, matched), false
+		return fmt.Sprintf("bd remember: the note matches %s at %s — stored anyway (--force)", memoryDeclinePatternKey, matched), false, false
 	}
 	line = fmt.Sprintf("bd remember: declined: the note matches %s at %s", memoryDeclinePatternKey, matched)
 	if reason != "" {
 		line += ". " + reason
 	}
-	return line, true
+	return line, true, false
 }
 
 // memoryCorpusChars sums len(key)+len(content) over a corpus.
@@ -667,15 +710,21 @@ Examples:
 		// sentence.
 		var declineLine string
 		if pattern, reason := memoryDeclineSettings(); pattern != "" && budgetKeyErr == nil {
-			line, refuse := rememberDeclineVerdict(pattern, reason, insight, memoryForceFlag)
+			line, refuse, broken := rememberDeclineVerdict(pattern, reason, insight, memoryForceFlag)
 			if refuse {
-				// Said once, on one stream, as the budget refusal is.
-				const hint = "reword the note, or pass --force"
+				// Said once, on one stream, as the budget refusal is. Unlike
+				// the budget line, this one can repeat text a cloned
+				// repository's config.yaml sets, so the terminal route
+				// spells it through remedy.PrintedText, as HandleError does:
+				// an escape or carriage return in it would otherwise redraw
+				// the line and the hint the user reads. The JSON encoder
+				// escapes control characters itself.
+				hint := memoryDeclineHint(broken, memoryDeclinePatternFromEnv())
 				if jsonOutput {
 					jsonStdoutError(line, hint)
 				} else {
-					fmt.Fprintln(os.Stderr, line)
-					fmt.Fprintf(os.Stderr, "Hint: %s\n", hint)
+					fmt.Fprintln(os.Stderr, remedy.PrintedText(line))
+					fmt.Fprintf(os.Stderr, "Hint: %s\n", remedy.PrintedText(hint))
 				}
 				return SilentExit()
 			}
@@ -744,7 +793,7 @@ Examples:
 		}
 
 		if declineLine != "" {
-			fmt.Fprintln(os.Stderr, declineLine)
+			fmt.Fprintln(os.Stderr, remedy.PrintedText(declineLine))
 		}
 		if budgetLine != "" {
 			fmt.Fprintln(os.Stderr, budgetLine)

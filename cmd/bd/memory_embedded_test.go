@@ -1074,8 +1074,106 @@ func TestEmbeddedMemoryDeclinePattern(t *testing.T) {
 		if !strings.Contains(stderr, "bd remember: memories.decline-pattern does not compile (") {
 			t.Errorf("stderr = %q, want the does-not-compile refusal", stderr)
 		}
+		// No rewording gets past a broken pattern, so the hint names the
+		// variable it came from, which config.yaml does not show.
+		if hint := "Hint: fix or unset BD_MEMORIES_DECLINE_PATTERN, or pass --force"; !strings.Contains(stderr, hint) {
+			t.Errorf("stderr = %q, want the hint %q", stderr, hint)
+		}
 		if out := bdRecallFail(t, bd, dir, "plain"); strings.Contains(out, "an ordinary note") {
 			t.Errorf("a refused write must store nothing, got %q", out)
+		}
+	})
+
+	// The sentence and a broken pattern can come from a cloned repository's
+	// config.yaml, which git tracks. Their control characters are spelled out
+	// on the terminal, never obeyed: here they would erase the refusal and
+	// draw a success line in its place.
+	t.Run("planted_control_characters_are_spelled_out", func(t *testing.T) {
+		const planted = "ok\x1b[2K\rRemembered [loud]: fake"
+		_, stderr, err := bdRememberEnv(t, bd, dir, []string{"BD_MEMORIES_DECLINE_REASON=" + planted}, loud, "--key", "loud")
+		if err == nil {
+			t.Fatalf("a note that matches must still be declined; stderr:\n%s", stderr)
+		}
+		if want := `. ok\x1b[2K\rRemembered [loud]: fake` + "\n"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want the reason spelled out as %q", stderr, want)
+		}
+		if strings.ContainsAny(stderr, "\x1b\r") {
+			t.Errorf("stderr carries a raw escape or carriage return: %q", stderr)
+		}
+
+		// A broken pattern reaches the terminal inside the regexp error, on
+		// the refusal and on the line a forced write prints.
+		const brokenPlanted = "(\x1b[2K]\rRemembered [k]: fake"
+		for _, force := range []bool{false, true} {
+			args := []string{"an ordinary note", "--key", "planted"}
+			if force {
+				args = append(args, "--force")
+			}
+			_, stderr, err := bdRememberEnv(t, bd, dir, []string{"BD_MEMORIES_DECLINE_PATTERN=" + brokenPlanted}, args...)
+			if force && err != nil {
+				t.Fatalf("--force must store under a broken pattern: %v\nstderr:\n%s", err, stderr)
+			}
+			if !force && err == nil {
+				t.Fatalf("a broken pattern must refuse the write; stderr:\n%s", stderr)
+			}
+			if want := "`(\\x1b[2K]\\rRemembered [k]: fake`"; !strings.Contains(stderr, want) {
+				t.Errorf("force=%v: stderr = %q, want the pattern spelled out as %s", force, stderr, want)
+			}
+			if strings.ContainsAny(stderr, "\x1b\r") {
+				t.Errorf("force=%v: stderr carries a raw escape or carriage return: %q", force, stderr)
+			}
+		}
+	})
+
+	// A broken pattern hand-edited into config.yaml gets a hint that names
+	// the config key, and the remedy it names works.
+	t.Run("broken_pattern_in_config_names_the_key", func(t *testing.T) {
+		cdir, beadsDir, _ := bdInit(t, bd, "--prefix", "mc")
+		cfgPath := filepath.Join(beadsDir, "config.yaml")
+		data, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, append(data, "\nmemories:\n  decline-pattern: \"([\"\n"...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, err := bdRememberBuffers(t, bd, cdir, "an ordinary note", "--key", "plain")
+		if err == nil {
+			t.Fatalf("a pattern that does not compile must refuse the write; stderr:\n%s", stderr)
+		}
+		if hint := "Hint: fix it with bd config set memories.decline-pattern <pattern>, remove it with bd config unset memories.decline-pattern, or pass --force"; !strings.Contains(stderr, hint) {
+			t.Errorf("stderr = %q, want the hint %q", stderr, hint)
+		}
+		unset := exec.Command(bd, "config", "unset", "memories.decline-pattern")
+		unset.Dir = cdir
+		unset.Env = bdEnv(cdir)
+		if out, err := unset.CombinedOutput(); err != nil {
+			t.Fatalf("bd config unset memories.decline-pattern failed: %v\n%s", err, out)
+		}
+		stdout, stderr, err := bdRememberBuffers(t, bd, cdir, "an ordinary note", "--key", "plain")
+		if err != nil || !strings.Contains(stdout, "Remembered [plain]") {
+			t.Errorf("after the unset the note must be stored: err=%v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+	})
+
+	// A pattern that looks like a number or a bool is kept as the text that
+	// was set. Written plain, 007 would come back from config.yaml as the int
+	// 7 and decline "version 7 shipped". This runs last: it replaces the
+	// pattern the cases above share.
+	t.Run("scalar_looking_pattern_is_kept_as_text", func(t *testing.T) {
+		if out, err := configSet("memories.decline-pattern", "007"); err != nil {
+			t.Fatalf("bd config set memories.decline-pattern 007 failed: %v\n%s", err, out)
+		}
+		stdout, stderr, err := bdRememberBuffers(t, bd, dir, "version 7 shipped", "--key", "v7")
+		if err != nil || strings.Contains(stderr, "decline") {
+			t.Fatalf("a note without 007 must be stored silently: err=%v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		_, stderr, err = bdRememberBuffers(t, bd, dir, "agent 007 checks in", "--key", "bond")
+		if err == nil {
+			t.Fatalf("a note with 007 must be declined; stderr:\n%s", stderr)
+		}
+		if want := `bd remember: declined: the note matches memories.decline-pattern at "007"`; !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	})
 }

@@ -1108,7 +1108,7 @@ func updateYamlKey(content, key, value string) (string, error) {
 	// alone.
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 
-	formattedValue := formatYamlValue(value)
+	formattedValue := formatYamlValueFor(key, value)
 	newLine := fmt.Sprintf("%s: %s", key, formattedValue)
 
 	// Build regex to match the key (commented or not)
@@ -1221,10 +1221,7 @@ func updateNestedYamlKey(content, key, value string) (string, bool, error) {
 		// The entry does not fit on its own line, so there is no single line to
 		// swap. Marshal it back, reformatting and all: a correct value in a
 		// reformatted file beats a value written somewhere no reader looks.
-		valueNode.Kind = yaml.ScalarNode
-		valueNode.Tag = ""
-		valueNode.Style = scalarStyleFor(value)
-		valueNode.Value = value
+		setYamlScalar(valueNode, key, value)
 		out, err := yaml.Marshal(&root)
 		if err != nil {
 			return "", false, err
@@ -1237,10 +1234,7 @@ func updateNestedYamlKey(content, key, value string) (string, bool, error) {
 		return "", false, err
 	}
 
-	leaf.Kind = yaml.ScalarNode
-	leaf.Tag = ""
-	leaf.Style = scalarStyleFor(value)
-	leaf.Value = value
+	setYamlScalar(leaf, key, value)
 
 	out, err := yaml.Marshal(&root)
 	if err != nil {
@@ -1280,7 +1274,7 @@ func replaceFlatKeyLine(content string, keyNode, valueNode *yaml.Node, value str
 	}
 
 	tail := trailingCommentOn(lines[i], keyNode, valueNode)
-	lines[i] = head + ": " + formatYamlValue(value) + tail
+	lines[i] = head + ": " + formatYamlValueFor(keyNode.Value, value) + tail
 	return strings.Join(lines, "\n"), true
 }
 
@@ -1363,7 +1357,8 @@ func findOrCreateNestedScalar(mapping *yaml.Node, parts []string) (*yaml.Node, e
 // document text. Used when the document has no nodes to walk, where the text is
 // the only copy of the file's contents that exists.
 func appendNestedYamlKey(content string, parts []string, value string) (string, error) {
-	node := &yaml.Node{Kind: yaml.ScalarNode, Style: scalarStyleFor(value), Value: value}
+	node := &yaml.Node{}
+	setYamlScalar(node, strings.Join(parts, "."), value)
 	for i := len(parts) - 1; i >= 0; i-- {
 		node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 			{Kind: yaml.ScalarNode, Tag: "!!str", Value: parts[i]},
@@ -1392,6 +1387,31 @@ func findMappingChild(mapping *yaml.Node, name string) int {
 		}
 	}
 	return -1
+}
+
+// yamlStringKeys are the settings whose value is text, so the writers store it
+// as a YAML string whatever it looks like. A plain scalar is typed by its
+// spelling when viper reads the file back: a decline pattern of TRUE would come
+// back as the bool true and 007 as the int 7, and bd remember would enforce a
+// pattern nobody set. Every other key keeps the plain spelling its readers
+// already expect (dolt.shared-server: true, memories.budget-chars: 0).
+var yamlStringKeys = map[string]bool{
+	"memories.decline-pattern": true,
+	"memories.decline-reason":  true,
+}
+
+// setYamlScalar makes node the scalar value written for key. A key in
+// yamlStringKeys is tagged !!str: yaml.v3 then quotes the value when its plain
+// spelling would read back as another type, and leaves the tag itself out of
+// the file.
+func setYamlScalar(node *yaml.Node, key, value string) {
+	node.Kind = yaml.ScalarNode
+	node.Tag = ""
+	if yamlStringKeys[key] {
+		node.Tag = "!!str"
+	}
+	node.Style = scalarStyleFor(value)
+	node.Value = value
 }
 
 func scalarStyleFor(value string) yaml.Style {
@@ -1820,6 +1840,15 @@ func formatYamlValue(value string) string {
 
 	// For all other string-like values, quote to preserve YAML string semantics
 	return fmt.Sprintf("%q", value)
+}
+
+// formatYamlValueFor is formatYamlValue for key's line: the value of a key in
+// yamlStringKeys is always quoted, so it reads back as the text that was set.
+func formatYamlValueFor(key, value string) string {
+	if yamlStringKeys[key] {
+		return fmt.Sprintf("%q", value)
+	}
+	return formatYamlValue(value)
 }
 
 func isNumeric(s string) bool {

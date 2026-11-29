@@ -193,8 +193,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sets, and say why.** Two config keys beside `memories.budget-chars`, both
   unset by default: `memories.decline-pattern` holds a Go regular expression
   and `memories.decline-reason` holds one sentence. A note whose content
-  matches the pattern (case as written) is not stored: the command prints the
-  matched text and the sentence once on stderr, or as the usual error
+  matches the pattern (case as written; an empty match does not count) is not
+  stored: the command prints the matched text and the sentence once on stderr
+  with any control characters spelled out, or as the usual error
   envelope under `--json`, and exits nonzero. `--force` stores the note and
   says what matched. `bd config set` refuses a pattern that does not compile,
   and a pattern that reaches bd broken some other way refuses the write
