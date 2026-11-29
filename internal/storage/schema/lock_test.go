@@ -466,6 +466,9 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		WillReturnRows(sqlmock.NewRows([]string{"hash"}))
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	// #8392 heal: this mocked world has no local wisps table, so the probe
+	// stops at SHOW TABLES and nothing is altered.
+	expectCursorProbe(mock, "wisps", false)
 	// rekeyDependencyIDs probes whether each edge table has an id column; this
 	// mocked world has no such table, so both probes return 0 and the re-key
 	// no-ops without scanning/updating rows.

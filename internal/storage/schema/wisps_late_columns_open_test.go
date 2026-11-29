@@ -182,3 +182,60 @@ func TestAlreadyConvergedDeclinesOnWispsLateColumnDrift(t *testing.T) {
 		}
 	})
 }
+
+// TestHealWispsLateColumnsAltersOnlyWhatIsMissing pins the heal's writes: one
+// ALTER per missing column, in list order, with the 0023/0027 definition,
+// and none when both columns are present or wisps is absent.
+func TestHealWispsLateColumnsAltersOnlyWhatIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		exists  bool
+		columns []string
+		alters  []string
+	}{
+		{name: "both missing", exists: true, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
+			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
+		}},
+		{name: "started_at missing", exists: true, columns: []string{"no_history"}, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN started_at DATETIME",
+		}},
+		{name: "no_history missing", exists: true, columns: []string{"started_at"}, alters: []string{
+			"ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0",
+		}},
+		{name: "both present", exists: true, columns: []string{"no_history", "started_at"}},
+		{name: "wisps absent", exists: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newNoInformationSchemaScanMockDB(t)
+			expectWispsShapeProbe(mock, tc.exists, tc.columns...)
+			for _, alter := range tc.alters {
+				mock.ExpectExec("^" + regexp.QuoteMeta(alter) + "$").
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+
+			healed, err := healWispsLateColumns(context.Background(), db)
+			if err != nil {
+				t.Fatalf("healWispsLateColumns: %v", err)
+			}
+			if want := len(tc.alters) > 0; healed != want {
+				t.Fatalf("healWispsLateColumns = %v, want %v", healed, want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}
+
+func TestHealWispsLateColumnsNamesTheColumnItFailedOn(t *testing.T) {
+	db, mock := newNoInformationSchemaScanMockDB(t)
+	expectWispsShapeProbe(mock, true, "no_history")
+	boom := errors.New("alter refused")
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE wisps ADD COLUMN started_at DATETIME")).WillReturnError(boom)
+
+	_, err := healWispsLateColumns(context.Background(), db)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "healing wisps.started_at at open") {
+		t.Fatalf("healWispsLateColumns error = %v, want the ALTER failure naming wisps.started_at", err)
+	}
+}

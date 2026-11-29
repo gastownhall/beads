@@ -1180,6 +1180,22 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return applied, fmt.Errorf("backfill custom tables: %w", err)
 	}
 
+	// #8392: heal a clone-local wisps table that lacks its late columns on a
+	// clone whose cursor arrived past 0053 (a store below 53 was just fixed
+	// by the pre-0053 repair, so this finds nothing there). wisps is
+	// ignored, so there is nothing to commit, but the heal counts toward the
+	// returned total for the reason healTrackedIgnoredCursorTable's does:
+	// DoltStore.Open rebuilds its pool only when the total is non-zero, and a
+	// pooled session pinned before the ALTER keeps a root without the
+	// columns (be-itm5).
+	wispsHealed, err := healWispsLateColumns(ctx, db)
+	if err != nil {
+		return applied, err
+	}
+	if wispsHealed {
+		applied++
+	}
+
 	// #4259: rewrite any per-clone-random dependency ids (minted by 0043's
 	// DEFAULT (UUID()) before this fix) to the deterministic key, so independently
 	// migrated clones converge to byte-identical, merge-safe dependencies. Runs

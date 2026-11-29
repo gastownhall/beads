@@ -1608,6 +1608,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Wisp writes no longer fail with Error 1054 on clones that pulled a
+  schema cursor past 0053** (#8392). `wisps` is clone-local, and the repair
+  that adds its `no_history` and `started_at` columns ran only while
+  migration 0053 was pending, so a clone that arrived past it kept an older
+  `wisps` shape and every wisp create or claim failed with "Unknown column
+  'started_at' in 'wisps'". The next write-intent open now adds whichever
+  column is missing. The check costs each open three short reads of the
+  current database (the schemata count, `SHOW TABLES`, `SHOW COLUMNS FROM
+  wisps`), never an `INFORMATION_SCHEMA` scan.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,

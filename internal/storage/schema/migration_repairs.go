@@ -731,6 +731,28 @@ func wispsLateColumnsMissing(ctx context.Context, db DBConn) (bool, error) {
 	return len(missing) > 0, err
 }
 
+// healWispsLateColumns is the open-time counterpart of
+// ensureWispsLateColumns for clones whose main cursor is already past 0053,
+// which never run that pre-repair again (#8392): wisps is clone-local, so a
+// clone that pulled a cursor past 0053 keeps whatever wisps shape it had, and
+// every wisp insert or claim fails with Error 1054 on started_at. It adds
+// each missing late column in list order and reports whether it altered
+// anything. No commit is needed: wisps is dolt-ignored.
+func healWispsLateColumns(ctx context.Context, db DBConn) (bool, error) {
+	missing, err := missingWispsLateColumns(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	healed := false
+	for _, col := range missing {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps ADD COLUMN "+col.name+" "+col.definition); err != nil {
+			return healed, fmt.Errorf("healing wisps.%s at open: %w", col.name, err)
+		}
+		healed = true
+	}
+	return healed, nil
+}
+
 // ensureWispDependenciesSplitTargets repairs #4555: a mixed-vintage local
 // wisp_dependencies table can have the post-0005 id column while still lacking
 // one or more split target columns. Migration 0053 reads those columns when it
