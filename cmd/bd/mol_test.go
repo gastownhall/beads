@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -3449,5 +3450,171 @@ func TestBondProtoMolRefReuseRefusesExistingRun(t *testing.T) {
 	}
 	if root.Title != "run A" {
 		t.Errorf("existing run root title = %q, want %q (second bond overwrote the first run)", root.Title, "run A")
+	}
+}
+
+// ReusedRefArmSubgraph-fixture arm for the GH#8656 reuse-guard tests: an
+// epic prototype with a capture step and a scout step, joined by parent-child
+// edges the way loadTemplateSubgraph delivers them. Both steps land inside
+// the arm's bonded-ID span, so a re-bond upsert would rewrite each of them.
+func reusedRefArmSubgraph() (*TemplateSubgraph, *types.Issue) {
+	root := &types.Issue{ID: "proto-arm", Title: "Arm: {{name}}", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 2}
+	capture := &types.Issue{ID: "proto-arm.capture", Title: "Capture {{name}}", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 3}
+	scout := &types.Issue{ID: "proto-arm.scout", Title: "Scout {{name}}", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 3}
+	return &TemplateSubgraph{
+		Root:     root,
+		Issues:   []*types.Issue{root, capture, scout},
+		IssueMap: map[string]*types.Issue{root.ID: root, capture.ID: capture, scout.ID: scout},
+		Dependencies: []*types.Dependency{
+			{IssueID: capture.ID, DependsOnID: root.ID, Type: types.DepParentChild},
+			{IssueID: scout.ID, DependsOnID: root.ID, Type: types.DepParentChild},
+		},
+	}, root
+}
+
+// rowState is what the AC-2 comparison reads from the store: everything a
+// silent re-bond used to rewrite, plus the label plane and the edge count.
+type reusedRefRunState struct {
+	issues map[string]*types.Issue
+	deps   map[string][]*types.Dependency
+}
+
+func readReusedRefRunState(ctx context.Context, s storage.DoltStorage, ids []string) (*reusedRefRunState, error) {
+	state := &reusedRefRunState{issues: map[string]*types.Issue{}, deps: map[string][]*types.Dependency{}}
+	for _, id := range ids {
+		issue, err := s.GetIssue(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		state.issues[id] = issue
+		deps, err := s.GetDependencyRecords(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		state.deps[id] = deps
+	}
+	return state, nil
+}
+
+func compareReusedRefRunState(t *testing.T, before, after *reusedRefRunState, ids []string) {
+	t.Helper()
+	for _, id := range ids {
+		b, a := before.issues[id], after.issues[id]
+		if b.Title != a.Title {
+			t.Errorf("%s title = %q, want %q", id, a.Title, b.Title)
+		}
+		if b.Status != a.Status {
+			t.Errorf("%s status = %q, want %q", id, a.Status, b.Status)
+		}
+		if b.Assignee != a.Assignee {
+			t.Errorf("%s assignee = %q, want %q", id, a.Assignee, b.Assignee)
+		}
+		if (b.ClosedAt == nil) != (a.ClosedAt == nil) {
+			t.Errorf("%s closed_at: before %v, after %v, want unchanged", id, b.ClosedAt, a.ClosedAt)
+		} else if b.ClosedAt != nil && !b.ClosedAt.Equal(*a.ClosedAt) {
+			t.Errorf("%s closed_at = %v, want %v", id, a.ClosedAt, b.ClosedAt)
+		}
+		if b.CloseReason != a.CloseReason {
+			t.Errorf("%s close_reason = %q, want %q", id, a.CloseReason, b.CloseReason)
+		}
+		if strings.Join(b.Labels, ",") != strings.Join(a.Labels, ",") {
+			t.Errorf("%s labels = %v, want %v", id, a.Labels, b.Labels)
+		}
+		if len(before.deps[id]) != len(after.deps[id]) {
+			t.Errorf("%s dependency count = %d, want %d (no edge added or removed)", id, len(after.deps[id]), len(before.deps[id]))
+		}
+	}
+}
+
+// TestBondProtoMolWithRefRefusesReusedRef (GH#8656, AC-2): a run with a
+// closed step (with a reason) and a claimed second step keeps every row,
+// label and edge when a same-ref bond is refused — with different vars and
+// again with identical ones. At base the re-bond returned nil and rewrote
+// the whole run, so the refusal, the sentinel and the unchanged state are
+// all red-at-base assertions.
+func TestBondProtoMolWithRefRefusesReusedRef(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	patrol := &types.Issue{Title: "Witness Patrol", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+	subgraph, _ := reusedRefArmSubgraph()
+
+	first, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+		map[string]string{"name": "ace"}, "arm-ace", "test", false, false)
+	if err != nil {
+		t.Fatalf("first bond: %v", err)
+	}
+	runRoot := first.IDMapping[subgraph.Root.ID]
+	captureID := first.IDMapping["proto-arm.capture"]
+	if captureID != runRoot+".capture" {
+		t.Fatalf("capture ID = %q, want %q", captureID, runRoot+".capture")
+	}
+	scoutID := first.IDMapping["proto-arm.scout"]
+	if scoutID != runRoot+".scout" {
+		t.Fatalf("scout ID = %q, want %q", scoutID, runRoot+".scout")
+	}
+	if first.Spawned != 3 {
+		t.Fatalf("first bond spawned %d, want 3 (root + two steps)", first.Spawned)
+	}
+
+	if err := s.CloseIssue(ctx, captureID, "ace captured", "field-agent", ""); err != nil {
+		t.Fatalf("close capture: %v", err)
+	}
+	if err := s.UpdateIssue(ctx, scoutID, map[string]interface{}{
+		"status":   types.StatusInProgress,
+		"assignee": "scout-agent",
+	}, "field-agent"); err != nil {
+		t.Fatalf("claim scout: %v", err)
+	}
+
+	runIDs := []string{runRoot, captureID, scoutID}
+	before, err := readReusedRefRunState(ctx, s, runIDs)
+	if err != nil {
+		t.Fatalf("snapshot run: %v", err)
+	}
+
+	attempts := []struct {
+		name string
+		vars map[string]string
+	}{
+		{"different vars", map[string]string{"name": "nux"}},
+		{"identical vars", map[string]string{"name": "ace"}},
+	}
+	for _, attempt := range attempts {
+		second, err := bondProtoMolWithSubgraph(ctx, s, subgraph, subgraph.Root, patrol, types.BondTypeParallel,
+			attempt.vars, "arm-ace", "test", false, false)
+		if err == nil {
+			t.Fatalf("%s: re-bond succeeded (id_mapping=%v), want a refusal", attempt.name, second.IDMapping)
+		}
+		if !errors.Is(err, storage.ErrAlreadyExists) {
+			t.Errorf("%s: error = %v, want it to wrap storage.ErrAlreadyExists", attempt.name, err)
+		}
+		if !strings.Contains(err.Error(), runRoot) {
+			t.Errorf("%s: error %q, want it to name the taken ID %q", attempt.name, err.Error(), runRoot)
+		}
+		if !strings.Contains(err.Error(), `--ref "arm-ace"`) {
+			t.Errorf("%s: error %q, want it to name the ref", attempt.name, err.Error())
+		}
+	}
+
+	after, err := readReusedRefRunState(ctx, s, runIDs)
+	if err != nil {
+		t.Fatalf("re-read run: %v", err)
+	}
+	compareReusedRefRunState(t, before, after, runIDs)
+	capture := after.issues[captureID]
+	if capture.Status != types.StatusClosed {
+		t.Errorf("closed capture status = %q after the refused bond, want it still closed", capture.Status)
+	}
+	if !strings.Contains(capture.CloseReason, "ace captured") {
+		t.Errorf("capture close_reason = %q, want the original reason", capture.CloseReason)
+	}
+	scoutRow := after.issues[scoutID]
+	if scoutRow.Status != types.StatusInProgress || scoutRow.Assignee != "scout-agent" {
+		t.Errorf("scout = %q/%q after the refused bond, want the claim untouched", scoutRow.Status, scoutRow.Assignee)
 	}
 }
