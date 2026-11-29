@@ -54,6 +54,12 @@ func TestDoltNew_WispsLateColumnsSelfHealAtLatestCursor_RealDolt(t *testing.T) {
 		// columns. Both must come back with their original 0023/0027
 		// definitions, and the healed store must accept wisp writes.
 		{name: "both", drop: []string{"no_history", "started_at"}},
+		// AC-4: the 2026-04 WispsTableSchema shape (no_history carried a live
+		// 1) and its mirror. Only the missing column may be added; the
+		// surviving one must keep its seeded value and the added one read
+		// its default (0 / NULL).
+		{name: "started_at_only", drop: []string{"started_at"}, seedNoHistory: 1},
+		{name: "no_history_only", drop: []string{"no_history"}, seedStartedAt: &liveStartedAt},
 	}
 
 	for _, tc := range cases {
