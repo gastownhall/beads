@@ -128,6 +128,7 @@ type DescriptionFieldsTracker interface {
 	// pulled no longer matches the remote's text (it holds local text the
 	// remote lacks, say), so the push must send it.
 	SettleDescriptionFields(existing, pulled *types.Issue) (keptLocal bool)
+}
 
 // TargetDescriber is implemented by trackers whose ExtractIdentifier
 // addresses refs of one configured target only (GitHub: one repository).
