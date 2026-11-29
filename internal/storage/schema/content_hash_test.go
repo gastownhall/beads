@@ -150,9 +150,12 @@ func TestMigrationWorkNotNeededWhenContentHashColumnsPresent(t *testing.T) {
 		WillReturnRows(showColumnsRows("content_hash"))
 	mock.ExpectQuery(`SHOW COLUMNS FROM ignored_schema_migrations LIKE 'content_hash'`).
 		WillReturnRows(showColumnsRows("content_hash"))
-	// No backfill pending (custom tables already populated).
+	// No backfill pending (custom tables already populated), and the
+	// #8392 wisps late-columns probe — migrationWorkNeeded's last term —
+	// finds a healthy local wisps table.
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectWispsLateColumnsHealthy(mock)
 
 	needed, err := migrationWorkNeeded(context.Background(), db)
 	if err != nil {

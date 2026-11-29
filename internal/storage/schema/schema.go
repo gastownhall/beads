@@ -376,21 +376,31 @@ func CheckReadableDrift(ctx context.Context, db DBConn, table string, columns []
 // fails pins the pooled session to its catalog snapshot (be-bv7x). table is
 // a hardcoded identifier, never user input.
 func missingColumns(ctx context.Context, db DBConn, table string, columns []string) ([]string, error) {
+	_, missing, err := tableMissingColumns(ctx, db, table, columns)
+	return missing, err
+}
+
+// tableMissingColumns is the split-out body of missingColumns that also
+// reports whether the table exists, so a caller that must distinguish an
+// absent table from a present-but-drifted one (the #8392 wisps late-columns
+// probe and heal) pays only the one tableInCurrentDatabase round trip
+// missingColumns itself already paid.
+func tableMissingColumns(ctx context.Context, db DBConn, table string, columns []string) (bool, []string, error) {
 	exists, err := tableInCurrentDatabase(ctx, db, table)
 	if err != nil {
-		return nil, fmt.Errorf("checking table %s: %w", table, err)
+		return false, nil, fmt.Errorf("checking table %s: %w", table, err)
 	}
 	present := map[string]bool{}
 	if exists {
 		//nolint:gosec // G201: table is a hardcoded identifier, never user input.
 		rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM "+table)
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return false, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		defer func() { _ = rows.Close() }()
 		cols, err := rows.Columns()
 		if err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return false, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 		// The first of SHOW COLUMNS' cells (Field, Type, Null, ...) is the name.
 		cells := make([]sql.RawBytes, len(cols))
@@ -400,14 +410,14 @@ func missingColumns(ctx context.Context, db DBConn, table string, columns []stri
 		}
 		for rows.Next() {
 			if err := rows.Scan(dest...); err != nil {
-				return nil, fmt.Errorf("listing %s columns: %w", table, err)
+				return false, nil, fmt.Errorf("listing %s columns: %w", table, err)
 			}
 			if len(cells) > 0 {
 				present[strings.ToLower(string(cells[0]))] = true
 			}
 		}
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("listing %s columns: %w", table, err)
+			return false, nil, fmt.Errorf("listing %s columns: %w", table, err)
 		}
 	}
 	var missing []string
@@ -416,7 +426,7 @@ func missingColumns(ctx context.Context, db DBConn, table string, columns []stri
 			missing = append(missing, column)
 		}
 	}
-	return missing, nil
+	return exists, missing, nil
 }
 
 type dirtyTableState struct {
@@ -1173,6 +1183,25 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return applied, fmt.Errorf("backfill custom tables: %w", err)
 	}
 
+	// #8392: heal the wisps late columns (0023's no_history, 0027's started_at)
+	// a clone kept when its cursors arrived past 0053 without executing it —
+	// wisps is dolt-ignored and clone-local, the pre-0053 repair only runs
+	// while 0053 is pending, and the shared issue INSERT always names both,
+	// so every wisp write on such a clone fails with Error 1054. This runs
+	// inside the locked pass, after the main migrations (a below-53 store was
+	// just fixed by its own pre-repair, so the heal's re-probe is a no-op
+	// there), and the heal counts toward the return value for the same
+	// reason healTrackedIgnoredCursorTable's reconcile does: DoltStore.Open
+	// rebuilds its pool only when applied > 0, and a connection pinned before
+	// the ALTER keeps a root without the columns (be-itm5).
+	wispsHealed, err := healWispsLateColumns(ctx, db)
+	if err != nil {
+		return applied, fmt.Errorf("healing wisps late columns: %w", err)
+	}
+	if wispsHealed {
+		applied++
+	}
+
 	// #4259: rewrite any per-clone-random dependency ids (minted by 0043's
 	// DEFAULT (UUID()) before this fix) to the deterministic key, so independently
 	// migrated clones converge to byte-identical, merge-safe dependencies. Runs
@@ -1307,7 +1336,17 @@ func migrationWorkNeeded(ctx context.Context, db DBConn) (bool, error) {
 	if !hasIgnoredHash {
 		return true, nil
 	}
-	return needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	// The last two terms are open-time repairs on otherwise-latest stores:
+	// report the custom backfill when it is needed (or fails), otherwise the
+	// wisps late-columns drift (#8392). Order matters only for errors; each
+	// term is true exactly when its repair would write, so the invariant
+	// holds: a healthy converged store still falls through to false and keeps
+	// the lock-free fast path.
+	customNeeded, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	if err != nil || customNeeded {
+		return customNeeded, err
+	}
+	return wispsLateColumnsMissing(ctx, db)
 }
 
 func committableDirtyTables(ctx context.Context, db DBConn) (map[string]dirtyTableState, error) {

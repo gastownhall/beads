@@ -647,6 +647,27 @@ func ensureIssuesRigColumns(ctx context.Context, db DBConn) error {
 	return nil
 }
 
+// wispsLateColumns is the one list of wisps' late columns — 0023's
+// no_history and 0027's started_at — with their original definitions,
+// matching 0023/0027 and ignored/0001. The pre-0053 repair, the open-time
+// probe (wispsLateColumnsMissing) and the open-time heal
+// (healWispsLateColumns) all read it, so the three cannot drift from the
+// shipped definitions.
+var wispsLateColumns = []struct{ name, definition string }{
+	{"no_history", "TINYINT(1) DEFAULT 0"},
+	{"started_at", "DATETIME"},
+}
+
+// wispsLateColumnNames returns just the names in wispsLateColumns, in list
+// order, for the SHOW-based probes that compare a column-name set.
+func wispsLateColumnNames() []string {
+	names := make([]string, len(wispsLateColumns))
+	for i, col := range wispsLateColumns {
+		names[i] = col.name
+	}
+	return names
+}
+
 // ensureWispsLateColumns repairs #6080: migration 0053 copies
 // wisps.no_history and wisps.started_at into issues with a fixed
 // INSERT ... SELECT, guarded only on wisps existing, so PREPARE fails with
@@ -668,11 +689,7 @@ func ensureWispsLateColumns(ctx context.Context, db DBConn) error {
 	if !exists {
 		return nil
 	}
-	columns := []struct{ name, definition string }{
-		{"no_history", "TINYINT(1) DEFAULT 0"},
-		{"started_at", "DATETIME"},
-	}
-	for _, col := range columns {
+	for _, col := range wispsLateColumns {
 		present, err := schemaColumnExists(ctx, db, "wisps", col.name)
 		if err != nil {
 			return fmt.Errorf("checking wisps.%s: %w", col.name, err)
@@ -685,6 +702,73 @@ func ensureWispsLateColumns(ctx context.Context, db DBConn) error {
 		}
 	}
 	return nil
+}
+
+// wispsLateColumnsMissing is migrationWorkNeeded's last term, the gate that
+// makes #8392's repair open-time (RELEASING.md's shape for stores already at
+// latest, mirrored on needsBackfilledCustomStatusesCustomTypes):
+// ensureWispsLateColumns runs only as the pre-repair of a pending 0053, so a
+// clone whose cursors arrive at 0053-or-later without executing it — a pull
+// from an upgraded peer, an out-of-band copy — keeps its clone-local wisps in
+// the old shape forever, and every wisp insert and claim then dies with
+// Error 1054 on the started_at/no_history the shared issue INSERT always
+// names. alreadyConverged inherits this term, so the drifted clone takes the
+// locked path instead of the converged fast path.
+//
+// The probe reports false when wisps is absent (ignored/0001 creates the full
+// shape when it materializes one) and otherwise true when either late column
+// is missing, so the term is true exactly when the heal's re-probe would
+// ALTER something — otherwise every converged open would take the GET_LOCK
+// path. It pays three SHOW-based statements, never
+// INFORMATION_SCHEMA.COLUMNS/TABLES (Dolt answers those by scanning every
+// database on the server, seconds where SHOW COLUMNS is sub-100ms on a
+// shared one) and never SHOW COLUMNS on an absent table (be-bv7x: a failing
+// statement pins the pooled Dolt session to its pre-statement catalog).
+func wispsLateColumnsMissing(ctx context.Context, db DBConn) (bool, error) {
+	exists, missing, err := tableMissingColumns(ctx, db, "wisps", wispsLateColumnNames())
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	return len(missing) > 0, nil
+}
+
+// healWispsLateColumns is #8392's open-time heal, the write half of the
+// wispsLateColumnsMissing gate: re-probe the clone-local wisps table and
+// ALTER in exactly the late columns it still lacks, in the shared list's
+// order, with their original 0023/0027 definitions. It runs inside the locked
+// migration pass, right after the custom-status backfill: a below-53 store is
+// healed by the pre-0053 repair the main pass just ran, so the re-probe finds
+// nothing there, and only the pull-a-past-53 clone reaches the ALTERs. It
+// returns whether it altered anything, and callers count that toward
+// MigrateUp's total so a migrating open rebuilds its pool (the
+// healTrackedIgnoredCursorTable precedent). wisps is dolt-ignored, so no
+// DOLT_COMMIT is needed: staging finds nothing the pass could sweep in.
+func healWispsLateColumns(ctx context.Context, db DBConn) (bool, error) {
+	exists, missing, err := tableMissingColumns(ctx, db, "wisps", wispsLateColumnNames())
+	if err != nil {
+		return false, err
+	}
+	if !exists || len(missing) == 0 {
+		return false, nil
+	}
+	missingByName := make(map[string]bool, len(missing))
+	for _, name := range missing {
+		missingByName[name] = true
+	}
+	altered := false
+	for _, col := range wispsLateColumns {
+		if !missingByName[col.name] {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps ADD COLUMN "+col.name+" "+col.definition); err != nil {
+			return altered, fmt.Errorf("healing wisps.%s at open: %w", col.name, err)
+		}
+		altered = true
+	}
+	return altered, nil
 }
 
 // ensureWispDependenciesSplitTargets repairs #4555: a mixed-vintage local

@@ -256,6 +256,8 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	// #8392: the wisps late-columns probe closes the no-work sequence.
+	expectWispsLateColumnsHealthy(mock)
 	// The seed inserted rows and no migration pass follows to commit them, so
 	// MigrateUp must commit the heal itself, scoped and labeled.
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('dolt_ignore')")).
@@ -302,6 +304,8 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	// #8392: the wisps late-columns probe closes the no-work sequence.
+	expectWispsLateColumnsHealthy(mock)
 
 	applied, err := MigrateUp(context.Background(), db)
 	if err != nil {
@@ -464,6 +468,11 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		WillReturnRows(sqlmock.NewRows([]string{"hash"}))
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	// #8392: the wisps late-columns heal runs right after the custom backfill.
+	// This mocked world has no local wisps table, so the probe stops at the
+	// SESSION-database guard and the SHOW TABLES listing: no SHOW COLUMNS
+	// (be-bv7x), no ALTER, nothing added to the pass's total.
+	expectWispsLateColumnsAbsent(mock)
 	// rekeyDependencyIDs probes whether each edge table has an id column; this
 	// mocked world has no such table, so both probes return 0 and the re-key
 	// no-ops without scanning/updating rows.
