@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -315,6 +318,176 @@ func TestCloneSubgraphIntoRefusesTakenBondedIDs(t *testing.T) {
 		}
 		if len(w.inUseArgs) != 0 {
 			t.Errorf("IssueIDsInUse called %d times, want none when no ID could be generated", len(w.inUseArgs))
+		}
+	})
+}
+
+// bondGuardIssueUseCase answers the two reads the reuse guard makes through a
+// unit of work - GetIssue and GetWisp, the two planes workapi.GetIssueOrWisp
+// probes - from maps, and records every create so a refusal that wrote, or a
+// free pass that did not, is caught. Its not-found errors mirror the real
+// domain seam: the issue plane says storage.ErrNotFound (what IssueIDsInUse
+// tests for) and the wisp plane says sql.ErrNoRows (what uowMolWriter.isWisp
+// tests for on the AddDependency plane check); aliasing the two would hide
+// which sentinel each consumer actually matches on.
+type bondGuardIssueUseCase struct {
+	domain.IssueUseCase
+	rows    map[string]*types.Issue // the issues plane
+	wisps   map[string]*types.Issue // the wisp plane
+	getErr  error                   // backend error to raise on GetIssue
+	created []*types.Issue
+}
+
+func (f *bondGuardIssueUseCase) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	if row, ok := f.rows[id]; ok {
+		return row, nil
+	}
+	return nil, fmt.Errorf("%w: issue %s", storage.ErrNotFound, id)
+}
+
+func (f *bondGuardIssueUseCase) GetWisp(_ context.Context, id string) (*types.Issue, error) {
+	if row, ok := f.wisps[id]; ok {
+		return row, nil
+	}
+	return nil, fmt.Errorf("%w: wisp %s", sql.ErrNoRows, id)
+}
+
+func (f *bondGuardIssueUseCase) CreateIssue(_ context.Context, params domain.CreateIssueParams, _ string) (domain.CreateIssueResult, error) {
+	f.created = append(f.created, params.Issue)
+	return domain.CreateIssueResult{Issue: params.Issue}, nil
+}
+
+type bondGuardDepUseCase struct {
+	domain.DependencyUseCase
+	added []*types.Dependency
+}
+
+func (f *bondGuardDepUseCase) AddDependency(_ context.Context, dep *types.Dependency, _ string) error {
+	f.added = append(f.added, dep)
+	return nil
+}
+
+// bondGuardUOW is the unit-of-work stand-in for the proxied writer route: it
+// wires the use cases newUOWMolWriter's paths reach (IssueIDsInUse builds its
+// detail source from all four accessors; CreateIssue and AddDependency from
+// two). The embedded interfaces stay nil: nothing else may answer, so an
+// unexpected call fails loudly instead of silently succeeding.
+type bondGuardUOW struct {
+	uow.UnitOfWork
+	issues bondGuardIssueUseCase
+	deps   bondGuardDepUseCase
+}
+
+func (f *bondGuardUOW) IssueUseCase() domain.IssueUseCase           { return &f.issues }
+func (f *bondGuardUOW) LabelUseCase() domain.LabelUseCase           { return nil }
+func (f *bondGuardUOW) DependencyUseCase() domain.DependencyUseCase { return &f.deps }
+func (f *bondGuardUOW) CommentUseCase() domain.CommentUseCase       { return nil }
+
+// TestCloneSubgraphIntoRefusesTakenBondedIDsOnProxiedRoute (GH#8656, AC-5):
+// the same --ref reuse guard through uowMolWriter, the writer the proxied-server
+// route bonds through. The unit of work holds rows in each plane in turn, and
+// the bond must refuse through GetIssueOrWisp without writing anything; a
+// free --ref run must create as today; a backend read error must fail closed
+// rather than pass the IDs as free. At base this bond wrote over the live run
+// on every case that holds a row, so the refusal assertions are red there.
+func TestCloneSubgraphIntoRefusesTakenBondedIDsOnProxiedRoute(t *testing.T) {
+	ctx := context.Background()
+	mol := &types.Issue{ID: "bd-patrol", Title: "patrol"}
+
+	newWriter := func(rows, wisps map[string]*types.Issue, getErr error) (*uowMolWriter, *bondGuardUOW) {
+		uw := &bondGuardUOW{issues: bondGuardIssueUseCase{rows: map[string]*types.Issue{}, wisps: map[string]*types.Issue{}, getErr: getErr}, deps: bondGuardDepUseCase{}}
+		for id, row := range rows {
+			uw.issues.rows[id] = row
+		}
+		for id, row := range wisps {
+			uw.issues.wisps[id] = row
+		}
+		return newUOWMolWriter(uw), uw
+	}
+
+	for name, tc := range map[string]struct {
+		rows  map[string]*types.Issue
+		wisps map[string]*types.Issue
+	}{
+		"issue row taken": {rows: map[string]*types.Issue{"bd-patrol.run": {ID: "bd-patrol.run", Title: "live run"}}},
+		"wisp row taken":  {wisps: map[string]*types.Issue{"bd-patrol.run.capture": {ID: "bd-patrol.run.capture", Title: "live step"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, uw := newWriter(tc.rows, tc.wisps, nil)
+			subgraph, dep := refGuardSubgraph()
+			subgraph.Dependencies = []*types.Dependency{dep}
+			opts := refGuardOpts(t, mol, "run")
+
+			result, err := cloneSubgraphInto(ctx, w, subgraph, opts)
+			if err == nil {
+				t.Fatalf("cloneSubgraphInto() via uowMolWriter = %v, want a refusal", result)
+			}
+			if !errors.Is(err, storage.ErrAlreadyExists) {
+				t.Errorf("error = %v, want it to wrap storage.ErrAlreadyExists", err)
+			}
+			for _, want := range []string{`--ref "run"`, "bd-patrol"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q, want it to name %q", err.Error(), want)
+				}
+			}
+			for id := range tc.rows {
+				if !strings.Contains(err.Error(), id) {
+					t.Errorf("error %q, want it to name the taken ID %q", err.Error(), id)
+				}
+			}
+			for id := range tc.wisps {
+				if !strings.Contains(err.Error(), id) {
+					t.Errorf("error %q, want it to name the taken wisp ID %q", err.Error(), id)
+				}
+			}
+			if len(uw.issues.created) != 0 || len(uw.deps.added) != 0 {
+				t.Errorf("refused proxied bond wrote %d issues and %d deps, want none", len(uw.issues.created), len(uw.deps.added))
+			}
+		})
+	}
+
+	t.Run("nothing taken creates as today", func(t *testing.T) {
+		w, uw := newWriter(nil, nil, nil)
+		subgraph, dep := refGuardSubgraph()
+		subgraph.Dependencies = []*types.Dependency{dep}
+		opts := refGuardOpts(t, mol, "run")
+
+		result, err := cloneSubgraphInto(ctx, w, subgraph, opts)
+		if err != nil {
+			t.Fatalf("cloneSubgraphInto() via uowMolWriter error = %v", err)
+		}
+		if result.NewEpicID != "bd-patrol.run" || result.IDMapping["proto-arm.capture"] != "bd-patrol.run.capture" {
+			t.Errorf("mappings = %v, want today's bonded IDs under bd-patrol.run", result.IDMapping)
+		}
+		if result.Created != 2 || len(uw.issues.created) != 2 {
+			t.Errorf("Created = %d, written = %d, want the full two-issue run", result.Created, len(uw.issues.created))
+		}
+		if len(uw.deps.added) != 2 {
+			t.Errorf("deps written = %d, want the attach edge and the subgraph edge", len(uw.deps.added))
+		}
+	})
+
+	t.Run("backend read error fails closed", func(t *testing.T) {
+		w, uw := newWriter(nil, nil, errors.New("connection refused"))
+		subgraph, dep := refGuardSubgraph()
+		subgraph.Dependencies = []*types.Dependency{dep}
+		opts := refGuardOpts(t, mol, "run")
+
+		_, err := cloneSubgraphInto(ctx, w, subgraph, opts)
+		if err == nil {
+			t.Fatal("cloneSubgraphInto() error = nil, want the read failure to fail the bond")
+		}
+		if errors.Is(err, storage.ErrAlreadyExists) {
+			t.Errorf("error %q wraps ErrAlreadyExists, want the underlying read failure surfaced", err.Error())
+		}
+		if !strings.Contains(err.Error(), "connection refused") {
+			t.Errorf("error %q, want it to carry the backend read failure", err.Error())
+		}
+		if len(uw.issues.created) != 0 || len(uw.deps.added) != 0 {
+			t.Errorf("bond after a failed read wrote %d issues and %d deps, want none", len(uw.issues.created), len(uw.deps.added))
 		}
 	})
 }
