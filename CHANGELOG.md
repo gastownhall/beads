@@ -1627,6 +1627,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
   backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
   so the member is present in every answer.
+- **`bd list` tree output lists every issue once a parent-child cycle is
+  stored, and stays linear in the size of the store** (#8570). A cycle with no
+  outside parent, such as an epic recorded as a child of its own child, had
+  no root, so its members and everything below them were left out of
+  `bd list --all` while the summary still counted them. They now render under
+  one member of the cycle, and the edge that closes the cycle carries the
+  `(cycle: shown above; ...)` marker. A node with children reached by a second
+  parent is expanded once, under its first appearance, and later parents list
+  it as `(shown above)`, as `bd dep tree` does, so stacked shared subtrees no
+  longer multiply the output until the command never finishes. A leaf under
+  two parents still renders under both. `--flat` and `--json` are unchanged.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
