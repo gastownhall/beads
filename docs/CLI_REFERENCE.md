@@ -6086,13 +6086,6 @@ Conflict Resolution:
   --prefer-local   Always prefer local beads version
   --prefer-jira    Always prefer Jira version
 
-Parents (Jira Cloud, jira.api_version 3):
-  Pull adopts Jira's parent: a parent moved in Jira replaces the bead's parent.
-  Push fills in a missing Jira parent from beads. A different Jira parent is
-  left alone and reported, unless --prefer-local replaces it. --prefer-jira
-  skips the parent pass. A parent Jira cannot take (hierarchy rules, several
-  parents) is skipped with a warning, and the issue is still created.
-
 Examples:
   bd jira sync --pull                # Import from Jira
   bd jira sync --push --create-only  # Push new issues only

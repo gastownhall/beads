@@ -518,7 +518,7 @@ func TestReconcileParents_AssignReparentIdempotentAndCache(t *testing.T) {
 		t.Errorf("CORP-102 parent = %+v, want CORP-100", mock.issues["CORP-102"].Fields.Parent)
 	}
 
-	// Second wet run: idempotent — 0 updates, 3 skipped.
+	// Second wet run: idempotent: 0 updates, 3 skipped.
 	stats2, err := tr.ReconcileParents(context.Background(), links, ParentReconcileOptions{AllowReparent: true})
 	if err != nil {
 		t.Fatalf("second ReconcileParents err: %v", err)

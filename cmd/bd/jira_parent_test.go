@@ -241,6 +241,11 @@ func (m *mockJiraRESTServer) seed(key, issueType, summary, parentKey string, upd
 
 func (m *mockJiraRESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	// Serve API v2 on the same routes, so a v2 test sees every request the
+	// client makes instead of a 404 that would hide a write.
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/rest/api/2/"); ok {
+		r.URL.Path = "/rest/api/3/" + rest
+	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/issue":
 		body, _ := io.ReadAll(r.Body)
@@ -697,5 +702,46 @@ func TestJiraSyncCreateOnlyAndUnresolvedParentWarnings(t *testing.T) {
 	}
 	if !foundUnresolved {
 		t.Errorf("expected actionable unresolved-parent warning in %v", res.Warnings)
+	}
+}
+
+// Parent sync is Cloud only: on API v2 the reconcile pass must send no parent
+// PUT, even for a linked parent and child whose Jira issue has no parent.
+func TestJiraSyncPushAPIv2SendsNoParentUpdates(t *testing.T) {
+	mock := newMockJiraRESTServer("CORP", 400)
+	mock.seed("CORP-400", "Epic", "Epic 400", "", time.Now().UTC().Add(time.Hour))
+	mock.seed("CORP-401", "Task", "Linked child", "", time.Now().UTC().Add(time.Hour))
+	srv := httptest.NewServer(mock)
+	defer srv.Close()
+
+	setupJiraTestTrustWorkspace(t, srv.URL)
+	ctx := context.Background()
+
+	epicRef := srv.URL + "/browse/CORP-400"
+	childRef := srv.URL + "/browse/CORP-401"
+	st := newMemJiraTrackerStore(map[string]string{
+		"jira.url":         srv.URL,
+		"jira.project":     "CORP",
+		"jira.api_version": "2",
+	})
+	st.addIssue(&types.Issue{ID: "bd-epic", Title: "Epic 400", IssueType: types.TypeEpic, Status: types.StatusOpen, ExternalRef: &epicRef})
+	st.addIssue(&types.Issue{ID: "bd-child", Title: "Linked child", IssueType: types.TypeTask, Status: types.StatusOpen, ExternalRef: &childRef})
+	st.addParentChild("bd-child", "bd-epic")
+
+	jt := &jira.Tracker{}
+	if err := jt.Init(ctx, st); err != nil {
+		t.Fatalf("jt.Init: %v", err)
+	}
+	res := &tracker.SyncResult{}
+	reconcileJiraParentsForStore(ctx, st, jt, buildJiraPushHooksForStore(ctx, st), tracker.SyncOptions{Push: true}, nil, false, true, res)
+
+	if len(mock.putLog) != 0 {
+		t.Fatalf("API v2 sent parent updates: %v", mock.putLog)
+	}
+	if res.Stats.Errors != 0 {
+		t.Errorf("errors = %d, want 0 (warnings %v)", res.Stats.Errors, res.Warnings)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "parent sync needs Jira Cloud") {
+		t.Errorf("warnings = %v, want the one Cloud-only notice", res.Warnings)
 	}
 }

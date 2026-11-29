@@ -63,6 +63,9 @@ Parents (Jira Cloud, jira.api_version 3):
   left alone and reported, unless --prefer-local replaces it. --prefer-jira
   skips the parent pass. A parent Jira cannot take (hierarchy rules, several
   parents) is skipped with a warning, and the issue is still created.
+  A parent moved in beads reaches Jira by --push --prefer-local; a pull or a
+  two-way sync can put Jira's parent back. A parent removed in Jira is filled
+  in again by the next push.
 
 Examples:
   bd jira sync --pull                # Import from Jira
@@ -255,7 +258,7 @@ func snapshotJiraLinkedIssueIDs(ctx context.Context, st tracker.Store, jt *jira.
 	if st == nil || jt == nil {
 		return nil
 	}
-	// jira sync is a round-trip path — opt out of BEADS_MAX_ROWS (designer §4.1).
+	// jira sync is a round-trip path: opt out of BEADS_MAX_ROWS (designer §4.1).
 	issues, err := st.SearchIssues(ctx, "", types.IssueFilter{
 		MaxRows:       0,
 		MaxRowsSource: "",
@@ -429,7 +432,7 @@ func buildJiraParentLinksForStore(
 		return nil, nil, nil, fmt.Errorf("database not available")
 	}
 
-	// jira sync is a round-trip path — opt out of BEADS_MAX_ROWS (designer §4.1).
+	// jira sync is a round-trip path: opt out of BEADS_MAX_ROWS (designer §4.1).
 	issues, err := st.SearchIssues(ctx, "", types.IssueFilter{
 		MaxRows:       0,
 		MaxRowsSource: "",
