@@ -8,7 +8,7 @@
       "name": "beads",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugins/beads"
       },
       "policy": {
         "installation": "AVAILABLE",

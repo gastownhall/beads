@@ -141,14 +141,9 @@ exports_files(
     visibility = ["//cmd/bd/setup:__pkg__"],
 )
 
-# Agent-skills marketplace manifests linked from README.md (docsync data).
+# Codex/ChatGPT agent-plugins marketplace linked from README.md (docsync data).
 exports_files(
-    [
-        ".agents/plugins/marketplace.json",
-        ".claude-plugin/plugin.json",
-        ".codex-plugin/plugin.json",
-        ".mcp.json",
-    ],
+    [".agents/plugins/marketplace.json"],
     visibility = ["//test/docsync:__pkg__"],
 )
 

@@ -8,9 +8,11 @@ description: >
 
 # Contributing to beads (this repository)
 
-Read `CONTRIBUTING.md`, `engdocs/PROJECT_CHARTER.md`, and `AGENTS.md` before
-expanding surface area. GitHub Issues is the public tracker; small
-self-explanatory changes may go straight to a PR.
+> Not a substitute for the repo docs. Read `CONTRIBUTING.md`,
+> `engdocs/PROJECT_CHARTER.md`, and `AGENTS.md` first. For day-to-day `bd`
+> CLI forms use `bd prime` (see
+> `plugins/beads/skills/beads/adr/0001-bd-prime-as-source-of-truth.md`). This
+> skill summarizes contributor *policy* agents often miss.
 
 ## Charter (do not violate)
 
@@ -40,17 +42,16 @@ One layer per PR; stack when a fix spans layers
 # Contributors: anonymous read-only remote cache
 echo 'build --config=fork-cache' >> .bazelrc.local
 
-make test          # bazel test //... --config=ci (nogo, gofmt, guards, unit)
-make ci-pr-lint    # nogo native + windows/darwin
+make test          # bazel test //... --config=ci
+make ci-pr-lint
 make check-docs    # when docs/ or linked markdown changes
-make bazel-sync    # after adding/removing/renaming Go files or changing go.mod
+make bazel-sync    # after Go file / go.mod changes
 make install       # install bd to ~/.local/bin (canonical)
 ```
 
-Agents iterate with Bazel filters and only count a run when the log shows
-`--- PASS: TestName` (not skip-only). Do **not** use raw `go build` /
-`go install` / untagged `go run` for `bd` — use `make install`, `./bd`, or
-`go run -tags gms_pure_go ./cmd/bd ...`.
+Agents iterate with Bazel `--test_filter` and only count a run when the log
+shows `--- PASS: TestName` (not skip-only). Do **not** use raw `go build` /
+`go install` / untagged `go run` for `bd`.
 
 Never pollute a production database with test issues: `t.TempDir()` or a
 disposable directory.
@@ -63,8 +64,7 @@ disposable directory.
   preserve tests; attribute with `Co-authored-by:`; never silent-supersede.
 - Evidence must be end-to-end capable; "unit tests pass" alone is weak.
 - Conventional Commits: `type(scope): summary`.
-- Non-interactive shells: `cp -f` / `mv -f` / `rm -f`; never `bd edit`
-  (use `bd update ... --description=-` etc.).
+- Non-interactive shells: `cp -f` / `mv -f` / `rm -f`; never `bd edit`.
 - CLI output: no emoji status icons; use `○ ◐ ● ✓ ❄` and `P0`–`P4` labels.
 
 ## Docs

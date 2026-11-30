@@ -8,6 +8,10 @@ description: >
 
 # Beads sync (Dolt vs JSONL)
 
+> Conceptual guidance beside `bd prime`. For flag-level CLI detail, run
+> `bd prime` or `bd dolt --help` / `bd export --help`. Full write-up:
+> `docs/core-concepts/sync-concepts.md`.
+
 The local Dolt database is the source of truth for `bd list`, `bd show`,
 `bd ready`, and every write. Cross-machine sync uses Dolt remotes — not
 git-merging JSONL.
@@ -36,12 +40,8 @@ migration. It is not durable sync and not a database backup.
 
 With `export.auto=true`, export refreshes after eligible mutating commands,
 but `export.interval` (default `60s`) is only a minimum gap — the file can
-lag until another eligible write or an explicit export:
-
-```bash
-bd doctor --check=export
-bd export -o .beads/issues.jsonl
-```
+lag until another eligible write or an explicit export
+(`bd doctor --check=export` / `bd export`).
 
 ## Modes worth knowing
 
@@ -60,7 +60,6 @@ Never present `.beads/dolt/` as the general path for every install.
 - `bd doctor` for health; prefer its named checks over ad-hoc file edits.
 - Pre-commit may refresh JSONL when beads paths are staged — that still does
   **not** push Dolt history.
-- Full conceptual detail: `docs/core-concepts/sync-concepts.md`.
 
 ## Agent authority
 

@@ -14,59 +14,62 @@ todos only for single-session linear steps you will not need later.
 
 **Decision test:** "Will I need this context in two weeks?" If yes, use `bd`.
 
+> These skills sit beside the core `beads` skill and `bd prime`. Per
+> `plugins/beads/skills/beads/adr/0001-bd-prime-as-source-of-truth.md`, do
+> **not** treat this file as a CLI manual — run `bd prime` / `bd <cmd> --help`
+> for command forms. This skill covers *when* and *how to think* about bd.
+
 ## Prerequisites
 
 ```bash
 bd --version          # install from https://beads.gascity.com/ if missing
-bd prime              # AI-optimized workflow context (source of truth for CLI)
+bd prime              # AI-optimized workflow context (CLI source of truth)
 ```
 
 Humans run `bd init` once in a project. Agents should not re-init casually.
 Optional agent wiring: `bd setup claude`, `bd setup codex`, `bd setup cursor`
 (see `docs/getting-started/ide-setup.md`). Prefer CLI + hooks over MCP when a
-shell is available; MCP schemas cost far more context.
+shell is available.
 
 ## Session protocol
 
-1. `bd ready --json` — list claimable work (open, unblocked, not deferred).
-2. `bd show <id> --json` — full context; add `--long` for extended metadata.
-3. `bd update <id> --claim --json` — atomic assignee + `in_progress`.
-4. Append notes as you work (compaction survival).
-5. Discoveries mid-task: create follow-ups with
-   `--deps discovered-from:<current-id>` rather than losing them.
-6. `bd close <id> --reason "..."` — complete the bead.
-7. If a Dolt remote is configured: `bd dolt push` (only with explicit authority).
+1. List claimable work (`bd ready`).
+2. Read context (`bd show`); use `--long` when you need extended metadata.
+3. Claim atomically (`bd update <id> --claim`).
+4. Append notes as you work (compaction survival) — never `bd edit`.
+5. Mid-task discoveries: create follow-ups with `discovered-from` deps.
+6. Close when done; `bd dolt push` only with explicit authority.
 
-Append `--json` to any command for structured output. Status glyphs:
+Append `--json` for structured output. Status glyphs:
 `○` open `◐` in_progress `●` blocked `✓` closed `❄` deferred.
+Priorities are `P0`–`P4` labels (not status glyphs).
 
 ## Create and link
 
 ```bash
 bd create "OAuth integration" -t epic -p 1 --json
+# Epic waits for the task (--deps blocks:id makes id depend on this issue):
 bd create "Token storage" -t task -p 1 --deps blocks:<epic-id> --json
-bd dep add <child> <parent>          # or use --deps on create
-bd update <id> --append-notes "..."  # never bd edit (opens $EDITOR)
+# Same edge after create: bd dep add <epic-id> <task-id>
+# Hierarchy (child under epic), not a blocks edge:
+bd create "Token storage" -t task -p 1 --parent <epic-id> --json
+bd update <id> --append-notes "..."
 ```
-
-Priorities are `P0`–`P4` labels (not status glyphs). Types include `task`,
-`bug`, `feature`, `epic`, and others listed by `bd create --help`.
 
 ## Memories and priming
 
 - `bd remember "project fact"` — durable facts `bd prime` reinjects later.
-- `bd prime` — workflow + memories; hooks often run this on session start /
-  pre-compact. Do not paste large CLI manuals into chat; re-run `bd prime`
-  or `bd <cmd> --help`.
+- Hooks often run `bd prime` on session start / pre-compact. Re-run it
+  instead of pasting CLI manuals into chat.
 
 ## Common failures
 
 | Symptom | Fix |
 |---------|-----|
-| `database not found` | `bd init <prefix>` in the project (human-driven) |
+| `no beads database found` | `bd init --prefix <prefix>` in the project (human-driven) |
 | Ready list empty but work exists | Check blockers, `in_progress`, deferred; `bd show <id>` |
 | Export looks stale | JSONL is an export, not sync — see skill `bd-sync` |
-| MCP-only host | Install `beads-mcp` and use tools; still prefer CLI when possible |
+| MCP-only host | Prefer CLI when possible; MCP is a last resort |
 
 ## What not to do
 
