@@ -267,4 +267,69 @@ func TestEmbeddedBlockedLabelFilters(t *testing.T) {
 			t.Errorf("exclusion dropped %s, which it should have kept: %v", beta.ID, excludeIDs)
 		}
 	})
+
+	// ===== --id: the scoped answer equals the full answer filtered to those ids =====
+
+	t.Run("blocked_id_scope_equals_filtered_full", func(t *testing.T) {
+		type row struct {
+			ID             string   `json:"id"`
+			BlockedBy      []string `json:"blocked_by"`
+			BlockedByCount int      `json:"blocked_by_count"`
+		}
+		blockedJSON := func(args ...string) map[string]row {
+			cmd := exec.Command(bd, append([]string{"blocked", "--json"}, args...)...)
+			cmd.Dir = dir
+			cmd.Env = bdEnv(dir)
+			stdout, stderr, err := runCommandBuffers(t, cmd)
+			if err != nil {
+				t.Fatalf("bd blocked %v failed: %v\nstderr:\n%s", args, err, stderr.String())
+			}
+			s := strings.TrimSpace(stdout.String())
+			var rows []row
+			if i := strings.IndexAny(s, "[{"); i >= 0 {
+				s = s[i:]
+			}
+			if err := json.Unmarshal([]byte(s), &rows); err != nil {
+				t.Fatalf("bd blocked %v: bad JSON: %v\n%s", args, err, s)
+			}
+			out := map[string]row{}
+			for _, r := range rows {
+				out[r.ID] = r
+			}
+			return out
+		}
+		gate := bdCreate(t, bd, dir, "Scope gate", "--type", "task")
+		parent := bdCreate(t, bd, dir, "Scope blocked parent", "--type", "epic")
+		child := bdCreate(t, bd, dir, "Scope child of a blocked parent", "--type", "task", "--parent", parent.ID)
+		cmd := exec.Command(bd, "dep", "add", parent.ID, gate.ID)
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("dep add failed: %v\n%s", err, out)
+		}
+
+		full := blockedJSON()
+		// The child is in scope and its blocking parent is not; the child
+		// inherits the parent's blocking from its own parent edge, so it must
+		// still be reported. An unknown id simply matches nothing.
+		scoped := blockedJSON("--id", child.ID, "--id", gate.ID, "--id", "bl-doesnotexist")
+		for _, id := range []string{child.ID, gate.ID, "bl-doesnotexist"} {
+			f, inFull := full[id]
+			s, inScoped := scoped[id]
+			if inFull != inScoped || (inFull && (f.BlockedByCount != s.BlockedByCount ||
+				strings.Join(f.BlockedBy, ",") != strings.Join(s.BlockedBy, ","))) {
+				t.Errorf("%s: scoped %+v (present=%v) != full %+v (present=%v)", id, s, inScoped, f, inFull)
+			}
+		}
+		if _, ok := scoped[child.ID]; !ok {
+			t.Errorf("the child of a blocked parent must be blocked in scope: full=%v scoped=%v", full, scoped)
+		}
+		if _, ok := scoped[parent.ID]; ok {
+			t.Errorf("an out-of-scope id must not be returned: %v", scoped)
+		}
+		// An id scope that matches nothing returns nothing, never the full set.
+		if got := blockedJSON("--id", "bl-doesnotexist"); len(got) != 0 {
+			t.Errorf("an unmatched --id must return [], got %v", got)
+		}
+	})
 }

@@ -127,6 +127,22 @@ func TestReadyBlockedRequestIsTheListingScopeWithoutAPage(t *testing.T) {
 	}
 }
 
+func TestBlockedRequestFromFlagsCarriesRepeatedExactIDs(t *testing.T) {
+	registered := blockedCmd.Flags().Lookup("id")
+	if registered == nil || registered.Value.Type() != "stringArray" {
+		t.Fatalf("blocked --id flag = %v, want a repeatable string-array flag", registered)
+	}
+	cmd := &cobra.Command{}
+	cmd.Flags().StringArray("id", nil, "")
+	if err := cmd.Flags().Parse([]string{"--id", "bd-1", "--id=bd-2"}); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	got := blockedRequestFromFlags(cmd)
+	if want := []string{"bd-1", "bd-2"}; !slices.Equal(got.IDs, want) {
+		t.Errorf("blocked request IDs = %v, want %v", got.IDs, want)
+	}
+}
+
 // TestReadyEmptyStateVerdict pins when an empty `bd ready` may say blocking
 // dependencies are why, and when it may say nothing is blocked: only an issue
 // the listing would show but for its blockers supports the claim, and only an

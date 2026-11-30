@@ -534,6 +534,7 @@ bd blocked
   runnable: true
   flag --exclude-label type=stringSlice default="[]" usage="Exclude issues that have ANY of these labels"
   flag --flags type=bool default="false" usage="Print the blocked flag for each id read from stdin (one per line) instead of the listing; with --json, [{\"id\",\"is_blocked\"}]"
+  flag --id type=stringArray default="[]" usage="Only show these exact issue IDs (repeatable)"
   flag --label -l type=stringSlice default="[]" usage="Filter by labels (AND: must have ALL). Can combine with --label-any"
   flag --label-any type=stringSlice default="[]" usage="Filter by labels (OR: must have AT LEAST ONE). Can combine with --label"
   flag --parent type=string default="" usage="Filter to descendants of this bead/epic"

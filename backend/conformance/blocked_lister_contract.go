@@ -54,6 +54,7 @@ func RunBlockedLister(t *testing.T, ctx context.Context, fixture BlockedListerFi
 	t.Run("IncludesTheWispPlane", func(t *testing.T) { runBlockedIncludesTheWispPlane(t, ctx, fixture) })
 	t.Run("ExcludesThePinnedStatus", func(t *testing.T) { runBlockedExcludesThePinnedStatus(t, ctx, fixture) })
 	t.Run("ParentFilter", func(t *testing.T) { runBlockedParentFilter(t, ctx, fixture) })
+	t.Run("IDFilter", func(t *testing.T) { runBlockedIDFilter(t, ctx, fixture) })
 	t.Run("LabelFilters", func(t *testing.T) { runBlockedLabelFilters(t, ctx, fixture) })
 	t.Run("Order", func(t *testing.T) { runBlockedOrder(t, ctx, fixture) })
 	t.Run("NamesWaitsForAndConditionalBlockers", func(t *testing.T) { runBlockedNamesWaitsForAndConditionalBlockers(t, ctx, fixture) })
@@ -159,6 +160,26 @@ func runBlockedParentFilter(t *testing.T, ctx context.Context, f BlockedListerFi
 	blListerAssertRows(t, all, map[string][]string{kid: {blocker}, stranger: {blocker}})
 	narrowed := blListerList(t, ctx, f, publicops.BlockedRequest{ParentID: parent, Labels: []string{label}})
 	blListerAssertRows(t, narrowed, map[string][]string{kid: {blocker}})
+}
+
+// runBlockedIDFilter narrows to exact ids across both storage planes.
+func runBlockedIDFilter(t *testing.T, ctx context.Context, f BlockedListerFixture) {
+	label := f.IssuePrefix + "-bl-id"
+	wanted, other, wisp, blocker := blListerID(f, "id-wanted"), blListerID(f, "id-other"), blListerID(f, "id-wisp"), blListerID(f, "id-blocker")
+	for _, id := range []string{wanted, other, blocker} {
+		blListerSeedIssue(t, ctx, f, blListerIssue(id, 1, label))
+	}
+	w := blListerIssue(wisp, 1, label)
+	w.Ephemeral = true
+	if err := f.CreateWisp(ctx, w, "seed"); err != nil {
+		t.Fatalf("seed wisp %s: %v", wisp, err)
+	}
+	blListerSeedEdge(t, ctx, f, wanted, blocker, types.DepBlocks)
+	blListerSeedEdge(t, ctx, f, other, blocker, types.DepBlocks)
+	blListerSeedEdge(t, ctx, f, wisp, blocker, types.DepBlocks)
+
+	items := blListerList(t, ctx, f, publicops.BlockedRequest{IDs: []string{wanted, wisp, blListerID(f, "id-missing")}})
+	blListerAssertRows(t, items, map[string][]string{wanted: {blocker}, wisp: {blocker}})
 }
 
 // runBlockedLabelFilters: Labels is AND, LabelsAny is OR, ExcludeLabels
@@ -326,12 +347,14 @@ func runBlockedEmptyIsAnEmptySlice(t *testing.T, ctx context.Context, f BlockedL
 // they were sent, normalization notwithstanding.
 func runBlockedDoesNotMutateTheRequest(t *testing.T, ctx context.Context, f BlockedListerFixture) {
 	req := publicops.BlockedRequest{
+		IDs:           []string{"bd-1", "bd-2"},
 		ParentID:      " ",
 		Labels:        []string{" a ", "", "a"},
 		LabelsAny:     []string{" b"},
 		ExcludeLabels: []string{"c "},
 	}
 	before := publicops.BlockedRequest{
+		IDs:           slices.Clone(req.IDs),
 		ParentID:      req.ParentID,
 		Labels:        slices.Clone(req.Labels),
 		LabelsAny:     slices.Clone(req.LabelsAny),

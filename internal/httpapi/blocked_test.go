@@ -27,7 +27,7 @@ func TestListBlockedMapsEveryParameter(t *testing.T) {
 	lister := &roleBlockedLister{}
 	ts := newBlockedServer(t, lister)
 
-	resp := ts.get(t, "/v0/beads/blocked?parent=bd-p&label=a&label=b&label_any=c&exclude_label=d&exclude_label=e")
+	resp := ts.get(t, "/v0/beads/blocked?id=bd-2&id=bd-1&parent=bd-p&label=a&label=b&label_any=c&exclude_label=d&exclude_label=e")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
 	}
@@ -36,6 +36,7 @@ func TestListBlockedMapsEveryParameter(t *testing.T) {
 		t.Fatalf("role calls = %d, want 1", len(calls))
 	}
 	want := issueops.BlockedRequest{
+		IDs:           []string{"bd-2", "bd-1"},
 		ParentID:      "bd-p",
 		Labels:        []string{"a", "b"},
 		LabelsAny:     []string{"c"},
@@ -89,6 +90,23 @@ func TestListBlockedRefusesARepeatedParent(t *testing.T) {
 	resp := ts.get(t, "/v0/beads/blocked?parent=a&parent=b")
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if n := len(lister.blockedRequests()); n != 0 {
+		t.Errorf("role calls = %d, want 0", n)
+	}
+}
+
+func TestListBlockedRefusesTooManyIDsBeforeCallingTheRole(t *testing.T) {
+	lister := &roleBlockedLister{}
+	ts := newBlockedServer(t, lister)
+
+	resp := ts.get(t, "/v0/beads/blocked?"+idQuery(maxListIDs+1))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	body := decodeBody(t, resp)
+	if body["code"] != string(CodeInvalidArgument) || body["param"] != "id" {
+		t.Errorf("problem = %v, want invalid_argument naming id", body)
 	}
 	if n := len(lister.blockedRequests()); n != 0 {
 		t.Errorf("role calls = %d, want 0", n)

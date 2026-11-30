@@ -359,11 +359,13 @@ func rejectReadyMaxRowsUnderProxiedServer(cmd *cobra.Command) error {
 // role rather than here is what makes a served listing normalize the same way
 // for every client.
 func blockedRequestFromFlags(cmd *cobra.Command) issueops.BlockedRequest {
+	ids, _ := cmd.Flags().GetStringArray("id")
 	parentID, _ := cmd.Flags().GetString("parent")
 	labels, _ := cmd.Flags().GetStringSlice("label")
 	labelsAny, _ := cmd.Flags().GetStringSlice("label-any")
 	excludeLabels, _ := cmd.Flags().GetStringSlice("exclude-label")
 	return issueops.BlockedRequest{
+		IDs:           ids,
 		ParentID:      parentID,
 		Labels:        labels,
 		LabelsAny:     labelsAny,
@@ -891,6 +893,7 @@ func init() {
 	// Defensive row cap (be-x42v): exits 2 on overage, default disabled.
 	addMaxRowsFlag(readyCmd)
 	rootCmd.AddCommand(readyCmd)
+	blockedCmd.Flags().StringArray("id", nil, "Only show these exact issue IDs (repeatable)")
 	blockedCmd.Flags().String("parent", "", "Filter to descendants of this bead/epic")
 	blockedCmd.Flags().StringSliceP("label", "l", []string{}, "Filter by labels (AND: must have ALL). Can combine with --label-any")
 	blockedCmd.Flags().StringSlice("label-any", []string{}, "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label")

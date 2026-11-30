@@ -31,6 +31,11 @@ type httpBlockedLister struct{ store *Store }
 var _ issueops.BlockedLister = (*httpBlockedLister)(nil)
 
 func (l *httpBlockedLister) ListBlocked(ctx context.Context, req issueops.BlockedRequest) (issueops.BlockedResult, error) {
+	if len(req.IDs) > 0 {
+		if err := l.store.requireCapabilityBeforeDial(ctx, wire.OpListBlockedIssues, wire.CapBlockedListIDs); err != nil {
+			return issueops.BlockedResult{}, err
+		}
+	}
 	var body apigen.BlockedPage
 	if err := l.store.dispatch(ctx, wire.Request{
 		Op:     wire.OpListBlockedIssues,
@@ -72,10 +77,13 @@ func (e *TruncatedListingError) Error() string {
 }
 
 // blockedParams encodes the request as the operation's query: one parameter
-// per `bd blocked` flag, labels repeated, nothing sent for an empty field.
+// per `bd blocked` flag, ids and labels repeated, nothing sent for an empty field.
 func blockedParams(req issueops.BlockedRequest) url.Values {
 	filter := storageops.BlockedFilter(req)
 	params := url.Values{}
+	for _, id := range filter.IDs {
+		params.Add("id", id)
+	}
 	if filter.ParentID != nil {
 		params.Set("parent", *filter.ParentID)
 	}
@@ -101,6 +109,7 @@ func blockedParams(req issueops.BlockedRequest) url.Values {
 // Every other WorkFilter field the legacy door never read stays unread.
 func (s *Store) GetBlockedIssues(ctx context.Context, filter types.WorkFilter) ([]*types.BlockedIssue, error) {
 	req := issueops.BlockedRequest{
+		IDs:           filter.IDs,
 		Labels:        filter.Labels,
 		LabelsAny:     filter.LabelsAny,
 		ExcludeLabels: filter.ExcludeLabels,

@@ -2489,7 +2489,7 @@ func (f ReclaimFilter) IsEmpty() bool {
 		len(f.Labels) == 0 && len(f.LabelsAny) == 0 && len(f.ExcludeLabels) == 0
 }
 
-// WorkFilter is used to filter ready work queries
+// WorkFilter is used to filter ready-work and blocked-list queries.
 type WorkFilter struct {
 	Status Status
 	// Statuses filters to any of the given statuses (OR semantics) in a
@@ -2511,6 +2511,9 @@ type WorkFilter struct {
 
 	// Parent filtering: filter to descendants of a bead/epic (recursive)
 	ParentID *string // Show all descendants of this issue
+	// IDs narrows blocked-list queries to these exact issue ids. Other work
+	// queries leave it empty.
+	IDs []string
 
 	// Molecule filtering: filter to direct children of this molecule
 	MoleculeID string // If set, only return issues that are children of this molecule

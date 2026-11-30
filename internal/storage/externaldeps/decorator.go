@@ -594,7 +594,7 @@ func (s *Store) GetBlockedIssues(ctx context.Context, filter types.WorkFilter) (
 // decorateBlocked is GetBlockedIssues' decoration of an undecorated blocked
 // listing (base): unsatisfied external refs are added to each row's blockers,
 // and the sources blocked only by such refs are listed too, narrowed by the
-// same parent and label filters the base listing was. The two reads it makes
+// same id, parent and label filters as the base listing. The two reads it
 // for those extra sources (their parent edges, when the filter names a
 // parent, and the rows themselves, labels hydrated as GetIssuesByIDs and
 // GetMany both hydrate them) are passed in, so the remote blocked lister can
@@ -629,7 +629,7 @@ func (s *Store) decorateBlocked(
 
 	missingIDs := make([]string, 0, len(state.refsByIssue))
 	for issueID := range state.refsByIssue {
-		if byID[issueID] == nil {
+		if byID[issueID] == nil && matchesIDFilter(issueID, filter.IDs) {
 			missingIDs = append(missingIDs, issueID)
 		}
 	}
@@ -721,6 +721,10 @@ func matchesParentFilter(issueID string, parentID *string, allDeps map[string][]
 		}
 	}
 	return false
+}
+
+func matchesIDFilter(issueID string, ids []string) bool {
+	return len(ids) == 0 || slices.Contains(ids, issueID)
 }
 
 // matchesLabelFilter is the label half of the blocked body's filter

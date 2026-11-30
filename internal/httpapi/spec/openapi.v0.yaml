@@ -712,7 +712,7 @@ paths:
         listed. Where the server applies the external-dependency policy
         (`policy.external_dependencies`), an unsatisfied `external:` blocker is
         added to the row's `blocked_by`, and a row blocked only by such refs
-        (neither closed nor pinned) is listed too, narrowed by the same
+        (neither closed nor pinned) is listed too, narrowed by the same `id`,
         `parent` and label filters as every other row.
 
 
@@ -731,6 +731,23 @@ paths:
       security:
         - bearerToken: []
       parameters:
+        - name: id
+          in: query
+          description: >-
+            Restrict to these canonical ids (repeat the parameter). At most
+            200 values; an id longer than storage holds, an empty one, one with
+            leading or trailing whitespace, or one carrying a control character
+            or a comma is a 400 `invalid_argument` on `param: "id"`. Each value
+            is matched exactly as sent, never trimmed or split. An id that
+            names no row is simply not matched. Advertised by the behavior
+            token `blocked.list.ids`.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 200
+            items:
+              type: string
         - name: parent
           in: query
           description: >-
@@ -9249,7 +9266,10 @@ components:
             `GET /v0/beads/issues` accepts `no_assignee`, `title` and the
             repeatable `id` respectively (`bd list --no-assignee`, `--title`
             and `--id`; see those parameters) rather than answering
-            `unknown_parameter`, `dependencies.blocking.isBlocked`, which
+            `unknown_parameter`, `blocked.list.ids`, which announces that
+            `GET /v0/beads/blocked` accepts repeatable `id` (`bd blocked --id`;
+            see that parameter) rather than answering `unknown_parameter`,
+            `dependencies.blocking.isBlocked`, which
             announces that `GET /v0/beads/dependencies/blocking` accepts
             `is_blocked` and answers each item's stored, transitive
             `is_blocked` flag (see that parameter) rather than silently
