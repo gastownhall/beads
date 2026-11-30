@@ -448,7 +448,7 @@ This is useful for:
 
 ## 🧩 Agent skills marketplace
 
-[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) is the Codex/ChatGPT agent-plugins catalog (same schema Codex reads for repo marketplaces). It points at the single [`plugins/beads/`](plugins/beads/) package — the same package Claude Code installs via [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) and that `bd setup` uses. That package includes the core `beads` skill (hooks + `bd prime`), plus `bd-workflow`, `bd-sync`, and `bd-contribute` for decision guidance. Prefer CLI + `bd setup` over MCP when a shell is available.
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) is the Codex/ChatGPT agent-plugins catalog (same schema Codex reads for repo marketplaces). It points at the single [`plugins/beads/`](plugins/beads/) package — the same package Claude Code installs via `.claude-plugin/marketplace.json` and that `bd setup` uses. That package includes the core `beads` skill (hooks + `bd prime`), plus `bd-workflow`, `bd-sync`, and `bd-contribute` for decision guidance; `bd setup` writes only the `beads` skill, and the three additional skills arrive via a plugin install. Prefer CLI + `bd setup` over MCP when a shell is available.
 
 ## 📝 Documentation
 

@@ -51,7 +51,7 @@ bd create "OAuth integration" -t epic -p 1 --json
 # Epic waits for the task (--deps blocks:id makes id depend on this issue):
 bd create "Token storage" -t task -p 1 --deps blocks:<epic-id> --json
 # Same edge after create: bd dep add <epic-id> <task-id>
-# Hierarchy (child under epic), not a blocks edge:
+# or, instead of the line above — hierarchy (child under epic), not a blocks edge:
 bd create "Token storage" -t task -p 1 --parent <epic-id> --json
 bd update <id> --append-notes "..."
 ```
