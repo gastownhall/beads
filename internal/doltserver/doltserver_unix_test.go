@@ -244,6 +244,80 @@ func TestAliveAfterSignalZero(t *testing.T) {
 	}
 }
 
+// startDoltStandIn starts a process whose ps command column names dolt and
+// sql-server only past column 120, and sets COLUMNS=40 for the test, as a
+// narrow terminal or hook environment does (GH#8663).
+func startDoltStandIn(t *testing.T) int {
+	t.Helper()
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not available")
+	}
+	// The shell waits in the read builtin on a pipe the test holds open, so it
+	// starts no child process and nothing outlives the cleanup.
+	child := exec.Command("sh", "-c", "read -r line", strings.Repeat("x", 120), "dolt", "sql-server")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	t.Setenv("COLUMNS", "40")
+	return child.Process.Pid
+}
+
+func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
+	pid := startDoltStandIn(t)
+
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Fatalf("readDoltProcessPIDs() error = %v", err)
+	}
+	for _, p := range pids {
+		if p == pid {
+			return
+		}
+	}
+	t.Fatalf("readDoltProcessPIDs() = %v with COLUMNS=40, want it to include stand-in PID %d", pids, pid)
+}
+
+// IsRunning must keep a live server's pid and port files when COLUMNS is
+// narrower than the server's ps row (GH#8663).
+func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	pid := startDoltStandIn(t)
+	if err := os.WriteFile(pidPath(dir), []byte(strconv.Itoa(pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePortFile(dir, 14567); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if !state.Running || state.PID != pid || state.Port != 14567 {
+		t.Errorf("IsRunning = %+v, want Running with PID %d and port 14567", state, pid)
+	}
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		t.Errorf("pid file removed: %v", err)
+	} else if got := strings.TrimSpace(string(data)); got != strconv.Itoa(pid) {
+		t.Errorf("pid file = %q, want %d", got, pid)
+	}
+	if got := readPortFile(dir); got != 14567 {
+		t.Errorf("port file = %d, want 14567", got)
+	}
+}
+
 func TestParseDoltProcessPIDs(t *testing.T) {
 	tests := []struct {
 		name     string

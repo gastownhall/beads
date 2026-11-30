@@ -1608,6 +1608,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A narrow `COLUMNS` no longer makes bd drop a live Dolt server.** bd
+  checks that the PID in `.beads/dolt-server.pid` is still a `dolt
+  sql-server` by reading `ps` output, and `ps` cut its command column at
+  `$COLUMNS` (procps-ng) or the terminal width (BSD). With `COLUMNS` narrower
+  than the server's row, as in a hook or a small terminal pane, the row read
+  `.../dolt sql-serve`, so after a failed connect bd removed the server's pid
+  and port files and started a second server on the same data directory,
+  which Dolt refused; every later bd then resolved port 0. bd now asks `ps`
+  for the whole command column (`-ww`). (#8663)
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
