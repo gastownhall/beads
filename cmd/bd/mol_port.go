@@ -107,17 +107,15 @@ func (w storeMolWriter) GetConfig(ctx context.Context, key string) (string, erro
 	return w.DoltStorage.GetConfig(ctx, key)
 }
 
-// IssueIDsInUse reads through the transaction for the same reasons GetConfig
-// does: no second pool connection, and the snapshot the writes that follow
-// will see. GetIssue on both transactions falls through issues to wisps.
+// IssueIDsInUse reads through the transaction, like the writes it guards: no
+// second pool connection, and the snapshot the writes that follow will see.
+// Every transaction's GetIssue reads both planes and returns
+// storage.ErrNotFound only when neither holds the id; a failed read of either
+// plane is an error (the Dolt-server transaction's wisp probe included).
 func (w storeMolWriter) IssueIDsInUse(ctx context.Context, ids []string) ([]string, error) {
-	get := w.DoltStorage.GetIssue
-	if w.tx != nil {
-		get = w.tx.GetIssue
-	}
 	var taken []string
 	for _, id := range ids {
-		_, err := get(ctx, id)
+		_, err := w.tx.GetIssue(ctx, id)
 		switch {
 		case err == nil:
 			taken = append(taken, id)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -402,6 +403,88 @@ func TestUOWMolWriterRefusesTakenBondedIDs(t *testing.T) {
 			}
 			if tc.wantWrite != (tc.uw.writes > 0) {
 				t.Errorf("writes = %d, want writes=%v", tc.uw.writes, tc.wantWrite)
+			}
+		})
+	}
+}
+
+// refTx is a bond's storage.Transaction holding fixed rows, with a read error
+// for the listed ids. It embeds the interface it does not serve, so an
+// unexpected call panics and names itself.
+type refTx struct {
+	storage.Transaction
+	rows   map[string]bool
+	errs   map[string]error
+	writes int
+}
+
+func (tx *refTx) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	if err := tx.errs[id]; err != nil {
+		return nil, err
+	}
+	if tx.rows[id] {
+		return &types.Issue{ID: id}, nil
+	}
+	return nil, fmt.Errorf("%w: issue %s", storage.ErrNotFound, id)
+}
+
+func (tx *refTx) CreateIssue(context.Context, *types.Issue, string) error {
+	tx.writes++
+	return nil
+}
+
+func (tx *refTx) AddDependency(context.Context, *types.Dependency, string) error {
+	tx.writes++
+	return nil
+}
+
+// TestStoreMolWriterRefusesTakenBondedIDs (GH#8656, direct and routed routes):
+// a --ref bond through storeMolWriter reads each bonded ID through its
+// transaction's GetIssue. A row refuses the bond, storage.ErrNotFound is a
+// free ID, and any other read error (the Dolt-server transaction's failed
+// wisp probe) fails the bond rather than reading as free. Nothing is written
+// unless every ID is free.
+func TestStoreMolWriterRefusesTakenBondedIDs(t *testing.T) {
+	mol := &types.Issue{ID: "r-0ar", Title: "epic"}
+	probeErr := fmt.Errorf("get issue r-0ar.run.first: checking the wisps table: %w", errors.New("invalid connection"))
+
+	cases := []struct {
+		name      string
+		tx        *refTx
+		wantTaken bool
+		wantErr   error
+	}{
+		{name: "row taken", tx: &refTx{rows: map[string]bool{"r-0ar.run.first": true}}, wantTaken: true},
+		{name: "read error", tx: &refTx{errs: map[string]error{"r-0ar.run.first": probeErr}}, wantErr: probeErr},
+		{name: "free", tx: &refTx{rows: map[string]bool{"r-0ar.other": true}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := bondTwoStepSubgraph()
+			opts, err := buildAttachCloneOpts(sub, mol, types.BondTypeParallel, nil, "run", "tester", false, true)
+			if err != nil {
+				t.Fatalf("buildAttachCloneOpts: %v", err)
+			}
+			result, err := cloneSubgraphInto(context.Background(), storeMolWriter{tx: tc.tx}, sub, opts)
+			switch {
+			case tc.wantTaken:
+				if !errors.Is(err, storage.ErrAlreadyExists) {
+					t.Fatalf("error = %v, want a refusal wrapping storage.ErrAlreadyExists", err)
+				}
+			case tc.wantErr != nil:
+				if !errors.Is(err, tc.wantErr) || errors.Is(err, storage.ErrAlreadyExists) || errors.Is(err, storage.ErrNotFound) {
+					t.Fatalf("error = %v, want the read error, neither a collision nor a free ID", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("cloneSubgraphInto: %v", err)
+				}
+				if got := result.IDMapping["proto-arm.first"]; got != "r-0ar.run.first" {
+					t.Errorf("IDMapping[proto-arm.first] = %q, want r-0ar.run.first", got)
+				}
+			}
+			if wantWrites := tc.wantErr == nil && !tc.wantTaken; wantWrites != (tc.tx.writes > 0) {
+				t.Errorf("writes = %d, want writes=%v", tc.tx.writes, wantWrites)
 			}
 		})
 	}

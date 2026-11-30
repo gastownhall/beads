@@ -3490,8 +3490,8 @@ func snapshotBondRefRun(t *testing.T, ctx context.Context, s storage.DoltStorage
 		if issue.ClosedAt != nil {
 			closedAt = issue.ClosedAt.UTC().Format(time.RFC3339Nano)
 		}
-		snap.rows[id] = fmt.Sprintf("title=%q status=%s assignee=%q closed_at=%s close_reason=%q labels=%v deps=%v",
-			issue.Title, issue.Status, issue.Assignee, closedAt, issue.CloseReason, labels, edges)
+		snap.rows[id] = fmt.Sprintf("title=%q status=%s assignee=%q closed_at=%s close_reason=%q ephemeral=%v labels=%v deps=%v",
+			issue.Title, issue.Status, issue.Assignee, closedAt, issue.CloseReason, issue.Ephemeral, labels, edges)
 	}
 	all, err := s.SearchIssues(ctx, "", types.IssueFilter{})
 	if err != nil {
@@ -3568,6 +3568,87 @@ func TestBondProtoMolWithRefRefusesReusedRef(t *testing.T) {
 						t.Errorf("error %q does not name %q", err, want)
 					}
 				}
+			}
+			after := snapshotBondRefRun(t, ctx, s, runIDs)
+			if after.count != before.count {
+				t.Errorf("issue count %d -> %d, want no rows added", before.count, after.count)
+			}
+			for _, id := range runIDs {
+				if after.rows[id] != before.rows[id] {
+					t.Errorf("%s changed:\n before %s\n after  %s", id, before.rows[id], after.rows[id])
+				}
+			}
+		})
+	}
+}
+
+// TestBondProtoMolWithRefRefusesReusedRefAcrossPlanes (GH#8656): the refusal
+// holds when the run lives in the wisps table. An --ephemeral re-bond of an
+// --ephemeral run writes through the wisps upsert, which nothing else
+// refuses; on a Dolt server the check sees those rows only through the
+// transaction's wisp probe. A run re-bonded into the other plane refuses the
+// same way, before any write.
+func TestBondProtoMolWithRefRefusesReusedRefAcrossPlanes(t *testing.T) {
+	ctx := context.Background()
+	dbPath := t.TempDir() + "/test.db"
+	s := newTestStoreWithPrefix(t, dbPath, "patrol")
+
+	protoRoot := &types.Issue{Title: "Arm: {{name}}", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 2, Labels: []string{MoleculeLabel}}
+	if err := s.CreateIssue(ctx, protoRoot, "test"); err != nil {
+		t.Fatalf("create proto root: %v", err)
+	}
+	protoStep := &types.Issue{Title: "Capture {{name}}", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2}
+	if err := s.CreateIssue(ctx, protoStep, "test"); err != nil {
+		t.Fatalf("create proto step: %v", err)
+	}
+	if err := s.AddDependency(ctx, &types.Dependency{IssueID: protoStep.ID, DependsOnID: protoRoot.ID, Type: types.DepParentChild}, "test"); err != nil {
+		t.Fatalf("add proto dependency: %v", err)
+	}
+	patrol := &types.Issue{Title: "Witness Patrol", IssueType: types.TypeEpic, Status: types.StatusInProgress, Priority: 1}
+	if err := s.CreateIssue(ctx, patrol, "test"); err != nil {
+		t.Fatalf("create patrol: %v", err)
+	}
+
+	cases := []struct {
+		name                        string
+		ref                         string
+		firstEphemeral, reEphemeral bool
+	}{
+		{name: "ephemeral run re-bonded ephemeral", ref: "arm-wisp", firstEphemeral: true, reEphemeral: true},
+		{name: "ephemeral run re-bonded pour", ref: "arm-wisp-pour", firstEphemeral: true, reEphemeral: false},
+		{name: "pour run re-bonded ephemeral", ref: "arm-pour-wisp", firstEphemeral: false, reEphemeral: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			first, err := bondProtoMol(ctx, s, protoRoot, patrol, types.BondTypeParallel, map[string]string{"name": "ace"}, tc.ref, "test", tc.firstEphemeral, !tc.firstEphemeral)
+			if err != nil {
+				t.Fatalf("first bond: %v", err)
+			}
+			runID := first.IDMapping[protoRoot.ID]
+			stepID := first.IDMapping[protoStep.ID]
+			runIDs := []string{runID, stepID}
+			for _, id := range runIDs {
+				issue, err := s.GetIssue(ctx, id)
+				if err != nil {
+					t.Fatalf("get %s: %v", id, err)
+				}
+				if issue.Ephemeral != tc.firstEphemeral {
+					t.Fatalf("%s ephemeral=%v after the first bond, want %v", id, issue.Ephemeral, tc.firstEphemeral)
+				}
+			}
+			if err := s.UpdateIssue(ctx, stepID, map[string]interface{}{"status": types.StatusInProgress, "assignee": "ace"}, "ace"); err != nil {
+				t.Fatalf("claim %s: %v", stepID, err)
+			}
+			before := snapshotBondRefRun(t, ctx, s, runIDs)
+
+			result, err := bondProtoMol(ctx, s, protoRoot, patrol, types.BondTypeParallel, map[string]string{"name": "nux"}, tc.ref, "test", tc.reEphemeral, !tc.reEphemeral)
+			switch {
+			case err == nil:
+				t.Errorf("re-bond succeeded (id_mapping=%v), want a refusal because %s exists", result.IDMapping, runID)
+			case !errors.Is(err, storage.ErrAlreadyExists):
+				t.Errorf("error %q does not wrap storage.ErrAlreadyExists", err)
+			case !strings.Contains(err.Error(), `--ref "`+tc.ref+`"`) || !strings.Contains(err.Error(), runID):
+				t.Errorf("error %q does not name the ref %q and %s", err, tc.ref, runID)
 			}
 			after := snapshotBondRefRun(t, ctx, s, runIDs)
 			if after.count != before.count {
