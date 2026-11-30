@@ -47,8 +47,13 @@ func findPIDOnPort(port int) int {
 // Excludes zombies and defunct processes. An error means the process list
 // could not be read (ps can be refused, e.g. inside a macOS sandbox), which
 // is not the same as there being no dolt processes.
+//
+// -ww asks for the whole command column. Without it procps-ng ps cuts the
+// column at $COLUMNS (macOS ps does not cut a row written to a pipe), and a
+// server row cut to ".../dolt sql-serve" reads as a reused PID, so IsRunning
+// removed a live server's pid and port files (GH#8663).
 func readDoltProcessPIDs() ([]int, error) {
-	out, err := exec.Command("ps", "-axo", "pid=,state=,command=").Output()
+	out, err := exec.Command("ps", "-ww", "-axo", "pid=,state=,command=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing processes: %w", err)
 	}
