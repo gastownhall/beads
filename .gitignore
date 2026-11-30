@@ -120,7 +120,10 @@ state.json
 
 # Augment AI configuration (user-specific)
 .augment/
-.agents/
+# Ignore agent runtime installs under .agents/, but keep the skills marketplace.
+.agents/*
+!.agents/plugins/
+!.agents/plugins/**
 output
 bd_test
 .beads/export-state/

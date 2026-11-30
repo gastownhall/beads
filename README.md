@@ -446,6 +446,10 @@ This is useful for:
 - **CI/CD** — isolated task tracking without repo-level side effects
 - **Evaluation/testing** — ephemeral databases in `/tmp`
 
+## 🧩 Agent skills marketplace
+
+This repo ships an agent-agnostic [skills marketplace](.agents/plugins/marketplace.json) (Astryx-style catalog) plus Codex/Claude plugin manifests at [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) and [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json). Skills under [`skills/`](skills/) teach agents to run the `bd` workflow, sync with Dolt, and contribute to this codebase. The package also declares the optional [`beads-mcp`](integrations/beads-mcp/) server in [`.mcp.json`](.mcp.json) for MCP-only hosts; prefer CLI + `bd setup` when a shell is available. The Claude/Codex package used by `bd setup` remains under [`plugins/beads/`](plugins/beads/).
+
 ## 📝 Documentation
 
 * [Documentation site](https://beads.gascity.com/) | [Installing](docs/getting-started/installation.md) | [Sync Concepts](docs/core-concepts/sync-concepts.md) | [Agent Setup](docs/getting-started/ide-setup.md) | [Copilot CLI Setup](docs/integrations/copilot-cli.md) | [Copilot VS Code MCP](docs/integrations/github-copilot.md) | [Articles](ARTICLES.md) | [Sync Branch Mode](docs/reference/protected-branches.md) | [Troubleshooting](docs/reference/troubleshooting.md) | [FAQ](docs/reference/faq.md)

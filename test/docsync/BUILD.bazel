@@ -17,8 +17,12 @@ go_test(
     # checkout: a Go-only or workflow-only change leaves this cached. A link to
     # a file outside these fails under Bazel; declare the file here.
     data = [
+        "//:.agents/plugins/marketplace.json",
+        "//:.claude-plugin/plugin.json",
+        "//:.codex-plugin/plugin.json",
         "//:.github/workflows/bazel.yml",
         "//:.golangci.yml",
+        "//:.mcp.json",
         "//:beads.go",
         "//:docs/docs.json",
         "//:repo_doc_files",

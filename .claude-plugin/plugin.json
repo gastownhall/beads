@@ -1,0 +1,23 @@
+{
+  "name": "beads",
+  "description": "Agent skills for using and contributing to beads (bd), the Dolt-backed issue tracker for multi-session AI work.",
+  "version": "1.3.4",
+  "author": {
+    "name": "Steve Yegge",
+    "url": "https://github.com/steveyegge"
+  },
+  "repository": "https://github.com/gastownhall/beads",
+  "license": "MIT",
+  "homepage": "https://beads.gascity.com/",
+  "keywords": [
+    "beads",
+    "bd",
+    "issue-tracker",
+    "task-management",
+    "dolt",
+    "ai-workflow",
+    "agent-skills",
+    "multi-session"
+  ],
+  "skills": "./skills/"
+}
