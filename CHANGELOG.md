@@ -1608,6 +1608,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd mol bond --ref` no longer overwrites an existing run.** A bond whose
+  `--ref` resolves to an ID that already exists (in either plane) now fails
+  with an error naming the taken ID, and the existing run is unchanged;
+  previously it silently rewrote the run's root and steps and exited 0.
+  (#8656)
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
