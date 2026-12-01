@@ -308,3 +308,110 @@ func TestParseDoltProcessPIDs(t *testing.T) {
 		})
 	}
 }
+
+// startNarrowColumnsStandIn starts a stand-in dolt sql-server whose ps row
+// names "dolt" and then "sql-server" only past column 140: its script lives
+// under a 140-character directory, so even a single -w (132 columns) cuts the
+// row before "sql-server". It returns the stand-in's PID (GH#8663).
+func startNarrowColumnsStandIn(t *testing.T) int {
+	t.Helper()
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not found")
+	}
+	dir := filepath.Join(t.TempDir(), strings.Repeat("p", 140))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "dolt")
+	if err := os.WriteFile(script, []byte("while :; do sleep 1; done\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("/bin/sh", script, "sql-server")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		<-exited
+	})
+	return child.Process.Pid
+}
+
+// GH#8663: procps-ng ps cuts the command column at $COLUMNS even when writing
+// to a pipe, which hid a live server's "sql-server" from the process list.
+func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
+	pid := startNarrowColumnsStandIn(t)
+	t.Setenv("COLUMNS", "40")
+
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Fatalf("readDoltProcessPIDs error: %v", err)
+	}
+	for _, p := range pids {
+		if p == pid {
+			return
+		}
+	}
+	t.Errorf("readDoltProcessPIDs() = %v under COLUMNS=40, missing live stand-in pid %d", pids, pid)
+}
+
+// GH#8663: under a narrow COLUMNS, IsRunning took a live server's PID as
+// reused and removed its pid and port files.
+func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	dir := t.TempDir()
+	pid := startNarrowColumnsStandIn(t)
+	if err := os.WriteFile(pidPath(dir), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePortFile(dir, 14567); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if !state.Running || state.PID != pid || state.Port != 14567 {
+		t.Errorf("IsRunning = %+v, want Running with PID %d and port 14567", state, pid)
+	}
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		t.Errorf("pid file removed: %v", err)
+	} else if got := strings.TrimSpace(string(data)); got != strconv.Itoa(pid) {
+		t.Errorf("pid file = %q, want %d", got, pid)
+	}
+	if got := readPortFile(dir); got != 14567 {
+		t.Errorf("port file = %d, want 14567", got)
+	}
+}
+
+// A narrow COLUMNS must not make IsRunning keep state for a PID that the real
+// process list shows is not a dolt sql-server (a reused PID).
+func TestIsRunningRemovesReusedPIDStateUnderNarrowColumns(t *testing.T) {
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not found")
+	}
+	dir := t.TempDir()
+	exited := startStaleServerFiles(t, dir)
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if state.Running {
+		t.Errorf("IsRunning = %+v, want not running for a reused PID", state)
+	}
+	if _, err := os.Stat(pidPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("pid file still present (stat err %v), want removed", err)
+	}
+	if _, err := os.Stat(portPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("port file still present (stat err %v), want removed", err)
+	}
+	expectNotSignaled(t, exited)
+}
