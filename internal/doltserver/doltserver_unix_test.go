@@ -244,6 +244,72 @@ func TestAliveAfterSignalZero(t *testing.T) {
 	}
 }
 
+// startDoltStandin starts a shell whose ps row reads "… dolt sql-server"
+// and blocks on stdin until the test cleans it up (the same stand-in the
+// sweep suite uses). Its "sql-server" sits past column 20 of the row, so a
+// width-limited process list drops it.
+func startDoltStandin(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", "read line", "dolt", "sql-server")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = stdin.Close() // unblock `read line` if it is still waiting
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	return cmd.Process.Pid
+}
+
+func containsPID(pids []int, pid int) bool {
+	for _, p := range pids {
+		if p == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// TestReadDoltProcessPIDsUnderNarrowColumns covers GH#8663: procps ps cuts
+// its output at an exported $COLUMNS even when stdout is a pipe, so a narrow
+// COLUMNS in bd's environment (a Claude Code hook, a phone pane) hides
+// "sql-server" from a live server's row; IsRunning then reads the truncated
+// list as proof of PID reuse and deletes a healthy server's state files.
+// The reader must find the PID regardless of the caller's terminal width.
+func TestReadDoltProcessPIDsUnderNarrowColumns(t *testing.T) {
+	pid := startDoltStandin(t)
+
+	// Precondition, at unlimited width: the stand-in is listed.
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("ps cannot run here (%v), so this test is not evidence", err)
+	}
+	if !containsPID(pids, pid) {
+		t.Fatalf("precondition: PID %d is missing from the full-width process list", pid)
+	}
+
+	// The caller's terminal is narrow (a phone pane, a Claude Code hook).
+	t.Setenv("COLUMNS", "20")
+
+	pids, err = readDoltProcessPIDs()
+	if err != nil {
+		t.Fatalf("readDoltProcessPIDs under COLUMNS=20: %v", err)
+	}
+	if !containsPID(pids, pid) {
+		t.Errorf("readDoltProcessPIDs under COLUMNS=20 lacks the live PID %d: a narrow terminal truncated the list", pid)
+	}
+}
+
 func TestParseDoltProcessPIDs(t *testing.T) {
 	tests := []struct {
 		name     string

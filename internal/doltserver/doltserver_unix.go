@@ -43,12 +43,43 @@ func findPIDOnPort(port int) int {
 	return 0
 }
 
+// psEnv returns the environment to run ps in: the current environment minus
+// the variables that make its output width-dependent. An exported COLUMNS
+// makes procps-ng truncate its rows even when stdout is a pipe, hiding
+// "sql-server" from a live dolt sql-server's row in a narrow terminal
+// (GH#8663); it is also the width variable BSD ps reads, so dropping it
+// covers every Unix. Process identity must not depend on the caller's
+// terminal.
+func psEnv() []string {
+	return dropEnvVars(os.Environ(), "COLUMNS")
+}
+
+// dropEnvVars removes the named variables from an environ-style list.
+func dropEnvVars(env []string, drop ...string) []string {
+	dropped := make(map[string]bool, len(drop))
+	for _, name := range drop {
+		dropped[name] = true
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); !dropped[name] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // readDoltProcessPIDs returns PIDs of all running dolt sql-server processes.
-// Excludes zombies and defunct processes. An error means the process list
-// could not be read (ps can be refused, e.g. inside a macOS sandbox), which
-// is not the same as there being no dolt processes.
+// Excludes zombies and defunct processes. ps runs at unlimited width with
+// the width and personality variables dropped from its environment (see
+// psEnv), so the answer does not depend on the caller's terminal (GH#8663).
+// An error means the process list could not be read (ps can be refused, e.g.
+// inside a macOS sandbox), which is not the same as there being no dolt
+// processes.
 func readDoltProcessPIDs() ([]int, error) {
-	out, err := exec.Command("ps", "-axo", "pid=,state=,command=").Output()
+	cmd := exec.Command("ps", "-ww", "-axo", "pid=,state=,command=")
+	cmd.Env = psEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing processes: %w", err)
 	}
@@ -56,7 +87,8 @@ func readDoltProcessPIDs() ([]int, error) {
 }
 
 // parseDoltProcessPIDs returns matching, non-defunct Dolt server PIDs from a
-// `ps -axo pid=,state=,command=` snapshot. It preserves the source row order.
+// `ps -ww -axo pid=,state=,command=` snapshot. It preserves the source row
+// order.
 func parseDoltProcessPIDs(snapshot []byte) []int {
 	var pids []int
 	for _, line := range strings.Split(string(snapshot), "\n") {

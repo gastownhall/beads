@@ -1608,6 +1608,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **bd no longer deletes a live dolt sql-server's state files when the
+  terminal is narrow**
+  ([#8663](https://github.com/gastownhall/beads/issues/8663)). bd checks
+  whether the PID recorded in `.beads/dolt-server.pid` is still a dolt
+  `sql-server` by listing processes with `ps`, and procps `ps` cuts its
+  command column at an exported `COLUMNS` even when writing to a pipe. When a
+  bd process ran with a narrow `COLUMNS` (Claude Code exports it to every
+  hook it runs; a multiplexer pane on a phone is about 50 columns), the live
+  server's row was cut before `sql-server`, bd concluded the PID had been
+  reused, removed `dolt-server.pid` and `dolt-server.port`, and launched a
+  second server on the same data directory, which Dolt refuses (the database
+  is locked); from then on every bd process sharing the workspace repeated
+  the failed start. bd now lists processes at unlimited width and without
+  the terminal-width and `ps` personality variables, so process
+  identification no longer depends on the caller's terminal. A workspace
+  already stuck in that loop (a live server, no pid file, every `bd` command
+  reporting an unreachable server) is not repaired by this fix: find the
+  orphan with `pgrep -fl 'dolt sql-server'` and stop the PID whose working
+  directory is the workspace's `.beads/dolt`, then run any bd command to
+  start a fresh server.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
