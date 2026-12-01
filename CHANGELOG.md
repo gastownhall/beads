@@ -1627,6 +1627,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
   backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
   so the member is present in every answer.
+- **A narrow terminal no longer makes bd forget a running Dolt server and
+  start a second one.** bd checks that the PID in `.beads/dolt-server.pid` is
+  still a `dolt sql-server` by reading `ps` output, and procps `ps` cuts the
+  command column at an exported `COLUMNS` even when its output is a pipe. With
+  `COLUMNS` around 50 (a phone or multiplexer pane, a Claude Code hook),
+  `sql-server` fell off the live server's row, so bd removed the server's pid
+  and port files after one failed connect, `bd doctor` or `bd dolt start`, then
+  launched a second server that failed on the database lock; every later bd
+  repeated the failed start. bd now runs `ps -ww` without `COLUMNS`,
+  `PS_PERSONALITY` or `CMD_ENV` in its environment. A workspace already caught
+  in that loop still has the first server running with no pid file, so
+  `bd dolt killall` cannot find it: stop it once by hand (`pgrep -fl 'dolt
+  sql-server'`, then kill the PID whose working directory is the workspace's
+  `.beads/dolt`), and the next bd starts a server normally. (#8663)
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
