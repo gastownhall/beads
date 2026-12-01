@@ -267,6 +267,99 @@ func printPrettyTree(childrenMap map[string][]*types.Issue, parentID string, pre
 	w.printChildren(parentID, prefix)
 }
 
+// rootlessCycleEntries returns the extra top-level entries a listing needs so
+// the tree shows every listed issue. buildIssueTreeWithDepsOrdered makes roots
+// of the issues that are nobody's child, so a parent-child cycle with no
+// listed parent outside it (a mutual pair, a self edge, an epic stored as a
+// child of its own child, a --limit page that cut the cycle's root) has no
+// root: its members and everything only they reach were left out of the tree
+// while the footer still counted them (GH#8570).
+//
+// It returns one member of each source component of the part no root
+// reaches: a cycle with no listed parent outside it. The pick is the
+// component's first member in compare order, whatever the map or child
+// order: a first DFS pass over the unreached issues in compare order records
+// finish times (Kosaraju), and scanning by decreasing finish time, each issue
+// still unreached starts a source component whose first-visited, and so
+// compare-first, member it is; everything it reaches is then marked reached.
+// No entry reaches another, as no root reaches another. The result is sorted
+// by compare, and nil (after one O(V+E) pass) when the roots reach every
+// issue, which is always the case on an acyclic listing.
+func rootlessCycleEntries(issues, roots []*types.Issue, childrenMap map[string][]*types.Issue, compare func(a, b *types.Issue) int) []*types.Issue {
+	reached := make(map[string]bool, len(issues))
+	markReached := func(id string) {
+		if reached[id] {
+			return
+		}
+		reached[id] = true
+		stack := []string{id}
+		for len(stack) > 0 {
+			next := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, child := range childrenMap[next] {
+				if !reached[child.ID] {
+					reached[child.ID] = true
+					stack = append(stack, child.ID)
+				}
+			}
+		}
+	}
+	for _, root := range roots {
+		markReached(root.ID)
+	}
+
+	var unreached []*types.Issue
+	for _, issue := range issues {
+		if !reached[issue.ID] {
+			unreached = append(unreached, issue)
+		}
+	}
+	if len(unreached) == 0 {
+		return nil
+	}
+	slices.SortFunc(unreached, compare)
+
+	// Iterative DFS so a long stored chain cannot exhaust the stack.
+	type frame struct {
+		issue *types.Issue
+		next  int
+	}
+	visited := make(map[string]bool, len(unreached))
+	finished := make([]*types.Issue, 0, len(unreached))
+	for _, start := range unreached {
+		if visited[start.ID] {
+			continue
+		}
+		visited[start.ID] = true
+		stack := []frame{{issue: start}}
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			kids := childrenMap[top.issue.ID]
+			if top.next < len(kids) {
+				child := kids[top.next]
+				top.next++
+				if !visited[child.ID] && !reached[child.ID] {
+					visited[child.ID] = true
+					stack = append(stack, frame{issue: child})
+				}
+				continue
+			}
+			finished = append(finished, top.issue)
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	var entries []*types.Issue
+	for i := len(finished) - 1; i >= 0; i-- {
+		if issue := finished[i]; !reached[issue.ID] {
+			entries = append(entries, issue)
+			markReached(issue.ID)
+		}
+	}
+	slices.SortFunc(entries, compare)
+	return entries
+}
+
 // displayPrettyList displays issues in pretty tree format (GH#654)
 // Uses buildIssueTree which only supports dotted ID hierarchy
 // There is no --ready arm behind this one: it is the plain tree, so the
@@ -363,6 +456,7 @@ func displayPrettyListWithDepsMode(issues []*types.Issue, showHeader bool, allDe
 
 	compare := compareIssuesForTree(sortBy, reverse)
 	roots, childrenMap := buildIssueTreeWithDepsOrdered(issues, allDeps, compare)
+	entries := rootlessCycleEntries(issues, roots, childrenMap, compare)
 
 	var dr *depRender
 	if depsMode != "" {
@@ -372,12 +466,17 @@ func displayPrettyListWithDepsMode(issues []*types.Issue, showHeader bool, allDe
 		}
 		dr = &depRender{mode: depsMode, allDeps: allDeps, inView: inView}
 		roots = orderSiblingsByDeps(roots, allDeps, compare)
+		entries = orderSiblingsByDeps(entries, allDeps, compare)
 	}
 
 	// One walk spans every top-level entry, so a subtree reached from two
-	// roots is expanded once (GH#8570).
+	// entries is expanded once (GH#8570). The regular roots print first; a
+	// rootless cycle follows as an entry of its own, its closing edge marked.
 	w := newTreeWalk(childrenMap, dr, compare, gated)
 	for _, issue := range roots {
+		w.printEntry(issue)
+	}
+	for _, issue := range entries {
 		w.printEntry(issue)
 	}
 

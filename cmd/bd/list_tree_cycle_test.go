@@ -377,3 +377,102 @@ func TestDisplayPrettyList_SharedSubtreeExpandsOnce(t *testing.T) {
 		t.Fatalf("bd-t must appear exactly once, got %d:\n%s", n, strings.Join(got, "\n"))
 	}
 }
+
+// A parent-child cycle with no outside parent (a <-> b) has no root. Every
+// listed issue must still appear in the tree: the footer counts all of them,
+// so silently dropping the cycle members and their subtree misreports the
+// listing (GH#8570).
+func TestDisplayPrettyList_RootlessParentChildCycleListsEveryIssue(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	c := cycleTestIssue("bd-c", "gamma", "task")
+	issues := []*types.Issue{a, b, c}
+	allDeps := map[string][]*types.Dependency{
+		"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		"bd-c": {{IssueID: "bd-c", DependsOnID: "bd-b", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+	for _, id := range []string{"bd-a", "bd-b", "bd-c"} {
+		if !strings.Contains(out, id) {
+			t.Errorf("%s is missing from the tree although the footer counts it:\n%s", id, out)
+		}
+	}
+}
+
+// AC-1: the rootless cycle prints from its compare-first member as a
+// top-level entry, and the edge that closes the cycle is the marked line.
+func TestDisplayPrettyList_RootlessCycleRendersFromItsFirstMember(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	c := cycleTestIssue("bd-c", "gamma", "task")
+	issues := []*types.Issue{a, b, c}
+	deps := parentChildDeps(
+		[2]string{"bd-a", "bd-b"},
+		[2]string{"bd-b", "bd-a"},
+		[2]string{"bd-c", "bd-b"},
+	)
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, deps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+	want := strings.Join([]string{
+		formatPrettyIssueGated(a, nil),
+		treeChildLine("", "└── ", b, ""),
+		treeChildLine("    ", "├── ", a, treeCycleMarker),
+		treeChildLine("    ", "└── ", c, ""),
+		"",
+		strings.Repeat("-", 80),
+		listFooterLine(3, 3, 0, false, false, ""),
+	}, "\n") + "\n"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("tree mismatch\n got:\n%s\nwant prefix:\n%s", out, want)
+	}
+}
+
+// Rootless shapes other than a mutual pair: a self edge, and a cycle closed
+// by a dotted-ID child (bd-x.1 nests under bd-x by its ID, bd-x under bd-x.1
+// by an edge). Each prints one top-level entry and one cycle marker.
+func TestDisplayPrettyList_RootlessCycleEdgeShapes(t *testing.T) {
+	x := cycleTestIssue("bd-x", "outer", "epic")
+	x1 := cycleTestIssue("bd-x.1", "inner", "task")
+	for _, tc := range []struct {
+		name   string
+		issues []*types.Issue
+		deps   map[string][]*types.Dependency
+		want   []string
+	}{
+		{
+			name:   "self edge",
+			issues: []*types.Issue{x},
+			deps:   parentChildDeps([2]string{"bd-x", "bd-x"}),
+			want: []string{
+				formatPrettyIssueGated(x, nil),
+				treeChildLine("", "└── ", x, treeCycleMarker),
+			},
+		},
+		{
+			name:   "cycle closed by a dotted id",
+			issues: []*types.Issue{x1, x},
+			deps:   parentChildDeps([2]string{"bd-x", "bd-x.1"}),
+			want: []string{
+				formatPrettyIssueGated(x, nil),
+				treeChildLine("", "└── ", x1, ""),
+				treeChildLine("    ", "└── ", x, treeCycleMarker),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertTreeLines(t, renderTreeLines(t, tc.issues, tc.deps, "", false), tc.want)
+		})
+	}
+}
