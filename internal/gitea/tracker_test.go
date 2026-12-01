@@ -853,9 +853,9 @@ func TestClosedStateMapPullAndPushRoundTrip(t *testing.T) {
 	created := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	closedAt := created.Add(time.Hour)
 	var mu sync.Mutex
-	var patchStates []string
+	var patchPayloads []map[string]interface{}
 	var baseURL string
-	remoteIssue := &Issue{
+	closedRemote := &Issue{
 		ID:         1001,
 		Number:     1,
 		Title:      "Declined feature",
@@ -867,8 +867,27 @@ func TestClosedStateMapPullAndPushRoundTrip(t *testing.T) {
 		Labels:     []Label{{ID: 1, Name: "wontfix"}},
 		Repository: &RepositoryMeta{ID: 99, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
 	}
-	labels := map[string]Label{"wontfix": {ID: 1, Name: "wontfix"}}
-	nextLabelID := int64(2)
+	openRemote := &Issue{
+		ID:         1002,
+		Number:     2,
+		Title:      "Open deferred wontfix",
+		Body:       "Still open remotely",
+		State:      "open",
+		CreatedAt:  &created,
+		UpdatedAt:  &closedAt,
+		Labels:     []Label{{ID: 1, Name: "wontfix"}, {ID: 2, Name: "status::deferred"}},
+		Repository: &RepositoryMeta{ID: 99, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
+	}
+	issuesByNum := map[int]*Issue{
+		1: closedRemote,
+		2: openRemote,
+	}
+	labels := map[string]Label{
+		"wontfix":          {ID: 1, Name: "wontfix"},
+		"status::deferred": {ID: 2, Name: "status::deferred"},
+	}
+	nextLabelID := int64(3)
+	var patchOnCreatedCount int
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -877,9 +896,7 @@ func TestClosedStateMapPullAndPushRoundTrip(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets":
 			_, _ = w.Write([]byte(`{"id":99,"name":"widgets","full_name":"acme/widgets"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/issues":
-			_ = json.NewEncoder(w).Encode([]*Issue{remoteIssue})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/issues/1":
-			_ = json.NewEncoder(w).Encode(remoteIssue)
+			_ = json.NewEncoder(w).Encode([]*Issue{closedRemote, openRemote})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/dependencies"):
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/labels":
@@ -897,50 +914,53 @@ func TestClosedStateMapPullAndPushRoundTrip(t *testing.T) {
 			nextLabelID++
 			labels[strings.ToLower(req.Name)] = lbl
 			_ = json.NewEncoder(w).Encode(lbl)
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/acme/widgets/issues/1":
-			var req map[string]interface{}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if st, ok := req["state"].(string); ok {
-				patchStates = append(patchStates, st)
-				remoteIssue.State = st
-			}
-			if body, ok := req["body"].(string); ok {
-				remoteIssue.Body = body
-			}
-			_ = json.NewEncoder(w).Encode(remoteIssue)
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/repos/acme/widgets/issues/1/labels":
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/labels"):
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/acme/widgets/issues":
 			createdNew := &Issue{
-				ID:         1002,
-				Number:     2,
+				ID:         1003,
+				Number:     3,
 				Title:      "New wontfix",
 				State:      "open",
-				HTMLURL:    baseURL + "/acme/widgets/issues/2",
+				HTMLURL:    baseURL + "/acme/widgets/issues/3",
 				Repository: &RepositoryMeta{ID: 99, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
 			}
+			issuesByNum[3] = createdNew
 			_ = json.NewEncoder(w).Encode(createdNew)
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/repos/acme/widgets/issues/2":
-			var req map[string]interface{}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if st, ok := req["state"].(string); ok {
-				patchStates = append(patchStates, st)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/repos/acme/widgets/issues/"):
+			numStr := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/acme/widgets/issues/")
+			n, _ := strconv.Atoi(numStr)
+			iss := issuesByNum[n]
+			if iss == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
 			}
-			_ = json.NewEncoder(w).Encode(&Issue{
-				ID:         1002,
-				Number:     2,
-				Title:      "New wontfix",
-				State:      "closed",
-				HTMLURL:    baseURL + "/acme/widgets/issues/2",
-				Repository: &RepositoryMeta{ID: 99, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
-			})
+			if r.Method == http.MethodPatch {
+				var req map[string]interface{}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				patchPayloads = append(patchPayloads, req)
+				if n == 3 {
+					patchOnCreatedCount++
+				}
+				if st, ok := req["state"].(string); ok {
+					iss.State = st
+				}
+				if title, ok := req["title"].(string); ok {
+					iss.Title = title
+				}
+				if body, ok := req["body"].(string); ok {
+					iss.Body = body
+				}
+			}
+			_ = json.NewEncoder(w).Encode(iss)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
 	baseURL = srv.URL
-	remoteIssue.HTMLURL = srv.URL + "/acme/widgets/issues/1"
+	closedRemote.HTMLURL = srv.URL + "/acme/widgets/issues/1"
+	openRemote.HTMLURL = srv.URL + "/acme/widgets/issues/2"
 	t.Setenv("GITEA_URL", srv.URL)
 
 	st := conformance.NewStore()
@@ -953,53 +973,263 @@ func TestClosedStateMapPullAndPushRoundTrip(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 	engine := tracker.NewEngine(tr, st, "tester")
+	seq := 0
 	engine.PullHooks = &tracker.PullHooks{
 		GenerateID: func(_ context.Context, issue *types.Issue) error {
 			if issue.ID == "" {
-				issue.ID = "bd-wontfix"
+				seq++
+				issue.ID = fmt.Sprintf("bd-wontfix-%d", seq)
 			}
 			return nil
 		},
 	}
 
-	// Pull must succeed and produce a valid deferred bead with nil ClosedAt.
+	// Pull must succeed for both the closed+wontfix issue and the open+wontfix+status::deferred issue.
 	resPull, err := engine.Sync(context.Background(), tracker.SyncOptions{Pull: true})
 	if err != nil {
 		t.Fatalf("pull: %v", err)
 	}
-	if resPull.Stats.Created != 1 {
-		t.Fatalf("pull created = %d, want 1", resPull.Stats.Created)
+	if resPull.Stats.Created != 2 {
+		t.Fatalf("pull created = %d, want 2", resPull.Stats.Created)
 	}
-	pulled := st.Issues["bd-wontfix"]
-	if pulled == nil || pulled.Status != types.StatusDeferred || pulled.ClosedAt != nil {
-		t.Fatalf("pulled issue = %+v, want Status=deferred ClosedAt=nil", pulled)
+	var pulledClosed, pulledOpen *types.Issue
+	for _, iss := range st.Issues {
+		if iss.ExternalRef != nil && strings.HasSuffix(*iss.ExternalRef, "/issues/1") {
+			pulledClosed = iss
+		}
+		if iss.ExternalRef != nil && strings.HasSuffix(*iss.ExternalRef, "/issues/2") {
+			pulledOpen = iss
+		}
 	}
-	if err := pulled.ValidateWithCustom(nil, nil); err != nil {
-		t.Fatalf("pulled issue failed ValidateWithCustom: %v", err)
+	if pulledClosed == nil || pulledClosed.Status != types.StatusDeferred || pulledClosed.ClosedAt != nil {
+		t.Fatalf("pulled closed issue = %+v, want Status=deferred ClosedAt=nil", pulledClosed)
+	}
+	if err := pulledClosed.ValidateWithCustom(nil, nil); err != nil {
+		t.Fatalf("pulled closed issue failed ValidateWithCustom: %v", err)
+	}
+	if pulledOpen == nil || pulledOpen.Status != types.StatusDeferred || pulledOpen.ClosedAt != nil {
+		t.Fatalf("pulled open issue = %+v, want Status=deferred ClosedAt=nil", pulledOpen)
+	}
+	if err := pulledOpen.ValidateWithCustom(nil, nil); err != nil {
+		t.Fatalf("pulled open issue failed ValidateWithCustom: %v", err)
 	}
 
-	// Updating description locally and pushing must keep remote issue state=closed.
-	pulled.Description = "Updated notes"
-	pulled.UpdatedAt = time.Now().UTC()
+	// Editing both beads locally and pushing must omit "state" from both PATCHes,
+	// so #1 stays closed and #2 stays open (never closed by push).
+	pulledClosed.Description = "Updated closed notes"
+	pulledClosed.UpdatedAt = time.Now().UTC()
+	pulledOpen.Title = "Updated open title"
+	pulledOpen.UpdatedAt = time.Now().UTC()
 	if _, err := engine.Sync(context.Background(), tracker.SyncOptions{Push: true}); err != nil {
-		t.Fatalf("push updated wontfix: %v", err)
+		t.Fatalf("push updated wontfix issues: %v", err)
 	}
-	if len(patchStates) != 1 || patchStates[0] != "closed" {
-		t.Fatalf("PATCH states after push = %v, want [closed]", patchStates)
+	if len(patchPayloads) != 2 {
+		t.Fatalf("PATCH count = %d, want 2 (%+v)", len(patchPayloads), patchPayloads)
+	}
+	for i, payload := range patchPayloads {
+		if _, hasState := payload["state"]; hasState {
+			t.Errorf("PATCH #%d unexpectedly sent state=%v; expected state omitted", i+1, payload["state"])
+		}
+	}
+	if closedRemote.State != "closed" {
+		t.Errorf("closedRemote.State = %q, want closed", closedRemote.State)
+	}
+	if openRemote.State != "open" {
+		t.Errorf("openRemote.State = %q, want open (must not be closed by push)", openRemote.State)
 	}
 
-	// Creating a new deferred+wontfix bead via CreateIssue must close it remotely.
-	if _, err := tr.CreateIssue(context.Background(), &types.Issue{
+	// Creating a new deferred+wontfix bead via CreateIssue must leave it open (no close PATCH).
+	createdTI, err := tr.CreateIssue(context.Background(), &types.Issue{
 		Title:     "New wontfix",
 		Status:    types.StatusDeferred,
 		IssueType: types.TypeTask,
 		Priority:  2,
 		Labels:    []string{"wontfix"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateIssue(deferred+wontfix): %v", err)
 	}
-	if len(patchStates) != 2 || patchStates[1] != "closed" {
-		t.Fatalf("PATCH states after CreateIssue = %v, want [closed closed]", patchStates)
+	if createdTI.State != "open" || patchOnCreatedCount != 0 {
+		t.Fatalf("CreateIssue(deferred+wontfix) state=%q closePatches=%d, want open / 0", createdTI.State, patchOnCreatedCount)
+	}
+}
+
+func TestPullCrossRepoBlockerNotLinkedToConfiguredRepo(t *testing.T) {
+	tests := []struct {
+		name           string
+		htmlHost       string // empty means use srv.URL
+		blockerRepo    *RepositoryMeta
+		blockerURL     string
+		omitBlockerURL bool
+		wantDepCount   int
+	}{
+		{
+			name:         "cross-repo blocker with configured host html_url and distinct repo ID",
+			blockerRepo:  &RepositoryMeta{ID: 77, Owner: "other", Name: "repo", FullName: "other/repo"},
+			wantDepCount: 0,
+		},
+		{
+			name:         "cross-repo blocker with mismatched host html_url and distinct repo ID",
+			htmlHost:     "https://git.example.org",
+			blockerRepo:  &RepositoryMeta{ID: 77, Owner: "other", Name: "repo", FullName: "other/repo"},
+			wantDepCount: 0,
+		},
+		{
+			name:         "cross-repo blocker with zero repo ID and other full_name",
+			htmlHost:     "https://git.example.org",
+			blockerRepo:  &RepositoryMeta{ID: 0, Owner: "other", Name: "repo", FullName: "other/repo"},
+			wantDepCount: 0,
+		},
+		{
+			name:         "cross-repo blocker with nil repository metadata and other html_url",
+			htmlHost:     "https://git.example.org",
+			blockerRepo:  nil,
+			blockerURL:   "https://git.example.org/other/repo/issues/3",
+			wantDepCount: 0,
+		},
+		{
+			name:           "cross-repo blocker with empty html_url, distinct repo ID, and owner+name without full_name",
+			blockerRepo:    &RepositoryMeta{ID: 77, Owner: "other", Name: "repo", FullName: ""},
+			omitBlockerURL: true,
+			wantDepCount:   0,
+		},
+		{
+			name:           "cross-repo blocker with empty html_url, distinct repo ID, and empty repo name",
+			blockerRepo:    &RepositoryMeta{ID: 77},
+			omitBlockerURL: true,
+			wantDepCount:   0,
+		},
+		{
+			name:         "same-repo blocker with mismatched host html_url and zero repo ID still links",
+			htmlHost:     "https://git.example.org",
+			blockerRepo:  &RepositoryMeta{ID: 0, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
+			blockerURL:   "https://git.example.org/acme/widgets/issues/3",
+			wantDepCount: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("GITEA_TOKEN", "tok")
+			t.Setenv("GITEA_REPO", "acme/widgets")
+
+			t1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+			var baseHost string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets":
+					if tt.wantDepCount == 1 {
+						// Omit repo ID in the same-repo mismatched-host test so the ref rewrite
+						// itself (not identity-key fallback) is what links #5 -> #3.
+						_, _ = w.Write([]byte(`{"id":0,"name":"widgets","full_name":"acme/widgets"}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":99,"name":"widgets","full_name":"acme/widgets"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/issues":
+					repoID := int64(99)
+					if tt.wantDepCount == 1 {
+						repoID = 0
+					}
+					_ = json.NewEncoder(w).Encode([]*Issue{
+						{
+							ID:         1003,
+							Number:     3,
+							Title:      "Widgets issue 3",
+							State:      "open",
+							CreatedAt:  &t1,
+							UpdatedAt:  &t1,
+							HTMLURL:    baseHost + "/acme/widgets/issues/3",
+							Repository: &RepositoryMeta{ID: repoID, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
+						},
+						{
+							ID:         1005,
+							Number:     5,
+							Title:      "Widgets issue 5",
+							State:      "open",
+							CreatedAt:  &t1,
+							UpdatedAt:  &t1,
+							HTMLURL:    baseHost + "/acme/widgets/issues/5",
+							Repository: &RepositoryMeta{ID: repoID, Owner: "acme", Name: "widgets", FullName: "acme/widgets"},
+						},
+					})
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/issues/3/dependencies":
+					_, _ = w.Write([]byte(`[]`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/acme/widgets/issues/5/dependencies":
+					bURL := tt.blockerURL
+					if bURL == "" && !tt.omitBlockerURL {
+						bURL = baseHost + "/other/repo/issues/3"
+					}
+					_ = json.NewEncoder(w).Encode([]*Issue{
+						{
+							ID:         2003,
+							Number:     3,
+							Title:      "Blocker #3",
+							State:      "open",
+							HTMLURL:    bURL,
+							Repository: tt.blockerRepo,
+						},
+					})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			baseHost = tt.htmlHost
+			if baseHost == "" {
+				baseHost = srv.URL
+			}
+			t.Setenv("GITEA_URL", srv.URL)
+
+			st := conformance.NewStore()
+			st.Config["gitea.url"] = srv.URL
+			st.Config["gitea.repo"] = "acme/widgets"
+
+			tr := &Tracker{}
+			if err := tr.Init(context.Background(), st); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+			engine := tracker.NewEngine(tr, st, "tester")
+			seq := 0
+			engine.PullHooks = &tracker.PullHooks{
+				GenerateID: func(_ context.Context, issue *types.Issue) error {
+					if issue.ID == "" {
+						seq++
+						issue.ID = fmt.Sprintf("bd-dep-%d", seq)
+					}
+					return nil
+				},
+			}
+
+			if _, err := engine.Sync(context.Background(), tracker.SyncOptions{Pull: true}); err != nil {
+				t.Fatalf("pull: %v", err)
+			}
+
+			var id3, id5 string
+			for id, iss := range st.Issues {
+				switch iss.Title {
+				case "Widgets issue 3":
+					id3 = id
+				case "Widgets issue 5":
+					id5 = id
+				}
+			}
+			if id3 == "" || id5 == "" {
+				t.Fatalf("expected both #3 and #5 imported, got issues=%+v", st.Issues)
+			}
+
+			deps := st.Deps[id5]
+			if len(deps) != tt.wantDepCount {
+				t.Fatalf("issue #5 dependencies = %+v (len %d), want %d", deps, len(deps), tt.wantDepCount)
+			}
+			if tt.wantDepCount == 1 {
+				if _, ok := deps[id3]; !ok {
+					t.Fatalf("issue #5 dependencies = %+v, want blocker %q (#3)", deps, id3)
+				}
+			}
+		})
 	}
 }
 

@@ -305,7 +305,7 @@ func (t *Tracker) FetchIssues(ctx context.Context, opts tracker.FetchOptions) ([
 		deps, depErr := t.client.ListBlockedBy(ctx, gt.Number)
 		if depErr == nil {
 			for j := range deps {
-				t.attachRepoFallback(&deps[j])
+				t.attachDepRepoFallback(&deps[j])
 			}
 			gt.BlockedBy = deps
 		} else if !IsForbidden(depErr) && !IsNotFound(depErr) {
@@ -332,6 +332,37 @@ func (t *Tracker) attachRepoFallback(gt *Issue) {
 	} else if gt.Repository != nil && gt.Repository.ID == 0 && t.repoID > 0 {
 		gt.Repository.ID = t.repoID
 	}
+}
+
+// attachDepRepoFallback populates missing repository metadata on a blocker
+// issue only when the blocker is not already identified as belonging to a
+// different repository (via its repository object or HTML URL).
+func (t *Tracker) attachDepRepoFallback(dep *Issue) {
+	if dep == nil || t.client == nil {
+		return
+	}
+	scope := t.RefScope()
+	if dep.Repository != nil {
+		if dep.Repository.ID == 0 && t.repoID > 0 {
+			full := dep.Repository.FullNameOrParts()
+			if owner, repo, ok := strings.Cut(full, "/"); ok && scope.namesRepository(owner, repo) {
+				dep.Repository.ID = t.repoID
+			}
+		}
+		return
+	}
+	if dep.HTMLURL != "" {
+		if u, err := url.Parse(strings.TrimSpace(dep.HTMLURL)); err == nil {
+			segs := strings.Split(strings.Trim(strings.ToLower(u.Path), "/"), "/")
+			if len(segs) >= 4 && segs[len(segs)-2] == "issues" {
+				owner, repo := segs[len(segs)-4], segs[len(segs)-3]
+				if owner != "" && repo != "" && !scope.namesRepository(owner, repo) {
+					return
+				}
+			}
+		}
+	}
+	t.attachRepoFallback(dep)
 }
 
 // FetchIssue retrieves a single issue by numeric index or repository-scoped
@@ -367,7 +398,7 @@ func (t *Tracker) FetchIssue(ctx context.Context, identifier string) (*tracker.T
 	t.attachRepoFallback(gt)
 	if deps, depErr := t.client.ListBlockedBy(ctx, gt.Number); depErr == nil {
 		for j := range deps {
-			t.attachRepoFallback(&deps[j])
+			t.attachDepRepoFallback(&deps[j])
 		}
 		gt.BlockedBy = deps
 	} else if !IsForbidden(depErr) && !IsNotFound(depErr) {
@@ -393,7 +424,7 @@ func (t *Tracker) CreateIssue(ctx context.Context, issue *types.Issue) (*tracker
 	}
 
 	var warnings []string
-	if state, _ := fields["state"].(string); state == "closed" {
+	if issue.Status == types.StatusClosed {
 		if closed, closeErr := t.client.UpdateIssue(ctx, created.Number, map[string]interface{}{
 			"state": "closed",
 		}); closeErr == nil {
@@ -425,7 +456,9 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	patchFields := map[string]interface{}{
 		"title": fields["title"],
 		"body":  fields["body"],
-		"state": fields["state"],
+	}
+	if state, ok := fields["state"]; ok {
+		patchFields["state"] = state
 	}
 	updated, err := t.client.UpdateIssue(ctx, number, patchFields)
 	if err != nil {
@@ -552,6 +585,36 @@ func (t *Tracker) BuildExternalRef(issue *tracker.TrackerIssue) string {
 		return fmt.Sprintf("gitea:%s/%s#%s", t.client.Owner, t.client.Repo, issue.Identifier)
 	}
 	return fmt.Sprintf("gitea:%s", issue.Identifier)
+}
+
+func (t *Tracker) isConfiguredRepo(repoID int64, repoFullName string) bool {
+	if t.client == nil {
+		return false
+	}
+	if t.repoID > 0 && repoID > 0 {
+		return repoID == t.repoID
+	}
+	if owner, repo, ok := strings.Cut(strings.TrimSpace(repoFullName), "/"); ok && owner != "" && repo != "" {
+		return t.RefScope().namesRepository(owner, repo)
+	}
+	return false
+}
+
+func (t *Tracker) canonicalDependencyRef(rawRef string, repoID int64, repoFullName string, number int) string {
+	trimmed := strings.TrimSpace(rawRef)
+	if t.isConfiguredRepo(repoID, repoFullName) {
+		return t.canonicalRef(trimmed, number)
+	}
+	if trimmed != "" && !giteaShorthandPattern.MatchString(trimmed) {
+		return trimmed
+	}
+	if full := strings.TrimSpace(repoFullName); full != "" && number > 0 {
+		return fmt.Sprintf("gitea:%s#%d", full, number)
+	}
+	if repoID > 0 && number > 0 {
+		return fmt.Sprintf("gitea:%d:%d", repoID, number)
+	}
+	return ""
 }
 
 func (t *Tracker) canonicalRef(rawRef string, number int) string {
