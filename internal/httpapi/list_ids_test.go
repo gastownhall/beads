@@ -195,3 +195,18 @@ func TestListIDsBoundMatchesTheSpec(t *testing.T) {
 		t.Errorf("Capabilities() does not advertise %s", CapListIDs)
 	}
 }
+
+func TestBlockedIDsBoundMatchesTheSpec(t *testing.T) {
+	doc := loadSpec(t)
+	so, ok := specOps(t, doc)[OpListBlockedIssues]
+	if !ok {
+		t.Fatalf("operation %q missing from the spec", OpListBlockedIssues)
+	}
+	schema := mapAt(t, specParam(t, so, "id"), "schema")
+	if got, ok := schema["maxItems"].(int); !ok || got != maxListIDs {
+		t.Errorf("listBlockedIssues id maxItems = %v, want %d", schema["maxItems"], maxListIDs)
+	}
+	if !slices.Contains(Capabilities(), CapBlockedListIDs) {
+		t.Errorf("Capabilities() does not advertise %s", CapBlockedListIDs)
+	}
+}

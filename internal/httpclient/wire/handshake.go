@@ -186,6 +186,9 @@ const (
 	CapListNoAssignee = "issues.list.noAssignee"
 	CapListTitle      = "issues.list.title"
 	CapListIDs        = "issues.list.ids"
+	// CapBlockedListIDs is the token for the blocked listing's repeatable id
+	// filter. The client refuses a scoped request before dialing without it.
+	CapBlockedListIDs = "blocked.list.ids"
 )
 
 // CapListFilters is the behavior capability announcing that listIssues honors
@@ -530,7 +533,7 @@ var behaviorCapabilities = []string{
 	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapCloseAutoCloseMolecule, CapListSearch,
-	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
+	CapListNoAssignee, CapListTitle, CapListIDs, CapBlockedListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
 	CapArrivalSeq, CapDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 }

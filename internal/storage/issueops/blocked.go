@@ -213,6 +213,14 @@ func GetDescendantIDsInTx(ctx context.Context, tx DBTX, rootID string, maxDepth 
 func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter) ([]*types.BlockedIssue, error) {
 	var blockedIDList []string
 	blockedSet := make(map[string]bool)
+	idBatches := [][]string{nil}
+	if len(filter.IDs) > 0 {
+		idBatches = nil
+		for start := 0; start < len(filter.IDs); start += sqlbuild.QueryBatchSize {
+			end := min(start+sqlbuild.QueryBatchSize, len(filter.IDs))
+			idBatches = append(idBatches, filter.IDs[start:end])
+		}
+	}
 	// Label predicates are applied here, in the per-table scan, rather than to
 	// the assembled results: issues and wisps keep their labels in different
 	// tables, and filtering at the source also spares the blocker-dependency
@@ -224,31 +232,41 @@ func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter)
 		if len(labelWhere) > 0 {
 			labelClause = " AND " + strings.Join(labelWhere, " AND ")
 		}
-		//nolint:gosec // G201: table is one of two hardcoded values; labelClause is literal SQL plus ? placeholders.
-		rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
-			SELECT id FROM %s
-			WHERE is_blocked = 1 AND status <> 'closed' AND status <> 'pinned'%s
-		`, table, labelClause), labelArgs...)
-		if err != nil {
-			if optionalBlockedTable(table) && isTableNotExistError(err) {
-				continue
+		for _, ids := range idBatches {
+			idClause := ""
+			queryArgs := make([]any, 0, len(ids)+len(labelArgs))
+			if len(ids) > 0 {
+				placeholders, args := sqlbuild.InPlaceholders(ids)
+				idClause = " AND id IN (" + placeholders + ")"
+				queryArgs = append(queryArgs, args...)
 			}
-			return nil, fmt.Errorf("read blocked ids from %s: %w", table, err)
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan blocked id from %s: %w", table, err)
+			queryArgs = append(queryArgs, labelArgs...)
+			//nolint:gosec // G201: table is one of two hardcoded values; clauses are literal SQL plus ? placeholders.
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT id FROM %s
+				WHERE is_blocked = 1 AND status <> 'closed' AND status <> 'pinned'%s%s
+			`, table, idClause, labelClause), queryArgs...)
+			if err != nil {
+				if optionalBlockedTable(table) && isTableNotExistError(err) {
+					break
+				}
+				return nil, fmt.Errorf("read blocked ids from %s: %w", table, err)
 			}
-			if !blockedSet[id] {
-				blockedSet[id] = true
-				blockedIDList = append(blockedIDList, id)
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("scan blocked id from %s: %w", table, err)
+				}
+				if !blockedSet[id] {
+					blockedSet[id] = true
+					blockedIDList = append(blockedIDList, id)
+				}
 			}
-		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("blocked id rows from %s: %w", table, err)
+			_ = rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("blocked id rows from %s: %w", table, err)
+			}
 		}
 	}
 	if len(blockedIDList) == 0 {

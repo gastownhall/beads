@@ -108,14 +108,32 @@ func TestBlockedAgainstAServerWithoutTheTokenRefusesBeforeTheDial(t *testing.T) 
 	}
 }
 
+func TestBlockedIDFilterRequiresItsBehaviorTokenBeforeTheDial(t *testing.T) {
+	stub := &blockedStub{reply: `{"items":[],"has_more":false}`}
+	s := stub.store(t, "blocked.list")
+
+	_, err := blockedListerOf(t, s).ListBlocked(t.Context(), issueops.BlockedRequest{IDs: []string{"bd-1"}})
+	var capErr *wire.CapabilityError
+	if !errors.As(err, &capErr) {
+		t.Fatalf("ListBlocked with ids on a server without the token = %v, want *wire.CapabilityError", err)
+	}
+	if capErr.Capability != wire.CapBlockedListIDs {
+		t.Errorf("CapabilityError.Capability = %q, want %s", capErr.Capability, wire.CapBlockedListIDs)
+	}
+	if n := len(stub.dials()); n != 0 {
+		t.Errorf("%d blocked GETs reached a server without id-scope support, want 0", n)
+	}
+}
+
 // TestBlockedEncodesTheRequestNormalized: every field reaches its parameter,
 // labels repeated and normalized, nothing for an empty field.
 func TestBlockedEncodesTheRequestNormalized(t *testing.T) {
 	stub := &blockedStub{reply: `{"items":[],"has_more":false}`}
-	s := stub.store(t, "blocked.list")
+	s := stub.store(t, "blocked.list", wire.CapBlockedListIDs)
 	lister := blockedListerOf(t, s)
 
 	if _, err := lister.ListBlocked(t.Context(), issueops.BlockedRequest{
+		IDs:           []string{"bd-1", "bd-2"},
 		ParentID:      "bd-p",
 		Labels:        []string{" a ", "", "b", "a"},
 		LabelsAny:     []string{"c"},
@@ -130,7 +148,7 @@ func TestBlockedEncodesTheRequestNormalized(t *testing.T) {
 	if len(dials) != 2 {
 		t.Fatalf("dials = %d, want 2", len(dials))
 	}
-	want := url.Values{"parent": {"bd-p"}, "label": {"a", "b"}, "label_any": {"c"}, "exclude_label": {"d"}}
+	want := url.Values{"id": {"bd-1", "bd-2"}, "parent": {"bd-p"}, "label": {"a", "b"}, "label_any": {"c"}, "exclude_label": {"d"}}
 	if !reflect.DeepEqual(dials[0], want) {
 		t.Errorf("query = %v, want %v", dials[0], want)
 	}
@@ -177,10 +195,10 @@ func TestLegacyGetBlockedIssuesRidesTheRoleAndPages(t *testing.T) {
 		`{"id":"bd-2","title":"b","priority":1,"created_at":"2026-10-16T01:00:00Z","updated_at":"2026-10-16T01:00:00Z","blocked_by_count":1,"blocked_by":["x"]},` +
 		`{"id":"bd-3","title":"c","priority":2,"created_at":"2026-10-16T01:00:00Z","updated_at":"2026-10-16T01:00:00Z","blocked_by_count":1,"blocked_by":["x"]}` +
 		`],"has_more":false}`}
-	s := stub.store(t, "blocked.list")
+	s := stub.store(t, "blocked.list", wire.CapBlockedListIDs)
 	parent := "bd-p"
 
-	got, err := s.GetBlockedIssues(t.Context(), types.WorkFilter{ParentID: &parent, Labels: []string{"l"}, Offset: 1, Limit: 1})
+	got, err := s.GetBlockedIssues(t.Context(), types.WorkFilter{IDs: []string{"bd-target"}, ParentID: &parent, Labels: []string{"l"}, Offset: 1, Limit: 1})
 	if err != nil {
 		t.Fatalf("GetBlockedIssues: %v", err)
 	}
@@ -188,8 +206,8 @@ func TestLegacyGetBlockedIssuesRidesTheRoleAndPages(t *testing.T) {
 		t.Errorf("page = %v, want [bd-2]", ids)
 	}
 	dials := stub.dials()
-	if len(dials) != 1 || dials[0].Get("parent") != "bd-p" || dials[0].Get("label") != "l" {
-		t.Errorf("dials = %v, want one carrying parent and label", dials)
+	if len(dials) != 1 || dials[0].Get("id") != "bd-target" || dials[0].Get("parent") != "bd-p" || dials[0].Get("label") != "l" {
+		t.Errorf("dials = %v, want one carrying id, parent and label", dials)
 	}
 	if _, err := s.GetBlockedIssues(t.Context(), types.WorkFilter{MaxRows: 2, MaxRowsSource: "--max-rows"}); err == nil {
 		t.Errorf("GetBlockedIssues over its row cap answered, want the cap's refusal")

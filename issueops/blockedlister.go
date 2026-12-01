@@ -12,12 +12,16 @@ import (
 type BlockedIssue = types.BlockedIssue
 
 // BlockedRequest is the question `bd blocked` asks: which issues are blocked,
-// optionally narrowed by parent and labels.
+// optionally narrowed by exact ids, parent and labels.
 //
-// Its fields are the command's flags, one for one. Labels are normalized the
-// way every label filter is (trimmed, blanks and repeats dropped) on an
-// attempt-local copy; the caller's slices are never written.
+// Its fields are the command's filters, one for one. Labels are normalized
+// the way every label filter is (trimmed, blanks and repeats dropped) on an
+// attempt-local copy; the caller's slices are never written. IDs match exactly
+// as supplied.
 type BlockedRequest struct {
+	// IDs narrows the listing to rows whose ids match one of these values.
+	// Empty means no id narrowing.
+	IDs []string
 	// ParentID narrows to the parent's direct children (a parent-child edge)
 	// and to ids under it in the dotted hierarchy. Empty means no narrowing.
 	ParentID string
@@ -50,8 +54,8 @@ type BlockedResult struct {
 // nor pinned, else the parent. A row whose flag is set but which has neither
 // is not listed. Where the external-dependency policy applies, an unsatisfied
 // external: blocker is added to the row's blockers, and a row blocked only by
-// such refs is listed too, narrowed by the request's parent and label filters
-// like every other row.
+// such refs is listed too, narrowed by the request's id, parent and label
+// filters like every other row.
 //
 // IT IS NOT A PAGE. There is no limit and no cursor, like the local command,
 // and an answer is never truncated.

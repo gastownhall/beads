@@ -559,13 +559,14 @@ func enumNames[T ~string](vals []T) []string {
 	return out
 }
 
-// maxListIDs bounds listIssues' repeatable `id` filter. It is the spec's
-// `maxItems`, and TestListIDsBoundMatchesTheSpec holds the two together.
+// maxListIDs bounds repeatable exact-id filters. It is the spec's `maxItems`
+// for listIssues and listBlockedIssues.
 const maxListIDs = 200
 
-// listIDFilter decodes listIssues' repeatable `id` filter into the comma-separated
-// set issueops.ListRequest.IDFilter takes. The contract is bd-enterprise's
-// (E9-S2), adopted unchanged.
+// exactIDFilterValues decodes and validates the repeatable `id` parameters
+// shared by listIssues and listBlockedIssues. Values stay separate and exact;
+// listIDFilter joins them only after this rejects commas. The contract is
+// bd-enterprise's (E9-S2), adopted unchanged.
 //
 // Every value is bounded the way a path id is (customMethodTarget): longer than
 // the column holds, or carrying a control character, names no row that can
@@ -576,35 +577,39 @@ const maxListIDs = 200
 // silently address two ids the caller never named; and LEADING OR TRAILING
 // WHITESPACE, because the role trims every member, so a padded value would
 // silently address the trimmed id — a different one from the id named.
-func listIDFilter(q *query) string {
+func exactIDFilterValues(q *query) []string {
 	vals := q.list("id")
 	if len(vals) == 0 {
-		return ""
+		return nil
 	}
 	if len(vals) > maxListIDs {
 		q.invalid("id", fmt.Sprintf("at most %d id values per request; got %d", maxListIDs, len(vals)))
-		return ""
+		return nil
 	}
 	for _, id := range vals {
 		switch {
 		case strings.TrimSpace(id) == "":
 			q.invalid("id", "an id value is empty")
-			return ""
+			return nil
 		case strings.Contains(id, ","):
 			q.invalid("id", fmt.Sprintf("%q carries a comma; repeat the parameter once per id instead", id))
-			return ""
+			return nil
 		case strings.ContainsFunc(id, isControlChar):
 			q.invalid("id", "an id value carries a control character")
-			return ""
+			return nil
 		case strings.TrimSpace(id) != id:
 			q.invalid("id", fmt.Sprintf("%q has leading or trailing whitespace; send the canonical id", id))
-			return ""
+			return nil
 		case types.CheckFieldLen("id", id) != nil:
 			q.invalid("id", fmt.Sprintf("an id value is longer than %d characters", types.MaxFieldLen))
-			return ""
+			return nil
 		}
 	}
-	return strings.Join(vals, ",")
+	return vals
+}
+
+func listIDFilter(q *query) string {
+	return strings.Join(exactIDFilterValues(q), ",")
 }
 
 // handleQueryIssues answers GET /v0/beads/issues:query.

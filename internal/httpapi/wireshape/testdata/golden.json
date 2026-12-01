@@ -6303,6 +6303,15 @@
     },
     {
       "schema": "param:listBlockedIssues",
+      "member": "query:id",
+      "type": "array",
+      "required": false,
+      "item_type": "string",
+      "style": "form",
+      "explode": true
+    },
+    {
+      "schema": "param:listBlockedIssues",
       "member": "query:label",
       "type": "array",
       "required": false,

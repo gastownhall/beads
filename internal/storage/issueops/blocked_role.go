@@ -10,9 +10,9 @@ import (
 	publicops "github.com/steveyegge/beads/issueops"
 )
 
-// BlockedFilter is the WorkFilter a BlockedRequest compiles to: the filter
-// `bd blocked` has always handed GetBlockedIssues, built from the same four
-// flags. Labels are normalized as every other label filter normalizes them
+// BlockedFilter is the WorkFilter a BlockedRequest compiles to: the filters
+// `bd blocked` hands GetBlockedIssues. Labels are normalized the same way as
+// every other label filter
 // (trimmed, blanks and repeats dropped): these clauses match a label EXACTLY,
 // so an untrimmed `--label 'a, b'` value would otherwise match nothing.
 //
@@ -20,6 +20,7 @@ import (
 // returns a new one), and it sets no page: the listing has none.
 func BlockedFilter(req publicops.BlockedRequest) types.WorkFilter {
 	var filter types.WorkFilter
+	filter.IDs = slices.Clone(req.IDs)
 	if req.ParentID != "" {
 		parentID := req.ParentID
 		filter.ParentID = &parentID

@@ -619,6 +619,7 @@ func readyBridgeTable() Table {
 			paramTo("HasMetadataKey", "has_metadata_key", "HasMetadataKey"),
 			paramTo("Lite", "brief", "Brief"),
 			refused("ExcludeIDs", "E-WorkFilter.ExcludeIDs"),
+			refused("IDs", "E-WorkFilter.IDs"),
 			refused("Offset", "E-WorkFilter.Offset"),
 			clientSide("MaxRows",
 				"enforced during page accumulation exactly as ListRequest.MaxRows is, so `bd ready --max-rows` exits 2 over http where it exits 2 locally (D12)"),

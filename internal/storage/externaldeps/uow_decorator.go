@@ -355,7 +355,7 @@ func (u *issueUseCase) GetBlockedIssues(ctx context.Context, filter types.WorkFi
 
 	missing := make([]string, 0, len(state.refsByIssue))
 	for id := range state.refsByIssue {
-		if !byID[id] {
+		if !byID[id] && matchesIDFilter(id, filter.IDs) {
 			missing = append(missing, id)
 		}
 	}

@@ -358,17 +358,50 @@ func rejectReadyMaxRowsUnderProxiedServer(cmd *cobra.Command) error {
 // in an empty-label clause that matches nothing at all. Normalizing in the
 // role rather than here is what makes a served listing normalize the same way
 // for every client.
-func blockedRequestFromFlags(cmd *cobra.Command) issueops.BlockedRequest {
+//
+// --id values are exact, as on the served route (exactIDFilterValues in
+// internal/httpapi), and are refused rather than reshaped: an empty value (or
+// a lone `--id ""`, which pflag reads back as an empty list) would otherwise
+// leave the listing unscoped, and a padded or comma-carrying value would
+// silently match nothing, so a caller asking whether its candidates are
+// blocked would read "none".
+func blockedRequestFromFlags(cmd *cobra.Command) (issueops.BlockedRequest, error) {
+	ids, _ := cmd.Flags().GetStringArray("id")
+	if cmd.Flags().Changed("id") {
+		if err := validateBlockedIDs(ids); err != nil {
+			return issueops.BlockedRequest{}, err
+		}
+	}
 	parentID, _ := cmd.Flags().GetString("parent")
 	labels, _ := cmd.Flags().GetStringSlice("label")
 	labelsAny, _ := cmd.Flags().GetStringSlice("label-any")
 	excludeLabels, _ := cmd.Flags().GetStringSlice("exclude-label")
 	return issueops.BlockedRequest{
+		IDs:           ids,
 		ParentID:      parentID,
 		Labels:        labels,
 		LabelsAny:     labelsAny,
 		ExcludeLabels: excludeLabels,
+	}, nil
+}
+
+// validateBlockedIDs applies the served route's id rules to `bd blocked --id`,
+// in the route's words.
+func validateBlockedIDs(ids []string) error {
+	if len(ids) == 0 {
+		return fmt.Errorf("--id: an id value is empty")
 	}
+	for _, id := range ids {
+		switch {
+		case strings.TrimSpace(id) == "":
+			return fmt.Errorf("--id: an id value is empty")
+		case strings.Contains(id, ","):
+			return fmt.Errorf("--id: %q carries a comma; repeat the parameter once per id instead", id)
+		case strings.TrimSpace(id) != id:
+			return fmt.Errorf("--id: %q has leading or trailing whitespace; send the canonical id", id)
+		}
+	}
+	return nil
 }
 
 // blockedLister is the blocked-listing role for the route this invocation
@@ -408,11 +441,15 @@ var blockedCmd = &cobra.Command{
 		if cmd.Flags().Changed("raw") {
 			return HandleErrorRespectJSON("--raw qualifies --flags (the stored blocked column per id); it has no meaning for the listing")
 		}
+		req, err := blockedRequestFromFlags(cmd)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 		lister, err := blockedLister()
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		result, err := lister.ListBlocked(ctx, blockedRequestFromFlags(cmd))
+		result, err := lister.ListBlocked(ctx, req)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
@@ -424,6 +461,10 @@ var blockedCmd = &cobra.Command{
 			return outputJSON(blocked)
 		}
 		if len(blocked) == 0 {
+			if len(req.IDs) > 0 {
+				fmt.Printf("\n%s None of the given ids is blocked\n\n", ui.RenderPass("✨"))
+				return nil
+			}
 			fmt.Printf("\n%s No blocked issues\n\n", ui.RenderPass("✨"))
 			return nil
 		}
@@ -891,6 +932,7 @@ func init() {
 	// Defensive row cap (be-x42v): exits 2 on overage, default disabled.
 	addMaxRowsFlag(readyCmd)
 	rootCmd.AddCommand(readyCmd)
+	blockedCmd.Flags().StringArray("id", nil, "Only show these exact issue IDs (repeatable)")
 	blockedCmd.Flags().String("parent", "", "Filter to descendants of this bead/epic")
 	blockedCmd.Flags().StringSliceP("label", "l", []string{}, "Filter by labels (AND: must have ALL). Can combine with --label-any")
 	blockedCmd.Flags().StringSlice("label-any", []string{}, "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label")

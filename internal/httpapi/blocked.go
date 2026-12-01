@@ -39,11 +39,12 @@ func (s *Server) handleListBlocked(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// blockedFilters decodes the blocked listing's request: `bd blocked`'s four
-// flags, one parameter each. It is a function of its own so a test can drive
-// it over an empty query and read back the exact set of names it asks for.
+// blockedFilters decodes the blocked listing's request: `bd blocked`'s
+// flags. Repeated id and label parameters stay separate. It is a function of
+// its own so tests can drive it over a query and read back the exact request.
 func blockedFilters(q *query) issueops.BlockedRequest {
 	return issueops.BlockedRequest{
+		IDs:           exactIDFilterValues(q),
 		ParentID:      q.str("parent"),
 		Labels:        q.list("label"),
 		LabelsAny:     q.list("label_any"),
