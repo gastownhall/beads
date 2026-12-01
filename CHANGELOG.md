@@ -1716,6 +1716,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **`bd dolt pull` names an auto-merged issue by its ID** (#8664). The notice
+  for an issue whose edits were settled last-write-wins printed the ID as a
+  list of byte values, such as `[98 100 45 49]`. It now prints `bd-1`, and so
+  do the errors the same resolver returns for that issue.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
