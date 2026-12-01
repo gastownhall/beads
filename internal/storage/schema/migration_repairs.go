@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
+	"slices"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/storage/depid"
 )
@@ -647,6 +650,18 @@ func ensureIssuesRigColumns(ctx context.Context, db DBConn) error {
 	return nil
 }
 
+// wispsLateColumns are the wisps columns main migrations 0023 (no_history)
+// and 0027 (started_at) add only when wisps exists as they run, with their
+// 0023/0027 (and ignored/0001) definitions. The pre-0053 repair below and the
+// open-time heal (healWispsLateColumns, #8392) both read this one list, so
+// they cannot drift from each other or from the migrations.
+type wispsLateColumn struct{ name, definition string }
+
+var wispsLateColumns = []wispsLateColumn{
+	{"no_history", "TINYINT(1) DEFAULT 0"},
+	{"started_at", "DATETIME"},
+}
+
 // ensureWispsLateColumns repairs #6080: migration 0053 copies
 // wisps.no_history and wisps.started_at into issues with a fixed
 // INSERT ... SELECT, guarded only on wisps existing, so PREPARE fails with
@@ -668,11 +683,7 @@ func ensureWispsLateColumns(ctx context.Context, db DBConn) error {
 	if !exists {
 		return nil
 	}
-	columns := []struct{ name, definition string }{
-		{"no_history", "TINYINT(1) DEFAULT 0"},
-		{"started_at", "DATETIME"},
-	}
-	for _, col := range columns {
+	for _, col := range wispsLateColumns {
 		present, err := schemaColumnExists(ctx, db, "wisps", col.name)
 		if err != nil {
 			return fmt.Errorf("checking wisps.%s: %w", col.name, err)
@@ -685,6 +696,73 @@ func ensureWispsLateColumns(ctx context.Context, db DBConn) error {
 		}
 	}
 	return nil
+}
+
+// missingWispsLateColumns returns the wispsLateColumns an existing wisps
+// table lacks, none when wisps is absent: ignored/0001 creates the full
+// shape. It runs on every open (migrationWorkNeeded), so it reads the one
+// table with SHOW TABLES and SHOW COLUMNS (tableMissingColumns), never
+// INFORMATION_SCHEMA.COLUMNS/TABLES, which Dolt answers by scanning every
+// database on the server, and sends no SHOW COLUMNS to an absent table
+// (be-bv7x).
+func missingWispsLateColumns(ctx context.Context, db DBConn) ([]wispsLateColumn, error) {
+	names := make([]string, len(wispsLateColumns))
+	for i, col := range wispsLateColumns {
+		names[i] = col.name
+	}
+	exists, missing, err := tableMissingColumns(ctx, db, "wisps", names)
+	if err != nil {
+		return nil, fmt.Errorf("checking wisps late columns: %w", err)
+	}
+	if !exists || len(missing) == 0 {
+		return nil, nil
+	}
+	var out []wispsLateColumn
+	for _, col := range wispsLateColumns {
+		if slices.Contains(missing, col.name) {
+			out = append(out, col)
+		}
+	}
+	return out, nil
+}
+
+// wispsLateColumnsMissing reports whether an existing wisps table lacks
+// no_history or started_at (#8392). It is migrationWorkNeeded's last term.
+func wispsLateColumnsMissing(ctx context.Context, db DBConn) (bool, error) {
+	missing, err := missingWispsLateColumns(ctx, db)
+	return len(missing) > 0, err
+}
+
+// healWispsLateColumns is the open-time counterpart of
+// ensureWispsLateColumns for clones whose main cursor is already past 0053,
+// which never run that pre-repair again (#8392): wisps is clone-local, so a
+// clone that pulled a cursor past 0053 keeps whatever wisps shape it had, and
+// every wisp insert or claim fails with Error 1054 on started_at. It adds
+// each missing late column in list order and reports whether it altered
+// anything. No commit is needed: wisps is dolt-ignored.
+func healWispsLateColumns(ctx context.Context, db DBConn) (bool, error) {
+	missing, err := missingWispsLateColumns(ctx, db)
+	if err != nil || len(missing) == 0 {
+		return false, err
+	}
+	names := make([]string, len(missing))
+	for i, col := range missing {
+		names[i] = col.name
+	}
+	// The pass only counts the heal and wisps is ignored, so no commit
+	// records it either: this line is the operator's one trace that the clone
+	// had drifted and that its wisps column order now differs from a fresh
+	// store's.
+	log.Printf("schema: wisps on this clone lacks %s (its schema cursor arrived past 0053); adding (gastownhall/beads#8392)",
+		strings.Join(names, ", "))
+	healed := false
+	for _, col := range missing {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps ADD COLUMN "+col.name+" "+col.definition); err != nil {
+			return healed, fmt.Errorf("healing wisps.%s at open: %w", col.name, err)
+		}
+		healed = true
+	}
+	return healed, nil
 }
 
 // ensureWispDependenciesSplitTargets repairs #4555: a mixed-vintage local

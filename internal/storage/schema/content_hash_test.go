@@ -153,6 +153,8 @@ func TestMigrationWorkNotNeededWhenContentHashColumnsPresent(t *testing.T) {
 	// No backfill pending (custom tables already populated).
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	// wisps carries both late columns (#8392 term).
+	expectWispsShapeProbe(mock, true, "no_history", "started_at")
 
 	needed, err := migrationWorkNeeded(context.Background(), db)
 	if err != nil {
