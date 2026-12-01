@@ -92,6 +92,10 @@ type LifecycleCreateFixture struct {
 	// refusal itself is the shipped bug this contract exists to catch, and it
 	// is proven by the row read.
 	WispExists func(context.Context, string) (bool, error)
+	// SetConfig writes one workspace config key. It is how the status-default
+	// case installs status.custom and status.default. A nil hook means that case
+	// SKIPS.
+	SetConfig func(context.Context, string, string) error
 }
 
 // RunLifecycleCreateRejectsMissingDependencyTargets pins the facade create
@@ -860,4 +864,86 @@ func RunLifecycleCreateAppliesTheDefaultPriority(t *testing.T, ctx context.Conte
 		t.Fatalf("DefaultPriority with priority 3: err = %v, want ErrValidation", err)
 	}
 	assertLifecycleCreateAbsent(t, ctx, fixture, conflict, "after the conflicting priority create")
+}
+
+// RunLifecycleCreateAppliesTheStatusDefault pins the `status.default` config
+// key: a create whose Issue.Status is empty takes that status instead of
+// `open`, a create that names a status keeps it, and a default that is not a
+// built-in or status.custom status refuses the create with ErrValidation and
+// writes nothing.
+//
+// It exists because the rule lives in one place — the shared create body for
+// the two stores, and its own copy in the unit-of-work backend — and each reads
+// the key on its own route. A route that stopped reading it would store `open`
+// for every create and report success. A route that read the key but accepted
+// a bad value would store a status no other command can list.
+//
+// The cases share one database and run in sequence, so the cleanup clears both
+// keys. A default left behind would change the status of every later create.
+func RunLifecycleCreateAppliesTheStatusDefault(t *testing.T, ctx context.Context, fixture LifecycleCreateFixture) {
+	t.Helper()
+	if fixture.SetConfig == nil {
+		t.Skip("this backend cannot write workspace config, so status.default cannot be installed")
+	}
+	t.Cleanup(func() {
+		for _, key := range []string{"status.default", "status.custom"} {
+			if err := fixture.SetConfig(context.WithoutCancel(ctx), key, ""); err != nil {
+				t.Errorf("clear %s: %v", key, err)
+			}
+		}
+	})
+	for key, value := range map[string]string{"status.custom": "parked", "status.default": "parked"} {
+		if err := fixture.SetConfig(ctx, key, value); err != nil {
+			t.Fatalf("SetConfig(%s=%s): %v", key, value, err)
+		}
+	}
+
+	create := func(id string, status types.Status) (publicops.CreateResult, error) {
+		return fixture.Lifecycle.Create(ctx, publicops.CreateRequest{
+			Actor:           "writer",
+			DefaultPriority: true,
+			Issue:           &types.Issue{ID: id, Title: id, Status: status, IssueType: types.TypeTask},
+		})
+	}
+	assertStatus := func(id string, created publicops.CreateResult, want types.Status) {
+		t.Helper()
+		if created.Issue.Status != want {
+			t.Errorf("create %s result status = %q, want %q", id, created.Issue.Status, want)
+		}
+		if got := lifecycleCreateRow(t, ctx, fixture, id).Status; got != want {
+			t.Errorf("stored %s status = %q, want %q", id, got, want)
+		}
+	}
+
+	defaulted := fixture.IssuePrefix + "-stat-default"
+	created, err := create(defaulted, "")
+	if err != nil {
+		t.Fatalf("create %s with an empty status: %v", defaulted, err)
+	}
+	assertStatus(defaulted, created, "parked")
+
+	explicit := fixture.IssuePrefix + "-stat-explicit"
+	created, err = create(explicit, types.StatusInProgress)
+	if err != nil {
+		t.Fatalf("create %s with an explicit status: %v", explicit, err)
+	}
+	assertStatus(explicit, created, types.StatusInProgress)
+
+	if err := fixture.SetConfig(ctx, "status.default", "nonsense"); err != nil {
+		t.Fatalf("SetConfig(status.default=nonsense): %v", err)
+	}
+	invalid := fixture.IssuePrefix + "-stat-invalid"
+	if _, err := create(invalid, ""); !errors.Is(err, storage.ErrValidation) {
+		t.Fatalf("empty status with status.default=nonsense: err = %v, want ErrValidation", err)
+	}
+	assertLifecycleCreateAbsent(t, ctx, fixture, invalid, "after the create refused for an invalid status.default")
+
+	// An explicit status skips the default entirely, so a bad default cannot
+	// block a create that never asked for it.
+	skipped := fixture.IssuePrefix + "-stat-skipped"
+	created, err = create(skipped, types.StatusOpen)
+	if err != nil {
+		t.Fatalf("create %s with an explicit status under an invalid status.default: %v", skipped, err)
+	}
+	assertStatus(skipped, created, types.StatusOpen)
 }

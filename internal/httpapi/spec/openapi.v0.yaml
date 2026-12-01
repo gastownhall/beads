@@ -11480,7 +11480,9 @@ components:
           maxLength: 255
           description: >-
             The status the issue is created in, from this workspace's own
-            configured vocabulary. Absent means the workspace default.
+            configured vocabulary. Absent means `open`. An apply-batch item
+            does not take the workspace's `status.default`, unlike a single
+            create (`CreateIssueRequest.status`).
         priority:
           type: integer
           minimum: 0
@@ -13728,9 +13730,12 @@ components:
           maxLength: 255
           description: >-
             The status the issue is created in, from this workspace's own
-            configured vocabulary. Absent means the workspace's own default,
-            which is `open` today — unlike `issue_type`, the role fills this one
-            in before it validates.
+            configured vocabulary. Absent means the workspace's own default:
+            the `status.default` config value if it is set, else `open`. An
+            invalid `status.default` refuses the create. Unlike `issue_type`,
+            the role fills this one in before it validates. An `issues:apply`
+            create item does not take `status.default`; absent there means
+            `open`.
         priority:
           type: integer
           minimum: 0

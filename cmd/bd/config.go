@@ -93,6 +93,23 @@ Claim Pools:
   that if a taker's lease expires, bd reclaim returns the issue to the
   unassigned pool, not to the pool alias it was dispatched to.
 
+  Default Initial Status:
+    Set status.default to change the status a single-issue 'bd create' gives
+    new issues when nothing else decides it. Precedence: an explicit --status
+    flag, then a --defer-derived 'deferred', then status.default, then the
+    built-in 'open'. The value must be a built-in status or a configured custom
+    status; it is validated when 'bd create' needs it, so an invalid value never
+    blocks a create that --status or --defer already decides.
+
+    Scope: only single-issue 'bd create' in the workspace you run it from.
+    Batch create (--file / --graph), cross-repo creates (--repo and
+    contributor/maintainer auto-routing), and the sibling commands 'bd q',
+    'bd create-form', 'bd batch create', and 'bd todo add' start issues in
+    'open' and do not consult status.default.
+
+    Example:
+      bd config set status.default backlog
+
 Suppressing Doctor Warnings:
   Suppress specific bd doctor warnings by check name slug:
     bd config set doctor.suppress.pending-migrations true
@@ -189,6 +206,12 @@ var configSetCmd = &cobra.Command{
 
 		if strings.HasPrefix(key, "storage-class.") {
 			if err := validateStorageClassConfig(key, value); err != nil {
+				return HandleError("%v", err)
+			}
+		}
+
+		if key == "status.default" {
+			if err := validateStatusDefaultConfig(value, nil); err != nil {
 				return HandleError("%v", err)
 			}
 		}
@@ -1225,6 +1248,20 @@ Examples:
 					return HandleError("%v", err)
 				}
 			}
+			if p.key == "status.default" {
+				// A status.custom in the same batch is the vocabulary the
+				// default will be read against, so check against it.
+				var batchCustom *string
+				for _, other := range pairs {
+					if other.key == "status.custom" {
+						v := other.value
+						batchCustom = &v
+					}
+				}
+				if err := validateStatusDefaultConfig(p.value, batchCustom); err != nil {
+					return HandleError("%v", err)
+				}
+			}
 			// The pre-enable check `bd config set` makes: turning versioned history
 			// on refuses while any issue that participates in history, or any
 			// template, holds a value a version could not record.
@@ -1406,6 +1443,62 @@ func validateStorageClassConfig(key, value string) error {
 		return err
 	}
 	return nil
+}
+
+// validateStatusDefaultConfig refuses a status.default that no create could
+// use: a value that is not a built-in status or a status.custom status. The
+// create role checks again, because status.custom can change after the set;
+// this check catches a typo such as "Draft" where it is made. An empty value
+// unsets the default. If customOverride is not nil, it is a status.custom
+// value set in the same batch and replaces the stored one.
+func validateStatusDefaultConfig(value string, customOverride *string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	var customStatuses []string
+	if customOverride != nil {
+		parsed, err := types.ParseCustomStatusConfig(*customOverride)
+		if err != nil {
+			return fmt.Errorf("invalid status.custom: %w", err)
+		}
+		customStatuses = types.CustomStatusNames(parsed)
+	} else {
+		var err error
+		if customStatuses, err = resolveWorkspaceCustomStatuses(rootCtx); err != nil {
+			return err
+		}
+	}
+	if !types.Status(value).IsValidWithCustom(customStatuses) {
+		return fmt.Errorf("invalid status.default %q (built-in: open, in_progress, blocked, deferred, closed, pinned, hooked; or a status configured via 'bd config set status.custom')", value)
+	}
+	return nil
+}
+
+// resolveWorkspaceCustomStatuses returns the workspace's custom status names
+// in either storage mode, from the store only, as single-issue create reads
+// them.
+func resolveWorkspaceCustomStatuses(ctx context.Context) ([]string, error) {
+	if usesProxiedServer() {
+		uw, err := openProxiedListUOW(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer uw.Close(ctx)
+		detailed, err := uw.ConfigUseCase().GetCustomStatuses(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading custom statuses: %w", err)
+		}
+		return types.CustomStatusNames(detailed), nil
+	}
+	if store == nil {
+		return nil, nil
+	}
+	customStatuses, err := store.GetCustomStatuses(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading custom statuses: %w", err)
+	}
+	return customStatuses, nil
 }
 
 // allRecognizedConfigPrefixes returns the static namespaces plus the prefix of

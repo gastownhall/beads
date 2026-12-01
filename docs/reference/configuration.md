@@ -414,6 +414,7 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 | `custom.*` | User-defined / custom integrations |
 | `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
+| `status.default` | The status a single create starts in when it names none: `bd create` and `POST /v0/beads/issues`. Must be a built-in or `status.custom` status. Unset means `open`. `--status` and a future `--defer` win over it; batch creates, `bd q`, `bd create-form`, `bd todo add` and cross-repo creates still start in `open` |
 | `types.custom` | Comma-separated list of custom issue types |
 | `types.infra` | Infra types routed to the wisps table instead of the versioned issues table |
 | `types.retained` | Issue types whose closed beads only `bd prune`/`bd purge --retain-ids` may delete among the retention commands: plain sweeps, `bd gc`'s decay, `bd admin cleanup` and the stale-closed-issues `bd doctor --fix` keep them. Aliases and case variants of built-in types are matched canonically. `bd mol wisp gc`, the pollution deletes, `bd migrate-personal` and the named deletes do not consult it. A bd that predates the setting ignores it, so upgrade every bd that runs these commands on the workspace (see [Wisps](/workflows/wisps#keeping-key-bearing-types-out-of-plain-sweeps)) |

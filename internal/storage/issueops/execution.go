@@ -33,8 +33,13 @@ func HistoryEntry(provenance, fallback string) string {
 	return fallback
 }
 
-// ExecuteCreate applies a guarded create in tx and reports durable tables changed.
+// ExecuteCreate applies a guarded single create in tx and reports durable
+// tables changed. An empty Issue.Status takes the workspace's status.default.
 func ExecuteCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequest) (publicops.CreateResult, ChangedTables, error) {
+	return executeCreate(ctx, tx, request, true)
+}
+
+func executeCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequest, useDefaultStatus bool) (publicops.CreateResult, ChangedTables, error) {
 	attempt := CloneCreateRequest(request)
 	if err := ValidatePublicCreateRequest(attempt); err != nil {
 		return publicops.CreateResult{}, nil, err
@@ -43,9 +48,18 @@ func ExecuteCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequ
 	if err != nil {
 		return publicops.CreateResult{}, nil, err
 	}
+	// A missing key is "" with a nil error, so any error is a real read
+	// failure and must not degrade to open.
+	var defaultStatus string
+	if useDefaultStatus && attempt.Issue.Status == "" {
+		if defaultStatus, err = GetConfigInTx(ctx, tx, "status.default"); err != nil {
+			return publicops.CreateResult{}, nil, err
+		}
+	}
 	attempt, err = PreparePublicCreateRequest(attempt, PublicCreateContext{
 		IssuePrefix: batch.ConfigPrefix, AllowedPrefixes: batch.AllowedPrefixes,
 		CustomStatuses: batch.CustomStatuses, CustomTypes: batch.CustomTypes,
+		DefaultStatus: defaultStatus,
 	})
 	if err != nil {
 		return publicops.CreateResult{}, nil, err
