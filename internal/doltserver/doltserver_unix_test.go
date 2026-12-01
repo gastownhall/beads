@@ -376,6 +376,8 @@ func TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv(t *testing.T) {
 
 	for _, tc := range []struct{ name, value string }{
 		{"COLUMNS", "20"},
+		{"PS_PERSONALITY", "hpux"},
+		{"CMD_ENV", "hpux"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			t.Setenv(tc.name, tc.value)

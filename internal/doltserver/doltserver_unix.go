@@ -65,8 +65,10 @@ func readDoltProcessPIDs() ([]int, error) {
 
 // psEnvDenylist names the environment variables that make ps truncate the
 // command column. procps-ng ps cuts its last column at an exported COLUMNS
-// even when stdout is a pipe, and BSD ps reads COLUMNS as its width (GH#8663).
-var psEnvDenylist = []string{"COLUMNS"}
+// even when stdout is a pipe, and BSD ps reads COLUMNS as its width.
+// PS_PERSONALITY or CMD_ENV set to hpux makes procps-ng drop the row (or
+// refuse -axo) even under -ww (GH#8663).
+var psEnvDenylist = []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"}
 
 // psEnv returns the caller's environment without psEnvDenylist, for running ps
 // so that its output does not depend on the caller's terminal (GH#8663).
