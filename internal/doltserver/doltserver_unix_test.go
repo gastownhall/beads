@@ -97,6 +97,30 @@ func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
 	}
 }
 
+// The reused-PID cleanup must keep working under a narrow COLUMNS: a live
+// process that is not a dolt sql-server plus a readable process list still
+// means the PID was reused, so IsRunning removes both state files without
+// signaling the process.
+func TestIsRunningRemovesReusedPIDStateUnderNarrowColumns(t *testing.T) {
+	dir := t.TempDir()
+	exited := startStaleServerFiles(t, dir)
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if state.Running {
+		t.Errorf("IsRunning = %+v, want Running=false for a reused PID", state)
+	}
+	expectNotSignaled(t, exited)
+	for _, path := range []string{pidPath(dir), portPath(dir)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed, stat err = %v", filepath.Base(path), err)
+		}
+	}
+}
+
 // startStaleServerFiles writes a pid file naming an unrelated process (a
 // sleep child, as if the PID had been reused) and a port file. The returned
 // channel receives the child's exit.
