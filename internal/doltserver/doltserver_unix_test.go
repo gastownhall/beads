@@ -308,3 +308,93 @@ func TestParseDoltProcessPIDs(t *testing.T) {
 		})
 	}
 }
+
+// startLongCmdlineDoltStandIn starts a shell whose command line reads
+// "<long dir>/dolt -c 'read line' sql-server", so "sql-server" sits far past
+// column 20 of a ps row. The shell blocks on its stdin (a builtin read, never
+// an exec that would replace the command line) until the test ends.
+func startLongCmdlineDoltStandIn(t *testing.T) int {
+	t.Helper()
+	binDir := filepath.Join(t.TempDir(), strings.Repeat("a", 60))
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	doltPath := filepath.Join(binDir, "dolt")
+	if err := os.Symlink("/bin/sh", doltPath); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(doltPath, "-c", "read line", "sql-server")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	return cmd.Process.Pid
+}
+
+// unsetEnvForTest clears name for the rest of the test and restores it after.
+func unsetEnvForTest(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv covers GH#8663:
+// procps ps cuts its last column at an exported COLUMNS even when stdout is a
+// pipe, and PS_PERSONALITY/CMD_ENV=hpux cut it even under -ww. The process
+// list must identify a live dolt sql-server whatever the caller's terminal or
+// ps-personality environment.
+func TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv(t *testing.T) {
+	for _, name := range []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"} {
+		unsetEnvForTest(t, name)
+	}
+	pid := startLongCmdlineDoltStandIn(t)
+
+	// Precondition: with no width or personality variables set the stand-in
+	// is listed, so the subtests below can never pass vacuously.
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("process list unreadable here: %v", err)
+	}
+	if !containsPID(pids, pid) {
+		t.Fatalf("readDoltProcessPIDs() = %v without width env; want it to contain stand-in PID %d", pids, pid)
+	}
+
+	for _, tc := range []struct{ name, value string }{
+		{"COLUMNS", "20"},
+	} {
+		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
+			t.Setenv(tc.name, tc.value)
+			pids, err := readDoltProcessPIDs()
+			if err != nil {
+				t.Fatalf("readDoltProcessPIDs: %v", err)
+			}
+			if !containsPID(pids, pid) {
+				t.Errorf("readDoltProcessPIDs() with %s=%s = %v; want it to contain stand-in PID %d", tc.name, tc.value, pids, pid)
+			}
+		})
+	}
+}
+
+func containsPID(pids []int, pid int) bool {
+	for _, p := range pids {
+		if p == pid {
+			return true
+		}
+	}
+	return false
+}
