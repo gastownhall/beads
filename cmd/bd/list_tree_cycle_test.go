@@ -761,3 +761,39 @@ func TestDisplayPrettyList_AcyclicOutputUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// AC-6: under --deps, a shared subtree's annotation rows print once, beneath
+// its expanded line; the "(shown above)" stub carries none, like the cycle
+// marker. bd-s carries a blocks edge on purpose: parent-child edges never
+// annotate, so without one the assertion would hold vacuously.
+func TestDisplayPrettyListWithDepsMode_SharedSubtreeAnnotatesOnce(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	s := cycleTestIssue("bd-s", "shared", "epic")
+	tt := cycleTestIssue("bd-t", "leaf", "task")
+	x := cycleTestIssue("bd-x", "blocker", "task")
+	deps := parentChildDeps(
+		[2]string{"bd-b", "bd-a"},
+		[2]string{"bd-s", "bd-a"},
+		[2]string{"bd-s", "bd-b"},
+		[2]string{"bd-t", "bd-s"},
+	)
+	deps["bd-s"] = append(deps["bd-s"], &types.Dependency{IssueID: "bd-s", DependsOnID: "bd-x", Type: types.DepBlocks})
+
+	got := renderTreeLines(t, []*types.Issue{a, b, s, tt, x}, deps, "all", false)
+	isRow := func(l string) bool { return strings.Contains(l, depGlyph) && strings.Contains(l, "bd-x") }
+	if n := countLines(got, isRow); n != 1 {
+		t.Fatalf("bd-s's depends-on row must print exactly once, got %d:\n%s", n, strings.Join(got, "\n"))
+	}
+	expanded := slices.Index(got, treeChildLine("│   ", "└── ", s, ""))
+	if expanded < 0 || expanded+1 >= len(got) || !isRow(got[expanded+1]) {
+		t.Fatalf("the depends-on row must sit directly beneath bd-s's expanded line:\n%s", strings.Join(got, "\n"))
+	}
+	stub := slices.IndexFunc(got, endsWithSharedMarker)
+	if stub < 0 || !strings.Contains(got[stub], "bd-s") {
+		t.Fatalf("expected bd-s's (shown above) stub under bd-a:\n%s", strings.Join(got, "\n"))
+	}
+	if stub+1 < len(got) && strings.Contains(got[stub+1], depGlyph) {
+		t.Fatalf("the (shown above) stub must not be followed by annotation rows:\n%s", strings.Join(got, "\n"))
+	}
+}
