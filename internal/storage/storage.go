@@ -824,6 +824,14 @@ type ActiveDatabaseSizer interface {
 	ActiveDatabaseSize(ctx context.Context) (int64, error)
 }
 
+// ChangeTokener reports a token that changes when the store's data changes
+// and stays the same across reads, taken without opening the database
+// engine. An empty token means the instance cannot offer one: the caller must
+// treat the data as possibly changed. StoreChangeToken asks any store.
+type ChangeTokener interface {
+	ChangeToken(ctx context.Context) (string, error)
+}
+
 // ExternalGCLocator supplies the authoritative local working directory for
 // the active database's external garbage-collection tool. Implementations
 // return *ErrUnsupported when this instance cannot authorize that operation.
