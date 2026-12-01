@@ -663,3 +663,69 @@ func TestDisplayPrettyList_TopLevelIsOnePerSourceComponent(t *testing.T) {
 		}
 	}
 }
+
+// AC-4: stacked diamonds no longer multiply the output. Each rung used to
+// double what printed beneath it (a 16-rung cyclic ladder printed past 17 MB);
+// one walk-wide expanded set bounds a rendering by V + E tree lines, cyclic
+// or not.
+func TestDisplayPrettyList_LadderOutputStaysLinear(t *testing.T) {
+	const rungs = 24
+	ladder := func(edges [][2]string, ids []string) ([]*types.Issue, map[string][]*types.Dependency) {
+		issues := make([]*types.Issue, 0, len(ids))
+		for _, id := range ids {
+			issues = append(issues, cycleTestIssue(id, "rung", "epic"))
+		}
+		return issues, parentChildDeps(edges...)
+	}
+	for _, tc := range []struct {
+		name  string
+		build func() ([]*types.Issue, map[string][]*types.Dependency, int)
+	}{
+		{
+			name: "cyclic ladder",
+			build: func() ([]*types.Issue, map[string][]*types.Dependency, int) {
+				ids := []string{"bd-r"}
+				edges := [][2]string{{"bd-x1", "bd-r"}}
+				for i := 1; i <= rungs; i++ {
+					x, y := fmt.Sprintf("bd-x%d", i), fmt.Sprintf("bd-y%d", i)
+					ids = append(ids, x, y)
+					edges = append(edges, [2]string{y, x}, [2]string{x, y})
+					if i < rungs {
+						next := fmt.Sprintf("bd-x%d", i+1)
+						edges = append(edges, [2]string{next, x}, [2]string{next, y})
+					}
+				}
+				issues, deps := ladder(edges, ids)
+				return issues, deps, len(edges)
+			},
+		},
+		{
+			name: "acyclic diamond ladder",
+			build: func() ([]*types.Issue, map[string][]*types.Dependency, int) {
+				ids := []string{"bd-a1"}
+				var edges [][2]string
+				for i := 1; i <= rungs; i++ {
+					a, b, c, next := fmt.Sprintf("bd-a%d", i), fmt.Sprintf("bd-b%d", i), fmt.Sprintf("bd-c%d", i), fmt.Sprintf("bd-a%d", i+1)
+					ids = append(ids, b, c, next)
+					edges = append(edges, [2]string{b, a}, [2]string{c, a}, [2]string{next, b}, [2]string{next, c})
+				}
+				issues, deps := ladder(edges, ids)
+				return issues, deps, len(edges)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues, deps, edges := tc.build()
+			got := renderTreeLines(t, issues, deps, "", false)
+			if bound := len(issues) + edges; len(got) > bound {
+				t.Fatalf("%d tree lines, more than V + E = %d; first lines:\n%s", len(got), bound, strings.Join(got[:min(20, len(got))], "\n"))
+			}
+			for _, issue := range issues {
+				id := issue.ID
+				if !slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, " "+id+" ") }) {
+					t.Fatalf("%s is missing from the tree:\n%s", id, strings.Join(got, "\n"))
+				}
+			}
+		})
+	}
+}
