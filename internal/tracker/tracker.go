@@ -116,6 +116,20 @@ type IdentityKeyer interface {
 	RemoteIdentityKey(issue *TrackerIssue) string
 }
 
+// DescriptionFieldsTracker is implemented by trackers whose remote
+// description carries the bead's acceptance criteria, design and notes
+// (Linear folds them in as sections). A pull of such a tracker compares and
+// writes those three fields as well as the description, after
+// SettleDescriptionFields has reconciled them; other trackers' pulls leave
+// the three fields alone.
+type DescriptionFieldsTracker interface {
+	// SettleDescriptionFields reconciles pulled, the issue converted from the
+	// remote, with existing, the local issue it updates, and reports whether
+	// pulled no longer matches the remote's text (it holds local text the
+	// remote lacks, say), so the push must send it.
+	SettleDescriptionFields(existing, pulled *types.Issue) (keptLocal bool)
+}
+
 // TargetDescriber is implemented by trackers whose ExtractIdentifier
 // addresses refs of one configured target only (GitHub: one repository).
 // DescribeTarget names that target, e.g. "repository acme/repo", for the
