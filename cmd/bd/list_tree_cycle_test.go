@@ -729,3 +729,35 @@ func TestDisplayPrettyList_LadderOutputStaysLinear(t *testing.T) {
 		})
 	}
 }
+
+// AC-5: an acyclic store whose only shared node is a leaf renders exactly as
+// before the walk-wide expanded set: nested roots, a dotted-ID child, a leaf
+// under two parents (in full under both) and a lone root, with neither marker.
+func TestDisplayPrettyList_AcyclicOutputUnchanged(t *testing.T) {
+	p := cycleTestIssue("bd-p", "parent", "epic")
+	q := cycleTestIssue("bd-q", "middle", "epic")
+	l := cycleTestIssue("bd-l", "shared leaf", "task")
+	p1 := cycleTestIssue("bd-p.1", "dotted", "task")
+	z := cycleTestIssue("bd-z", "lone", "bug")
+	z.Priority = 0
+	deps := parentChildDeps(
+		[2]string{"bd-q", "bd-p"},
+		[2]string{"bd-l", "bd-p"},
+		[2]string{"bd-l", "bd-q"},
+	)
+
+	got := renderTreeLines(t, []*types.Issue{l, p1, q, z, p}, deps, "", false)
+	assertTreeLines(t, got, []string{
+		formatPrettyIssueGated(z, nil),
+		formatPrettyIssueGated(p, nil),
+		treeChildLine("", "├── ", l, ""),
+		treeChildLine("", "├── ", p1, ""),
+		treeChildLine("", "└── ", q, ""),
+		treeChildLine("    ", "└── ", l, ""),
+	})
+	for _, line := range got {
+		if strings.Contains(line, wantSharedMarker) {
+			t.Fatalf("acyclic tree carries a marker:\n%s", strings.Join(got, "\n"))
+		}
+	}
+}
