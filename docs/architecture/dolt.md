@@ -566,9 +566,15 @@ transient.
 bead that a live bead still depends on through a `parent-child`, `tracks` or
 `blocks` edge: a closed epic whose child is still open, a closed bead a live
 convoy tracks, a closed blocker of a live bead. Live means any status that
-is not done. No flag turns this off (`--ignore-references` covers citations
-in text only); `bd delete` removes such a bead on purpose. When any are
-held back, `--json` reports the count as `live_dependent_skipped`.
+is not done. Both also keep a closed bead of type `event` while its parent
+is live or is kept this way. `bd set-state` writes one under a bead for each
+state change, as that bead's state record, so a bead whose state changes
+often keeps all of them until it is closed. An event whose parent is closed
+and not kept this way is swept, even when the parent stays for another
+reason (it is pinned, cited, or newer than the cutoff). No flag turns this off
+(`--ignore-references` covers citations in text only); `bd delete` removes
+such a bead on purpose. When any are held back, `--json` reports the count
+as `live_dependent_skipped`.
 
 For full Dolt storage reclaim after deleting many rows, follow
 with `bd flatten`.

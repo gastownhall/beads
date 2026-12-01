@@ -242,6 +242,18 @@ const CapIssuesSweepWispsPlane = "issues.sweep.wispsPlane"
 // before sending the member to a server that may predate it.
 const CapIssuesSweepLiveDependents = "issues.sweep.liveDependents"
 
+// CapIssuesSweepLiveParentEvents is the behavior capability that advertises
+// the second half of SweepRequest.protect_live_dependents: a closed candidate
+// of type event is skipped while the bead it sits under is live, or is itself
+// held by the first half, and is counted in SweepSkips.live_dependent
+// (issueops.SweepRequest.ProtectLiveDependents). It names no request member,
+// so a server that advertises issues.sweep.liveDependents without this token
+// accepts the member and deletes those events. The token is how a client
+// learns which it is talking to: bd's client reads it before sending the
+// member and refuses the sweep against a server without it
+// (wire.CapSweepLiveParentEvents).
+const CapIssuesSweepLiveParentEvents = "issues.sweep.liveParentEvents"
+
 // CapIssuesSweepLimit is the behavior capability that advertises
 // SweepRequest.limit and the paired SweepResult.remaining response member
 // (sweep.go): cap how many beads one sweep deletes, oldest-closed-first
@@ -1214,7 +1226,7 @@ func (r route) specPathOf() string {
 var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapIssuesListSort, CapIssuesCountScope,
 	CapIssuesSweepWispsPlane, CapIssuesSweepLiveDependents, CapIssuesSweepLimit,
-	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
+	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes, CapIssuesSweepLiveParentEvents,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapIssuesCloseAutoCloseMolecule, CapIssuesListSearch,
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,

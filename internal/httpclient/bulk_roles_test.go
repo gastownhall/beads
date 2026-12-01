@@ -240,6 +240,7 @@ func TestSweepResultCarriesEveryWireMember(t *testing.T) {
 func TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem(t *testing.T) {
 	served := &apigen.ContextResponse{Capabilities: []string{
 		wire.CapSweepWispsPlane, wire.CapSweepLiveDependents, wire.CapSweepLimit, wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes,
+		wire.CapSweepLiveParentEvents,
 	}}
 
 	t.Run("wisps-plane tier", func(t *testing.T) {
@@ -363,6 +364,26 @@ func TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability(t *testing.T) {
 			}
 		})
 	}
+
+	// A server from between the two halves of protect_live_dependents takes
+	// the member and still deletes the closed event beads of a live bead, so
+	// the client refuses before the dial rather than send it.
+	t.Run("protect_live_dependents against a server that does not hold event beads", func(t *testing.T) {
+		between := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepLiveDependents}}
+		w := &stubWire{}
+		sweeper, err := New(testTarget(t), w, between).Sweeper()
+		if err != nil {
+			t.Fatalf("Sweeper(): %v", err)
+		}
+		_, err = sweeper.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepDurable, ProtectLiveDependents: true})
+		var unsup *storage.ErrUnsupported
+		if !errors.As(err, &unsup) || unsup.Capability != wire.CapSweepLiveParentEvents {
+			t.Fatalf("Sweep error = %v, want a refusal naming %s", err, wire.CapSweepLiveParentEvents)
+		}
+		if len(w.calls) != 0 {
+			t.Errorf("dialed %v, want none: a pre-dial refusal must never reach the wire", w.calls)
+		}
+	})
 
 	// The converse: a plain ephemeral/durable sweep with neither new boolean
 	// nor a limit dials normally against the same masked server — the gate
