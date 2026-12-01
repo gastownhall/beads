@@ -2,11 +2,13 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // parkedCaptures keeps the pipe ends of every timed-out capture reachable for
@@ -135,9 +137,10 @@ func TestPrintPrettyTree_CycleRendersAncestorOnce(t *testing.T) {
 	}
 }
 
-// A node reachable through two parents is a diamond, not a cycle: it must
-// render under both and carry no marker. This pins the guard to the ancestor
-// path so it cannot drift into a whole-walk visited set.
+// A LEAF reachable through two parents is a diamond, not a cycle: it has
+// nothing to expand, so it renders in full under both and carries no marker.
+// This pins the cycle marker to the ancestor path; only a node with children
+// is stubbed by the walk-wide expanded set (GH#8570).
 func TestPrintPrettyTree_DiamondRendersUnderBothParents(t *testing.T) {
 	a := cycleTestIssue("bd-a", "alpha", "epic")
 	b := cycleTestIssue("bd-b", "beta", "epic")
@@ -278,4 +281,99 @@ func head(s string, n int) string {
 		lines = lines[:n]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// wantSharedMarker is the stub text a revisited non-leaf node ends in. It is
+// spelled out here, not read from the production constant, so a change to the
+// rendered words reddens these tests. treeCycleMarker contains the same words,
+// so tests match it as a line suffix and the cycle marker as its full string.
+const wantSharedMarker = "(shown above)"
+
+// renderTreeLines renders issues through displayPrettyListWithDepsMode and
+// returns the tree lines: everything above the footer's blank line.
+func renderTreeLines(t *testing.T, issues []*types.Issue, allDeps map[string][]*types.Dependency, depsMode string, reverse bool) []string {
+	t.Helper()
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDepsMode(issues, false, allDeps, depsMode, false, false, "", "", reverse, nil)
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+	var tree []string
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			break
+		}
+		tree = append(tree, line)
+	}
+	return tree
+}
+
+// parentChildDeps builds parent-child rows from {child, parent} pairs.
+func parentChildDeps(edges ...[2]string) map[string][]*types.Dependency {
+	deps := make(map[string][]*types.Dependency)
+	for _, e := range edges {
+		deps[e[0]] = append(deps[e[0]], &types.Dependency{IssueID: e[0], DependsOnID: e[1], Type: types.DepParentChild})
+	}
+	return deps
+}
+
+// treeChildLine is the expected line for issue under prefix+connector, with
+// an optional marker rendered the way the walk renders it.
+func treeChildLine(prefix, connector string, issue *types.Issue, marker string) string {
+	line := prefix + connector + formatPrettyIssueGated(issue, nil)
+	if marker != "" {
+		line += " " + ui.RenderMuted(marker)
+	}
+	return line
+}
+
+func assertTreeLines(t *testing.T, got, want []string) {
+	t.Helper()
+	if slices.Equal(got, want) {
+		return
+	}
+	t.Fatalf("tree mismatch\n got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+}
+
+func endsWithSharedMarker(line string) bool {
+	return strings.HasSuffix(line, " "+ui.RenderMuted(wantSharedMarker))
+}
+
+func countLines(lines []string, pred func(string) bool) int {
+	n := 0
+	for _, line := range lines {
+		if pred(line) {
+			n++
+		}
+	}
+	return n
+}
+
+// AC-3: a subtree reached through a second parent is expanded once. The
+// later parent lists it as one full line ending in "(shown above)", the stub
+// bd dep tree prints, with nothing beneath it (GH#8570).
+func TestDisplayPrettyList_SharedSubtreeExpandsOnce(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	s := cycleTestIssue("bd-s", "shared", "epic")
+	tt := cycleTestIssue("bd-t", "leaf", "task")
+	deps := parentChildDeps(
+		[2]string{"bd-b", "bd-a"},
+		[2]string{"bd-s", "bd-a"},
+		[2]string{"bd-s", "bd-b"},
+		[2]string{"bd-t", "bd-s"},
+	)
+
+	got := renderTreeLines(t, []*types.Issue{a, b, s, tt}, deps, "", false)
+	assertTreeLines(t, got, []string{
+		formatPrettyIssueGated(a, nil),
+		treeChildLine("", "├── ", b, ""),
+		treeChildLine("│   ", "└── ", s, ""),
+		treeChildLine("│       ", "└── ", tt, ""),
+		treeChildLine("", "└── ", s, wantSharedMarker),
+	})
+	if n := countLines(got, func(l string) bool { return strings.Contains(l, "bd-t") }); n != 1 {
+		t.Fatalf("bd-t must appear exactly once, got %d:\n%s", n, strings.Join(got, "\n"))
+	}
 }
