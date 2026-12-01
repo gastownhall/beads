@@ -1608,6 +1608,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd list`'s tree now shows every listed issue and stays bounded when
+  stored parent-child edges form a cycle (GH#8570).** A cycle with no listed
+  parent outside it (a mutual pair, a self edge, an epic stored as a child of
+  its own child) had no root, so its members and everything below them were
+  left out while the footer counted them. Such a cycle now prints after the
+  regular roots, as a top-level entry for its first member in the listing
+  order, and the edge that closes it carries the cycle marker. A subtree with
+  children that two parents reach is now expanded once; later parents list
+  it on one line ending in `(shown above)`, as `bd dep tree` does, instead of
+  printing it again under each, which doubled the output at every stacked
+  diamond. A leaf still prints under every parent. `--flat`, `--json` and
+  `--format` output are unchanged.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
