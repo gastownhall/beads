@@ -43,6 +43,9 @@ func TestLifecycleCreateContract(t *testing.T) {
 	t.Run("AppliesTheDefaultPriority", func(t *testing.T) {
 		conformance.RunLifecycleCreateAppliesTheDefaultPriority(t, ctx, fixture)
 	})
+	t.Run("AppliesTheStatusDefault", func(t *testing.T) {
+		conformance.RunLifecycleCreateAppliesTheStatusDefault(t, ctx, fixture)
+	})
 	t.Run("WritesTheGateMembers", func(t *testing.T) {
 		conformance.RunLifecycleCreateWritesTheGateMembers(t, ctx, fixture)
 	})
@@ -70,5 +73,6 @@ func newEmbeddedLifecycleCreateFixture(t *testing.T, te *testEnv, prefix string)
 		// depends on raw SQL.
 		GetIssue:   te.store.GetIssue,
 		WispExists: newEmbeddedContractWispProbe(te),
+		SetConfig:  te.store.SetConfig,
 	}
 }

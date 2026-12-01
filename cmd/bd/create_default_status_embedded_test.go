@@ -19,12 +19,35 @@ func TestEmbeddedCreateDefaultStatus(t *testing.T) {
 
 	bd := buildEmbeddedBD(t)
 	dir, _, _ := bdInit(t, bd, "--prefix", "ds")
-	bdRunOK(t, bd, dir, "config", "set", "status.custom", "backlog")
+	bdRunOK(t, bd, dir, "config", "set", "status.custom", "backlog,parked")
 
 	t.Run("unset_default_is_open", func(t *testing.T) {
 		if got := bdCreate(t, bd, dir, "unset").Status; got != types.StatusOpen {
 			t.Errorf("status = %q, want open", got)
 		}
+	})
+
+	t.Run("config_set_refuses_an_unknown_status", func(t *testing.T) {
+		// Symptom: `bd config set status.default Draft` exited 0 for custom
+		// status `draft`, and every plain `bd create` then failed.
+		for _, value := range []string{"nonsense", "Backlog", "backlog,open"} {
+			out, code := bdRunFailCode(t, bd, dir, "config", "set", "status.default", value)
+			if code == 0 || !strings.Contains(out, "status.default") {
+				t.Errorf("config set status.default %q: exit %d, output %q; want a refusal naming status.default", value, code, out)
+			}
+		}
+		bdRunOK(t, bd, dir, "config", "set", "status.default", "")
+		if got := bdCreate(t, bd, dir, "empty default").Status; got != types.StatusOpen {
+			t.Errorf("empty default: status = %q, want open", got)
+		}
+	})
+
+	t.Run("config_set_many_checks_against_the_batch_vocabulary", func(t *testing.T) {
+		bdRunOK(t, bd, dir, "config", "set-many", "status.custom=backlog,parked,triage", "status.default=triage")
+		if out, code := bdRunFailCode(t, bd, dir, "config", "set-many", "status.custom=backlog,parked", "status.default=triage"); code == 0 || !strings.Contains(out, "status.default") {
+			t.Errorf("set-many dropping the default's status: exit %d, output %q; want a refusal", code, out)
+		}
+		bdRunOK(t, bd, dir, "config", "set-many", "status.custom=backlog,parked", "status.default=")
 	})
 
 	bdRunOK(t, bd, dir, "config", "set", "status.default", "backlog")
@@ -63,7 +86,10 @@ func TestEmbeddedCreateDefaultStatus(t *testing.T) {
 		}
 	})
 
-	bdRunOK(t, bd, dir, "config", "set", "status.default", "nonsense")
+	// The set-time check cannot stop a default going stale: status.custom can
+	// drop the default's status later, so the create checks again.
+	bdRunOK(t, bd, dir, "config", "set", "status.default", "parked")
+	bdRunOK(t, bd, dir, "config", "set", "status.custom", "backlog")
 
 	t.Run("invalid_default_is_rejected", func(t *testing.T) {
 		if out := bdCreateFail(t, bd, dir, "bad default"); !strings.Contains(out, "status.default") {

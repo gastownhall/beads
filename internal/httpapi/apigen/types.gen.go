@@ -568,7 +568,7 @@ type ApplyCreateItem struct {
 	// Sender Who sent this, for the message-shaped rows a plan creates. Stored verbatim and interpreted by nothing on this surface.
 	Sender *string `json:"sender,omitempty"`
 
-	// Status The status the issue is created in, from this workspace's own configured vocabulary. Absent means the workspace default.
+	// Status The status the issue is created in, from this workspace's own configured vocabulary. Absent means `open`. An apply-batch item does not take the workspace's `status.default`, unlike a single create (`CreateIssueRequest.status`).
 	Status *string `json:"status,omitempty"`
 
 	// Timeout The gate's timeout in NANOSECONDS, the encoding `Issue.timeout` reads back. A negative value is a `400` naming this member. Requires the behavior token `issues.create.gates`.
@@ -1370,7 +1370,7 @@ type CreateIssueRequest struct {
 	// Sender Who sent this, for the message-shaped rows an orchestrator creates. Stored verbatim and interpreted by nothing on this surface.
 	Sender *string `json:"sender,omitempty"`
 
-	// Status The status the issue is created in, from this workspace's own configured vocabulary. Absent means the workspace's own default, which is `open` today — unlike `issue_type`, the role fills this one in before it validates.
+	// Status The status the issue is created in, from this workspace's own configured vocabulary. Absent means the workspace's own default: the `status.default` config value if it is set, else `open`. An invalid `status.default` refuses the create. Unlike `issue_type`, the role fills this one in before it validates. An `issues:apply` create item does not take `status.default`; absent there means `open`.
 	Status *string `json:"status,omitempty"`
 
 	// Timeout The gate's timeout in NANOSECONDS, the encoding `Issue.timeout` reads back. A negative value is a `400` naming this member. Requires the behavior token `issues.create.gates`.

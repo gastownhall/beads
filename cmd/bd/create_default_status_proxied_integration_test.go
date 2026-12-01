@@ -15,7 +15,7 @@ func TestProxiedServerCreateDefaultStatus(t *testing.T) {
 
 	bd := buildEmbeddedBD(t)
 	p := newSharedProxiedProject(t, bd, "pds")
-	if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "status.custom", "backlog"); err != nil {
+	if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "status.custom", "backlog,parked"); err != nil {
 		t.Fatalf("config set status.custom: %v\n%s", err, out)
 	}
 	setDefault := func(t *testing.T, value string) {
@@ -40,7 +40,16 @@ func TestProxiedServerCreateDefaultStatus(t *testing.T) {
 		t.Errorf("--dry-run previews the default: status = %q, want backlog", got)
 	}
 
-	setDefault(t, "nonsense")
+	if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "status.default", "nonsense"); err == nil || !strings.Contains(string(out), "status.default") {
+		t.Errorf("config set status.default nonsense: err %v, output %q; want a refusal naming status.default", err, out)
+	}
+
+	// status.custom drops the default's status after the set, so the create
+	// checks again.
+	setDefault(t, "parked")
+	if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "status.custom", "backlog"); err != nil {
+		t.Fatalf("config set status.custom: %v\n%s", err, out)
+	}
 	for _, args := range [][]string{{"bad default"}, {"bad default preview", "--dry-run"}} {
 		if out := bdProxiedCreateFail(t, bd, p.dir, args...); !strings.Contains(out, "status.default") {
 			t.Errorf("bd create %v error = %q, want it to name status.default", args, out)

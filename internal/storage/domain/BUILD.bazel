@@ -39,6 +39,7 @@ go_library(
 go_test(
     name = "domain_test",
     srcs = [
+        "config_load_create_context_test.go",
         "context_published_test.go",
         "context_test.go",
         "infra_types_test.go",
