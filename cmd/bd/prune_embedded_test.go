@@ -156,6 +156,83 @@ func TestEmbeddedPruneSafetyAndScope(t *testing.T) {
 		}
 	})
 
+	// ===== Scope: must NOT delete the state record of a live bead =====
+
+	t.Run("prune_keeps_state_events_of_a_live_bead", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "pe")
+
+		// bd set-state writes a closed event under its subject and a label
+		// beside it. The event points at the subject and nothing points at the
+		// event, so the read of incoming edges never held it.
+		eventOf := func(subject, state string) string {
+			t.Helper()
+			out := bdSetState(t, bd, dir, subject, state, "--reason", "prune test", "--json")
+			start := strings.Index(out, "{")
+			if start < 0 {
+				t.Fatalf("no JSON object in set-state output:\n%s", out)
+			}
+			var result struct {
+				EventID string `json:"event_id"`
+			}
+			if err := json.Unmarshal([]byte(out[start:]), &result); err != nil || result.EventID == "" {
+				t.Fatalf("set-state %s %s: no event_id (err %v) in: %s", subject, state, err, out[start:])
+			}
+			return result.EventID
+		}
+		pruneJSON := func(args ...string) map[string]any {
+			t.Helper()
+			out := bdPrune(t, bd, dir, append([]string{"--json", "--pattern", "pe-*"}, args...)...)
+			start := strings.Index(out, "{")
+			if start < 0 {
+				t.Fatalf("no JSON object in prune output:\n%s", out)
+			}
+			var stats map[string]any
+			if err := json.Unmarshal([]byte(out[start:]), &stats); err != nil {
+				t.Fatalf("parse prune JSON: %v\nraw: %s", err, out[start:])
+			}
+			return stats
+		}
+		count := func(stats map[string]any, key string) int {
+			n, _ := stats[key].(float64)
+			return int(n)
+		}
+
+		live := bdCreate(t, bd, dir, "Live subject")
+		armed := eventOf(live.ID, "launch=embargoed")
+		cleared := eventOf(live.ID, "launch=cleared")
+		done := bdCreate(t, bd, dir, "Closed subject")
+		doneEvent := eventOf(done.ID, "launch=embargoed")
+		bdClose(t, bd, dir, done.ID)
+
+		preview := pruneJSON("--dry-run")
+		if count(preview, "prune_count") != 2 || count(preview, "live_dependent_skipped") != 2 {
+			t.Fatalf("dry run = %v; want prune_count 2 (the closed subject and its event) and live_dependent_skipped 2", preview)
+		}
+		result := pruneJSON("--force")
+		if count(result, "pruned_count") != 2 || count(result, "live_dependent_skipped") != 2 {
+			t.Fatalf("prune = %v; want pruned_count 2 and live_dependent_skipped 2", result)
+		}
+		for _, id := range []string{live.ID, armed, cleared} {
+			if got := bdShow(t, bd, dir, id); got.ID != id {
+				t.Errorf("expected %s to survive prune, got %q", id, got.ID)
+			}
+		}
+		for _, id := range []string{done.ID, doneEvent} {
+			bdShowFail(t, bd, dir, id)
+		}
+
+		// Once the subject closes its events are an ordinary closed bead's
+		// children, and the next prune takes all three.
+		bdClose(t, bd, dir, live.ID)
+		after := pruneJSON("--force")
+		if count(after, "pruned_count") != 3 || count(after, "live_dependent_skipped") != 0 {
+			t.Fatalf("prune after the subject closed = %v; want pruned_count 3 and no live_dependent_skipped", after)
+		}
+		for _, id := range []string{live.ID, armed, cleared} {
+			bdShowFail(t, bd, dir, id)
+		}
+	})
+
 	// ===== Scope: must NOT delete what a live bead still depends on =====
 
 	t.Run("prune_keeps_closed_bead_a_live_bead_depends_on", func(t *testing.T) {

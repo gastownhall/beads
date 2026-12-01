@@ -9219,6 +9219,11 @@ components:
             workspace's types.retained setting names unless the request sets
             `retain_ids`, and answers `skipped.retention_required` — an older
             server deletes those beads without retiring their ids,
+            `issues.sweep.liveParentEvents`, which announces that the same
+            operation, under `protect_live_dependents`, also skips a closed
+            bead of type `event` whose parent is live or is skipped by that
+            same protection — an older server accepts the member and deletes
+            those event beads,
             `issues.batchApply.depAddLineage`, which announces that a
             `dep_add` item on `POST /v0/beads/issues:batchApply` accepts
             `has_spawner` and `thread_id` (see `ApplyDepAddItem`) rather than
@@ -10093,6 +10098,13 @@ components:
             points at. Protection is TRANSITIVE and crosses the ephemeral/durable
             plane boundary. Behind the `issues.sweep.liveDependents` behavior
             token: an older server answers `unknown_parameter` for this name.
+            A closed bead of type `event` is skipped as well while the bead it
+            is a child of is live or is skipped by the rule above (`bd set-state`
+            writes such a bead for each state change), and is counted in
+            `skipped.live_dependent`. That half is behind the
+            `issues.sweep.liveParentEvents` behavior token: a server that
+            advertises `issues.sweep.liveDependents` without it accepts this
+            member and deletes those event beads.
         limit:
           type: integer
           format: int64
