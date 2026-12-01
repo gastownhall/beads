@@ -141,6 +141,12 @@ exports_files(
     visibility = ["//cmd/bd/setup:__pkg__"],
 )
 
+# Codex/ChatGPT agent-plugins marketplace linked from README.md (docsync data).
+exports_files(
+    [".agents/plugins/marketplace.json"],
+    visibility = ["//test/docsync:__pkg__"],
+)
+
 # PR Risk's manifest-sharded tiers' shard scripts and their committed
 # manifests (embedded-Dolt cmd and storage, proxied-server cmd, server-Dolt
 # storage). The variants (//cmd/bd:bd_embedded_test and

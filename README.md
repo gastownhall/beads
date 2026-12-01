@@ -446,6 +446,10 @@ This is useful for:
 - **CI/CD** — isolated task tracking without repo-level side effects
 - **Evaluation/testing** — ephemeral databases in `/tmp`
 
+## 🧩 Agent skills marketplace
+
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) is the Codex/ChatGPT agent-plugins catalog (same schema Codex reads for repo marketplaces). It points at the single [`plugins/beads/`](plugins/beads/) package — the same package Claude Code installs via `.claude-plugin/marketplace.json` and that `bd setup` uses. That package includes the core `beads` skill (hooks + `bd prime`), plus `bd-workflow`, `bd-sync`, and `bd-contribute` for decision guidance; `bd setup` writes only the `beads` skill, and the three additional skills arrive via a plugin install. Prefer CLI + `bd setup` over MCP when a shell is available.
+
 ## 📝 Documentation
 
 * [Documentation site](https://beads.gascity.com/) | [Installing](docs/getting-started/installation.md) | [Sync Concepts](docs/core-concepts/sync-concepts.md) | [Agent Setup](docs/getting-started/ide-setup.md) | [Copilot CLI Setup](docs/integrations/copilot-cli.md) | [Copilot VS Code MCP](docs/integrations/github-copilot.md) | [Articles](ARTICLES.md) | [Sync Branch Mode](docs/reference/protected-branches.md) | [Troubleshooting](docs/reference/troubleshooting.md) | [FAQ](docs/reference/faq.md)
