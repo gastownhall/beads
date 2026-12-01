@@ -457,6 +457,13 @@
     },
     {
       "schema": "ApplyLabelPatch",
+      "member": "remove_prefixes",
+      "type": "array",
+      "required": false,
+      "item_type": "string"
+    },
+    {
+      "schema": "ApplyLabelPatch",
       "member": "replace",
       "type": "array",
       "required": false,
@@ -3458,6 +3465,13 @@
     },
     {
       "schema": "IssuePatchBody",
+      "member": "remove_label_prefixes",
+      "type": "array",
+      "required": false,
+      "item_type": "string"
+    },
+    {
+      "schema": "IssuePatchBody",
       "member": "remove_labels",
       "type": "array",
       "required": false,
@@ -4560,6 +4574,12 @@
     },
     {
       "schema": "ReclaimIssuesRequest",
+      "member": "dry_run",
+      "type": "boolean",
+      "required": false
+    },
+    {
+      "schema": "ReclaimIssuesRequest",
       "member": "exclude_labels",
       "type": "array",
       "required": false,
@@ -4592,6 +4612,12 @@
       "type": "number",
       "format": "double",
       "required": false
+    },
+    {
+      "schema": "ReclaimIssuesResult",
+      "member": "dry_run",
+      "type": "boolean",
+      "required": true
     },
     {
       "schema": "ReclaimIssuesResult",
@@ -7163,6 +7189,7 @@
     "ApplyLabelPatch": "request",
     "ApplyLabelPatch.add[]": "request",
     "ApplyLabelPatch.remove[]": "request",
+    "ApplyLabelPatch.remove_prefixes[]": "request",
     "ApplyLabelPatch.replace[]": "request",
     "ApplyMetadataPatch": "request",
     "ApplyMetadataPatch.set": "request",
@@ -7252,6 +7279,7 @@
     "IssuePatchBody": "request",
     "IssuePatchBody.add_labels[]": "request",
     "IssuePatchBody.labels[]": "request",
+    "IssuePatchBody.remove_label_prefixes[]": "request",
     "IssuePatchBody.remove_labels[]": "request",
     "IssuePatchBody.waiters[]": "request",
     "IssueWithCounts": "response",
