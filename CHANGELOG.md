@@ -1608,6 +1608,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd admin compact --apply` now archives a restorable snapshot.** The
+  agent-driven `--apply --id <id> --summary <file>` path overwrote the issue's
+  text without archiving it first, so `bd restore <id> --apply` refused with
+  "no archived snapshot". It now archives the original before the overwrite,
+  as `--auto` does, so `bd restore <id> --apply` can undo it; if archiving
+  fails, the command stops before changing the issue. A `--force`
+  re-compaction keeps the first snapshot, so restore still brings back the
+  original rather than an earlier summary (#8647, reported by @Gruffuss).
+  The snapshot column (`compaction_snapshots.snapshot_json`) holds 64 KiB
+  until it is widened (#8054), so `--apply`, like `--auto`, now refuses an
+  issue whose title and text come to more than about 64 KiB, `--force`
+  included, and leaves that issue unchanged.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
