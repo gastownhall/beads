@@ -1608,6 +1608,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`TestProxy_HappyPath_Echo` no longer fails when the fake backend counts
+  its echo late** (#8667). The fake counts `BytesOut` after its pipe write
+  returns, so the test could read the counter before the count landed. It now
+  waits for the backend handlers to return first. Test only.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
