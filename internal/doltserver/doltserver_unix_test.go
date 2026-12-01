@@ -389,3 +389,29 @@ func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
 		t.Errorf("port file = %d, want 14567", got)
 	}
 }
+
+// A narrow COLUMNS must not make IsRunning keep state for a PID that the real
+// process list shows is not a dolt sql-server (a reused PID).
+func TestIsRunningRemovesReusedPIDStateUnderNarrowColumns(t *testing.T) {
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not found")
+	}
+	dir := t.TempDir()
+	exited := startStaleServerFiles(t, dir)
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if state.Running {
+		t.Errorf("IsRunning = %+v, want not running for a reused PID", state)
+	}
+	if _, err := os.Stat(pidPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("pid file still present (stat err %v), want removed", err)
+	}
+	if _, err := os.Stat(portPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("port file still present (stat err %v), want removed", err)
+	}
+	expectNotSignaled(t, exited)
+}
