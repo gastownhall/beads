@@ -818,3 +818,32 @@ func TestDisplayPrettyList_RootlessCycleEntryFollowsRequestedOrder(t *testing.T)
 		treeChildLine("    ", "└── ", a, treeCycleMarker),
 	})
 }
+
+// AC-8: real roots print before promoted cycle members, even when a cycle
+// member sorts first, so a subtree both reach is expanded under the root and
+// the cycle lists it as "(shown above)".
+func TestDisplayPrettyList_RootsPrintBeforeRootlessCycles(t *testing.T) {
+	r := cycleTestIssue("bd-r", "root", "epic")
+	s := cycleTestIssue("bd-s", "shared", "epic")
+	tt := cycleTestIssue("bd-t", "leaf", "task")
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	deps := parentChildDeps(
+		[2]string{"bd-s", "bd-r"},
+		[2]string{"bd-t", "bd-s"},
+		[2]string{"bd-a", "bd-b"},
+		[2]string{"bd-b", "bd-a"},
+		[2]string{"bd-s", "bd-b"},
+	)
+
+	got := renderTreeLines(t, []*types.Issue{a, b, r, s, tt}, deps, "", false)
+	assertTreeLines(t, got, []string{
+		formatPrettyIssueGated(r, nil),
+		treeChildLine("", "└── ", s, ""),
+		treeChildLine("    ", "└── ", tt, ""),
+		formatPrettyIssueGated(a, nil),
+		treeChildLine("", "└── ", b, ""),
+		treeChildLine("    ", "├── ", a, treeCycleMarker),
+		treeChildLine("    ", "└── ", s, wantSharedMarker),
+	})
+}
