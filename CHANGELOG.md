@@ -189,6 +189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd gitea`: bidirectional issue sync for Gitea, Forgejo, and Codeberg.**
+  Adds the `internal/gitea` REST v1 tracker adapter and `bd gitea` subcommands
+  (`sync`, `pull`, `push`, `status`, `repos`) supporting Codeberg and
+  self-hosted Gitea/Forgejo instances, with `blocked_by` dependency sync,
+  `endpointtrust` pinning, YAML-only `gitea.token` secret routing, private
+  user-global `gitea.tls_ca` custom CA support, and optional
+  `gitea.closed_state_map.<label>` status mapping (#8142).
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same
