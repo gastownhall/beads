@@ -793,3 +793,89 @@ func TestDisplayPrettyList_TopLevelIsOnePerSourceComponent(t *testing.T) {
 		}
 	}
 }
+
+// ladderIssues builds a ladder of the given rungs. In the cyclic ladder bd-r
+// parents x1, xi and yi are each other's parent, and x(i+1) is a child of
+// both xi and yi. In the acyclic ladder ai parents bi and ci, which are both
+// parents of a(i+1). Both shapes once multiplied the output of every shared
+// rung by the number of rungs above it (GH#8570).
+func ladderIssues(cyclic bool, rungs int) (issues []*types.Issue, allDeps map[string][]*types.Dependency) {
+	allDeps = map[string][]*types.Dependency{}
+	addChild := func(child *types.Issue, parentID string) {
+		allDeps[child.ID] = append(allDeps[child.ID], &types.Dependency{
+			IssueID: child.ID, DependsOnID: parentID, Type: types.DepParentChild,
+		})
+	}
+	if cyclic {
+		r := cycleTestIssue("bd-r", "root", "epic")
+		issues = append(issues, r)
+		var prev [2]*types.Issue // x_i, y_i
+		for i := 1; i <= rungs; i++ {
+			x := cycleTestIssue(fmt.Sprintf("bd-x%d", i), fmt.Sprintf("x ladder %d", i), "task")
+			y := cycleTestIssue(fmt.Sprintf("bd-y%d", i), fmt.Sprintf("y ladder %d", i), "task")
+			issues = append(issues, x, y)
+			if i == 1 {
+				addChild(x, r.ID)
+			} else {
+				addChild(x, prev[0].ID)
+				addChild(x, prev[1].ID)
+			}
+			addChild(x, y.ID)
+			addChild(y, x.ID)
+			prev = [2]*types.Issue{x, y}
+		}
+		return issues, allDeps
+	}
+	for i := 1; i <= rungs; i++ {
+		a := cycleTestIssue(fmt.Sprintf("bd-a%d", i), fmt.Sprintf("a ladder %d", i), "epic")
+		b := cycleTestIssue(fmt.Sprintf("bd-b%d", i), fmt.Sprintf("b ladder %d", i), "task")
+		c := cycleTestIssue(fmt.Sprintf("bd-c%d", i), fmt.Sprintf("c ladder %d", i), "task")
+		issues = append(issues, a, b, c)
+		addChild(b, a.ID)
+		addChild(c, a.ID)
+		if i > 1 {
+			addChild(a, fmt.Sprintf("bd-b%d", i-1))
+			addChild(a, fmt.Sprintf("bd-c%d", i-1))
+		}
+	}
+	return issues, allDeps
+}
+
+// AC-4 (GH#8570): stacked shared trees return within the deadline, list
+// every id, and stay bounded at V + E tree lines.
+func TestDisplayPrettyList_LadderOutputStaysLinear(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cyclic bool
+	}{
+		{name: "cyclic ladder", cyclic: true},
+		{name: "acyclic diamond ladder", cyclic: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues, allDeps := ladderIssues(tc.cyclic, 24)
+			_, childrenMap := buildIssueTreeWithDepsOrdered(issues, allDeps, compareIssuesByPriority)
+			edges := 0
+			for _, children := range childrenMap {
+				edges += len(children)
+			}
+			bound := len(issues) + edges
+
+			out, terminated := captureBoundedStdout(t, func() {
+				displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+			})
+			if !terminated {
+				t.Fatalf("24-rung ladder was not rendered within %v; the output is unbounded; first output:\n%s", captureDeadline, head(out, 20))
+			}
+
+			tree := treeTestLines(t, out)
+			if len(tree) > bound {
+				t.Fatalf("tree must be bounded at V+E lines (%d), got %d:\n%s", bound, len(tree), head(out, 40))
+			}
+			for _, issue := range issues {
+				if !strings.Contains(out, " "+issue.ID+" ") {
+					t.Errorf("%s is missing from the ladder listing although the footer counts it:\n%s", issue.ID, head(out, 20))
+				}
+			}
+		})
+	}
+}
