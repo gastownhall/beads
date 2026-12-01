@@ -308,3 +308,51 @@ func TestParseDoltProcessPIDs(t *testing.T) {
 		})
 	}
 }
+
+// startNarrowColumnsStandIn starts a stand-in dolt sql-server whose ps row
+// names "dolt" and then "sql-server" only past column 140: its script lives
+// under a 140-character directory, so even a single -w (132 columns) cuts the
+// row before "sql-server". It returns the stand-in's PID (GH#8663).
+func startNarrowColumnsStandIn(t *testing.T) int {
+	t.Helper()
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not found")
+	}
+	dir := filepath.Join(t.TempDir(), strings.Repeat("p", 140))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "dolt")
+	if err := os.WriteFile(script, []byte("while :; do sleep 1; done\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("/bin/sh", script, "sql-server")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		<-exited
+	})
+	return child.Process.Pid
+}
+
+// GH#8663: procps-ng ps cuts the command column at $COLUMNS even when writing
+// to a pipe, which hid a live server's "sql-server" from the process list.
+func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
+	pid := startNarrowColumnsStandIn(t)
+	t.Setenv("COLUMNS", "40")
+
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Fatalf("readDoltProcessPIDs error: %v", err)
+	}
+	for _, p := range pids {
+		if p == pid {
+			return
+		}
+	}
+	t.Errorf("readDoltProcessPIDs() = %v under COLUMNS=40, missing live stand-in pid %d", pids, pid)
+}
