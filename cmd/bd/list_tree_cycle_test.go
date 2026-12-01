@@ -797,3 +797,24 @@ func TestDisplayPrettyListWithDepsMode_SharedSubtreeAnnotatesOnce(t *testing.T) 
 		t.Fatalf("the (shown above) stub must not be followed by annotation rows:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// AC-7: the promoted member of a rootless cycle is its first in the requested
+// order, so reversing the order promotes the other member.
+func TestDisplayPrettyList_RootlessCycleEntryFollowsRequestedOrder(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	a.Priority, b.Priority = 2, 1
+	deps := parentChildDeps([2]string{"bd-a", "bd-b"}, [2]string{"bd-b", "bd-a"})
+	issues := []*types.Issue{a, b}
+
+	assertTreeLines(t, renderTreeLines(t, issues, deps, "", false), []string{
+		formatPrettyIssueGated(b, nil),
+		treeChildLine("", "└── ", a, ""),
+		treeChildLine("    ", "└── ", b, treeCycleMarker),
+	})
+	assertTreeLines(t, renderTreeLines(t, issues, deps, "", true), []string{
+		formatPrettyIssueGated(a, nil),
+		treeChildLine("", "└── ", b, ""),
+		treeChildLine("    ", "└── ", a, treeCycleMarker),
+	})
+}
