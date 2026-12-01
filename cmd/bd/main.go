@@ -766,6 +766,20 @@ func loadEnvironment() {
 	}
 }
 
+// checkBeadsDirPermissions warns when the beads directory is open to other
+// users, as config.CheckBeadsDirPermissions does, except when BEADS_DIR names
+// a project root by mistake (GH#7034, beads.ProjectRootNamedAsBeadsDir).
+// Discovery can still route such a root, when it holds a config.yaml of its
+// own, and the directory is then the project itself: it is meant to be
+// readable, and "chmod 700" is wrong advice for it. loadEnvironment's check
+// needs no such exception: it runs only when BEADS_DIR is unset.
+func checkBeadsDirPermissions(beadsDir string) {
+	if _, slip := beads.ProjectRootNamedAsBeadsDir(beadsDir); slip {
+		return
+	}
+	config.CheckBeadsDirPermissions(beadsDir)
+}
+
 var sharedServerEmbeddedMismatchWarned bool
 
 // warnSharedServerEmbeddedMismatch detects the case where shared-server mode
@@ -977,7 +991,7 @@ func prepareSelectedCommandContext(beadsDir string, loadEnv bool) {
 	if err := config.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to reinitialize config for selected beads dir: %v\n", err)
 	}
-	config.CheckBeadsDirPermissions(beadsDir)
+	checkBeadsDirPermissions(beadsDir)
 	if err := loadServerModeFromBeadsDir(beadsDir); err != nil {
 		// Warn, don't fatal: the commands workspace admission exempts,
 		// such as bd version and help, still run. Admission

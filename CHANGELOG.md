@@ -1608,6 +1608,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd prime` and `bd config show` no longer create an empty database**
+  ([#7034](https://github.com/gastownhall/beads/issues/7034)). Both open
+  their store late, to read the memories and the database-stored config
+  keys, and that open created a missing embedded database. In a clone that
+  was not bootstrapped yet (`.beads` holding the tracked `config.yaml` and no
+  database) each left `.beads/embeddeddolt` behind and exited 0, and with
+  `BEADS_DIR` naming the project root of an initialized workspace whose root
+  holds a `config.yaml` of its own, each left an `embeddeddolt` directory in
+  the project root. The open now refuses a workspace that holds no database:
+  `bd prime` prints no memories and `bd config show` lists the keys it can
+  read without a store, both still with exit 0. `bd doctor
+  --check=conventions` and `--check=pollution` take the same open; in a
+  workspace with no database they created one and reported it clean, and now
+  exit 1 with "no beads database found" and name `bd bootstrap` (under the
+  `BEADS_DIR` mistake, the `.beads` directory that was meant instead). A
+  workspace whose `embeddeddolt` directory, or a database's `.dolt`
+  directory, is a symbolic link opens as before. Only a store bd could read
+  and found empty counts as no database: one that is there but cannot be read
+  (left root-owned by `sudo`, or linked to a disk that is not mounted) still
+  fails to open, and `bd prime` still reports it as `beads storage
+  unavailable`. Routed writes take the same check, so they now open a
+  database behind such a link instead of refusing it, and report a target
+  they cannot read as unreadable instead of telling you to run `bd
+  bootstrap` there. Under the same `BEADS_DIR` mistake nearly every command
+  also printed `Warning: <project root> has permissions 0755 (recommended:
+  0700). Run: chmod 700 <project root>`; the permission check now skips a
+  project root named as `BEADS_DIR`.
+
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,

@@ -185,8 +185,9 @@ func runExportCoverageCheck(absPath string, explicitPath bool) error {
 // directory, CREATE DATABASE, remote-migrate gate or schema migration), the
 // store refuses writes, and PersistentPostRunE closes it. An embedded
 // workspace that holds no database yet, a fresh clone say (embeddeddolt/ is
-// gitignored), is refused before any open, on the probe a routed write uses
-// (embeddeddolt.HasRepository, see newExistingDoltStoreFromConfig): a
+// gitignored), is refused before any open, on the adapter's marker check
+// (embeddeddolt.HasRepository, which follows no symbolic link; a routed write
+// asks embeddeddolt.ProbeRepository, see newExistingDoltStoreFromConfig): a
 // created empty database would cover every in-scope ID, and bd bootstrap
 // would then take it for the real one. Metadata the open would refuse, or
 // cannot load, is left to the open to name. It returns the rendered error.

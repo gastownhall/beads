@@ -1015,6 +1015,7 @@ go_test(
         "last_touched_guard_test.go",
         "last_touched_readonly_test.go",
         "last_touched_test.go",
+        "lazy_open_no_database_embedded_test.go",
         "lease_ttl_flag_store_test.go",
         "lease_ttl_flag_test.go",
         "legacy_upgrade_guard_config_yaml_test.go",
