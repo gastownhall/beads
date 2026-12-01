@@ -1608,6 +1608,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd list --tree` keeps the tree bounded and complete on stored
+  parent-child cycles.** A cycle with no listed parent outside it (a mutual
+  pair, a self edge, an N-node loop) has no root, so the tree dropped its
+  members and everything reachable only from them while the footer still
+  counted them; such a component is now listed, one top-level entry per
+  source cycle, its closing edge carrying the cycle marker. The cycle guard
+  was also scoped to the current path, so a subtree reached through a second
+  parent re-rendered in full, and stacked shared subtrees multiplied the
+  output without bound; a node with children is now expanded once and later
+  parents list it as one line ending in `(shown above)`, as `bd dep tree`
+  does, keeping the output at V + E lines. A shared leaf still renders under
+  every parent. `--flat`, `--json` and `--format` are unchanged.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a

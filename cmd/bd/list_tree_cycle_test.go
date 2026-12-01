@@ -1062,3 +1062,54 @@ func TestDisplayPrettyList_RootlessCycleEntryFollowsRequestedOrder(t *testing.T)
 		}
 	}
 }
+
+// AC-8 (GH#8570): the healthy hierarchy prints first, even when a cycle
+// member sorts before the regular root, and the cycle entry follows: a
+// subtree both a root and the cycle reach stays expanded under the root and
+// is a '(shown above)' stub under the cycle.
+func TestDisplayPrettyList_RootsPrintBeforeRootlessCycles(t *testing.T) {
+	r := cycleTestIssue("bd-r", "root", "epic")
+	s := cycleTestIssue("bd-s", "sub", "task")
+	leaf := cycleTestIssue("bd-t", "leaf", "task")
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	issues := []*types.Issue{r, s, leaf, a, b}
+	// bd-r parents bd-s, which parents bd-t; bd-a and bd-b are each other's
+	// parent, and bd-s is also a child of bd-b.
+	allDeps := map[string][]*types.Dependency{
+		"bd-s": {
+			{IssueID: "bd-s", DependsOnID: "bd-r", Type: types.DepParentChild},
+			{IssueID: "bd-s", DependsOnID: "bd-b", Type: types.DepParentChild},
+		},
+		"bd-t": {{IssueID: "bd-t", DependsOnID: "bd-s", Type: types.DepParentChild}},
+		"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+	}
+
+	// bd-a sorts before bd-r, but the rooted tree still prints first.
+	want := []string{
+		formatPrettyIssueGated(r, nil),
+		"└── " + formatPrettyIssueGated(s, nil),
+		"    └── " + formatPrettyIssueGated(leaf, nil),
+		formatPrettyIssueGated(a, nil),
+		"└── " + formatPrettyIssueGated(b, nil),
+		"    ├── " + formatPrettyIssueGated(a, nil) + " " + ui.RenderMuted(treeCycleMarker),
+		"    └── " + formatPrettyIssueGated(s, nil) + " " + ui.RenderMuted(treeSharedMarker),
+	}
+	tree := treeTestLines(t, out)
+	if len(tree) != len(want) {
+		t.Fatalf("expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+	}
+	for i, line := range want {
+		if tree[i] != line {
+			t.Errorf("tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+		}
+	}
+}
