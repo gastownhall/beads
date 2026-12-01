@@ -1608,6 +1608,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A narrow `COLUMNS` no longer makes bd delete a live Dolt server's pid and
+  port files.** The `ps` snapshot bd reads to verify a tracked server ran
+  without `-ww`, and procps-ng cuts the command column at `$COLUMNS` even
+  when writing to a pipe, so under a narrow terminal the row of a live
+  `dolt sql-server` lost `sql-server`. `IsRunning` then took the PID for a
+  reused one, removed both state files, and the next command started a second
+  server, which died on the database lock. The snapshot now passes `-ww`
+  (unlimited width on both procps-ng and BSD/macOS `ps`). (#8663, PR #8668 by
+  kyoto-bonsai)
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a

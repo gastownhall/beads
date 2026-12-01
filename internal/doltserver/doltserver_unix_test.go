@@ -8,12 +8,61 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// startNarrowColumnsStandIn starts a live stand-in whose ps row names dolt
+// and sql-server only far past column 140: /bin/sh runs a "dolt" script from
+// a 140-character directory, so even a single -w (132 columns) would still
+// cut the row before sql-server. It returns the stand-in's PID.
+func startNarrowColumnsStandIn(t *testing.T) int {
+	t.Helper()
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps not found")
+	}
+	dir := filepath.Join(t.TempDir(), strings.Repeat("p", 140))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "dolt")
+	if err := os.WriteFile(script, []byte("while :; do sleep 1; done\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("/bin/sh", script, "sql-server")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		<-exited
+	})
+	return child.Process.Pid
+}
+
+// GH#8663: procps-ng ps cuts the command column at $COLUMNS even when writing
+// to a pipe, so a narrow COLUMNS must not hide a live dolt sql-server whose
+// row names dolt and sql-server only past the cut.
+func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
+	pid := startNarrowColumnsStandIn(t)
+	t.Setenv("COLUMNS", "40")
+
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Membership, not count: a forked sleep can briefly share the parent's
+	// argv, so the row may appear more than once.
+	if !slices.Contains(pids, pid) {
+		t.Errorf("readDoltProcessPIDs() = %v under COLUMNS=40, want the live dolt sql-server PID %d", pids, pid)
+	}
+}
 
 // startStaleServerFiles writes a pid file naming an unrelated process (a
 // sleep child, as if the PID had been reused) and a port file. The returned

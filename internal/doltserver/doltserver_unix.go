@@ -46,9 +46,12 @@ func findPIDOnPort(port int) int {
 // readDoltProcessPIDs returns PIDs of all running dolt sql-server processes.
 // Excludes zombies and defunct processes. An error means the process list
 // could not be read (ps can be refused, e.g. inside a macOS sandbox), which
-// is not the same as there being no dolt processes.
+// is not the same as there being no dolt processes. The -ww flag is load
+// bearing: procps-ng ps cuts the command column at $COLUMNS even when writing
+// to a pipe, and a cut row would make IsRunning take a live server's PID for
+// a reused one and delete its state (GH#8663).
 func readDoltProcessPIDs() ([]int, error) {
-	out, err := exec.Command("ps", "-axo", "pid=,state=,command=").Output()
+	out, err := exec.Command("ps", "-ww", "-axo", "pid=,state=,command=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing processes: %w", err)
 	}
@@ -56,7 +59,7 @@ func readDoltProcessPIDs() ([]int, error) {
 }
 
 // parseDoltProcessPIDs returns matching, non-defunct Dolt server PIDs from a
-// `ps -axo pid=,state=,command=` snapshot. It preserves the source row order.
+// `ps -ww -axo pid=,state=,command=` snapshot. It preserves the source row order.
 func parseDoltProcessPIDs(snapshot []byte) []int {
 	var pids []int
 	for _, line := range strings.Split(string(snapshot), "\n") {
