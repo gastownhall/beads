@@ -57,6 +57,12 @@ type molWriter interface {
 	CloseIssue(ctx context.Context, id, reason, actor string) error
 	DeleteIssue(ctx context.Context, id, actor string) error
 	SetConfig(ctx context.Context, key, value string) error
+	// IssueIDsInUse returns the subset of ids naming an existing row in either
+	// plane (issues or wisps), read inside the writer's transaction. A bond
+	// with --ref mints fixed IDs and CreateIssue upserts, so the bond asks
+	// this before its first write rather than overwriting a live run (GH#8656).
+	// Any read error other than "not found" is returned, never read as free.
+	IssueIDsInUse(ctx context.Context, ids []string) ([]string, error)
 }
 
 type storeMolWriter struct {
@@ -99,6 +105,26 @@ func (w storeMolWriter) GetConfig(ctx context.Context, key string) (string, erro
 		return w.tx.GetConfig(ctx, key)
 	}
 	return w.DoltStorage.GetConfig(ctx, key)
+}
+
+// IssueIDsInUse reads through the transaction, like the writes it guards: no
+// second pool connection, and the snapshot the writes that follow will see.
+// Every transaction's GetIssue reads both planes and returns
+// storage.ErrNotFound only when neither holds the id; a failed read of either
+// plane is an error (the Dolt-server transaction's wisp probe included).
+func (w storeMolWriter) IssueIDsInUse(ctx context.Context, ids []string) ([]string, error) {
+	var taken []string
+	for _, id := range ids {
+		_, err := w.tx.GetIssue(ctx, id)
+		switch {
+		case err == nil:
+			taken = append(taken, id)
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			return nil, fmt.Errorf("checking whether %s exists: %w", id, err)
+		}
+	}
+	return taken, nil
 }
 
 type uowMolReader struct {
@@ -398,6 +424,25 @@ func (w *uowMolWriter) DeleteIssue(ctx context.Context, id, actor string) error 
 		UpdateTextReferences: true,
 	}, actor)
 	return err
+}
+
+// IssueIDsInUse resolves each id through GetIssueOrWisp directly rather than
+// uowMolReader.GetIssue, which replaces storage.ErrNotFound with an unwrapped
+// string: through it "absent" could not be told from a backend error.
+func (w *uowMolWriter) IssueIDsInUse(ctx context.Context, ids []string) ([]string, error) {
+	src := workapi.NewUOWDetailSource(w.uw)
+	var taken []string
+	for _, id := range ids {
+		_, _, err := workapi.GetIssueOrWisp(ctx, src, id)
+		switch {
+		case err == nil:
+			taken = append(taken, id)
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			return nil, fmt.Errorf("checking whether %s exists: %w", id, err)
+		}
+	}
+	return taken, nil
 }
 
 func (w *uowMolWriter) SetConfig(ctx context.Context, key, value string) error {

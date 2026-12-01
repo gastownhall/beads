@@ -274,6 +274,10 @@ bd mol bond mol-worker-arm bd-patrol --ref arm-{{name}} --var name=ace
 # Creates: bd-patrol.arm-ace (and children like bd-patrol.arm-ace.capture)
 ```
 
+A `--ref` names one bonded run: if `<parent>.<ref>` or any ID the bond would
+create already exists, the bond fails and changes nothing; use a new `--ref`
+per run.
+
 ## Advanced Features
 
 ### Bond Points

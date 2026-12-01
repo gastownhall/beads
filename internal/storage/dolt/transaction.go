@@ -14,6 +14,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
@@ -82,10 +83,26 @@ func (t *doltTransaction) markIssuesChanged(writeTable string) {
 // isActiveWisp checks if an ID exists in the wisps table within the transaction.
 // Unlike the store-level isActiveWisp, this queries within the transaction so it
 // sees uncommitted wisps. Handles both -wisp- pattern and explicit-ID ephemerals (GH#2053).
+// A failed probe reads as "not a wisp"; GetIssue calls wispRowExists instead.
 func (t *doltTransaction) isActiveWisp(ctx context.Context, id string) bool {
+	exists, err := t.wispRowExists(ctx, id)
+	return err == nil && exists
+}
+
+// wispRowExists is isActiveWisp's probe with the read error kept. A missing
+// wisps table holds no wisp (sqlbuild.OptionalWispTable); any other error is
+// returned rather than read as "not a wisp".
+func (t *doltTransaction) wispRowExists(ctx context.Context, id string) (bool, error) {
 	var exists int
 	err := t.ignoredTx.QueryRowContext(ctx, "SELECT 1 FROM wisps WHERE id = ? LIMIT 1", id).Scan(&exists)
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	case dberrors.IsNoRows(err), dberrors.IsMissingTable(err, "wisps"):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // CreateIssueImport is the import-friendly issue creation hook.
@@ -644,9 +661,16 @@ func (t *doltTransaction) CreateIssues(ctx context.Context, issues []*types.Issu
 
 // GetIssue retrieves an issue within the transaction.
 // Checks wisps table for active wisps (including explicit-ID ephemerals).
+// storage.ErrNotFound means neither table holds id: a failed wisps probe is
+// returned, as issueops.GetIssueInTx returns it on the embedded stack, so a
+// caller cannot take an unreadable wisp for a free ID (GH#8656).
 func (t *doltTransaction) GetIssue(ctx context.Context, id string) (*types.Issue, error) {
+	isWisp, err := t.wispRowExists(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get issue %s: checking the wisps table: %w", id, err)
+	}
 	table := "issues"
-	if t.isActiveWisp(ctx, id) {
+	if isWisp {
 		table = "wisps"
 	}
 	return scanIssueTxFromTable(ctx, t.txFor(table), table, id)
