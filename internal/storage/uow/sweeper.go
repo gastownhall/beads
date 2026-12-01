@@ -168,6 +168,8 @@ func sweepCandidatesInUOW(ctx context.Context, uw UnitOfWork, req publicops.Swee
 
 // sweepLiveDependentsInUOW returns which of the candidates a live row depends
 // on through a protecting edge, on the unit of work the candidates came off.
+// The walk through dependents that are not live is
+// workapi.SweepLiveDependentClosure.
 //
 // Edges are read from BOTH dependency tables: a wisp's edges live in
 // wisp_dependencies and an issue's in dependencies, and the source of an edge
@@ -182,41 +184,50 @@ func sweepLiveDependentsInUOW(ctx context.Context, uw UnitOfWork, candidates []*
 		ids[i] = issue.ID
 	}
 	edges := domain.DepListFilter{Types: publicops.SweepLiveDependentEdgeTypes, Direction: domain.DepDirectionIn}
-	durable, err := uw.DependencyUseCase().ListByIssueIDs(ctx, ids, edges)
-	if err != nil {
-		return nil, fmt.Errorf("reading dependents for live-dependent protection: %w", err)
-	}
-	wisp, err := uw.DependencyUseCase().ListByWispIDs(ctx, ids, edges)
-	if err != nil && !dberrors.IsTableNotExist(err) {
-		return nil, fmt.Errorf("reading wisp dependents for live-dependent protection: %w", err)
-	}
-	incoming := make(map[string][]*types.Dependency, len(durable.Incoming)+len(wisp.Incoming))
-	for target, deps := range durable.Incoming {
-		incoming[target] = append(incoming[target], deps...)
-	}
-	for target, deps := range wisp.Incoming {
-		incoming[target] = append(incoming[target], deps...)
-	}
-
-	sources := workapi.SweepLiveDependentSources(incoming)
-	if len(sources) == 0 {
-		return nil, nil
-	}
-	custom, err := uw.ConfigUseCase().GetCustomStatuses(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading custom statuses for live-dependent protection: %w", err)
-	}
-	page, err := uw.IssueUseCase().SearchIssues(ctx, "", workapi.BuildSweepLiveDependentScanFilter(sources, custom))
-	if err != nil {
-		return nil, fmt.Errorf("reading dependent statuses for live-dependent protection: %w", err)
-	}
-	live := make(map[string]bool, len(page.Items))
-	for _, issue := range page.Items {
-		if issue != nil {
-			live[issue.ID] = true
-		}
-	}
-	return workapi.SweepLiveDependentTargets(incoming, live), nil
+	// The custom statuses are read once, and only when some candidate has a
+	// dependent whose status must be judged.
+	var custom []types.CustomStatus
+	customRead := false
+	return workapi.SweepLiveDependentClosure(ids,
+		func(targetIDs []string) (map[string][]*types.Dependency, error) {
+			durable, err := uw.DependencyUseCase().ListByIssueIDs(ctx, targetIDs, edges)
+			if err != nil {
+				return nil, fmt.Errorf("reading dependents for live-dependent protection: %w", err)
+			}
+			wisp, err := uw.DependencyUseCase().ListByWispIDs(ctx, targetIDs, edges)
+			if err != nil && !dberrors.IsTableNotExist(err) {
+				return nil, fmt.Errorf("reading wisp dependents for live-dependent protection: %w", err)
+			}
+			incoming := make(map[string][]*types.Dependency, len(durable.Incoming)+len(wisp.Incoming))
+			for target, deps := range durable.Incoming {
+				incoming[target] = append(incoming[target], deps...)
+			}
+			for target, deps := range wisp.Incoming {
+				incoming[target] = append(incoming[target], deps...)
+			}
+			return incoming, nil
+		},
+		func(sourceIDs []string) (map[string]bool, error) {
+			if !customRead {
+				var err error
+				custom, err = uw.ConfigUseCase().GetCustomStatuses(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("reading custom statuses for live-dependent protection: %w", err)
+				}
+				customRead = true
+			}
+			page, err := uw.IssueUseCase().SearchIssues(ctx, "", workapi.BuildSweepLiveDependentScanFilter(sourceIDs, custom))
+			if err != nil {
+				return nil, fmt.Errorf("reading dependent statuses for live-dependent protection: %w", err)
+			}
+			live := make(map[string]bool, len(page.Items))
+			for _, issue := range page.Items {
+				if issue != nil {
+					live[issue.ID] = true
+				}
+			}
+			return live, nil
+		})
 }
 
 // sweepReferencedInUOW returns which of the candidates a not-done row cites,

@@ -952,6 +952,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd serve` up to 1.3.4 does, so against one `bd prune` is refused before
   the request is sent, where it used to run without the protection.
 
+- **`bd prune` and `bd purge` keep a closed bead above a closed bead that
+  still has live work under it.** The protection for a closed bead that a live
+  bead depends on stopped at the first closed bead the sweep had not selected.
+  Take a closed epic, its closed sub-epic and an open bead under the sub-epic:
+  `bd prune --pattern <epic>` deleted the epic and left the sub-epic with no
+  parent, and `--older-than` did the same when the epic closed long ago and
+  the sub-epic closed after the cutoff. The same sweep kept the epic when the
+  sub-epic matched too, so the epic's fate turned on whether a bead between it
+  and the open work happened to be a candidate. The walk now goes through
+  every dependent that is not live, selected or not, along `parent-child`,
+  `tracks` and `blocks` edges, until it finds a live bead or runs out of
+  edges. A closed bead with no live bead anywhere under it is deleted as
+  before. The count is still `live_dependent_skipped`. The cost is one more
+  read of edges and one of statuses for each level of closed beads under the
+  candidates.
+
 - **On macOS, bd no longer reads `~/Library/Application
   Support/bd/config.yaml` or `~/Library/Application Support/beads/PRIME.md`.**
   Probing those paths on every launch could raise a macOS 26 privacy prompt

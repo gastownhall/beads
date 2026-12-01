@@ -166,6 +166,10 @@ func TestServedSweeperLimitTakesTheOldestClosedFirst(t *testing.T) {
 	conformance.RunSweeperLimitTakesTheOldestClosedFirst(t, t.Context(), newServedSweeperFixture(t, "hs18"))
 }
 
+func TestServedSweeperProtectsLiveDependentsThroughRowsNotSwept(t *testing.T) {
+	conformance.RunSweeperProtectsLiveDependentsThroughRowsNotSwept(t, t.Context(), newServedSweeperFixture(t, "hs19"))
+}
+
 // ── Deleter ─────────────────────────────────────────────────────────────────
 
 func newServedDeleterFixture(t *testing.T, prefix string) conformance.DeleterFixture {
