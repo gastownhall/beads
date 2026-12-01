@@ -1003,3 +1003,62 @@ func TestDisplayPrettyListWithDepsMode_SharedSubtreeAnnotatesOnce(t *testing.T) 
 		t.Fatalf("expected exactly one '(shown above)' stub for bd-s, got %d:\n%s", stubs, out)
 	}
 }
+
+// AC-7 (GH#8570): the promoted rootless entry follows the listing's requested
+// order, like any top-level line. Default order lists the P1 member; reversed,
+// the P2 member, and the cycle marker moves with the closing edge.
+func TestDisplayPrettyList_RootlessCycleEntryFollowsRequestedOrder(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	a.Priority = 2
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	b.Priority = 1
+	issues := []*types.Issue{a, b}
+	allDeps := map[string][]*types.Dependency{
+		"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+	}
+
+	render := func(reverse bool) string {
+		out, terminated := captureBoundedStdout(t, func() {
+			displayPrettyListWithDepsMode(issues, false, allDeps, "", false, false, "", "", reverse, nil)
+		})
+		if !terminated {
+			t.Fatalf("bd list tree rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+		}
+		return out
+	}
+
+	// Default: P1 (bd-b) is the entry.
+	out := render(false)
+	want := []string{
+		formatPrettyIssueGated(b, nil),
+		"└── " + formatPrettyIssueGated(a, nil),
+		"    └── " + formatPrettyIssueGated(b, nil) + " " + ui.RenderMuted(treeCycleMarker),
+	}
+	tree := treeTestLines(t, out)
+	if len(tree) != len(want) {
+		t.Fatalf("default order: expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+	}
+	for i, line := range want {
+		if tree[i] != line {
+			t.Errorf("default order, tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+		}
+	}
+
+	// Reversed: P2 (bd-a) is the entry instead.
+	out = render(true)
+	want = []string{
+		formatPrettyIssueGated(a, nil),
+		"└── " + formatPrettyIssueGated(b, nil),
+		"    └── " + formatPrettyIssueGated(a, nil) + " " + ui.RenderMuted(treeCycleMarker),
+	}
+	tree = treeTestLines(t, out)
+	if len(tree) != len(want) {
+		t.Fatalf("reverse order: expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+	}
+	for i, line := range want {
+		if tree[i] != line {
+			t.Errorf("reverse order, tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+		}
+	}
+}
