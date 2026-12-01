@@ -356,3 +356,36 @@ func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
 	}
 	t.Errorf("readDoltProcessPIDs() = %v under COLUMNS=40, missing live stand-in pid %d", pids, pid)
 }
+
+// GH#8663: under a narrow COLUMNS, IsRunning took a live server's PID as
+// reused and removed its pid and port files.
+func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	dir := t.TempDir()
+	pid := startNarrowColumnsStandIn(t)
+	if err := os.WriteFile(pidPath(dir), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePortFile(dir, 14567); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if !state.Running || state.PID != pid || state.Port != 14567 {
+		t.Errorf("IsRunning = %+v, want Running with PID %d and port 14567", state, pid)
+	}
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		t.Errorf("pid file removed: %v", err)
+	} else if got := strings.TrimSpace(string(data)); got != strconv.Itoa(pid) {
+		t.Errorf("pid file = %q, want %d", got, pid)
+	}
+	if got := readPortFile(dir); got != 14567 {
+		t.Errorf("port file = %d, want 14567", got)
+	}
+}
