@@ -64,6 +64,39 @@ func TestReadDoltProcessPIDsIgnoresNarrowColumns(t *testing.T) {
 	}
 }
 
+// GH#8663: with a narrow COLUMNS, IsRunning must not mistake the live server
+// named by the pid file for a reused PID and delete its state: it reports
+// Running and keeps both files with the PID and port they record.
+func TestIsRunningKeepsStateUnderNarrowColumns(t *testing.T) {
+	dir := t.TempDir()
+	pid := startNarrowColumnsStandIn(t)
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	if err := os.WriteFile(pidPath(dir), []byte(strconv.Itoa(pid)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePortFile(dir, 14567); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLUMNS", "40")
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning error: %v", err)
+	}
+	if !state.Running || state.PID != pid || state.Port != 14567 {
+		t.Errorf("IsRunning = %+v, want Running with PID %d and port 14567", state, pid)
+	}
+	if data, err := os.ReadFile(pidPath(dir)); err != nil {
+		t.Errorf("pid file removed: %v", err)
+	} else if got := strings.TrimSpace(string(data)); got != strconv.Itoa(pid) {
+		t.Errorf("pid file = %q, want %d", got, pid)
+	}
+	if got := readPortFile(dir); got != 14567 {
+		t.Errorf("port file = %d, want 14567", got)
+	}
+}
+
 // startStaleServerFiles writes a pid file naming an unrelated process (a
 // sleep child, as if the PID had been reused) and a port file. The returned
 // channel receives the child's exit.
