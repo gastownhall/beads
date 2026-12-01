@@ -370,3 +370,158 @@ func TestDisplayPrettyList_RootlessCycleRendersFromItsFirstMember(t *testing.T) 
 		t.Errorf("the footer must still count the whole listing:\n%s", out)
 	}
 }
+
+// AC-2 (GH#8570): a cycle that hangs below another rootless cycle is not a
+// source component of the listing — its component has a listed parent outside
+// it — so only the outer cycle's compare-first member is promoted, and each
+// cycle still gets exactly one cycle marker. The P0 pair sorts first, so this
+// also pins that the pick follows the component graph, not priority alone.
+func TestDisplayPrettyList_CycleBelowARootlessCycleIsNotAnEntry(t *testing.T) {
+	a1 := cycleTestIssue("bd-a1", "a one", "epic")
+	a1.Priority = 2
+	a2 := cycleTestIssue("bd-a2", "a two", "epic")
+	a2.Priority = 2
+	b1 := cycleTestIssue("bd-b1", "b one", "task")
+	b1.Priority = 0
+	b2 := cycleTestIssue("bd-b2", "b two", "task")
+	b2.Priority = 0
+	issues := []*types.Issue{a1, a2, b1, b2}
+	// a1 <-> a2, b1 <-> b2, and b1 is also a child of a2.
+	allDeps := map[string][]*types.Dependency{
+		"bd-a1": {{IssueID: "bd-a1", DependsOnID: "bd-a2", Type: types.DepParentChild}},
+		"bd-a2": {{IssueID: "bd-a2", DependsOnID: "bd-a1", Type: types.DepParentChild}},
+		"bd-b1": {
+			{IssueID: "bd-b1", DependsOnID: "bd-b2", Type: types.DepParentChild},
+			{IssueID: "bd-b1", DependsOnID: "bd-a2", Type: types.DepParentChild},
+		},
+		"bd-b2": {{IssueID: "bd-b2", DependsOnID: "bd-b1", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+
+	tree := treeTestLines(t, out)
+	// Exactly one top-level entry: bd-a1. Top-level lines carry no child
+	// connectors and no indentation.
+	toplevel := 0
+	for _, line := range tree {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "│") ||
+			strings.HasPrefix(line, "├") || strings.HasPrefix(line, "└") {
+			continue
+		}
+		toplevel++
+		if !strings.Contains(line, "bd-a1") {
+			t.Errorf("unexpected top-level entry:\n%s", line)
+		}
+	}
+	if toplevel != 1 {
+		t.Fatalf("expected exactly one top-level entry (bd-a1), got %d:\n%s", toplevel, out)
+	}
+	// The b cycle renders once, beneath bd-a2: bd-b1 has its full line plus
+	// the marked closing edge beneath bd-b2, and bd-b2 exactly one full line.
+	if n := strings.Count(out, " bd-b1 "); n != 2 {
+		t.Fatalf("bd-b1 must render once in full and once as the cycle marker (2), got %d:\n%s", n, out)
+	}
+	if n := strings.Count(out, " bd-b2 "); n != 1 {
+		t.Fatalf("bd-b2 must render exactly once, got %d:\n%s", n, out)
+	}
+	// One cycle marker per cycle.
+	if n := strings.Count(out, treeCycleMarker); n != 2 {
+		t.Fatalf("expected one cycle marker per cycle (2), got %d:\n%s", n, out)
+	}
+}
+
+// Smallest rootless components: a self edge is a cycle of one, and a dotted
+// fallback child can close a cycle with a stored edge. Each still yields one
+// entry and one cycle marker, and a --parent page whose root and descendant
+// are each other's parent loses no id.
+func TestDisplayPrettyList_RootlessCycleEdgeCases(t *testing.T) {
+	t.Run("self edge", func(t *testing.T) {
+		a := cycleTestIssue("bd-a", "alpha", "epic")
+		issues := []*types.Issue{a}
+		allDeps := map[string][]*types.Dependency{
+			"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		}
+		out, terminated := captureBoundedStdout(t, func() {
+			displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+		})
+		if !terminated {
+			t.Fatalf("rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+		}
+		tree := treeTestLines(t, out)
+		want := []string{
+			formatPrettyIssueGated(a, nil),
+			"└── " + formatPrettyIssueGated(a, nil) + " " + ui.RenderMuted(treeCycleMarker),
+		}
+		if len(tree) != len(want) {
+			t.Fatalf("expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+		}
+		for i, line := range want {
+			if tree[i] != line {
+				t.Errorf("tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+			}
+		}
+	})
+
+	t.Run("dotted child closes the cycle", func(t *testing.T) {
+		x := cycleTestIssue("bd-x", "ex", "epic")
+		x1 := cycleTestIssue("bd-x.1", "ex dot one", "task")
+		issues := []*types.Issue{x, x1}
+		// The stored edge makes bd-x a child of bd-x.1; the dotted fallback
+		// makes bd-x.1 a child of bd-x, closing the cycle.
+		allDeps := map[string][]*types.Dependency{
+			"bd-x": {{IssueID: "bd-x", DependsOnID: "bd-x.1", Type: types.DepParentChild}},
+		}
+		out, terminated := captureBoundedStdout(t, func() {
+			displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+		})
+		if !terminated {
+			t.Fatalf("rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+		}
+		tree := treeTestLines(t, out)
+		// bd-x sorts before bd-x.1, so bd-x is the entry.
+		want := []string{
+			formatPrettyIssueGated(x, nil),
+			"└── " + formatPrettyIssueGated(x1, nil),
+			"    └── " + formatPrettyIssueGated(x, nil) + " " + ui.RenderMuted(treeCycleMarker),
+		}
+		if len(tree) != len(want) {
+			t.Fatalf("expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+		}
+		for i, line := range want {
+			if tree[i] != line {
+				t.Errorf("tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+			}
+		}
+	})
+
+	t.Run("parent page keeps every id", func(t *testing.T) {
+		// --parent bd-p lists bd-p and its descendants; here the "descendant"
+		// bd-d is also bd-p's parent, so the page is itself a rootless pair.
+		p := cycleTestIssue("bd-p", "parent", "epic")
+		d := cycleTestIssue("bd-d", "descendant", "task")
+		issues := []*types.Issue{p, d}
+		allDeps := map[string][]*types.Dependency{
+			"bd-d": {{IssueID: "bd-d", DependsOnID: "bd-p", Type: types.DepParentChild}},
+			"bd-p": {{IssueID: "bd-p", DependsOnID: "bd-d", Type: types.DepParentChild}},
+		}
+		out, terminated := captureBoundedStdout(t, func() {
+			displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+		})
+		if !terminated {
+			t.Fatalf("rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+		}
+		for _, id := range []string{"bd-p", "bd-d"} {
+			if !strings.Contains(out, " "+id+" ") {
+				t.Errorf("%s is missing from the --parent page although the footer counts it:\n%s", id, out)
+			}
+		}
+		if n := strings.Count(out, treeCycleMarker); n != 1 {
+			t.Fatalf("expected exactly one cycle marker, got %d:\n%s", n, out)
+		}
+	})
+}
