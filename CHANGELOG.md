@@ -189,6 +189,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd blocked --id <id>` scopes the blocked listing to the given issues.**
+  `bd blocked` computes the blocked set for the whole database; a caller that
+  only needs the answer for a few issues (a scheduler checking its candidates)
+  now names them with a repeatable `--id`, and only those rows are scanned.
+  Each issue's blockers come from its own dependencies and its parent, so the
+  scoped answer equals the full answer filtered to those ids. Values are exact:
+  an empty value, a padded one, or one carrying a comma is refused (repeat
+  `--id` once per id) rather than falling back to the unscoped list or
+  matching nothing. `bd serve` takes the same repeatable `id` on
+  `GET /v0/beads/blocked`, advertised by the behavior token
+  `blocked.list.ids`; the client refuses an id-scoped request to a server
+  without it rather than returning the unscoped list.
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same

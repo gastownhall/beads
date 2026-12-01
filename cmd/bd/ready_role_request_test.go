@@ -132,14 +132,53 @@ func TestBlockedRequestFromFlagsCarriesRepeatedExactIDs(t *testing.T) {
 	if registered == nil || registered.Value.Type() != "stringArray" {
 		t.Fatalf("blocked --id flag = %v, want a repeatable string-array flag", registered)
 	}
-	cmd := &cobra.Command{}
-	cmd.Flags().StringArray("id", nil, "")
-	if err := cmd.Flags().Parse([]string{"--id", "bd-1", "--id=bd-2"}); err != nil {
-		t.Fatalf("parse flags: %v", err)
+	parse := func(t *testing.T, args ...string) (issueops.BlockedRequest, error) {
+		t.Helper()
+		cmd := &cobra.Command{}
+		cmd.Flags().StringArray("id", nil, "")
+		cmd.Flags().String("parent", "", "")
+		cmd.Flags().StringSlice("label", nil, "")
+		cmd.Flags().StringSlice("label-any", nil, "")
+		cmd.Flags().StringSlice("exclude-label", nil, "")
+		if err := cmd.Flags().Parse(args); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		return blockedRequestFromFlags(cmd)
 	}
-	got := blockedRequestFromFlags(cmd)
+
+	got, err := parse(t, "--id", "bd-1", "--id=bd-2")
+	if err != nil {
+		t.Fatalf("blockedRequestFromFlags: %v", err)
+	}
 	if want := []string{"bd-1", "bd-2"}; !slices.Equal(got.IDs, want) {
 		t.Errorf("blocked request IDs = %v, want %v", got.IDs, want)
+	}
+
+	// No --id at all is the unscoped listing.
+	if got, err := parse(t); err != nil || len(got.IDs) != 0 {
+		t.Errorf("no --id: IDs=%v err=%v, want no ids and no error", got.IDs, err)
+	}
+
+	// Every shape the served route refuses is refused here too: none may fall
+	// back to the unscoped listing or silently match nothing.
+	refused := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"lone_empty", []string{"--id", ""}, "an id value is empty"},
+		{"empty_among_others", []string{"--id", "bd-1", "--id", ""}, "an id value is empty"},
+		{"blank", []string{"--id", "  "}, "an id value is empty"},
+		{"comma", []string{"--id", "bd-1,bd-2"}, "carries a comma"},
+		{"padded", []string{"--id", " bd-1"}, "leading or trailing whitespace"},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parse(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("args %q: IDs=%v err=%v, want an error containing %q", tc.args, got.IDs, err, tc.want)
+			}
+		})
 	}
 }
 
