@@ -549,3 +549,48 @@ func TestEnsureRunningDetailedKeepsLiveServerUnderNarrowColumns(t *testing.T) {
 		t.Errorf("port file changed under COLUMNS=20: %q (err %v); want %q", got, err, wantPort)
 	}
 }
+
+// TestIsRunningRemovesReusedPIDStateUnderRealProcessList pins the GH#2670
+// half of the unchanged contract around GH#8663's fix: a tracked PID that a
+// successfully read, width-complete process list does not show as a dolt
+// sql-server was reused, and IsRunning still removes the state files. The
+// width fix must not loosen the reuse cleanup.
+func TestIsRunningRemovesReusedPIDStateUnderRealProcessList(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	exited := startStaleServerFiles(t, dir)
+
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: the list reads and does not show the sleep stand-in as
+	// a dolt sql-server (no width or personality variables are exported
+	// here, so the reader sees the full list).
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("ps cannot run here (%v), so this test is not evidence", err)
+	}
+	if containsPID(pids, pid) {
+		t.Fatalf("precondition: PID %d must not look like a dolt sql-server in %v", pid, pids)
+	}
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning: %v", err)
+	}
+	if state.Running {
+		t.Errorf("IsRunning = %+v, want Running=false for a reused PID", state)
+	}
+	for _, path := range []string{pidPath(dir), portPath(dir)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed, stat err = %v", filepath.Base(path), err)
+		}
+	}
+	expectNotSignaled(t, exited)
+}
