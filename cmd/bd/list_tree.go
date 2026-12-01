@@ -144,9 +144,9 @@ func compareIssuesByPriority(a, b *types.Issue) int {
 }
 
 // treeCycleMarker is appended to a tree line whose issue is already an
-// ancestor on the current path. It mirrors the "(shown above)" arm of
-// bd dep tree but means something narrower: an ancestor of this very line,
-// not any node the walk happened to print earlier.
+// ancestor on the current path. It mirrors treeSharedMarker but means
+// something narrower: an ancestor of this very line, not any node the walk
+// happened to print earlier.
 //
 // It names the edge class rather than a command to run. childrenMap is built
 // from parent-child edges alone, so every cycle this marker can fire on is a
@@ -158,31 +158,69 @@ func compareIssuesByPriority(a, b *types.Issue) int {
 // produced this line. Cite a command here only once one can see these edges.
 const treeCycleMarker = "(cycle: shown above; parent-child cycle in stored edges)"
 
-// printPrettyTree recursively prints the issue tree.
-// Children use the requested list order. With --deps, dependency order takes
-// precedence and the requested order breaks ties. When dr is set, each node's
-// dependency edges are annotated just beneath it.
-func printPrettyTree(childrenMap map[string][]*types.Issue, parentID string, prefix string, dr *depRender, compare func(a, b *types.Issue) int, gated map[string][]string) {
-	printPrettyTreePath(childrenMap, parentID, prefix, dr, compare, gated, map[string]bool{parentID: true})
+// treeSharedMarker ends the line of a node this rendering already expanded
+// under an earlier parent: the node's own line, its --deps annotations and
+// its children were printed with that first appearance, so only the reference
+// is repeated, as the "(shown above)" arm of bd dep tree does. A leaf never
+// expands, so it keeps a full line under every parent.
+const treeSharedMarker = "(shown above)"
+
+// treeWalk renders one pretty-tree listing. childrenMap comes from stored
+// edges, and a cycle in it (parent-child rows imported without validation, or
+// a build that nested every dependency on an epic, as v1.2.2 did) must not
+// recurse forever (GH#5887). Two sets bound the walk: onPath holds the
+// ancestors of the line being printed — the cycle guard (GH#6553) — and
+// expanded holds every node whose line, annotations and children this
+// rendering has already printed (GH#8570). A node with children is expanded
+// once; a later parent lists it as one full line ending in treeSharedMarker,
+// which keeps the output at V + E lines however the parent edges stack. A
+// leaf renders in full under every parent, and a true ancestor on the path
+// carries treeCycleMarker. Neither marked line descends or repeats --deps
+// annotations: those belong to the node's first, expanded appearance.
+type treeWalk struct {
+	childrenMap map[string][]*types.Issue
+	dr          *depRender
+	compare     func(a, b *types.Issue) int
+	gated       map[string][]string
+	onPath      map[string]bool
+	expanded    map[string]bool
 }
 
-// printPrettyTreePath is printPrettyTree carrying the set of ancestors on the
-// current root-to-node path. childrenMap comes from stored edges, and a cycle
-// in it (parent-child rows imported without validation, or a build that nested
-// every dependency on an epic, as v1.2.2 did) must not recurse forever: the
-// walk allocates until the host swaps (GH#5887). A child already on the path
-// is printed once with a marker and not descended. The set is scoped to the
-// path, not the whole walk, so a node reachable through two parents still
-// renders under both; only a true ancestor counts as a cycle. Like the
-// "(shown above)" arm of bd dep tree, the marked line carries no --deps
-// annotations: they were printed with the node's first appearance.
-func printPrettyTreePath(childrenMap map[string][]*types.Issue, parentID string, prefix string, dr *depRender, compare func(a, b *types.Issue) int, gated map[string][]string, onPath map[string]bool) {
-	children := childrenMap[parentID]
+// newTreeWalk starts a walk with nothing expanded yet.
+func newTreeWalk(childrenMap map[string][]*types.Issue, dr *depRender, compare func(a, b *types.Issue) int, gated map[string][]string) *treeWalk {
+	return &treeWalk{
+		childrenMap: childrenMap,
+		dr:          dr,
+		compare:     compare,
+		gated:       gated,
+		onPath:      make(map[string]bool),
+		expanded:    make(map[string]bool),
+	}
+}
 
-	if dr != nil {
-		children = orderSiblingsByDeps(children, dr.allDeps, compare)
+// printEntry prints one top-level entry: the issue's line, its --deps
+// annotations, then its children. The entry is marked expanded before its
+// children print, so a later parent lists it with treeSharedMarker instead of
+// re-expanding it.
+func (w *treeWalk) printEntry(issue *types.Issue) {
+	fmt.Println(formatPrettyIssueGated(issue, w.gated[issue.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
+	w.dr.annotationsFor(issue.ID, "")
+	w.expanded[issue.ID] = true
+	w.onPath[issue.ID] = true
+	w.printChildren(issue.ID, "")
+	delete(w.onPath, issue.ID)
+}
+
+// printChildren prints the children of parentID beneath prefix. Children use
+// the requested list order; with --deps, dependency order takes precedence
+// and the requested order breaks ties.
+func (w *treeWalk) printChildren(parentID, prefix string) {
+	children := w.childrenMap[parentID]
+
+	if w.dr != nil {
+		children = orderSiblingsByDeps(children, w.dr.allDeps, w.compare)
 	} else {
-		slices.SortFunc(children, compare)
+		slices.SortFunc(children, w.compare)
 	}
 
 	for i, child := range children {
@@ -191,21 +229,44 @@ func printPrettyTreePath(childrenMap map[string][]*types.Issue, parentID string,
 		if isLast {
 			connector = "└── "
 		}
-		if onPath[child.ID] {
-			fmt.Printf("%s%s%s %s\n", prefix, connector, formatPrettyIssueGated(child, gated[child.ID]), ui.RenderMuted(treeCycleMarker)) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
+		if w.onPath[child.ID] {
+			// A true ancestor of this line: the cycle guard, unchanged.
+			fmt.Printf("%s%s%s %s\n", prefix, connector, formatPrettyIssueGated(child, w.gated[child.ID]), ui.RenderMuted(treeCycleMarker)) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
 			continue
 		}
-		fmt.Printf("%s%s%s\n", prefix, connector, formatPrettyIssueGated(child, gated[child.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
+		if w.expanded[child.ID] && len(w.childrenMap[child.ID]) > 0 {
+			// Already expanded under an earlier parent: one stub line, no
+			// annotations, no descent.
+			fmt.Printf("%s%s%s %s\n", prefix, connector, formatPrettyIssueGated(child, w.gated[child.ID]), ui.RenderMuted(treeSharedMarker)) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
+			continue
+		}
+		fmt.Printf("%s%s%s\n", prefix, connector, formatPrettyIssueGated(child, w.gated[child.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
 
 		extension := "│   "
 		if isLast {
 			extension = "    "
 		}
-		dr.annotationsFor(child.ID, prefix+extension)
-		onPath[child.ID] = true
-		printPrettyTreePath(childrenMap, child.ID, prefix+extension, dr, compare, gated, onPath)
-		delete(onPath, child.ID)
+		w.dr.annotationsFor(child.ID, prefix+extension)
+		w.expanded[child.ID] = true
+		w.onPath[child.ID] = true
+		w.printChildren(child.ID, prefix+extension)
+		delete(w.onPath, child.ID)
 	}
+}
+
+// printPrettyTree prints the subtree under parentID, used by tests to render
+// one tree in isolation: a fresh walk seeded with parentID already printed
+// (on the path and expanded) so a self edge or mutual pair terminates.
+func printPrettyTree(childrenMap map[string][]*types.Issue, parentID string, prefix string, dr *depRender, compare func(a, b *types.Issue) int, gated map[string][]string) {
+	w := &treeWalk{
+		childrenMap: childrenMap,
+		dr:          dr,
+		compare:     compare,
+		gated:       gated,
+		onPath:      map[string]bool{parentID: true},
+		expanded:    map[string]bool{parentID: true},
+	}
+	w.printChildren(parentID, prefix)
 }
 
 // rootlessCycleEntries returns one top-level entry for each part of the
@@ -404,17 +465,16 @@ func displayPrettyListWithDepsMode(issues []*types.Issue, showHeader bool, allDe
 		entries = orderSiblingsByDeps(entries, allDeps, compare)
 	}
 
+	// One walk spans the whole rendering (GH#8570): the regular roots first,
+	// then one top-level entry per part of the listing no root reaches. The
+	// shared expanded set bounds the output at V + E lines however the parent
+	// edges stack.
+	w := newTreeWalk(childrenMap, dr, compare, gated)
 	for _, issue := range roots {
-		fmt.Println(formatPrettyIssueGated(issue, gated[issue.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
-		dr.annotationsFor(issue.ID, "")
-		printPrettyTree(childrenMap, issue.ID, "", dr, compare, gated)
+		w.printEntry(issue)
 	}
-	// Parts of the listing no root reaches (GH#8570): the rootless cycles print
-	// after the healthy hierarchy, one top-level entry per source component.
 	for _, issue := range entries {
-		fmt.Println(formatPrettyIssueGated(issue, gated[issue.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
-		dr.annotationsFor(issue.ID, "")
-		printPrettyTree(childrenMap, issue.ID, "", dr, compare, gated)
+		w.printEntry(issue)
 	}
 
 	// Summary — counts describe the shown page; never label a truncated page "Total".

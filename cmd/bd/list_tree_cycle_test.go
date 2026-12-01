@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,9 +139,10 @@ func TestPrintPrettyTree_CycleRendersAncestorOnce(t *testing.T) {
 	}
 }
 
-// A node reachable through two parents is a diamond, not a cycle: it must
-// render under both and carry no marker. This pins the guard to the ancestor
-// path so it cannot drift into a whole-walk visited set.
+// A shared leaf reachable through two parents is a diamond, not a cycle: it
+// renders in full under both and carries no marker. Only a true ancestor on
+// the path carries the cycle marker; a shared non-leaf is stubbed with
+// treeSharedMarker instead (TestDisplayPrettyList_SharedSubtreeExpandsOnce).
 func TestPrintPrettyTree_DiamondRendersUnderBothParents(t *testing.T) {
 	a := cycleTestIssue("bd-a", "alpha", "epic")
 	b := cycleTestIssue("bd-b", "beta", "epic")
@@ -159,6 +163,9 @@ func TestPrintPrettyTree_DiamondRendersUnderBothParents(t *testing.T) {
 	}
 	if strings.Contains(out, treeCycleMarker) {
 		t.Fatalf("diamond wrongly reported as a cycle:\n%s", out)
+	}
+	if strings.Contains(out, treeSharedMarker) {
+		t.Fatalf("a shared leaf is not a stub — it must render in full under both parents:\n%s", out)
 	}
 	_ = a
 }
@@ -524,4 +531,265 @@ func TestDisplayPrettyList_RootlessCycleEdgeCases(t *testing.T) {
 			t.Fatalf("expected exactly one cycle marker, got %d:\n%s", n, out)
 		}
 	})
+}
+
+// AC-3 (GH#8570): a shared non-leaf subtree is expanded once, under the first
+// parent in the listing's order; every later parent lists it as one stub line
+// ending in treeSharedMarker, with nothing beneath it. A shared leaf keeps
+// its full line under every parent.
+func TestDisplayPrettyList_SharedSubtreeExpandsOnce(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	s := cycleTestIssue("bd-s", "shared", "task")
+	leaf := cycleTestIssue("bd-t", "leaf", "task")
+	issues := []*types.Issue{a, b, s, leaf}
+	// bd-a parents bd-b and bd-s; bd-b also parents bd-s; bd-s parents bd-t.
+	allDeps := map[string][]*types.Dependency{
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		"bd-s": {
+			{IssueID: "bd-s", DependsOnID: "bd-a", Type: types.DepParentChild},
+			{IssueID: "bd-s", DependsOnID: "bd-b", Type: types.DepParentChild},
+		},
+		"bd-t": {{IssueID: "bd-t", DependsOnID: "bd-s", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+
+	tree := treeTestLines(t, out)
+	want := []string{
+		formatPrettyIssueGated(a, nil),
+		"├── " + formatPrettyIssueGated(b, nil),
+		"│   └── " + formatPrettyIssueGated(s, nil),
+		"│       └── " + formatPrettyIssueGated(leaf, nil),
+		"└── " + formatPrettyIssueGated(s, nil) + " " + ui.RenderMuted(treeSharedMarker),
+	}
+	if len(tree) != len(want) {
+		t.Fatalf("expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+	}
+	for i, line := range want {
+		if tree[i] != line {
+			t.Errorf("tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+		}
+	}
+	if n := strings.Count(out, " bd-t "); n != 1 {
+		t.Fatalf("bd-t must appear exactly once, got %d:\n%s", n, out)
+	}
+}
+
+// describeTreeTestEdges renders a dependency fixture's parent-child rows for
+// failure messages.
+func describeTreeTestEdges(deps map[string][]*types.Dependency) string {
+	var rows []string
+	for child, list := range deps {
+		for _, dep := range list {
+			rows = append(rows, child+" child-of "+dep.DependsOnID)
+		}
+	}
+	slices.Sort(rows)
+	return strings.Join(rows, "\n")
+}
+
+// Over random graphs (fixed seed): the top-level lines are exactly the
+// parentless issues followed by the compare-first member of every other
+// source component of the parent-child graph, each group in compare order;
+// every id is listed; the tree has one line per top-level entry plus one per
+// edge; and no issue with children carries more than one unmarked line.
+// The oracle is independent of the renderer: it is a Tarjan SCC pass over the
+// edges the fixture generated.
+func TestDisplayPrettyList_TopLevelIsOnePerSourceComponent(t *testing.T) {
+	rng := rand.New(rand.NewPCG(8570, 1))
+	for iter := 0; iter < 500; iter++ {
+		n := 1 + rng.IntN(7)
+		issues := make([]*types.Issue, n)
+		for i := range issues {
+			issue := cycleTestIssue(fmt.Sprintf("bd-g%d", i), fmt.Sprintf("gen %d", i), "task")
+			issue.Priority = rng.IntN(3)
+			issues[i] = issue
+		}
+		allDeps := map[string][]*types.Dependency{}
+		edgeCount := rng.IntN(2*n + 2)
+		for k := 0; k < edgeCount; k++ {
+			child := issues[rng.IntN(n)]
+			parent := issues[rng.IntN(n)] // self edges are allowed on purpose
+			allDeps[child.ID] = append(allDeps[child.ID], &types.Dependency{
+				IssueID:     child.ID,
+				DependsOnID: parent.ID,
+				Type:        types.DepParentChild,
+			})
+		}
+		reverse := rng.IntN(2) == 1
+		compare := compareIssuesForTree("", reverse)
+
+		out, terminated := captureBoundedStdout(t, func() {
+			displayPrettyListWithDepsMode(issues, false, allDeps, "", false, false, "", "", reverse, nil)
+		})
+		if !terminated {
+			t.Fatalf("iter %d: rendering did not return within %v; edges:\n%s", iter, captureDeadline, describeTreeTestEdges(allDeps))
+		}
+		tree := treeTestLines(t, out)
+
+		// Deduped parent -> children adjacency over the generated edges.
+		adj := map[string][]string{}
+		edgeSeen := map[string]bool{}
+		edges := 0
+		for _, list := range allDeps {
+			for _, dep := range list {
+				key := dep.DependsOnID + ":" + dep.IssueID
+				if edgeSeen[key] {
+					continue
+				}
+				edgeSeen[key] = true
+				adj[dep.DependsOnID] = append(adj[dep.DependsOnID], dep.IssueID)
+				edges++
+			}
+		}
+
+		// Tarjan SCC over the whole listed graph.
+		byID := make(map[string]*types.Issue, n)
+		seen := make(map[string]bool, n)
+		idx := make(map[string]int, n)
+		low := make(map[string]int, n)
+		onStack := make(map[string]bool, n)
+		comp := make(map[string]int, n)
+		var stack []string
+		var comps [][]string
+		next := 0
+		var strongconnect func(v string)
+		strongconnect = func(v string) {
+			seen[v] = true
+			idx[v], low[v] = next, next
+			next++
+			stack = append(stack, v)
+			onStack[v] = true
+			for _, w := range adj[v] {
+				if !seen[w] {
+					strongconnect(w)
+					low[v] = min(low[v], low[w])
+				} else if onStack[w] {
+					low[v] = min(low[v], idx[w])
+				}
+			}
+			if low[v] == idx[v] {
+				var c []string
+				for {
+					w := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					onStack[w] = false
+					comp[w] = len(comps)
+					c = append(c, w)
+					if w == v {
+						break
+					}
+				}
+				comps = append(comps, c)
+			}
+		}
+		for _, issue := range issues {
+			byID[issue.ID] = issue
+			if !seen[issue.ID] {
+				strongconnect(issue.ID)
+			}
+		}
+
+		// A component is a condensation source when no member has a parent in
+		// another component. Singleton components without a self edge are the
+		// real roots; every other source component promotes one entry.
+		externalParent := make([]bool, len(comps))
+		selfEdge := map[string]bool{}
+		for p, cs := range adj {
+			for _, c := range cs {
+				if comp[p] != comp[c] {
+					externalParent[comp[c]] = true
+				}
+				if p == c {
+					selfEdge[p] = true
+				}
+			}
+		}
+		var wantRoots, wantEntries []*types.Issue
+		for ci, c := range comps {
+			if externalParent[ci] {
+				continue
+			}
+			if len(c) == 1 && !selfEdge[c[0]] {
+				wantRoots = append(wantRoots, byID[c[0]])
+				continue
+			}
+			members := make([]*types.Issue, len(c))
+			for i, id := range c {
+				members[i] = byID[id]
+			}
+			slices.SortFunc(members, compare)
+			wantEntries = append(wantEntries, members[0])
+		}
+		slices.SortFunc(wantRoots, compare)
+		slices.SortFunc(wantEntries, compare)
+		wantTopLevel := 0
+		// Top-level lines carry no indentation and no child connector.
+		for _, line := range tree {
+			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "│") ||
+				strings.HasPrefix(line, "├") || strings.HasPrefix(line, "└") {
+				continue
+			}
+			wantTopLevel++
+		}
+		expected := len(wantRoots) + len(wantEntries)
+		if wantTopLevel != expected {
+			t.Fatalf("iter %d: expected %d top-level lines (%d roots + %d entries), got %d:\n%s\nedges:\n%s",
+				iter, expected, len(wantRoots), len(wantEntries), wantTopLevel, out, describeTreeTestEdges(allDeps))
+		}
+		// The top-level lines, in order, are the roots then the entries.
+		ordered := make([]*types.Issue, 0, expected)
+		ordered = append(ordered, wantRoots...)
+		ordered = append(ordered, wantEntries...)
+		toplevel := make([]string, 0, expected)
+		for _, line := range tree {
+			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "│") ||
+				strings.HasPrefix(line, "├") || strings.HasPrefix(line, "└") {
+				continue
+			}
+			toplevel = append(toplevel, line)
+		}
+		for i, issue := range ordered {
+			if i >= len(toplevel) || toplevel[i] != formatPrettyIssueGated(issue, nil) {
+				t.Errorf("iter %d: top-level line %d is %q, want %s:\n%s\nedges:\n%s",
+					iter, i, toplevel[i], issue.ID, out, describeTreeTestEdges(allDeps))
+			}
+		}
+
+		// Every listed id appears somewhere in the tree.
+		for _, issue := range issues {
+			if !strings.Contains(out, " "+issue.ID+" ") {
+				t.Errorf("iter %d: %s is missing although the footer counts it:\n%s\nedges:\n%s", iter, issue.ID, out, describeTreeTestEdges(allDeps))
+			}
+		}
+		// The walk is bounded: one line per top-level entry plus one per edge.
+		if len(tree) != expected+edges {
+			t.Errorf("iter %d: expected exactly %d tree lines (%d top-level + %d edges), got %d:\n%s\nedges:\n%s",
+				iter, expected+edges, expected, edges, len(tree), out, describeTreeTestEdges(allDeps))
+		}
+		// Each issue with children has exactly one unmarked line (its
+		// expansion); every other appearance is a stub or the cycle marker.
+		for _, issue := range issues {
+			if len(adj[issue.ID]) == 0 {
+				continue
+			}
+			unmarked := 0
+			for _, line := range tree {
+				if strings.Contains(line, " "+issue.ID+" ") &&
+					!strings.Contains(line, treeCycleMarker) && !strings.Contains(line, treeSharedMarker) {
+					unmarked++
+				}
+			}
+			if unmarked != 1 {
+				t.Errorf("iter %d: %s has children and must carry exactly one unmarked line, got %d:\n%s\nedges:\n%s",
+					iter, issue.ID, unmarked, out, describeTreeTestEdges(allDeps))
+			}
+		}
+	}
 }
