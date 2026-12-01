@@ -130,8 +130,8 @@ func fallbackRef(gt *Issue) string {
 	if gt.HTMLURL != "" {
 		return gt.HTMLURL
 	}
-	if gt.Repository != nil && gt.Repository.FullName != "" {
-		return fmt.Sprintf("gitea:%s#%d", gt.Repository.FullName, gt.Number)
+	if full := gt.Repository.FullNameOrParts(); full != "" {
+		return fmt.Sprintf("gitea:%s#%d", full, gt.Number)
 	}
 	return fmt.Sprintf("gitea:%d", gt.Number)
 }
@@ -202,24 +202,33 @@ func GiteaIssueToBeads(gt *Issue, config *MappingConfig) *IssueConversion {
 		}
 	}
 
+	fromRepoFullName := gt.Repository.FullNameOrParts()
 	deps := make([]DependencyInfo, 0, len(gt.BlockedBy))
 	for i := range gt.BlockedBy {
 		dep := &gt.BlockedBy[i]
-		if dep.Number <= 0 || dep.Number == gt.Number {
+		if dep.Number <= 0 {
 			continue
 		}
 		var depRepoID int64
 		if dep.Repository != nil {
 			depRepoID = dep.Repository.ID
 		}
+		toRepoFullName := dep.Repository.FullNameOrParts()
+		sameRepo := (repoID > 0 && depRepoID > 0 && repoID == depRepoID) ||
+			(repoID == 0 && depRepoID == 0 && strings.EqualFold(fromRepoFullName, toRepoFullName))
+		if dep.Number == gt.Number && sameRepo {
+			continue
+		}
 		deps = append(deps, DependencyInfo{
-			FromNumber: gt.Number,
-			ToNumber:   dep.Number,
-			FromRepoID: repoID,
-			ToRepoID:   depRepoID,
-			FromRef:    extRef,
-			ToRef:      fallbackRef(dep),
-			Type:       string(types.DepBlocks),
+			FromNumber:       gt.Number,
+			ToNumber:         dep.Number,
+			FromRepoID:       repoID,
+			ToRepoID:         depRepoID,
+			FromRepoFullName: fromRepoFullName,
+			ToRepoFullName:   toRepoFullName,
+			FromRef:          extRef,
+			ToRef:            fallbackRef(dep),
+			Type:             string(types.DepBlocks),
 		})
 	}
 
@@ -229,12 +238,13 @@ func GiteaIssueToBeads(gt *Issue, config *MappingConfig) *IssueConversion {
 	}
 }
 
-func shouldCloseRemote(issue *types.Issue, config *MappingConfig) bool {
-	if issue == nil {
+// preservesRemoteState reports whether issue's non-closed status and labels match
+// a configured ClosedStateMap override. For these issues, push omits "state"
+// from PATCH requests so an issue pulled from closed stays closed while an open
+// remote issue with the same label and status stays open.
+func preservesRemoteState(issue *types.Issue, config *MappingConfig) bool {
+	if issue == nil || issue.Status == types.StatusClosed {
 		return false
-	}
-	if issue.Status == types.StatusClosed {
-		return true
 	}
 	if config == nil || len(config.ClosedStateMap) == 0 {
 		return false
@@ -248,21 +258,12 @@ func shouldCloseRemote(issue *types.Issue, config *MappingConfig) bool {
 	return false
 }
 
-func desiredGiteaState(issue *types.Issue, config *MappingConfig) string {
-	if shouldCloseRemote(issue, config) {
-		return "closed"
-	}
-	return "open"
-}
-
 // BeadsIssueToGiteaFields converts a beads Issue to Gitea/Forgejo API fields.
 func BeadsIssueToGiteaFields(issue *types.Issue, config *MappingConfig) map[string]interface{} {
 	fields := map[string]interface{}{
 		"title": issue.Title,
 		"body":  issue.Description,
 	}
-
-	closeRemote := shouldCloseRemote(issue, config)
 
 	var labels []string
 	if issue.IssueType != "" {
@@ -271,15 +272,13 @@ func BeadsIssueToGiteaFields(issue *types.Issue, config *MappingConfig) map[stri
 	if priorityLabel := priorityToLabel(issue.Priority); priorityLabel != "" {
 		labels = append(labels, "priority::"+priorityLabel)
 	}
-	if !closeRemote {
-		switch issue.Status {
-		case types.StatusInProgress:
-			labels = append(labels, "status::in_progress")
-		case types.StatusBlocked:
-			labels = append(labels, "status::blocked")
-		case types.StatusDeferred:
-			labels = append(labels, "status::deferred")
-		}
+	switch issue.Status {
+	case types.StatusInProgress:
+		labels = append(labels, "status::in_progress")
+	case types.StatusBlocked:
+		labels = append(labels, "status::blocked")
+	case types.StatusDeferred:
+		labels = append(labels, "status::deferred")
 	}
 	labels = append(labels, issue.Labels...)
 	if labels == nil {
@@ -287,9 +286,9 @@ func BeadsIssueToGiteaFields(issue *types.Issue, config *MappingConfig) map[stri
 	}
 	fields["labels"] = labels
 
-	if closeRemote {
+	if issue.Status == types.StatusClosed {
 		fields["state"] = "closed"
-	} else {
+	} else if !preservesRemoteState(issue, config) {
 		fields["state"] = "open"
 	}
 
@@ -308,9 +307,14 @@ func PushFieldsEqual(local *types.Issue, remote *Issue, config *MappingConfig) b
 		return false
 	}
 
-	desiredState := desiredGiteaState(local, config)
-	if !strings.EqualFold(desiredState, remote.State) {
-		return false
+	if !preservesRemoteState(local, config) {
+		desiredState := "open"
+		if local.Status == types.StatusClosed {
+			desiredState = "closed"
+		}
+		if !strings.EqualFold(desiredState, remote.State) {
+			return false
+		}
 	}
 
 	desiredLabels, _ := BeadsIssueToGiteaFields(local, config)["labels"].([]string)
@@ -324,7 +328,14 @@ func PushContentHash(local *types.Issue, config *MappingConfig) string {
 	if local == nil {
 		return ""
 	}
-	desiredState := desiredGiteaState(local, config)
+	desiredState := ""
+	if !preservesRemoteState(local, config) {
+		if local.Status == types.StatusClosed {
+			desiredState = "closed"
+		} else {
+			desiredState = "open"
+		}
+	}
 	desiredLabels, _ := BeadsIssueToGiteaFields(local, config)["labels"].([]string)
 	sortedLabels := append([]string(nil), desiredLabels...)
 	slices.Sort(sortedLabels)

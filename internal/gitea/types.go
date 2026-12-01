@@ -110,6 +110,22 @@ type RepositoryMeta struct {
 	FullName string `json:"full_name"`
 }
 
+// FullNameOrParts returns FullName when set, or Owner/Name when both are present.
+func (r *RepositoryMeta) FullNameOrParts() string {
+	if r == nil {
+		return ""
+	}
+	if full := strings.TrimSpace(r.FullName); full != "" {
+		return full
+	}
+	owner := strings.TrimSpace(r.Owner)
+	name := strings.TrimSpace(r.Name)
+	if owner != "" && name != "" {
+		return owner + "/" + name
+	}
+	return ""
+}
+
 // Label represents a Gitea / Forgejo label.
 type Label struct {
 	ID          int64  `json:"id"`
@@ -176,13 +192,15 @@ type IssueConversion struct {
 
 // DependencyInfo represents a dependency to be created after issue import.
 type DependencyInfo struct {
-	FromNumber int
-	ToNumber   int
-	FromRepoID int64
-	ToRepoID   int64
-	FromRef    string
-	ToRef      string
-	Type       string
+	FromNumber       int
+	ToNumber         int
+	FromRepoID       int64
+	ToRepoID         int64
+	FromRepoFullName string
+	ToRepoFullName   string
+	FromRef          string
+	ToRef            string
+	Type             string
 }
 
 // parseLabelPrefix splits a label into prefix and value.

@@ -113,37 +113,43 @@ func TestClosedStateMapOverride(t *testing.T) {
 		t.Fatalf("overridden non-closed issue failed ValidateWithCustom: %v", err)
 	}
 
-	// Pushing the mapped bead back must keep remote state closed without adding status::deferred.
+	// Pushing the mapped bead back must omit "state" so closed issues stay closed
+	// and open issues carrying the same label+status stay open.
 	fields := BeadsIssueToGiteaFields(conv.Issue, cfg)
-	if fields["state"] != "closed" {
-		t.Errorf("BeadsIssueToGiteaFields state = %v, want closed", fields["state"])
+	if state, exists := fields["state"]; exists {
+		t.Errorf("BeadsIssueToGiteaFields set state=%v for closed_state_map pair, want omitted", state)
 	}
 	pushedLabels, _ := fields["labels"].([]string)
+	foundMappedStatusLabel := false
 	for _, l := range pushedLabels {
 		if l == "status::deferred" {
-			t.Errorf("BeadsIssueToGiteaFields unexpectedly included status::deferred in %v", pushedLabels)
+			foundMappedStatusLabel = true
 		}
 	}
-	remoteMatched := &Issue{
+	if !foundMappedStatusLabel {
+		t.Errorf("BeadsIssueToGiteaFields missing status::deferred in %v", pushedLabels)
+	}
+	remoteClosed := &Issue{
 		Title: conv.Issue.Title,
 		Body:  conv.Issue.Description,
 		State: "closed",
 		Labels: []Label{
 			{Name: "type::task"},
 			{Name: "priority::medium"},
+			{Name: "status::deferred"},
 			{Name: "wontfix"},
 		},
 	}
-	if !PushFieldsEqual(conv.Issue, remoteMatched, cfg) {
-		t.Fatal("PushFieldsEqual = false for closed_state_map round-trip")
+	if !PushFieldsEqual(conv.Issue, remoteClosed, cfg) {
+		t.Fatal("PushFieldsEqual = false for closed remote with closed_state_map pair")
 	}
-	remoteOpen := *remoteMatched
+	remoteOpen := *remoteClosed
 	remoteOpen.State = "open"
-	if PushFieldsEqual(conv.Issue, &remoteOpen, cfg) {
-		t.Fatal("PushFieldsEqual = true when remote was reopened")
+	if !PushFieldsEqual(conv.Issue, &remoteOpen, cfg) {
+		t.Fatal("PushFieldsEqual = false for open remote with closed_state_map pair (state comparison must be skipped)")
 	}
 	if PushContentHash(conv.Issue, cfg) == PushContentHash(conv.Issue, DefaultMappingConfig()) {
-		t.Fatal("PushContentHash did not distinguish closed_state_map state")
+		t.Fatal("PushContentHash did not distinguish closed_state_map state preservation")
 	}
 
 	// Reopening the bead locally must push state=open even while wontfix remains.
@@ -151,6 +157,19 @@ func TestClosedStateMapOverride(t *testing.T) {
 	reopened.Status = types.StatusOpen
 	if got := BeadsIssueToGiteaFields(&reopened, cfg)["state"]; got != "open" {
 		t.Errorf("reopened bead state = %v, want open", got)
+	}
+	if PushContentHash(&reopened, cfg) == PushContentHash(conv.Issue, cfg) {
+		t.Fatal("PushContentHash did not change when mapped bead was reopened")
+	}
+
+	// Closing the bead locally must push state=closed.
+	closedLocally := *conv.Issue
+	closedLocally.Status = types.StatusClosed
+	if got := BeadsIssueToGiteaFields(&closedLocally, cfg)["state"]; got != "closed" {
+		t.Errorf("closed bead state = %v, want closed", got)
+	}
+	if PushContentHash(&closedLocally, cfg) == PushContentHash(conv.Issue, cfg) {
+		t.Fatal("PushContentHash did not change when mapped bead was closed")
 	}
 
 	// A deferred bead without the mapped label stays open with status::deferred.

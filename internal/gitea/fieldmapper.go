@@ -92,13 +92,13 @@ func (m *giteaFieldMapper) IssueToBeads(ti *tracker.TrackerIssue) *tracker.Issue
 	for _, d := range conv.Dependencies {
 		fromID := d.FromRef
 		if m.tracker != nil {
-			fromID = m.tracker.canonicalRef(fromID, d.FromNumber)
+			fromID = m.tracker.canonicalDependencyRef(fromID, d.FromRepoID, d.FromRepoFullName, d.FromNumber)
 		} else if fromID == "" {
 			fromID = fmt.Sprintf("gitea:%d", d.FromNumber)
 		}
 		toID := d.ToRef
 		if m.tracker != nil {
-			toID = m.tracker.canonicalRef(toID, d.ToNumber)
+			toID = m.tracker.canonicalDependencyRef(toID, d.ToRepoID, d.ToRepoFullName, d.ToNumber)
 		} else if toID == "" {
 			toID = fmt.Sprintf("gitea:%d", d.ToNumber)
 		}

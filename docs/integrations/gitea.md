@@ -110,7 +110,7 @@ By default, remote `closed` issues map to beads status `closed`. To map specific
 bd config set gitea.closed_state_map.wontfix deferred
 ```
 
-When a closed remote issue maps to a non-closed beads status via `gitea.closed_state_map.<label>`, `closed_at` is cleared on import so the bead remains valid, and subsequent pushes keep the remote issue `closed` while that label and mapped status remain paired.
+When a closed remote issue maps to a non-closed beads status via `gitea.closed_state_map.<label>`, `closed_at` is cleared on import so the bead remains valid, and subsequent pushes omit `state` from updates while that label and mapped status remain paired (keeping an imported `closed` issue `closed` without closing an `open` issue carrying the same label and status; new local issues are created `open`).
 
 ## Sync Flags
 

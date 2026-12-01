@@ -189,6 +189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd gitea`: bidirectional issue sync for Gitea, Forgejo, and Codeberg.**
+  Adds the `internal/gitea` REST v1 tracker adapter and `bd gitea` subcommands
+  (`sync`, `pull`, `push`, `status`, `repos`) supporting Codeberg and
+  self-hosted Gitea/Forgejo instances, with `blocked_by` dependency sync,
+  `endpointtrust` pinning, YAML-only `gitea.token` secret routing, private
+  user-global `gitea.tls_ca` custom CA support, and optional
+  `gitea.closed_state_map.<label>` status mapping (#8142).
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
