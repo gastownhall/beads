@@ -935,3 +935,71 @@ func TestDisplayPrettyList_AcyclicOutputUnchanged(t *testing.T) {
 		t.Fatalf("acyclic output is not byte-identical to base:\n got:\n%q\nwant:\n%q", out, want)
 	}
 }
+
+// AC-6 (GH#8570): with --deps all, the annotation row of a node that is
+// expanded once and stubbed under its later parent prints exactly once —
+// directly beneath its expanded line — and no annotation follows the
+// '(shown above)' stub.
+func TestDisplayPrettyListWithDepsMode_SharedSubtreeAnnotatesOnce(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	s := cycleTestIssue("bd-s", "shared", "task")
+	x := cycleTestIssue("bd-x", "blockee", "task")
+	leaf := cycleTestIssue("bd-t", "leaf", "task")
+	issues := []*types.Issue{a, b, s, x, leaf}
+	// AC-3's store plus a blocks edge from bd-s to the listed bd-x.
+	allDeps := map[string][]*types.Dependency{
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		"bd-s": {
+			{IssueID: "bd-s", DependsOnID: "bd-a", Type: types.DepParentChild},
+			{IssueID: "bd-s", DependsOnID: "bd-b", Type: types.DepParentChild},
+			{IssueID: "bd-s", DependsOnID: "bd-x", Type: types.DepBlocks},
+		},
+		"bd-t": {{IssueID: "bd-t", DependsOnID: "bd-s", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDepsMode(issues, false, allDeps, "all", false, false, "", "", false, nil)
+	})
+	if !terminated {
+		t.Fatalf("bd list tree --deps rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+	}
+
+	tree := treeTestLines(t, out)
+	// The annotation row for bd-s -> bd-x: depGlyph line naming bd-x (the
+	// legend's Deps row names no issue).
+	annotations := 0
+	annotationAt := -1
+	for i, line := range tree {
+		if strings.Contains(line, depGlyph) && strings.Contains(line, "bd-x ") {
+			annotations++
+			annotationAt = i
+		}
+	}
+	if annotations != 1 {
+		t.Fatalf("bd-s's depends-on row must render exactly once, got %d:\n%s", annotations, out)
+	}
+	// It sits directly beneath the expanded bd-s line.
+	if annotationAt <= 0 || !strings.Contains(tree[annotationAt-1], " bd-s ") ||
+		strings.Contains(tree[annotationAt-1], treeSharedMarker) {
+		t.Fatalf("the annotation row must follow the expanded bd-s line directly:\n%s", out)
+	}
+	// The stub carries no annotations: the next tree line after it is bd-x's
+	// top-level line, not an annotation.
+	stubs := 0
+	for i, line := range tree {
+		if !strings.Contains(line, " bd-s ") || !strings.Contains(line, treeSharedMarker) {
+			continue
+		}
+		stubs++
+		if i+1 < len(tree) && strings.Contains(tree[i+1], depGlyph) {
+			t.Fatalf("no annotation row may follow the '(shown above)' stub:\n%s", out)
+		}
+		if !strings.HasPrefix(line, "└── ") {
+			t.Fatalf("the stub is one full line ending in the marker:\n%s", out)
+		}
+	}
+	if stubs != 1 {
+		t.Fatalf("expected exactly one '(shown above)' stub for bd-s, got %d:\n%s", stubs, out)
+	}
+}
