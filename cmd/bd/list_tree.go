@@ -208,6 +208,93 @@ func printPrettyTreePath(childrenMap map[string][]*types.Issue, parentID string,
 	}
 }
 
+// rootlessCycleEntries returns one top-level entry for each part of the
+// listing that no root reaches: a parent-child cycle (or self edge) whose
+// members are all each other's children, plus everything reachable only from
+// them. buildIssueTreeWithDepsOrdered marks every member of such a component
+// isChild, so the component has no root and the plain root loop would drop it
+// from the tree while listFooterLine still counts it (GH#8570).
+//
+// The pick is the component's compare-first member, independent of map or
+// traversal order. Reachability from the roots first marks everything the
+// listing already shows; a DFS over the unreached issues, starting trees in
+// compare order, records Kosaraju finish times; scanning those in decreasing
+// order visits the unreached condensation sources first, and each still
+// unreached node it finds is the DFS-tree root its component's compare-first
+// member became. One entry per component keeps the invariant the real roots
+// have: no top-level entry reaches another. On an acyclic store nothing is
+// unreached and this returns nil after one O(V+E) pass.
+func rootlessCycleEntries(issues []*types.Issue, roots []*types.Issue, childrenMap map[string][]*types.Issue, compare func(a, b *types.Issue) int) []*types.Issue {
+	// Everything the roots reach is listed. A child of a reached node is
+	// reached too, so an unreached issue has no reached parent: the
+	// unreached subgraph's in-edges all come from unreached nodes.
+	reached := make(map[string]bool, len(issues))
+	var reach func(id string)
+	reach = func(id string) {
+		if reached[id] {
+			return
+		}
+		reached[id] = true
+		for _, child := range childrenMap[id] {
+			reach(child.ID)
+		}
+	}
+	for _, root := range roots {
+		reach(root.ID)
+	}
+
+	var unreached []*types.Issue
+	for _, issue := range issues {
+		if !reached[issue.ID] {
+			unreached = append(unreached, issue)
+		}
+	}
+	if len(unreached) == 0 {
+		return nil
+	}
+
+	// Kosaraju's first pass over the unreached subgraph, DFS trees started in
+	// the listing's compare order.
+	slices.SortFunc(unreached, compare)
+	byID := make(map[string]*types.Issue, len(unreached))
+	for _, issue := range unreached {
+		byID[issue.ID] = issue
+	}
+	var finished []string
+	visited := make(map[string]bool, len(unreached))
+	var dfs func(id string)
+	dfs = func(id string) {
+		if visited[id] {
+			return
+		}
+		visited[id] = true
+		for _, child := range childrenMap[id] {
+			if !reached[child.ID] {
+				dfs(child.ID)
+			}
+		}
+		finished = append(finished, id)
+	}
+	for _, issue := range unreached {
+		dfs(issue.ID)
+	}
+
+	// Decreasing finish time visits components in condensation order, sources
+	// first: each node that is still unreached is a source component's
+	// compare-first member and becomes that component's top-level entry.
+	var entries []*types.Issue
+	for i := len(finished) - 1; i >= 0; i-- {
+		id := finished[i]
+		if reached[id] {
+			continue
+		}
+		entries = append(entries, byID[id])
+		reach(id)
+	}
+	slices.SortFunc(entries, compare)
+	return entries
+}
+
 // displayPrettyList displays issues in pretty tree format (GH#654)
 // Uses buildIssueTree which only supports dotted ID hierarchy
 // There is no --ready arm behind this one: it is the plain tree, so the
@@ -304,6 +391,7 @@ func displayPrettyListWithDepsMode(issues []*types.Issue, showHeader bool, allDe
 
 	compare := compareIssuesForTree(sortBy, reverse)
 	roots, childrenMap := buildIssueTreeWithDepsOrdered(issues, allDeps, compare)
+	entries := rootlessCycleEntries(issues, roots, childrenMap, compare)
 
 	var dr *depRender
 	if depsMode != "" {
@@ -313,9 +401,17 @@ func displayPrettyListWithDepsMode(issues []*types.Issue, showHeader bool, allDe
 		}
 		dr = &depRender{mode: depsMode, allDeps: allDeps, inView: inView}
 		roots = orderSiblingsByDeps(roots, allDeps, compare)
+		entries = orderSiblingsByDeps(entries, allDeps, compare)
 	}
 
 	for _, issue := range roots {
+		fmt.Println(formatPrettyIssueGated(issue, gated[issue.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
+		dr.annotationsFor(issue.ID, "")
+		printPrettyTree(childrenMap, issue.ID, "", dr, compare, gated)
+	}
+	// Parts of the listing no root reaches (GH#8570): the rootless cycles print
+	// after the healthy hierarchy, one top-level entry per source component.
+	for _, issue := range entries {
 		fmt.Println(formatPrettyIssueGated(issue, gated[issue.ID])) //nolint:forbidigo // Pretty-tree output is outside the --format contract.
 		dr.annotationsFor(issue.ID, "")
 		printPrettyTree(childrenMap, issue.ID, "", dr, compare, gated)

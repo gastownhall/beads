@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // parkedCaptures keeps the pipe ends of every timed-out capture reachable for
@@ -278,4 +279,94 @@ func head(s string, n int) string {
 		lines = lines[:n]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// treeTestLines returns the rendered tree of a captured listing: every line
+// above the blank line that precedes the footer's rule.
+func treeTestLines(t *testing.T, out string) []string {
+	t.Helper()
+	rule := strings.Repeat("-", 80)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for i, line := range lines {
+		if line != rule {
+			continue
+		}
+		tree := lines[:i]
+		if len(tree) > 0 && tree[len(tree)-1] == "" {
+			tree = tree[:len(tree)-1]
+		}
+		return tree
+	}
+	t.Fatalf("no footer rule in captured listing:\n%s", out)
+	return nil
+}
+
+// A parent-child cycle with no outside parent (a <-> b) has no root. Every
+// listed issue must still appear in the tree: the footer counts all of them,
+// so silently dropping the cycle members and their subtree misreports the
+// listing (GH#8570).
+func TestDisplayPrettyList_RootlessParentChildCycleListsEveryIssue(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	c := cycleTestIssue("bd-c", "gamma", "task")
+	issues := []*types.Issue{a, b, c}
+	allDeps := map[string][]*types.Dependency{
+		"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		"bd-c": {{IssueID: "bd-c", DependsOnID: "bd-b", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+	for _, id := range []string{"bd-a", "bd-b", "bd-c"} {
+		if !strings.Contains(out, id) {
+			t.Errorf("%s is missing from the tree although the footer counts it:\n%s", id, out)
+		}
+	}
+}
+
+// AC-1 (GH#8570): a rootless cycle is listed from its compare-first member,
+// as a regular hierarchy: that member is promoted to a top-level entry, the
+// rest of the cycle renders beneath it, and the edge that closes the cycle
+// carries the cycle marker. The footer is unchanged.
+func TestDisplayPrettyList_RootlessCycleRendersFromItsFirstMember(t *testing.T) {
+	a := cycleTestIssue("bd-a", "alpha", "epic")
+	b := cycleTestIssue("bd-b", "beta", "epic")
+	c := cycleTestIssue("bd-c", "gamma", "task")
+	issues := []*types.Issue{a, b, c}
+	allDeps := map[string][]*types.Dependency{
+		"bd-a": {{IssueID: "bd-a", DependsOnID: "bd-b", Type: types.DepParentChild}},
+		"bd-b": {{IssueID: "bd-b", DependsOnID: "bd-a", Type: types.DepParentChild}},
+		"bd-c": {{IssueID: "bd-c", DependsOnID: "bd-b", Type: types.DepParentChild}},
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v; first output:\n%s", captureDeadline, head(out, 20))
+	}
+
+	tree := treeTestLines(t, out)
+	want := []string{
+		formatPrettyIssueGated(a, nil),
+		"└── " + formatPrettyIssueGated(b, nil),
+		"    ├── " + formatPrettyIssueGated(a, nil) + " " + ui.RenderMuted(treeCycleMarker),
+		"    └── " + formatPrettyIssueGated(c, nil),
+	}
+	if len(tree) != len(want) {
+		t.Fatalf("expected exactly %d tree lines, got %d:\n%s", len(want), len(tree), out)
+	}
+	for i, line := range want {
+		if tree[i] != line {
+			t.Errorf("tree line %d mismatch:\n got: %q\nwant: %q", i, tree[i], line)
+		}
+	}
+	if !strings.Contains(out, "Total: 3 issues (3 open, 0 in progress)") {
+		t.Errorf("the footer must still count the whole listing:\n%s", out)
+	}
 }
