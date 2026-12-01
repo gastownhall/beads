@@ -310,6 +310,39 @@ func TestReadDoltProcessPIDsUnderNarrowColumns(t *testing.T) {
 	}
 }
 
+// TestReadDoltProcessPIDsIgnoresPersonalityEnv covers the personality half
+// of GH#8663: PS_PERSONALITY (procps) and CMD_ENV select ps output
+// personalities (hpux) whose row format has no command column at all, so a
+// live dolt sql-server disappears from a list that was read successfully
+// even at unlimited width. The reader must not inherit the caller's
+// ps-personality environment.
+func TestReadDoltProcessPIDsIgnoresPersonalityEnv(t *testing.T) {
+	pid := startDoltStandin(t)
+
+	// Precondition, without personality variables: the stand-in is listed.
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("ps cannot run here (%v), so this test is not evidence", err)
+	}
+	if !containsPID(pids, pid) {
+		t.Fatalf("precondition: PID %d is missing from the personality-free process list", pid)
+	}
+
+	for _, name := range []string{"PS_PERSONALITY", "CMD_ENV"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "hpux")
+
+			pids, err := readDoltProcessPIDs()
+			if err != nil {
+				t.Fatalf("readDoltProcessPIDs with %s=hpux: %v", name, err)
+			}
+			if !containsPID(pids, pid) {
+				t.Errorf("readDoltProcessPIDs with %s=hpux lacks the live PID %d: the caller's ps personality hid it", name, pid)
+			}
+		})
+	}
+}
+
 func TestParseDoltProcessPIDs(t *testing.T) {
 	tests := []struct {
 		name     string

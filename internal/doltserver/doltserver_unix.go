@@ -44,14 +44,17 @@ func findPIDOnPort(port int) int {
 }
 
 // psEnv returns the environment to run ps in: the current environment minus
-// the variables that make its output width-dependent. An exported COLUMNS
-// makes procps-ng truncate its rows even when stdout is a pipe, hiding
-// "sql-server" from a live dolt sql-server's row in a narrow terminal
-// (GH#8663); it is also the width variable BSD ps reads, so dropping it
-// covers every Unix. Process identity must not depend on the caller's
-// terminal.
+// the variables that make its output width- or personality-dependent. An
+// exported COLUMNS makes procps-ng truncate its rows even when stdout is a
+// pipe, hiding "sql-server" from a live dolt sql-server's row in a narrow
+// terminal (GH#8663); it is also the width variable BSD ps reads, so
+// dropping it covers every Unix. PS_PERSONALITY (procps) and CMD_ENV select
+// output personalities (hpux) whose row format has no command column at
+// all, so a live dolt sql-server disappears even at unlimited width.
+// Process identity must not depend on the caller's terminal or
+// ps-personality environment.
 func psEnv() []string {
-	return dropEnvVars(os.Environ(), "COLUMNS")
+	return dropEnvVars(os.Environ(), "COLUMNS", "PS_PERSONALITY", "CMD_ENV")
 }
 
 // dropEnvVars removes the named variables from an environ-style list.
