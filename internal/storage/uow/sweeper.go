@@ -103,6 +103,17 @@ func sweepInUOW(ctx context.Context, uw UnitOfWork, req publicops.SweepRequest) 
 			return publicops.SweepResult{}, err
 		}
 		kept, result.Skipped.LiveDependent = workapi.PartitionSweepLiveDependents(kept, protected)
+
+		// The other direction: an event bead points at its parent, so no edge
+		// points at the event and the read above cannot hold it. A parent the
+		// read above just held is kept by this sweep, so its events stay too.
+		events, err := sweepLiveSubjectEventsInUOW(ctx, uw, kept, protected)
+		if err != nil {
+			return publicops.SweepResult{}, err
+		}
+		var held int
+		kept, held = workapi.PartitionSweepLiveDependents(kept, events)
+		result.Skipped.LiveDependent += held
 	}
 
 	if req.ProtectReferenced {

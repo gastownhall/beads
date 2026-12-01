@@ -55,6 +55,9 @@ func TestSweeperContract(t *testing.T) {
 	t.Run("ProtectsLiveDependentsAcrossPlanes", func(t *testing.T) {
 		conformance.RunSweeperProtectsLiveDependentsAcrossPlanes(t, ctx, fixture)
 	})
+	t.Run("ProtectsStateEventsOfLiveSubjects", func(t *testing.T) {
+		conformance.RunSweeperProtectsStateEventsOfLiveSubjects(t, ctx, fixture)
+	})
 	t.Run("LimitTakesTheOldestClosedFirst", func(t *testing.T) {
 		conformance.RunSweeperLimitTakesTheOldestClosedFirst(t, ctx, fixture)
 	})
@@ -99,6 +102,7 @@ func newEmbeddedSweeperFixture(t *testing.T, te *testEnv, prefix string) conform
 		Sweeper:       sweeper,
 		CreateIssue:   kit.CreateIssue,
 		CreateWisp:    kit.CreateWisp,
+		SetConfig:     kit.SetConfig,
 		QueryScalar:   kit.QueryScalar,
 		CountHistory:  kit.CountHistory,
 		CommitPending: embeddedCommitPending(te),
