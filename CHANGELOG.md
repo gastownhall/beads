@@ -1608,6 +1608,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd list`'s tree now shows every listed issue and stays bounded when
+  stored parent-child edges form a cycle (GH#8570).** A cycle with no listed
+  parent outside it (a mutual pair, a self edge, an epic stored as a child of
+  its own child) had no root, so its members and everything below them were
+  left out while the footer counted them. Such a cycle now prints after the
+  regular roots, as a top-level entry for its first member in the listing
+  order, and the edge that closes it carries the cycle marker. A subtree with
+  children that two parents reach is now expanded once; later parents list
+  it on one line ending in `(shown above)`, as `bd dep tree` does, instead of
+  printing it again under each, which doubled the output at every stacked
+  diamond. A leaf still prints under every parent. `--flat`, `--json` and
+  `--format` output are unchanged.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
@@ -1627,18 +1640,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
   backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
   so the member is present in every answer.
-- **`bd list` tree output lists every issue once a parent-child cycle is
-  stored, and stays linear in the size of the store** (#8570). A cycle with no
-  outside parent, such as an epic recorded as a child of its own child, had
-  no root, so its members and everything below them were left out of
-  `bd list --all` while the summary still counted them. They now render under
-  one member of the cycle, and the edge that closes the cycle carries the
-  `(cycle: shown above; ...)` marker. A node with children reached by a second
-  parent is expanded once, under its first appearance, and later parents list
-  it as `(shown above)`, as `bd dep tree` does, so stacked shared subtrees no
-  longer multiply the output until the command never finishes. A leaf under
-  two parents still renders under both. `--flat` and `--json` are unchanged.
-
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
