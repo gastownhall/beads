@@ -879,3 +879,59 @@ func TestDisplayPrettyList_LadderOutputStaysLinear(t *testing.T) {
 		})
 	}
 }
+
+// AC-5 (GH#8570): an acyclic store with no shared non-leaf — nested roots, a
+// dotted-ID child, one leaf under two parents, a lone root — renders exactly
+// as it did before the cycle work: the shared leaf in full under both
+// parents, and no line carries either marker.
+func TestDisplayPrettyList_AcyclicOutputUnchanged(t *testing.T) {
+	r1 := cycleTestIssue("bd-r1", "root one", "epic")
+	c1 := cycleTestIssue("bd-c1", "child one", "task")
+	c2 := cycleTestIssue("bd-c2", "grandchild", "task")
+	r2 := cycleTestIssue("bd-r2", "root two", "epic")
+	dotted := cycleTestIssue("bd-r2.1", "dotted child", "task")
+	p1 := cycleTestIssue("bd-p1", "parent one", "epic")
+	p2 := cycleTestIssue("bd-p2", "parent two", "epic")
+	leaf := cycleTestIssue("bd-l", "shared leaf", "task")
+	lone := cycleTestIssue("bd-z", "lone", "task")
+	issues := []*types.Issue{r1, c1, c2, r2, dotted, p1, p2, leaf, lone}
+	allDeps := map[string][]*types.Dependency{
+		"bd-c1": {{IssueID: "bd-c1", DependsOnID: "bd-r1", Type: types.DepParentChild}},
+		"bd-c2": {{IssueID: "bd-c2", DependsOnID: "bd-c1", Type: types.DepParentChild}},
+		"bd-l": {
+			{IssueID: "bd-l", DependsOnID: "bd-p1", Type: types.DepParentChild},
+			{IssueID: "bd-l", DependsOnID: "bd-p2", Type: types.DepParentChild},
+		},
+		// bd-r2.1 is a child of bd-r2 through the dotted-ID fallback alone.
+	}
+
+	out, terminated := captureBoundedStdout(t, func() {
+		displayPrettyListWithDeps(issues, false, allDeps, false, false, "")
+	})
+	if !terminated {
+		t.Fatalf("bd list tree rendering did not return within %v:\n%s", captureDeadline, head(out, 20))
+	}
+
+	want := strings.Join([]string{
+		formatPrettyIssueGated(p1, nil),
+		"└── " + formatPrettyIssueGated(leaf, nil),
+		formatPrettyIssueGated(p2, nil),
+		"└── " + formatPrettyIssueGated(leaf, nil),
+		formatPrettyIssueGated(r1, nil),
+		"└── " + formatPrettyIssueGated(c1, nil),
+		"    └── " + formatPrettyIssueGated(c2, nil),
+		formatPrettyIssueGated(r2, nil),
+		"└── " + formatPrettyIssueGated(dotted, nil),
+		formatPrettyIssueGated(lone, nil),
+		"",
+		strings.Repeat("-", 80),
+		"Total: 9 issues (9 open, 0 in progress)",
+		"",
+		"Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred",
+		"Priority: P0–P4 (label only; not a status icon)",
+		"",
+	}, "\n")
+	if out != want {
+		t.Fatalf("acyclic output is not byte-identical to base:\n got:\n%q\nwant:\n%q", out, want)
+	}
+}
