@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -474,5 +477,189 @@ func TestDisplayPrettyList_RootlessCycleEdgeShapes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertTreeLines(t, renderTreeLines(t, tc.issues, tc.deps, "", false), tc.want)
 		})
+	}
+}
+
+// AC-2: a cycle that a rootless cycle reaches is not a top-level entry of its
+// own. It prints once beneath the member that reaches it, with one marker per
+// cycle, even though its members sort first.
+func TestDisplayPrettyList_CycleBelowARootlessCycleIsNotAnEntry(t *testing.T) {
+	a1 := cycleTestIssue("bd-a1", "upper one", "epic")
+	a2 := cycleTestIssue("bd-a2", "upper two", "epic")
+	b1 := cycleTestIssue("bd-b1", "lower one", "epic")
+	b2 := cycleTestIssue("bd-b2", "lower two", "epic")
+	a1.Priority, a2.Priority = 2, 2
+	b1.Priority, b2.Priority = 0, 0
+	deps := parentChildDeps(
+		[2]string{"bd-a1", "bd-a2"},
+		[2]string{"bd-a2", "bd-a1"},
+		[2]string{"bd-b1", "bd-b2"},
+		[2]string{"bd-b2", "bd-b1"},
+		[2]string{"bd-b1", "bd-a2"},
+	)
+
+	got := renderTreeLines(t, []*types.Issue{a1, a2, b1, b2}, deps, "", false)
+	assertTreeLines(t, got, []string{
+		formatPrettyIssueGated(a1, nil),
+		treeChildLine("", "└── ", a2, ""),
+		treeChildLine("    ", "├── ", b1, ""),
+		treeChildLine("    │   ", "└── ", b2, ""),
+		treeChildLine("    │       ", "└── ", b1, treeCycleMarker),
+		treeChildLine("    ", "└── ", a1, treeCycleMarker),
+	})
+}
+
+// Property: over random small parent-child graphs (self edges, cycles,
+// several parents), the top-level lines are the parentless issues, then the
+// compare-first member of every source component no root reaches, each group
+// in list order. Every issue appears, the tree has exactly one line per
+// top-level entry plus one per edge, and each issue with children is expanded
+// (printed without a marker) exactly once. The oracle is Tarjan's SCC
+// algorithm over the generated edges, independent of the walk.
+func TestDisplayPrettyList_TopLevelIsOnePerSourceComponent(t *testing.T) {
+	idPattern := regexp.MustCompile(`bd-\d+`)
+	cycleSuffix := " " + ui.RenderMuted(treeCycleMarker)
+	rng := rand.New(rand.NewPCG(8570, 8666))
+	for iter := 0; iter < 500; iter++ {
+		n := 1 + rng.IntN(7)
+		issues := make([]*types.Issue, n)
+		for i := range issues {
+			issues[i] = &types.Issue{ID: fmt.Sprintf("bd-%d", i+1), Title: "t", IssueType: "task", Status: types.StatusOpen, Priority: rng.IntN(3)}
+		}
+		children := make([][]int, n)
+		hasParent := make([]bool, n)
+		edgeSet := make(map[[2]int]bool)
+		var pairs [][2]string
+		for k := rng.IntN(2*n + 1); k > 0; k-- {
+			p, c := rng.IntN(n), rng.IntN(n)
+			if edgeSet[[2]int{p, c}] {
+				continue
+			}
+			edgeSet[[2]int{p, c}] = true
+			children[p] = append(children[p], c)
+			hasParent[c] = true
+			pairs = append(pairs, [2]string{issues[c].ID, issues[p].ID})
+		}
+		reverse := rng.IntN(2) == 1
+		compare := compareIssuesForTree("", reverse)
+
+		// Oracle: roots, what they reach, and the source SCCs of the rest.
+		var roots []*types.Issue
+		reached := make([]bool, n)
+		var reach func(int)
+		reach = func(v int) {
+			if reached[v] {
+				return
+			}
+			reached[v] = true
+			for _, c := range children[v] {
+				reach(c)
+			}
+		}
+		for v := 0; v < n; v++ {
+			if !hasParent[v] {
+				roots = append(roots, issues[v])
+				reach(v)
+			}
+		}
+		comp := make([]int, n)
+		for v := range comp {
+			comp[v] = -1
+		}
+		index, low := make([]int, n), make([]int, n)
+		onStack := make([]bool, n)
+		var stack []int
+		counter, comps := 0, 0
+		var strong func(int)
+		strong = func(v int) {
+			counter++
+			index[v], low[v] = counter, counter
+			stack = append(stack, v)
+			onStack[v] = true
+			for _, c := range children[v] {
+				if reached[c] {
+					continue
+				}
+				if index[c] == 0 {
+					strong(c)
+					low[v] = min(low[v], low[c])
+				} else if onStack[c] {
+					low[v] = min(low[v], index[c])
+				}
+			}
+			if low[v] == index[v] {
+				for {
+					w := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					onStack[w] = false
+					comp[w] = comps
+					if w == v {
+						break
+					}
+				}
+				comps++
+			}
+		}
+		for v := 0; v < n; v++ {
+			if !reached[v] && index[v] == 0 {
+				strong(v)
+			}
+		}
+		fedFromOutside := make([]bool, comps)
+		for v := 0; v < n; v++ {
+			for _, c := range children[v] {
+				if !reached[v] && !reached[c] && comp[v] != comp[c] {
+					fedFromOutside[comp[c]] = true
+				}
+			}
+		}
+		first := make([]*types.Issue, comps)
+		for v := 0; v < n; v++ {
+			if reached[v] || fedFromOutside[comp[v]] {
+				continue
+			}
+			if f := first[comp[v]]; f == nil || compare(issues[v], f) < 0 {
+				first[comp[v]] = issues[v]
+			}
+		}
+		var picks []*types.Issue
+		for _, f := range first {
+			if f != nil {
+				picks = append(picks, f)
+			}
+		}
+		slices.SortFunc(roots, compare)
+		slices.SortFunc(picks, compare)
+		var wantTop []string
+		for _, issue := range append(roots, picks...) {
+			wantTop = append(wantTop, issue.ID)
+		}
+
+		got := renderTreeLines(t, issues, parentChildDeps(pairs...), "", reverse)
+		var gotTop []string
+		unmarked := make(map[string]int)
+		for _, line := range got {
+			id := idPattern.FindString(line)
+			if !strings.HasPrefix(line, "├") && !strings.HasPrefix(line, "└") && !strings.HasPrefix(line, "│") && !strings.HasPrefix(line, " ") {
+				gotTop = append(gotTop, id)
+			}
+			if !strings.HasSuffix(line, cycleSuffix) && !endsWithSharedMarker(line) {
+				unmarked[id]++
+			}
+		}
+		if !slices.Equal(gotTop, wantTop) {
+			t.Fatalf("graph %d (edges %v, reverse %v): top-level entries %v, want %v:\n%s", iter, pairs, reverse, gotTop, wantTop, strings.Join(got, "\n"))
+		}
+		if len(got) != len(wantTop)+len(pairs) {
+			t.Fatalf("graph %d (edges %v): %d tree lines, want %d entries + %d edges:\n%s", iter, pairs, len(got), len(wantTop), len(pairs), strings.Join(got, "\n"))
+		}
+		for v, issue := range issues {
+			if !slices.ContainsFunc(got, func(l string) bool { return idPattern.FindString(l) == issue.ID }) {
+				t.Fatalf("graph %d (edges %v): %s missing:\n%s", iter, pairs, issue.ID, strings.Join(got, "\n"))
+			}
+			if len(children[v]) > 0 && unmarked[issue.ID] != 1 {
+				t.Fatalf("graph %d (edges %v): %s has children and %d unmarked lines, want 1:\n%s", iter, pairs, issue.ID, unmarked[issue.ID], strings.Join(got, "\n"))
+			}
+		}
 	}
 }
