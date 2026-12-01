@@ -71,9 +71,19 @@ bd admin cleanup
     | - Skips pinned issues, and issues of a type the workspace's types.retained
     |   setting names (their ids are idempotency keys; only bd prune/purge
     |   --retain-ids deletes them); --json reports the latter as retention_required
+    | - Skips closed issues a live issue depends on through a parent-child, tracks
+    |   or blocks edge, directly or through another closed issue cleanup selected
+    |   (a closed epic with an open child, a closed blocker of an open issue). It
+    |   runs the walk bd prune runs, over cleanup's own selection; --json reports
+    |   them as live_dependent_skipped, and bd delete removes one on purpose. So no
+    |   open issue loses its parent or its blocker, except under --cascade (below)
     | - Supports --cascade, which also deletes
     |   parent-child descendants; other dependents survive (refused while
-    |   types.retained names a type, since a cascade could reach a retained issue)
+    |   types.retained names a type, since a cascade could reach a retained issue).
+    |   A cascade starts only from the issues selected for deletion, so it never
+    |   starts from an issue held back for a live dependent, but the descendants it
+    |   reaches are not checked against the hold-backs: it deletes every
+    |   parent-child descendant of a selected issue whatever its status
     | - Shows preview of what will be deleted
     | - Use --json for programmatic output
     |
@@ -3136,7 +3146,12 @@ bd gc
     | Runs three phases in sequence:
     |   1. DECAY   — Delete closed issues older than N days (default 90), except
     |                those of a type the workspace's types.retained setting names
-    |                (only bd prune/purge --retain-ids deletes those)
+    |                (only bd prune/purge --retain-ids deletes those), and those a
+    |                live issue depends on through a parent-child, tracks or
+    |                blocks edge, directly or through another closed issue the
+    |                decay selected (the walk bd prune runs, over the decay's own
+    |                candidates; --json reports these as live_dependent_skipped;
+    |                not yet in proxied-server mode)
     |   2. COMPACT — Squash old Dolt commits into fewer commits (bd compact)
     |   3. GC      — Run Dolt garbage collection to reclaim disk space
     |

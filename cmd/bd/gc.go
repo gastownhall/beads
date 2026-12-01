@@ -29,7 +29,12 @@ var gcCmd = &cobra.Command{
 Runs three phases in sequence:
   1. DECAY   — Delete closed issues older than N days (default 90), except
                those of a type the workspace's types.retained setting names
-               (only bd prune/purge --retain-ids deletes those)
+               (only bd prune/purge --retain-ids deletes those), and those a
+               live issue depends on through a parent-child, tracks or
+               blocks edge, directly or through another closed issue the
+               decay selected (the walk bd prune runs, over the decay's own
+               candidates; --json reports these as live_dependent_skipped;
+               not yet in proxied-server mode)
   2. COMPACT — Squash old Dolt commits into fewer commits (bd compact)
   3. GC      — Run Dolt garbage collection to reclaim disk space
 
@@ -83,6 +88,7 @@ Examples:
 		}
 		var results []phaseResult
 		retentionKept := 0
+		liveDependentKept := 0
 
 		if gcSkipDecay {
 			results = append(results, phaseResult{name: "Decay", skipped: true})
@@ -119,8 +125,21 @@ Examples:
 				fmt.Println(retainedTypesKeptLine(retentionKept, "closed issue(s)"))
 			}
 
+			closedIssues, liveDependentKept, err = holdBackLiveDependents(ctx, store, closedIssues)
+			if err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
+			if liveDependentKept > 0 && !jsonOutput {
+				fmt.Println(liveDependentsKeptLine(liveDependentKept, "closed issue(s)"))
+			}
+
 			if len(closedIssues) == 0 {
 				detail := fmt.Sprintf("  No closed issues older than %d days", cutoffDays)
+				if stats.Pinned > 0 || retentionKept > 0 || liveDependentKept > 0 {
+					// The pinned skip and the hold-backs kept every candidate, so
+					// there were closed issues that old; none is left to delete.
+					detail = fmt.Sprintf("  No closed issues older than %d days left to delete", cutoffDays)
+				}
 				if !jsonOutput {
 					fmt.Println(detail)
 				}
@@ -281,8 +300,8 @@ Examples:
 				phases = append(phases, p)
 			}
 			summaryMap["phases"] = phases
-			if retentionKept > 0 {
-				summaryMap["retention_required"] = retentionKept
+			for key, value := range retentionReport(retentionKept, liveDependentKept) {
+				summaryMap[key] = value
 			}
 			if gcSizeInfo != nil {
 				summaryMap["dolt_gc"] = gcSizeInfo
