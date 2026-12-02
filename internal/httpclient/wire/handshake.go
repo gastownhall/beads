@@ -208,6 +208,21 @@ const CapListFilters = "issues.list.filters"
 // server that would answer `unknown_parameter`.
 const CapBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapArrivalSeq is the behavior capability announcing `arrival_seq` on every
+// Issue-shaped response (types.Issue.ArrivalSeq), spelled exactly as httpapi's
+// CapIssuesArrivalSeq. It is build-level: whether rows are actually being
+// stamped follows the workspace's journal activation, which events.list's 409
+// events_journal_disabled reports.
+const CapArrivalSeq = "issues.arrivalSeq"
+
+// CapDeleteContainmentCascade is the behavior capability announcing that
+// deleteIssues' `cascade` follows parent-child edges only (GH#6301), spelled
+// exactly as httpapi's CapIssuesDeleteContainmentCascade. An older server
+// answers the same `cascade` by deleting every transitive dependent, so
+// deleter.go refuses a cascade — a preview included — locally with a typed
+// capability error against a server that does not advertise it.
+const CapDeleteContainmentCascade = "issues.delete.containmentCascade"
+
 // CapBatchApplyLarge is the behavior capability announcing that issues.batchApply
 // accepts a batch larger than the compiled-in floor (100 items), up to the
 // raised ceiling (1000), spelled exactly as httpapi's constant of the same name
@@ -257,6 +272,32 @@ const CapSweepLiveDependents = "issues.sweep.liveDependents"
 // of what used to be a permanent refusal.
 const CapSweepLimit = "issues.sweep.limit"
 
+// CapSweepRetainIDs is the behavior capability announcing that sweepIssues
+// honors SweepRequest.retain_ids (a sweep that retires every id it deletes
+// with a permanent tombstone) and echoes SweepResult.retain_ids — and that
+// every create on the server refuses a retired id with 410
+// idempotency_expired. Spelled exactly as httpapi's CapIssuesSweepRetainIDs
+// (held to it by TestCapabilityTableMatchesTheServerRouteTable). sweeper.go
+// reads it before sending the member and refuses LOCALLY without it: a sweep
+// that left the ids reusable is the one outcome a caller asking for retention
+// must never get.
+const CapSweepRetainIDs = "issues.sweep.retainIds"
+
+// CapSweepRetainedTypes is the behavior capability announcing that
+// sweepIssues holds back every candidate whose issue type the workspace's
+// types.retained setting names unless the request sets retain_ids, and answers
+// SweepSkips.retention_required. Spelled exactly as httpapi's
+// CapIssuesSweepRetainedTypes (held to it by
+// TestCapabilityTableMatchesTheServerRouteTable). It gates no request member,
+// but it is the only guard against an older server: sweeper.go reads it before
+// a plain sweep (no retain_ids), and against a server without it reads the
+// workspace's types.retained first and refuses the sweep before the dial when
+// the setting names a type (httpSweeper.refuseAnUnguardedPlainSweep). A
+// retaining sweep does not consult it. A caller that relies on the protection
+// (an orchestrator's doctor) also reads it to learn whether a plain sweep
+// through this server can delete a retained bead without retiring its id.
+const CapSweepRetainedTypes = "issues.sweep.retainedTypes"
+
 // CapBatchApplyDepAddLineage is the behavior capability announcing that
 // issues.batchApply's dep_add items accept `has_spawner` and `thread_id`,
 // spelled exactly as httpapi's constant of the same name (held to it by
@@ -296,6 +337,17 @@ const CapIssuesUpdatePersistence = "issues.update.persistence"
 // ErrUnsupported naming it.
 const CapIssuesUpdateClaim = "issues.update.claim"
 
+// CapIssuesUpdateForceClaimBlocked is the behavior capability announcing that
+// updateIssue refuses a claim of an issue with a live local blocker (409
+// `not_claimable` naming `claim` with a `blockers` member) and accepts
+// `force_claim_blocked` as that refusal's bypass, spelled exactly as httpapi's
+// constant of the same name. Lifecycle.Update reads it from the cached
+// handshake before the dial: without it, the client cannot know the refusal's
+// vocabulary, so it refuses a `force_claim_blocked` request before the dial
+// with ErrUnsupported naming the member rather than send it to a server that
+// would reject it as unknown — or worse, silently claim a blocked issue.
+const CapIssuesUpdateForceClaimBlocked = "issues.update.forceClaimBlocked"
+
 // CapIssuesCreateGates and CapIssuesUpdateGates are the behavior capabilities
 // announcing the gate members, spelled exactly as
 // httpapi's constants of the same names: await_type, await_id, timeout and
@@ -308,6 +360,16 @@ const (
 	CapIssuesCreateGates = "issues.create.gates"
 	CapIssuesUpdateGates = "issues.update.gates"
 )
+
+// CapIssuesUpdateLabelPrefixes is the behavior capability announcing that
+// updateIssue's patch accepts `remove_label_prefixes` and an issues.batchApply
+// update item's label patch accepts `remove_prefixes`
+// (issueops.LabelPatch.RemovePrefixes, GH#5657), spelled exactly as httpapi's
+// constant of the same name. lifecycle.go and batchapplier.go send a prefix
+// removal only to a server advertising it, and refuse it before the dial
+// otherwise; `bd set-state` reads it first (Store.ServesLabelPrefixPatch) and
+// against an older server sends the exact labels it read instead.
+const CapIssuesUpdateLabelPrefixes = "issues.update.labelPrefixes"
 
 // CapIssuesCreateDefaultPriority is the behavior capability announcing that
 // the server stores the create default priority for an ABSENT `priority`
@@ -465,11 +527,12 @@ func (e *WireRevisionSkewError) Unwrap() error { return ErrWireRevisionSkew }
 // test goes red the moment one ships without the other.
 var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapListSort, CapCountScope,
-	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit,
+	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapCloseAutoCloseMolecule, CapListSearch,
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
+	CapArrivalSeq, CapDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

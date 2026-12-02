@@ -49,7 +49,7 @@ func recomputeScoped(ctx context.Context, t *testing.T, db *sql.DB, ids ...strin
 	if err != nil {
 		t.Fatalf("begin scoped recompute tx: %v", err)
 	}
-	if err := issueops.RecomputeIsBlockedInTx(ctx, tx, ids, nil); err != nil {
+	if err := issueops.RecomputeIsBlockedInTx(ctx, tx, ids, nil, issueops.NoRequestActor); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("RecomputeIsBlockedInTx(%v): %v", ids, err)
 	}
@@ -1163,4 +1163,629 @@ func TestParentChildCascade_InheritedBitStillCascades(t *testing.T) {
 	if n := countInconsistencies(ctx, t, store.db); n != 0 {
 		t.Errorf("inconsistencies after repair = %d, want 0", n)
 	}
+}
+
+// staleParentArms are the parent kinds and statuses of the #7626 tests: a
+// closed or pinned row is never blocked, but a merge that closes or pins it
+// without a recompute may leave its stored is_blocked at 1.
+var staleParentArms = []struct {
+	name   string
+	table  string // the parent's table
+	wisp   bool
+	status types.Status
+}{
+	{"issue_closed", "issues", false, types.StatusClosed},
+	{"issue_pinned", "issues", false, types.StatusPinned},
+	{"wisp_closed", "wisps", true, types.StatusClosed},
+	{"wisp_pinned", "wisps", true, types.StatusPinned},
+}
+
+// plantStaleParent sets a parent's status and is_blocked = 1 directly, standing
+// in for a merge that closed or pinned it without recomputing it.
+func plantStaleParent(ctx context.Context, t *testing.T, store *DoltStore, table, id string, status types.Status) {
+	t.Helper()
+	//nolint:gosec // G201: table is a hardcoded "issues" or "wisps" from callers.
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE "+table+" SET status = ?, is_blocked = 1 WHERE id = ?", string(status), id); err != nil {
+		t.Fatalf("plant stale %s parent %s: %v", status, id, err)
+	}
+}
+
+// A closed or pinned parent with a stale is_blocked = 1 must not darken its
+// open children when a write path recomputes them (gastownhall/beads#7626):
+// adding a new child under it, or closing and reopening an existing one. The
+// parent's own bit is outside every write's scope, so it stays stale; the
+// children must not read it.
+func TestParentChildCascade_StaleBitOnClosedOrPinnedParent(t *testing.T) {
+	for _, arm := range staleParentArms {
+		t.Run(arm.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx, cancel := testContext(t)
+			defer cancel()
+
+			p, c1, c2 := "sp-p", "sp-c1", "sp-c2"
+			if arm.wisp {
+				createWisp(t, ctx, store, p)
+			} else {
+				createPerm(t, ctx, store, p)
+			}
+			createPerm(t, ctx, store, c1)
+			addDependencyWithMeta(t, ctx, store, c1, p, types.DepParentChild, "")
+			plantStaleParent(ctx, t, store, arm.table, p, arm.status)
+			if getIsBlocked(t, ctx, store, "issues", c1) {
+				t.Fatalf("precondition: %s is_blocked = 1 before any write reached it", c1)
+			}
+
+			createPerm(t, ctx, store, c2)
+			addDependencyWithMeta(t, ctx, store, c2, p, types.DepParentChild, "")
+			if err := store.CloseIssue(ctx, c1, "done", "tester", ""); err != nil {
+				t.Fatalf("close %s: %v", c1, err)
+			}
+			if err := store.ReopenIssue(ctx, c1, "", "tester"); err != nil {
+				t.Fatalf("reopen %s: %v", c1, err)
+			}
+
+			for _, id := range []string{c1, c2} {
+				if getIsBlocked(t, ctx, store, "issues", id) {
+					t.Errorf("%s is_blocked = 1 under a %s parent with a stale bit", id, arm.status)
+				}
+			}
+			// The writes never reach the parent, so its bit is still stale:
+			// the children did not come bright by the parent being repaired.
+			if !getIsBlocked(t, ctx, store, arm.table, p) {
+				t.Errorf("%s is_blocked = 0; the write paths were not expected to reach it", p)
+			}
+
+			ready, err := store.GetReadyWork(ctx, types.WorkFilter{Status: types.StatusOpen})
+			if err != nil {
+				t.Fatalf("GetReadyWork: %v", err)
+			}
+			seen := map[string]bool{}
+			for _, issue := range ready {
+				seen[issue.ID] = true
+			}
+			for _, id := range []string{c1, c2} {
+				if !seen[id] {
+					t.Errorf("%s missing from ready work under a %s parent with a stale bit", id, arm.status)
+				}
+			}
+
+			if arm.wisp {
+				// A wisp child reaches the wisp parent through wisp_dependencies.
+				createWisp(t, ctx, store, "sp-w")
+				addDependencyWithMeta(t, ctx, store, "sp-w", p, types.DepParentChild, "")
+				if getIsBlocked(t, ctx, store, "wisps", "sp-w") {
+					t.Errorf("wisp child sp-w is_blocked = 1 under a %s wisp parent with a stale bit", arm.status)
+				}
+			}
+		})
+	}
+}
+
+// The doctor's count and the full repair over the same #7626 state, planted
+// with no write in between: the children read 0, which is right, so the only
+// inconsistent row is the parent's own stale bit. The count must name just
+// that row, and the repair must correct just that row rather than mark the
+// children in one pass and unmark them in the next.
+func TestRecomputeAllIsBlocked_StaleBitOnClosedOrPinnedParent(t *testing.T) {
+	for _, arm := range staleParentArms {
+		t.Run(arm.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx, cancel := testContext(t)
+			defer cancel()
+
+			p, children := "rp-p", []string{"rp-c1", "rp-c2"}
+			if arm.wisp {
+				createWisp(t, ctx, store, p)
+			} else {
+				createPerm(t, ctx, store, p)
+			}
+			for _, c := range children {
+				createPerm(t, ctx, store, c)
+				addDependencyWithMeta(t, ctx, store, c, p, types.DepParentChild, "")
+			}
+			plantStaleParent(ctx, t, store, arm.table, p, arm.status)
+
+			if n := countInconsistencies(ctx, t, store.db); n != 1 {
+				t.Errorf("doctor count = %d, want 1 (the %s parent's own stale bit)", n, arm.status)
+			}
+			if changed := recomputeAll(ctx, t, store.db); changed != 1 {
+				t.Errorf("full repair corrected %d rows, want 1 (the %s parent's own stale bit)", changed, arm.status)
+			}
+			if getIsBlocked(t, ctx, store, arm.table, p) {
+				t.Errorf("after repair: %s is_blocked = 1, want 0", p)
+			}
+			for _, c := range children {
+				if getIsBlocked(t, ctx, store, "issues", c) {
+					t.Errorf("after repair: %s is_blocked = 1, want 0", c)
+				}
+			}
+			assertConvergedAndStable(ctx, t, store)
+		})
+	}
+}
+
+// The close-gate walk reads the same stored bit (gastownhall/beads#7626).
+// OwnGateUnderExogenousParent's shape: Q blocks on outside X, pc P -> Q, P
+// blocks on its own child C. Then Q is closed or pinned by a merge that leaves
+// its bit at 1 and its reason row in place. Q is never blocked, so nothing
+// above P is, and a recompute that reaches C but not Q must bring C bright:
+// the walk must not meet Q as a blocked parent that is not explained and drop
+// P's gate from the explained set.
+func TestParentChildCascade_StaleBitOnClosedOrPinnedGateParent(t *testing.T) {
+	for _, status := range []types.Status{types.StatusClosed, types.StatusPinned} {
+		t.Run(string(status), func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx, cancel := testContext(t)
+			defer cancel()
+
+			for _, id := range []string{"sg-x", "sg-q", "sg-p", "sg-c"} {
+				createPerm(t, ctx, store, id)
+			}
+			addDependencyWithMeta(t, ctx, store, "sg-q", "sg-x", types.DepBlocks, "")
+			addDependencyWithMeta(t, ctx, store, "sg-p", "sg-q", types.DepParentChild, "")
+			addDependencyWithMeta(t, ctx, store, "sg-p", "sg-c", types.DepBlocks, "")
+			addDepSkippingCycleCheck(ctx, t, store, "sg-c", "sg-p", types.DepParentChild)
+			assertBlockedFlags(ctx, t, store, "own gate under an exogenously blocked parent", map[string]bool{
+				"sg-x": false, "sg-q": true, "sg-p": true, "sg-c": true,
+			})
+
+			plantStaleParent(ctx, t, store, "issues", "sg-q", status)
+			recomputeScoped(ctx, t, store.db, "sg-c")
+			assertBlockedFlags(ctx, t, store, "scoped recompute of c under a stale "+string(status)+" q", map[string]bool{
+				"sg-q": true,  // outside the batch, so still stale,
+				"sg-p": true,  // P still waits on C,
+				"sg-c": false, // and nothing above P is blocked.
+			})
+
+			recomputeAll(ctx, t, store.db)
+			assertBlockedFlags(ctx, t, store, "after full repair", map[string]bool{
+				"sg-x": false, "sg-q": false, "sg-p": true, "sg-c": false,
+			})
+			assertConvergedAndStable(ctx, t, store)
+		})
+	}
+}
+
+// loseWisp deletes a wisp's row by hand and leaves every dependency that names
+// it, which is the state of a clone: dependencies is versioned and replicates
+// with its depends_on_wisp_id, the wisps table is dolt_ignored and does not.
+// The store's own delete would remove the edges with the wisp.
+func loseWisp(ctx context.Context, t *testing.T, store *DoltStore, id string) {
+	t.Helper()
+	res, err := store.db.ExecContext(ctx, "DELETE FROM wisps WHERE id = ?", id)
+	if err != nil {
+		t.Fatalf("delete wisp %s by hand: %v", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("delete wisp %s by hand: %d rows, err %v; want 1", id, n, err)
+	}
+}
+
+// plantIsBlocked sets a row's flag by hand, as a merge that brought the other
+// database's answer would.
+func plantIsBlocked(ctx context.Context, t *testing.T, store *DoltStore, id string, blocked bool) {
+	t.Helper()
+	v := 0
+	if blocked {
+		v = 1
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE issues SET is_blocked = ? WHERE id = ?", v, id); err != nil {
+		t.Fatalf("plant is_blocked = %d on %s: %v", v, id, err)
+	}
+}
+
+func countUndecided(ctx context.Context, t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	n, err := issueops.CountIsBlockedUndecidedInTx(ctx, db)
+	if err != nil {
+		t.Fatalf("CountIsBlockedUndecidedInTx: %v", err)
+	}
+	return n
+}
+
+// assertLeftAsFound runs the doctor count, the full repair and the scoped
+// recompute over ids, and requires all three to leave the flags alone.
+func assertLeftAsFound(ctx context.Context, t *testing.T, store *DoltStore, when string, want map[string]bool, ids ...string) {
+	t.Helper()
+	if n := countInconsistencies(ctx, t, store.db); n != 0 {
+		t.Errorf("%s: doctor counts %d stale rows, want 0", when, n)
+	}
+	if changed := recomputeAll(ctx, t, store.db); changed != 0 {
+		t.Errorf("%s: full repair changed %d rows, want 0", when, changed)
+	}
+	assertBlockedFlags(ctx, t, store, when+" (after full repair)", want)
+	recomputeScoped(ctx, t, store.db, ids...)
+	assertBlockedFlags(ctx, t, store, when+" (after scoped recompute)", want)
+}
+
+// TestDanglingWispEdge_FlagLeftAsFound is the clone's case: an issue blocks on
+// a wisp whose row is not in this database. Neither value of is_blocked can be
+// derived here, so the full repair, the scoped recompute a pull runs and the
+// doctor count all leave the flag as the last merge set it, at 1 and at 0.
+// Before the fix the absent wisp read as a satisfied blocker and both
+// recomputes cleared the 1.
+func TestDanglingWispEdge_FlagLeftAsFound(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dw-a")
+	createWisp(t, ctx, store, "dw-w")
+	addDependencyWithMeta(t, ctx, store, "dw-a", "dw-w", types.DepBlocks, "")
+	if !isBlocked(ctx, t, store.db, "dw-a") {
+		t.Fatal("precondition: dw-a should be blocked by open wisp dw-w")
+	}
+	if n := countUndecided(ctx, t, store.db); n != 0 {
+		t.Fatalf("with the wisp present: %d undecided rows, want 0", n)
+	}
+
+	loseWisp(ctx, t, store, "dw-w")
+	assertLeftAsFound(ctx, t, store, "flag 1, wisp absent", map[string]bool{"dw-a": true}, "dw-a")
+	if n := countUndecided(ctx, t, store.db); n != 1 {
+		t.Errorf("flag 1, wisp absent: %d undecided rows, want 1", n)
+	}
+
+	// The minting database closed the wisp and the merge brought its 0.
+	plantIsBlocked(ctx, t, store, "dw-a", false)
+	assertLeftAsFound(ctx, t, store, "flag 0, wisp absent", map[string]bool{"dw-a": false}, "dw-a")
+	if n := countUndecided(ctx, t, store.db); n != 1 {
+		t.Errorf("flag 0, wisp absent: %d undecided rows, want 1", n)
+	}
+}
+
+// TestDanglingWispEdge_OpenBlockerStillMarks: a row with one blocker this
+// database can see and one dangling wisp edge is decided by the one it can
+// see. The abstention is on the unmark side only.
+func TestDanglingWispEdge_OpenBlockerStillMarks(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dwm-a")
+	createPerm(t, ctx, store, "dwm-x")
+	createWisp(t, ctx, store, "dwm-w")
+	addDependencyWithMeta(t, ctx, store, "dwm-a", "dwm-x", types.DepBlocks, "")
+	addDependencyWithMeta(t, ctx, store, "dwm-a", "dwm-w", types.DepBlocks, "")
+	loseWisp(ctx, t, store, "dwm-w")
+
+	plantIsBlocked(ctx, t, store, "dwm-a", false)
+	if n := countInconsistencies(ctx, t, store.db); n != 1 {
+		t.Errorf("stale 0 beside an open blocker: doctor counts %d, want 1", n)
+	}
+	if n := countUndecided(ctx, t, store.db); n != 0 {
+		t.Errorf("a row with a visible open blocker is decided: %d undecided, want 0", n)
+	}
+	if changed := recomputeAll(ctx, t, store.db); changed != 1 {
+		t.Errorf("full repair corrected %d rows, want 1", changed)
+	}
+	assertBlockedFlags(ctx, t, store, "after full repair", map[string]bool{"dwm-a": true})
+
+	plantIsBlocked(ctx, t, store, "dwm-a", false)
+	recomputeScoped(ctx, t, store.db, "dwm-a")
+	assertBlockedFlags(ctx, t, store, "after scoped recompute", map[string]bool{"dwm-a": true})
+}
+
+// TestDanglingWispEdge_PresentWispStillDecides pins what must not change: a
+// wisp that IS here decides its dependents both ways, and a closed row is
+// cleared whatever it holds.
+func TestDanglingWispEdge_PresentWispStillDecides(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dwp-a")
+	createWisp(t, ctx, store, "dwp-w")
+	addDependencyWithMeta(t, ctx, store, "dwp-a", "dwp-w", types.DepBlocks, "")
+
+	plantIsBlocked(ctx, t, store, "dwp-a", false)
+	if changed := recomputeAll(ctx, t, store.db); changed != 1 {
+		t.Errorf("present open wisp: full repair corrected %d rows, want 1", changed)
+	}
+	assertBlockedFlags(ctx, t, store, "present open wisp", map[string]bool{"dwp-a": true})
+
+	if _, err := store.db.ExecContext(ctx, "UPDATE wisps SET status = 'closed' WHERE id = 'dwp-w'"); err != nil {
+		t.Fatalf("close wisp by hand: %v", err)
+	}
+	if n := countInconsistencies(ctx, t, store.db); n != 1 {
+		t.Errorf("present closed wisp: doctor counts %d, want 1", n)
+	}
+	recomputeScoped(ctx, t, store.db, "dwp-a")
+	assertBlockedFlags(ctx, t, store, "present closed wisp", map[string]bool{"dwp-a": false})
+
+	// A closed row is never blocked. Its stale 1 is cleared even though the
+	// only edge it holds is dangling.
+	createPerm(t, ctx, store, "dwp-c")
+	createWisp(t, ctx, store, "dwp-w2")
+	addDependencyWithMeta(t, ctx, store, "dwp-c", "dwp-w2", types.DepBlocks, "")
+	loseWisp(ctx, t, store, "dwp-w2")
+	if _, err := store.db.ExecContext(ctx, "UPDATE issues SET status = 'closed' WHERE id = 'dwp-c'"); err != nil {
+		t.Fatalf("close dwp-c by hand: %v", err)
+	}
+	if n := countInconsistencies(ctx, t, store.db); n != 1 {
+		t.Errorf("closed holder with a stale 1: doctor counts %d, want 1", n)
+	}
+	if n := countUndecided(ctx, t, store.db); n != 0 {
+		t.Errorf("a closed row is decided: %d undecided, want 0", n)
+	}
+	if changed := recomputeAll(ctx, t, store.db); changed != 1 {
+		t.Errorf("closed holder: full repair corrected %d rows, want 1", changed)
+	}
+	assertBlockedFlags(ctx, t, store, "closed holder", map[string]bool{"dwp-c": false})
+}
+
+// TestDanglingWispEdge_ParentChildToAbsentWisp: a child whose parent-child
+// parent is a wisp that is not here keeps its inherited flag, as a blocks edge
+// does.
+func TestDanglingWispEdge_ParentChildToAbsentWisp(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dwc-x")
+	createWisp(t, ctx, store, "dwc-p")
+	createPerm(t, ctx, store, "dwc-c")
+	addDependencyWithMeta(t, ctx, store, "dwc-p", "dwc-x", types.DepBlocks, "")
+	addDependencyWithMeta(t, ctx, store, "dwc-c", "dwc-p", types.DepParentChild, "")
+	if !isBlocked(ctx, t, store.db, "dwc-c") {
+		t.Fatal("precondition: dwc-c should inherit from its blocked wisp parent")
+	}
+
+	loseWisp(ctx, t, store, "dwc-p")
+	assertLeftAsFound(ctx, t, store, "inherited 1, wisp parent absent", map[string]bool{"dwc-c": true}, "dwc-c")
+	plantIsBlocked(ctx, t, store, "dwc-c", false)
+	assertLeftAsFound(ctx, t, store, "inherited 0, wisp parent absent", map[string]bool{"dwc-c": false}, "dwc-c")
+}
+
+// TestDanglingWispEdge_IsAnExogenousReasonForChildren: P blocks on its own
+// child C, and on a wisp. While the wisp is here and open P is blocked from
+// outside its subtree, so C is dark. With the wisp's row gone the only reason
+// this database can see is the one inside P's subtree, which alone would
+// explain P and brighten C. The dangling edge keeps P unexplained, so C stays
+// as the minting database computed it.
+func TestDanglingWispEdge_IsAnExogenousReasonForChildren(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dwx-p")
+	createPerm(t, ctx, store, "dwx-c")
+	createWisp(t, ctx, store, "dwx-w")
+	addDependencyWithMeta(t, ctx, store, "dwx-p", "dwx-w", types.DepBlocks, "")
+	addDependencyWithMeta(t, ctx, store, "dwx-p", "dwx-c", types.DepBlocks, "")
+	addDepSkippingCycleCheck(ctx, t, store, "dwx-c", "dwx-p", types.DepParentChild)
+	dark := map[string]bool{"dwx-p": true, "dwx-c": true}
+	assertBlockedFlags(ctx, t, store, "wisp present and open", dark)
+	assertConvergedAndStable(ctx, t, store)
+
+	loseWisp(ctx, t, store, "dwx-w")
+	assertLeftAsFound(ctx, t, store, "wisp absent", dark, "dwx-p", "dwx-c")
+}
+
+// TestDanglingWispEdge_WaitsForAbsentSpawner: a waits-for gate reads its
+// spawner's children, and a wisp spawner's wisp children are no more here than
+// the spawner is. With both rows gone the gate reads "no open child", which
+// would clear the waiter; the waiter keeps its flag instead.
+func TestDanglingWispEdge_WaitsForAbsentSpawner(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dwf-a")
+	createWisp(t, ctx, store, "dwf-s")
+	createWisp(t, ctx, store, "dwf-k")
+	addDependencyWithMeta(t, ctx, store, "dwf-k", "dwf-s", types.DepParentChild, "")
+	addDependencyWithMeta(t, ctx, store, "dwf-a", "dwf-s", types.DepWaitsFor, "")
+	if !isBlocked(ctx, t, store.db, "dwf-a") {
+		t.Fatal("precondition: dwf-a should wait for wisp spawner dwf-s while its child dwf-k is open")
+	}
+
+	loseWisp(ctx, t, store, "dwf-k")
+	loseWisp(ctx, t, store, "dwf-s")
+	assertLeftAsFound(ctx, t, store, "waiting, spawner absent", map[string]bool{"dwf-a": true}, "dwf-a")
+}
+
+// The gate-parent shapes of the review of gastownhall/beads#8597. A parent P
+// that blocks on its own child C, and on a wisp, is blocked for C from outside
+// its subtree or not depending on where that wisp sits, and a database without
+// the wisp cannot tell: the wisp's own parent-child row lives in
+// wisp_dependencies, which no clone has. So P is undecided for C, and C keeps
+// the flag the minting database gave it, bright as well as dark. Each test
+// computes the minting database's flags with the wisp present, loses the wisp
+// (loseWisp, which takes the wisp's own wisp_dependencies rows with it, as a
+// clone has none), and requires every recompute to leave them alone.
+// TestDanglingWispEdge_IsAnExogenousReasonForChildren is the dark twin of A.
+
+// A: P's wisp blocker is closed but not yet purged on the minting database, so
+// P's only open reason is its own child and C is bright.
+func TestDanglingWispEdge_GateParentOverAClosedWispLeavesChildBright(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dga-p")
+	createPerm(t, ctx, store, "dga-c")
+	createWisp(t, ctx, store, "dga-w")
+	addDependencyWithMeta(t, ctx, store, "dga-p", "dga-w", types.DepBlocks, "")
+	addDependencyWithMeta(t, ctx, store, "dga-p", "dga-c", types.DepBlocks, "")
+	addDepSkippingCycleCheck(ctx, t, store, "dga-c", "dga-p", types.DepParentChild)
+	if err := store.CloseIssue(ctx, "dga-w", "done", "tester", ""); err != nil {
+		t.Fatalf("close wisp: %v", err)
+	}
+	minting := map[string]bool{"dga-p": true, "dga-c": false}
+	assertBlockedFlags(ctx, t, store, "minting database, wisp closed", minting)
+	assertConvergedAndStable(ctx, t, store)
+
+	loseWisp(ctx, t, store, "dga-w")
+	assertLeftAsFound(ctx, t, store, "wisp absent", minting, "dga-p", "dga-c")
+	recomputeScoped(ctx, t, store.db, "dga-c")
+	assertBlockedFlags(ctx, t, store, "scoped recompute of the child alone", minting)
+	if n := countUndecided(ctx, t, store.db); n != 1 {
+		t.Errorf("wisp absent: %d undecided rows, want 1 (dga-c; dga-p has a blocker it can see)", n)
+	}
+}
+
+// B: durable P is a child of an open wisp WP and blocks on its own child C.
+// WP is blocked from outside (dark arm) or not at all (bright arm), so on the
+// minting database C is dark or bright with it. Without WP the database
+// cannot see which: P holds a parent-child edge onto a wisp that is not here.
+func TestDanglingWispEdge_GateParentUnderAnAbsentWispParent(t *testing.T) {
+	for _, arm := range []struct {
+		name, prefix string
+		dark         bool
+	}{
+		{"bright", "dgb", false},
+		{"dark", "dgd", true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx, cancel := testContext(t)
+			defer cancel()
+			// x is the outside blocker that darkens wp in the dark arm.
+			wp, p, c, x := arm.prefix+"-wp", arm.prefix+"-p", arm.prefix+"-c", arm.prefix+"-x"
+
+			createWisp(t, ctx, store, wp)
+			createPerm(t, ctx, store, p)
+			createPerm(t, ctx, store, c)
+			if arm.dark {
+				createPerm(t, ctx, store, x)
+				addDependencyWithMeta(t, ctx, store, wp, x, types.DepBlocks, "")
+			}
+			addDependencyWithMeta(t, ctx, store, p, wp, types.DepParentChild, "")
+			addDependencyWithMeta(t, ctx, store, p, c, types.DepBlocks, "")
+			addDepSkippingCycleCheck(ctx, t, store, c, p, types.DepParentChild)
+			minting := map[string]bool{p: true, c: arm.dark}
+			assertBlockedFlags(ctx, t, store, "minting database", minting)
+			assertConvergedAndStable(ctx, t, store)
+
+			loseWisp(ctx, t, store, wp)
+			assertLeftAsFound(ctx, t, store, "wisp parent absent", minting, p, c)
+			recomputeScoped(ctx, t, store.db, c)
+			assertBlockedFlags(ctx, t, store, "scoped recompute of the child alone", minting)
+		})
+	}
+}
+
+// D: P closes over a mix of children, a durable C and an open wisp W, and
+// blocks on both. On the minting database both reasons are inside P's
+// subtree, so C is bright. Without W the database sees an edge onto a wisp it
+// cannot place, and must not darken C on the guess that W is outside.
+func TestDanglingWispEdge_GateParentOverAnOpenWispChildLeavesChildBright(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dgw-p")
+	createPerm(t, ctx, store, "dgw-c")
+	createWisp(t, ctx, store, "dgw-w")
+	addDependencyWithMeta(t, ctx, store, "dgw-p", "dgw-c", types.DepBlocks, "")
+	addDependencyWithMeta(t, ctx, store, "dgw-p", "dgw-w", types.DepBlocks, "")
+	addDepSkippingCycleCheck(ctx, t, store, "dgw-c", "dgw-p", types.DepParentChild)
+	addDepSkippingCycleCheck(ctx, t, store, "dgw-w", "dgw-p", types.DepParentChild)
+	minting := map[string]bool{"dgw-p": true, "dgw-c": false}
+	assertBlockedFlags(ctx, t, store, "minting database, wisp child open", minting)
+	assertConvergedAndStable(ctx, t, store)
+
+	loseWisp(ctx, t, store, "dgw-w")
+	assertLeftAsFound(ctx, t, store, "wisp child absent", minting, "dgw-p", "dgw-c")
+}
+
+// An undecided parent decides nothing below it either: Q blocks on a wisp and
+// P, a close gate on its own child C, hangs under Q. On the minting database
+// C is dark when the wisp is outside Q's subtree (Q is blocked from outside, so
+// P is blocked from above) and bright when it is Q's own wisp child (Q is a
+// close gate too). P carries no dependency on a wisp itself, so only the walk
+// above it can find that it is undecided. The scoped recompute of C alone
+// reaches Q through the by-id read of the parents above the batch.
+func TestDanglingWispEdge_UndecidedAncestorLeavesAGateParentsChildAsFound(t *testing.T) {
+	for _, arm := range []struct {
+		name   string
+		inside bool
+		prefix string
+	}{
+		{"wisp outside the ancestor's subtree", false, "dqo"},
+		{"wisp inside the ancestor's subtree", true, "dqi"},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx, cancel := testContext(t)
+			defer cancel()
+			q, p, c, w := arm.prefix+"-q", arm.prefix+"-p", arm.prefix+"-c", arm.prefix+"-w"
+
+			createPerm(t, ctx, store, q)
+			createPerm(t, ctx, store, p)
+			createPerm(t, ctx, store, c)
+			createWisp(t, ctx, store, w)
+			addDependencyWithMeta(t, ctx, store, q, w, types.DepBlocks, "")
+			addDependencyWithMeta(t, ctx, store, p, c, types.DepBlocks, "")
+			addDependencyWithMeta(t, ctx, store, p, q, types.DepParentChild, "")
+			addDepSkippingCycleCheck(ctx, t, store, c, p, types.DepParentChild)
+			if arm.inside {
+				addDepSkippingCycleCheck(ctx, t, store, w, q, types.DepParentChild)
+			}
+			minting := map[string]bool{q: true, p: true, c: !arm.inside}
+			assertBlockedFlags(ctx, t, store, "minting database", minting)
+			assertConvergedAndStable(ctx, t, store)
+
+			loseWisp(ctx, t, store, w)
+			assertLeftAsFound(ctx, t, store, "wisp absent", minting, q, p, c)
+			recomputeScoped(ctx, t, store.db, c)
+			assertBlockedFlags(ctx, t, store, "scoped recompute of the child alone", minting)
+		})
+	}
+}
+
+// TestDanglingWispEdge_LocalMarkOutlivesItsBlocker pins a trade-off rather
+// than an ideal (probe C of the review of gastownhall/beads#8597). An undecided
+// row keeps the flag it has whoever set it, and is_blocked carries no record
+// of who did. Here the merged 0 is replaced by a local blocker's 1 on
+// evidence, and when that blocker closes the 1 stays: nothing this database
+// can see says whether the absent wisp still holds the row. It clears when a
+// merge brings the minting database's 0, or when the dangling edge goes.
+func TestDanglingWispEdge_LocalMarkOutlivesItsBlocker(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	createPerm(t, ctx, store, "dlm-a")
+	createPerm(t, ctx, store, "dlm-x")
+	createWisp(t, ctx, store, "dlm-w")
+	addDependencyWithMeta(t, ctx, store, "dlm-a", "dlm-w", types.DepBlocks, "")
+	if err := store.CloseIssue(ctx, "dlm-w", "done", "tester", ""); err != nil {
+		t.Fatalf("close wisp: %v", err)
+	}
+	assertBlockedFlags(ctx, t, store, "wisp closed", map[string]bool{"dlm-a": false})
+	loseWisp(ctx, t, store, "dlm-w")
+
+	addDependencyWithMeta(t, ctx, store, "dlm-a", "dlm-x", types.DepBlocks, "")
+	assertBlockedFlags(ctx, t, store, "a local blocker marks on evidence", map[string]bool{"dlm-a": true})
+	if err := store.CloseIssue(ctx, "dlm-x", "done", "tester", ""); err != nil {
+		t.Fatalf("close local blocker: %v", err)
+	}
+	assertLeftAsFound(ctx, t, store, "local blocker closed", map[string]bool{"dlm-a": true}, "dlm-a")
+	if n := countUndecided(ctx, t, store.db); n != 1 {
+		t.Errorf("local blocker closed: %d undecided rows, want 1", n)
+	}
+
+	// Removing the dangling edge decides the row again.
+	if err := store.RemoveDependency(ctx, "dlm-a", "dlm-w", "tester"); err != nil {
+		t.Fatalf("remove dangling edge: %v", err)
+	}
+	recomputeScoped(ctx, t, store.db, "dlm-a")
+	assertBlockedFlags(ctx, t, store, "dangling edge removed", map[string]bool{"dlm-a": false})
+	assertConvergedAndStable(ctx, t, store)
 }

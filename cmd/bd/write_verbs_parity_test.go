@@ -1658,14 +1658,73 @@ func TestParityCloseNothingSettledExits1(t *testing.T) {
 	if res.stdout != "" {
 		t.Errorf("stdout = %q, want empty (SilentExit prints nothing itself)", res.stdout)
 	}
-	// The batch summary is multi-id ONLY. A single refused id already names
-	// itself on stderr, so adding `N of M issues failed to close` to it would
-	// be noise — and this is the sole assertion pinning that suppression.
+	// The text batch summary is multi-id ONLY. A single refused id already
+	// names itself on stderr, so adding `N of M issues failed to close` to it
+	// would be noise — and this is the sole assertion pinning that
+	// suppression. --json is different: TestParityCloseJSONFailureReport.
 	if strings.Contains(res.stderr, "issues failed to close") {
 		t.Errorf("stderr = %q, want no batch summary for a single id", res.stderr)
 	}
 	if got := env.lastTouched(); got != "" {
 		t.Errorf("last-touched = %q, want it untouched when nothing settled", got)
+	}
+}
+
+// TestParityCloseJSONFailureReport pins the --json failure report for a
+// single refused id, the close twin of TestParityUpdateJSONFailureReport: a
+// consumer closing one id at a time must get a parseable reason, as it does
+// from `bd update --json`. stdout stays empty because nothing closed, the
+// inline refusal is unchanged, and the LAST stderr line is the compact JSON
+// report — with no text summary beside it. Source: cmd/bd/close.go
+// reportCloseFailures.
+func TestParityCloseJSONFailureReport(t *testing.T) {
+	env := newParityEnv(t)
+	env.seed("test-clsjf", "Owned by another actor", func(i *types.Issue) {
+		i.Assignee = "someone-else"
+	})
+
+	jsonOutput = true
+	env.setFlags(closeCmd, nil)
+	res := env.run(closeCmd, "test-clsjf")
+
+	if res.exitCode != 1 {
+		t.Fatalf("exit = %d, want 1\nstderr:\n%s", res.exitCode, res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout = %q, want empty (no issue was closed)", res.stdout)
+	}
+	if env.get("test-clsjf").Status == types.StatusClosed {
+		t.Error("the refused ID must not have been closed")
+	}
+
+	refusal := fmt.Sprintf("cannot close %s: assignee is %q, actor is %q; reclaim or use --force to override",
+		"test-clsjf", "someone-else", actor)
+	lines := strings.Split(strings.TrimRight(res.stderr, "\n"), "\n")
+	if len(lines) != 2 || lines[0] != refusal {
+		t.Fatalf("stderr = %q, want the inline refusal %q and then one JSON report line", res.stderr, refusal)
+	}
+	var payload struct {
+		Error         string `json:"error"`
+		SchemaVersion int    `json:"schema_version"`
+		Failed        []struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &payload); err != nil {
+		t.Fatalf("last stderr line is not the JSON failure report: %v\nline: %s", err, lines[1])
+	}
+	if payload.Error != "1 of 1 issues failed to close" {
+		t.Errorf("error = %q, want %q", payload.Error, "1 of 1 issues failed to close")
+	}
+	if payload.SchemaVersion != JSONSchemaVersion {
+		t.Errorf("schema_version = %d, want %d", payload.SchemaVersion, JSONSchemaVersion)
+	}
+	if len(payload.Failed) != 1 {
+		t.Fatalf("failed entries = %d, want 1", len(payload.Failed))
+	}
+	if payload.Failed[0].ID != "test-clsjf" || payload.Failed[0].Error != refusal {
+		t.Errorf("failed[0] = %+v, want {ID:%s Error:%s}", payload.Failed[0], "test-clsjf", refusal)
 	}
 }
 
@@ -1985,6 +2044,57 @@ func TestParityUpdateToClosedMatchesCloseRow(t *testing.T) {
 	}
 	if updated.CloseReason != "" {
 		t.Errorf("close_reason after a reasonless `bd update -s closed` = %q, want empty", updated.CloseReason)
+	}
+}
+
+// TestParityCloseVerbsReadAmbientSession pins where the two closing verbs
+// take a session from when --session is not typed (beads#5450). Claude Code
+// exports CLAUDE_CODE_SESSION_ID to the commands it runs and does not export
+// CLAUDE_SESSION_ID, so a bd that read only the second left closed_by_session
+// empty on every close made under Claude Code. bd's own variable still wins
+// where both are set, and a variable set to the empty string counts as unset.
+func TestParityCloseVerbsReadAmbientSession(t *testing.T) {
+	cases := []struct {
+		name    string
+		own     string // CLAUDE_SESSION_ID
+		harness string // CLAUDE_CODE_SESSION_ID
+		flag    string // --session
+		want    string
+	}{
+		{name: "neither variable", want: ""},
+		{name: "CLAUDE_CODE_SESSION_ID alone", harness: "harness-session", want: "harness-session"},
+		{name: "CLAUDE_SESSION_ID alone", own: "own-session", want: "own-session"},
+		{name: "CLAUDE_SESSION_ID wins over CLAUDE_CODE_SESSION_ID", own: "own-session", harness: "harness-session", want: "own-session"},
+		{name: "--session wins over both", own: "own-session", harness: "harness-session", flag: "typed-session", want: "typed-session"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_SESSION_ID", tc.own)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.harness)
+			env := newParityEnv(t)
+			env.seed("test-ambcls1", "Close verb", nil)
+			env.seed("test-ambcls2", "Update into closed", nil)
+
+			closeFlags, updateFlags := map[string]string{}, map[string]string{"status": "closed"}
+			if tc.flag != "" {
+				closeFlags["session"], updateFlags["session"] = tc.flag, tc.flag
+			}
+			env.setFlags(closeCmd, closeFlags)
+			if res := env.run(closeCmd, "test-ambcls1"); res.exitCode != 0 {
+				t.Fatalf("close: exit=%d err=%v stderr=%s", res.exitCode, res.err, res.stderr)
+			}
+			env.setFlags(updateCmd, updateFlags)
+			if res := env.run(updateCmd, "test-ambcls2"); res.exitCode != 0 {
+				t.Fatalf("update into closed: exit=%d err=%v stderr=%s", res.exitCode, res.err, res.stderr)
+			}
+
+			if got := env.get("test-ambcls1").ClosedBySession; got != tc.want {
+				t.Errorf("closed_by_session after `bd close` = %q, want %q", got, tc.want)
+			}
+			if got := env.get("test-ambcls2").ClosedBySession; got != tc.want {
+				t.Errorf("closed_by_session after `bd update -s closed` = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

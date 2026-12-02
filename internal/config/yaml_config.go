@@ -4,15 +4,20 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/atomicfile"
 	"github.com/steveyegge/beads/internal/ceiling"
 	"github.com/steveyegge/beads/internal/gitenv"
+	"github.com/steveyegge/beads/internal/remedy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,6 +29,26 @@ import (
 // not.
 var ErrNoProjectConfigYaml = errors.New("no project config.yaml in this workspace")
 
+// CommandSettingKeys names configuration keys whose values bd executes. They
+// must be supplied from user-global YAML or shell environment variables, never
+// from project .beads/config.yaml or replicated database settings.
+var CommandSettingKeys = []string{
+	"mail.delegate",
+}
+
+// IsCommandSettingKey reports whether key names an executable command setting
+// (matched case-insensitively and normalizing underscores/hyphens to dots).
+func IsCommandSettingKey(key string) bool {
+	replacer := strings.NewReplacer("_", ".", "-", ".")
+	norm := replacer.Replace(strings.ToLower(strings.TrimSpace(key)))
+	for _, k := range CommandSettingKeys {
+		if norm == replacer.Replace(strings.ToLower(k)) {
+			return true
+		}
+	}
+	return false
+}
+
 // YamlOnlyKeys are configuration keys that must be stored in config.yaml
 // rather than the database. These are "startup" settings that are
 // read before the database is opened.
@@ -32,6 +57,7 @@ var ErrNoProjectConfigYaml = errors.New("no project config.yaml in this workspac
 // appeared to succeed but had no effect (because no-db is read from yaml
 // at startup, not from the database).
 var YamlOnlyKeys = map[string]bool{
+	"mail.delegate": true,
 	// Bootstrap flags (affect how bd starts)
 	"no-db": true,
 	"json":  true,
@@ -59,6 +85,13 @@ var YamlOnlyKeys = map[string]bool{
 	"no-push":         true,
 	"no-git-ops":      true, // Disable git ops in bd prime session close protocol (GH#593)
 	"agent.profile":   true, // Explicit policy profile for bd prime's close protocol (GH#3423)
+
+	// Per-repository opt-outs for git hook and .gitignore management. They
+	// are read from the workspace's files (config.HooksManaged and
+	// config.GitignoreManaged), often before or without a database, and they
+	// belong in the tracked file so every clone of the repository agrees.
+	HooksManageKey:     true,
+	GitignoreManageKey: true,
 
 	// Sync settings
 	"sync.remote":     true, // Primary: any Dolt-compatible remote URL
@@ -300,19 +333,24 @@ func checkSecretGitTracked(configPath, key string) error {
 		return nil
 	}
 	envVar := secretKeyEnvVarHint(key)
+	// The config path goes into the git rm and echo commands as one shell
+	// word each: bare, a workspace path with a space in it would untrack the
+	// wrong file and append to another.
+	configArg, configNote := remedy.CommandArg(runtime.GOOS, configPath, "<config>")
+	ignoreArg, ignoreNote := remedy.CommandArg(runtime.GOOS, filepath.Join(filepath.Dir(configPath), ".gitignore"), "<gitignore>")
 	return fmt.Errorf(
 		"refusing to write secret key %q to git-tracked config file %s\n\n"+
 			"This would expose your secret in git history. Instead:\n"+
 			"  export %s=\"your-key-here\"    # add to ~/.secrets or ~/.zshrc\n\n"+
 			"Or move config.yaml out of git tracking:\n"+
-			"  git rm --cached %s\n"+
-			"  echo \"config.yaml\" >> %s/.gitignore\n\n"+
+			"  git rm --cached %s%s\n"+
+			"  echo \"config.yaml\" >> %s%s\n\n"+
 			"To override this check (e.g., for testing):\n"+
 			"  bd config set --force-git-tracked %s \"value\"",
-		key, configPath,
+		key, remedy.PrintedValue(configPath),
 		envVar,
-		configPath,
-		filepath.Dir(configPath),
+		configArg, configNote,
+		ignoreArg, ignoreNote,
 		key,
 	)
 }
@@ -372,6 +410,7 @@ var userGlobalKeyPrefixes = []string{"metrics."}
 // to ~/.config/bd/config.yaml keeps it per-machine; viper still merges that
 // file, so config.NodeID() reads it back.
 var userGlobalExactKeys = map[string]bool{
+	"mail.delegate":        true,
 	"dolt.remotesapi-port": true,
 	"node_id":              true,
 }
@@ -386,6 +425,14 @@ func IsUserGlobalKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// UserGlobalExactKeys returns the per-machine keys bd config set writes to the
+// user config (userGlobalExactKeys), sorted. The GH#8113 macOS metrics
+// bootstrap carries these from the old ~/Library/Application Support config
+// along with the metrics keys.
+func UserGlobalExactKeys() []string {
+	return slices.Sorted(maps.Keys(userGlobalExactKeys))
 }
 
 // readUserGlobalYamlValue reads a single dotted key from the user-global
@@ -465,6 +512,23 @@ func WorkspaceYamlValueStrict(beadsDir, key string) (value string, present bool,
 // rather than silently treated as absent. Initialize is equally strict — it
 // fails outright on a config.local.yaml it cannot merge.
 func WorkspaceYamlValueStrictWithLocal(beadsDir, key string) (value string, present bool, err error) {
+	return workspaceYamlValueWithLocal(beadsDir, key, false)
+}
+
+// WorkspaceYamlSettingWithLocal is WorkspaceYamlValueStrictWithLocal for a
+// caller asking what a workspace's config sets, the way bd's merged reader
+// answers it there: a YAML null at the key or at any parent of it reads as
+// absent in that layer, as it does for config.GetYamlConfig, instead of as an
+// error. That is the shape a user leaves by commenting out every child of a
+// section ("dolt:\n  # mode: server\n"), and bd itself runs in that
+// workspace as if the key were unset. Every other error is kept: an
+// unreadable or unparseable file, a non-null non-map parent, and a non-scalar
+// value.
+func WorkspaceYamlSettingWithLocal(beadsDir, key string) (value string, present bool, err error) {
+	return workspaceYamlValueWithLocal(beadsDir, key, true)
+}
+
+func workspaceYamlValueWithLocal(beadsDir, key string, nullIsUnset bool) (value string, present bool, err error) {
 	if beadsDir == "" {
 		return "", false, nil
 	}
@@ -478,7 +542,7 @@ func WorkspaceYamlValueStrictWithLocal(beadsDir, key string) (value string, pres
 		names = names[1:]
 	}
 	for _, name := range names {
-		value, present, err = strictYamlValueAtPath(filepath.Join(beadsDir, name), key)
+		value, present, err = yamlValueAtPath(filepath.Join(beadsDir, name), key, nullIsUnset)
 		if err != nil || present {
 			return value, present, err
 		}
@@ -487,6 +551,13 @@ func WorkspaceYamlValueStrictWithLocal(beadsDir, key string) (value string, pres
 }
 
 func strictYamlValueAtPath(path, key string) (value string, present bool, err error) {
+	return yamlValueAtPath(path, key, false)
+}
+
+// yamlValueAtPath reads key from the YAML file at path with the strict
+// contract of WorkspaceYamlValueStrict; nullIsUnset reads a null at the key or
+// at a parent of it as absent instead of as an error.
+func yamlValueAtPath(path, key string, nullIsUnset bool) (value string, present bool, err error) {
 	data, err := os.ReadFile(path) //nolint:gosec // path is caller-resolved workspace state
 	if os.IsNotExist(err) {
 		return "", false, nil
@@ -501,7 +572,7 @@ func strictYamlValueAtPath(path, key string) (value string, present bool, err er
 	if root == nil {
 		return "", false, nil
 	}
-	if raw, ok := root[key]; ok {
+	if raw, ok := root[key]; ok && (raw != nil || !nullIsUnset) {
 		value, err := strictYamlScalarString(raw)
 		if err != nil {
 			return "", true, err
@@ -516,7 +587,7 @@ func strictYamlValueAtPath(path, key string) (value string, present bool, err er
 			return "", true, fmt.Errorf("workspace config key %q has a non-map parent", key)
 		}
 		node, ok = m[part]
-		if !ok {
+		if !ok || (node == nil && nullIsUnset) {
 			return "", false, nil
 		}
 		if i == len(parts)-1 {
@@ -547,25 +618,50 @@ func readYamlValueAtPath(path, key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	value, present, _ := YamlValueFromBytes(data, key)
+	return value, present
+}
+
+// YamlValueFromBytes decodes one dotted key from config.yaml content the way
+// bd's user-global reader (GetUserYamlConfig, MetricsDisabledByUserConfig)
+// does: the flat dotted form ("metrics.disabled: true") wins over the nested
+// form, a null reads as absent, and a non-string scalar is formatted with %v.
+// err is non-nil only when data is not a YAML mapping; the file reader treats
+// that as absent, and a caller that must tell the two apart (the GH#8113
+// macOS carry-over) can.
+func YamlValueFromBytes(data []byte, key string) (value string, present bool, err error) {
 	var root map[string]interface{}
 	if err := yaml.Unmarshal(data, &root); err != nil {
-		return "", false
+		return "", false, err
 	}
 	if raw, ok := root[key]; ok { // flat dotted form
-		return yamlScalarString(raw)
+		value, present = yamlScalarString(raw)
+		return value, present, nil
 	}
 	var node interface{} = root // nested form
 	for _, part := range strings.Split(key, ".") {
 		m, ok := node.(map[string]interface{})
 		if !ok {
-			return "", false
+			return "", false, nil
 		}
 		node, ok = m[part]
 		if !ok {
-			return "", false
+			return "", false, nil
 		}
 	}
-	return yamlScalarString(node)
+	value, present = yamlScalarString(node)
+	return value, present, nil
+}
+
+// ParseUserConfigBool parses a raw user-config scalar the way the metrics
+// consent readers do. ok is false for a value that is not a bool, which those
+// readers treat as the default.
+func ParseUserConfigBool(raw string) (value bool, ok bool) {
+	parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return false, false
+	}
+	return parsed, true
 }
 
 func yamlScalarString(v interface{}) (string, bool) {
@@ -600,11 +696,23 @@ func MetricsDisabledByUserConfig() bool {
 	if !ok {
 		return false
 	}
-	disabled, err := strconv.ParseBool(strings.TrimSpace(raw))
-	if err != nil {
+	disabled, _ := ParseUserConfigBool(raw)
+	return disabled
+}
+
+// UserConfigSetsBoolKey reports whether the user-global config.yaml bd reads
+// holds key with a value ParseUserConfigBool accepts. An absent file, an
+// unreadable or malformed one, an absent or commented-out key, and a value
+// that is not a bool all read as false. On macOS, metrics stay off for a run
+// unless this holds for metrics.disabled (GH#8113): bd cannot tell a user
+// whose opt-out it failed to carry over from one who never had one.
+func UserConfigSetsBoolKey(key string) bool {
+	raw, ok := readUserGlobalYamlValue(key)
+	if !ok {
 		return false
 	}
-	return disabled
+	_, valid := ParseUserConfigBool(raw)
+	return valid
 }
 
 // UserMetricsEndpoint returns the metrics endpoint configured in the user-global
@@ -627,10 +735,7 @@ func MetricsNoticeShownByUserConfig() bool {
 	if !ok {
 		return false
 	}
-	shown, err := strconv.ParseBool(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
+	shown, _ := ParseUserConfigBool(raw)
 	return shown
 }
 
@@ -669,10 +774,10 @@ func UnsetUserYamlConfig(key string) (bool, error) {
 		return false, nil
 	}
 
-	// Preserve the owner-private 0600 posture every other user-global writer
-	// uses (SetUserYamlConfig, setYamlConfigAtPath, the metrics bootstrap);
-	// rewriting at 0644 would relax this shared user config to world-readable.
-	if err := os.WriteFile(configPath, []byte(newContent), 0o600); err != nil { //nolint:gosec // configPath is from UserConfigYamlPath
+	// replaceConfigYaml keeps the file's own mode, so the owner-private 0600
+	// posture every user-global writer creates it with (SetUserYamlConfig, the
+	// metrics bootstrap) survives the rewrite.
+	if err := replaceConfigYaml(configPath, []byte(newContent)); err != nil {
 		return false, fmt.Errorf("failed to write user config.yaml: %w", err)
 	}
 
@@ -700,6 +805,42 @@ func SetUserYamlConfig(key, value string) error {
 	return setYamlConfigAtPath(configPath, key, value)
 }
 
+// YamlKeyValue is one key and value for ApplyYamlConfigUpdates and
+// CheckYamlConfigUpdates.
+type YamlKeyValue struct {
+	Key, Value string
+}
+
+// ApplyYamlConfigUpdates applies updates, in order, to a copy of a
+// config.yaml held in content, using the same validation and update code
+// SetUserYamlConfig writes with, and returns the result: the document a
+// SetUserYamlConfig call per update would leave on disk. Nothing is written.
+// On error it returns nil and the first error.
+func ApplyYamlConfigUpdates(content []byte, updates ...YamlKeyValue) ([]byte, error) {
+	updated := string(content)
+	for _, u := range updates {
+		if err := validateYamlConfigValue(u.Key, u.Value); err != nil {
+			return nil, err
+		}
+		next, err := updateYamlKey(updated, u.Key, u.Value)
+		if err != nil {
+			return nil, err
+		}
+		updated = next
+	}
+	return []byte(updated), nil
+}
+
+// CheckYamlConfigUpdates is ApplyYamlConfigUpdates without the result.
+// Callers use it to learn whether a later SetUserYamlConfig call can succeed
+// before doing work that only makes sense if it will — a config whose top
+// level is not a mapping, or whose section already holds a scalar or list,
+// fails here as the write would.
+func CheckYamlConfigUpdates(content []byte, updates ...YamlKeyValue) error {
+	_, err := ApplyYamlConfigUpdates(content, updates...)
+	return err
+}
+
 func setYamlConfigAtPath(configPath, key, value string) error {
 	// Read existing config
 	content, err := os.ReadFile(configPath) //nolint:gosec // configPath is from findProjectConfigYaml
@@ -713,12 +854,87 @@ func setYamlConfigAtPath(configPath, key, value string) error {
 		return err
 	}
 
-	// Write back
-	if err := os.WriteFile(configPath, []byte(newContent), 0600); err != nil { //nolint:gosec // configPath is validated
+	if err := replaceConfigYaml(configPath, []byte(newContent)); err != nil {
 		return fmt.Errorf("failed to write config.yaml: %w", err)
 	}
 
 	return nil
+}
+
+// replaceConfigYaml replaces an existing config.yaml's content in one step:
+// temp file, then rename. Other bd processes read this file while bd writes
+// it: every command loads it at startup and reads events-journal activation
+// from it when it opens its store, and `bd serve` resolves that activation
+// once, at startup, for the life of the server. An in-place rewrite (truncate,
+// then write) hands a reader that lands in between an empty or partial file,
+// which parses as "key absent" and resolves to the key's default.
+//
+// On POSIX a reader sees the whole old file or the whole new one. Windows
+// refuses to rename over a file another handle holds open, so there the
+// replace waits for the reader to close it (internal/atomicfile retries for
+// about two seconds) and otherwise fails with the old file intact.
+//
+// A symlinked config.yaml is written through to its target rather than
+// replaced by a regular file, and the file keeps its own permissions. A
+// rename needs write permission on the directory only, so the file's own is
+// checked first: a config.yaml its owner made read-only is refused, as the
+// in-place write refused it, rather than rewritten.
+func replaceConfigYaml(configPath string, content []byte) error {
+	target, info, err := writableConfigYamlTarget(configPath)
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(target, content, info.Mode().Perm())
+}
+
+// writableConfigYamlTarget resolves configPath through symlinks and checks the
+// target can be opened for writing: the checks replaceConfigYaml makes before
+// it writes.
+func writableConfigYamlTarget(configPath string) (string, os.FileInfo, error) {
+	target, err := filepath.EvalSymlinks(configPath)
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", nil, err
+	}
+	// Opened without O_TRUNC, so the probe changes nothing.
+	f, err := os.OpenFile(target, os.O_WRONLY, 0) //nolint:gosec // target is the resolved config.yaml path
+	if err != nil {
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		return "", nil, err
+	}
+	return target, info, nil
+}
+
+// ConfigYamlReplaceable reports whether SetUserYamlConfig and friends could
+// rewrite the existing config.yaml at configPath: the symlink-resolved target
+// opens for writing and its directory accepts the temp file the atomic
+// replace renames over it. The temp file is removed again; configPath is
+// never modified.
+func ConfigYamlReplaceable(configPath string) error {
+	target, info, err := writableConfigYamlTarget(configPath)
+	if err != nil {
+		return err
+	}
+	w, err := atomicfile.Create(target, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	return w.Abort()
+}
+
+// ReplaceConfigYaml replaces the whole content of the existing config.yaml at
+// configPath in one step, the way SetUserYamlConfig writes it: through a
+// symlink to its target, keeping the file's mode, and refusing a file its
+// owner made read-only. A reader sees the old content or the new, never a mix,
+// so several keys written with one call (ApplyYamlConfigUpdates) become
+// visible together.
+func ReplaceConfigYaml(configPath string, content []byte) error {
+	return replaceConfigYaml(configPath, content)
 }
 
 // GetYamlConfig gets a configuration value from config.yaml.
@@ -775,7 +991,7 @@ func UnsetYamlConfig(key string) (bool, error) {
 		return false, nil
 	}
 
-	if err := os.WriteFile(configPath, []byte(newContent), 0600); err != nil { //nolint:gosec // configPath is validated
+	if err := replaceConfigYaml(configPath, []byte(newContent)); err != nil {
 		return false, fmt.Errorf("failed to write config.yaml: %w", err)
 	}
 
@@ -1251,7 +1467,10 @@ func commentOutYamlKey(content, key string) (string, error) {
 			continue
 		}
 
-		if name, indent, ok := yamlKeyOnLine(line); ok && walk.step(name, indent) {
+		name, indent, ok := yamlKeyOnLine(line)
+		if !ok {
+			walk.stepOver(line)
+		} else if walk.step(name, indent) {
 			if err := mappingValueUnsetRefusal(lines, i, indent, key); err != nil {
 				return "", err
 			}
@@ -1320,17 +1539,22 @@ func mappingValueUnsetRefusal(lines []string, idx, indent int, key string) error
 	return nil
 }
 
-// valueContinuesBelow reports whether the text after a key's colon leaves the
-// value to the following lines: it is empty once a trailing comment is dropped,
-// or holds only anchors and tags.
-func valueContinuesBelow(rest string) bool {
-	rest = strings.TrimSpace(rest)
-	if i := strings.Index(rest, " #"); i >= 0 {
-		rest = rest[:i]
-	} else if strings.HasPrefix(rest, "#") {
-		rest = ""
-	}
-	for _, tok := range strings.Fields(rest) {
+// valueContinuesBelow reports whether text leaves the value to the following
+// lines: it holds only anchors and tags before an optional comment. The text is
+// what follows a key's colon, or a whole line that declares no key (stepOver).
+//
+// A "#" at the start of a line or after whitespace starts a comment, so the
+// comment begins at the first token that starts with "#". Cutting at the first
+// " #" instead read the comment line `# see #12` as the content `# see`:
+// stepOver skipped the target beneath it as a subtree, and unset reported the
+// key as never set while it stayed live. The cut also missed a comment set off
+// by a tab, and it read `sub:  # note #2` as a key with a value of its own, so
+// unset commented that line out and orphaned the mapping beneath it.
+func valueContinuesBelow(text string) bool {
+	for _, tok := range strings.Fields(text) {
+		if strings.HasPrefix(tok, "#") {
+			return true
+		}
 		if !strings.HasPrefix(tok, "&") && !strings.HasPrefix(tok, "!") {
 			return false
 		}
@@ -1412,6 +1636,44 @@ func (w *nestedKeyWalk) step(name string, indent int) bool {
 	}
 	w.opaque = indent
 	return false
+}
+
+// stepOver advances the walk by one line that has content but declares no key
+// yamlKeyOnLine can read, a list item above all. A dotted key names mappings
+// only, so nothing nested under such a line can continue the match, and the
+// walk skips that subtree as it does one under a key that does not match. These
+// lines used to bypass the walk entirely, so unsetting `dolt.host` on
+//
+//	dolt:
+//	  - port: 3307
+//	    host: 10.0.0.1
+//
+// read the item's `host:` as a direct child of `dolt:` and commented out a key
+// the file never set, reporting success (mc-2nfr1).
+//
+// Blank lines and comments are not content, and neither is a line holding only
+// node properties (`&a`, `!!map`): those decorate the node beneath them, which
+// under a matched parent is the parent's own mapping, so the match continues
+// into it. yaml.v3 accepts that mapping indented past the properties, and
+// skipping it as a subtree left `dolt.host` live on
+//
+//	dolt:
+//	  &a
+//	    host: 10.0.0.1
+//
+// while the unset reported the key as never set. valueContinuesBelow draws the
+// same line for the text after a key's colon (`base: &b`), so it decides here
+// too.
+//
+// The skip is armed only while none is. Narrowing an armed one would end the
+// skip over a section the key does not own partway through it, and widening
+// one would trust a line that need not end anything: yaml.v3 accepts a quoted
+// value continued at column 0, and the target can follow it.
+func (w *nestedKeyWalk) stepOver(line string) {
+	if w.opaque >= 0 || valueContinuesBelow(line) {
+		return
+	}
+	w.opaque = lineIndent(line)
 }
 
 // unsupportedUnsetShape reports the two shapes named in the changelog — a key
@@ -1636,6 +1898,12 @@ func validateYamlConfigValue(key, value string) error {
 		// The set viper's GetBool reads, so a stored value means what it says.
 		if _, err := strconv.ParseBool(value); err != nil {
 			return fmt.Errorf("prime.disabled must be true or false, got %q", value)
+		}
+	case HooksManageKey, GitignoreManageKey:
+		// manageSetting reads any other value as the default (true), so refuse
+		// it here rather than store an opt-out that does nothing.
+		if _, err := strconv.ParseBool(strings.TrimSpace(value)); err != nil {
+			return fmt.Errorf("%s must be true or false, got %q", key, value)
 		}
 	case "memories.budget-chars":
 		n, err := strconv.Atoi(value)
