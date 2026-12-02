@@ -7476,8 +7476,8 @@ bd upgrade ack
     | Mark the current bd version as acknowledged.
     |
     | This updates metadata.json to record that you've seen the current
-    | version. Mainly useful after reviewing upgrade changes to suppress
-    | future upgrade notifications.
+    | version, and clears the upgrade that 'bd upgrade review' reports.
+    | Mainly useful after reviewing upgrade changes.
     |
     | Note: Version tracking happens automatically, so you don't need to
     | run this command unless you want to explicitly mark acknowledgement.
