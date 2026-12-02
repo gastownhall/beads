@@ -189,6 +189,12 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if CapIssuesUpdateGates != httpapi.CapIssuesUpdateGates {
 		t.Errorf("CapIssuesUpdateGates = %q, server says %q", CapIssuesUpdateGates, httpapi.CapIssuesUpdateGates)
 	}
+	if CapDeleteContainmentCascade != httpapi.CapIssuesDeleteContainmentCascade {
+		t.Errorf("CapDeleteContainmentCascade = %q, server says %q", CapDeleteContainmentCascade, httpapi.CapIssuesDeleteContainmentCascade)
+	}
+	if CapIssuesUpdateLabelPrefixes != httpapi.CapIssuesUpdateLabelPrefixes {
+		t.Errorf("CapIssuesUpdateLabelPrefixes = %q, server says %q", CapIssuesUpdateLabelPrefixes, httpapi.CapIssuesUpdateLabelPrefixes)
+	}
 	if CapSweepLimit != httpapi.CapIssuesSweepLimit {
 		t.Errorf("CapSweepLimit = %q, server says %q", CapSweepLimit, httpapi.CapIssuesSweepLimit)
 	}
@@ -232,17 +238,17 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if !slices.Equal(behaviorCapabilities, []string{
 		httpapi.CapProjectEnforce, httpapi.CapBatchApplyLarge, httpapi.CapIssuesListSort, httpapi.CapIssuesCountScope,
 		httpapi.CapIssuesSweepWispsPlane, httpapi.CapIssuesSweepLiveDependents, httpapi.CapIssuesSweepLimit,
-		httpapi.CapIssuesSweepRetainIDs,
+		httpapi.CapIssuesSweepRetainIDs, httpapi.CapIssuesSweepRetainedTypes,
 		httpapi.CapBatchApplyDepAddLineage, httpapi.CapIssuesUpdateAllowTemplate, httpapi.CapIssuesCreateDefaultPriority,
 		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapIssuesListSearch,
 		httpapi.CapIssuesListNoAssignee, httpapi.CapIssuesListTitle, httpapi.CapListIDs, httpapi.CapIssuesUpdatePersistence, httpapi.CapDependenciesBlockingIsBlocked, httpapi.CapIssuesUpdateClaim,
 		httpapi.CapIssuesCreateGates, httpapi.CapIssuesUpdateGates, httpapi.CapIssuesListFilters,
-		httpapi.CapIssuesArrivalSeq,
+		httpapi.CapIssuesArrivalSeq, httpapi.CapIssuesDeleteContainmentCascade, httpapi.CapIssuesUpdateForceClaimBlocked, httpapi.CapIssuesUpdateLabelPrefixes,
 	}) {
 		t.Errorf("behaviorCapabilities = %v, want the server's project.enforce, issues.batchApplyLarge, issues.list.sort, "+
-			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, "+
+			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, "+
 			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.list.search, "+
-			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters and issues.arrivalSeq tokens", behaviorCapabilities)
+			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq, issues.delete.containmentCascade, issues.update.forceClaimBlocked and issues.update.labelPrefixes tokens", behaviorCapabilities)
 	}
 }
 
