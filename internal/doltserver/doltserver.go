@@ -1574,8 +1574,24 @@ func EnsureRunningDetailed(beadsDir string) (port int, startedByUs bool, err err
 //
 // Raising the floor to `warning` silences that chatter while still surfacing
 // warnings, errors, and fatal messages. Valid dolt levels are:
-// trace, debug, info, warning, error, fatal.
+// trace, debug, info, warning, error, fatal. Platforms without a listener
+// ownership check use info instead (serverLogLevel) so startup can require
+// Dolt's ready line.
 const doltServerLogLevel = "warning"
+
+func serverLogLevel(debug bool) string {
+	if debug {
+		return "debug"
+	}
+	if !listenerOwnershipChecked {
+		return "info"
+	}
+	return doltServerLogLevel
+}
+
+func startupReadyLineLogged(debug bool) bool {
+	return debug || !listenerOwnershipChecked
+}
 
 // ServerSpawnEnv returns the environment for a spawned dolt sql-server (the
 // directly-managed spawn here and the proxied one in dbproxy/server). The
@@ -1601,9 +1617,8 @@ func ServerSpawnEnv() []string {
 // (see ~/cursor_src/dolt/go/cmd/dolt/dolt.go runMain). The caller must
 // ensure profDir already exists — dolt panics if it does not.
 //
-// Debug mode also raises --loglevel from the default warning to debug;
-// the connection-log spam concern that motivated the warning floor is
-// the price of opting into debug.
+// Debug mode also raises the log level; platforms without listener ownership
+// proof use info so startup can require Dolt's ready line.
 func buildDoltServerArgs(host string, port, remotesAPIPort int, debug bool, profDir string) []string {
 	var args []string
 	if debug {
@@ -1617,11 +1632,7 @@ func buildDoltServerArgs(host string, port, remotesAPIPort int, debug bool, prof
 	if remotesAPIPort > 0 {
 		args = append(args, "--remotesapi-port", strconv.Itoa(remotesAPIPort))
 	}
-	if debug {
-		args = append(args, "--loglevel=debug")
-	} else {
-		args = append(args, "--loglevel="+doltServerLogLevel)
-	}
+	args = append(args, "--loglevel="+serverLogLevel(debug))
 	return args
 }
 
@@ -1633,6 +1644,29 @@ const doltServerConfigFileName = "dolt-server-config.yaml"
 
 func doltServerConfigPath(beadsDir string) string {
 	return filepath.Join(beadsDir, doltServerConfigFileName)
+}
+
+// ServerFilesDirName is the directory, beside the generated config in
+// beadsDir, that the generated config names as the server's secure_file_priv
+// (see doltServerFilesDir).
+const ServerFilesDirName = "dolt-server-files"
+
+// doltServerFilesDir is the secure_file_priv of a server launched from the
+// generated config: the only directory its SQL can read files from (LOAD_FILE,
+// LOAD DATA INFILE) or write them to (SELECT ... INTO OUTFILE / DUMPFILE).
+//
+// Dolt's default is "", which allows any path the server process can reach.
+// The managed server runs as the user with a passwordless root that holds the
+// FILE privilege, so with the default any local process that can open the
+// loopback port reads and writes the user's files through SQL, including a
+// process that is sandboxed away from the file system itself.
+//
+// bd does not create the directory. While it does not exist the server
+// refuses every one of those statements (LOAD_FILE returns NULL), which is
+// the setting bd itself needs: it never reads or writes a file through SQL.
+// An operator who wants server-side file access creates it.
+func doltServerFilesDir(beadsDir string) string {
+	return filepath.Join(beadsDir, ServerFilesDirName)
 }
 
 // doltCfgDirName mirrors commands.DefaultCfgDirName in the pinned dolt
@@ -1733,16 +1767,22 @@ func resolveCfgDir(doltDir string) (string, error) {
 // flag-mode .doltcfg discovery entirely, so this is the one place that
 // behavior must be replicated.
 //
+// secureFilePriv becomes system_variables.secure_file_priv (see
+// doltServerFilesDir). It must be absolute: the server resolves a relative
+// one against its own working directory, the Dolt data directory. The config
+// file is the only way to set it, because the variable is read-only from SQL
+// and sql-server has no flag for it, so a server launched with command-line
+// flags (a Dolt older than MinDoltVersionForArchiveLevelConfig) keeps Dolt's
+// default. system_variables has been a config key since Dolt 1.11.1, older
+// than that minimum.
+//
 // Callers MUST only use this when SupportsArchiveLevelConfig(doltBin)
 // reports true — an older external dolt's own YAMLConfig struct may lack
 // this field, and Dolt's YAML loader uses yaml.UnmarshalStrict, so an
 // unrecognized key is a hard parse error at server startup, not a
 // silently-ignored one.
-func buildDoltServerYAMLConfig(host string, port, remotesAPIPort int, debug bool, cfgDir string) ([]byte, error) {
-	logLevel := doltServerLogLevel
-	if debug {
-		logLevel = "debug"
-	}
+func buildDoltServerYAMLConfig(host string, port, remotesAPIPort int, debug bool, cfgDir, secureFilePriv string) ([]byte, error) {
+	logLevel := serverLogLevel(debug)
 	archiveLevel := 0
 	yc := &servercfg.YAMLConfig{
 		LogLevelStr: &logLevel,
@@ -1750,7 +1790,8 @@ func buildDoltServerYAMLConfig(host string, port, remotesAPIPort int, debug bool
 			HostStr:    &host,
 			PortNumber: &port,
 		},
-		CfgDirStr: &cfgDir,
+		CfgDirStr:   &cfgDir,
+		SystemVars_: map[string]interface{}{"secure_file_priv": secureFilePriv},
 		BehaviorConfig: servercfg.BehaviorYAMLConfig{
 			AutoGCBehavior: &servercfg.AutoGCBehaviorYAMLConfig{
 				ArchiveLevel_: &archiveLevel,
@@ -1955,10 +1996,17 @@ func startLocked(beadsDir string) (*State, error) {
 		// Start() outright rather than retry into a fresh unintended
 		// $data_dir/.doltcfg (see resolveCfgDir).
 		var cfgDir string
+		// secureFilePriv is absolute for the reason configPath is, below: the
+		// child's cwd is doltDir.
+		var secureFilePriv string
 		if useArchiveLevelConfig {
 			cfgDir, err = resolveCfgDir(doltDir)
 			if err != nil {
 				return nil, fmt.Errorf("resolving .doltcfg directory: %w", err)
+			}
+			secureFilePriv, err = filepath.Abs(doltServerFilesDir(beadsDir))
+			if err != nil {
+				return nil, fmt.Errorf("resolving managed sql-server secure_file_priv directory: %w", err)
 			}
 		}
 
@@ -2037,7 +2085,7 @@ func startLocked(beadsDir string) (*State, error) {
 
 			var cmdArgs []string
 			if useArchiveLevelConfig {
-				cfgBody, cfgErr := buildDoltServerYAMLConfig(cfg.Host, actualPort, cfg.RemotesAPIPort, debug, cfgDir)
+				cfgBody, cfgErr := buildDoltServerYAMLConfig(cfg.Host, actualPort, cfg.RemotesAPIPort, debug, cfgDir, secureFilePriv)
 				if cfgErr != nil {
 					lastErr = fmt.Errorf("rendering managed sql-server config: %w", cfgErr)
 					if movable {
@@ -2114,7 +2162,7 @@ func startLocked(beadsDir string) (*State, error) {
 				port:            actualPort,
 				logPath:         logPath(beadsDir),
 				logOffset:       logOffset,
-				readyLineLogged: debug,
+				readyLineLogged: startupReadyLineLogged(debug),
 				timeout:         readyTimeout(),
 			})
 			if waitErr != nil {
@@ -2238,10 +2286,13 @@ func EnsureGlobalDatabase(host string, port int, user, password string) error {
 	return nil
 }
 
-// FlushWorkingSet connects to the running Dolt server and commits any uncommitted
-// working set changes across all databases. This prevents data loss when the server
-// is about to be stopped or restarted. Returns nil if there's nothing to flush or
-// if the server is not reachable (best-effort).
+// FlushWorkingSet connects to the running Dolt server and records any pending
+// working set changes across all databases as Dolt history commits. It is a
+// best-effort recording, not a persistence step: with Dolt's default chunk
+// journal, SQL-committed changes are already durable on disk, so this flush
+// decides whether they also land in history before a stop or restart
+// (TestLifecycle_SharedServerSQLCommitSurvivesKill). Returns nil if there's
+// nothing to flush or if the server is not reachable (best-effort).
 func FlushWorkingSet(host string, port int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -2430,8 +2481,10 @@ func stopLocked(beadsDir string) error {
 		return errors.Join(ErrServerNotRunning, cleanupStateFiles(beadsDir))
 	}
 
-	// Flush uncommitted working set changes before stopping the server.
-	// This prevents data loss when changes have been written but not yet committed.
+	// Record pending working set changes in Dolt history before stopping the
+	// server, best-effort. With Dolt's default chunk journal, SQL-committed
+	// changes are already durable; this flush preserves them in history, it
+	// does not save them from loss.
 	cfg := DefaultConfig(beadsDir)
 	if flushErr := FlushWorkingSet(cfg.Host, state.Port); flushErr != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not flush working set before stop: %v\n", flushErr)
