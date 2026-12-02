@@ -33,6 +33,7 @@ const (
 	bazelDoltIntConfig  = "dolt-int"
 	// Mode remote and integration not "off": exactly where the members do
 	// not run (see #7491's members, which skip on integration == "off" too).
+	// Its actual if adds the caller's dolt-tiers switch (withDoltTiers).
 	bazelDoltIntJobIf = "${{ needs.rbe.outputs.mode == 'remote' && inputs.integration != 'off' }}"
 )
 
@@ -59,7 +60,7 @@ const bazelDoltIntTestStepTimeout = 25
 // --gate-tier or a second --tier/--check cannot sneak past a Contains check
 // (argparse and dict() would otherwise just let the last value silently
 // win, un-gating or re-gating a tier).
-const bazelDoltIntClassifyRun = `python3 tools/bazel/classify_tier_results.py --bep "$RUNNER_TEMP/bazel-bep.json" --rc "$TEST_RC" --tier server-storage=//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test --tier cmd-dolt=//cmd/bd:bd_dolt_server_test,//tests/regression:regression_test --gate-tier server-storage --check "server-storage=$CHECK_SS_OUTCOME" --check "cmd-dolt=$CHECK_CD_OUTCOME" --github-output "$GITHUB_OUTPUT"`
+const bazelDoltIntClassifyRun = `python3 tools/bazel/classify_tier_results.py --bep "$RUNNER_TEMP/bazel-bep.json" --rc "$TEST_RC" --tier server-storage=//internal/storage/dolt:dolt_server_full_test,//internal/storage/dolt:dolt_server_conformance_test,//internal/storage/versioncontrolops:versioncontrolops_dolt_test --tier cmd-dolt=//cmd/bd:bd_dolt_server_test,//tests/regression:regression_test --gate-tier server-storage --check "server-storage=$CHECK_SS_OUTCOME" --check "cmd-dolt=$CHECK_CD_OUTCOME" --github-output "$GITHUB_OUTPUT"`
 
 // bazelDoltIntTestRun: the union's `bazel test` step body, exactly. Unlike
 // the retired tiers' (bazelTierTestRun), it captures rc as a step output (no
@@ -187,8 +188,8 @@ func TestBazelDoltIntIsGated(t *testing.T) {
 	workflow := readCIWorkflow(t, bazelWorkflowName)
 	job := workflow.job(t, bazelDoltIntJobName)
 
-	if job.If != bazelDoltIntJobIf {
-		t.Errorf("%s if: %q, want %q", bazelDoltIntJobName, job.If, bazelDoltIntJobIf)
+	if want := withDoltTiers(bazelDoltIntJobIf); job.If != want {
+		t.Errorf("%s if: %q, want %q", bazelDoltIntJobName, job.If, want)
 	}
 	// Unlike dolt-race (both members plain-gated): bazel-cmd-dolt is
 	// flag-gated/advisory with its own continue-on-error everywhere else,
@@ -291,6 +292,7 @@ func TestBazelDoltIntIsGated(t *testing.T) {
 		"check-ss": {"Every target and shard ran tests (server-storage)", []string{
 			"//internal/storage/dolt:dolt_server_full_test",
 			"//internal/storage/dolt:dolt_server_conformance_test",
+			"//internal/storage/versioncontrolops:versioncontrolops_dolt_test",
 		}},
 		"check-cd": {"Every target and shard ran tests (cmd-dolt)", []string{
 			"//cmd/bd:bd_dolt_server_test",
@@ -414,10 +416,11 @@ func TestBazelDoltIntJobTimeouts(t *testing.T) {
 // ran before the union (bazel-server-storage: the remote-executing modes
 // plus cache, when enabled and integration is not off; bazel-cmd-dolt: where
 // bazel-integration runs) and by none elsewhere, so bazel-gate.sh's per-mode
-// skips are unchanged. The workflow_call outputs, evaluated as GitHub does,
-// carry the running arm's result: a failed or cancelled union reds both
-// ids/flags, and a union that never reported reads as skipped, which no mode
-// it runs in allows.
+// skips are unchanged. A caller's dolt-tiers "off" (pr.yml on a merge group)
+// stops both arms in every mode. The workflow_call outputs, evaluated as
+// GitHub does, carry the running arm's result: a failed or cancelled union
+// reds both ids/flags, and a union that never reported reads as skipped,
+// which no mode it runs in allows.
 func TestBazelDoltIntArmsExactlyOnePerMode(t *testing.T) {
 	workflow := readCIWorkflow(t, bazelWorkflowName)
 	union := workflow.job(t, bazelDoltIntJobName)
@@ -432,47 +435,50 @@ func TestBazelDoltIntArmsExactlyOnePerMode(t *testing.T) {
 		t.Fatalf("members %v, want bazelUnionLanes' %v", got, bazelUnionLanes[bazelDoltIntJobName])
 	}
 	for name, m := range members {
-		if got := workflow.job(t, name).If; got != m.ifExpr {
-			t.Errorf("%s if = %q, want %q", name, got, m.ifExpr)
+		if got, want := workflow.job(t, name).If, withDoltTiers(m.ifExpr); got != want {
+			t.Errorf("%s if = %q, want %q", name, got, want)
 		}
 	}
 	for _, mode := range bazelRBEModes {
 		for _, event := range []string{"pull_request", "merge_group", "pull_request_target", "push", "schedule", "workflow_dispatch"} {
 			for _, integration := range []string{"", "off"} {
-				ctx := map[string]string{
-					"needs.rbe.outputs.mode":    mode,
-					"needs.rbe.outputs.enabled": bazelModeEnabled(mode),
-					"github.event_name":         event,
-					"inputs.integration":        integration,
-				}
-				wantUnionRuns := mode == "remote" && integration != "off"
-				unionRuns := evalRRCIf(t, union.If, ctx)
-				if unionRuns != wantUnionRuns {
-					t.Errorf("mode %s, %s, integration %q: %s runs = %v, want %v", mode, event, integration, bazelDoltIntJobName, unionRuns, wantUnionRuns)
-				}
-				for name, m := range members {
-					runs := evalRRCIf(t, workflow.job(t, name).If, ctx)
-					if unionRuns && runs {
-						t.Errorf("mode %s, %s, integration %q: %s and %s both run", mode, event, integration, bazelDoltIntJobName, name)
+				for _, dolt := range []string{"", "off"} {
+					ctx := map[string]string{
+						"needs.rbe.outputs.mode":    mode,
+						"needs.rbe.outputs.enabled": bazelModeEnabled(mode),
+						"github.event_name":         event,
+						"inputs.integration":        integration,
+						"inputs.dolt-tiers":         dolt,
 					}
-					wantBefore := integration != "off" && m.before(mode)
-					if got, want := unionRuns || runs, wantBefore; got != want {
-						t.Errorf("mode %s, %s, integration %q: %s's tier reported by a job = %v, want %v (where it ran before the union)", mode, event, integration, name, got, want)
+					wantUnionRuns := mode == "remote" && integration != "off" && dolt != "off"
+					unionRuns := evalRRCIf(t, union.If, ctx)
+					if unionRuns != wantUnionRuns {
+						t.Errorf("mode %s, %s, integration %q, dolt-tiers %q: %s runs = %v, want %v", mode, event, integration, dolt, bazelDoltIntJobName, unionRuns, wantUnionRuns)
 					}
-					for _, res := range []string{"success", "failure", "cancelled", ""} {
-						jobs := map[string]string{}
-						switch {
-						case unionRuns:
-							jobs[bazelDoltIntJobName] = res
-						case runs:
-							jobs[name] = res
+					for name, m := range members {
+						runs := evalRRCIf(t, workflow.job(t, name).If, ctx)
+						if unionRuns && runs {
+							t.Errorf("mode %s, %s, integration %q: %s and %s both run", mode, event, integration, bazelDoltIntJobName, name)
 						}
-						want := res
-						if !unionRuns && !runs {
-							want = ""
+						wantBefore := integration != "off" && dolt != "off" && m.before(mode)
+						if got, want := unionRuns || runs, wantBefore; got != want {
+							t.Errorf("mode %s, %s, integration %q, dolt-tiers %q: %s's tier reported by a job = %v, want %v (where it ran before the union, unless the caller turned the Dolt tiers off)", mode, event, integration, dolt, name, got, want)
 						}
-						if got := bazelCallOutputValue(t, name, jobs); got != want {
-							t.Errorf("mode %s, %s, integration %q, reporting job %q: output %s = %q, want %q", mode, event, integration, res, name, got, want)
+						for _, res := range []string{"success", "failure", "cancelled", ""} {
+							jobs := map[string]string{}
+							switch {
+							case unionRuns:
+								jobs[bazelDoltIntJobName] = res
+							case runs:
+								jobs[name] = res
+							}
+							want := res
+							if !unionRuns && !runs {
+								want = ""
+							}
+							if got := bazelCallOutputValue(t, name, jobs); got != want {
+								t.Errorf("mode %s, %s, integration %q, reporting job %q: output %s = %q, want %q", mode, event, integration, res, name, got, want)
+							}
 						}
 					}
 				}
@@ -524,23 +530,29 @@ func TestCheckTestcasesUnitTests(t *testing.T) {
 	}
 }
 
-// bazelDoltIntTestActions: the union's test actions, 17 server-storage + 46
-// cmd-dolt (aquery, item 5 A2).
-const bazelDoltIntTestActions = 63
+// bazelDoltIntTestActions: the union's test actions, 18 server-storage + 46
+// cmd-dolt (63 when item 5 A2 aquery-verified them; 64 since
+// versioncontrolops_dolt_test joined server-storage, because dolt-race had
+// no room for it). That is exactly --jobs=64, so the union has no headroom:
+// any new test action in either tier would make 65 and needs a --jobs or
+// shard-count change first.
+const bazelDoltIntTestActions = 64
 
-// TestBazelDoltIntFitsTheJobsBudget: the union runs both tiers' shards in one
-// invocation under --config=remote-exec's --jobs, so all of them must fit at
-// once or the slower tier's shards queue behind the other's. Every rule
-// tagged with one of the union's tags, read from the BUILD files: its
-// shard_count (1 when unsharded), summed.
+// TestBazelDoltIntFitsTheJobsBudget pins the one-wave rule (closed PR #7542,
+// carried from dolt-race: see TestBazelDoltRaceFitsTheJobsBudget's own
+// comment for the mechanism and the measured +575s regression): a union's
+// total test actions must fit in the effective --jobs
+// (bazelUnionEffectiveJobs) so every action starts in Bazel's first wave,
+// since Bazel does not schedule the longest action first and a second-wave
+// tail test adds its own full duration to the critical path instead of
+// overlapping it. The union runs both tiers' shards in one invocation under
+// that budget, so all of them must fit at once or the slower tier's shards
+// queue behind the other's. Every rule tagged with one of the union's tags,
+// read from the BUILD files: its shard_count (1 when unsharded), summed.
 func TestBazelDoltIntFitsTheJobsBudget(t *testing.T) {
 	root := bazelPolicyRoot(t)
 	rc := readPolicyFile(t, root, ".bazelrc")
-	m := regexp.MustCompile(`(?m)^build:remote-exec --jobs=(\d+)$`).FindStringSubmatch(rc)
-	if m == nil {
-		t.Fatal(".bazelrc has no build:remote-exec --jobs=N line")
-	}
-	budget, _ := strconv.Atoi(m[1])
+	budget := bazelUnionEffectiveJobs(t, rc, bazelDoltIntConfig)
 
 	var tags []string
 	for _, mem := range bazelDoltIntMembers {
@@ -587,7 +599,7 @@ func TestBazelDoltIntFitsTheJobsBudget(t *testing.T) {
 		t.Errorf("--config=%s: %d test actions over %d targets, want %d (aquery-verified at the cutover): re-check against --jobs=%d and update", bazelDoltIntConfig, total, targets, bazelDoltIntTestActions, budget)
 	}
 	if total > budget {
-		t.Errorf("--config=%s: %d test actions, more than --config=remote-exec's --jobs=%d: the tiers would no longer run at once", bazelDoltIntConfig, total, budget)
+		t.Errorf("--config=%s: %d test actions, more than the effective --jobs=%d: a second wave would add its tail test's full duration to the critical path instead of overlapping it (closed PR #7542 measured up to +575s from exactly this)", bazelDoltIntConfig, total, budget)
 	}
 }
 

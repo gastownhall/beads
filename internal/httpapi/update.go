@@ -39,14 +39,15 @@ const (
 var (
 	updateRequestMembers = []string{
 		"actor", updateClaimMember, "expected_assignee", "expected_status", "expected_version",
-		"force_assignee_transfer", "force_close_policy", "force_notes_overwrite", "allow_template",
+		"force_assignee_transfer", "force_claim_blocked", "force_close_policy", "force_notes_overwrite", "allow_template",
 		updatePatchMember,
 	}
 	issuePatchMembers = []string{
 		"title", "description", "design", "acceptance_criteria",
 		"notes", "append_notes", "priority", "issue_type", "status",
-		"assignee", "parent_id", "labels", "add_labels", "remove_labels", "metadata",
-		"estimated_minutes", "external_ref", "due_at", "defer_until",
+		"assignee", "parent_id", "labels", "add_labels", "remove_labels", "remove_label_prefixes", "metadata",
+		"estimated_minutes", "external_ref", "due_at", "defer_until", "persistence",
+		"await_id", "waiters",
 	}
 	// nullablePatchMembers is the closed set on which explicit `null` CLEARS
 	// rather than refuses. They are exactly the members the role models as
@@ -182,6 +183,20 @@ func (s *Server) updateRequest(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return issueops.UpdateRequest{}, false
 	}
+	// force_claim_blocked is the claim's own bypass, so it is claim-only —
+	// the force_notes_overwrite rule, applied to a request-level member: a
+	// member that bypasses a refusal the request cannot earn is refused HERE
+	// rather than silently ignored, so a caller that meant `claim` never
+	// believes a bypass that did nothing.
+	forceClaimBlocked, ok := s.booleanMember(w, r, members, "force_claim_blocked")
+	if !ok {
+		return issueops.UpdateRequest{}, false
+	}
+	if forceClaimBlocked && !claim {
+		s.fail(w, r, InvalidArgument("force_claim_blocked", ReasonInvalidValue,
+			"`force_claim_blocked` bypasses the fence on a CLAIM; send `claim` with it"))
+		return issueops.UpdateRequest{}, false
+	}
 	// allow_template is passed through: the role owns the template guard and
 	// what standing it down means.
 	allowTemplate, ok := s.booleanMember(w, r, members, "allow_template")
@@ -250,6 +265,7 @@ func (s *Server) updateRequest(w http.ResponseWriter, r *http.Request, id string
 		ExpectedAssignee:      expectedAssignee,
 		ForceClosePolicy:      forceClosePolicy,
 		ForceAssigneeTransfer: forceAssigneeTransfer,
+		ForceClaimBlocked:     forceClaimBlocked,
 		ForceNotesOverwrite:   forceNotesOverwrite,
 		AllowTemplate:         allowTemplate,
 		Provenance:            updateProvenance,
@@ -426,6 +442,18 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		}
 		patch.ParentID = issueops.Field[string]{Set: true, Value: *wire.ParentId}
 	}
+	if set("persistence") {
+		// The plane move (CapIssuesUpdatePersistence). The handler checks only
+		// that the value is one of the role's three modes, so an unknown one is
+		// a 400 naming the member rather than a translated storage error; the
+		// move itself, and every refusal it earns, is the role's.
+		mode := issueops.PersistenceMode(*wire.Persistence)
+		if !mode.IsValid() {
+			return refuse("persistence", fmt.Sprintf("`persistence` is %q; send %q, %q or %q",
+				*wire.Persistence, issueops.PersistenceModePersistent, issueops.PersistenceModeEphemeral, issueops.PersistenceModeNoHistory))
+		}
+		patch.Persistence = issueops.Field[issueops.PersistenceMode]{Set: true, Value: mode}
+	}
 	if set("metadata") {
 		// applyMetadataPatch, unchanged and not respelled: the replace/merge/
 		// set/unset algebra is one definition, and a second copy here would be a
@@ -438,8 +466,9 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		}
 		patch.Metadata = metadata
 	}
-	// THE THREE LABEL MEMBERS ARE ONE PATCH, assembled together because the role
-	// models them as one: LabelPatch applies Replace, then Add, then Remove, so
+	// THE FOUR LABEL MEMBERS ARE ONE PATCH, assembled together because the role
+	// models them as one: LabelPatch applies Replace, then RemovePrefixes, then
+	// Add, then Remove, so
 	// removal wins where a label appears in more than one of them. They are NOT
 	// mutually exclusive, which is the difference from `notes`/`append_notes`
 	// above — that pair is a contradiction the role refuses, and this trio has a
@@ -461,6 +490,9 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		}},
 		{"add_labels", wire.AddLabels, func(v []string) { labelEdit.Add = v }},
 		{"remove_labels", wire.RemoveLabels, func(v []string) { labelEdit.Remove = v }},
+		// Dimension removal, applied after `labels` and before `add_labels`
+		// (LabelPatch's own order); bounded like the other three.
+		{"remove_label_prefixes", wire.RemoveLabelPrefixes, func(v []string) { labelEdit.RemovePrefixes = v }},
 	} {
 		if !set(member.name) {
 			continue
@@ -480,6 +512,7 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		member.apply(values)
 	}
 	patch.Labels = labelEdit
+	patchGateMembers(&patch, set, wire.AwaitId, wire.Waiters)
 
 	// The four nullable members. Set is true whenever the member is present;
 	// the VALUE is a nil pointer for an explicit null, which is how a clear
@@ -501,6 +534,23 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		patch.DeferUntil = issueops.Field[*time.Time]{Set: true, Value: wire.DeferUntil}
 	}
 	return patch, true
+}
+
+// patchGateMembers projects the two gate members a patch publishes
+// (CapIssuesUpdateGates) onto the role's IssuePatch, for updateIssue and for
+// issues:batchApply's update item alike. Neither is nullable — the caller has
+// already refused a `null` — so a present member always carries a value: the
+// empty string clears await_id, and `[]` clears waiters, which is a WHOLE-VALUE
+// replacement. It checks nothing: the bounds are the role's
+// (issueops.GateFieldError), so the wire refuses what a local update refuses
+// and no more.
+func patchGateMembers(patch *issueops.IssuePatch, set func(string) bool, awaitID *string, waiters *[]string) {
+	if set("await_id") && awaitID != nil {
+		patch.AwaitID = issueops.Field[string]{Set: true, Value: *awaitID}
+	}
+	if set("waiters") && waiters != nil {
+		patch.Waiters = issueops.Field[[]string]{Set: true, Value: append([]string{}, *waiters...)}
+	}
 }
 
 // isJSONNull reports whether a raw member is the literal `null`.
@@ -577,6 +627,22 @@ func (s *Server) failUpdate(w http.ResponseWriter, r *http.Request, request issu
 	// `patch.assignee` and steers toward a force this request cannot send.
 	case request.Claim && (errors.Is(err, storage.ErrAlreadyClaimed) || errors.Is(err, storage.ErrNotClaimable)):
 		s.fail(w, r, named(claimRefusal(err), updateClaimMember))
+
+	// The claim's LOCAL-BLOCKER refusal, the third way a claim is answered:
+	// `not_claimable` naming `claim` with the blockers in the `blockers`
+	// member — the member that tells a client which refusal this is, where the
+	// status's own not_claimable carries `issue_status` instead. Matched as
+	// its own arm because it shares NEITHER sentinel with the close-policy
+	// refusal below (ErrCloseBlocked) nor the claim-conflict vocabulary above:
+	// the same BlockedError type carries all three families' blockers, and the
+	// sentinel is the only thing that tells them apart. `force_claim_blocked`
+	// is the bypass, and it never gets here: the role skips the guard when the
+	// request sends it.
+	case request.Claim && errors.Is(err, storage.ErrClaimBlocked):
+		refused()
+		s.fail(w, r, named(claimBlockedResult(err,
+			"clear the blocker, or send `force_claim_blocked`"),
+			updateClaimMember))
 
 	case errors.Is(err, issueops.ErrCloseOpenChildren):
 		res := named(newResult(CodeNotClosable,
@@ -665,6 +731,13 @@ func (s *Server) failUpdate(w http.ResponseWriter, r *http.Request, request issu
 
 	case !errors.Is(err, storage.ErrValidation):
 		s.failErr(w, r, err)
+
+	// A gate member past the role's bound (CapIssuesUpdateGates), named. Its
+	// detail is the caller's own input only (gateFieldParam), so it is quoted.
+	case isGateFieldError(err):
+		field, detail, _ := gateFieldParam(err)
+		refused()
+		s.fail(w, r, InvalidArgument(patchParam(field), ReasonInvalidValue, detail+"; nothing was written"))
 
 	default:
 		refused()

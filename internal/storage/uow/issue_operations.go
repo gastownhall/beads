@@ -313,6 +313,9 @@ func updateSpec(request publicops.UpdateRequest) (domain.UpdateSpec, error) {
 	setField(fields, "acceptance_criteria", patch.AcceptanceCriteria)
 	setField(fields, "spec_id", patch.SpecID)
 	setField(fields, "await_id", patch.AwaitID)
+	if patch.Waiters.Set {
+		fields["waiters"] = storageissueops.PatchWaiters(patch.Waiters)
+	}
 	setField(fields, "status", patch.Status)
 	setField(fields, "priority", patch.Priority)
 	if patch.IssueType.Set {
@@ -368,16 +371,18 @@ func updateSpec(request publicops.UpdateRequest) (domain.UpdateSpec, error) {
 		setLabels = &labels
 	}
 	return domain.UpdateSpec{
-		Fields:           fields,
-		Claim:            request.Claim,
-		ExpectedVersion:  request.ExpectedVersion,
-		ExpectedAssignee: request.ExpectedAssignee,
-		ExpectedStatus:   statusPointer(request.ExpectedStatus),
-		Persistence:      persistence,
-		AddLabels:        append([]string(nil), patch.Labels.Add...),
-		RemoveLabels:     append([]string(nil), patch.Labels.Remove...),
-		SetLabels:        setLabels,
-		Reparent:         fieldStringPointer(patch.ParentID),
+		Fields:              fields,
+		Claim:               request.Claim,
+		ForceClaimBlocked:   request.ForceClaimBlocked,
+		ExpectedVersion:     request.ExpectedVersion,
+		ExpectedAssignee:    request.ExpectedAssignee,
+		ExpectedStatus:      statusPointer(request.ExpectedStatus),
+		Persistence:         persistence,
+		AddLabels:           append([]string(nil), patch.Labels.Add...),
+		RemoveLabels:        append([]string(nil), patch.Labels.Remove...),
+		RemoveLabelPrefixes: append([]string(nil), patch.Labels.RemovePrefixes...),
+		SetLabels:           setLabels,
+		Reparent:            fieldStringPointer(patch.ParentID),
 	}, nil
 }
 

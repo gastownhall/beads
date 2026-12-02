@@ -59,8 +59,12 @@ type Field[T any] struct {
 }
 
 // LabelPatch describes ordered label replacement and incremental edits.
-// Operations apply Replace, then Add, then Remove, so removal wins when the
-// same label appears in more than one edit.
+// Operations apply Replace, then RemovePrefixes, then Add, then Remove, so
+// removal wins when the same label appears in more than one edit. The whole
+// patch is evaluated against the issue's labels inside the update's own
+// transaction and only the difference is written, so a patch whose result
+// equals the current set (clearing and re-adding the one existing value of a
+// dimension, say) changes nothing and reports Changed false.
 //
 // The VALUES an edit carries answer to the same field rules a create's labels
 // do: a label longer than the column is refused with ErrFieldTooLong and the
@@ -81,6 +85,14 @@ type LabelPatch struct {
 	Add []string
 	// Remove contains labels to remove after replacement and addition.
 	Remove []string
+	// RemovePrefixes removes every label that starts with one of these
+	// strings, after any replacement and before Add. Matching is a literal
+	// string prefix (no wildcards: "%" and "_" match only themselves), so
+	// RemovePrefixes ["state:"] with Add ["state:b"] replaces whatever values
+	// the state dimension holds, including several, with exactly state:b. An
+	// empty prefix is dropped rather than matching every label; a prefix
+	// longer than a label can be is refused with ErrFieldTooLong.
+	RemovePrefixes []string
 	// Replace supplies the starting complete label set when Set is true.
 	Replace Field[[]string]
 }
@@ -125,7 +137,15 @@ type IssuePatch struct {
 	// AppendNotes appends to the notes and is mutually exclusive with Notes.
 	AppendNotes Field[string]
 	SpecID      Field[string]
-	AwaitID     Field[string]
+	// AwaitID replaces the gate's condition identifier; the empty string
+	// clears it. Its bounds are ValidateGateFields' (GateFieldError).
+	AwaitID Field[string]
+	// Waiters is a WHOLE-VALUE replacement of the gate's waiter list; a set
+	// nil or empty Value clears it. The role stores the list as given:
+	// duplicates are kept, as local storage always has, and deduplication is
+	// the caller's (bd gate add-waiter dedups before it writes). Its bounds
+	// are the column's (GateFieldError naming GateFieldWaiters).
+	Waiters Field[[]string]
 	// Status sets the issue's status. A status that crosses from outside the
 	// configured done category into it answers to close policy: the update
 	// refuses with CloseOpenChildrenError or ErrCloseBlocked unless
@@ -253,7 +273,10 @@ type UpdateRequest struct {
 	// active status and it is unassigned, assigned to Actor, or assigned to a
 	// configured pool. StatusInProgress assigned to the same Actor is an
 	// idempotent success. A foreign assignment returns ErrAlreadyClaimed; an
-	// ineligible status returns ErrNotClaimable.
+	// ineligible status returns ErrNotClaimable. A claim that wins the
+	// compare-and-set on an issue with a live local blocker then refuses with
+	// a BlockedError wrapping ErrClaimBlocked unless ForceClaimBlocked is set;
+	// the idempotent re-claim writes nothing and is not refused.
 	// ExpectedAssignee and ExpectedStatus must be nil when Claim is true because
 	// the claim has its own compare-and-set eligibility rules.
 	Claim bool
@@ -289,6 +312,15 @@ type UpdateRequest struct {
 	// It is the update-side spelling of CloseRequest.Force; a command adapter
 	// that maps one flag to both spells both.
 	ForceClosePolicy bool
+	// ForceClaimBlocked bypasses only the blocked-claim refusal: a Claim of an
+	// issue with a live local blocker (an open blocks, waits-for or
+	// conditional-blocks edge) refuses with a BlockedError wrapping
+	// ErrClaimBlocked unless it is set. The zero value enforces the refusal. It
+	// requires Claim, and never bypasses validation, the preconditions, an
+	// existing claim conflict, the close policy, or an unresolved external
+	// reference. A command adapter's single --force maps to it alongside
+	// --claim.
+	ForceClaimBlocked bool
 	// AllowTemplate says the caller edits a template deliberately, so the
 	// template read-only refusal (*TemplateReadOnlyError) stands down for this
 	// request. bd label and bd set-state set it to keep their pre-guard
@@ -544,7 +576,10 @@ type ReopenResult struct {
 type Lifecycle interface {
 	// Create validates and commits the complete request as one atomic mutation.
 	// It is create-only across issues and wisps: an occupied ID returns
-	// ErrAlreadyExists and leaves persistent state unchanged. A refusal or
+	// ErrAlreadyExists and leaves persistent state unchanged. An id a
+	// retaining sweep retired (SweepRequest.RetainIDs) returns
+	// *IdempotencyExpiredError and leaves persistent state unchanged; it is
+	// never ErrAlreadyExists and never ErrValidation. A refusal or
 	// validation error also leaves no partial persistent state.
 	Create(context.Context, CreateRequest) (CreateResult, error)
 	// Update validates guards and commits the complete request as one atomic
@@ -554,7 +589,9 @@ type Lifecycle interface {
 	// returns ErrCloseBlocked, both without mutation. ForceClosePolicy bypasses
 	// those two refusals and nothing else. A Claim that loses its
 	// compare-and-set returns *ClaimConflictError carrying the state that beat
-	// it. An update of a template returns *TemplateReadOnlyError whatever its
+	// it; one that wins it on an issue with a live local blocker returns a
+	// *BlockedError wrapping ErrClaimBlocked, without mutation, unless
+	// ForceClaimBlocked is set. An update of a template returns *TemplateReadOnlyError whatever its
 	// patch and force flags, unless it sets AllowTemplate — templates are
 	// read-only — checked after the
 	// compare-and-set preconditions, so a stale guard still reports the
