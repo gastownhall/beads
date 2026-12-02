@@ -198,6 +198,7 @@
 40 5 TestRecordVersionKeepsSubSecondChangeAt
 40 5 TestWithPeerAuth
 
+40 6 TestChangeTokenEmptyWithoutDatabaseFiles
 40 6 TestCreateBatchFastPathsMatchPerRowApplyWaitsFor_Embedded
 40 6 TestEmbeddedIgnoredMigration0030RestoresALostTombstoneTable
 40 6 TestEmbeddedMergeAndSettleFKCascadeRepair
@@ -222,6 +223,7 @@
 40 7 TestMergeAndSettleWithStrategy_ResolvesDeclinedConflict
 
 40 8 TestArrivalSeq_EmbeddedCreateLeavesTheStampOnTheCallersIssue
+40 8 TestChangeTokenFollowsManifestBytesAndJournalLength
 40 8 TestDeleterContract
 40 8 TestEmbeddedDependencyEditorRoutesWispSourcedRemovalToTheWispPlane
 40 8 TestEmbeddedMergeAndSettleDirtyWorkingSetSurvivesRefusedMerge
@@ -234,6 +236,7 @@
 40 8 TestListWisps
 
 40 9 TestBumpEpochCarryingNeitherCarriesNorServesARowFromAFutureEpoch
+40 9 TestChangeTokenThroughStoreChangeToken
 40 9 TestEmbeddedDependencyEditorRefusesCrossPlaneCycle
 40 9 TestEmbeddedDependencyEditorSameTypeReAddIsIdempotent
 40 9 TestEmbeddedDependencyEditorSnapshotsTheRequest
@@ -261,6 +264,7 @@
 
 40 11 TestABumpUnderOneStoreIDMovesTheEpochSeenThroughEveryStoreID
 40 11 TestAdaptiveInsert_GciShape
+40 11 TestChangeTokenRefusesClosedStore
 40 11 TestEmbeddedBatchCreateFirstVersionCarriesCreationTimeEdges
 40 11 TestEmbeddedClaimerRefusalMessagesCarryTheirFragments
 40 11 TestEmbeddedGuardedUpdateMintsOnceAfterItsPatches
@@ -614,6 +618,7 @@
 
 40 34 TestAddLabel
 40 34 TestBumpEpochCarryingLeavesTheEpochTablesCommitted
+40 34 TestChangeTokenStableAcrossReadsChangesOnWrites
 40 34 TestDecryptPassword_KeyMismatchNamesTheLocalKey
 40 34 TestEmbeddedBlockedRecheckRecordsUnblockingWrites
 40 34 TestEmbeddedDependencyEditorAttributesItsEventsToTheActor
