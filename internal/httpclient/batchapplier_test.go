@@ -12,9 +12,23 @@ import (
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
+
+// applyRoleWithSnapshot is applyRole's twin for pinning exactly what the
+// handshake advertises, the same idiom counts_test.go's
+// countRoleWithSnapshot uses: passing a snapshot straight through New rather
+// than accepting applyRole's bare stubStore default.
+func applyRoleWithSnapshot(t *testing.T, w *stubWire, snap *apigen.ContextResponse) issueops.BatchApplier {
+	t.Helper()
+	applier, err := New(testTarget(t), w, snap).BatchApplier()
+	if err != nil {
+		t.Fatalf("BatchApplier(): %v", err)
+	}
+	return applier
+}
 
 // The batch-apply role's unit gates: what the client DECIDES before the dial,
 // and what it refuses to believe about the answer.
@@ -52,8 +66,12 @@ func applyOneCreate() issueops.ApplyBatchRequest {
 // The create item's issue vocabulary is EXACTLY the single create's, so the
 // partition tables are shared rather than copied and this drives the same sweep
 // against a different operation and a different ledger row. The patch's own
-// excluded member — parent_id — is the second half, and the edge item's two —
-// the spawner flag and the thread — are the third.
+// excluded member — parent_id — is the second half.
+//
+// The edge item's spawner flag and thread were a third population here before
+// issues.batchApply.depAddLineage: both are CARRIED now, gated on the
+// capability rather than refused outright — see
+// TestApplyBatchRefusesUnservedDepAddLineageBeforeDialing.
 func TestApplyBatchRefusesEveryMemberTheWireExcludes(t *testing.T) {
 	t.Run("the create item's carried members are the wire's own", func(t *testing.T) {
 		published := bodyMembers(t, reflect.TypeOf(apigen.ApplyCreateItem{}))
@@ -125,7 +143,7 @@ func TestApplyBatchRefusesEveryMemberTheWireExcludes(t *testing.T) {
 		}
 	})
 
-	t.Run("the patch's own excluded member refuses, and the four shared ones cite their existing rows", func(t *testing.T) {
+	t.Run("the patch's own excluded member refuses, and the shared ones cite their existing rows", func(t *testing.T) {
 		for _, test := range []struct {
 			member string
 			row    string
@@ -137,12 +155,14 @@ func TestApplyBatchRefusesEveryMemberTheWireExcludes(t *testing.T) {
 			{"SpecID", "W-IssuePatch.SpecID", issueops.IssuePatch{
 				SpecID: issueops.Field[string]{Set: true, Value: "spec-1"},
 			}},
-			{"AwaitID", "W-IssuePatch.AwaitID", issueops.IssuePatch{
-				AwaitID: issueops.Field[string]{Set: true, Value: "await-1"},
-			}},
 			{"ClosedBySession", "W-IssuePatch.ClosedBySession", issueops.IssuePatch{
 				ClosedBySession: issueops.Field[string]{Set: true, Value: "sess-1"},
 			}},
+			// AwaitID and Waiters WERE here: both are carried behind
+			// issues.update.gates (W-IssuePatch.AwaitID retired).
+			// TestUpdateSendsTheGateMembersToAServerThatAdvertisesThem
+			// and TestUpdateRefusesTheGateMembersAgainstAServerWithoutTheToken
+			// are the positive assertion and the pre-dial capability refusal.
 			{"Persistence", "W-IssuePatch.Persistence", issueops.IssuePatch{
 				Persistence: issueops.Field[issueops.PersistenceMode]{Set: true, Value: types.PersistenceModeEphemeral},
 			}},
@@ -164,34 +184,18 @@ func TestApplyBatchRefusesEveryMemberTheWireExcludes(t *testing.T) {
 		}
 	})
 
-	t.Run("the edge item's two unpublished members refuse", func(t *testing.T) {
-		for _, test := range []struct {
-			member string
-			row    string
-			set    func(*issueops.DepAddItem)
-		}{
-			{"HasSpawner", "W-DepAddItem.HasSpawner", func(item *issueops.DepAddItem) { item.HasSpawner = true }},
-			{"ThreadID", "W-DepAddItem.ThreadID", func(item *issueops.DepAddItem) { item.ThreadID = "th-1" }},
-		} {
-			t.Run(test.member, func(t *testing.T) {
-				item := &issueops.DepAddItem{
-					Source: issueops.Ref{ID: "bd-1"}, Target: issueops.Ref{ID: "bd-2"}, Type: issueops.DepWaitsFor,
-				}
-				test.set(item)
-				w := &stubWire{}
-				_, err := applyRole(t, w).ApplyBatch(t.Context(), issueops.ApplyBatchRequest{
-					Actor: "planner",
-					Items: []issueops.ApplyItem{{Kind: issueops.ItemDepAdd, DepAdd: item}},
-				})
-				assertRefusedBy(t, err, test.row)
-				if len(w.calls) != 0 {
-					t.Errorf("the refused member reached the wire: %v", w.calls)
-				}
-			})
-		}
-	})
+	// The edge item's HasSpawner/ThreadID used to refuse here
+	// (W-DepAddItem.HasSpawner on a waits-for edge, W-DepAddItem.ThreadID on
+	// any). Both are now CARRIED, gated by issues.batchApply.depAddLineage on
+	// the same edges — see
+	// TestApplyBatchRefusesUnservedDepAddLineageBeforeDialing for the pre-dial
+	// capability refusal this subtest retired in favor of.
 
 	t.Run("a spawner flag on any other edge type is the role's no-op, and is not refused", func(t *testing.T) {
+		// applyRole's snapshot advertises no capability at all: the flag is
+		// gated only where the role reads it, so a blocks edge carrying it
+		// dials an older server rather than refusing — and drops the flag
+		// instead of sending a member that server would answer with a 400.
 		w := &stubWire{}
 		_, err := applyRole(t, w).ApplyBatch(t.Context(), issueops.ApplyBatchRequest{
 			Actor: "planner",
@@ -202,8 +206,12 @@ func TestApplyBatchRefusesEveryMemberTheWireExcludes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a spawner flag on a blocks edge refused: %v", err)
 		}
-		if got := w.lastApply.Items[0].DepAdd; got == nil || got.Type != string(issueops.DepBlocks) {
-			t.Errorf("the encoded edge = %+v, want the caller's blocks edge", got)
+		got := w.lastApply.Items[0].DepAdd
+		if got == nil || got.Type != string(issueops.DepBlocks) {
+			t.Fatalf("the encoded edge = %+v, want the caller's blocks edge", got)
+		}
+		if got.HasSpawner != nil {
+			t.Errorf("has_spawner = %v on a blocks edge, want it dropped: the role ignores it there", *got.HasSpawner)
 		}
 	})
 
@@ -926,7 +934,8 @@ func TestTheEncodedApplyPatchDocumentUsesOnlyPublishedMembers(t *testing.T) {
 
 // TestTheApplyLabelPatchIsTheWholeEdit pins the one place this document is
 // WIDER than PATCH /v0/beads/issues/{id}'s: a plan edits a label set it did not
-// compose, so a REMOVAL has to be expressible without reading the set back.
+// compose, so a REMOVAL — by name or by prefix, the GH#5657 dimension swap —
+// has to be expressible without reading the set back.
 func TestTheApplyLabelPatchIsTheWholeEdit(t *testing.T) {
 	w := &stubWire{}
 	_, err := applyRole(t, w).ApplyBatch(t.Context(), issueops.ApplyBatchRequest{
@@ -936,9 +945,10 @@ func TestTheApplyLabelPatchIsTheWholeEdit(t *testing.T) {
 			Update: &issueops.UpdateItem{
 				Target: issueops.Ref{ID: "bd-1"},
 				Patch: issueops.IssuePatch{Labels: issueops.LabelPatch{
-					Replace: issueops.Field[[]string]{Set: true, Value: []string{"base"}},
-					Add:     []string{"added"},
-					Remove:  []string{"gone"},
+					Replace:        issueops.Field[[]string]{Set: true, Value: []string{"base"}},
+					Add:            []string{"added"},
+					Remove:         []string{"gone"},
+					RemovePrefixes: []string{"state:"},
 				}},
 			},
 		}},
@@ -952,6 +962,7 @@ func TestTheApplyLabelPatchIsTheWholeEdit(t *testing.T) {
 	}
 	for member, want := range map[string][]string{
 		"replace": {"base"}, "add": {"added"}, "remove": {"gone"},
+		"remove_prefixes": {"state:"},
 	} {
 		got, ok := labels[member].([]string)
 		if !ok || !slices.Equal(got, want) {
@@ -996,4 +1007,190 @@ func TestTheApplyLabelPatchIsTheWholeEdit(t *testing.T) {
 	if _, present := labels["add"]; present {
 		t.Error("the clear invented an add member")
 	}
+}
+
+// TestALabelPrefixRemovalNeedsTheToken is both sides of version skew for the
+// prefix removal (issues.update.labelPrefixes, GH#5657), on both patch
+// documents. Against a server that advertises it the member is sent; against
+// an older one, which answers it with its unknown-member 400, the request
+// refuses before the dial with the typed capability error naming the token,
+// never a dropped member (that would leave the old values of the dimension
+// beside the new one). A label edit without a prefix removal is untouched by
+// the token, and ServesLabelPrefixPatch reads the same handshake, which is
+// what `bd set-state` asks before it writes its event.
+func TestALabelPrefixRemovalNeedsTheToken(t *testing.T) {
+	prefixPatch := issueops.IssuePatch{Labels: issueops.LabelPatch{
+		RemovePrefixes: []string{"state:"}, Add: []string{"state:b"},
+	}}
+	plainPatch := issueops.IssuePatch{Labels: issueops.LabelPatch{
+		Remove: []string{"state:a"}, Add: []string{"state:b"},
+	}}
+	oldServer := func(w *stubWire) *Store {
+		return New(testTarget(t), w, &apigen.ContextResponse{
+			BdVersion:    "1.2.3",
+			Capabilities: []string{wire.CapIssuesUpdateAllowTemplate, wire.CapIssuesUpdateClaim},
+		})
+	}
+
+	t.Run("updateIssue/new server", func(t *testing.T) {
+		w := &stubWire{update: &apigen.UpdateIssueResponse{Revision: "7", Changed: true}}
+		lifecycle, err := stubStore(t, w).IssueLifecycle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lifecycle.Update(t.Context(), issueops.UpdateRequest{Actor: "alice", IssueID: "bd-1", Patch: prefixPatch}); err != nil {
+			t.Fatalf("a prefix removal to a server advertising %s refused: %v", wire.CapIssuesUpdateLabelPrefixes, err)
+		}
+		if got, ok := w.lastPatch["remove_label_prefixes"].([]string); !ok || !slices.Equal(got, []string{"state:"}) {
+			t.Errorf("remove_label_prefixes = %#v, want [state:]", w.lastPatch["remove_label_prefixes"])
+		}
+	})
+	t.Run("updateIssue/old server", func(t *testing.T) {
+		w := &stubWire{update: &apigen.UpdateIssueResponse{Revision: "7", Changed: true}}
+		lifecycle, err := oldServer(w).IssueLifecycle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = lifecycle.Update(t.Context(), issueops.UpdateRequest{Actor: "alice", IssueID: "bd-1", Patch: prefixPatch})
+		requireCapabilityRefusal(t, err, wire.CapIssuesUpdateLabelPrefixes, w)
+		if !strings.Contains(err.Error(), wire.CapIssuesUpdateLabelPrefixes) {
+			t.Errorf("refusal %q does not name %s", err.Error(), wire.CapIssuesUpdateLabelPrefixes)
+		}
+
+		// The exact-label swap set-state falls back to still dials.
+		if _, err := lifecycle.Update(t.Context(), issueops.UpdateRequest{Actor: "alice", IssueID: "bd-1", Patch: plainPatch}); err != nil {
+			t.Fatalf("an exact add/remove to an older server refused: %v", err)
+		}
+		if _, sent := w.lastPatch["remove_label_prefixes"]; sent {
+			t.Errorf("an exact add/remove carries remove_label_prefixes: %v", w.lastPatch)
+		}
+	})
+	t.Run("batchApply/new server", func(t *testing.T) {
+		w := &stubWire{}
+		if _, err := applyRole(t, w).ApplyBatch(t.Context(), applyOneUpdate(prefixPatch)); err != nil {
+			t.Fatalf("a prefix removal item to a server advertising %s refused: %v", wire.CapIssuesUpdateLabelPrefixes, err)
+		}
+		labels, _ := w.lastApply.Items[0].Update.Patch["labels"].(map[string]any)
+		if got, ok := labels["remove_prefixes"].([]string); !ok || !slices.Equal(got, []string{"state:"}) {
+			t.Errorf("labels.remove_prefixes = %#v, want [state:]", labels["remove_prefixes"])
+		}
+	})
+	t.Run("batchApply/old server", func(t *testing.T) {
+		// A plain item first: no partial plan is ever sent.
+		req := applyOneUpdate(plainPatch)
+		req.Items = append(req.Items, applyOneUpdate(prefixPatch).Items...)
+		w := &stubWire{}
+		applier, err := oldServer(w).BatchApplier()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = applier.ApplyBatch(t.Context(), req)
+		requireCapabilityRefusal(t, err, wire.CapIssuesUpdateLabelPrefixes, w)
+
+		if _, err := applier.ApplyBatch(t.Context(), applyOneUpdate(plainPatch)); err != nil {
+			t.Fatalf("an exact add/remove item to an older server refused: %v", err)
+		}
+	})
+	t.Run("ServesLabelPrefixPatch", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			store *Store
+			want  bool
+		}{
+			"new server": {stubStore(t, &stubWire{}), true},
+			"old server": {oldServer(&stubWire{}), false},
+		} {
+			got, err := storage.ServesLabelPrefixPatch(t.Context(), tc.store)
+			if err != nil || got != tc.want {
+				t.Errorf("%s: ServesLabelPrefixPatch = (%v, %v), want (%v, nil)", name, got, err, tc.want)
+			}
+		}
+	})
+}
+
+// TestApplyBatchRefusesUnservedDepAddLineageBeforeDialing is the 2026-10
+// Opus-review HIGH-1 finding: refuseUnservedDepAddLineage (batchapplier.go)
+// carried no coverage at all — deleting the function and its call site
+// passed every test that existed before this one.
+//
+// A dep_add item naming ThreadID on any edge, or HasSpawner on a waits-for
+// edge, dialed against a server that does not advertise
+// CapBatchApplyDepAddLineage, must refuse BEFORE dialing with
+// *storage.ErrUnsupported naming the capability. A plan that touches neither
+// field must still dial normally against the SAME masked server: the gate
+// scopes the two members, not the operation. (HasSpawner off a waits-for edge
+// is the role's no-op and dials too — see
+// TestApplyBatchRefusesEveryMemberTheWireExcludes.)
+func TestApplyBatchRefusesUnservedDepAddLineageBeforeDialing(t *testing.T) {
+	masked := &apigen.ContextResponse{BdVersion: "1.2.3"} // no CapBatchApplyDepAddLineage
+	depAddPlan := func(item issueops.DepAddItem) issueops.ApplyBatchRequest {
+		return issueops.ApplyBatchRequest{
+			Actor: "planner",
+			Items: []issueops.ApplyItem{{Kind: issueops.ItemDepAdd, DepAdd: &item}},
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		item issueops.DepAddItem
+	}{
+		{
+			name: "HasSpawner",
+			item: issueops.DepAddItem{
+				Source: issueops.Ref{ID: "bd-1"}, Target: issueops.Ref{ID: "bd-2"},
+				Type: "waits-for", HasSpawner: true,
+			},
+		},
+		{
+			name: "ThreadID",
+			item: issueops.DepAddItem{
+				Source: issueops.Ref{ID: "bd-1"}, Target: issueops.Ref{ID: "bd-2"},
+				Type: "waits-for", ThreadID: "t-1",
+			},
+		},
+		{
+			// Unlike HasSpawner, a thread is stored on every edge type.
+			name: "ThreadID on a blocks edge",
+			item: issueops.DepAddItem{
+				Source: issueops.Ref{ID: "bd-1"}, Target: issueops.Ref{ID: "bd-2"},
+				Type: "blocks", ThreadID: "t-1",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &stubWire{}
+			_, err := applyRoleWithSnapshot(t, w, masked).ApplyBatch(t.Context(), depAddPlan(tc.item))
+			if err == nil {
+				t.Fatal("ApplyBatch returned no error, want a pre-dial capability refusal")
+			}
+			var unsup *storage.ErrUnsupported
+			if !errors.As(err, &unsup) {
+				t.Fatalf("errors.As to *storage.ErrUnsupported failed for %v", err)
+			}
+			if unsup.Capability != wire.CapBatchApplyDepAddLineage {
+				t.Errorf("Capability = %q, want %q", unsup.Capability, wire.CapBatchApplyDepAddLineage)
+			}
+			if len(w.calls) != 0 {
+				t.Errorf("dialed %d times, want 0: a pre-dial refusal must never reach the wire", len(w.calls))
+			}
+		})
+	}
+
+	t.Run("neither field set still dials", func(t *testing.T) {
+		dependsOn := "bd-2"
+		w := &stubWire{applied: &apigen.ApplyBatchResponse{
+			Keys: map[string]string{},
+			Items: []apigen.ApplyItemResult{
+				{Kind: "dep_add", IssueId: "bd-1", DependsOnId: &dependsOn, Changed: true, Revision: "0"},
+			},
+		}}
+		_, err := applyRoleWithSnapshot(t, w, masked).ApplyBatch(t.Context(), depAddPlan(issueops.DepAddItem{
+			Source: issueops.Ref{ID: "bd-1"}, Target: issueops.Ref{ID: "bd-2"}, Type: "waits-for",
+		}))
+		if err != nil {
+			t.Fatalf("ApplyBatch with no lineage fields set: %v", err)
+		}
+		if len(w.calls) == 0 {
+			t.Error("the plan never reached the wire, want a dial: the gate scopes HasSpawner/ThreadID, not the operation")
+		}
+	})
 }

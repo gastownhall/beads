@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,24 +57,54 @@ const blacksmithWindows2vcpuRunsOn = "${{ 'blacksmith-2vcpu-windows-2025' }}"
 const blacksmithWindows4vcpuRunsOn = "${{ 'blacksmith-4vcpu-windows-2025' }}"
 
 // bazel.yml's lanes pick their runner from the rbe job's decision alone
-// (TestBazelRBEJobDecidesOnce): Blacksmith in mode remote, GitHub-hosted
-// otherwise. bazelRemoteRunsOn builds that ternary for one Blacksmith size so
-// every lane's pinned runs-on is the same literal apart from the label.
+// (TestBazelRBEJobDecidesOnce): Blacksmith in modes remote and cache,
+// GitHub-hosted otherwise. Mode cache reads rbe-cache (rbe-west's anonymous
+// read-only cache), which refuses GitHub-hosted runners, so its lanes (an
+// rbe=cache dispatch's, the only way into mode cache) run on Blacksmith.
+// bazelRemoteRunsOn builds that ternary for one Blacksmith size so every
+// lane's pinned runs-on is the same literal apart from the label.
 func bazelRemoteRunsOn(label string) string {
-	return "${{ needs.rbe.outputs.mode == 'remote' && '" + label + "' || 'ubuntu-latest' }}"
+	return "${{ (needs.rbe.outputs.mode == 'remote' || needs.rbe.outputs.mode == 'cache') && '" + label + "' || 'ubuntu-latest' }}"
 }
 
-// The default lane size: the runner is only an RBE client (every action
-// executes on rbe-west), so 2 vCPU is enough.
-var bazelLaneRunsOn = bazelRemoteRunsOn("blacksmith-2vcpu-ubuntu-2404")
+// bazelRRCCacheReaderRunsOn is bazelRemoteRunsOn for the lanes that read the
+// remote repo contents cache in mode cache (isBazelRRCCacheReader): their
+// GitHub-hosted fallback is ubuntu-24.04, not ubuntu-latest, because the
+// cached trees come from a 24.04 host (design R2) and the image must not
+// move under them. (Mode cache itself now runs on Blacksmith's
+// ubuntu-2404, the family rrc-seed writes from.)
+func bazelRRCCacheReaderRunsOn(label string) string {
+	return "${{ (needs.rbe.outputs.mode == 'remote' || needs.rbe.outputs.mode == 'cache') && '" + label + "' || 'ubuntu-24.04' }}"
+}
 
-// Runner-size A/B (ci/bigger-runners-ab, 2026-10-08): bazel-test's
-// `bazel test //... --config=ci` spent ~63 of its 81 s in client-side loading
-// and analysis (1798 packages, 66k configured targets; critical path 7.65 s,
-// every action a remote cache hit), which Skyframe parallelizes across the
-// client's cores. 4 vCPU; revert to bazelLaneRunsOn if the PR run does not
-// save at least 15 s on that step.
-var bazelTestLaneRunsOn = bazelRemoteRunsOn("blacksmith-4vcpu-ubuntu-2404")
+// bazelBlacksmithModes: the modes in which bazelRemoteRunsOn picks the
+// Blacksmith label.
+var bazelBlacksmithModes = map[string]bool{"remote": true, "cache": true}
+
+// isBazelRRCCacheReader: a remote repo contents cache reader
+// (bazelRRCReadLanes) that also runs in mode cache (not remote-only).
+// bazel-dolt-race and bazel-dolt-int run only in mode remote (their own ifs,
+// TestBazelDoltRaceArmsExactlyOnePerMode, TestBazelDoltIntArmsExactlyOnePerMode),
+// so they keep the lanes' ubuntu-latest fallback like the remote-only jobs:
+// the fallback branch of their runs-on ternary is never actually taken.
+func isBazelRRCCacheReader(name string) bool {
+	return slices.Contains(bazelRRCReadLanes, name) && !bazelRemoteOnlyJobs[name] && name != bazelDoltRaceJobName && name != bazelDoltIntJobName
+}
+
+// The default lane size: every action executes on rbe-west, but the
+// client's loading and analysis is CPU-bound and gates every action
+// (ga-vnycm2.8: 17-38 s on 2 vCPU, 12-26 s on 4), so 4 vCPU.
+var bazelLaneRunsOn = bazelRemoteRunsOn("blacksmith-4vcpu-ubuntu-2404")
+
+// rbe-prewarm only dispatches a pool worker: no Bazel client, 2 vCPU.
+var bazelPrewarmRunsOn = bazelRemoteRunsOn("blacksmith-2vcpu-ubuntu-2404")
+
+// bazel-test's `bazel test //... --config=ci` spent ~63 of its 81 s in
+// client-side loading and analysis (1798 packages, 66k configured targets;
+// critical path 7.65 s, every action a remote cache hit), which Skyframe
+// parallelizes across the client's cores: 8 vCPU (ga-vnycm2.8 analysis-only:
+// 25.6 s on 4 vCPU, 16.3 s on 8).
+var bazelTestLaneRunsOn = bazelRemoteRunsOn("blacksmith-8vcpu-ubuntu-2404")
 
 // The package gates: package-npm at 4 vCPU (F3); package-mcp at 8 vCPU with
 // pytest -n 16 (bazelMCPPytestWorkers), since its pytest run is dominated by
@@ -84,9 +115,9 @@ var bazelPackageRunsOn = map[string]string{
 }
 
 // package-mcp's BEADS_MCP_PYTEST_WORKERS: 16 xdist workers on the 8 vCPU
-// Blacksmith runner (mode remote), package-mcp.sh's default 8 on the
-// GitHub-hosted fallback (forks, Dependabot, rbe off/skip/cache).
-const bazelMCPPytestWorkers = "${{ needs.rbe.outputs.mode == 'remote' && '16' || '8' }}"
+// Blacksmith runner (modes remote and cache), package-mcp.sh's default 8 on
+// the GitHub-hosted fallback (forks, Dependabot, rbe off/skip).
+const bazelMCPPytestWorkers = "${{ (needs.rbe.outputs.mode == 'remote' || needs.rbe.outputs.mode == 'cache') && '16' || '8' }}"
 
 // Blacksmith macOS (Apple Silicon M4, ARM64), pinned to macos-26 (the image
 // GitHub's macos-latest resolves to) so the PR legs and main.yml's
@@ -468,7 +499,7 @@ func mustEvalGHRunsOn(t *testing.T, expr string, ctx map[string]string) string {
 // `||`, a wrong field name) fails this test even if a hand-rolled Go mirror
 // would have been edited to match it.
 func TestSameRepoBlacksmithExpressionSemantics(t *testing.T) {
-	const ownRepo = "steveyegge/beads"
+	const ownRepo = "gastownhall/beads"
 	type tc struct {
 		name       string
 		event      string
@@ -523,7 +554,7 @@ func TestSameRepoBlacksmithExpressionSemantics(t *testing.T) {
 // resolve to Blacksmith on every event shape, forks and Dependabot included;
 // there is no GitHub-hosted fallback left to drift to.
 func TestBlacksmithWindowsMacOSRunsOnEveryEvent(t *testing.T) {
-	const ownRepo = "steveyegge/beads"
+	const ownRepo = "gastownhall/beads"
 	events := []struct{ name, event, headRepo, actor string }{
 		{"same-repo PR", "pull_request", ownRepo, "alice"},
 		{"merge_group", "merge_group", "", ""},
@@ -557,17 +588,86 @@ func TestBlacksmithWindowsMacOSRunsOnEveryEvent(t *testing.T) {
 	}
 }
 
+// TestBazelRBERunnerOutsideGastownhall evaluates bazel.yml's real rbe job
+// runs-on: in gastownhall (github.repository_owner_id gastownhallOwnerID,
+// whatever the org is called) the same-repo events get Blacksmith and fork,
+// Dependabot and pull_request_target runs GitHub-hosted; in a fork
+// repository's own CI, which has no Blacksmith, every event is
+// GitHub-hosted, so its pushes and dispatches reach mode local instead of
+// queueing for a day. (The lanes follow the decided mode, local there:
+// TestBlacksmithBazelRunnerSizes.)
+func TestBazelRBERunnerOutsideGastownhall(t *testing.T) {
+	rbe := readCIWorkflow(t, bazelWorkflowName).job(t, bazelRBEJobName)
+	runsOn := rbe.RunsOn
+	forkRepo := rbe.step(t, "Decide remote execution").Env["FORK_REPO"]
+	events := []struct {
+		name, event, headRepo, actor string
+		blacksmith                   bool // in gastownhall
+	}{
+		{"push", "push", "", "alice", true},
+		{"workflow_dispatch", "workflow_dispatch", "", "alice", true},
+		{"schedule", "schedule", "", "", true},
+		{"merge_group", "merge_group", "", "github-merge-queue[bot]", true},
+		{"same-repo PR", "pull_request", "<own>", "alice", true},
+		{"fork PR", "pull_request", "someone-else/beads", "alice", false},
+		{"Dependabot PR", "pull_request", "<own>", "dependabot[bot]", false},
+		{"pull_request_target", "pull_request_target", "someone-else/beads", "alice", false},
+	}
+	for _, owner := range []struct {
+		repo, name, id string
+		upstream       bool
+	}{
+		{"gastownhall/beads", "gastownhall", gastownhallOwnerID, true},
+		{"gastowntown/beads", "gastowntown", gastownhallOwnerID, true}, // renamed org
+		{"someone/beads", "someone", "31337", false},
+		{"gastownhall/beads-fork", "gastownhall", "31337", false}, // a look-alike name
+	} {
+		// The decision's FORK_REPO reads the same id: mode local exactly
+		// outside gastownhall.
+		v, err := evalGHExpr(forkRepo, map[string]string{"github.repository_owner": owner.name, "github.repository_owner_id": owner.id})
+		if err != nil {
+			t.Fatalf("FORK_REPO %q: %v", forkRepo, err)
+		}
+		if got, want := ghTruthy(v), !owner.upstream; got != want {
+			t.Errorf("%s (owner id %s): FORK_REPO %q = %v, want %v", owner.repo, owner.id, forkRepo, got, want)
+		}
+		for _, e := range events {
+			head := e.headRepo
+			if head == "<own>" {
+				head = owner.repo
+			}
+			ctx := map[string]string{
+				"github.event_name":                             e.event,
+				"github.event.pull_request.head.repo.full_name": head,
+				"github.repository":                             owner.repo,
+				"github.repository_owner":                       owner.name,
+				"github.repository_owner_id":                    owner.id,
+				"github.actor":                                  e.actor,
+			}
+			want := "ubuntu-latest"
+			if owner.upstream && e.blacksmith {
+				want = "blacksmith-2vcpu-ubuntu-2404"
+			}
+			if got := mustEvalGHRunsOn(t, runsOn, ctx); got != want {
+				t.Errorf("%s in %s (owner id %s): rbe runs-on %q, want %q", e.name, owner.repo, owner.id, got, want)
+			}
+		}
+	}
+}
+
 // TestBlacksmithBazelRunnerSizes evaluates every bazel.yml lane's real
-// runs-on (and package-mcp's xdist worker count) under each rbe mode: mode
-// remote gets the lane's Blacksmith size, every other mode the GitHub-hosted
-// runner, and package-mcp runs 16 xdist workers exactly when it is on its
-// 8 vCPU runner (8 everywhere else, package-mcp.sh's default).
+// runs-on (and package-mcp's xdist worker count) under each rbe mode: modes
+// remote and cache get the lane's Blacksmith size (mode cache reads
+// rbe-cache, which refuses GitHub-hosted runners), every other mode the
+// GitHub-hosted runner, and package-mcp runs 16 xdist workers exactly when
+// it is on its 8 vCPU runner (8 everywhere else, package-mcp.sh's default).
 func TestBlacksmithBazelRunnerSizes(t *testing.T) {
 	workflow := readCIWorkflow(t, bazelWorkflowName)
 	wantRemote := map[string]string{
-		bazelJobName:           "blacksmith-4vcpu-ubuntu-2404",
+		bazelJobName:           "blacksmith-8vcpu-ubuntu-2404",
 		bazelPackageMCPJobName: "blacksmith-8vcpu-ubuntu-2404",
 		bazelPackageNPMJobName: "blacksmith-4vcpu-ubuntu-2404",
+		bazelRBEPrewarmJobName: "blacksmith-2vcpu-ubuntu-2404",
 	}
 	mcpGate := workflow.job(t, bazelPackageMCPJobName).step(t, "Run MCP package gate")
 	if got := mcpGate.Env["BEADS_MCP_PYTEST_WORKERS"]; got != bazelMCPPytestWorkers {
@@ -576,12 +676,15 @@ func TestBlacksmithBazelRunnerSizes(t *testing.T) {
 	for _, mode := range []string{"remote", "fork-ro", "fork-rw", "local", "cache", "skip"} {
 		ctx := map[string]string{"needs.rbe.outputs.mode": mode}
 		for name, job := range workflow.Jobs {
-			if name == bazelRBEJobName {
-				continue
+			if name == bazelRBEJobName || isBazelRRCJob(name) {
+				continue // rrc jobs: push/schedule only, never a fork (literal label)
 			}
 			want := "ubuntu-latest"
-			if mode == "remote" {
-				want = "blacksmith-2vcpu-ubuntu-2404"
+			if isBazelRRCCacheReader(name) {
+				want = "ubuntu-24.04"
+			}
+			if bazelBlacksmithModes[mode] {
+				want = "blacksmith-4vcpu-ubuntu-2404"
 				if label, ok := wantRemote[name]; ok {
 					want = label
 				}

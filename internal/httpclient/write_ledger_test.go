@@ -78,9 +78,18 @@ type carriage struct {
 	// incremental add or remove has no expression. CreateRequest.Issue is the
 	// other, and its excluded shape is a set of MEMBERS rather than a mode.
 	partial string
+	// absenceOf names the member a field is carried as the ABSENCE of, when
+	// another field drives that member's presence. CreateRequest.DefaultPriority
+	// is the population: "use the default" is `priority` left out, the member
+	// the Issue spread otherwise drives (wirePriority). It drives no member of
+	// its own, so the wire -> source direction does not count it, but the
+	// member must still be published.
+	absenceOf string
 }
 
 func member(name string) carriage { return carriage{member: name} }
+
+func absenceOf(name string) carriage { return carriage{absenceOf: name} }
 
 func spread(names ...string) carriage { return carriage{spread: names} }
 
@@ -153,6 +162,10 @@ func writeShapes() []writeShape {
 						"notes", "status", "priority", "issue_type", "assignee", "owner",
 						"estimated_minutes", "external_ref", "due_at", "defer_until",
 						"sender", "metadata", "labels", "ephemeral", "no_history",
+						// The gate members, behind issues.create.gates:
+						// carried to a server that
+						// advertises it, refused before the dial otherwise.
+						"await_type", "await_id", "timeout", "waiters",
 					},
 					// The members of a types.Issue this vocabulary does NOT
 					// spell — the creation stamp, the workflow and
@@ -164,7 +177,13 @@ func writeShapes() []writeShape {
 				"Dependencies":            member("dependencies"),
 				"WaitsFor":                member("waits_for"),
 				"ForceIDPrefix":           member("force_id_prefix"),
+				// DefaultPriority is the ABSENCE of `priority`: the member the
+				// Issue spread drives is left out (wirePriority).
+				"DefaultPriority": absenceOf("priority"),
 			},
+			// The gate members sat in a pending set here while the wire
+			// published them and this client still refused them (the wire
+			// slice); the client slice moved them into the Issue spread above.
 		},
 		{
 			name:   "closeIssue",
@@ -180,6 +199,13 @@ func writeShapes() []writeShape {
 				// (#5506) and the client wave sends it (ga-jbuyf), so it left
 				// the pending set for this one.
 				"ExpectedVersion": member("expected_version"),
+				// Sent where issues.close.autoCloseMolecule is advertised.
+				// Against a server that does not advertise it, a close that
+				// asks for it is refused before dialing (the typed
+				// storage.ErrUnsupported naming the token), and bd close
+				// sends the close without it and prints the unserved
+				// notice instead (S16).
+				"AutoCloseMolecule": member("auto_close_molecule"),
 			},
 		},
 		{
@@ -255,13 +281,19 @@ func writeShapes() []writeShape {
 				// #7247 review port): each was published — the force pair by
 				// upstream #5484, `claim` by upstream #6890 — and refused only
 				// by this client. Their rows are RETIRED the same way. A claim
-				// ALONE against a server that predates `claim` still reaches
-				// claimIssue instead, as a fallback on that server's skew
-				// refusal (see claimOnlyUpdate); against a current one it is
-				// this body.
+				// ALONE against a server without issues.update.claim reaches
+				// claimIssue instead, decided from the handshake (see
+				// claimWithoutUpdateClaim); against one with it, it is this
+				// body.
 				"ForceAssigneeTransfer": member("force_assignee_transfer"),
 				"ForceClosePolicy":      member("force_close_policy"),
-				"Claim":                 member("claim"),
+				// The claim's own bypass, the local-blocker refusal's force
+				// member (GH#7049): claim-only, gated on
+				// issues.update.forceClaimBlocked before the dial.
+				"ForceClaimBlocked": member("force_claim_blocked"),
+				"Claim":             member("claim"),
+				// The template guard's stand-down (bd label, bd set-state).
+				"AllowTemplate": member("allow_template"),
 			},
 		},
 		{
@@ -290,20 +322,34 @@ func writeShapes() []writeShape {
 				// and `remove_labels` removes, applied in that order so removal
 				// wins — the role's own algebra, and the same three the batchApply
 				// shape has carried since client wave ga-mijra.
-				"Labels": spread("labels", "add_labels", "remove_labels"),
+				// remove_label_prefixes rides the same field (GH#5657): the
+				// prefix drop applies after the replace and before the add.
+				"Labels": spread("labels", "remove_label_prefixes", "add_labels", "remove_labels"),
 				// The patch half of upstream #5484, carried by client wave
 				// ga-7i6by. They left the pending set below with their W- rows.
 				"Status":   member("status"),
 				"Assignee": member("assignee"),
 				"ParentID": member("parent_id"),
 				"Metadata": member("metadata"),
+				// The plane move, carried since issues.update.persistence
+				// (S21b, `bd promote` over http). Only this shape: the batch
+				// item's ApplyPatchBody still excludes it, so
+				// W-IssuePatch.Persistence stays a refusal there — the Owner
+				// row's arrangement, the other way round.
+				"Persistence": member("persistence"),
+				// The gate members, behind issues.update.gates.
+				// They sat in the pending set while the
+				// wire published them under the W-IssuePatch.AwaitID and
+				// W-IssuePatch.Waiters refusals; the flip moved them here and
+				// retired the refusals.
+				"AwaitID": member("await_id"),
+				"Waiters": member("waiters"),
 			},
-			// NOTHING IS PENDING, and the set is empty rather than absent for the
-			// reason the second list in accessors.go was: it held the two
-			// incremental-label members #5510 published under an existing refusal,
-			// and client wave ga-jpywb moved both into `carried` — which is what
-			// the map documents a flip as. The next member upstream publishes
-			// under a live W- row starts it again.
+			// NOTHING IS PENDING. The set held the two incremental-label
+			// members #5510 published under an existing refusal until client
+			// wave ga-jpywb, and await_id and waiters until the gate
+			// members' client slice, each moved into `carried` — which is what the map
+			// documents a flip as.
 		},
 		{
 			// The nested metadata document, and the reason it is a shape of its
@@ -390,6 +436,8 @@ func writeShapes() []writeShape {
 				"DryRun":                member("dry_run"),
 				"ProtectLiveDependents": member("protect_live_dependents"),
 				"Limit":                 member("limit"),
+				// Behind CapSweepRetainIDs, refused locally without it.
+				"RetainIDs": member("retain_ids"),
 			},
 		},
 		{
@@ -442,10 +490,11 @@ func writeShapes() []writeShape {
 			source: reflect.TypeOf(issueops.CloseBatchRequest{}),
 			body:   reflect.TypeOf(apigen.BatchCloseRequest{}),
 			carried: map[string]carriage{
-				"Actor":   member("actor"),
-				"Items":   member("items"),
-				"Session": member("session"),
-				"Force":   member("force"),
+				"Actor":             member("actor"),
+				"Items":             member("items"),
+				"Session":           member("session"),
+				"Force":             member("force"),
+				"AutoCloseMolecule": member("auto_close_molecule"),
 			},
 		},
 		{
@@ -506,10 +555,14 @@ func writeShapes() []writeShape {
 						"status", "priority", "issue_type", "assignee", "owner", "estimated_minutes",
 						"external_ref", "due_at", "defer_until", "sender", "metadata", "labels",
 						"ephemeral", "no_history",
+						// The gate members, behind issues.create.gates.
+						"await_type", "await_id", "timeout", "waiters",
 					},
 					partial: "W-CreateItem.Issue",
 				},
 				"MetadataRefs": member("metadata_refs"),
+				// The absence of `priority` (wirePriority).
+				"DefaultPriority": absenceOf("priority"),
 			},
 		},
 		{
@@ -563,6 +616,10 @@ func writeShapes() []writeShape {
 				// expressible on this document.
 				"Labels":   member("labels"),
 				"Metadata": member("metadata"),
+				// The gate members, behind issues.update.gates,
+				// spelled as on updateIssue.
+				"AwaitID": member("await_id"),
+				"Waiters": member("waiters"),
 			},
 		},
 		{
@@ -574,9 +631,10 @@ func writeShapes() []writeShape {
 			source: reflect.TypeOf(issueops.LabelPatch{}),
 			body:   reflect.TypeOf(apigen.ApplyLabelPatch{}),
 			carried: map[string]carriage{
-				"Replace": member("replace"),
-				"Add":     member("add"),
-				"Remove":  member("remove"),
+				"Replace":        member("replace"),
+				"RemovePrefixes": member("remove_prefixes"),
+				"Add":            member("add"),
+				"Remove":         member("remove"),
 			},
 		},
 		{
@@ -594,18 +652,24 @@ func writeShapes() []writeShape {
 			},
 		},
 		{
-			// The edge item. The gate normalization a waits-for edge gets is
-			// the ROLE's and travels inside the blob. HasSpawner and ThreadID
-			// have no wire member, so they are absent from carried below and
-			// refuse under W-DepAddItem.HasSpawner and W-DepAddItem.ThreadID.
+			// The edge item. TOTAL. The gate normalization a waits-for edge
+			// gets is the ROLE's and travels inside the blob. HasSpawner and
+			// ThreadID are carried unconditionally at this structural layer —
+			// CapBatchApplyDepAddLineage is a separate, client-side refusal
+			// (batchapplier.go's refuseUnservedDepAddLineage) gating WHETHER
+			// this client sends either member against an older server, not
+			// whether the field reaches the wire body type at all. (HasSpawner
+			// off a waits-for edge is the role's no-op, dropped by value.)
 			name:   "applyBatch/item/dep_add",
 			source: reflect.TypeOf(issueops.DepAddItem{}),
 			body:   reflect.TypeOf(apigen.ApplyDepAddItem{}),
 			carried: map[string]carriage{
-				"Source":   member("source"),
-				"Target":   member("target"),
-				"Type":     member("type"),
-				"Metadata": member("metadata"),
+				"Source":     member("source"),
+				"Target":     member("target"),
+				"Type":       member("type"),
+				"Metadata":   member("metadata"),
+				"HasSpawner": member("has_spawner"),
+				"ThreadID":   member("thread_id"),
 			},
 		},
 		{
@@ -644,7 +708,7 @@ func TestEveryWireExcludedWriteMemberCarriesALedgerRow(t *testing.T) {
 					continue
 				}
 				ways := 0
-				for _, set := range []bool{how.member != "", len(how.spread) > 0, how.routed != ""} {
+				for _, set := range []bool{how.member != "", len(how.spread) > 0, how.routed != "", how.absenceOf != ""} {
 					if set {
 						ways++
 					}
@@ -654,6 +718,11 @@ func TestEveryWireExcludedWriteMemberCarriesALedgerRow(t *testing.T) {
 					t.Errorf("%s.%s claims more than one of a body member, a spread and a route; it has exactly one", shape.source.Name(), name)
 				case ways == 0:
 					t.Errorf("%s.%s is in the carried table with neither a member nor a route", shape.source.Name(), name)
+				case how.absenceOf != "":
+					if !members[how.absenceOf] {
+						t.Errorf("%s.%s is carried as the absence of %q, which %s does not publish: %v",
+							shape.source.Name(), name, how.absenceOf, shape.body.Name(), sortedKeys(members))
+					}
 				default:
 					for _, wireMember := range how.members() {
 						if !members[wireMember] {
@@ -971,6 +1040,7 @@ func setPatchField(t *testing.T, v reflect.Value) {
 		replace.FieldByName("Value").Set(reflect.ValueOf([]string{"gate-sentinel"}))
 		v.FieldByName("Add").Set(reflect.ValueOf([]string{"gate-added"}))
 		v.FieldByName("Remove").Set(reflect.ValueOf([]string{"gate-removed"}))
+		v.FieldByName("RemovePrefixes").Set(reflect.ValueOf([]string{"gate-prefix:"}))
 		return
 	case reflect.TypeOf(issueops.MetadataPatch{}):
 		// The CLEAR, for the reason the comment below gives about a zero

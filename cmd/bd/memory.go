@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/memoryapi"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/kvkeys"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/memoryops"
@@ -213,13 +216,50 @@ func rememberBudgetVerdict(existing map[string]string, key, content string, budg
 	return memoryBudgetLine(projectedMemoryCorpusChars(existing, key, content), budget, force)
 }
 
+// isBareMemoryKey reports whether a `bd remember` argument is shaped like a
+// key rather than like content: one or more runs of lowercase ASCII letters
+// and digits, joined by single dots or hyphens. It has no length or segment
+// cap, so it accepts every non-empty key memoryapi.DeriveKey mints and also
+// the longer and dotted keys an explicit --key stores.
+//
+// It is a CLI intent decision, not a key rule: --key accepts any string, and
+// a key outside this shape (uppercase, an underscore, a space, a doubled or
+// trailing separator) is still read with bd recall. Such arguments keep the
+// content path, as do the empty and separator-only ones the role refuses.
+func isBareMemoryKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	atStart := true // at the start of the string or just after a separator
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+			atStart = false
+		case c == '.' || c == '-':
+			if atStart {
+				return false
+			}
+			atStart = true
+		default:
+			return false
+		}
+	}
+	return !atStart
+}
+
 // rememberBareKeyPath implements the desire-path / footgun guard for
 // `bd remember <bare-slug>` (no --key): a bare slug naming an EXISTING memory
 // is recalled instead of stored; a bare slug naming nothing is refused. The
-// caller only invokes it when memoryKeyFlag == "" and the insight round-trips
-// through memoryapi.DeriveKey unchanged, having already read the key.
-func rememberBareKeyPath(key, insight, existing string) error {
-	if existing != "" {
+// caller only invokes it when memoryKeyFlag == "" and the insight is a bare
+// key (isBareMemoryKey), having already read that exact key. As in
+// printRecallResult, presence is found (row existence), never existing != "":
+// a bare slug naming a memory stored as the empty string recalls it.
+//
+// suggestion, when not empty, is a key holding a memory that the refusal
+// should point at (the bare key's derived key); it is named in a separate
+// hint, never recalled in the key's place.
+func rememberBareKeyPath(key, insight, existing string, found bool, suggestion string) error {
+	if found {
 		if jsonOutput {
 			return outputJSON(map[string]interface{}{
 				"key":    key,
@@ -228,30 +268,67 @@ func rememberBareKeyPath(key, insight, existing string) error {
 				"action": "recalled",
 			})
 		}
+		keyArg, keyNote := remedy.CommandArg(runtime.GOOS, key, "<key>")
 		fmt.Fprintf(os.Stderr,
-			"(recalled %q -- a bare existing key READS. To overwrite: `bd remember \"<new content>\" --key %s`)\n",
-			key, key)
+			"(recalled %q -- a bare existing key READS. To overwrite: bd remember \"<new content>\" --key %s%s)\n",
+			key, keyArg, keyNote)
 		fmt.Printf("%s\n", existing)
 		return nil
 	}
-	return HandleErrorRespectJSON(
+	keyArg, keyNote := remedy.CommandArg(runtime.GOOS, key, "<key>")
+	message := fmt.Sprintf(
 		"no memory named %q to recall -- and refusing to store a bare key-like token as its own content. "+
-			"`bd remember` WRITES (its positional arg is CONTENT, not a key). "+
-			"To store it anyway: `bd remember %q --key %s`. To browse keys: `bd memories`",
-		key, insight, key)
+			"bd remember WRITES (its positional arg is CONTENT, not a key). "+
+			"To browse keys: bd memories. To store it anyway, run: bd remember %q --key %s%s",
+		key, insight, keyArg, keyNote)
+	if suggestion == "" {
+		return HandleErrorRespectJSON("%s", message)
+	}
+	suggestionArg, suggestionNote := remedy.CommandArg(runtime.GOOS, suggestion, "<key>")
+	return HandleErrorWithHintRespectJSON(message, fmt.Sprintf(
+		"did you mean %s? A memory exists under that derived key; to read it, run: bd recall %s%s",
+		remedy.PrintedWord(suggestion), suggestionArg, suggestionNote))
 }
 
-// printRememberResult renders the `bd remember` success output.
-func printRememberResult(verb, key, insight string) error {
+// printRememberResult renders the `bd remember` success output. commitErr is
+// the memory commit's failure, if any; the memory is stored either way.
+func printRememberResult(verb, key, insight string, commitErr error) error {
 	if jsonOutput {
-		return outputJSON(map[string]string{
+		payload := map[string]interface{}{
 			"key":    key,
 			"value":  insight,
 			"action": strings.ToLower(verb),
-		})
+		}
+		memoryCommitFields(payload, commitErr)
+		return outputJSON(payload)
 	}
 	fmt.Printf("%s [%s]: %s\n", verb, key, truncateMemory(insight, 80))
 	return nil
+}
+
+// memoryCommitFields tells a `--json` consumer that the write landed but its
+// Dolt commit did not, which the exit code no longer says (see the commit
+// sites). The fields are added only then, so a committed write's payload keeps
+// its shipped shape. dirty_config_keys names the internal keys the kv.* screen
+// refused, which is what the user has to commit or revert. commit_indeterminate
+// marks an error after which the store cannot say whether the commit landed
+// (storage.ErrCommitIndeterminate, such as a connection lost during
+// DOLT_COMMIT). committed stays false beside it, so a consumer that reads only
+// committed never takes a memory that may be uncommitted for a committed one;
+// `bd dolt commit` settles it either way.
+func memoryCommitFields(payload map[string]interface{}, commitErr error) {
+	if commitErr == nil {
+		return
+	}
+	payload["committed"] = false
+	payload["commit_error"] = commitErr.Error()
+	if errors.Is(commitErr, storage.ErrCommitIndeterminate) {
+		payload["commit_indeterminate"] = true
+	}
+	var refused *storage.ConfigCommitRefusedError
+	if errors.As(commitErr, &refused) {
+		payload["dirty_config_keys"] = refused.Keys
+	}
 }
 
 // printMemoriesResult renders the `bd memories` output.
@@ -304,35 +381,40 @@ func printForgetNotFound(key string) error {
 	return SilentExit()
 }
 
-// printForgetResult renders the `bd forget` success output.
-func printForgetResult(key, existing string) error {
+// printForgetResult renders the `bd forget` success output. commitErr is as
+// for printRememberResult.
+func printForgetResult(key, existing string, commitErr error) error {
 	if jsonOutput {
-		return outputJSON(map[string]string{
+		payload := map[string]interface{}{
 			"key":     key,
 			"deleted": "true",
-		})
+		}
+		memoryCommitFields(payload, commitErr)
+		return outputJSON(payload)
 	}
 	fmt.Printf("Forgot [%s]: %s\n", key, truncateMemory(existing, 80))
 	return nil
 }
 
 // printRecallResult renders the `bd recall` output (including the not-found
-// SilentExit contract).
-func printRecallResult(key, value string) error {
+// SilentExit contract). Presence comes from found — ROW EXISTENCE, per the
+// role's RecallResult.Found — never from value != "": a memory stored as the
+// empty string is found and recalls as "", and only an absent key is a miss.
+func printRecallResult(key, value string, found bool) error {
 	if jsonOutput {
 		if jerr := outputJSON(map[string]interface{}{
 			"key":   key,
 			"value": value,
-			"found": value != "",
+			"found": found,
 		}); jerr != nil {
 			return jerr
 		}
-		if value == "" {
+		if !found {
 			return SilentExit()
 		}
 		return nil
 	}
-	if value == "" {
+	if !found {
 		fmt.Fprintf(os.Stderr, "No memory with key %q\n", key)
 		return SilentExit()
 	}
@@ -412,9 +494,8 @@ Examples:
 		// Desire path + footgun guard: `bd remember <x>` is a WRITE whose positional arg is
 		// the CONTENT, not a key -- but "remember X" reads as a getter in English, so agents
 		// routinely type `bd remember some-key` meaning "do you remember X?". The tell-tale of
-		// a mistyped read is content that round-trips through the key derivation unchanged (a
-		// bare slug); real prose insights never do. When that happens and no explicit --key was
-		// given:
+		// a mistyped read is content shaped like a key (isBareMemoryKey: a lowercase slug);
+		// real prose insights never are. When that happens and no explicit --key was given:
 		//   - the key EXISTS  -> pave the desire path: recall it instead of writing
 		//   - no such key     -> refuse; storing a key-like token as its own content would
 		//                        create a junk memory that hides the mistake
@@ -425,18 +506,30 @@ Examples:
 		// and must not inherit it. The read below is a plain Recall, so this whole
 		// branch touches nothing.
 		//
-		// `derived != ""` is load-bearing and is not decoration: DeriveKey("")
-		// is "", so without it every empty or unslugifiable insight would satisfy
-		// derived == insight and be routed into a "recall" of the empty key. The
-		// shipped code was saved from that by an empty-content check that ran
-		// first; that check is the role's now, so the condition has to say it.
-		derived := memoryapi.DeriveKey(insight)
-		if memoryKeyFlag == "" && derived != "" && derived == insight {
-			recalled, err := memories.Recall(rootCtx, memoryops.RecallRequest{Key: derived})
+		// The read is of the argument ITSELF, never of its derivation (GH#7275).
+		// The old test, DeriveKey(insight) == insight, missed every key the
+		// derivation changes -- more than eight segments, over 60 bytes, a dot --
+		// and sent those reads on to Remember, which stored the key as content
+		// under the derived key and overwrote whatever memory was there.
+		if memoryKeyFlag == "" && isBareMemoryKey(insight) {
+			recalled, err := memories.Recall(rootCtx, memoryops.RecallRequest{Key: insight})
 			if err != nil {
 				return HandleErrorRespectJSON("recalling memory: %v", err)
 			}
-			return rememberBareKeyPath(derived, insight, recalled.Value)
+			// On a miss the derived key is read for a SUGGESTION only: its
+			// memory answers a different question, so the refusal names the
+			// key and never its content.
+			var suggestion string
+			if derived := memoryapi.DeriveKey(insight); !recalled.Found && derived != "" && derived != insight {
+				alt, err := memories.Recall(rootCtx, memoryops.RecallRequest{Key: derived})
+				if err != nil {
+					return HandleErrorRespectJSON("recalling memory: %v", err)
+				}
+				if alt.Found {
+					suggestion = derived
+				}
+			}
+			return rememberBareKeyPath(insight, insight, recalled.Value, recalled.Found, suggestion)
 		}
 
 		// Corpus budget (memories.budget-chars, OPT-IN, 0 = off). The
@@ -514,6 +607,15 @@ Examples:
 			return HandleErrorRespectJSON("storing memory: %v", err)
 		}
 		noteDirectMemoryWrite()
+		// The memory is stored by now, so a commit the kv.* screen refuses (a
+		// dirty internal key such as `bd rename-prefix` leaves) or that fails
+		// is a warning, not the command's failure: exit 1 would report a write
+		// that landed as one that did not. v1.0.1 (#3052) warned and carried on
+		// the same way; --json gets the same news in memoryCommitFields.
+		commitErr := commitMemoryWrite(rootCtx, store, "remember")
+		if commitErr != nil {
+			WarnError("%v", commitErr)
+		}
 
 		if budgetLine != "" {
 			fmt.Fprintln(os.Stderr, budgetLine)
@@ -526,7 +628,7 @@ Examples:
 		if result.Replaced {
 			verb = "Updated"
 		}
-		return printRememberResult(verb, result.Key, result.Value)
+		return printRememberResult(verb, result.Key, result.Value, commitErr)
 	},
 }
 
@@ -618,8 +720,14 @@ Examples:
 			return printForgetNotFound(result.Key)
 		}
 		noteDirectMemoryWrite()
+		// As for remember: the delete landed, so a refused or failed commit
+		// warns and the command still succeeds.
+		commitErr := commitMemoryWrite(rootCtx, store, "forget")
+		if commitErr != nil {
+			WarnError("%v", commitErr)
+		}
 
-		return printForgetResult(result.Key, result.Value)
+		return printForgetResult(result.Key, result.Value, commitErr)
 	},
 }
 
@@ -653,7 +761,7 @@ Examples:
 			return HandleErrorRespectJSON("recalling memory: %v", err)
 		}
 
-		return printRecallResult(result.Key, result.Value)
+		return printRecallResult(result.Key, result.Value, result.Found)
 	},
 }
 

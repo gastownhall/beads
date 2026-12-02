@@ -309,6 +309,75 @@ func TestServedLifecycleReopenReblocksItsDependers(t *testing.T) {
 	conformance.RunLifecycleReopenReblocksItsDependers(t, t.Context(), newServedCloseReopenFixture(t, "hlbr"))
 }
 
+// TestServedLifecycleCloseEnforcesTheCloseGuards is the served leg of the close
+// guards: bd serve refuses with template_read_only, issue_pinned and
+// not_assignee, and the client rebuilds the typed error — sentence included —
+// the embedded store returns.
+func TestServedLifecycleCloseEnforcesTheCloseGuards(t *testing.T) {
+	conformance.RunLifecycleCloseEnforcesTheCloseGuards(t, t.Context(), newServedCloseReopenFixture(t, "hlcg"))
+}
+
+// TestServedRawCloseKeepsParityWithTheOtherBackends is the off-role half of the
+// guards: Store.CloseIssue must close what the raw close closes on dolt,
+// embedded and proxied, where issueops.CloseIssueInTx runs neither the guards
+// nor close policy. A pin of either spelling, another actor's claim and an open
+// child each refuse the Lifecycle close above; the raw close sends force, so a
+// molecule auto-close of such a root still lands over http. The template is the
+// one refusal left, because read-only has no bypass on the wire.
+func TestServedRawCloseKeepsParityWithTheOtherBackends(t *testing.T) {
+	ctx := t.Context()
+	env := newServedEnv(t, "hrc")
+
+	const (
+		flagPinned   = "hrc-flag-pinned"
+		statusPinned = "hrc-status-pinned"
+		held         = "hrc-held"
+		parent       = "hrc-parent"
+		child        = "hrc-child"
+		template     = "hrc-template"
+	)
+	for _, issue := range []*types.Issue{
+		{ID: flagPinned, Status: types.StatusOpen, Pinned: true},
+		{ID: statusPinned, Status: types.StatusPinned},
+		{ID: held, Status: types.StatusInProgress, Assignee: "holder"},
+		{ID: parent, Status: types.StatusOpen},
+		{ID: child, Status: types.StatusOpen},
+		{ID: template, Status: types.StatusOpen, IsTemplate: true},
+	} {
+		issue.Title, issue.Priority, issue.IssueType = issue.ID, 2, types.TypeTask
+		if err := env.createIssue(ctx, issue, "seed"); err != nil {
+			t.Fatalf("seed %s: %v", issue.ID, err)
+		}
+	}
+	if err := env.addDependency(ctx, &types.Dependency{IssueID: child, DependsOnID: parent, Type: types.DepParentChild}, "seed"); err != nil {
+		t.Fatalf("seed %s as a child of %s: %v", child, parent, err)
+	}
+
+	assertStatus := func(id string, want types.Status) {
+		t.Helper()
+		got, err := env.getIssue(ctx, id)
+		if err != nil {
+			t.Fatalf("read back %s: %v", id, err)
+		}
+		if got.Status != want {
+			t.Errorf("%s has status %q after the raw close, want %q", id, got.Status, want)
+		}
+	}
+
+	for _, id := range []string{flagPinned, statusPinned, held, parent} {
+		if err := env.subject.CloseIssue(ctx, id, "all steps complete", "closer", ""); err != nil {
+			t.Fatalf("raw close of %s over http: %v, want it to land as the raw close does on every other backend", id, err)
+		}
+		assertStatus(id, types.StatusClosed)
+	}
+
+	err := env.subject.CloseIssue(ctx, template, "all steps complete", "closer", "")
+	if !errors.As(err, new(*issueops.TemplateReadOnlyError)) {
+		t.Fatalf("raw close of template %s over http: err = %v, want *TemplateReadOnlyError", template, err)
+	}
+	assertStatus(template, types.StatusOpen)
+}
+
 func TestServedLifecycleReopenLeavesNonDoneStatusesUnchanged(t *testing.T) {
 	conformance.RunLifecycleReopenLeavesNonDoneStatusesUnchanged(t, t.Context(), newServedCloseReopenFixture(t, "hlrn"))
 }
@@ -351,6 +420,10 @@ func TestServedLifecycleCloseAndReopenRequireActorAndIssueID(t *testing.T) {
 	conformance.RunLifecycleCloseAndReopenRequireActorAndIssueID(t, t.Context(), newServedCloseReopenFixture(t, "hlra"))
 }
 
+func TestServedLifecycleEventActorMatchesTheRequest(t *testing.T) {
+	conformance.RunLifecycleEventActorMatchesTheRequest(t, t.Context(), newServedCloseReopenFixture(t, "hlea"))
+}
+
 // TestServedLifecycleReopenProvenanceLabelsHistory is PARKED: reopenIssue
 // publishes no provenance member and the server writes its own fixed label, so
 // the client refuses the field rather than letting a caller believe their label
@@ -386,6 +459,9 @@ func newServedUpdateFixture(t *testing.T, prefix string) conformance.LifecycleUp
 		// replaces.
 		ListEvents:       env.listEvents,
 		ListDependencies: env.listDependencies,
+		// The inherited-flag claim case proves its premise (the child carries
+		// is_blocked) through it, read from the reference store.
+		StoredIsBlocked: conformance.StoredIsBlockedThrough(env.queryScalar),
 	}
 }
 
@@ -409,6 +485,97 @@ func TestServedLifecycleUpdateClearsTheNullableMembers(t *testing.T) {
 
 func TestServedLifecycleUpdateReplacesTheLabelSet(t *testing.T) {
 	conformance.RunLifecycleUpdateReplacesTheLabelSet(t, t.Context(), newServedUpdateFixture(t, "hlul"))
+}
+
+// TestServedLifecycleUpdateRemovesLabelsByPrefix carries the prefix drop over
+// updateIssue's remove_label_prefixes member (GH#5657).
+func TestServedLifecycleUpdateRemovesLabelsByPrefix(t *testing.T) {
+	conformance.RunLifecycleUpdateRemovesLabelsByPrefix(t, t.Context(), newServedUpdateFixture(t, "hlup"))
+}
+
+// TestServedLabelPrefixRemovalRefusesAgainstAnOlderServer is the served half
+// of issues.update.labelPrefixes' version skew (GH#5657). Against a server
+// whose handshake lacks the token, as every bd serve that predates the
+// member's does (it answers the member with its unknown-member 400), a prefix
+// removal on updateIssue and on an issues:batchApply update item is refused
+// with ErrUnsupported naming the token, and the issue keeps its labels and
+// gains no event. The same handshake tells `bd set-state` to send the exact
+// swap instead (storage.ServesLabelPrefixPatch), and that lands.
+func TestServedLabelPrefixRemovalRefusesAgainstAnOlderServer(t *testing.T) {
+	env := newServedEnv(t, "hlpo")
+	ctx := t.Context()
+	const id = "hlpo-1"
+	if err := env.createIssue(ctx, &types.Issue{
+		ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+	}, "seed"); err != nil {
+		t.Fatalf("seed %s: %v", id, err)
+	}
+	for _, label := range []string{"state:a", "keep"} {
+		if err := env.reference.AddLabel(ctx, id, label, "seed"); err != nil {
+			t.Fatalf("seed label %s: %v", label, err)
+		}
+	}
+	seeded, err := env.listEvents(ctx, id)
+	if err != nil {
+		t.Fatalf("read the seeded events: %v", err)
+	}
+	labelsAndEvents := func(t *testing.T) ([]string, int) {
+		t.Helper()
+		row, err := env.getIssue(ctx, id)
+		if err != nil {
+			t.Fatalf("read %s back: %v", id, err)
+		}
+		events, err := env.listEvents(ctx, id)
+		if err != nil {
+			t.Fatalf("read the events of %s: %v", id, err)
+		}
+		labels := slices.Clone(row.Labels)
+		sort.Strings(labels)
+		return labels, len(events)
+	}
+	refused := func(t *testing.T, what string, err error) {
+		t.Helper()
+		var unsupported *storage.ErrUnsupported
+		if !errors.As(err, &unsupported) || unsupported.Capability != wire.CapIssuesUpdateLabelPrefixes {
+			t.Fatalf("%s with a prefix removal against a server without the token returned %v, want ErrUnsupported naming %s",
+				what, err, wire.CapIssuesUpdateLabelPrefixes)
+		}
+		if labels, events := labelsAndEvents(t); !slices.Equal(labels, []string{"keep", "state:a"}) || events != len(seeded) {
+			t.Errorf("the refused %s left labels %v and %d events, want [keep state:a] and the seeded %d",
+				what, labels, events, len(seeded))
+		}
+	}
+
+	older := degradedSubject(t, env, wire.CapIssuesUpdateLabelPrefixes)
+	prefixPatch := issueops.IssuePatch{Labels: issueops.LabelPatch{RemovePrefixes: []string{"state:"}, Add: []string{"state:b"}}}
+	lifecycle, err := older.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	_, err = lifecycle.Update(ctx, issueops.UpdateRequest{Actor: "setter", IssueID: id, Patch: prefixPatch})
+	refused(t, "updateIssue", err)
+
+	applier, err := older.BatchApplier()
+	if err != nil {
+		t.Fatalf("BatchApplier(): %v", err)
+	}
+	_, err = applier.ApplyBatch(ctx, issueops.ApplyBatchRequest{Actor: "setter", Items: []issueops.ApplyItem{{
+		Kind:   issueops.ItemUpdate,
+		Update: &issueops.UpdateItem{Target: issueops.Ref{ID: id}, Patch: prefixPatch},
+	}}})
+	refused(t, "issues:batchApply", err)
+
+	served, err := storage.ServesLabelPrefixPatch(ctx, older)
+	if err != nil || served {
+		t.Fatalf("ServesLabelPrefixPatch against a server without the token = (%v, %v), want (false, nil)", served, err)
+	}
+	exact := issueops.IssuePatch{Labels: issueops.LabelPatch{Add: []string{"state:b"}, Remove: []string{"state:a"}}}
+	if _, err := lifecycle.Update(ctx, issueops.UpdateRequest{Actor: "setter", IssueID: id, Patch: exact}); err != nil {
+		t.Fatalf("the exact swap against a server without the token: %v", err)
+	}
+	if labels, _ := labelsAndEvents(t); !slices.Equal(labels, []string{"keep", "state:b"}) {
+		t.Errorf("the exact swap left labels %v, want [keep state:b]", labels)
+	}
 }
 
 // TestServedLifecycleUpdateResolvesBothPlanesUnlessRestricted is PARKED: half
@@ -443,9 +610,10 @@ func TestServedLifecycleUpdatePreservesTheCreationStamp(t *testing.T) {
 // The other two of the four race IssuePatch.SpecID/.AwaitID/.Owner updates
 // against each other (RunLifecycleUpdateExpectedVersionSingleWinnerWithDisjointColumnsUnderConcurrency,
 // RunLifecycleUpdateExpectedVersionSingleWinnerAcrossUpdateAndCloseUnderConcurrency),
-// and stay off this leg: those three fields are refused on updateIssue by
-// name (W-IssuePatch.SpecID, W-IssuePatch.AwaitID, W-IssuePatch.Owner,
-// internal/httpclient/encode/ledger.go), a pre-existing D8 refuse-not-drop
+// and stay off this leg: SpecID and Owner are still refused on updateIssue by
+// name (W-IssuePatch.SpecID, W-IssuePatch.Owner,
+// internal/httpclient/encode/ledger.go; AwaitID is carried
+// behind issues.update.gates), a pre-existing D8 refuse-not-drop
 // decision this slice does not reopen, not a race outcome the wire could
 // report correctly — see issuePatchFieldsNotOnUpdateWireWaiverReason
 // (internal/storage/leg_contract_wiring_test.go).
@@ -465,11 +633,12 @@ func TestServedLifecycleCloseExpectedVersionSingleWinnerUnderConcurrency(t *test
 // `force_notes_overwrite` before them. Their rows (W-UpdateRequest.Claim,
 // .ForceAssigneeTransfer, .ForceClosePolicy) are RETIRED.
 //
-// What still parks after them is TWO members updateIssue publishes nothing for
-// (W-IssuePatch.Persistence, W-UpdateRequest.Provenance), each named so the
-// lock counts the contract rather than reading it as unwritten. Both refusals
-// are themselves asserted by TestUpdateRefusesEveryMemberTheWireExcludes, which
-// RUNS, so no park here stands in for an unpinned behavior.
+// What still parks after them is ONE member updateIssue publishes nothing for
+// (W-UpdateRequest.Provenance), named so the lock counts the contract rather
+// than reading it as unwritten. W-IssuePatch.Persistence left the parks with
+// issues.update.persistence (S21b). The remaining refusal is itself asserted by
+// TestUpdateRefusesEveryMemberTheWireExcludes, which RUNS, so no park here
+// stands in for an unpinned behavior.
 
 // TestServedLifecycleUpdateClaimIsAMutationWhenThePatchRestoresTheRow is the
 // claim folded into an update: a mutation even when the patch beside it restores
@@ -486,15 +655,27 @@ func TestServedLifecycleUpdateClaimIsAMutationWhenThePatchRestoresTheRow(t *test
 // which it answers the way such a server did: the skew 400 naming the member,
 // raised before any database work. Everything else about that server —
 // claimIssue among it — is the current one's, which is the point: the
-// fallback route it forces is claimIssue, served for real.
+// route the client must take instead is claimIssue, served for real.
 type predatesUpdateClaimTransport struct {
 	next http.RoundTripper
-	// refused counts the claims it answered, so a case can tell the fallback
-	// ran from a current-server claim that happened to agree with it.
+	// refused counts the updateIssue claims it answered with the skew 400.
+	// The client reads the handshake first, so against this server it is 0
+	// on every case: a claim that reached it is a round trip the token
+	// exists to save.
 	refused atomic.Int32
+	// claimDials counts claimIssue requests, so a case can tell the
+	// claimIssue route ran.
+	claimDials atomic.Int32
+	// servesClaim makes it a CURRENT server's transport: updateIssue's
+	// `claim` passes through like everything else, and only the counting
+	// remains.
+	servesClaim bool
 }
 
 func (p *predatesUpdateClaimTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, ":claim") {
+		p.claimDials.Add(1)
+	}
 	if req.Method == http.MethodPatch && req.GetBody != nil {
 		body, err := req.GetBody()
 		if err != nil {
@@ -503,7 +684,7 @@ func (p *predatesUpdateClaimTransport) RoundTrip(req *http.Request) (*http.Respo
 		var members map[string]json.RawMessage
 		decodeErr := json.NewDecoder(body).Decode(&members)
 		_ = body.Close()
-		if _, claims := members["claim"]; decodeErr == nil && claims {
+		if _, claims := members["claim"]; decodeErr == nil && claims && !p.servesClaim {
 			p.refused.Add(1)
 			if req.Body != nil {
 				_ = req.Body.Close()
@@ -527,29 +708,60 @@ func (p *predatesUpdateClaimTransport) RoundTrip(req *http.Request) (*http.Respo
 }
 
 // predatingUpdateClaim is a second client store over env's server, dialing it
-// through predatesUpdateClaimTransport.
+// through predatesUpdateClaimTransport, whose handshake lacks
+// issues.update.claim the way such a server's does.
 func (env *servedEnv) predatingUpdateClaim(t *testing.T) (*Store, *predatesUpdateClaimTransport) {
 	t.Helper()
-	transport := &predatesUpdateClaimTransport{next: http.DefaultTransport}
+	return env.updateClaimSubject(t, false)
+}
+
+// updateClaimSubject is a client store over env's server through a counting
+// predatesUpdateClaimTransport. With advertised it carries the served
+// handshake as is (issues.update.claim included, and the transport passes
+// every request through: this server serves the member); without it the
+// handshake lacks the token and updateIssue's `claim` is the skew 400.
+func (env *servedEnv) updateClaimSubject(t *testing.T, advertised bool) (*Store, *predatesUpdateClaimTransport) {
+	t.Helper()
+	snapshot, err := env.subject.snapshot(t.Context())
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if !slices.Contains(snapshot.Capabilities, wire.CapIssuesUpdateClaim) {
+		t.Fatalf("the served build does not advertise %q, though its updateIssue serves `claim`", wire.CapIssuesUpdateClaim)
+	}
+	masked := *snapshot
+	var transport *predatesUpdateClaimTransport
+	if advertised {
+		transport = &predatesUpdateClaimTransport{next: http.DefaultTransport, servesClaim: true}
+	} else {
+		transport = &predatesUpdateClaimTransport{next: http.DefaultTransport}
+		masked.Capabilities = slices.DeleteFunc(slices.Clone(snapshot.Capabilities), func(token string) bool {
+			return token == wire.CapIssuesUpdateClaim
+		})
+	}
+	// Deliberately v0 and outside the protocol seam; servedDialsOutsideTheSwitch
+	// (served_protocol_seam_test.go) records why.
 	client, err := wire.New(env.subject.target.BaseURL, nil, wire.Options{HTTPClient: &http.Client{Transport: transport}})
 	if err != nil {
-		t.Fatalf("build the predating client: %v", err)
+		t.Fatalf("build the client: %v", err)
 	}
-	return New(env.subject.target, client, nil), transport
+	return New(env.subject.target, client, &masked), transport
 }
 
 // TestServedUpdateClaimsAWisp pins the direct route's wisp claim over this
 // wire: `bd update <id> --claim` on a wisp claims it, because updateIssue's
 // claim resolves both planes like the rest of the operation (it sets no
-// IssuePlaneOnly), exactly as the local Lifecycle.Update does.
+// IssuePlaneOnly), exactly as the local Lifecycle.Update does — and the
+// in-process server says so in its handshake (issues.update.claim), which is
+// what sends the claim there: ONE updateIssue call, no claimIssue.
 //
-// It used to refuse by name on every server (W-ClaimRequest.Wisp), when the
-// claim went through claimIssue, whose role excludes the wisp plane. That
-// refusal survives only on the fallback route — see the case below.
+// Without the token the claim goes to claimIssue, whose role excludes the wisp
+// plane, so a wisp refuses by name (W-ClaimRequest.Wisp) — see the case below.
 func TestServedUpdateClaimsAWisp(t *testing.T) {
 	env := newServedEnv(t, "hlcx")
 	ctx := t.Context()
-	lifecycle, err := env.subject.IssueLifecycle()
+	subject, transport := env.updateClaimSubject(t, true)
+	lifecycle, err := subject.IssueLifecycle()
 	if err != nil {
 		t.Fatalf("IssueLifecycle(): %v", err)
 	}
@@ -570,6 +782,9 @@ func TestServedUpdateClaimsAWisp(t *testing.T) {
 		result.Issue.Status != types.StatusInProgress || result.Issue.Assignee != "claimant" {
 		t.Fatalf("claim-only update on a wisp answered %+v, want the claimed row", result)
 	}
+	if got := transport.claimDials.Load(); got != 0 {
+		t.Errorf("the claim dialed claimIssue %d times, want 0: the token sends it to updateIssue", got)
+	}
 	// The reference store's GetIssue auto-routes to the wisps table when the
 	// durable one has no such row (issueops.GetIssueInTx), so this reads the
 	// wisp back the same way env.getIssue would for a durable row.
@@ -583,19 +798,22 @@ func TestServedUpdateClaimsAWisp(t *testing.T) {
 	if !isWispIssue(row) {
 		t.Errorf("the claim moved %s off the wisp plane", id)
 	}
+	if result.Issue.RowVersion == 0 || result.Issue.RowVersion != row.RowVersion {
+		t.Errorf("the wisp claim answered RowVersion %d, want the post-claim row's %d", result.Issue.RowVersion, row.RowVersion)
+	}
 }
 
 // TestClaimOnlyUpdateRefusesAWispByNameOnAServerThatPredatesUpdateClaim is
 // W-ClaimRequest.Wisp's pin.
 //
-// Against a server that predates `claim` on updateIssue, a claim-only
-// UpdateRequest falls back to claimIssue (httpLifecycle.claimOnlyUpdate), and
-// claimIssue's role excludes the wisp plane on every backend (see
-// TestServedClaimerRefusesAWispIDAsNotFound next door). Left alone, a wisp id
-// would surface as the wire's generic not-found — "no issue or wisp with that
-// id" — a live row reported as though it does not exist. This case pins that
-// the fallback instead recognizes the id names a wisp and refuses BY NAME,
-// leaving the wisp row untouched.
+// Against a server without issues.update.claim, a claim-only UpdateRequest
+// goes to claimIssue (httpLifecycle.claimOnlyUpdate) without first trying
+// updateIssue, and claimIssue's role excludes the wisp plane on every backend
+// (see TestServedClaimerRefusesAWispIDAsNotFound next door). Left alone, a
+// wisp id would surface as the wire's generic not-found — "no issue or wisp
+// with that id" — a live row reported as though it does not exist. This case
+// pins that the client instead recognizes the id names a wisp and refuses BY
+// NAME, citing the missing token, leaving the wisp row untouched.
 func TestClaimOnlyUpdateRefusesAWispByNameOnAServerThatPredatesUpdateClaim(t *testing.T) {
 	env := newServedEnv(t, "hlcw")
 	ctx := t.Context()
@@ -621,8 +839,14 @@ func TestClaimOnlyUpdateRefusesAWispByNameOnAServerThatPredatesUpdateClaim(t *te
 	if errors.As(err, &refusal) && refusal.Row.ID != "W-ClaimRequest.Wisp" {
 		t.Errorf("the refusal cites %q, want W-ClaimRequest.Wisp", refusal.Row.ID)
 	}
-	if got := transport.refused.Load(); got != 1 {
-		t.Errorf("the predating server refused %d claims, want 1: the case must reach the fallback through the skew refusal", got)
+	if !strings.Contains(err.Error(), wire.CapIssuesUpdateClaim) {
+		t.Errorf("the refusal %q does not name %s, the token the server lacks", err, wire.CapIssuesUpdateClaim)
+	}
+	if got := transport.refused.Load(); got != 0 {
+		t.Errorf("the client sent updateIssue %d claims, want 0: the handshake lacks the token", got)
+	}
+	if got := transport.claimDials.Load(); got != 1 {
+		t.Errorf("the client dialed claimIssue %d times, want 1", got)
 	}
 
 	// The refusal left the wisp exactly as seeded: still open, still
@@ -636,6 +860,121 @@ func TestClaimOnlyUpdateRefusesAWispByNameOnAServerThatPredatesUpdateClaim(t *te
 	}
 	if row.Status != types.StatusOpen || row.Assignee != "" {
 		t.Errorf("the refused claim left %s as %s/%q, want open/unassigned", id, row.Status, row.Assignee)
+	}
+}
+
+// TestServedUpdateClaimBesideAPatchNeedsTheToken pins the pre-dial refusal: a
+// claim combined with a patch cannot ride claimIssue (its request is the actor
+// alone), so against a server without issues.update.claim it is refused with
+// ErrUnsupported naming the token and NOTHING is dialed — the row is neither
+// claimed nor patched. With the token the same request is one updateIssue call
+// that claims and patches the wisp together.
+func TestServedUpdateClaimBesideAPatchNeedsTheToken(t *testing.T) {
+	env := newServedEnv(t, "hlcp")
+	ctx := t.Context()
+	const id = "hlcp-wisp"
+	if err := env.createWisp(ctx, &types.Issue{
+		ID: id, Title: id, Status: types.StatusOpen, Priority: 2,
+		IssueType: types.TypeTask,
+	}, "seed"); err != nil {
+		t.Fatalf("seed the wisp %s: %v", id, err)
+	}
+	req := issueops.UpdateRequest{
+		Actor: "claimant", IssueID: id, Claim: true,
+		Patch: issueops.IssuePatch{Notes: issueops.Field[string]{Set: true, Value: "taken"}},
+	}
+
+	predating, transport := env.predatingUpdateClaim(t)
+	lifecycle, err := predating.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	_, err = lifecycle.Update(ctx, req)
+	var unsupported *storage.ErrUnsupported
+	if !errors.As(err, &unsupported) || unsupported.Capability != wire.CapIssuesUpdateClaim {
+		t.Fatalf("claim beside a patch without the token returned %v, want ErrUnsupported naming %s", err, wire.CapIssuesUpdateClaim)
+	}
+	if got := transport.refused.Load() + transport.claimDials.Load(); got != 0 {
+		t.Errorf("the refused claim dialed %d claim requests, want 0", got)
+	}
+	row, err := env.reference.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("read the wisp back: %v", err)
+	}
+	if row.Status != types.StatusOpen || row.Assignee != "" || row.Notes != "" {
+		t.Errorf("the refused claim left %s as %s/%q notes %q, want it untouched", id, row.Status, row.Assignee, row.Notes)
+	}
+
+	current, _ := env.updateClaimSubject(t, true)
+	lifecycle, err = current.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	if _, err := lifecycle.Update(ctx, req); err != nil {
+		t.Fatalf("claim beside a patch with the token: %v", err)
+	}
+	row, err = env.reference.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("read the wisp back: %v", err)
+	}
+	if row.Status != types.StatusInProgress || row.Assignee != "claimant" || row.Notes != "taken" || !isWispIssue(row) {
+		t.Errorf("the claim left %s as %s/%q notes %q wisp=%v, want the claimed, patched wisp", id, row.Status, row.Assignee, row.Notes, isWispIssue(row))
+	}
+}
+
+// TestServedUpdateClaimRefusesATemplateWithoutTheToken is the served pin of
+// the template read-only guard on the claimIssue route. Without
+// issues.update.claim a claim alone never dials updateIssue, whose guard is
+// the one issues.update.allowTemplate advertises, and claimIssue's role has no
+// template check (bd-jkp9v3): a dial would claim the template. The client
+// refuses on its own pre-read instead — with allowTemplate in the handshake (a
+// build that serves `claim` untokened) or without it (one older still) — and
+// the template stays open and unassigned.
+func TestServedUpdateClaimRefusesATemplateWithoutTheToken(t *testing.T) {
+	env := newServedEnv(t, "hlct")
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name          string
+		id            string
+		allowTemplate bool
+	}{
+		{name: "a server that guards updateIssue", id: "hlct-guarded", allowTemplate: true},
+		{name: "a server with neither token", id: "hlct-older"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := env.createIssue(ctx, &types.Issue{
+				ID: tc.id, Title: tc.id, Status: types.StatusOpen, Priority: 2,
+				IssueType: types.TypeTask, IsTemplate: true,
+			}, "seed"); err != nil {
+				t.Fatalf("seed the template %s: %v", tc.id, err)
+			}
+			subject, transport := env.updateClaimSubject(t, false)
+			if !tc.allowTemplate {
+				subject.ctxRes.Capabilities = slices.DeleteFunc(subject.ctxRes.Capabilities, func(token string) bool {
+					return token == wire.CapIssuesUpdateAllowTemplate
+				})
+			}
+			lifecycle, err := subject.IssueLifecycle()
+			if err != nil {
+				t.Fatalf("IssueLifecycle(): %v", err)
+			}
+
+			_, err = lifecycle.Update(ctx, issueops.UpdateRequest{Actor: "claimant", IssueID: tc.id, Claim: true})
+			var refusal *issueops.TemplateReadOnlyError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("claim-only update on a template returned %v, want a TemplateReadOnlyError", err)
+			}
+			if got := transport.refused.Load() + transport.claimDials.Load(); got != 0 {
+				t.Errorf("the refused claim dialed %d claim requests, want 0", got)
+			}
+			row, err := env.getIssue(ctx, tc.id)
+			if err != nil {
+				t.Fatalf("read the template back: %v", err)
+			}
+			if row.Status != types.StatusOpen || row.Assignee != "" {
+				t.Errorf("the refused claim left %s as %s/%q, want open/unassigned", tc.id, row.Status, row.Assignee)
+			}
+		})
 	}
 }
 
@@ -664,10 +1003,13 @@ func TestClaimOnlyUpdateHydratesLabelsAndCreatedByForOutputParity(t *testing.T) 
 		// wantRevision says whether the claimed row carries the post-claim
 		// row version, which only updateIssue answers with.
 		wantRevision bool
-		wantRefused  int32
+		// wantClaimDials is how many claimIssue requests the route sends
+		// through the predating transport: the token-less handshake sends
+		// the claim there directly, never to updateIssue first.
+		wantClaimDials int32
 	}{
-		{name: "current server", store: env.subject, wantRevision: true, wantRefused: 0},
-		{name: "server predating update claim", store: predating, wantRevision: false, wantRefused: 1},
+		{name: "current server", store: env.subject, wantRevision: true, wantClaimDials: 0},
+		{name: "server predating update claim", store: predating, wantRevision: false, wantClaimDials: 1},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			lifecycle, err := route.store.IssueLifecycle()
@@ -682,14 +1024,17 @@ func TestClaimOnlyUpdateHydratesLabelsAndCreatedByForOutputParity(t *testing.T) 
 			}, "the-original-author"); err != nil {
 				t.Fatalf("seed %s: %v", id, err)
 			}
-			before := transport.refused.Load()
+			before := transport.claimDials.Load()
 
 			result, err := lifecycle.Update(ctx, issueops.UpdateRequest{Actor: "claimant", IssueID: id, Claim: true})
 			if err != nil {
 				t.Fatalf("claim-only update on a labeled issue: %v", err)
 			}
-			if got := transport.refused.Load() - before; got != route.wantRefused {
-				t.Fatalf("the predating server refused %d claims, want %d: the route under test is not the one that ran", got, route.wantRefused)
+			if got := transport.claimDials.Load() - before; got != route.wantClaimDials {
+				t.Fatalf("the route sent %d claimIssue requests, want %d: the route under test is not the one that ran", got, route.wantClaimDials)
+			}
+			if got := transport.refused.Load(); got != 0 {
+				t.Fatalf("the client sent updateIssue %d claims the predating server refused, want 0: the handshake decides the route", got)
 			}
 			if result.Issue == nil {
 				t.Fatal("claim-only update returned a nil Issue")
@@ -739,16 +1084,61 @@ func TestServedLifecycleUpdateClosePolicy(t *testing.T) {
 	conformance.RunLifecycleUpdateClosePolicy(t, t.Context(), newServedUpdateFixture(t, "hlcp"))
 }
 
-// TestServedLifecycleUpdatePersistentPreservesUnversionedClass parks on
-// IssuePatch.Persistence, which neither IssuePatchBody nor ApplyPatchBody
-// publishes: moving a row between planes mid-plan is a different act from
-// writing its fields, and a dropped persistence mode would answer "no change"
-// to a request that asked for one.
+// TestServedLifecycleUpdateClaimRefusesALiveBlocker: the server answers a claim
+// refused for a live local blocker with not_claimable and its typed `blockers`,
+// and the client rebuilds the same BlockedError wrapping ErrClaimBlocked the
+// local role returns, issue id and blocker types included.
+func TestServedLifecycleUpdateClaimRefusesALiveBlocker(t *testing.T) {
+	conformance.RunLifecycleUpdateClaimRefusesALiveBlocker(t, t.Context(), newServedUpdateFixture(t, "hlcb"))
+}
+
+// TestServedLifecycleUpdateForceClaimBlockedClaimsPastALiveBlocker: the
+// override travels as `force_claim_blocked` beside `claim`, in one updateIssue,
+// to a server advertising issues.update.forceClaimBlocked.
+func TestServedLifecycleUpdateForceClaimBlockedClaimsPastALiveBlocker(t *testing.T) {
+	conformance.RunLifecycleUpdateForceClaimBlockedClaimsPastALiveBlocker(t, t.Context(), newServedUpdateFixture(t, "hlfb"))
+}
+
+// TestServedLifecycleUpdateReclaimByTheHolderIgnoresANewBlocker: the holder's
+// repeat claim after a blocker appeared is the server's idempotent no-op, not
+// the blocked-claim refusal, and the update writes nothing.
+func TestServedLifecycleUpdateReclaimByTheHolderIgnoresANewBlocker(t *testing.T) {
+	conformance.RunLifecycleUpdateReclaimByTheHolderIgnoresANewBlocker(t, t.Context(), newServedUpdateFixture(t, "hlhr"))
+}
+
+// TestServedLifecycleUpdateClaimIgnoresAnInheritedBlockedFlag: a child that is
+// blocked only through its parent is claimed through updateIssue, because the
+// server's refusal reads live direct blockers, not the stored flag.
+func TestServedLifecycleUpdateClaimIgnoresAnInheritedBlockedFlag(t *testing.T) {
+	conformance.RunLifecycleUpdateClaimIgnoresAnInheritedBlockedFlag(t, t.Context(), newServedUpdateFixture(t, "hlib"))
+}
+
+// TestServedLifecycleUpdateForceClaimBlockedRequiresAClaim: the override
+// without a claim is refused as a validation error and writes nothing.
+func TestServedLifecycleUpdateForceClaimBlockedRequiresAClaim(t *testing.T) {
+	conformance.RunLifecycleUpdateForceClaimBlockedRequiresAClaim(t, t.Context(), newServedUpdateFixture(t, "hlfn"))
+}
+
+// TestServedLifecycleUpdatePersistentPreservesUnversionedClass RUNS since
+// issues.update.persistence (S21b): IssuePatchBody publishes `persistence` and
+// the client sends it, so the restatement is the server's own role call.
 func TestServedLifecycleUpdatePersistentPreservesUnversionedClass(t *testing.T) {
-	skipKnownDivergence(t, "W-IssuePatch.Persistence", parkBead,
-		"the case restates an unversioned row as persistent, and the wire publishes no persistence member "+
-			"on either patch body; the client refuses it rather than reporting a no-op it did not ask the server for")
 	conformance.RunLifecycleUpdatePersistentPreservesUnversionedClass(t, t.Context(), newServedUpdateFixture(t, "hlpu"))
+}
+
+// TestServedLifecycleUpdateWispModesRefuseAnUnversionedRow is the role's
+// refusal answered as a 400 the client maps back to ErrValidation; before the
+// role classified it, the server answered a 500 `internal` and emitted
+// `request_error` for a request the caller could have fixed.
+func TestServedLifecycleUpdateWispModesRefuseAnUnversionedRow(t *testing.T) {
+	conformance.RunLifecycleUpdateWispModesRefuseAnUnversionedRow(t, t.Context(), newServedUpdateFixture(t, "hluw"))
+}
+
+// TestServedLifecycleUpdatePersistentPromotesAWisp is the plane move `bd
+// promote` sends over http (issues.update.persistence, S21b), served by the
+// role the direct route runs.
+func TestServedLifecycleUpdatePersistentPromotesAWisp(t *testing.T) {
+	conformance.RunLifecycleUpdatePersistentPromotesAWisp(t, t.Context(), newServedUpdateFixture(t, "hlpw"))
 }
 
 // TestServedLifecycleUpdateProvenanceLabelsHistory is the update-side twin of
@@ -760,6 +1150,31 @@ func TestServedLifecycleUpdateProvenanceLabelsHistory(t *testing.T) {
 		"updateIssue publishes no provenance member and the server writes its own label; the field's whole "+
 			"purpose is that label, so refusing it is refusing the request rather than narrowing it")
 	conformance.RunLifecycleUpdateProvenanceLabelsHistory(t, t.Context(), newServedUpdateFixture(t, "hlpv"))
+}
+
+// TestServedLifecycleUpdateRefusesATemplate is the served leg of the template
+// guard: bd serve refuses with template_read_only and the client rebuilds the
+// typed error — sentence included — the embedded store returns.
+func TestServedLifecycleUpdateRefusesATemplate(t *testing.T) {
+	conformance.RunLifecycleUpdateRefusesATemplate(t, t.Context(), newServedUpdateFixture(t, "hlut"))
+}
+
+// TestServedLifecycleUpdateAllowTemplateEditsATemplate is the served leg of
+// the guard's stand-down: allow_template rides the wire and the role honours it.
+func TestServedLifecycleUpdateAllowTemplateEditsATemplate(t *testing.T) {
+	conformance.RunLifecycleUpdateAllowTemplateEditsATemplate(t, t.Context(), newServedUpdateFixture(t, "hlua"))
+}
+
+// TestServedLifecycleUpdatePatchesTheGateMembers RUNS:
+// the served Config advertises issues.update.gates and this client sends
+// await_id and waiters to a server that does. It and the bounds case below
+// were parked on W-IssuePatch.AwaitID, now retired.
+func TestServedLifecycleUpdatePatchesTheGateMembers(t *testing.T) {
+	conformance.RunLifecycleUpdatePatchesTheGateMembers(t, t.Context(), newServedUpdateFixture(t, "hlugate"))
+}
+
+func TestServedLifecycleUpdateBoundsTheGateMembers(t *testing.T) {
+	conformance.RunLifecycleUpdateBoundsTheGateMembers(t, t.Context(), newServedUpdateFixture(t, "hlugbnd"))
 }
 
 func TestServedLifecycleUpdateRefusesUnknownIDsAndActorlessRequests(t *testing.T) {
@@ -1336,5 +1751,195 @@ func TestServedUpdateFieldLengthBoundsAreTheServersAndNotThisClients(t *testing.
 	if _, refErr := reference.Update(ctx, addLabel(control, past)); !errors.Is(refErr, types.ErrFieldTooLong) {
 		t.Errorf("the reference store answered %v for the same over-long label, want ErrFieldTooLong; "+
 			"if the two legs now classify it alike, L-update-fieldlen has retired and this pin should go with it", refErr)
+	}
+}
+
+// forceClaimBlockedTransport passes every request through to the in-process
+// server unchanged and counts the updateIssue PATCHes, so a case can tell a
+// claim rode ONE update rather than a fallback, and a refused one dialed
+// nothing at all. Unlike predatesUpdateClaimTransport it plays no server from
+// another era: the masking that varies is in the HANDSHAKE, not the transport.
+type forceClaimBlockedTransport struct {
+	next        http.RoundTripper
+	updateDials atomic.Int32
+}
+
+func (p *forceClaimBlockedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPatch {
+		p.updateDials.Add(1)
+	}
+	return p.next.RoundTrip(req)
+}
+
+// forceClaimBlockedSubject is updateClaimSubject's twin for the
+// issues.update.forceClaimBlocked token: a client store over env's server
+// through the counting transport above, carrying the served handshake as is
+// when advertised and without that one token otherwise — the server a build
+// from before the claim's local-blocker refusal looks like to this client.
+func (env *servedEnv) forceClaimBlockedSubject(t *testing.T, advertised bool) (*Store, *forceClaimBlockedTransport) {
+	t.Helper()
+	snapshot, err := env.subject.snapshot(t.Context())
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if !slices.Contains(snapshot.Capabilities, wire.CapIssuesUpdateForceClaimBlocked) {
+		t.Fatalf("the served build does not advertise %q, though its updateIssue refuses a blocked claim", wire.CapIssuesUpdateForceClaimBlocked)
+	}
+	masked := *snapshot
+	transport := &forceClaimBlockedTransport{next: http.DefaultTransport}
+	if !advertised {
+		masked.Capabilities = slices.DeleteFunc(slices.Clone(snapshot.Capabilities), func(token string) bool {
+			return token == wire.CapIssuesUpdateForceClaimBlocked
+		})
+	}
+	// Deliberately v0 and outside the protocol seam; servedDialsOutsideTheSwitch
+	// records why.
+	client, err := wire.New(env.subject.target.BaseURL, nil, wire.Options{HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatalf("build the client: %v", err)
+	}
+	return New(env.subject.target, client, &masked), transport
+}
+
+// TestServedUpdateClaimRefusesALocalBlockedIssue is the served pin of the
+// claim's live-blocker refusal: an unforced claim of an issue with a live
+// local blocker comes back as the TYPED BlockedError wrapping ErrClaimBlocked,
+// blockers included, and the row is untouched — the same typed error the
+// embedded store's own claim returns, reconstructed from the problem's
+// `blockers` member rather than parsed out of prose.
+func TestServedUpdateClaimRefusesALocalBlockedIssue(t *testing.T) {
+	env := newServedEnv(t, "hlcb")
+	ctx := t.Context()
+	const blocker, blocked = "hlcb-blocker", "hlcb-blocked"
+	if err := env.createIssue(ctx, &types.Issue{
+		ID: blocker, Title: blocker, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+	}, "seed"); err != nil {
+		t.Fatalf("seed the blocker %s: %v", blocker, err)
+	}
+	if err := env.createIssue(ctx, &types.Issue{
+		ID: blocked, Title: blocked, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+	}, "seed"); err != nil {
+		t.Fatalf("seed the blocked issue %s: %v", blocked, err)
+	}
+	if err := env.addDependency(ctx, &types.Dependency{IssueID: blocked, DependsOnID: blocker, Type: types.DepBlocks}, "seed"); err != nil {
+		t.Fatalf("seed the blocking edge: %v", err)
+	}
+
+	lifecycle, err := env.subject.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	_, err = lifecycle.Update(ctx, issueops.UpdateRequest{Actor: "claimant", IssueID: blocked, Claim: true})
+	if !errors.Is(err, issueops.ErrClaimBlocked) {
+		t.Fatalf("claim of a blocked issue returned %v, want the typed ErrClaimBlocked refusal", err)
+	}
+	var refused *issueops.BlockedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err is %T (%v), want *issueops.BlockedError", err, err)
+	}
+	if refused.IssueID != blocked {
+		t.Errorf("IssueID = %q, want %q", refused.IssueID, blocked)
+	}
+	if len(refused.Blockers) != 1 || refused.Blockers[0].ID != blocker {
+		t.Errorf("Blockers = %v, want the one live blocker %q", refused.Blockers, blocker)
+	}
+	if errors.Is(err, issueops.ErrNotClaimable) {
+		t.Error("the local-blocker refusal classified as the status refusal")
+	}
+
+	// The refusal is the same no-mutation guarantee the direct route gives:
+	// still open, still unassigned.
+	row, err := env.reference.GetIssue(ctx, blocked)
+	if err != nil {
+		t.Fatalf("read the blocked issue back: %v", err)
+	}
+	if row.Status != types.StatusOpen || row.Assignee != "" {
+		t.Errorf("the refused claim left %s as %s/%q, want open/unassigned", blocked, row.Status, row.Assignee)
+	}
+}
+
+// TestServedUpdateClaimForceOverridesALocalBlocker is the bypass's served pin:
+// `force_claim_blocked` claims the blocked issue anyway — ONE updateIssue
+// call, the blocker's row untouched by the claim.
+func TestServedUpdateClaimForceOverridesALocalBlocker(t *testing.T) {
+	env := newServedEnv(t, "hlcf")
+	ctx := t.Context()
+	const blocker, blocked = "hlcf-blocker", "hlcf-blocked"
+	for _, issue := range []string{blocker, blocked} {
+		if err := env.createIssue(ctx, &types.Issue{
+			ID: issue, Title: issue, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}, "seed"); err != nil {
+			t.Fatalf("seed %s: %v", issue, err)
+		}
+	}
+	if err := env.addDependency(ctx, &types.Dependency{IssueID: blocked, DependsOnID: blocker, Type: types.DepBlocks}, "seed"); err != nil {
+		t.Fatalf("seed the blocking edge: %v", err)
+	}
+
+	subject, transport := env.forceClaimBlockedSubject(t, true)
+	lifecycle, err := subject.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	if _, err := lifecycle.Update(ctx, issueops.UpdateRequest{
+		Actor: "claimant", IssueID: blocked, Claim: true, ForceClaimBlocked: true,
+	}); err != nil {
+		t.Fatalf("forced claim of a blocked issue: %v", err)
+	}
+	if got := transport.updateDials.Load(); got != 1 {
+		t.Errorf("the forced claim dialed %d updateIssue calls, want 1", got)
+	}
+	row, err := env.reference.GetIssue(ctx, blocked)
+	if err != nil {
+		t.Fatalf("read the blocked issue back: %v", err)
+	}
+	if row.Status != types.StatusInProgress || row.Assignee != "claimant" {
+		t.Errorf("the forced claim left %s as %s/%q, want in_progress/claimant", blocked, row.Status, row.Assignee)
+	}
+	blockerRow, err := env.reference.GetIssue(ctx, blocker)
+	if err != nil {
+		t.Fatalf("read the blocker back: %v", err)
+	}
+	if blockerRow.Status != types.StatusOpen {
+		t.Errorf("the claim closed or moved the blocker %s to %q", blocker, blockerRow.Status)
+	}
+}
+
+// TestServedUpdateForceClaimBlockedNeedsTheToken is the pre-dial refusal: a
+// server without issues.update.forceClaimBlocked predates the member, so the
+// client cannot know whether its refusal vocabulary exists at all — it refuses
+// the request with ErrUnsupported naming the token and NOTHING is dialed, the
+// row neither claimed nor patched.
+func TestServedUpdateForceClaimBlockedNeedsTheToken(t *testing.T) {
+	env := newServedEnv(t, "hlct2")
+	ctx := t.Context()
+	const id = "hlct2-issue"
+	if err := env.createIssue(ctx, &types.Issue{
+		ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+	}, "seed"); err != nil {
+		t.Fatalf("seed %s: %v", id, err)
+	}
+
+	predating, transport := env.forceClaimBlockedSubject(t, false)
+	lifecycle, err := predating.IssueLifecycle()
+	if err != nil {
+		t.Fatalf("IssueLifecycle(): %v", err)
+	}
+	_, err = lifecycle.Update(ctx, issueops.UpdateRequest{
+		Actor: "claimant", IssueID: id, Claim: true, ForceClaimBlocked: true,
+	})
+	var unsupported *storage.ErrUnsupported
+	if !errors.As(err, &unsupported) || unsupported.Capability != wire.CapIssuesUpdateForceClaimBlocked {
+		t.Fatalf("forced claim without the token returned %v, want ErrUnsupported naming %s", err, wire.CapIssuesUpdateForceClaimBlocked)
+	}
+	if got := transport.updateDials.Load(); got != 0 {
+		t.Errorf("the refused request dialed %d updateIssue calls, want 0", got)
+	}
+	row, err := env.reference.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("read the issue back: %v", err)
+	}
+	if row.Status != types.StatusOpen || row.Assignee != "" {
+		t.Errorf("the refused request left %s as %s/%q, want it untouched", id, row.Status, row.Assignee)
 	}
 }

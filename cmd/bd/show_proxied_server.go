@@ -37,6 +37,7 @@ type showProxiedInput struct {
 	briefDeps       bool
 	includeComments bool
 	commentsTail    int
+	head            bool
 }
 
 func gatherShowProxiedInput(cmd *cobra.Command, args []string) *showProxiedInput {
@@ -54,6 +55,7 @@ func gatherShowProxiedInput(cmd *cobra.Command, args []string) *showProxiedInput
 	in.briefDeps, _ = cmd.Flags().GetBool("brief-deps")
 	in.includeComments, _ = cmd.Flags().GetBool("include-comments")
 	in.commentsTail, _ = cmd.Flags().GetInt("comments-tail")
+	in.head, _ = cmd.Flags().GetBool("head")
 
 	idFlags, _ := cmd.Flags().GetStringArray("id")
 	in.ids = append(in.ids, args...)
@@ -99,14 +101,21 @@ func runShowProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 	if err := validateCommentsTail(in.commentsTail); err != nil {
 		return err
 	}
+	if in.head {
+		if err := validateShowHead(cmd); err != nil {
+			return err
+		}
+		in.commentsTail = resolveHeadCommentsTail(cmd, in.commentsTail)
+	}
 
-	uw, err := proxiedOpenReadUOW(ctx)
-	if err != nil {
+	// Resolved BEFORE the unit of work opens: --current reads through the
+	// provider's Querier role, which runs its own read.
+	if err := resolveShowProxiedIDs(ctx, in); err != nil {
 		return err
 	}
 
-	if err := resolveShowProxiedIDs(ctx, uw, in); err != nil {
-		uw.Close(ctx)
+	uw, err := proxiedOpenReadUOW(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -125,7 +134,7 @@ func runShowProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 
 	switch {
 	case in.asOfRef != "":
-		runShowProxiedAsOf(ctx, uw, in)
+		return runShowProxiedAsOf(ctx, uw, in)
 	case in.thread:
 		return runShowProxiedThread(ctx, uw, in)
 	case in.refs:
@@ -140,12 +149,15 @@ func runShowProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 
 // resolveShowProxiedIDs turns --current into an explicit id and rejects an
 // empty id list, the same checks the direct route makes before dispatching.
-func resolveShowProxiedIDs(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) error {
+func resolveShowProxiedIDs(ctx context.Context, in *showProxiedInput) error {
 	if in.currentMode {
 		if len(in.ids) > 0 {
 			return HandleErrorRespectJSON("--current cannot be combined with explicit issue IDs")
 		}
-		currentID := resolveCurrentIssueIDProxied(ctx, uw)
+		currentID, err := resolveCurrentIssueID(ctx)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 		if currentID == "" {
 			return HandleErrorRespectJSON("no current issue found (no in-progress, hooked, or recently touched issues)")
 		}
@@ -214,8 +226,9 @@ func reportIssueLookupFailure(verb, id string, err error) {
 	fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, id, err)
 }
 
-func runShowProxiedAsOf(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) {
+func runShowProxiedAsOf(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) error {
 	var jsonIssues []*types.Issue
+	foundCount := 0
 	for idx, id := range in.ids {
 		issue, err := uw.IssueUseCase().AsOf(ctx, id, in.asOfRef)
 		if err != nil {
@@ -226,6 +239,7 @@ func runShowProxiedAsOf(ctx context.Context, uw uow.UnitOfWork, in *showProxiedI
 			fmt.Fprintf(os.Stderr, "Issue %s did not exist at %s\n", id, in.asOfRef)
 			continue
 		}
+		foundCount++
 
 		if in.shortMode {
 			fmt.Println(formatShortIssue(issue))
@@ -246,9 +260,13 @@ func runShowProxiedAsOf(ctx context.Context, uw uow.UnitOfWork, in *showProxiedI
 		}
 		fmt.Println()
 	}
-	if jsonOutput && len(jsonIssues) > 0 {
-		_ = outputJSON(jsonIssues)
+	if foundCount == 0 {
+		return showAsOfFoundNothing()
 	}
+	if jsonOutput && len(jsonIssues) > 0 {
+		return outputJSON(jsonIssues)
+	}
+	return nil
 }
 
 func runShowProxiedRefs(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) {
@@ -495,7 +513,13 @@ func runShowProxiedDefault(ctx context.Context, uw uow.UnitOfWork, in *showProxi
 				return HandleErrorRespectJSON("%v", derr)
 			}
 			foundCount++
-			allDetails = append(allDetails, details)
+			if in.head {
+				// The same projection the direct route makes; see
+				// show_head.go.
+				allDetails = append(allDetails, newHeadDetails(details, in.commentsTail))
+			} else {
+				allDetails = append(allDetails, details)
+			}
 			continue
 		}
 
@@ -550,19 +574,26 @@ func proxiedRenderIssue(ctx context.Context, uw uow.UnitOfWork, issue *types.Iss
 	}
 	fmt.Println(formatIssueMetadataWithGates(issue, gates))
 
-	if issue.Description != "" {
-		fmt.Printf("\n%s\n%s\n", ui.RenderBold("DESCRIPTION"), uimd.RenderMarkdown(issue.Description))
+	// The head view (--head) prints the end of the notes instead of the four
+	// content fields; see show_head.go. The direct route in show.go branches
+	// the same way.
+	if in.head {
+		printHeadNotes(issue.Notes)
 	} else {
-		fmt.Printf("\n%s\n  %s\n", ui.RenderBold("DESCRIPTION"), ui.RenderMuted("(none)"))
-	}
-	if issue.Design != "" {
-		fmt.Printf("\n%s\n%s\n", ui.RenderBold("DESIGN"), uimd.RenderMarkdown(issue.Design))
-	}
-	if issue.Notes != "" {
-		fmt.Printf("\n%s\n%s\n", ui.RenderBold("NOTES"), uimd.RenderMarkdown(issue.Notes))
-	}
-	if issue.AcceptanceCriteria != "" {
-		fmt.Printf("\n%s\n%s\n", ui.RenderBold("ACCEPTANCE CRITERIA"), uimd.RenderMarkdown(issue.AcceptanceCriteria))
+		if issue.Description != "" {
+			fmt.Printf("\n%s\n%s\n", ui.RenderBold("DESCRIPTION"), uimd.RenderMarkdown(issue.Description))
+		} else {
+			fmt.Printf("\n%s\n  %s\n", ui.RenderBold("DESCRIPTION"), ui.RenderMuted("(none)"))
+		}
+		if issue.Design != "" {
+			fmt.Printf("\n%s\n%s\n", ui.RenderBold("DESIGN"), uimd.RenderMarkdown(issue.Design))
+		}
+		if issue.Notes != "" {
+			fmt.Printf("\n%s\n%s\n", ui.RenderBold("NOTES"), uimd.RenderMarkdown(issue.Notes))
+		}
+		if issue.AcceptanceCriteria != "" {
+			fmt.Printf("\n%s\n%s\n", ui.RenderBold("ACCEPTANCE CRITERIA"), uimd.RenderMarkdown(issue.AcceptanceCriteria))
+		}
 	}
 
 	// A READ on an ALTERNATE view. `bd show`'s detail view is on
@@ -620,8 +651,11 @@ func proxiedRenderIssue(ctx context.Context, uw uow.UnitOfWork, issue *types.Iss
 
 	printRelatedSection(relatedSeen)
 
-	comments, _ := proxiedGetComments(ctx, uw, issue.ID, isWisp)
+	comments, commentsErr := proxiedGetComments(ctx, uw, issue.ID, isWisp)
 	printComments(comments, in.commentsTail, formatTime, issue.ID)
+	if in.head {
+		printHeadTrailer(issue, len(comments), in.commentsTail, commentsErr != nil)
+	}
 
 	if in.longMode {
 		fmt.Print(formatIssueLongExtras(issue, formatTime))
@@ -633,5 +667,8 @@ func proxiedRenderIssue(ctx context.Context, uw uow.UnitOfWork, issue *types.Iss
 // getRequest carries the proxied show flags onto the read contract. See
 // showGetRequest: the two routes build this independently.
 func (in *showProxiedInput) getRequest(id string) issueops.GetRequest {
+	if in.head {
+		return showHeadGetRequest(id, in.includeDepends)
+	}
 	return showGetRequest(id, in.includeDepends, in.includeComments, in.briefDeps)
 }

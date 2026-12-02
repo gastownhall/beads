@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
@@ -84,16 +85,114 @@ func (b *httpBatchApplier) ApplyBatch(ctx context.Context, req issueops.ApplyBat
 		return issueops.ApplyBatchResult{}, invalid(
 			"a batch apply carries %d items; the limit is %d per request", len(req.Items), issueops.MaxApplyBatchItems)
 	}
+	if err := b.refuseUnservedDepAddLineage(ctx, req); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
 
 	body, err := applyBatchBody(req)
 	if err != nil {
 		return issueops.ApplyBatchResult{}, err
 	}
+	if err := b.requireGateTokens(ctx, req); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
+	if err := b.requireLabelPrefixToken(ctx, req); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
+	var priorities []**int
+	for i := range body.Items {
+		if create := body.Items[i].Create; create != nil {
+			priorities = append(priorities, &create.Priority)
+		}
+	}
+	if err := b.store.pinCreateDefaultPriority(ctx, priorities...); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
 	resp, err := b.wire.ApplyBatch(ctx, body)
 	if err != nil {
-		return issueops.ApplyBatchResult{}, applyBatchRefusal(err)
+		return issueops.ApplyBatchResult{}, applyBatchRefusal(gateFieldRefusal(err))
 	}
 	return decodeApplyBatchResult(req, resp)
+}
+
+// refuseUnservedDepAddLineage scans the whole plan once, before the dial, for
+// a dep_add item naming ThreadID, or HasSpawner on a waits-for edge (the one
+// type the role reads it on; see depAddNamesSpawner). Neither member is served
+// unless the handshake snapshot advertises wire.CapBatchApplyDepAddLineage:
+// an older server has never heard of either and would answer them with its
+// generic unknown-member 400 at best, or (once a server DOES know the
+// members but this gate were skipped) silently honor a field the caller
+// never meant to send past an unupgraded fleet. So this checks the
+// capability once for the whole request — never per item, and never after
+// the dial.
+func (b *httpBatchApplier) refuseUnservedDepAddLineage(ctx context.Context, req issueops.ApplyBatchRequest) error {
+	carriesLineage := false
+	for _, item := range req.Items {
+		if item.Kind == issueops.ItemDepAdd && depAddCarriesLineage(item.DepAdd) {
+			carriesLineage = true
+			break
+		}
+	}
+	if !carriesLineage {
+		return nil
+	}
+	snap, err := b.store.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
+	// handshake (a Store built with a nil wire): nothing was ever advertised,
+	// so this falls straight through to the refusal below rather than
+	// dereferencing a nil *apigen.ContextResponse.
+	if snap != nil && slices.Contains(snap.Capabilities, wire.CapBatchApplyDepAddLineage) {
+		return nil
+	}
+	return b.store.unsupportedCapability("BatchApplier.ApplyBatch", wire.CapBatchApplyDepAddLineage)
+}
+
+// requireGateTokens scans the whole plan once, before the dial, for a create
+// item naming a gate member (issues.create.gates) and an update item whose
+// patch names one (issues.update.gates), and refuses the request naming the
+// first token the cached handshake lacks. The plan is all or nothing, so the
+// check is too: no item is ever sent without its gate members, and no partial
+// plan is ever sent around one.
+func (b *httpBatchApplier) requireGateTokens(ctx context.Context, req issueops.ApplyBatchRequest) error {
+	var creates, updates bool
+	for _, item := range req.Items {
+		switch {
+		case item.Kind == issueops.ItemCreate && item.Create != nil && issueCarriesGates(item.Create.Issue):
+			creates = true
+		case item.Kind == issueops.ItemUpdate && item.Update != nil && patchCarriesGates(item.Update.Patch):
+			updates = true
+		}
+	}
+	if creates {
+		if err := b.store.requireCapabilityBeforeDial(ctx, wire.OpApplyBatch, wire.CapIssuesCreateGates); err != nil {
+			return err
+		}
+	}
+	if updates {
+		if err := b.store.requireCapabilityBeforeDial(ctx, wire.OpApplyBatch, wire.CapIssuesUpdateGates); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireLabelPrefixToken scans the whole plan once, before the dial, for an
+// update item whose label patch names a prefix removal (GH#5657), and refuses
+// the request naming issues.update.labelPrefixes when the cached handshake
+// lacks it. An older server answers `labels.remove_prefixes` with its
+// unknown-member 400, and dropping the member would leave the old values of
+// the dimension beside the new one. The plan is all or nothing, so the check
+// is too, requireGateTokens' rule.
+func (b *httpBatchApplier) requireLabelPrefixToken(ctx context.Context, req issueops.ApplyBatchRequest) error {
+	for _, item := range req.Items {
+		if item.Kind == issueops.ItemUpdate && item.Update != nil && patchCarriesLabelPrefixes(item.Update.Patch) {
+			return b.store.requireCapabilityBeforeDial(ctx, wire.OpApplyBatch, wire.CapIssuesUpdateLabelPrefixes)
+		}
+	}
+	return nil
 }
 
 // applyBatchBody projects the role's request onto the wire body.
@@ -204,7 +303,7 @@ func applyItemBody(item issueops.ApplyItem, actor string) (wire.ApplyItem, error
 
 // applyCreateItemBody projects one create item.
 //
-// The wire's create vocabulary here is EXACTLY createIssue's twenty — the same
+// The wire's create vocabulary here is EXACTLY createIssue's twenty-four — the same
 // members, spelled the same way — so the allowlist and the refusal sweep are
 // the single create's, shared rather than copied. What is different is the
 // ledger row the refusal cites: this is a different operation, and a reader
@@ -225,11 +324,12 @@ func applyCreateItemBody(item *issueops.CreateItem, actor string) (*apigen.Apply
 		return nil, err
 	}
 
-	// Priority is sent ALWAYS, createBody's reason: 0 is P0 and a real request,
-	// so an absent member — which the server reads as the workspace default —
-	// would silently reprioritize every critical issue a plan creates.
-	priority := issue.Priority
-	out := &apigen.ApplyCreateItem{Title: issue.Title, Priority: &priority}
+	// Priority is sent whenever the item names one (see wirePriority).
+	priority, err := wirePriority(issue.Priority, item.DefaultPriority)
+	if err != nil {
+		return nil, err
+	}
+	out := &apigen.ApplyCreateItem{Title: issue.Title, Priority: priority}
 
 	setItemString(&out.Key, item.Key)
 	setItemString(&out.Id, issue.ID)
@@ -266,6 +366,9 @@ func applyCreateItemBody(item *issueops.CreateItem, actor string) (*apigen.Apply
 	}
 	setItemBool(&out.Ephemeral, issue.Ephemeral)
 	setItemBool(&out.NoHistory, issue.NoHistory)
+	// The gate members, sent only to a server advertising issues.create.gates:
+	// ApplyBatch has already refused the plan before the dial otherwise.
+	setGateMembers(issue, &out.AwaitType, &out.AwaitId, &out.Timeout, &out.Waiters)
 
 	if len(item.MetadataRefs) > 0 {
 		refs := make(map[string]apigen.Ref, len(item.MetadataRefs))
@@ -368,15 +471,6 @@ func applyDepAddItemBody(item *issueops.DepAddItem) (*apigen.ApplyDepAddItem, er
 	if item.Type == "" {
 		return nil, invalid("a dep_add item names no edge type")
 	}
-	// ApplyDepAddItem publishes neither member below, so each refuses where the
-	// role would store something the wire cannot say. The spawner flag only
-	// does that on a waits-for edge; the role ignores it on every other type.
-	switch {
-	case item.HasSpawner && item.Type == issueops.DepWaitsFor:
-		return nil, refuse(encode.OpApplyBatch, "W-DepAddItem.HasSpawner")
-	case item.ThreadID != "":
-		return nil, refuse(encode.OpApplyBatch, "W-DepAddItem.ThreadID")
-	}
 	out := &apigen.ApplyDepAddItem{Source: source, Target: target, Type: string(item.Type)}
 	// A BLANK blob is ABSENT, not malformed, and reading it any other way is a
 	// real bug rather than strictness: the role's own rule is that an absent,
@@ -390,7 +484,32 @@ func applyDepAddItemBody(item *issueops.DepAddItem) (*apigen.ApplyDepAddItem, er
 		}
 		out.Metadata = apigen.MetadataValue(blob)
 	}
+	// HasSpawner and ThreadID are gated by CapBatchApplyDepAddLineage
+	// (checked in ApplyBatch, before the dial, over the whole request) —
+	// this projection only encodes what the gate already cleared, which is
+	// why HasSpawner is sent only where depAddNamesSpawner holds.
+	setItemBool(&out.HasSpawner, depAddNamesSpawner(item))
+	setItemString(&out.ThreadId, item.ThreadID)
 	return out, nil
+}
+
+// depAddCarriesLineage reports whether a dep_add item names a member
+// CapBatchApplyDepAddLineage gates: ThreadID on any edge, HasSpawner only
+// where depAddNamesSpawner holds. Used to scan a whole request once before
+// the dial, rather than discovering the gap one item at a time after bytes
+// already left for the wire.
+func depAddCarriesLineage(item *issueops.DepAddItem) bool {
+	return item != nil && (depAddNamesSpawner(item) || item.ThreadID != "")
+}
+
+// depAddNamesSpawner reports whether a dep_add item's HasSpawner means
+// anything: the role reads it on a waits-for edge only and ignores it on
+// every other type. Off a waits-for edge the flag is therefore dropped, not
+// sent, and never needs the capability — dropping it loses nothing the role
+// would store, where refusing it would fail a mixed-version request the
+// flag cannot change.
+func depAddNamesSpawner(item *issueops.DepAddItem) bool {
+	return item.HasSpawner && item.Type == issueops.DepWaitsFor
 }
 
 // applyRefBody projects one ref, applying the exactly-one rule the schema
@@ -417,7 +536,7 @@ func applyRefBody(ref issueops.Ref) (apigen.Ref, error) {
 // applyPatchExcludedMembers is the refusal half of the apply patch's allowlist,
 // in the order encodeApplyPatch decides them.
 //
-// THE ALLOWLIST IS NOT updateIssue's, and the two differences run in opposite
+// THE ALLOWLIST IS NOT updateIssue's, and the differences run in opposite
 // directions, which is why this cannot share refuseExcludedPatchMembers:
 //
 //	owner       IS published here and refused there. ApplyPatchBody carries it;
@@ -427,20 +546,25 @@ func applyRefBody(ref issueops.Ref) (apigen.Ref, error) {
 //	            a parent is a dep_add item of type parent-child, so the order of
 //	            every edge in a plan stays total and there is one spelling for
 //	            an edge.
+//	persistence is published THERE, behind issues.update.persistence, and
+//	            absent here, also deliberately: moving a row between planes
+//	            mid-plan is a different act from writing its fields.
 //
-// The other three — spec_id, await_id, closed_by_session — and persistence are
-// absent from both bodies.
+// spec_id and closed_by_session are absent from both bodies. await_id and
+// waiters are carried on both, behind issues.update.gates (ApplyBatch refuses
+// the plan before the dial against a server without it).
 var applyPatchExcludedMembers = []struct {
 	member string
 	ledger string
 	set    func(issueops.IssuePatch) bool
 }{
-	// ParentID is this document's OWN exclusion and gets its own row; the other
-	// four are absent from both patch bodies, so they cite the rows that
-	// already refuse them rather than minting a second reason for one fact.
+	// ParentID is this document's OWN exclusion and gets its own row; SpecID
+	// and ClosedBySession are absent from both patch bodies, so they cite the
+	// rows that already refuse them rather than minting a second reason for one
+	// fact. Persistence cites W-IssuePatch.Persistence, the row that refuses it
+	// on this operation alone.
 	{"ParentID", "W-ApplyPatch.ParentID", func(p issueops.IssuePatch) bool { return p.ParentID.Set }},
 	{"SpecID", "W-IssuePatch.SpecID", func(p issueops.IssuePatch) bool { return p.SpecID.Set }},
-	{"AwaitID", "W-IssuePatch.AwaitID", func(p issueops.IssuePatch) bool { return p.AwaitID.Set }},
 	{"ClosedBySession", "W-IssuePatch.ClosedBySession", func(p issueops.IssuePatch) bool { return p.ClosedBySession.Set }},
 	{"Persistence", "W-IssuePatch.Persistence", func(p issueops.IssuePatch) bool { return p.Persistence.Set }},
 }
@@ -504,6 +628,10 @@ func encodeApplyPatch(patch issueops.IssuePatch) (map[string]any, error) {
 	if labels := encodeApplyLabelPatch(patch.Labels); len(labels) > 0 {
 		out["labels"] = labels
 	}
+	// The gate members (issues.update.gates), spelled as updateIssue spells
+	// them; ApplyBatch has already refused the plan before the dial against a
+	// server without the token.
+	setGatePatch(out, patch)
 	return out, nil
 }
 
@@ -529,6 +657,11 @@ func encodeApplyLabelPatch(patch issueops.LabelPatch) map[string]any {
 	if len(patch.Remove) > 0 {
 		out["remove"] = append([]string(nil), patch.Remove...)
 	}
+	// The prefix removal (issues.update.labelPrefixes): ApplyBatch has already
+	// refused the plan before the dial against a server without the token.
+	if len(patch.RemovePrefixes) > 0 {
+		out["remove_prefixes"] = append([]string(nil), patch.RemovePrefixes...)
+	}
 	return out
 }
 
@@ -540,7 +673,7 @@ func encodeApplyLabelPatch(patch issueops.LabelPatch) map[string]any {
 // It answers the FIRST offender in declaration order, which is deterministic —
 // a caller fixing one member at a time must not see the reported member depend
 // on map iteration. It is generalized over the LEDGER ROW because two
-// operations publish the identical twenty members — createIssue and
+// operations publish the identical twenty-four members — createIssue and
 // batchApply's create item — and a caller must be sent to the row for the
 // operation they actually called. The partition itself is one partition and is
 // shared, so the two cannot disagree about what the wire carries or about what
