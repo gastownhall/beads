@@ -1385,12 +1385,30 @@ func (s *DoltStore) withRetryTx(ctx context.Context, fn func(tx *sql.Tx) error) 
 // which is required: txBeginner's one other implementer, *sql.Conn, is itself
 // the pinned session, there is no pool to hand back a different one.
 func (s *DoltStore) withRetryTxOn(ctx context.Context, beginner txBeginner, fn func(tx *sql.Tx) error) error {
+	pending, err := s.retryWriteTxOn(ctx, beginner, fn)
+	if err != nil {
+		return err
+	}
+	s.settleBlockedRecheck(ctx, pending)
+	return nil
+}
+
+// retryWriteTxOn is withRetryTxOn without its tail: once fn has committed it
+// hands back the dependents fn's unblocking writes recorded instead of
+// settling them. It is for a caller that mints the write's own Dolt commit
+// after the SQL transaction (runIssueOperationTxWithMessage) and must settle
+// only after that commit. The recheck's commit stages the whole issues table,
+// so a recheck that ran first would take the write's rows into its own commit
+// and leave the write's commit, and the message that carries its provenance,
+// with nothing to stage (gastownhall/beads#7035). The caller owns the settle:
+// a pending recheck that is dropped leaves the #6716 race unrepaired.
+func (s *DoltStore) retryWriteTxOn(ctx context.Context, beginner txBeginner, fn func(tx *sql.Tx) error) (issueops.BlockedRecheck, error) {
 	// Keep circuit admission at the transaction retry boundary. Calling
 	// withRetry from here would multiply retries and could replay a write after
 	// an indeterminate commit.
 	if !circuitWriteManaged(ctx) && s.breaker != nil && !s.breaker.Allow() {
 		doltMetrics.circuitRejected.Add(ctx, 1)
-		return ErrCircuitOpen
+		return issueops.BlockedRecheck{}, ErrCircuitOpen
 	}
 
 	bo := backoff.NewExponentialBackOff()
@@ -1446,10 +1464,9 @@ func (s *DoltStore) withRetryTxOn(ctx context.Context, beginner txBeginner, fn f
 		}
 		return backoff.Permanent(err)
 	}, backoff.WithContext(bo, ctx)); err != nil {
-		return err
+		return issueops.BlockedRecheck{}, err
 	}
-	logBlockedRecheckFailure(ctx, pending, s.recheckBlockedAfterCommit(ctx, pending))
-	return nil
+	return pending, nil
 }
 
 func (s *DoltStore) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
@@ -6291,16 +6308,25 @@ func (s *DoltStore) recomputeBlockedAfterPullUnchecked(ctx context.Context, from
 // operator resolved by hand — leaves is_blocked stale until this full pass runs.
 // Idempotent: a consistent database corrects nothing.
 func (s *DoltStore) RecomputeAllBlocked(ctx context.Context) (int, error) {
-	var changed int
-	err := s.withCircuitWrite(ctx, func(ctx context.Context) error {
-		var err error
-		changed, err = s.recomputeAllBlocked(ctx)
-		return err
-	})
-	return changed, err
+	counts, err := s.RecomputeAllBlockedCounts(ctx)
+	return counts.Corrected, err
 }
 
-func (s *DoltStore) recomputeAllBlocked(ctx context.Context) (int, error) {
+// RecomputeAllBlockedCounts is RecomputeAllBlocked with the count of rows the
+// repair left as found beside the count it corrected
+// (storage.BlockedRecomputeCounter): open rows that depend on a wisp this
+// database has no row for and have no blocker it can see.
+func (s *DoltStore) RecomputeAllBlockedCounts(ctx context.Context) (storage.BlockedRecomputeCounts, error) {
+	var counts storage.BlockedRecomputeCounts
+	err := s.withCircuitWrite(ctx, func(ctx context.Context) error {
+		var err error
+		counts, err = s.recomputeAllBlocked(ctx)
+		return err
+	})
+	return counts, err
+}
+
+func (s *DoltStore) recomputeAllBlocked(ctx context.Context) (storage.BlockedRecomputeCounts, error) {
 	// The full pass runs unbatched whole-table semi-join UPDATEs, looped until
 	// the fixpoint converges; on a loaded shared server a single one can
 	// outlive the pool's per-I/O deadline (default 10s, see buildServerDSN),
@@ -6309,7 +6335,7 @@ func (s *DoltStore) recomputeAllBlocked(ctx context.Context) (int, error) {
 	// long-timeout connection like the other known-long maintenance ops.
 	db, err := s.openLongTimeoutConn()
 	if err != nil {
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
 	defer db.Close()
 	// Pin a single physical connection for the whole operation (same
@@ -6323,11 +6349,11 @@ func (s *DoltStore) recomputeAllBlocked(ctx context.Context) (int, error) {
 	db.SetMaxIdleConns(0)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("acquire long-timeout connection: %w", err)
+		return storage.BlockedRecomputeCounts{}, fmt.Errorf("acquire long-timeout connection: %w", err)
 	}
 	defer conn.Close()
 	if err := s.pinStoreBranch(ctx, conn); err != nil {
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
 	return s.recomputeAllBlockedWithDB(ctx, conn)
 }
@@ -6343,32 +6369,32 @@ type txBeginner interface {
 	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
 }
 
-func (s *DoltStore) recomputeAllBlockedWithDB(ctx context.Context, db txBeginner) (int, error) {
+func (s *DoltStore) recomputeAllBlockedWithDB(ctx context.Context, db txBeginner) (storage.BlockedRecomputeCounts, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin is_blocked recompute: %w", err)
+		return storage.BlockedRecomputeCounts{}, fmt.Errorf("begin is_blocked recompute: %w", err)
 	}
 	// One shared body across every mode (guard a dirty graph, then recompute):
 	// the guard refuses to derive and commit is_blocked from uncommitted
 	// issue/dependency edits, and it runs inside THIS tx so it sees exactly the
 	// working set the recompute reads (bd-6dnrw.37).
-	changed, err := versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
+	counts, err := versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
 	if err != nil {
 		_ = tx.Rollback()
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
 	if err := s.commitSQLTx(ctx, "commit is_blocked recompute", tx); err != nil {
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
-	if changed > 0 {
+	if counts.Corrected > 0 {
 		// Stage only issues — the synced table is_blocked lives on (wisps are
 		// dolt_ignore'd) — so an unrelated dirty working set is not swept in.
 		if err := s.doltAddAndCommit(ctx, blockedRecomputeStagedTableList(),
 			versioncontrolops.BlockedRecomputeCommitMsg); err != nil {
-			return int(changed), err
+			return counts, err
 		}
 	}
-	return int(changed), nil
+	return counts, nil
 }
 
 // blockedRecomputeStagedTableList is versioncontrolops.BlockedRecomputeStagedTables
