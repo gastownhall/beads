@@ -338,11 +338,15 @@ func stoppedMidRead(ctx context.Context, err error) bool {
 func runEventsTail(ctx context.Context, since int64, limit int, follow bool) error {
 	noticeEventsJournalDisabled(beads.FindBeadsDir())
 	enc := json.NewEncoder(os.Stdout)
+	// full says the last read filled --limit: more rows may be waiting, and
+	// no token change will announce them.
+	full := false
 	emit := func(from int64) (int64, error) {
 		rows, err := readJournal(ctx, from, limit)
 		if err != nil {
 			return from, err
 		}
+		full = limit > 0 && len(rows) >= limit
 		for _, r := range rows {
 			if err := enc.Encode(r); err != nil {
 				return from, err
@@ -381,7 +385,7 @@ func runEventsTail(ctx context.Context, since int64, limit int, follow bool) err
 			return nil
 		case <-ticker.C:
 			tok := followChangeToken(ctx)
-			if tok != "" && tok == seen && time.Since(lastRead) < eventFollowMaxSkip {
+			if !full && tok != "" && tok == seen && time.Since(lastRead) < eventFollowMaxSkip {
 				continue
 			}
 			seen, lastRead = tok, time.Now()

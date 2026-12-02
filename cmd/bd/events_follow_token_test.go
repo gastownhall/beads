@@ -39,12 +39,15 @@ func (s *changeTokenStore) ChangeToken(context.Context) (string, error) {
 	return s.token, nil
 }
 
-func (s *changeTokenStore) ReadEventsJournal(_ context.Context, since int64, _ int) ([]storage.EventsJournalRow, error) {
+func (s *changeTokenStore) ReadEventsJournal(_ context.Context, since int64, limit int) ([]storage.EventsJournalRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reads++
 	var out []storage.EventsJournalRow
 	for _, r := range s.rows {
+		if limit > 0 && len(out) >= limit {
+			break
+		}
 		if r.Seq > since {
 			out = append(out, r)
 			s.served = max(s.served, r.Seq)
@@ -119,6 +122,12 @@ func (s *changeTokenStore) waitServed(t *testing.T, seq int64) {
 // it printed.
 func runTokenFollower(t *testing.T, fake *changeTokenStore, maxSkip time.Duration, during func()) []int64 {
 	t.Helper()
+	return runTokenFollowerLimit(t, fake, maxSkip, 0, during)
+}
+
+// runTokenFollowerLimit is runTokenFollower with `--limit`.
+func runTokenFollowerLimit(t *testing.T, fake *changeTokenStore, maxSkip time.Duration, limit int, during func()) []int64 {
+	t.Helper()
 	t.Setenv("BD_EVENTS_JOURNAL", "1")
 	oldStore, oldJSON, oldProxied := store, jsonOutput, proxiedServerMode
 	oldInterval, oldMaxSkip := eventFollowPollInterval, eventFollowMaxSkip
@@ -137,7 +146,7 @@ func runTokenFollower(t *testing.T, fake *changeTokenStore, maxSkip time.Duratio
 			defer cancel()
 			during()
 		}()
-		runErr = runEventsTail(ctx, 0, 0, true)
+		runErr = runEventsTail(ctx, 0, limit, true)
 		return nil
 	})
 	if runErr != nil {
@@ -161,6 +170,19 @@ func wantSeqs(t *testing.T, got []int64, n int64) {
 			t.Fatalf("follower printed seqs %v, want 1..%d in order", got, n)
 		}
 	}
+}
+
+// TestEventsTailFollowDrainsPastLimitWhileTokenUnchanged: with `--limit 2`,
+// a follower five rows behind on a store whose token never moves still prints
+// all five promptly. A read that filled the limit may have left rows behind,
+// and no token change will announce rows that were already there.
+func TestEventsTailFollowDrainsPastLimitWhileTokenUnchanged(t *testing.T) {
+	fake := &changeTokenStore{token: "t0"}
+	for seq := int64(1); seq <= 5; seq++ {
+		fake.appendRow(seq, false)
+	}
+	got := runTokenFollowerLimit(t, fake, time.Hour, 2, func() { time.Sleep(30 * eventFollowPollInterval) })
+	wantSeqs(t, got, 5)
 }
 
 // TestEventsTailFollowIdleReadsOnlyAtStartup: with a store whose change token
