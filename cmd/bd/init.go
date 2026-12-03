@@ -1886,6 +1886,8 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 
+		resolveInitStoreServerPassword(doltCfg, initHost)
+
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
 			// #4259: the remote-migrate gate refused to auto-apply pending
@@ -4300,6 +4302,17 @@ func promoteExplicitServerConnFlags(cmd *cobra.Command) (func(), error) {
 
 func initDoltServerTLSFromEnv() bool {
 	return (&configfile.Config{}).GetDoltServerTLS()
+}
+
+// resolveInitStoreServerPassword finishes the hand-built init store config's
+// endpoint resolution and fills its password the way the normal open path
+// does. The port must be final before the lookup: the credentials file is
+// keyed by [host:port].
+func resolveInitStoreServerPassword(doltCfg *dolt.Config, host string) {
+	dolt.ResolveServerPort(doltCfg)
+	if doltCfg.ServerPassword == "" {
+		doltCfg.ServerPassword = configfile.ServerPasswordFor(host, doltCfg.ServerPort)
+	}
 }
 
 func initTimeCloneConfig(serverMode bool, serverHost string, serverPort int, serverSocket, serverUser, dbName string) *configfile.Config {
