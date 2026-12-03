@@ -194,6 +194,49 @@ func TestUpdateLeavesAbsentMembersUntouched(t *testing.T) {
 	}
 }
 
+// TestUpdateTitleUsesTheCanonicalLengthLimit pins PATCH to the same title
+// bound create and the CLI enforce: 256 through 500 bytes reach the role, and
+// byte 501 is refused before it.
+func TestUpdateTitleUsesTheCanonicalLengthLimit(t *testing.T) {
+	for _, length := range []int{256, 500} {
+		t.Run(fmt.Sprintf("accepts %d bytes", length), func(t *testing.T) {
+			lifecycle := &roleLifecycle{updateResult: issueops.UpdateResult{Issue: updatedIssue("bd-1"), Changed: true}}
+			ts := newUpdateServer(t, lifecycle)
+			title := strings.Repeat("x", length)
+
+			resp := ts.updateIssue(t, updatePath, fmt.Sprintf(`{"actor":"alice","patch":{"title":%q}}`, title))
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+			}
+			got := lifecycle.updateRequests()
+			if len(got) != 1 || !got[0].Patch.Title.Set || got[0].Patch.Title.Value != title {
+				t.Fatalf("the role received %+v, want the %d-byte title", got, length)
+			}
+		})
+	}
+
+	t.Run("rejects 501 bytes", func(t *testing.T) {
+		lifecycle := &roleLifecycle{updateResult: issueops.UpdateResult{Issue: updatedIssue("bd-1"), Changed: true}}
+		ts := newUpdateServer(t, lifecycle)
+		title := strings.Repeat("x", 501)
+
+		resp := ts.updateIssue(t, updatePath, fmt.Sprintf(`{"actor":"alice","patch":{"title":%q}}`, title))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+		}
+		body := decodeBody(t, resp)
+		if body["param"] != "patch.title" {
+			t.Errorf("param = %v, want patch.title", body["param"])
+		}
+		if detail, _ := body["detail"].(string); !strings.Contains(detail, "500") || strings.Contains(detail, "255") {
+			t.Errorf("detail = %q, want the canonical 500-byte title limit", detail)
+		}
+		if len(lifecycle.updateRequests()) != 0 {
+			t.Error("the role was called for a refused request; nothing may reach it")
+		}
+	})
+}
+
 // TestUpdateClearsTheNullableMembers is the other half of the presence rule:
 // explicit null on the four Field[*T] members CLEARS, which on the wire is a
 // SET field carrying a nil pointer. Set false would mean "untouched" and the
@@ -336,7 +379,7 @@ func TestUpdateRejectsTheShapesTheDocumentRefuses(t *testing.T) {
 		{"null expected_status", `{"actor":"alice","patch":{"title":"t"},"expected_status":null}`, "expected_status"},
 		{"null force_close_policy", `{"actor":"alice","patch":{"title":"t"},"force_close_policy":null}`, "force_close_policy"},
 		{"blank title", `{"actor":"alice","patch":{"title":"   "}}`, "patch.title"},
-		{"oversize title", `{"actor":"alice","patch":{"title":"` + strings.Repeat("x", 300) + `"}}`, "patch.title"},
+		{"oversize title", `{"actor":"alice","patch":{"title":"` + strings.Repeat("x", 501) + `"}}`, "patch.title"},
 		{"title is not a string", `{"actor":"alice","patch":{"title":7}}`, "patch"},
 		{"priority below the range", `{"actor":"alice","patch":{"priority":-1}}`, "patch.priority"},
 		{"priority above the range", `{"actor":"alice","patch":{"priority":5}}`, "patch.priority"},

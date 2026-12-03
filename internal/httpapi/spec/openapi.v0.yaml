@@ -11149,7 +11149,12 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 500
+          description: >-
+            Must not be blank after trimming. The canonical title validator
+            bounds the UTF-8 encoding at 500 bytes; `maxLength` counts
+            characters, so a non-ASCII title can be refused below 500
+            characters.
         description:
           type: string
         design:
@@ -11457,7 +11462,12 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 500
+          description: >-
+            Must not be blank after trimming. The canonical title validator
+            bounds the UTF-8 encoding at 500 bytes; `maxLength` counts
+            characters, so a non-ASCII title can be refused below 500
+            characters.
         description:
           type: string
         design:
@@ -11741,10 +11751,12 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 500
           description: >-
-            Must not be blank after trimming; the length bound is what the
-            column holds.
+            Must not be blank after trimming. The canonical title validator
+            bounds the UTF-8 encoding at 500 bytes; `maxLength` counts
+            characters, so a non-ASCII title can be refused below 500
+            characters.
         description:
           type: string
         design:
@@ -13354,10 +13366,12 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 500
           description: >-
-            The issue's title. Must not be blank after trimming; the length
-            bound is what the column holds.
+            The issue's title. Must not be blank after trimming. The canonical
+            title validator bounds the UTF-8 encoding at 500 bytes;
+            `maxLength` counts characters, so a non-ASCII title can be refused
+            below 500 characters.
         description:
           type: string
         design:
@@ -13693,8 +13707,12 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 255
-          description: The issue's title. Must not be blank after trimming.
+          maxLength: 500
+          description: >-
+            The issue's title. Must not be blank after trimming. The canonical
+            title validator bounds the UTF-8 encoding at 500 bytes;
+            `maxLength` counts characters, so a non-ASCII title can be refused
+            below 500 characters.
         description:
           type: string
         design:
