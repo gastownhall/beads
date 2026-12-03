@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -381,6 +384,64 @@ func TestRenderNodeBoxWithDeps(t *testing.T) {
 				if !stringContains(got, want) {
 					t.Errorf("renderNodeBoxWithDeps() missing %q in output:\n%s", want, got)
 				}
+			}
+		})
+	}
+}
+
+// TestRenderGraphBoxDisplayWidth pins the --box renderer to display cells.
+// padRight realigns any box, so the exact row width and the truncated title
+// are asserted rather than only checking that rows line up.
+func TestRenderGraphBoxDisplayWidth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		title, wantText string
+		wantW           int
+	}{
+		{"가나다라마바사아자차카타", "가나다라마바사아자차카타", 32},
+		{strings.Repeat("가", 40), strings.Repeat("가", 14) + "…", 37},
+	} {
+		subgraph, layout := makeTestSubgraph()
+		for _, node := range layout.Nodes {
+			node.Issue.Title = tc.title
+		}
+		var out bytes.Buffer
+		if err := renderGraph(&out, layout, subgraph); err != nil {
+			t.Fatal(err)
+		}
+		widths := map[int]int{}
+		for _, line := range strings.Split(ansi.Strip(out.String()), "\n") {
+			if strings.HasPrefix(line, "  ┌") || strings.HasPrefix(line, "  │") || strings.HasPrefix(line, "  └") {
+				widths[ansi.StringWidth(line)]++
+			}
+		}
+		if len(widths) != 1 || widths[tc.wantW] == 0 {
+			t.Errorf("title %q: box rows have widths %v, want all %d", tc.title, widths, tc.wantW)
+		}
+		if !strings.Contains(out.String(), tc.wantText+" ") {
+			t.Errorf("title %q: rendered title is not %q", tc.title, tc.wantText)
+		}
+	}
+}
+
+// TestFormatCompactNodeDisplayWidth pins --compact truncation to 50 display
+// cells: a wide title that fits in 50 runes is still cut, and a combining
+// title longer than 50 runes but within 50 cells is shown whole.
+func TestFormatCompactNodeDisplayWidth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title, wantTitle string
+	}{
+		{"wide title over 50 cells", strings.Repeat("가", 40), strings.Repeat("가", 24) + "…"},
+		{"combining title within 50 cells", strings.Repeat("é", 50), strings.Repeat("é", 50)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &GraphNode{Issue: &types.Issue{
+				ID: "test-1", Title: tc.title, Status: types.StatusOpen, Priority: 2,
+			}}
+			got := ansi.Strip(formatCompactNode(node))
+			if !strings.HasSuffix(got, " "+tc.wantTitle) {
+				t.Errorf("formatCompactNode() = %q, want title %q", got, tc.wantTitle)
 			}
 		})
 	}
