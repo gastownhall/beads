@@ -1230,6 +1230,9 @@ func truncateTitle(title string, maxLen int) string {
 
 // padRight fits a string to exactly width display cells. A wide grapheme
 // that does not fit is omitted and the remaining cells are filled with spaces.
+// The padding never goes negative, so input the grapheme segmenter and
+// StringWidth measure differently (such as invalid UTF-8, which bd cannot
+// store) is returned unpadded instead of panicking.
 func padRight(s string, width int) string {
 	if width <= 0 {
 		return ""
@@ -1237,7 +1240,7 @@ func padRight(s string, width int) string {
 	if ansi.StringWidth(s) > width {
 		s = graphTextPrefix(s, width)
 	}
-	return s + strings.Repeat(" ", width-ansi.StringWidth(s))
+	return s + strings.Repeat(" ", max(0, width-ansi.StringWidth(s)))
 }
 
 // computeDependencyCounts calculates how many issues each issue blocks and is blocked by

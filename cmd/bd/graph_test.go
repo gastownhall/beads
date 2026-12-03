@@ -144,6 +144,16 @@ func TestPadRight(t *testing.T) {
 	}
 }
 
+// TestPadRightInvalidUTF8DoesNotPanic keeps padRight total: the segmenter
+// folds the cut UTF-8 bytes into the tab's zero-width cluster while
+// StringWidth counts them as a cell, which made the padding negative.
+func TestPadRightInvalidUTF8DoesNotPanic(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{1, 2, 3} {
+		_ = padRight("a\t\xe2\x80", width)
+	}
+}
+
 func TestRenderNodeBox(t *testing.T) {
 	tests := []struct {
 		name     string
