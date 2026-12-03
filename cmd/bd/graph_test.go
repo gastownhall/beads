@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -55,6 +59,36 @@ func TestTruncateTitle(t *testing.T) {
 	}
 }
 
+func TestTruncateGraphTitle(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		title string
+		width int
+		want  string
+	}{
+		{name: "ASCII unchanged", title: "abcdefgh", width: 8, want: "abcdefgh"},
+		{name: "ASCII truncated", title: "abcdefgh", width: 5, want: "abcd…"},
+		{name: "Korean exact fit", title: "가나다", width: 6, want: "가나다"},
+		{name: "Korean truncated", title: "가나다라", width: 7, want: "가나다…"},
+		{name: "wide character leaves a cell", title: "가나다라", width: 6, want: "가나…"},
+		{name: "combining accents fit", title: strings.Repeat("e\u0301", 12), width: 12, want: strings.Repeat("e\u0301", 12)},
+		{name: "combining accent preserved", title: "e\u0301e\u0301e\u0301", width: 2, want: "e\u0301…"},
+		{name: "joined emoji preserved", title: "👩‍💻abc", width: 3, want: "👩‍💻…"},
+		{name: "keycap emoji preserved", title: "1️⃣1️⃣", width: 3, want: "1️⃣…"},
+		{name: "only ellipsis fits", title: "가", width: 1, want: "…"},
+		{name: "empty", width: 5, want: ""},
+		{name: "zero width", title: "가", width: 0, want: ""},
+		{name: "negative width", title: "가", width: -1, want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := truncateGraphTitle(tt.title, tt.width); got != tt.want {
+				t.Errorf("truncateGraphTitle(%q, %d) = %q, want %q", tt.title, tt.width, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPadRight(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -90,8 +124,14 @@ func TestPadRight(t *testing.T) {
 			name:  "unicode safe",
 			s:     "日本",
 			width: 5,
-			want:  "日本   ",
+			want:  "日本 ",
 		},
+		{name: "wide character does not fit", s: "가나다", width: 5, want: "가나 "},
+		{name: "combining accent", s: "e\u0301", width: 3, want: "e\u0301  "},
+		{name: "joined emoji", s: "👩‍💻", width: 3, want: "👩‍💻 "},
+		{name: "keycap emoji", s: "1️⃣1️⃣", width: 3, want: "1️⃣ "},
+		{name: "zero width", s: "abc", width: 0, want: ""},
+		{name: "negative width", s: "abc", width: -1, want: ""},
 	}
 
 	for _, tt := range tests {
@@ -101,6 +141,16 @@ func TestPadRight(t *testing.T) {
 				t.Errorf("padRight(%q, %d) = %q, want %q", tt.s, tt.width, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestPadRightInvalidUTF8DoesNotPanic keeps padRight total: the segmenter
+// folds the cut UTF-8 bytes into the tab's zero-width cluster while
+// StringWidth counts them as a cell, which made the padding negative.
+func TestPadRightInvalidUTF8DoesNotPanic(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{1, 2, 3} {
+		_ = padRight("a\t\xe2\x80", width)
 	}
 }
 
@@ -344,6 +394,64 @@ func TestRenderNodeBoxWithDeps(t *testing.T) {
 				if !stringContains(got, want) {
 					t.Errorf("renderNodeBoxWithDeps() missing %q in output:\n%s", want, got)
 				}
+			}
+		})
+	}
+}
+
+// TestRenderGraphBoxDisplayWidth pins the --box renderer to display cells.
+// padRight realigns any box, so the exact row width and the truncated title
+// are asserted rather than only checking that rows line up.
+func TestRenderGraphBoxDisplayWidth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		title, wantText string
+		wantW           int
+	}{
+		{"가나다라마바사아자차카타", "가나다라마바사아자차카타", 32},
+		{strings.Repeat("가", 40), strings.Repeat("가", 14) + "…", 37},
+	} {
+		subgraph, layout := makeTestSubgraph()
+		for _, node := range layout.Nodes {
+			node.Issue.Title = tc.title
+		}
+		var out bytes.Buffer
+		if err := renderGraph(&out, layout, subgraph); err != nil {
+			t.Fatal(err)
+		}
+		widths := map[int]int{}
+		for _, line := range strings.Split(ansi.Strip(out.String()), "\n") {
+			if strings.HasPrefix(line, "  ┌") || strings.HasPrefix(line, "  │") || strings.HasPrefix(line, "  └") {
+				widths[ansi.StringWidth(line)]++
+			}
+		}
+		if len(widths) != 1 || widths[tc.wantW] == 0 {
+			t.Errorf("title %q: box rows have widths %v, want all %d", tc.title, widths, tc.wantW)
+		}
+		if !strings.Contains(out.String(), tc.wantText+" ") {
+			t.Errorf("title %q: rendered title is not %q", tc.title, tc.wantText)
+		}
+	}
+}
+
+// TestFormatCompactNodeDisplayWidth pins --compact truncation to 50 display
+// cells: a wide title that fits in 50 runes is still cut, and a combining
+// title longer than 50 runes but within 50 cells is shown whole.
+func TestFormatCompactNodeDisplayWidth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, title, wantTitle string
+	}{
+		{"wide title over 50 cells", strings.Repeat("가", 40), strings.Repeat("가", 24) + "…"},
+		{"combining title within 50 cells", strings.Repeat("é", 50), strings.Repeat("é", 50)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &GraphNode{Issue: &types.Issue{
+				ID: "test-1", Title: tc.title, Status: types.StatusOpen, Priority: 2,
+			}}
+			got := ansi.Strip(formatCompactNode(node))
+			if !strings.HasSuffix(got, " "+tc.wantTitle) {
+				t.Errorf("formatCompactNode() = %q, want title %q", got, tc.wantTitle)
 			}
 		})
 	}
