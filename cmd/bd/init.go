@@ -1886,7 +1886,9 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 
-		resolveInitStoreServerPassword(doltCfg, initHost)
+		if doltCfg.ServerMode {
+			resolveInitStoreServerPassword(doltCfg, initHost)
+		}
 
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
