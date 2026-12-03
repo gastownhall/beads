@@ -1475,6 +1475,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd graph` boxes stay aligned for wide and combining-character
+  titles** ([#8591](https://github.com/gastownhall/beads/pull/8591)). The
+  default, `--box` and `--compact` views measured, truncated and padded
+  titles in runes or bytes, while a terminal draws in display cells, so a
+  Korean title overflowed its box and a title with combining accents was cut
+  short although it fit (#8588). Titles are now measured, truncated and
+  padded in terminal cells, cut on grapheme boundaries, so box borders line
+  up and a title that fits is shown whole. `--compact` now cuts titles at 50
+  cells instead of 50 runes, and an ASCII title longer than 30 characters
+  now gets a `--box` box 2 cells narrower.
+
 - **Refusals before a schema migration no longer promise that reads keep
   working** ([#8571](https://github.com/gastownhall/beads/pull/8571)). Coming
   from bd 1.3.x, every issue read needs `arrival_seq` (migration 0073), so
