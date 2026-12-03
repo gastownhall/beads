@@ -24,12 +24,12 @@ import (
 var syncTracer = otel.Tracer("github.com/steveyegge/beads/tracker")
 
 // pullFetchOverlap widens an incremental pull's fetch window to start before
-// the stored last_sync. That cursor is the end-of-sync wall time, but tracker
+// the last full pull. That cursor is the end-of-sync wall time, but tracker
 // list endpoints lag behind writes, clocks drift, and a remote write can land
 // during a sync's post-fetch phases, so an issue updated just before the
 // cursor would otherwise never be fetched again (#6806). Only the fetch moves:
 // the conflict guard, DetectConflicts and pre-linked hydration keep the exact
-// stored cursor, and a row a fetch from that cursor returns keeps the
+// stored last_sync, and a row a fetch from it returns keeps the
 // treatment it had before (pullOverlapOnly).
 const pullFetchOverlap = 5 * time.Minute
 
@@ -203,6 +203,7 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		opts.Push = true
 	}
 	e.pushesAfterPull = opts.Push && !opts.DryRun
+	fullPull := e.fullPullCursor(ctx)
 
 	// Track IDs to skip/force during push based on conflict resolution
 	skipPushIDs := make(map[string]bool)
@@ -276,9 +277,18 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 	// as local edits by the next pull's conflict guard.
 	if !opts.DryRun {
 		lastSync := time.Now().UTC().Truncate(time.Second).Add(time.Second).Format(time.RFC3339Nano)
-		key := e.Tracker.ConfigPrefix() + ".last_sync"
-		if err := e.Store.SetLocalMetadata(ctx, key, lastSync); err != nil {
+		prefix := e.Tracker.ConfigPrefix()
+		if err := e.Store.SetLocalMetadata(ctx, prefix+".last_sync", lastSync); err != nil {
 			e.warn("Failed to update last_sync: %v", err)
+		}
+		// A selective pull or a push didn't fetch the whole window.
+		if opts.Pull && len(opts.IssueIDs) == 0 {
+			fullPull = lastSync
+		}
+		if fullPull != "" {
+			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", fullPull); err != nil {
+				e.warn("Failed to update last_full_pull: %v", err)
+			}
 		}
 		result.LastSync = lastSync
 	}
@@ -363,6 +373,16 @@ func (e *Engine) DetectConflicts(ctx context.Context) ([]Conflict, error) {
 	return conflicts, nil
 }
 
+// fullPullCursor falls back to last_sync, for a database that predates it.
+func (e *Engine) fullPullCursor(ctx context.Context) string {
+	prefix := e.Tracker.ConfigPrefix()
+	if since, err := e.Store.GetLocalMetadata(ctx, prefix+".last_full_pull"); err == nil && since != "" {
+		return since
+	}
+	since, _ := e.Store.GetLocalMetadata(ctx, prefix+".last_sync")
+	return since
+}
+
 // doPull imports issues from the external tracker into beads.
 // doPull imports tracker issues. IDs of issues it creates or updates are
 // added to pulledIDs so a bidirectional sync's push phase does not echo the
@@ -384,11 +404,15 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 	key := e.Tracker.ConfigPrefix() + ".last_sync"
 	if lastSyncStr, err := e.Store.GetLocalMetadata(ctx, key); err == nil && lastSyncStr != "" {
 		if t, err := parseSyncTime(lastSyncStr); err == nil {
+			lastSync = &t
+		}
+	}
+	if since := e.fullPullCursor(ctx); since != "" {
+		if t, err := parseSyncTime(since); err == nil {
 			fetchSince := t.Add(-pullFetchOverlap)
 			fetchOpts.Since = &fetchSince
-			lastSync = &t
 			stats.Incremental = true
-			stats.SyncedSince = lastSyncStr
+			stats.SyncedSince = since
 		}
 	}
 
@@ -536,7 +560,7 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			// linked issue the old exact-cursor fetch would have left alone:
 			// skip it when it is an echo of our own push, or older than the
 			// local issue (an edit a later sync never pushed).
-			if i < bulkRows && !allowOverwriteIDs[existing.ID] && !prelinkedHydrateIDs[existing.ID] && e.skipOverlapRow(existing, &extIssue, lastSync) {
+			if i < bulkRows && !allowOverwriteIDs[existing.ID] && !prelinkedHydrateIDs[existing.ID] && e.skipOverlapRow(existing, &extIssue, lastSync, fetchOpts.Since) {
 				stats.Skipped++
 				continue
 			}
@@ -722,14 +746,14 @@ func (e *Engine) fetchFloor(since time.Time) time.Time {
 // whole previous UTC day for a last_sync in a day's first five minutes.
 // ContentEqual never decides it: a push-side hook may skip by timestamp
 // (GitLab's does), which would drop every remote edit in the window.
-func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync *time.Time) bool {
+func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync, since *time.Time) bool {
 	if !e.pullOverlapOnly(extIssue, lastSync) {
 		return false
 	}
 	if _, linked := e.trackerRef(existing); !linked {
 		return false
 	}
-	if extIssue.UpdatedAt.Before(lastSync.Add(-pullFetchOverlap)) {
+	if since != nil && extIssue.UpdatedAt.Before(*since) {
 		return true
 	}
 	if e.PushHooks != nil && e.PushHooks.PushFieldsEqual != nil && e.PushHooks.PushFieldsEqual(existing, extIssue) {
