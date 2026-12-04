@@ -119,7 +119,7 @@ func TestTeamServerMode_Integration(t *testing.T) {
 	})
 
 	// Provision the database the way bts would (a normal, migrating open).
-	provisioner, err := h.openProvider(ctx, database, false, "")
+	provisioner, err := h.openProvider(ctx, database, false, "", WithCreateIfMissing(true))
 	require.NoError(t, err)
 	require.NoError(t, provisioner.Close(ctx))
 
