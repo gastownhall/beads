@@ -7,11 +7,82 @@ $ErrorActionPreference = "Stop"
 
 $Script:SkipGoInstall = $env:BEADS_INSTALL_SKIP_GOINSTALL -eq "1"
 $Script:SourceOverride = $env:BEADS_INSTALL_SOURCE
+$Script:NoModifyPath = $env:BEADS_INSTALL_NO_MODIFY_PATH -eq "1"
 
 function Write-Info($Message)    { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success($Message) { Write-Host "==> $Message" -ForegroundColor Green }
 function Write-WarningMsg($Message) { Write-Warning $Message }
 function Write-Err($Message)     { Write-Host "Error: $Message" -ForegroundColor Red }
+
+function Test-PathListContainsDir {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$PathList,
+        [Parameter(Mandatory)][string]$Dir
+    )
+
+    if (-not $PathList) { return $false }
+    $want = $Dir.Trim().TrimEnd('\')
+    foreach ($entry in $PathList.Split([IO.Path]::PathSeparator)) {
+        $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim()).TrimEnd('\')
+        if ($expanded -ne "" -and $expanded -ieq $want) { return $true }
+    }
+    return $false
+}
+
+function Write-ManualPathInstructions {
+    param([Parameter(Mandatory)][string]$Dir)
+
+    Write-Host "To add it to your user PATH, run this in PowerShell, then open a new terminal:" -ForegroundColor Yellow
+    Write-Host "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$Dir', 'User')" -ForegroundColor Yellow
+    Write-Host "Do not use 'setx PATH `"%PATH%;...`"': setx truncates values longer than 1024 characters and copies the system PATH into your user PATH." -ForegroundColor Yellow
+}
+
+function Add-DirToUserPath {
+    param([Parameter(Mandatory)][string]$Dir)
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    if (-not $key) { throw "could not open HKCU\Environment for writing" }
+    try {
+        $current = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if (Test-PathListContainsDir -PathList $current -Dir $Dir) { return $false }
+
+        $trimmed = $current.TrimEnd(';')
+        $updated = if ($trimmed) { "$trimmed;$Dir" } else { $Dir }
+        $key.SetValue("Path", $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    } finally {
+        $key.Close()
+    }
+
+    $probe = "BEADS_INSTALL_PATH_REFRESH"
+    [Environment]::SetEnvironmentVariable($probe, "1", "User")
+    [Environment]::SetEnvironmentVariable($probe, $null, "User")
+    return $true
+}
+
+function Ensure-DirOnPath {
+    param([Parameter(Mandatory)][string]$Dir)
+
+    if (Test-PathListContainsDir -PathList $env:Path -Dir $Dir) { return }
+
+    $env:Path = "$($env:Path.TrimEnd(';'));$Dir"
+
+    if ($Script:NoModifyPath) {
+        Write-WarningMsg "$Dir is not in your PATH (BEADS_INSTALL_NO_MODIFY_PATH=1, leaving it unchanged)."
+        Write-ManualPathInstructions -Dir $Dir
+        return
+    }
+
+    try {
+        if (Add-DirToUserPath -Dir $Dir) {
+            Write-Success "Added $Dir to your user PATH. Open a new terminal to use bd from other shells."
+        } else {
+            Write-Info "$Dir is already in your user PATH. Open a new terminal to pick it up."
+        }
+    } catch {
+        Write-WarningMsg "Could not add $Dir to your user PATH: $_"
+        Write-ManualPathInstructions -Dir $Dir
+    }
+}
 
 # Create 'beads' alias (copy of bd.exe)
 # On Windows, symlinks require admin privileges, so we create a copy instead
@@ -112,10 +183,7 @@ function Install-WithGo {
         Create-BeadsAlias -BinDir $binDir
     }
 
-    $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-    if (-not ($pathEntries -contains $binDir)) {
-        Write-WarningMsg "$binDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$binDir`""
-    }
+    Ensure-DirOnPath -Dir $binDir
 
     return $true
 }
@@ -243,10 +311,7 @@ function Install-FromRelease {
 
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } catch {
         Write-WarningMsg "Failed to install from releases: $_"
         return $false
@@ -315,10 +380,7 @@ function Install-FromSource {
         # Record where we installed the binary when building from source
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } finally {
         Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
