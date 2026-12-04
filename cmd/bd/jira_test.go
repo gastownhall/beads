@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/tracker"
@@ -59,5 +60,39 @@ func TestJiraSyncResult(t *testing.T) {
 	}
 	if len(result.Warnings) != 0 {
 		t.Errorf("expected Warnings to be empty, got %v", result.Warnings)
+	}
+}
+
+func TestPrintJiraSyncResultFailsWhenAnIssueWasDropped(t *testing.T) {
+	result := &tracker.SyncResult{
+		Success:  true,
+		Stats:    tracker.SyncStats{Pushed: 1, Updated: 1, Errors: 1},
+		Warnings: []string{"Failed to update bd-2 in Jira: jira API returned 400"},
+	}
+
+	out, err := captureStdoutWithError(t, func() error { return printJiraSyncResult(result) })
+	if err == nil {
+		t.Fatal("expected an error when a record failed to sync")
+	}
+	if strings.Contains(out, "Jira sync complete") {
+		t.Errorf("success line printed after a failed record:\n%s", out)
+	}
+	if !strings.Contains(out, "Failed to update bd-2 in Jira") {
+		t.Errorf("failed record not listed:\n%s", out)
+	}
+}
+
+func TestPrintJiraSyncResultSucceedsWithoutErrors(t *testing.T) {
+	result := &tracker.SyncResult{
+		Success: true,
+		Stats:   tracker.SyncStats{Pushed: 1, Updated: 1},
+	}
+
+	out, err := captureStdoutWithError(t, func() error { return printJiraSyncResult(result) })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "Jira sync complete") {
+		t.Errorf("success line missing:\n%s", out)
 	}
 }

@@ -405,7 +405,7 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 
 | Namespace | Purpose |
 |---|---|
-| `jira.*` | Jira integration (URL, project(s), status_map, type_map, custom_fields) |
+| `jira.*` | Jira integration (URL, project(s), status_map, type_map, priority_map, custom_fields) |
 | `linear.*` | Linear integration (team_id(s), priority_map, state_map, label_type_map, relation_map) |
 | `github.*` | GitHub integration (org, repo, label_map) |
 | `gitlab.*` | GitLab integration |
@@ -575,6 +575,10 @@ bd config set jira.status_map.closed "Done"
 bd config set jira.type_map.bug "Bug"
 bd config set jira.type_map.feature "Story"
 bd config set jira.type_map.task "Task"
+
+# Map bd priorities (0-4) to the priority names your Jira project uses
+bd config set jira.priority_map.0 "P1 - Blocker"
+bd config set jira.priority_map.2 "P3 - Medium"
 
 # Set Jira custom fields on pushed issues
 bd config set jira.custom_fields.customfield_10042 '{"value":"AI Platform"}'
