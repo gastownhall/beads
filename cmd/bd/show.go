@@ -166,7 +166,7 @@ func commentsOmittedHint(v interface{}) string {
 // writeCommentsOmittedHints emits commentsOmittedHint for every withheld
 // detail, one line per issue, on stderr. Gated on !quietFlag: --quiet is
 // documented as "Suppress non-essential output (errors only)" (main.go), and
-// the package's other non-error stderr notices honour it the same way
+// the package's other non-error stderr notices honor it the same way
 // (printContributorRoutingNotice, tips.go, metrics.go). A consumer that
 // merges streams (2>&1, CombinedOutput()) gets these lines ahead of the
 // JSON, so --quiet is the documented escape hatch and it has to work.
