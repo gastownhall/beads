@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -538,17 +539,30 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 	}
 
 	if opts.Milestones && st != nil {
-		hooks.AfterConvert = func(ctx context.Context, extIssue *tracker.TrackerIssue, conv *tracker.IssueConversion, ref string, _ *types.Issue, syncOpts tracker.SyncOptions) error {
+		hooks.AfterConvert = func(ctx context.Context, extIssue *tracker.TrackerIssue, conv *tracker.IssueConversion, ref string, existing *types.Issue, syncOpts tracker.SyncOptions) error {
 			li, ok := extIssue.Raw.(*linear.Issue)
-			if !ok || li == nil || li.ProjectMilestone == nil {
+			if !ok || li == nil || !li.HasMilestoneData() {
 				return nil
 			}
 			if syncOpts.DryRun || opts.DryRun {
 				return nil
 			}
-			milestoneRef, err := ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
-			if err != nil {
-				return err
+			if !pullIncludesLinearParents(syncOpts) {
+				return nil
+			}
+			var milestoneRef string
+			if li.ProjectMilestone != nil {
+				var err error
+				milestoneRef, err = ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
+				if err != nil {
+					return err
+				}
+			}
+			if existing != nil {
+				return reconcileLinearImportedParent(ctx, st, existing.ID, milestoneRef, linearMilestoneExternalRefPrefix, hookActor)
+			}
+			if milestoneRef == "" {
+				return nil
 			}
 			if strings.TrimSpace(ref) == "" {
 				return fmt.Errorf("missing external ref for Linear issue %s", extIssue.Identifier)
@@ -567,6 +581,27 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 }
 
 const linearMilestoneExternalRefPrefix = "linear:project-milestone:"
+
+func pullIncludesLinearParents(opts tracker.SyncOptions) bool {
+	return (len(opts.DependencyTypes) == 0 || slices.Contains(opts.DependencyTypes, types.DepParentChild)) &&
+		(len(opts.DependencySources) == 0 || slices.Contains(opts.DependencySources, tracker.DependencySourceParent))
+}
+
+func reconcileLinearImportedParent(ctx context.Context, st tracker.Store, childID, parentRef, refPrefix, actor string) error {
+	reconciler, ok := st.(tracker.ImportedParentStore)
+	if !ok {
+		return fmt.Errorf("tracker store cannot reconcile imported parents")
+	}
+	link := tracker.ImportedParent{ChildID: childID, RefPrefix: refPrefix}
+	if parentRef != "" {
+		parent, err := st.GetIssueByExternalRef(ctx, parentRef)
+		if err != nil {
+			return err
+		}
+		link.ParentID = parent.ID
+	}
+	return reconciler.ReconcileImportedParent(ctx, link, actor)
+}
 
 func linearMilestoneExternalRef(id string) string {
 	return linearMilestoneExternalRefPrefix + strings.TrimSpace(id)
