@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,18 +17,21 @@ import (
 	"github.com/steveyegge/beads/internal/linear"
 	"github.com/steveyegge/beads/internal/tracker"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockLinearServer is a stateful mock that only stores what the Linear client
 // actually sends — no fabricated fields. This keeps the round-trip test honest.
 type mockLinearServer struct {
-	mu       sync.Mutex
-	issues   map[string]*linear.Issue // keyed by Linear UUID
-	nextSeq  int
-	teamID   string
-	teamKey  string // e.g. "MOCK"
-	states   []linear.State
-	stateMap map[string]linear.State // state type → State
+	mu            sync.Mutex
+	issues        map[string]*linear.Issue // keyed by Linear UUID
+	nextSeq       int
+	teamID        string
+	teamKey       string // e.g. "MOCK"
+	states        []linear.State
+	stateMap      map[string]linear.State // state type → State
+	omitMilestone bool                    // simulate a response without the selected field
 }
 
 func newMockLinearServer(teamID, teamKey string) *mockLinearServer {
@@ -256,6 +260,18 @@ func (m *mockLinearServer) handleTeamLabels() interface{} {
 func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interface{}, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A selected nullable GraphQL field is included even when its value is null.
+	type issueNode struct {
+		*linear.Issue
+		ProjectMilestone json.RawMessage `json:"projectMilestone,omitempty"`
+	}
+	node := func(issue *linear.Issue) issueNode {
+		result := issueNode{Issue: issue}
+		if !m.omitMilestone && strings.Contains(req.Query, "projectMilestone {") {
+			result.ProjectMilestone, _ = json.Marshal(issue.ProjectMilestone)
+		}
+		return result
+	}
 
 	// Check for identifier filter (FetchIssueByIdentifier)
 	vars := req.Variables
@@ -269,7 +285,7 @@ func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interfa
 							if issue.Identifier == identifier {
 								return map[string]interface{}{
 									"issues": map[string]interface{}{
-										"nodes":    []interface{}{issue},
+										"nodes":    []issueNode{node(issue)},
 										"pageInfo": map[string]interface{}{"hasNextPage": false, "endCursor": ""},
 									},
 								}, nil
@@ -288,9 +304,9 @@ func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interfa
 	}
 
 	// Return all issues
-	nodes := make([]*linear.Issue, 0, len(m.issues))
+	nodes := make([]issueNode, 0, len(m.issues))
 	for _, issue := range m.issues {
-		nodes = append(nodes, issue)
+		nodes = append(nodes, node(issue))
 	}
 
 	return map[string]interface{}{
@@ -669,6 +685,115 @@ func TestLinearPullMilestonesCreatesEpicHierarchy(t *testing.T) {
 	if pushHooks.ShouldPush(epic) {
 		t.Fatal("milestone epic should be excluded from Linear push")
 	}
+}
+
+func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
+	const teamID = "12345678-1234-1234-1234-123456789abc"
+	const issueRef = "https://linear.app/mock/issue/MOCK-1"
+
+	mock := newMockLinearServer(teamID, "MOCK")
+	server := httptest.NewServer(mock)
+	defer server.Close()
+	dir, home := t.TempDir(), t.TempDir()
+	env := append(bdEnv(home),
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+		"BEADS_DIR="+filepath.Join(dir, ".beads"),
+		"BEADS_CEILING_DIRECTORIES="+filepath.Dir(dir),
+		"BD_DOLT_MODE=embedded",
+		"LINEAR_API_KEY=test-api-key",
+		"LINEAR_API_ENDPOINT="+server.URL,
+		"LINEAR_OAUTH_CLIENT_ID=", "LINEAR_OAUTH_CLIENT_SECRET=", "LINEAR_TEAM_IDS=",
+		"LINEAR_TEAM_ID="+teamID,
+	)
+	bin := buildEmbeddedBD(t)
+	run := func(args ...string) string {
+		t.Helper()
+		stdout, stderr, err := runBDExecSeparated(t, bin, dir, env, args...)
+		require.NoError(t, err, "bd %v\n%s\n%s", args, stdout, stderr)
+		return stdout
+	}
+	run("init", "--prefix", "test", "--quiet", "--skip-hooks", "--skip-agents", "--non-interactive")
+	run("config", "set", "linear.api_endpoint", server.URL)
+	require.Contains(t, run("config", "get", "linear.api_endpoint"), server.URL)
+
+	setMilestone := func(milestone *linear.ProjectMilestone) {
+		t.Helper()
+		updated := time.Now().UTC().Format(time.RFC3339Nano)
+		mock.mu.Lock()
+		mock.issues["uuid-1"] = &linear.Issue{
+			ID: "uuid-1", Identifier: "MOCK-1", Title: "Build checklist", URL: issueRef,
+			Priority: 2, State: &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
+			CreatedAt: updated, UpdatedAt: updated, ProjectMilestone: milestone,
+		}
+		mock.mu.Unlock()
+	}
+	issueID := func(ref string) string {
+		t.Helper()
+		var issues []types.Issue
+		require.NoError(t, json.Unmarshal([]byte(run("list", "--json")), &issues))
+		for _, issue := range issues {
+			if issue.ExternalRef != nil && *issue.ExternalRef == ref {
+				return issue.ID
+			}
+		}
+		t.Fatalf("issue with ref %s not found", ref)
+		return ""
+	}
+	parents := func(child string) []string {
+		t.Helper()
+		var issues []types.Issue
+		require.NoError(t, json.Unmarshal([]byte(run("dep", "list", child, "--type", "parent-child", "--json")), &issues))
+		var titles []string
+		for _, issue := range issues {
+			titles = append(titles, issue.Title)
+		}
+		return titles
+	}
+
+	first := &linear.ProjectMilestone{ID: "milestone-1", Name: "Milestone one"}
+	second := &linear.ProjectMilestone{ID: "milestone-2", Name: "Milestone two"}
+	setMilestone(first)
+	run("linear", "sync", "--pull", "--milestones")
+	child := issueID(issueRef)
+	require.ElementsMatch(t, []string{first.Name}, parents(child))
+
+	const localRef = "local:parent"
+	run("create", "Local parent", "--type", "epic", "--external-ref", localRef)
+	run("dep", "add", child, issueID(localRef), "--type", "parent-child")
+	secondRef := linearMilestoneExternalRef(second.ID)
+	run("create", second.Name, "--type", "epic", "--external-ref", secondRef)
+	secondID := issueID(secondRef)
+	run("dep", "add", child, secondID, "--type", "related")
+
+	// The tracker stores its end-of-sync cursor at the next whole second.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	setMilestone(second)
+	run("linear", "sync", "--pull", "--milestones", "--dry-run")
+	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child))
+	_, stderr, err := runBDExecSeparated(t, bin, dir, env, "linear", "sync", "--pull", "--milestones")
+	require.ErrorContains(t, err, "exit status")
+	require.Contains(t, stderr, "related")
+	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child), "a failed replacement must retain the previous parent")
+
+	run("dep", "remove", child, secondID)
+	run("linear", "sync", "--pull", "--milestones")
+	assert.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "retry should replace only the milestone parent")
+
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	mock.mu.Lock()
+	mock.omitMilestone = true
+	mock.mu.Unlock()
+	setMilestone(nil)
+	run("linear", "sync", "--pull", "--milestones")
+	require.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "an omitted milestone cannot authorize unlinking")
+
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	mock.mu.Lock()
+	mock.omitMilestone = false
+	mock.mu.Unlock()
+	setMilestone(nil)
+	run("linear", "sync", "--pull", "--milestones")
+	assert.ElementsMatch(t, []string{"Local parent"}, parents(child), "explicitly unassigning should remove only the milestone parent")
 }
 
 // TestLinearRoundTripRelationships is a spec test documenting that parent-child
