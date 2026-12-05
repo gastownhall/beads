@@ -177,12 +177,25 @@ func runJiraSync(cmd *cobra.Command, args []string) error {
 	}
 
 	if jsonOutput {
-		return outputJSON(result)
+		if err := outputJSON(result); err != nil {
+			return err
+		}
+		if result.Stats.Errors > 0 {
+			return SilentExit()
+		}
+		return nil
 	}
 	if dryRun {
 		fmt.Println("\n✓ Dry run complete (no changes made)")
 		return nil
 	}
+	return printJiraSyncResult(result)
+}
+
+// printJiraSyncResult prints the summary of a sync that made changes. A sync
+// that failed to push or pull any issue ends in an error naming the count
+// instead of the success line, so a dropped record is never reported as done.
+func printJiraSyncResult(result *tracker.SyncResult) error {
 	if result.Stats.Pulled > 0 {
 		fmt.Printf("✓ Pulled %d issues (%d created, %d updated)\n",
 			result.Stats.Pulled, result.Stats.Created, result.Stats.Updated)
@@ -193,12 +206,17 @@ func runJiraSync(cmd *cobra.Command, args []string) error {
 	if result.Stats.Conflicts > 0 {
 		fmt.Printf("→ Resolved %d conflicts\n", result.Stats.Conflicts)
 	}
-	fmt.Println("\n✓ Jira sync complete")
+	if result.Stats.Errors == 0 {
+		fmt.Println("\n✓ Jira sync complete")
+	}
 	if len(result.Warnings) > 0 {
 		fmt.Println("\nWarnings:")
 		for _, w := range result.Warnings {
 			fmt.Printf("  - %s\n", w)
 		}
+	}
+	if result.Stats.Errors > 0 {
+		return HandleError("Jira sync failed for %d issue(s); see warnings above", result.Stats.Errors)
 	}
 	return nil
 }
