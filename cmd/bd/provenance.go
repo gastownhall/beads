@@ -54,67 +54,85 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		CheckReadonly("provenance record")
 		ctx := rootCtx
+		if usesProxiedServer() {
+			return runProvenanceRecordProxiedServer(ctx)
+		}
 
 		issueID, err := utils.ResolvePartialID(ctx, store, provIssue)
 		if err != nil {
 			return HandleErrorRespectJSON("resolving %s: %v", provIssue, err)
 		}
-
-		ev := types.ProvenanceEvent{
-			IssueID: issueID,
-			Kind:    types.ProvKind(provKind),
-			Source:  provSource,
+		ev, err := provenanceEventFromFlags(issueID)
+		if err != nil {
+			return err
 		}
-		if provActor != "" {
-			ev.Actor = &provActor
-		}
-		if provRef != "" {
-			ev.Ref = &provRef
-		}
-		if provRefKind != "" {
-			ev.RefKind = &provRefKind
-		}
-		if provPayload != "" {
-			ev.Payload = &provPayload
-		}
-		if provAt != "" {
-			at, err := time.Parse(time.RFC3339, provAt)
-			if err != nil {
-				return HandleErrorRespectJSON("--at must be an RFC3339 timestamp (e.g. 2026-06-19T12:00:00Z): %v", err)
-			}
-			atUTC := at.UTC()
-			ev.OccurredAt = &atUTC
-		}
-
-		// Fail early with the same structural rules the store enforces, so the CLI
-		// gives friendly feedback before opening a transaction.
-		if err := issueops.ValidateProvenanceEvent(ev); err != nil {
-			return HandleErrorRespectJSON("%v", err)
-		}
-
 		id, inserted, err := store.RecordProvenanceEvent(ctx, ev)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		if inserted {
-			commandDidWrite.Store(true)
-		}
-
-		if jsonOutput {
-			return outputJSON(map[string]interface{}{
-				"id":       id,
-				"inserted": inserted,
-				"issue_id": issueID,
-				"kind":     provKind,
-			})
-		}
-		if inserted {
-			fmt.Printf("%s Recorded %s provenance %s on %s\n", ui.RenderPass("✓"), provKind, id, issueID)
-		} else {
-			fmt.Printf("%s Provenance %s already recorded (id %s)\n", ui.RenderAccent("•"), provKind, id)
-		}
-		return nil
+		return reportProvenanceRecorded(id, inserted, issueID)
 	},
+}
+
+// provenanceEventFromFlags builds the event `provenance record` was asked for,
+// on the resolved issueID, and validates it. Both routes call it, so they
+// accept and refuse the same flags; an error is already reported.
+func provenanceEventFromFlags(issueID string) (types.ProvenanceEvent, error) {
+	ev := types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvKind(provKind),
+		Source:  provSource,
+	}
+	if provActor != "" {
+		ev.Actor = &provActor
+	}
+	if provRef != "" {
+		ev.Ref = &provRef
+	}
+	if provRefKind != "" {
+		ev.RefKind = &provRefKind
+	}
+	if provPayload != "" {
+		ev.Payload = &provPayload
+	}
+	if provAt != "" {
+		at, err := time.Parse(time.RFC3339, provAt)
+		if err != nil {
+			return ev, HandleErrorRespectJSON("--at must be an RFC3339 timestamp (e.g. 2026-06-19T12:00:00Z): %v", err)
+		}
+		atUTC := at.UTC()
+		ev.OccurredAt = &atUTC
+	}
+
+	// Fail early with the same structural rules the store enforces, so the CLI
+	// gives friendly feedback before opening a transaction.
+	if err := issueops.ValidateProvenanceEvent(ev); err != nil {
+		return ev, HandleErrorRespectJSON("%v", err)
+	}
+	return ev, nil
+}
+
+// reportProvenanceRecorded prints the outcome of `provenance record` on either
+// route.
+func reportProvenanceRecorded(id string, inserted bool, issueID string) error {
+	if inserted {
+		commandDidWrite.Store(true)
+	}
+
+	if jsonOutput {
+		return outputJSON(map[string]interface{}{
+			"id":       id,
+			"inserted": inserted,
+			"issue_id": issueID,
+			"kind":     provKind,
+		})
+	}
+	if inserted {
+		fmt.Printf("%s Recorded %s provenance %s on %s\n", ui.RenderPass("✓"), provKind, id, issueID)
+	} else {
+		fmt.Printf("%s Provenance %s already recorded (id %s)\n", ui.RenderAccent("•"), provKind, id)
+	}
+	return nil
 }
 
 var provenanceLogCmd = &cobra.Command{
@@ -125,6 +143,9 @@ var provenanceLogCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
+		if usesProxiedServer() {
+			return runProvenanceLogProxiedServer(ctx, args[0], provLogKind)
+		}
 		issueID, err := utils.ResolvePartialID(ctx, store, args[0])
 		if err != nil {
 			return HandleErrorRespectJSON("resolving %s: %v", args[0], err)
@@ -145,6 +166,9 @@ var provenanceByRefCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
+		if usesProxiedServer() {
+			return runProvenanceByRefProxiedServer(ctx, args[0])
+		}
 		events, err := store.GetProvenanceByRef(ctx, args[0])
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
