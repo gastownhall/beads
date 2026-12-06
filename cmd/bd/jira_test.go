@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -94,5 +95,48 @@ func TestPrintJiraSyncResultSucceedsWithoutErrors(t *testing.T) {
 	}
 	if !strings.Contains(out, "Jira sync complete") {
 		t.Errorf("success line missing:\n%s", out)
+	}
+}
+
+func TestOutputJiraSyncResultJSONFailsWhenAnIssueWasDropped(t *testing.T) {
+	result := &tracker.SyncResult{
+		Success:  true,
+		Stats:    tracker.SyncStats{Skipped: 1, Errors: 1},
+		Warnings: []string{"Failed to create issue for EXT-2: create rejected"},
+	}
+
+	out, err := captureStdoutWithError(t, func() error { return outputJiraSyncResultJSON(result) })
+	if code, ok := exitCodeFromError(err); !ok || code != 1 {
+		t.Fatalf("expected exit 1 when a record failed to sync, got %v", err)
+	}
+	var got struct {
+		Success bool `json:"success"`
+	}
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+	}
+	if got.Success {
+		t.Errorf("success is true after a failed record:\n%s", out)
+	}
+}
+
+func TestOutputJiraSyncResultJSONSucceedsWithoutErrors(t *testing.T) {
+	result := &tracker.SyncResult{
+		Success: true,
+		Stats:   tracker.SyncStats{Pushed: 1, Updated: 1},
+	}
+
+	out, err := captureStdoutWithError(t, func() error { return outputJiraSyncResultJSON(result) })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got struct {
+		Success bool `json:"success"`
+	}
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+	}
+	if !got.Success {
+		t.Errorf("success is false for a clean sync:\n%s", out)
 	}
 }

@@ -177,19 +177,29 @@ func runJiraSync(cmd *cobra.Command, args []string) error {
 	}
 
 	if jsonOutput {
-		if err := outputJSON(result); err != nil {
-			return err
-		}
-		if result.Stats.Errors > 0 {
-			return SilentExit()
-		}
-		return nil
+		return outputJiraSyncResultJSON(result)
 	}
 	if dryRun {
 		fmt.Println("\n✓ Dry run complete (no changes made)")
 		return nil
 	}
 	return printJiraSyncResult(result)
+}
+
+// outputJiraSyncResultJSON prints the sync result as JSON. A sync that failed
+// to push or pull any issue reports success false and exits 1, matching the
+// text output, so a script reading success does not see a dropped record as done.
+func outputJiraSyncResultJSON(result *tracker.SyncResult) error {
+	if result.Stats.Errors > 0 {
+		result.Success = false
+	}
+	if err := outputJSON(result); err != nil {
+		return err
+	}
+	if result.Stats.Errors > 0 {
+		return SilentExit()
+	}
+	return nil
 }
 
 // printJiraSyncResult prints the summary of a sync that made changes. A sync
