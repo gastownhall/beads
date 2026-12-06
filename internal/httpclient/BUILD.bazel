@@ -10,6 +10,7 @@ go_library(
         "batchcloser.go",
         "batchcreator.go",
         "batchgetter.go",
+        "bdp_handshake.go",
         "blocked_querier.go",
         "blocked_recomputer.go",
         "blockedlister.go",

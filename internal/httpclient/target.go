@@ -73,6 +73,12 @@ type Target struct {
 	// the sidecar is v0, so every sidecar written before the flag keeps
 	// working.
 	Protocol string
+	// V0NotOffered records that `bd connect --protocol bdp` found a BDP
+	// service offering none of bd's v0 operations (a native BDP server). The
+	// workspace is connected to it all the same; every v0-backed command is
+	// then refused locally with wire.V0NotOfferedError. Meaningful only for
+	// bdp.
+	V0NotOffered bool
 }
 
 // String renders the target for error text. A zero Target renders empty, which
@@ -120,6 +126,8 @@ type targetFile struct {
 	// Protocol mirrors Target.Protocol; absent is v0, and v0 is written as
 	// absent, so a v0 connect writes the sidecar it always did.
 	Protocol string `json:"protocol,omitempty"`
+	// V0NotOffered mirrors Target.V0NotOffered.
+	V0NotOffered bool `json:"v0_not_offered,omitempty"`
 }
 
 // TargetPath is the sidecar's location for a workspace.
@@ -166,6 +174,7 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	return Target{
 		Protocol:                f.Protocol,
+		V0NotOffered:            f.V0NotOffered,
 		BaseURL:                 u,
 		ExpectProjectID:         f.ExpectProjectID,
 		CAFile:                  f.CAFile,
@@ -227,6 +236,7 @@ func SaveTarget(beadsDir string, t Target) error {
 		return err
 	case p == wire.ProtocolBDP:
 		f.Protocol = string(p)
+		f.V0NotOffered = t.V0NotOffered
 	}
 	if t.BaseURL != nil {
 		f.URL = t.BaseURL.String()

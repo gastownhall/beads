@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // The BDP bridge's reply decoder (v0 bridge piece C3). A BDP `call` answers
@@ -61,6 +62,9 @@ func replyToV0(op string, res *response) (*response, error) {
 	if envelope.Outcome == nil {
 		if res.status >= 200 && res.status < 300 {
 			return nil, fmt.Errorf("%s: the BDP call answered %d with no outcome", op, res.status)
+		}
+		if notOffered(res) {
+			return nil, &V0NotOfferedError{Op: op}
 		}
 		// A bare Problem, or not problem+json at all (a proxy's HTML): either
 		// way it is what mapProblem already handles for a v0 answer.
@@ -126,4 +130,26 @@ func problemResponse(res *response, problem json.RawMessage) *response {
 func isJSONNull(b []byte) bool {
 	t := bytes.TrimSpace(b)
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+}
+
+// notOffered reports a pre-dispatch refusal that means the service has no
+// such operation: a bare 404, 405 or 501 whose problem is a BDP one (a
+// kebab-case Core code, or none) and carries no v0 problem. A v0 refusal (a
+// missing issue, say) rides an outcome, a `v0` member, or is itself a v0
+// problem, whose codes are snake_case.
+func notOffered(res *response) bool {
+	switch res.status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+	default:
+		return false
+	}
+	var p struct {
+		Code string          `json:"code"`
+		V0   json.RawMessage `json:"v0"`
+	}
+	_ = json.Unmarshal(res.body, &p)
+	if len(p.V0) > 0 || strings.Contains(p.Code, "_") {
+		return false
+	}
+	return p.Code == "" || strings.Contains(p.Code, "-")
 }

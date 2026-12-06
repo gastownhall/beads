@@ -98,7 +98,8 @@ const sidecarGoldenEveryMember = `{
 // TestSaveTargetV0SidecarBytesAreFrozen when some v0 connection writes it,
 // or here when none does.
 var sidecarMembersV0NeverWrites = map[string]string{
-	"protocol": "written only for a bdp connection: SaveTarget writes v0 as an absent member, so a v0 sidecar's bytes are unchanged (TestTargetProtocolRoundTrips)",
+	"protocol":       "written only for a bdp connection: SaveTarget writes v0 as an absent member, so a v0 sidecar's bytes are unchanged (TestTargetProtocolRoundTrips)",
+	"v0_not_offered": "written only for a bdp connection to a service offering no v0 operations (TestTargetProtocolRoundTrips)",
 }
 
 // TestSaveTargetV0SidecarBytesAreFrozen pins, byte for byte, the

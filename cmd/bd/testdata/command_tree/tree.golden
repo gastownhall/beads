@@ -1237,7 +1237,10 @@ bd connect
     |
     | --protocol picks the wire, and is recorded in the sidecar: v0 (the default)
     | dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
-    | a BDP service in front of bd serve (the handshake included). Changing the
+    | a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
+    | whenever discovery answers: a native BDP server that offers none of bd's v0
+    | operations is connected to with no project pin, reported as "v0 operations:
+    | not offered", and bd's issue commands refuse against it. Changing the
     | protocol on the same url keeps the project pin.
     |
     | Examples:

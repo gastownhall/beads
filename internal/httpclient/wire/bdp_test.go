@@ -456,3 +456,67 @@ func TestBDPDiscover(t *testing.T) {
 		t.Fatal("a v0 client discovered")
 	}
 }
+
+func TestBDPNativeServerOffersNoV0(t *testing.T) {
+	// chris-bot's answer to `call v0/getContext`: a bare BDP Problem.
+	const unknownRoute = `{"type":"tag:bdp.dev,2026:problem/resource-not-found","title":"resource-not-found","status":404,"code":"resource-not-found","retry":"never","detail":"Unknown action-fence route"}`
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		problemJSON(w, 404, unknownRoute)
+	})
+	_, err := c.GetContext(context.Background())
+	var no *V0NotOfferedError
+	if !errors.Is(err, ErrV0NotOffered) || !errors.As(err, &no) || no.Op != OpGetContext || no.ServerURL == "" {
+		t.Fatalf("got %v, want V0NotOfferedError for getContext", err)
+	}
+	if strings.Contains(err.Error(), "bd serve") {
+		t.Errorf("the bdp error names bd serve: %v", err)
+	}
+
+	recorded, rec := newTestClient(t, Options{Protocol: ProtocolBDP, V0NotOffered: true}, nil, func(http.ResponseWriter, *http.Request) {})
+	var r Request
+	r.Op, r.Method, r.Path = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1"
+	if err := recorded.Do(context.Background(), r, &apigen.Issue{}); !errors.Is(err, ErrV0NotOffered) {
+		t.Fatalf("got %v, want ErrV0NotOffered", err)
+	}
+	if rec.count() != 0 {
+		t.Fatal("a recorded not-offered service was dialed")
+	}
+}
+
+func TestBDPCallAdvertised(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"call":{"async":false}},"scope":{}}}`:  true,
+		`{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"get":{"selector":true}},"scope":{}}}`: false,
+	} {
+		c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		got, err := c.CallAdvertised(context.Background())
+		if err != nil || got != want {
+			t.Errorf("CallAdvertised = %v, %v; want %v", got, err, want)
+		}
+		if p := rec.at(t, 0).path; p != "/sys/capabilities" {
+			t.Errorf("read %s, want /sys/capabilities", p)
+		}
+	}
+}
+
+func TestBDPErrorsNeverSayBdServe(t *testing.T) {
+	base, _ := url.Parse("http://127.0.0.1:1")
+	bdp, err := New(base, nil, Options{Protocol: ProtocolBDP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bdp.Discover(context.Background()); err == nil || strings.Contains(err.Error(), "bd serve") || !strings.Contains(err.Error(), "BDP service") {
+		t.Errorf("bdp dial error: %v", err)
+	}
+	var r Request
+	r.Op, r.Method, r.Path = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1"
+	if err := bdp.Do(context.Background(), r, &apigen.Issue{}); err == nil || strings.Contains(err.Error(), "bd serve") {
+		t.Errorf("bdp call error: %v", err)
+	}
+	v0, _ := New(base, nil, Options{})
+	if err := v0.Do(context.Background(), r, &apigen.Issue{}); err == nil || !strings.Contains(err.Error(), "cannot reach bd serve at") {
+		t.Errorf("the v0 error text changed: %v", err)
+	}
+}
