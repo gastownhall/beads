@@ -41,9 +41,10 @@ type binding struct {
 	Short string
 }
 
-// bindings is the client-side binding table. Only asbuilt is mounted as a
-// command today; stdlib is here so the table says where reflect itself is
-// called (bd reflect calls it).
+// bindings is the client-side binding table. Each row is mounted as a
+// command (bd asbuilt, bd stdlib). A member mounts under its authority's
+// binding; only CLI metadata could mount it elsewhere, and reflect carries
+// none yet, so stdlib's own reflect is bd stdlib reflect.
 var bindings = []binding{
 	{
 		Name:       "asbuilt",
@@ -69,11 +70,9 @@ func bindingNamed(name string) (binding, bool) {
 	return binding{}, false
 }
 
-var asbuiltCmd = &cobra.Command{
-	Use:     "asbuilt [<operation>...] [args] [--<parameter> <value>...]",
-	GroupID: "advanced",
-	Short:   "Experimental: bd's as-built v0 operations, as commands built from the service's reflection",
-	Long: `Experimental: bd's as-built v0 operations on the BDP service this workspace
+var asbuiltCmd = bindingCommand("asbuilt",
+	"Experimental: bd's as-built v0 operations, as commands built from the service's reflection",
+	`Experimental: bd's as-built v0 operations on the BDP service this workspace
 is connected to (bd connect <url> --protocol bdp), as a command tree built
 from the service's own reflection (stdlib/reflect), with no other metadata.
 
@@ -91,50 +90,83 @@ output and the same exit status.
 
 The tree is read from the service every time; nothing is cached. A service
 that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
-bd reflect prints the reflection itself.
+bd stdlib reflect prints the reflection itself.
 
 Examples:
   bd asbuilt --help
   bd asbuilt getissue bd-a1b
-`,
-	// The tree below this node exists only once reflect answers, so the
-	// flags and arguments are the built tree's to parse, --help included.
-	DisableFlagParsing: true,
-	SilenceUsage:       true,
-	SilenceErrors:      true,
-	Annotations:        map[string]string{skipStoreAnnotation: "1"},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		evt := metrics.NewCommandEvent("asbuilt")
-		defer func() {
-			if c := metrics.Global(); c != nil {
-				c.CloseEventAndAdd(evt)
-			}
-		}()
+`)
 
-		c, err := dialCaller()
-		if err != nil {
-			return err
-		}
-		b, _ := bindingNamed("asbuilt")
-		members, err := c.reflectOperations(b, "bd asbuilt")
-		if err != nil {
-			return err
-		}
-		root := buildBindingTree(b, members, c.run)
-		root.SetOut(cmd.OutOrStdout())
-		root.SetErr(cmd.ErrOrStderr())
-		if err := executeAsbuiltTree(root, args); err != nil {
-			if isReportedExit(err) {
+var stdlibCmd = bindingCommand("stdlib",
+	"Experimental: the BDP standard library's operations, as commands built from the service's reflection",
+	`Experimental: the BDP standard library's operations on the BDP service this
+workspace is connected to (bd connect <url> --protocol bdp), as a command
+tree built from the service's own reflection (stdlib/reflect), with no other
+metadata.
+
+stdlib is a binding: a client-side name for the standard library's package
+authority. Each member's name is a command under it, and running one calls
+stdlib/<memberName>: bd stdlib reflect calls stdlib/reflect. Parameters,
+positionals, case matching and exit status are as for bd asbuilt.
+
+reflect lists a service's package members:
+  --memberType  only members of this kind: operation, type or channel
+  --authority   only members of the package this authority URL names
+
+Examples:
+  bd stdlib --help
+  bd stdlib reflect --memberType operation
+  bd stdlib reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
+`)
+
+// bindingCommand is the command for the binding named name: it reads the
+// service's reflection for that binding's authority, builds the tree, and
+// runs args against it.
+func bindingCommand(name, short, long string) *cobra.Command {
+	return &cobra.Command{
+		Use:     name + " [<operation>...] [args] [--<parameter> <value>...]",
+		GroupID: "advanced",
+		Short:   short,
+		Long:    long,
+		// The tree below this node exists only once reflect answers, so the
+		// flags and arguments are the built tree's to parse, --help included.
+		DisableFlagParsing: true,
+		SilenceUsage:       true,
+		SilenceErrors:      true,
+		Annotations:        map[string]string{skipStoreAnnotation: "1"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			evt := metrics.NewCommandEvent(name)
+			defer func() {
+				if c := metrics.Global(); c != nil {
+					c.CloseEventAndAdd(evt)
+				}
+			}()
+
+			c, err := dialCaller()
+			if err != nil {
 				return err
 			}
-			return HandleError("%v", err)
-		}
-		return nil
-	},
+			b, _ := bindingNamed(name)
+			members, err := c.reflectOperations(b, "bd "+name)
+			if err != nil {
+				return err
+			}
+			root := buildBindingTree(b, members, c.run)
+			root.SetOut(cmd.OutOrStdout())
+			root.SetErr(cmd.ErrOrStderr())
+			if err := executeAsbuiltTree(root, args); err != nil {
+				if isReportedExit(err) {
+					return err
+				}
+				return HandleError("%v", err)
+			}
+			return nil
+		},
+	}
 }
 
 func init() {
-	rootCmd.AddCommand(asbuiltCmd)
+	rootCmd.AddCommand(asbuiltCmd, stdlibCmd)
 }
 
 // reflectedMember is one item of a reflect answer: a bare PackageMember

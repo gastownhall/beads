@@ -291,7 +291,7 @@ bd asbuilt
     |
     | The tree is read from the service every time; nothing is cached. A service
     | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
-    | bd reflect prints the reflection itself.
+    | bd stdlib reflect prints the reflection itself.
     |
     | Examples:
     |   bd asbuilt --help
@@ -6423,32 +6423,6 @@ bd recompute-blocked
     |   bd recompute-blocked          # Repair stale is_blocked flags
     |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N, "rows_abstained": M}
 
-bd reflect
-  use: "reflect [--member-type operation|type|channel] [--authority <url>]"
-  short: "List the package members of the connected BDP service (stdlib/reflect)"
-  group: "advanced"
-  hidden: false
-  runnable: true
-  annotations: {bd:skip_store="1"}
-  long:
-    | List the package members the BDP service this workspace is connected to
-    | (bd connect <url> --protocol bdp) offers, by calling its stdlib/reflect
-    | (gastownhall/bdp#653 §6), and print the outcome as bd call does.
-    |
-    |   --member-type  only members of this kind: operation, type or channel
-    |   --authority    only members of the package this authority URL names
-    |
-    | Either may be left out; the service decides what an unfiltered list holds.
-    | Exit status is bd call's: 0 success, 4 any other outcome or a refusal, 3 the
-    | service has no stdlib/reflect or takes no calls, 1 bd could not call.
-    |
-    | Examples:
-    |   bd reflect --member-type operation
-    |   bd reflect --member-type operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
-    |
-  flag --authority type=string default="" usage="only members of the package this authority URL names"
-  flag --member-type type=string default="" usage="only members of this kind: operation, type or channel"
-
 bd remember
   use: "remember \"<insight>\""
   short: "Store a persistent memory"
@@ -7179,6 +7153,35 @@ bd statuses
     | Examples:
     |   bd statuses            # List all statuses with icons and categories
     |   bd statuses --json     # Output as JSON
+    |
+
+bd stdlib
+  use: "stdlib [<operation>...] [args] [--<parameter> <value>...]"
+  short: "Experimental: the BDP standard library's operations, as commands built from the service's reflection"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  disable-flag-parsing: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: the BDP standard library's operations on the BDP service this
+    | workspace is connected to (bd connect <url> --protocol bdp), as a command
+    | tree built from the service's own reflection (stdlib/reflect), with no other
+    | metadata.
+    |
+    | stdlib is a binding: a client-side name for the standard library's package
+    | authority. Each member's name is a command under it, and running one calls
+    | stdlib/<memberName>: bd stdlib reflect calls stdlib/reflect. Parameters,
+    | positionals, case matching and exit status are as for bd asbuilt.
+    |
+    | reflect lists a service's package members:
+    |   --memberType  only members of this kind: operation, type or channel
+    |   --authority   only members of the package this authority URL names
+    |
+    | Examples:
+    |   bd stdlib --help
+    |   bd stdlib reflect --memberType operation
+    |   bd stdlib reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
     |
 
 bd supersede
