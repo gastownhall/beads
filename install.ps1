@@ -34,7 +34,6 @@ function Write-ManualPathInstructions {
 
     Write-Host "To add it to your user PATH, run this in PowerShell, then open a new terminal:" -ForegroundColor Yellow
     Write-Host "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$Dir', 'User')" -ForegroundColor Yellow
-    Write-Host "Do not use 'setx PATH `"%PATH%;...`"': setx truncates values longer than 1024 characters and copies the system PATH into your user PATH." -ForegroundColor Yellow
 }
 
 function Add-DirToUserPath {
