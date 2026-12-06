@@ -995,13 +995,31 @@ func reclaimReplicaSQL(filter types.ReclaimFilter, localNode string) (string, []
 // label removed mid-reclaim cannot smuggle an out-of-scope issue into the
 // revert.
 func ReclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, filter types.ReclaimFilter, actor string) ([]types.ReclaimedLease, error) {
+	return reclaimExpiredLeasesInTx(ctx, tx, cutoff, filter, actor, false)
+}
 
+// previewExpiredLeasesInTx answers what ReclaimExpiredLeasesInTx would revert
+// for the same cutoff and filter, and changes nothing. It is the dry-run
+// sibling ExecuteReclaimInTx calls for a request with DryRun set: the same
+// scoped snapshot SELECT, the same replica guard and the same foreign-replica
+// skip summary, then it stops. No lease row is deleted, no issue is updated,
+// and no event, journal row or version row is recorded, so the rows it returns
+// carry no Revision.
+func previewExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, filter types.ReclaimFilter) ([]types.ReclaimedLease, error) {
+	return reclaimExpiredLeasesInTx(ctx, tx, cutoff, filter, "", true)
+}
+
+// reclaimExpiredLeasesInTx is the one body behind both. dryRun stops it after
+// the snapshot and the skip summary, which are the only reads it makes.
+func reclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, filter types.ReclaimFilter, actor string, dryRun bool) ([]types.ReclaimedLease, error) {
 	// heartbeat.enabled=false (gastownhall/beads#7506): no lease is armed, so
 	// there is nothing stale to reap. Return the empty result rather than
 	// erroring so `bd reclaim` on a supervisor timer exits 0 with "No stale
 	// leases to reclaim". A deployment that flips the flag off mid-flight
 	// leaves any previously armed lease un-reaped BY DESIGN; bd unclaim
-	// --force is the manual escape hatch for those rows.
+	// --force is the manual escape hatch for those rows. This sits ahead of the
+	// snapshot, so a --dry-run preview reports nothing too: with the machinery
+	// off a real sweep would revert nothing, and the preview must match it.
 	if !HeartbeatEnabled(ctx) {
 		return nil, nil
 	}
@@ -1058,6 +1076,11 @@ func ReclaimExpiredLeasesInTx(ctx context.Context, tx DBTX, cutoff time.Time, fi
 
 	if len(stale) == 0 {
 		return nil, nil
+	}
+	if dryRun {
+		// The snapshot is the preview: every write below is what a real sweep
+		// adds to it, and none of them may run here.
+		return stale, nil
 	}
 
 	var reclaimed []types.ReclaimedLease
