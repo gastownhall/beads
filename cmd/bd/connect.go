@@ -30,6 +30,8 @@ var (
 	connectAllowPlaintext  bool
 	connectClear           bool
 	connectProtocol        string
+	connectBDP             bool
+	connectV0              bool
 )
 
 var connectCmd = &cobra.Command{
@@ -73,7 +75,8 @@ a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
 whenever discovery answers: a native BDP server that offers none of bd's v0
 operations is connected to with no project pin, reported as "v0 operations:
 not offered", and bd's issue commands refuse against it. Changing the
-protocol on the same url keeps the project pin.
+protocol on the same url keeps the project pin. --bdp and --v0 are short for
+--protocol bdp and --protocol v0.
 
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
@@ -176,8 +179,12 @@ Examples:
 			return nil
 		}
 
+		protocolChoice, protocolGiven, err := connectProtocolChoice(cmd)
+		if err != nil {
+			return HandleError("%v", err)
+		}
 		if len(args) == 0 {
-			return reportConnectTarget(beadsDir, cmd.Flags().Changed("protocol"))
+			return reportConnectTarget(beadsDir, protocolGiven)
 		}
 		if len(args) != 1 {
 			return HandleError("connect takes at most one <url> argument")
@@ -282,7 +289,7 @@ Examples:
 			}
 		}
 
-		protocol, err := wire.ParseProtocol(connectProtocol)
+		protocol, err := wire.ParseProtocol(protocolChoice)
 		if err != nil {
 			return HandleError("--protocol: %v", err)
 		}
@@ -407,8 +414,36 @@ func init() {
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
 	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "v0", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)")
+	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
+	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
 	rootCmd.AddCommand(connectCmd)
+}
+
+// connectProtocolChoice is the protocol --protocol, --bdp and --v0 name
+// together, and whether any of them was given. Two that name different
+// protocols are a usage error.
+func connectProtocolChoice(cmd *cobra.Command) (string, bool, error) {
+	choice, given, from := connectProtocol, false, ""
+	for _, f := range []struct{ flag, protocol string }{
+		{"protocol", connectProtocol},
+		{"bdp", string(wire.ProtocolBDP)},
+		{"v0", string(wire.ProtocolV0)},
+	} {
+		if !cmd.Flags().Changed(f.flag) {
+			continue
+		}
+		if f.flag != "protocol" {
+			if v, _ := cmd.Flags().GetBool(f.flag); !v {
+				continue
+			}
+		}
+		if given && f.protocol != choice {
+			return "", true, fmt.Errorf("--%s and --%s name different protocols; give one", from, f.flag)
+		}
+		choice, given, from = f.protocol, true, f.flag
+	}
+	return choice, given, nil
 }
 
 // connectProtocolReport is what `bd connect` says about the wire a workspace
@@ -507,7 +542,7 @@ func bdpServiceHint(ctx context.Context, target httpclient.Target, opts httpclie
 // connected, and the report names the backend metadata.json selects instead.
 func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 	if protocolGiven {
-		return HandleError("--protocol needs a <url>: run `bd connect <url> --protocol <v0|bdp>`")
+		return HandleError("--protocol, --bdp and --v0 need a <url>: run `bd connect <url> --protocol <v0|bdp>`")
 	}
 	target, err := httpclient.LoadTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {

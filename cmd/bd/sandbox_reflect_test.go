@@ -72,12 +72,12 @@ func TestSandboxTreeShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(childNames(sandbox), " "); got != "sys v0" {
-		t.Errorf("sandbox children = %q, want \"sys v0\"", got)
+	if got := strings.Join(childNames(sandbox), " "); got != "asbuilt sys" {
+		t.Errorf("sandbox children = %q, want \"asbuilt sys\" (v0 shows as asbuilt)", got)
 	}
-	v0, _, _ := root.Find([]string{"sandbox", "v0"})
-	if n := len(v0.Commands()); n != 45 {
-		t.Errorf("v0 has %d operations, want 45", n)
+	asbuilt, _, _ := root.Find([]string{"sandbox", "asbuilt"})
+	if n := len(asbuilt.Commands()); n != 45 || !strings.Contains(asbuilt.Short, "as-built v0") {
+		t.Errorf("asbuilt has %d operations and Short %q, want 45 and an as-built v0 description", n, asbuilt.Short)
 	}
 	reflect, _, _ := root.Find([]string{"sandbox", "sys", "stdlib", "reflect"})
 	if reflect.Name() != "reflect" || !reflect.Runnable() {
@@ -90,7 +90,8 @@ func TestSandboxTreeShape(t *testing.T) {
 		for _, k := range c.Commands() {
 			if len(k.Commands()) == 0 {
 				leaves++
-				if k.Short != strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/sandbox/") {
+				shown := strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/sandbox/")
+				if k.Short != strings.Replace(shown, "asbuilt/", "v0/", 1) {
 					t.Errorf("leaf %q says it calls %q", k.CommandPath(), k.Short)
 				}
 			}
@@ -110,14 +111,14 @@ func TestSandboxLeafMapping(t *testing.T) {
 		op   string
 		want string
 	}{
-		{"positional", []string{"v0", "getIssue", "xx-foo"}, "v0/getIssue", `[{"name":"id","value":"xx-foo"}]`},
-		{"required as a flag", []string{"v0", "getIssue", "--id", "xx-foo", "--brief_deps", "true"}, "v0/getIssue",
+		{"positional", []string{"asbuilt", "getIssue", "xx-foo"}, "v0/getIssue", `[{"name":"id","value":"xx-foo"}]`},
+		{"required as a flag", []string{"asbuilt", "getIssue", "--id", "xx-foo", "--brief_deps", "true"}, "v0/getIssue",
 			`[{"name":"id","value":"xx-foo"},{"name":"brief_deps","value":"true"}]`},
 		{"literal param", []string{"sys", "stdlib", "reflect", "--member-type", "operation"}, "sys/stdlib/reflect",
 			`[{"name":"member-type","value":"operation"}]`},
-		{"array param repeats", []string{"v0", "listIssues", "--status", "open", "--status", "closed", "--limit", "5"}, "v0/listIssues",
+		{"array param repeats", []string{"asbuilt", "listIssues", "--status", "open", "--status", "closed", "--limit", "5"}, "v0/listIssues",
 			`[{"name":"status","value":["open","closed"]},{"name":"limit","value":"5"}]`},
-		{"no params", []string{"v0", "health"}, "v0/health", `null`},
+		{"no params", []string{"asbuilt", "health"}, "v0/health", `null`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,12 +140,12 @@ func TestSandboxLeafMapping(t *testing.T) {
 
 func TestSandboxLeafRefusals(t *testing.T) {
 	for _, argv := range [][]string{
-		{"v0", "getIssue"},                        // required param missing
-		{"v0", "getIssue", "a", "--id", "b"},      // given twice
-		{"v0", "getIssue", "a", "b"},              // too many positionals
-		{"v0", "getIssue", "a", "--no-such", "x"}, // unknown flag
-		{"v0", "noSuchOp"},                        // unknown command
-		{"nope"},                                  // unknown top segment
+		{"asbuilt", "getIssue"},                        // required param missing
+		{"asbuilt", "getIssue", "a", "--id", "b"},      // given twice
+		{"asbuilt", "getIssue", "a", "b"},              // too many positionals
+		{"asbuilt", "getIssue", "a", "--no-such", "x"}, // unknown flag
+		{"asbuilt", "noSuchOp"},                        // unknown command
+		{"nope"},                                       // unknown top segment
 	} {
 		root, calls := sandboxTree(t)
 		if _, err := runSandbox(t, root, argv...); err == nil || len(*calls) != 0 {
@@ -156,22 +157,26 @@ func TestSandboxLeafRefusals(t *testing.T) {
 func TestSandboxHelp(t *testing.T) {
 	root, calls := sandboxTree(t)
 	out, err := runSandbox(t, root, "--help")
-	if err != nil || !strings.Contains(out, "  sys ") || !strings.Contains(out, "  v0 ") {
+	if err != nil || !strings.Contains(out, "  sys ") || !strings.Contains(out, "  asbuilt ") || strings.Contains(out, "  v0 ") {
 		t.Errorf("sandbox --help (%v):\n%s", err, out)
 	}
 
 	root, _ = sandboxTree(t)
-	out, _ = runSandbox(t, root, "v0", "--help")
+	out, _ = runSandbox(t, root, "asbuilt", "--help")
 	for _, op := range []string{"getIssue", "createIssue", "listIssues", "health"} {
 		if !strings.Contains(out, "  "+op+" ") {
-			t.Errorf("v0 --help lacks %s:\n%s", op, out)
+			t.Errorf("asbuilt --help lacks %s:\n%s", op, out)
 		}
+	}
+	root, _ = sandboxTree(t)
+	if _, err := runSandbox(t, root, "v0", "getIssue", "xx-foo"); err == nil {
+		t.Error("bd sandbox v0 … should be an unknown command: v0 shows only as asbuilt")
 	}
 
 	root, _ = sandboxTree(t)
-	out, _ = runSandbox(t, root, "v0", "getIssue", "--help")
+	out, _ = runSandbox(t, root, "asbuilt", "getIssue", "--help")
 	for _, want := range []string{
-		"bd sandbox v0 getIssue <id>",
+		"bd sandbox asbuilt getIssue <id>",
 		"Calls v0/getIssue",
 		"Effects: safe",
 		"id  json-schema {}, required",
@@ -190,7 +195,7 @@ func TestSandboxHelp(t *testing.T) {
 	}
 
 	root, _ = sandboxTree(t)
-	out, _ = runSandbox(t, root, "v0", "listIssues", "--help")
+	out, _ = runSandbox(t, root, "asbuilt", "listIssues", "--help")
 	if !strings.Contains(out, "--status stringArray") {
 		t.Errorf("listIssues --help has no repeatable --status:\n%s", out)
 	}

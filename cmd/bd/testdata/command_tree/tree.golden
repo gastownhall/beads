@@ -1283,7 +1283,8 @@ bd connect
     | whenever discovery answers: a native BDP server that offers none of bd's v0
     | operations is connected to with no project pin, reported as "v0 operations:
     | not offered", and bd's issue commands refuse against it. Changing the
-    | protocol on the same url keeps the project pin.
+    | protocol on the same url keeps the project pin. --bdp and --v0 are short for
+    | --protocol bdp and --protocol v0.
     |
     | Examples:
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
@@ -1294,11 +1295,13 @@ bd connect
     |   bd connect --clear                                       # forget the server, restoring the previous backend
     |
   flag --allow-plaintext type=bool default="false" usage="allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server"
+  flag --bdp type=bool default="false" usage="same as --protocol bdp"
   flag --ca-file type=string default="" usage="trust ONLY this PEM file for this server (resolved and recorded as an absolute path)"
   flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
   flag --protocol type=string default="v0" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)"
+  flag --v0 type=bool default="false" usage="same as --protocol v0"
 
 bd context
   use: "context"
@@ -6677,9 +6680,12 @@ bd sandbox
     | to (bd connect <url> --protocol bdp), as a command tree built from the
     | service's own reflection (sys/stdlib/reflect), with no other metadata.
     |
-    | Each segment of an operation's path is one command: v0/getIssue is
-    | bd sandbox v0 getIssue. Each parameter is a flag, --<name> <value>, sent as a
-    | string; an array parameter is a repeatable flag, sent as an array of strings.
+    | Each segment of an operation's path is one command: sys/stdlib/reflect is
+    | bd sandbox sys stdlib reflect. bd's own v0 operations show under asbuilt:
+    | v0/getIssue is bd sandbox asbuilt getIssue, and still calls v0/getIssue.
+    |
+    | Each parameter is a flag, --<name> <value>, sent as a string; an array
+    | parameter is a repeatable flag, sent as an array of strings.
     | A required parameter can also be given positionally, in declaration order.
     | Running an operation is bd call <operation> with those arguments: the same
     | output and the same exit status.
@@ -6689,8 +6695,8 @@ bd sandbox
     |
     | Examples:
     |   bd sandbox --help
-    |   bd sandbox v0 --help
-    |   bd sandbox v0 getIssue bd-a1b
+    |   bd sandbox asbuilt --help
+    |   bd sandbox asbuilt getIssue bd-a1b
     |   bd sandbox sys stdlib reflect --member-type operation
     |
 

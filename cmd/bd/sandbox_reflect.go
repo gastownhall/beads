@@ -29,9 +29,12 @@ var sandboxCmd = &cobra.Command{
 to (bd connect <url> --protocol bdp), as a command tree built from the
 service's own reflection (sys/stdlib/reflect), with no other metadata.
 
-Each segment of an operation's path is one command: v0/getIssue is
-bd sandbox v0 getIssue. Each parameter is a flag, --<name> <value>, sent as a
-string; an array parameter is a repeatable flag, sent as an array of strings.
+Each segment of an operation's path is one command: sys/stdlib/reflect is
+bd sandbox sys stdlib reflect. bd's own v0 operations show under asbuilt:
+v0/getIssue is bd sandbox asbuilt getIssue, and still calls v0/getIssue.
+
+Each parameter is a flag, --<name> <value>, sent as a string; an array
+parameter is a repeatable flag, sent as an array of strings.
 A required parameter can also be given positionally, in declaration order.
 Running an operation is bd call <operation> with those arguments: the same
 output and the same exit status.
@@ -41,8 +44,8 @@ that takes no calls or has no reflection has no tree, and bd sandbox exits 3.
 
 Examples:
   bd sandbox --help
-  bd sandbox v0 --help
-  bd sandbox v0 getIssue bd-a1b
+  bd sandbox asbuilt --help
+  bd sandbox asbuilt getIssue bd-a1b
   bd sandbox sys stdlib reflect --member-type operation
 `,
 	// The tree below this node exists only once reflect answers, so the
@@ -162,13 +165,28 @@ func buildSandboxTree(ops []reflectedOp, run sandboxRunner) *cobra.Command {
 		segs := strings.Split(path, "/")
 		node := sandbox
 		for i, seg := range segs[:len(segs)-1] {
-			node = sandboxChild(node, seg, strings.Join(segs[:i+1], "/"))
+			node = sandboxChild(node, sandboxSegmentName(i, seg), strings.Join(segs[:i+1], "/"))
 		}
 		var body reflectedOperation
 		_ = json.Unmarshal(item.Body, &body)
 		addSandboxLeaf(node, segs[len(segs)-1], path, item.Body, body, run)
 	}
 	return root
+}
+
+// sandboxTopLevel renames a first path segment for display. Only the
+// command name changes: the operation id, its call path and the wire keep
+// the segment as reflect gives it.
+var sandboxTopLevel = map[string]struct{ name, short string }{
+	"v0": {"asbuilt", "bd's as-built v0 operations, tunneled through BDP call (v0/…)"},
+}
+
+// sandboxSegmentName is the command name for segment i of an operation path.
+func sandboxSegmentName(i int, seg string) string {
+	if t, ok := sandboxTopLevel[seg]; ok && i == 0 {
+		return t.name
+	}
+	return seg
 }
 
 // sandboxGroup is a command that only holds others: run bare, it shows its
@@ -194,6 +212,9 @@ func sandboxChild(parent *cobra.Command, seg, prefix string) *cobra.Command {
 		}
 	}
 	child := sandboxGroup(seg, prefix)
+	if t, ok := sandboxTopLevel[prefix]; ok && t.name == seg {
+		child.Short = t.short
+	}
 	parent.AddCommand(child)
 	return child
 }

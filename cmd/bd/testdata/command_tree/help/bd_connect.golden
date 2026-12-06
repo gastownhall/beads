@@ -35,7 +35,8 @@ a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
 whenever discovery answers: a native BDP server that offers none of bd's v0
 operations is connected to with no project pin, reported as "v0 operations:
 not offered", and bd's issue commands refuse against it. Changing the
-protocol on the same url keeps the project pin.
+protocol on the same url keeps the project pin. --bdp and --v0 are short for
+--protocol bdp and --protocol v0.
 
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
@@ -51,12 +52,14 @@ Usage:
 
 Flags:
       --allow-plaintext            allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server
+      --bdp                        same as --protocol bdp
       --ca-file string             trust ONLY this PEM file for this server (resolved and recorded as an absolute path)
       --clear                      remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
       --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call) (default "v0")
+      --v0                         same as --protocol v0
 
 Global Flags:
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)
