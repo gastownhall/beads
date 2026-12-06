@@ -6664,6 +6664,36 @@ bd rules compact
   flag --group type=stringSlice default="[]" usage="Rule names to merge"
   flag --path type=string default=".claude/rules/" usage="Path to rules directory"
 
+bd sandbox
+  use: "sandbox [<segment>...] [args] [--<parameter> <value>...]"
+  short: "Experimental: the connected BDP service's operations, as commands built from its reflection"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  disable-flag-parsing: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: the operations of the BDP service this workspace is connected
+    | to (bd connect <url> --protocol bdp), as a command tree built from the
+    | service's own reflection (sys/stdlib/reflect), with no other metadata.
+    |
+    | Each segment of an operation's path is one command: v0/getIssue is
+    | bd sandbox v0 getIssue. Each parameter is a flag, --<name> <value>, sent as a
+    | string; an array parameter is a repeatable flag, sent as an array of strings.
+    | A required parameter can also be given positionally, in declaration order.
+    | Running an operation is bd call <operation> with those arguments: the same
+    | output and the same exit status.
+    |
+    | The tree is read from the service every time; nothing is cached. A service
+    | that takes no calls or has no reflection has no tree, and bd sandbox exits 3.
+    |
+    | Examples:
+    |   bd sandbox --help
+    |   bd sandbox v0 --help
+    |   bd sandbox v0 getIssue bd-a1b
+    |   bd sandbox sys stdlib reflect --member-type operation
+    |
+
 bd schema
   use: "schema"
   short: "Print the JSON Schema for bd's --json / export output"

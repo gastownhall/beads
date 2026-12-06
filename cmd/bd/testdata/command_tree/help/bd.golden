@@ -116,6 +116,7 @@ Integrations & Advanced:
   jira              Jira integration commands
   linear            Linear integration commands
   repo              Manage multiple repository configuration
+  sandbox           Experimental: the connected BDP service's operations, as commands built from its reflection
 
 Additional Commands:
   ado               Azure DevOps integration commands

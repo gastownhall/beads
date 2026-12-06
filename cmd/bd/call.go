@@ -88,34 +88,65 @@ Examples:
 			return HandleError("%v", err)
 		}
 
-		beadsDir := resolveInitBeadsDir()
-		if beadsDir == "" {
-			return HandleError("cannot resolve a workspace directory (set BEADS_DIR, or run from inside a workspace)")
-		}
-		target, err := httpclient.LoadTarget(beadsDir)
-		if errors.Is(err, httpclient.ErrNotConnected) {
-			return HandleError("%s is not connected to a service; run `bd connect <url> --protocol bdp` first", beadsDir)
-		}
+		caller, err := dialCaller()
 		if err != nil {
-			return HandleError("reading %s: %v", httpclient.TargetFileName, err)
+			return err
 		}
-		// A call is BDP whatever wire the workspace's issue commands speak,
-		// and carries no project pin: the pin is a v0 handshake check.
-		target.Protocol = string(wire.ProtocolBDP)
-		target.ExpectProjectID = ""
-		target.V0NotOffered = false
-		conn, err := httpclient.Dial(target, httpclient.DialOptions{
-			UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
-		})
-		if err != nil {
-			return HandleError("%v", err)
-		}
-		res, err := conn.Call(context.Background(), op, callArguments)
-		if err != nil {
-			return HandleError("%v", err)
-		}
-		return reportCallResult(op, target.String(), res)
+		return caller.run(op, callArguments)
 	},
+}
+
+// caller is a dialed connection to the BDP service this workspace is
+// connected to, for calls: `bd call` and the `bd sandbox` leaves share it.
+type caller struct {
+	conn      *httpclient.Conn
+	serverURL string
+}
+
+// dialCaller dials this workspace's http target for calls. Any failure is
+// already reported (the *exitError HandleError returns).
+func dialCaller() (*caller, error) {
+	beadsDir := resolveInitBeadsDir()
+	if beadsDir == "" {
+		return nil, HandleError("cannot resolve a workspace directory (set BEADS_DIR, or run from inside a workspace)")
+	}
+	target, err := httpclient.LoadTarget(beadsDir)
+	if errors.Is(err, httpclient.ErrNotConnected) {
+		return nil, HandleError("%s is not connected to a service; run `bd connect <url> --protocol bdp` first", beadsDir)
+	}
+	if err != nil {
+		return nil, HandleError("reading %s: %v", httpclient.TargetFileName, err)
+	}
+	// A call is BDP whatever wire the workspace's issue commands speak, and
+	// carries no project pin: the pin is a v0 handshake check.
+	target.Protocol = string(wire.ProtocolBDP)
+	target.ExpectProjectID = ""
+	target.V0NotOffered = false
+	conn, err := httpclient.Dial(target, httpclient.DialOptions{
+		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
+	})
+	if err != nil {
+		return nil, HandleError("%v", err)
+	}
+	return &caller{conn: conn, serverURL: target.String()}, nil
+}
+
+// call sends one call and returns the answer, or reports why it could not.
+func (c *caller) call(op string, args []wire.CallArgument) (*wire.CallResult, error) {
+	res, err := c.conn.Call(context.Background(), op, args)
+	if err != nil {
+		return nil, HandleError("%v", err)
+	}
+	return res, nil
+}
+
+// run is `bd call`: send one call, print its answer, and exit as it says.
+func (c *caller) run(op string, args []wire.CallArgument) error {
+	res, err := c.call(op, args)
+	if err != nil {
+		return err
+	}
+	return reportCallResult(op, c.serverURL, res)
 }
 
 func init() {
