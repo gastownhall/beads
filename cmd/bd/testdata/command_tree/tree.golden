@@ -266,21 +266,21 @@ bd ado sync
 
 bd asbuilt
   use: "asbuilt [<operation>...] [args] [--<parameter> <value>...]"
-  short: "Experimental: the connected BDP service's operations, as commands built from its reflection"
+  short: "Experimental: bd's as-built v0 operations, as commands built from the service's reflection"
   group: "advanced"
   hidden: false
   runnable: true
   disable-flag-parsing: true
   annotations: {bd:skip_store="1"}
   long:
-    | Experimental: the operations of the BDP service this workspace is connected
-    | to (bd connect <url> --protocol bdp), as a command tree built from the
-    | service's own reflection (sys/stdlib/reflect), with no other metadata.
+    | Experimental: bd's as-built v0 operations on the BDP service this workspace
+    | is connected to (bd connect <url> --protocol bdp), as a command tree built
+    | from the service's own reflection (stdlib/reflect), with no other metadata.
     |
-    | bd's own as-built v0 operations, tunneled through BDP call, mount directly
-    | under asbuilt: bd asbuilt getIssue calls v0/getIssue. Every other operation
-    | path keeps its segments as nested commands: sys/stdlib/reflect is
-    | bd asbuilt sys stdlib reflect. Command names match in any case
+    | asbuilt is a binding: a client-side name for the package authority of bd's
+    | v0 operations. Each member's name is a command under it, and running one
+    | calls v0/<memberName>: bd asbuilt getIssue calls v0/getIssue. A member name
+    | with "/" in it nests a command per segment. Command names match in any case
     | (getissue, getIssue); help lists them as the service spells them.
     |
     | Each parameter is a flag, --<name> <value>, sent as a string; an array
@@ -291,11 +291,11 @@ bd asbuilt
     |
     | The tree is read from the service every time; nothing is cached. A service
     | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+    | bd reflect prints the reflection itself.
     |
     | Examples:
     |   bd asbuilt --help
     |   bd asbuilt getissue bd-a1b
-    |   bd asbuilt sys stdlib reflect --member-type operation
     |
 
 bd assign
@@ -6422,6 +6422,32 @@ bd recompute-blocked
     | Examples:
     |   bd recompute-blocked          # Repair stale is_blocked flags
     |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N, "rows_abstained": M}
+
+bd reflect
+  use: "reflect [--member-type operation|type|channel] [--authority <url>]"
+  short: "List the package members of the connected BDP service (stdlib/reflect)"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | List the package members the BDP service this workspace is connected to
+    | (bd connect <url> --protocol bdp) offers, by calling its stdlib/reflect
+    | (gastownhall/bdp#653 §6), and print the outcome as bd call does.
+    |
+    |   --member-type  only members of this kind: operation, type or channel
+    |   --authority    only members of the package this authority URL names
+    |
+    | Either may be left out; the service decides what an unfiltered list holds.
+    | Exit status is bd call's: 0 success, 4 any other outcome or a refusal, 3 the
+    | service has no stdlib/reflect or takes no calls, 1 bd could not call.
+    |
+    | Examples:
+    |   bd reflect --member-type operation
+    |   bd reflect --member-type operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
+    |
+  flag --authority type=string default="" usage="only members of the package this authority URL names"
+  flag --member-type type=string default="" usage="only members of this kind: operation, type or channel"
 
 bd remember
   use: "remember \"<insight>\""

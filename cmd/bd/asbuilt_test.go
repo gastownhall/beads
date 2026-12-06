@@ -11,17 +11,19 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
-// asbuiltFixture is a recorded sys/stdlib/reflect answer from a bdp serve
-// fronting a bd serve (rust:v0): reflect itself plus bd's 45 v0 operations.
-func asbuiltFixture(t *testing.T) []reflectedOp {
+// asbuiltFixture is a recorded stdlib/reflect answer (memberType
+// operation, no authority) from a bdp serve fronting a bd serve (rust:v0):
+// stdlib's reflect itself plus bd's 45 v0 operations, as bare PackageMember
+// bodies.
+func asbuiltFixture(t *testing.T) []reflectedMember {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/asbuilt/reflect_rust_v0.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var o struct {
-		Kind  string        `json:"kind"`
-		Value []reflectedOp `json:"value"`
+		Kind  string            `json:"kind"`
+		Value []reflectedMember `json:"value"`
 	}
 	if err := json.Unmarshal(raw, &o); err != nil || o.Kind != "success" {
 		t.Fatalf("fixture: kind %q, %v", o.Kind, err)
@@ -36,8 +38,17 @@ type asbuiltCall struct {
 
 func asbuiltTree(t *testing.T) (*cobra.Command, *[]asbuiltCall) {
 	t.Helper()
+	return bindingTree(t, "asbuilt")
+}
+
+func bindingTree(t *testing.T, name string) (*cobra.Command, *[]asbuiltCall) {
+	t.Helper()
+	b, ok := bindingNamed(name)
+	if !ok {
+		t.Fatalf("no binding %q", name)
+	}
 	var calls []asbuiltCall
-	root := buildAsbuiltTree(asbuiltFixture(t), func(op string, args []wire.CallArgument) error {
+	root := buildBindingTree(b, asbuiltFixture(t), func(op string, args []wire.CallArgument) error {
 		calls = append(calls, asbuiltCall{op, args})
 		return nil
 	})
@@ -71,14 +82,16 @@ func TestAsbuiltTreeShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The 45 v0 operations mount directly, beside the one sys group.
+	// The 45 members of the v0 authority, by memberName; reflect belongs to
+	// stdlib's authority and is not here.
 	names := " " + strings.Join(childNames(asbuilt), " ") + " "
-	if n := len(asbuilt.Commands()); n != 46 || !strings.Contains(names, " sys ") || !strings.Contains(names, " getIssue ") || strings.Contains(names, " v0 ") {
-		t.Errorf("asbuilt has %d children %q, want 45 v0 operations and sys, no v0", n, names)
+	if n := len(asbuilt.Commands()); n != 45 || !strings.Contains(names, " getIssue ") || strings.Contains(names, " reflect ") || strings.Contains(names, " v0 ") {
+		t.Errorf("asbuilt has %d children %q, want the 45 v0 members and no reflect", n, names)
 	}
-	reflect, _, _ := root.Find([]string{"asbuilt", "sys", "stdlib", "reflect"})
-	if reflect.Name() != "reflect" || !reflect.Runnable() {
-		t.Errorf("sys stdlib reflect = %q runnable=%v", reflect.Name(), reflect.Runnable())
+	stdlib, _ := bindingTree(t, "stdlib")
+	reflect, _, _ := stdlib.Find([]string{"stdlib", "reflect"})
+	if n := len(reflect.Parent().Commands()); reflect.Name() != "reflect" || !reflect.Runnable() || n != 1 {
+		t.Errorf("stdlib reflect = %q runnable=%v, %d stdlib members", reflect.Name(), reflect.Runnable(), n)
 	}
 	// Every operation is a leaf at its path, and every leaf is an operation.
 	leaves := 0
@@ -87,10 +100,7 @@ func TestAsbuiltTreeShape(t *testing.T) {
 		for _, k := range c.Commands() {
 			if len(k.Commands()) == 0 {
 				leaves++
-				shown := strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/asbuilt/")
-				if !strings.Contains(shown, "/") {
-					shown = "v0/" + shown
-				}
+				shown := "v0/" + strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/asbuilt/")
 				if k.Short != shown {
 					t.Errorf("leaf %q says it calls %q", k.CommandPath(), k.Short)
 				}
@@ -99,8 +109,8 @@ func TestAsbuiltTreeShape(t *testing.T) {
 		}
 	}
 	walk(asbuilt)
-	if leaves != 46 {
-		t.Errorf("%d leaves, want 46", leaves)
+	if leaves != 45 {
+		t.Errorf("%d leaves, want 45", leaves)
 	}
 }
 
@@ -114,8 +124,6 @@ func TestAsbuiltLeafMapping(t *testing.T) {
 		{"positional", []string{"getIssue", "xx-foo"}, "v0/getIssue", `[{"name":"id","value":"xx-foo"}]`},
 		{"required as a flag", []string{"getIssue", "--id", "xx-foo", "--brief_deps", "true"}, "v0/getIssue",
 			`[{"name":"id","value":"xx-foo"},{"name":"brief_deps","value":"true"}]`},
-		{"literal param", []string{"sys", "stdlib", "reflect", "--member-type", "operation"}, "sys/stdlib/reflect",
-			`[{"name":"member-type","value":"operation"}]`},
 		{"array param repeats", []string{"listIssues", "--status", "open", "--status", "closed", "--limit", "5"}, "v0/listIssues",
 			`[{"name":"status","value":["open","closed"]},{"name":"limit","value":"5"}]`},
 		{"no params", []string{"health"}, "v0/health", `null`},
@@ -157,7 +165,7 @@ func TestAsbuiltLeafRefusals(t *testing.T) {
 func TestAsbuiltHelp(t *testing.T) {
 	root, calls := asbuiltTree(t)
 	out, err := runAsbuilt(t, root, "--help")
-	if err != nil || !strings.Contains(out, "  sys ") || !strings.Contains(out, "  getIssue ") || strings.Contains(out, "  v0 ") {
+	if err != nil || strings.Contains(out, "  reflect ") || !strings.Contains(out, "  getIssue ") || strings.Contains(out, "  v0 ") {
 		t.Errorf("asbuilt --help (%v):\n%s", err, out)
 	}
 
@@ -188,10 +196,16 @@ func TestAsbuiltHelp(t *testing.T) {
 		}
 	}
 
-	root, _ = asbuiltTree(t)
-	out, _ = runAsbuilt(t, root, "sys", "stdlib", "reflect", "--help")
-	if !strings.Contains(out, `member-type  literal "operation", required`) || !strings.Contains(out, "Effects: idempotent, safe") {
-		t.Errorf("reflect --help:\n%s", out)
+	stdlib, stdlibCalls := bindingTree(t, "stdlib")
+	out, _ = runAsbuilt(t, stdlib, "reflect", "--help")
+	if !strings.Contains(out, `memberType  one of literal "type" | literal "operation" | literal "channel"`) || !strings.Contains(out, "Effects: pure, safe") || !strings.Contains(out, "Calls stdlib/reflect") {
+		t.Errorf("stdlib reflect --help:\n%s", out)
+	}
+	// A fresh tree, as each bd invocation builds: cobra keeps --help set on
+	// a tree that has already run.
+	stdlib, stdlibCalls = bindingTree(t, "stdlib")
+	if _, err := runAsbuilt(t, stdlib, "reflect", "--memberType", "operation"); err != nil || len(*stdlibCalls) != 1 || (*stdlibCalls)[0].op != "stdlib/reflect" {
+		t.Errorf("stdlib reflect ran %v, calls %+v", err, *stdlibCalls)
 	}
 
 	root, _ = asbuiltTree(t)
@@ -205,24 +219,27 @@ func TestAsbuiltHelp(t *testing.T) {
 }
 
 func TestAsbuiltTreeEdgeCases(t *testing.T) {
-	ops := []reflectedOp{}
-	add := func(id, typ, body string) {
-		var o reflectedOp
-		o.ID.ID, o.Type, o.Body = id, typ, json.RawMessage(body)
-		ops = append(ops, o)
+	b := binding{Name: "pkg", Authority: "https://example.test/pkg", CallPrefix: "p/"}
+	var members []reflectedMember
+	add := func(authority, body string) {
+		var m reflectedMember
+		if err := json.Unmarshal([]byte(`{"packageAuthority":{"scope":"uri","id":"`+authority+`","rev":"r1"},`+body+`}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		members = append(members, m)
 	}
-	add("a/b", "core/operation", `{"signature":{"parameters":[{"name":"help","type":{"kind":"json-schema","text":"{}"}}]}}`)
-	add("a/b/c", "core/operation", `{}`)
-	add("x", "core/type", `{}`)
-	add("", "core/operation", `{}`)
+	add(b.Authority, `"memberName":"a/b","signature":{"parameters":[{"name":"help","type":{"kind":"json-schema","text":"{}"}}]}`)
+	add(b.Authority, `"memberName":"a/b/c"`)
+	add("https://example.test/other", `"memberName":"x"`)
+	add(b.Authority, `"memberName":""`)
 	var calls []asbuiltCall
-	root := buildAsbuiltTree(ops, func(op string, args []wire.CallArgument) error {
+	root := buildBindingTree(b, members, func(op string, args []wire.CallArgument) error {
 		calls = append(calls, asbuiltCall{op, args})
 		return nil
 	})
-	asbuilt, _, _ := root.Find([]string{"asbuilt"})
-	if got := strings.Join(childNames(asbuilt), " "); got != "a" {
-		t.Errorf("children %q, want only a (non-operations and empty ids skipped)", got)
+	top, _, _ := root.Find([]string{"pkg"})
+	if got := strings.Join(childNames(top), " "); got != "a" {
+		t.Errorf("children %q, want only a (other authorities and empty names skipped)", got)
 	}
 	if err := executeAsbuiltTree(root, []string{"a", "b", "--arg-help", "x"}); err != nil {
 		t.Fatal(err)
@@ -233,9 +250,30 @@ func TestAsbuiltTreeEdgeCases(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("calls %+v", calls)
 	}
-	b, _ := json.Marshal(calls[0].args)
-	if calls[0].op != "a/b" || calls[1].op != "a/b/c" || string(b) != `[{"name":"help","value":"x"}]` {
+	j, _ := json.Marshal(calls[0].args)
+	if calls[0].op != "p/a/b" || calls[1].op != "p/a/b/c" || string(j) != `[{"name":"help","value":"x"}]` {
 		t.Errorf("calls %+v", calls)
+	}
+}
+
+func TestBindingTable(t *testing.T) {
+	asbuilt, ok := bindingNamed("asbuilt")
+	if !ok || asbuilt.CallPrefix != "v0/" || !strings.HasSuffix(asbuilt.Authority, "/openapi.v0.yaml") {
+		t.Errorf("asbuilt binding = %+v", asbuilt)
+	}
+	stdlib, ok := bindingNamed("stdlib")
+	if !ok || stdlib.CallPrefix+"reflect" != reflectOp {
+		t.Errorf("stdlib binding %+v does not call reflect at %s", stdlib, reflectOp)
+	}
+	// Every fixture member's authority is in the table, matched on id alone.
+	for _, m := range asbuiltFixture(t) {
+		found := false
+		for _, b := range bindings {
+			found = found || b.Authority == m.PackageAuthority.ID
+		}
+		if !found {
+			t.Errorf("%s: authority %q has no binding", m.MemberName, m.PackageAuthority.ID)
+		}
 	}
 }
 
@@ -244,7 +282,7 @@ func TestAsbuiltNamesMatchInAnyCase(t *testing.T) {
 		{"getIssue", "xx-foo"},
 		{"getissue", "xx-foo"},
 		{"GETISSUE", "xx-foo"},
-		{"SYS", "Stdlib", "REFLECT", "--member-type", "operation"},
+		{"ListIssues", "--limit", "1"},
 	} {
 		root, calls := asbuiltTree(t)
 		if out, err := runAsbuilt(t, root, argv...); err != nil || len(*calls) != 1 {

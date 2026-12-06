@@ -13,26 +13,74 @@ import (
 )
 
 // bd asbuilt: an experiment in building bd's command tree from a BDP
-// service's reflection, with no metadata beyond what reflect returns. The
-// tree is built only when argv reaches `asbuilt`, from one call to
-// sys/stdlib/reflect, and is thrown away when the command ends: every other
-// command pays nothing, and nothing outside this node changes.
+// service's reflection (gastownhall/bdp#653), with no metadata beyond what
+// reflect returns. The tree is binding-rooted, `bd <binding> <memberName
+// segments…>`: a binding is a client-side name for a package authority, and
+// asbuilt is the binding for bd's own v0 operations. It is built only when
+// argv reaches `asbuilt`, from one call to stdlib/reflect, and is thrown away
+// when the command ends: every other command pays nothing, and nothing
+// outside this node changes.
 
-// asbuiltReflectOp is the reflect operation the asbuilt tree is built from.
-const asbuiltReflectOp = "sys/stdlib/reflect"
+// reflectOp is the operation that lists a service's package members.
+const reflectOp = "stdlib/reflect"
+
+// binding is a client-side name for a package authority: the command a
+// package's members mount under, and the prefix that turns a member name
+// into the operation path it is called at. The prefix is out of band: reflect
+// does not say where a member is called (gastownhall/bdp#653 §7 leaves the
+// call addressing open).
+type binding struct {
+	// Name is the command the authority's members mount under.
+	Name string
+	// Authority is the package authority's id; a member matches on id
+	// alone, whatever its rev.
+	Authority string
+	// CallPrefix is prepended to a member name to call it.
+	CallPrefix string
+	// Short describes the binding in help.
+	Short string
+}
+
+// bindings is the client-side binding table. Only asbuilt is mounted as a
+// command today; stdlib is here so the table says where reflect itself is
+// called (bd reflect calls it).
+var bindings = []binding{
+	{
+		Name:       "asbuilt",
+		Authority:  "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
+		CallPrefix: "v0/",
+		Short:      "bd's as-built v0 operations, tunneled through BDP call",
+	},
+	{
+		Name:       "stdlib",
+		Authority:  "https://github.com/gastownhall/bdp/blob/main/specs/src/packs/stdlib/stdlib.lumen",
+		CallPrefix: "stdlib/",
+		Short:      "The BDP standard library",
+	},
+}
+
+// bindingNamed is the binding table's row for name.
+func bindingNamed(name string) (binding, bool) {
+	for _, b := range bindings {
+		if b.Name == name {
+			return b, true
+		}
+	}
+	return binding{}, false
+}
 
 var asbuiltCmd = &cobra.Command{
 	Use:     "asbuilt [<operation>...] [args] [--<parameter> <value>...]",
 	GroupID: "advanced",
-	Short:   "Experimental: the connected BDP service's operations, as commands built from its reflection",
-	Long: `Experimental: the operations of the BDP service this workspace is connected
-to (bd connect <url> --protocol bdp), as a command tree built from the
-service's own reflection (sys/stdlib/reflect), with no other metadata.
+	Short:   "Experimental: bd's as-built v0 operations, as commands built from the service's reflection",
+	Long: `Experimental: bd's as-built v0 operations on the BDP service this workspace
+is connected to (bd connect <url> --protocol bdp), as a command tree built
+from the service's own reflection (stdlib/reflect), with no other metadata.
 
-bd's own as-built v0 operations, tunneled through BDP call, mount directly
-under asbuilt: bd asbuilt getIssue calls v0/getIssue. Every other operation
-path keeps its segments as nested commands: sys/stdlib/reflect is
-bd asbuilt sys stdlib reflect. Command names match in any case
+asbuilt is a binding: a client-side name for the package authority of bd's
+v0 operations. Each member's name is a command under it, and running one
+calls v0/<memberName>: bd asbuilt getIssue calls v0/getIssue. A member name
+with "/" in it nests a command per segment. Command names match in any case
 (getissue, getIssue); help lists them as the service spells them.
 
 Each parameter is a flag, --<name> <value>, sent as a string; an array
@@ -43,11 +91,11 @@ output and the same exit status.
 
 The tree is read from the service every time; nothing is cached. A service
 that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+bd reflect prints the reflection itself.
 
 Examples:
   bd asbuilt --help
   bd asbuilt getissue bd-a1b
-  bd asbuilt sys stdlib reflect --member-type operation
 `,
 	// The tree below this node exists only once reflect answers, so the
 	// flags and arguments are the built tree's to parse, --help included.
@@ -67,11 +115,12 @@ Examples:
 		if err != nil {
 			return err
 		}
-		ops, err := c.reflectOperations()
+		b, _ := bindingNamed("asbuilt")
+		members, err := c.reflectOperations(b, "bd asbuilt")
 		if err != nil {
 			return err
 		}
-		root := buildAsbuiltTree(ops, c.run)
+		root := buildBindingTree(b, members, c.run)
 		root.SetOut(cmd.OutOrStdout())
 		root.SetErr(cmd.ErrOrStderr())
 		if err := executeAsbuiltTree(root, args); err != nil {
@@ -88,21 +137,33 @@ func init() {
 	rootCmd.AddCommand(asbuiltCmd)
 }
 
-// reflectedOp is one item of a reflect answer: an operation and its body.
-type reflectedOp struct {
-	ID struct {
-		ID string `json:"id"`
-	} `json:"id"`
-	Type string          `json:"type"`
-	Body json.RawMessage `json:"body"`
-}
-
-// reflectedOperation is the part of a core/operation body the tree reads.
-type reflectedOperation struct {
-	Signature struct {
+// reflectedMember is one item of a reflect answer: a bare PackageMember
+// body (gastownhall/bdp#653). Items carry no type discriminator; reflect is
+// asked for memberType "operation", so every item is an Operation.
+type reflectedMember struct {
+	PackageAuthority struct {
+		Scope string `json:"scope"`
+		ID    string `json:"id"`
+		Rev   string `json:"rev"`
+	} `json:"packageAuthority"`
+	MemberName string `json:"memberName"`
+	Signature  struct {
 		Parameters []reflectedParam `json:"parameters"`
 		Async      string           `json:"async"`
 	} `json:"signature"`
+	// raw is the whole body, for the effect markers (safe, pure, …).
+	raw json.RawMessage
+}
+
+func (m *reflectedMember) UnmarshalJSON(b []byte) error {
+	type plain reflectedMember
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*m = reflectedMember(p)
+	m.raw = append(json.RawMessage(nil), b...)
+	return nil
 }
 
 type reflectedParam struct {
@@ -111,28 +172,32 @@ type reflectedParam struct {
 	Required bool            `json:"required"`
 }
 
-// reflectOperations asks the service for its operations. A service that has
+// reflectOperations asks the service for b's operations. A service that has
 // no reflect, or takes no calls, is reported here (exit 3), as is a reflect
-// that answers anything but a list (exit 4 or 1).
-func (c *caller) reflectOperations() ([]reflectedOp, error) {
-	res, err := c.call(asbuiltReflectOp, []wire.CallArgument{{Name: "member-type", Value: "operation"}})
+// that answers anything but a list (exit 4 or 1). who names the command, for
+// that report.
+func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, error) {
+	res, err := c.call(reflectOp, []wire.CallArgument{
+		{Name: "memberType", Value: "operation"},
+		{Name: "authority", Value: b.Authority},
+	})
 	if err != nil {
 		return nil, err
 	}
 	if res.Outcome == nil && res.NotOffered {
-		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so bd asbuilt has no operations to show (%d%s)\n",
-			c.serverURL, asbuiltReflectOp, res.Status, problemSummary(res.Problem))
+		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so %s has no operations to show (%d%s)\n",
+			c.serverURL, reflectOp, who, res.Status, problemSummary(res.Problem))
 		return nil, &exitError{Code: callExitNotOffered}
 	}
 	if res.Kind != "success" {
 		// Say what reflect answered, exactly as bd call would.
-		return nil, reportCallResult(asbuiltReflectOp, c.serverURL, res)
+		return nil, reportCallResult(reflectOp, c.serverURL, res)
 	}
 	var o struct {
-		Value []reflectedOp `json:"value"`
+		Value []reflectedMember `json:"value"`
 	}
 	if err := json.Unmarshal(res.Outcome, &o); err != nil {
-		return nil, HandleError("%s at %s answered a value that is not a list of operations: %v", asbuiltReflectOp, c.serverURL, err)
+		return nil, HandleError("%s at %s answered a value that is not a list of package members: %v", reflectOp, c.serverURL, err)
 	}
 	return o.Value, nil
 }
@@ -141,60 +206,52 @@ func (c *caller) reflectOperations() ([]reflectedOp, error) {
 // recorder in tests.
 type asbuiltRunner func(op string, args []wire.CallArgument) error
 
-// buildAsbuiltTree is the command tree for ops: a root `bd` holding
-// `asbuilt`, under which each operation path's segments are nested commands
-// and each operation is a leaf. Items that are not core/operation, or have
-// no id, are skipped; an item whose body cannot be read is a leaf with no
-// parameters.
-func buildAsbuiltTree(ops []reflectedOp, run asbuiltRunner) *cobra.Command {
-	root := &cobra.Command{Use: "bd", SilenceErrors: true, SilenceUsage: true}
-	root.CompletionOptions.DisableDefaultCmd = true
-	asbuilt := asbuiltGroup("asbuilt", "")
-	asbuilt.Short = "The connected BDP service's operations; bd's as-built v0 operations, tunneled through BDP call, mount directly here"
-	asbuilt.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
-	root.AddCommand(asbuilt)
+// bindingAnnotation, on a built tree's root, names the binding command it
+// holds (cobra adds its own help command beside it once it has run).
+const bindingAnnotation = "bd.binding"
 
-	for _, item := range ops {
-		if item.Type != "" && item.Type != "core/operation" {
+// buildBindingTree is the command tree for b's members: a root `bd`
+// holding the binding's command, under which each member name's segments are
+// nested commands and each member is a leaf called at b.CallPrefix +
+// memberName. Members of another authority, and members with no name, are
+// skipped.
+func buildBindingTree(b binding, members []reflectedMember, run asbuiltRunner) *cobra.Command {
+	root := &cobra.Command{Use: "bd", SilenceErrors: true, SilenceUsage: true, Annotations: map[string]string{bindingAnnotation: b.Name}}
+	root.CompletionOptions.DisableDefaultCmd = true
+	top := asbuiltGroup(b.Name, "")
+	top.Short = b.Short
+	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
+	root.AddCommand(top)
+
+	for _, m := range members {
+		if m.PackageAuthority.ID != b.Authority {
 			continue
 		}
-		path, err := wire.NormalizeCallOp(item.ID.ID)
+		name, err := wire.NormalizeCallOp(m.MemberName)
 		if err != nil {
 			continue
 		}
-		segs := strings.Split(path, "/")
-		shown := segs
-		if len(segs) > 1 && asbuiltMountedDirectly[segs[0]] {
-			shown = segs[1:]
+		segs := strings.Split(name, "/")
+		node := top
+		for i, seg := range segs[:len(segs)-1] {
+			node = asbuiltChild(node, seg, strings.Join(segs[:i+1], "/"))
 		}
-		node := asbuilt
-		for i, seg := range shown[:len(shown)-1] {
-			node = asbuiltChild(node, seg, strings.Join(segs[:len(segs)-len(shown)+i+1], "/"))
-		}
-		var body reflectedOperation
-		_ = json.Unmarshal(item.Body, &body)
-		addAsbuiltLeaf(node, shown[len(shown)-1], path, item.Body, body, run)
+		addAsbuiltLeaf(node, segs[len(segs)-1], b.CallPrefix+name, m.raw, m.Signature.Parameters, run)
 	}
 	return root
 }
 
-// executeAsbuiltTree runs `bd asbuilt <args>` against a built tree.
+// executeAsbuiltTree runs `bd <binding> <args>` against a built tree.
 // Operation names are wire ids (getIssue) and a user types getissue, so
 // command names match in any case; only this throwaway tree is parsed while
 // that switch is on.
 func executeAsbuiltTree(root *cobra.Command, args []string) error {
-	root.SetArgs(append([]string{"asbuilt"}, args...))
+	root.SetArgs(append([]string{root.Annotations[bindingAnnotation]}, args...))
 	prev := cobra.EnableCaseInsensitive
 	cobra.EnableCaseInsensitive = true
 	defer func() { cobra.EnableCaseInsensitive = prev }()
 	return root.Execute()
 }
-
-// asbuiltMountedDirectly names the first path segments whose operations
-// mount straight under asbuilt, without a command for the segment: v0/getIssue
-// is bd asbuilt getIssue. Display only: the operation id, its call path and
-// the wire keep the segment.
-var asbuiltMountedDirectly = map[string]bool{"v0": true}
 
 // asbuiltGroup is a command that only holds others: run bare, it shows its
 // help; given anything else, cobra says the command is unknown.
@@ -229,7 +286,7 @@ var asbuiltReservedFlags = map[string]bool{"help": true, "json": true}
 // addAsbuiltLeaf makes op callable as parent's child named seg. If seg is
 // already a group (another operation's path runs through it), the group
 // itself becomes runnable too.
-func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessage, body reflectedOperation, run asbuiltRunner) {
+func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessage, params []reflectedParam, run asbuiltRunner) {
 	var leaf *cobra.Command
 	for _, c := range parent.Commands() {
 		if c.Name() == seg {
@@ -241,7 +298,6 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 		parent.AddCommand(leaf)
 	}
 
-	params := body.Signature.Parameters
 	var positional []reflectedParam
 	type flagValue struct {
 		param  reflectedParam
@@ -363,10 +419,11 @@ func asbuiltTypeKind(t json.RawMessage) string {
 // the kinds that carry one, what they are about.
 func asbuiltTypeString(t json.RawMessage) string {
 	var ty struct {
-		Kind    string          `json:"kind"`
-		Element json.RawMessage `json:"element"`
-		Value   json.RawMessage `json:"value"`
-		Text    string          `json:"text"`
+		Kind    string            `json:"kind"`
+		Element json.RawMessage   `json:"element"`
+		Value   json.RawMessage   `json:"value"`
+		Text    string            `json:"text"`
+		Options []json.RawMessage `json:"options"`
 	}
 	if json.Unmarshal(t, &ty) != nil || ty.Kind == "" {
 		return "(untyped)"
@@ -376,6 +433,12 @@ func asbuiltTypeString(t json.RawMessage) string {
 		return "array of " + asbuiltTypeString(ty.Element)
 	case ty.Kind == "literal" && len(ty.Value) > 0:
 		return "literal " + string(ty.Value)
+	case ty.Kind == "union" && len(ty.Options) > 0:
+		opts := make([]string, len(ty.Options))
+		for i, o := range ty.Options {
+			opts[i] = asbuiltTypeString(o)
+		}
+		return "one of " + strings.Join(opts, " | ")
 	case ty.Kind == "json-schema" && ty.Text != "":
 		return "json-schema " + ty.Text
 	}

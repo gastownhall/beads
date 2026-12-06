@@ -112,10 +112,11 @@ Maintenance:
 
 Integrations & Advanced:
   admin             Administrative commands for database maintenance
-  asbuilt           Experimental: the connected BDP service's operations, as commands built from its reflection
+  asbuilt           Experimental: bd's as-built v0 operations, as commands built from the service's reflection
   call              Call any operation of the BDP service this workspace is connected to
   jira              Jira integration commands
   linear            Linear integration commands
+  reflect           List the package members of the connected BDP service (stdlib/reflect)
   repo              Manage multiple repository configuration
 
 Additional Commands:
