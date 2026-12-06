@@ -649,6 +649,9 @@ func proxiedRenderIssue(ctx context.Context, uw uow.UnitOfWork, issue *types.Iss
 		depListing{rows: len(depsWithMeta), err: depsErr},
 		depListing{rows: len(dependentsWithMeta), err: dependentsErr})
 
+	// The same notice as the direct route in show.go, from this unit of work.
+	noteInheritedBlock(ctx, issue, depsWithMeta, proxiedBlockedProbe(uw))
+
 	printRelatedSection(relatedSeen)
 
 	comments, commentsErr := proxiedGetComments(ctx, uw, issue.ID, isWisp)
