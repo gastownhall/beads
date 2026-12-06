@@ -24,9 +24,14 @@ buildGoModule {
   # Match go.mod to the selected Nix Go toolchain. buildGoModule also builds
   # vendored dependencies in the Nix sandbox, where toolchain downloads are not
   # available.
+  #
+  # Drop the toolchain line as well. When the Nix Go equals it (go 1.27.4
+  # beside toolchain go1.27.4) the line is redundant, and -mod=readonly then
+  # refuses the build with "go: updates to go.mod needed". GOTOOLCHAIN is
+  # local below, so the line selects nothing here.
   postPatch = ''
     goVer="$(go env GOVERSION | sed 's/^go//')"
-    go mod edit -go="$goVer"
+    go mod edit -go="$goVer" -toolchain=none
   '';
 
   env.GOTOOLCHAIN = "local";
