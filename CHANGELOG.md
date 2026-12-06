@@ -1608,6 +1608,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Windows installer adds bd to your user `PATH` instead of suggesting
+  `setx`.** When the install directory was missing from `PATH`, `install.ps1`
+  printed `setx PATH "<current PATH>;<install dir>"`. `setx` truncates values
+  over 1024 characters, so on most machines it cut off the bd directory that
+  was appended last (and any later entries), and it copied the merged system
+  and user `PATH` into the user `PATH`. The installer now appends the
+  directory to the user `PATH` in the registry, keeping `%VAR%` references
+  unexpanded, and to the current session, and never suggests `setx`. Set
+  `BEADS_INSTALL_NO_MODIFY_PATH=1` to opt out; it then prints a
+  `[Environment]::SetEnvironmentVariable` one-liner instead.
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
