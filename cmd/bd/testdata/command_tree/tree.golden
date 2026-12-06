@@ -264,6 +264,40 @@ bd ado sync
   flag --states type=string default="" usage="Filter to ADO states, comma-separated (e.g., \"New,Active,Resolved\")"
   flag --types type=string default="" usage="Filter to work item types, comma-separated (e.g., \"Bug,Task,User Story\")"
 
+bd asbuilt
+  use: "asbuilt [<operation>...] [args] [--<parameter> <value>...]"
+  short: "Experimental: the connected BDP service's operations, as commands built from its reflection"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  disable-flag-parsing: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: the operations of the BDP service this workspace is connected
+    | to (bd connect <url> --protocol bdp), as a command tree built from the
+    | service's own reflection (sys/stdlib/reflect), with no other metadata.
+    |
+    | bd's own as-built v0 operations, tunneled through BDP call, mount directly
+    | under asbuilt: bd asbuilt getIssue calls v0/getIssue. Every other operation
+    | path keeps its segments as nested commands: sys/stdlib/reflect is
+    | bd asbuilt sys stdlib reflect. Command names match in any case
+    | (getissue, getIssue); help lists them as the service spells them.
+    |
+    | Each parameter is a flag, --<name> <value>, sent as a string; an array
+    | parameter is a repeatable flag, sent as an array of strings.
+    | A required parameter can also be given positionally, in declaration order.
+    | Running an operation is bd call <operation> with those arguments: the same
+    | output and the same exit status.
+    |
+    | The tree is read from the service every time; nothing is cached. A service
+    | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+    |
+    | Examples:
+    |   bd asbuilt --help
+    |   bd asbuilt getissue bd-a1b
+    |   bd asbuilt sys stdlib reflect --member-type operation
+    |
+
 bd assign
   use: "assign <id> <name>"
   short: "Assign an issue to someone"
@@ -6666,39 +6700,6 @@ bd rules compact
   flag --force type=bool default="false" usage="Write the composite and delete the source files (without this flag, shows preview)"
   flag --group type=stringSlice default="[]" usage="Rule names to merge"
   flag --path type=string default=".claude/rules/" usage="Path to rules directory"
-
-bd sandbox
-  use: "sandbox [<segment>...] [args] [--<parameter> <value>...]"
-  short: "Experimental: the connected BDP service's operations, as commands built from its reflection"
-  group: "advanced"
-  hidden: false
-  runnable: true
-  disable-flag-parsing: true
-  annotations: {bd:skip_store="1"}
-  long:
-    | Experimental: the operations of the BDP service this workspace is connected
-    | to (bd connect <url> --protocol bdp), as a command tree built from the
-    | service's own reflection (sys/stdlib/reflect), with no other metadata.
-    |
-    | Each segment of an operation's path is one command: sys/stdlib/reflect is
-    | bd sandbox sys stdlib reflect. bd's own v0 operations show under asbuilt:
-    | v0/getIssue is bd sandbox asbuilt getIssue, and still calls v0/getIssue.
-    |
-    | Each parameter is a flag, --<name> <value>, sent as a string; an array
-    | parameter is a repeatable flag, sent as an array of strings.
-    | A required parameter can also be given positionally, in declaration order.
-    | Running an operation is bd call <operation> with those arguments: the same
-    | output and the same exit status.
-    |
-    | The tree is read from the service every time; nothing is cached. A service
-    | that takes no calls or has no reflection has no tree, and bd sandbox exits 3.
-    |
-    | Examples:
-    |   bd sandbox --help
-    |   bd sandbox asbuilt --help
-    |   bd sandbox asbuilt getIssue bd-a1b
-    |   bd sandbox sys stdlib reflect --member-type operation
-    |
 
 bd schema
   use: "schema"

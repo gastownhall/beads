@@ -12,26 +12,28 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 )
 
-// bd sandbox: an experiment in building bd's command tree from a BDP
+// bd asbuilt: an experiment in building bd's command tree from a BDP
 // service's reflection, with no metadata beyond what reflect returns. The
-// tree is built only when argv reaches `sandbox`, from one call to
+// tree is built only when argv reaches `asbuilt`, from one call to
 // sys/stdlib/reflect, and is thrown away when the command ends: every other
 // command pays nothing, and nothing outside this node changes.
 
-// sandboxReflectOp is the reflect operation the sandbox tree is built from.
-const sandboxReflectOp = "sys/stdlib/reflect"
+// asbuiltReflectOp is the reflect operation the asbuilt tree is built from.
+const asbuiltReflectOp = "sys/stdlib/reflect"
 
-var sandboxCmd = &cobra.Command{
-	Use:     "sandbox [<segment>...] [args] [--<parameter> <value>...]",
+var asbuiltCmd = &cobra.Command{
+	Use:     "asbuilt [<operation>...] [args] [--<parameter> <value>...]",
 	GroupID: "advanced",
 	Short:   "Experimental: the connected BDP service's operations, as commands built from its reflection",
 	Long: `Experimental: the operations of the BDP service this workspace is connected
 to (bd connect <url> --protocol bdp), as a command tree built from the
 service's own reflection (sys/stdlib/reflect), with no other metadata.
 
-Each segment of an operation's path is one command: sys/stdlib/reflect is
-bd sandbox sys stdlib reflect. bd's own v0 operations show under asbuilt:
-v0/getIssue is bd sandbox asbuilt getIssue, and still calls v0/getIssue.
+bd's own as-built v0 operations, tunneled through BDP call, mount directly
+under asbuilt: bd asbuilt getIssue calls v0/getIssue. Every other operation
+path keeps its segments as nested commands: sys/stdlib/reflect is
+bd asbuilt sys stdlib reflect. Command names match in any case
+(getissue, getIssue); help lists them as the service spells them.
 
 Each parameter is a flag, --<name> <value>, sent as a string; an array
 parameter is a repeatable flag, sent as an array of strings.
@@ -40,13 +42,12 @@ Running an operation is bd call <operation> with those arguments: the same
 output and the same exit status.
 
 The tree is read from the service every time; nothing is cached. A service
-that takes no calls or has no reflection has no tree, and bd sandbox exits 3.
+that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
 
 Examples:
-  bd sandbox --help
-  bd sandbox asbuilt --help
-  bd sandbox asbuilt getIssue bd-a1b
-  bd sandbox sys stdlib reflect --member-type operation
+  bd asbuilt --help
+  bd asbuilt getissue bd-a1b
+  bd asbuilt sys stdlib reflect --member-type operation
 `,
 	// The tree below this node exists only once reflect answers, so the
 	// flags and arguments are the built tree's to parse, --help included.
@@ -55,7 +56,7 @@ Examples:
 	SilenceErrors:      true,
 	Annotations:        map[string]string{skipStoreAnnotation: "1"},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		evt := metrics.NewCommandEvent("sandbox")
+		evt := metrics.NewCommandEvent("asbuilt")
 		defer func() {
 			if c := metrics.Global(); c != nil {
 				c.CloseEventAndAdd(evt)
@@ -70,11 +71,10 @@ Examples:
 		if err != nil {
 			return err
 		}
-		root := buildSandboxTree(ops, c.run)
-		root.SetArgs(append([]string{"sandbox"}, args...))
+		root := buildAsbuiltTree(ops, c.run)
 		root.SetOut(cmd.OutOrStdout())
 		root.SetErr(cmd.ErrOrStderr())
-		if err := root.Execute(); err != nil {
+		if err := executeAsbuiltTree(root, args); err != nil {
 			if isReportedExit(err) {
 				return err
 			}
@@ -85,7 +85,7 @@ Examples:
 }
 
 func init() {
-	rootCmd.AddCommand(sandboxCmd)
+	rootCmd.AddCommand(asbuiltCmd)
 }
 
 // reflectedOp is one item of a reflect answer: an operation and its body.
@@ -115,44 +115,44 @@ type reflectedParam struct {
 // no reflect, or takes no calls, is reported here (exit 3), as is a reflect
 // that answers anything but a list (exit 4 or 1).
 func (c *caller) reflectOperations() ([]reflectedOp, error) {
-	res, err := c.call(sandboxReflectOp, []wire.CallArgument{{Name: "member-type", Value: "operation"}})
+	res, err := c.call(asbuiltReflectOp, []wire.CallArgument{{Name: "member-type", Value: "operation"}})
 	if err != nil {
 		return nil, err
 	}
 	if res.Outcome == nil && res.NotOffered {
-		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so bd sandbox has no operations to show (%d%s)\n",
-			c.serverURL, sandboxReflectOp, res.Status, problemSummary(res.Problem))
+		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so bd asbuilt has no operations to show (%d%s)\n",
+			c.serverURL, asbuiltReflectOp, res.Status, problemSummary(res.Problem))
 		return nil, &exitError{Code: callExitNotOffered}
 	}
 	if res.Kind != "success" {
 		// Say what reflect answered, exactly as bd call would.
-		return nil, reportCallResult(sandboxReflectOp, c.serverURL, res)
+		return nil, reportCallResult(asbuiltReflectOp, c.serverURL, res)
 	}
 	var o struct {
 		Value []reflectedOp `json:"value"`
 	}
 	if err := json.Unmarshal(res.Outcome, &o); err != nil {
-		return nil, HandleError("%s at %s answered a value that is not a list of operations: %v", sandboxReflectOp, c.serverURL, err)
+		return nil, HandleError("%s at %s answered a value that is not a list of operations: %v", asbuiltReflectOp, c.serverURL, err)
 	}
 	return o.Value, nil
 }
 
-// sandboxRunner runs one operation: bd call's own path in production, a
+// asbuiltRunner runs one operation: bd call's own path in production, a
 // recorder in tests.
-type sandboxRunner func(op string, args []wire.CallArgument) error
+type asbuiltRunner func(op string, args []wire.CallArgument) error
 
-// buildSandboxTree is the command tree for ops: a root `bd` holding
-// `sandbox`, under which each operation path's segments are nested commands
+// buildAsbuiltTree is the command tree for ops: a root `bd` holding
+// `asbuilt`, under which each operation path's segments are nested commands
 // and each operation is a leaf. Items that are not core/operation, or have
 // no id, are skipped; an item whose body cannot be read is a leaf with no
 // parameters.
-func buildSandboxTree(ops []reflectedOp, run sandboxRunner) *cobra.Command {
+func buildAsbuiltTree(ops []reflectedOp, run asbuiltRunner) *cobra.Command {
 	root := &cobra.Command{Use: "bd", SilenceErrors: true, SilenceUsage: true}
 	root.CompletionOptions.DisableDefaultCmd = true
-	sandbox := sandboxGroup("sandbox", "")
-	sandbox.Short = "The connected BDP service's operations"
-	sandbox.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
-	root.AddCommand(sandbox)
+	asbuilt := asbuiltGroup("asbuilt", "")
+	asbuilt.Short = "The connected BDP service's operations; bd's as-built v0 operations, tunneled through BDP call, mount directly here"
+	asbuilt.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
+	root.AddCommand(asbuilt)
 
 	for _, item := range ops {
 		if item.Type != "" && item.Type != "core/operation" {
@@ -163,35 +163,42 @@ func buildSandboxTree(ops []reflectedOp, run sandboxRunner) *cobra.Command {
 			continue
 		}
 		segs := strings.Split(path, "/")
-		node := sandbox
-		for i, seg := range segs[:len(segs)-1] {
-			node = sandboxChild(node, sandboxSegmentName(i, seg), strings.Join(segs[:i+1], "/"))
+		shown := segs
+		if len(segs) > 1 && asbuiltMountedDirectly[segs[0]] {
+			shown = segs[1:]
+		}
+		node := asbuilt
+		for i, seg := range shown[:len(shown)-1] {
+			node = asbuiltChild(node, seg, strings.Join(segs[:len(segs)-len(shown)+i+1], "/"))
 		}
 		var body reflectedOperation
 		_ = json.Unmarshal(item.Body, &body)
-		addSandboxLeaf(node, segs[len(segs)-1], path, item.Body, body, run)
+		addAsbuiltLeaf(node, shown[len(shown)-1], path, item.Body, body, run)
 	}
 	return root
 }
 
-// sandboxTopLevel renames a first path segment for display. Only the
-// command name changes: the operation id, its call path and the wire keep
-// the segment as reflect gives it.
-var sandboxTopLevel = map[string]struct{ name, short string }{
-	"v0": {"asbuilt", "bd's as-built v0 operations, tunneled through BDP call (v0/…)"},
+// executeAsbuiltTree runs `bd asbuilt <args>` against a built tree.
+// Operation names are wire ids (getIssue) and a user types getissue, so
+// command names match in any case; only this throwaway tree is parsed while
+// that switch is on.
+func executeAsbuiltTree(root *cobra.Command, args []string) error {
+	root.SetArgs(append([]string{"asbuilt"}, args...))
+	prev := cobra.EnableCaseInsensitive
+	cobra.EnableCaseInsensitive = true
+	defer func() { cobra.EnableCaseInsensitive = prev }()
+	return root.Execute()
 }
 
-// sandboxSegmentName is the command name for segment i of an operation path.
-func sandboxSegmentName(i int, seg string) string {
-	if t, ok := sandboxTopLevel[seg]; ok && i == 0 {
-		return t.name
-	}
-	return seg
-}
+// asbuiltMountedDirectly names the first path segments whose operations
+// mount straight under asbuilt, without a command for the segment: v0/getIssue
+// is bd asbuilt getIssue. Display only: the operation id, its call path and
+// the wire keep the segment.
+var asbuiltMountedDirectly = map[string]bool{"v0": true}
 
-// sandboxGroup is a command that only holds others: run bare, it shows its
+// asbuiltGroup is a command that only holds others: run bare, it shows its
 // help; given anything else, cobra says the command is unknown.
-func sandboxGroup(name, prefix string) *cobra.Command {
+func asbuiltGroup(name, prefix string) *cobra.Command {
 	short := "Operations under " + prefix + "/"
 	return &cobra.Command{
 		Use:           name,
@@ -203,29 +210,26 @@ func sandboxGroup(name, prefix string) *cobra.Command {
 	}
 }
 
-// sandboxChild is parent's child command named seg, made a group if there
+// asbuiltChild is parent's child command named seg, made a group if there
 // is none yet.
-func sandboxChild(parent *cobra.Command, seg, prefix string) *cobra.Command {
+func asbuiltChild(parent *cobra.Command, seg, prefix string) *cobra.Command {
 	for _, c := range parent.Commands() {
 		if c.Name() == seg {
 			return c
 		}
 	}
-	child := sandboxGroup(seg, prefix)
-	if t, ok := sandboxTopLevel[prefix]; ok && t.name == seg {
-		child.Short = t.short
-	}
+	child := asbuiltGroup(seg, prefix)
 	parent.AddCommand(child)
 	return child
 }
 
-// sandboxReservedFlags are flag names the tree itself defines.
-var sandboxReservedFlags = map[string]bool{"help": true, "json": true}
+// asbuiltReservedFlags are flag names the tree itself defines.
+var asbuiltReservedFlags = map[string]bool{"help": true, "json": true}
 
-// addSandboxLeaf makes op callable as parent's child named seg. If seg is
+// addAsbuiltLeaf makes op callable as parent's child named seg. If seg is
 // already a group (another operation's path runs through it), the group
 // itself becomes runnable too.
-func addSandboxLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessage, body reflectedOperation, run sandboxRunner) {
+func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessage, body reflectedOperation, run asbuiltRunner) {
 	var leaf *cobra.Command
 	for _, c := range parent.Commands() {
 		if c.Name() == seg {
@@ -251,11 +255,11 @@ func addSandboxLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 		if p.Name == "" {
 			continue
 		}
-		fv := flagValue{param: p, flag: p.Name, array: sandboxTypeKind(p.Type) == "array"}
-		if sandboxReservedFlags[fv.flag] || leaf.Flags().Lookup(fv.flag) != nil {
+		fv := flagValue{param: p, flag: p.Name, array: asbuiltTypeKind(p.Type) == "array"}
+		if asbuiltReservedFlags[fv.flag] || leaf.Flags().Lookup(fv.flag) != nil {
 			fv.flag = "arg-" + p.Name
 		}
-		usage := sandboxTypeString(p.Type)
+		usage := asbuiltTypeString(p.Type)
 		if p.Required {
 			usage += ", required"
 		}
@@ -276,7 +280,7 @@ func addSandboxLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 	leaf.Use = strings.TrimSpace(seg + " " + strings.Join(names, " "))
 	leaf.Short = op
-	leaf.Long = sandboxLeafHelp(op, rawBody, params)
+	leaf.Long = asbuiltLeafHelp(op, rawBody, params)
 	leaf.Args = cobra.MaximumNArgs(len(positional))
 	leaf.RunE = func(cmd *cobra.Command, args []string) error {
 		byName := make(map[string]string, len(args))
@@ -304,12 +308,12 @@ func addSandboxLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 }
 
-// sandboxLeafHelp is an operation's --help body: its path, effect markers
+// asbuiltLeafHelp is an operation's --help body: its path, effect markers
 // and parameters, from reflect alone.
-func sandboxLeafHelp(op string, rawBody json.RawMessage, params []reflectedParam) string {
+func asbuiltLeafHelp(op string, rawBody json.RawMessage, params []reflectedParam) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Calls %s on the connected BDP service (bd call %s).\n", op, op)
-	if markers := sandboxEffectMarkers(rawBody); markers != "" {
+	if markers := asbuiltEffectMarkers(rawBody); markers != "" {
 		fmt.Fprintf(&b, "\nEffects: %s\n", markers)
 	}
 	if len(params) == 0 {
@@ -322,15 +326,15 @@ func sandboxLeafHelp(op string, rawBody json.RawMessage, params []reflectedParam
 		if p.Required {
 			req = ", required"
 		}
-		fmt.Fprintf(&b, "  %s  %s%s\n", p.Name, sandboxTypeString(p.Type), req)
+		fmt.Fprintf(&b, "  %s  %s%s\n", p.Name, asbuiltTypeString(p.Type), req)
 	}
 	return b.String()
 }
 
-// sandboxEffectMarkers is the boolean members of an operation body (safe,
+// asbuiltEffectMarkers is the boolean members of an operation body (safe,
 // idempotent, pure, …) that are true, in name order: reflect includes a
 // marker only when it is known.
-func sandboxEffectMarkers(rawBody json.RawMessage) string {
+func asbuiltEffectMarkers(rawBody json.RawMessage) string {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(rawBody, &members) != nil {
 		return ""
@@ -346,8 +350,8 @@ func sandboxEffectMarkers(rawBody json.RawMessage) string {
 	return strings.Join(on, ", ")
 }
 
-// sandboxTypeKind is a reflected type's kind, or "".
-func sandboxTypeKind(t json.RawMessage) string {
+// asbuiltTypeKind is a reflected type's kind, or "".
+func asbuiltTypeKind(t json.RawMessage) string {
 	var k struct {
 		Kind string `json:"kind"`
 	}
@@ -355,9 +359,9 @@ func sandboxTypeKind(t json.RawMessage) string {
 	return k.Kind
 }
 
-// sandboxTypeString renders a reflected type for help: its kind, and for
+// asbuiltTypeString renders a reflected type for help: its kind, and for
 // the kinds that carry one, what they are about.
-func sandboxTypeString(t json.RawMessage) string {
+func asbuiltTypeString(t json.RawMessage) string {
 	var ty struct {
 		Kind    string          `json:"kind"`
 		Element json.RawMessage `json:"element"`
@@ -369,7 +373,7 @@ func sandboxTypeString(t json.RawMessage) string {
 	}
 	switch {
 	case ty.Kind == "array" && len(ty.Element) > 0:
-		return "array of " + sandboxTypeString(ty.Element)
+		return "array of " + asbuiltTypeString(ty.Element)
 	case ty.Kind == "literal" && len(ty.Value) > 0:
 		return "literal " + string(ty.Value)
 	case ty.Kind == "json-schema" && ty.Text != "":
