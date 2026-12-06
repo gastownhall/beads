@@ -1229,6 +1229,12 @@ bd connect
     | DIFFERENT url starts that grant over; it is never carried forward to a
     | server it was not given for.
     |
+    | With no url, bd connect changes nothing and reports what this workspace is
+    | connected to: the url, the protocol, and for bdp the BDP version the
+    | service's discovery document names (or why it could not be fetched). A
+    | workspace with no sidecar is reported as not connected, with the local
+    | backend it selects.
+    |
     | --protocol picks the wire, and is recorded in the sidecar: v0 (the default)
     | dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
     | a BDP service in front of bd serve (the handshake included). Changing the
@@ -1238,6 +1244,8 @@ bd connect
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
     |   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+    |   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
+    |   bd connect                                               # show what this workspace is connected to
     |   bd connect --clear                                       # forget the server, restoring the previous backend
     |
   flag --allow-plaintext type=bool default="false" usage="allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server"

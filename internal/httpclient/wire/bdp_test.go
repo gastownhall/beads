@@ -431,3 +431,28 @@ func readPathsGo() (string, error) {
 	b, err := os.ReadFile("paths.go")
 	return string(b), err
 }
+
+func TestBDPDiscover(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":"0.2.3","base":"http://x","links":{"serviceDesc":"/bdp/openapi"}}`)
+	})
+	sd, err := c.Discover(context.Background())
+	if err != nil || sd.Version != "0.2.3" {
+		t.Fatalf("Discover: %v %+v", err, sd)
+	}
+	if got := rec.at(t, 0); got.method != http.MethodGet || got.path != "/" {
+		t.Fatalf("sent %s %s, want GET /", got.method, got.path)
+	}
+
+	noVersion, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"links":{}}`)
+	})
+	if _, err := noVersion.Discover(context.Background()); err == nil {
+		t.Fatal("a discovery document with no version was accepted")
+	}
+	v0, _ := newTestClient(t, Options{}, nil, func(http.ResponseWriter, *http.Request) {})
+	if _, err := v0.Discover(context.Background()); err == nil {
+		t.Fatal("a v0 client discovered")
+	}
+}

@@ -156,3 +156,41 @@ func (c *Client) bdpRoundTrip(ctx context.Context, cr Request, u *url.URL, body 
 	}
 	return replyToV0(cr.Op, res)
 }
+
+// ServiceDescriptor is the part of a BDP discovery signpost
+// (core.lumen#ServiceDescriptor, `GET /` on the service base) this client
+// reads.
+type ServiceDescriptor struct {
+	// Version is the BDP protocol version the service speaks, a full SemVer.
+	Version string `json:"version"`
+}
+
+// Discover reads the BDP discovery signpost at the client's base URL. It is
+// meaningful only for a ProtocolBDP client, and refuses on any other.
+func (c *Client) Discover(ctx context.Context) (*ServiceDescriptor, error) {
+	const op = "bdpDiscovery"
+	if c.protocol != ProtocolBDP {
+		return nil, fmt.Errorf("%s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
+	}
+	var dr Request
+	dr.Op, dr.Method, dr.Path = op, http.MethodGet, "/"
+	u, err := c.resolve(dr.Path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	res, err := c.roundTrip(ctx, dr, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.status < 200 || res.status >= 300 {
+		return nil, mapProblem(c.target(dr), res.status, res.header, res.body, c.maxRetry)
+	}
+	var sd ServiceDescriptor
+	if err := json.Unmarshal(res.body, &sd); err != nil {
+		return nil, fmt.Errorf("%s: decoding the discovery document from %s: %w", op, c.base.Redacted(), err)
+	}
+	if sd.Version == "" {
+		return nil, fmt.Errorf("%s: the discovery document from %s names no version", op, c.base.Redacted())
+	}
+	return &sd, nil
+}

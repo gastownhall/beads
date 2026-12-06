@@ -60,6 +60,12 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
+With no url, bd connect changes nothing and reports what this workspace is
+connected to: the url, the protocol, and for bdp the BDP version the
+service's discovery document names (or why it could not be fetched). A
+workspace with no sidecar is reported as not connected, with the local
+backend it selects.
+
 --protocol picks the wire, and is recorded in the sidecar: v0 (the default)
 dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
 a BDP service in front of bd serve (the handshake included). Changing the
@@ -69,6 +75,8 @@ Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
+  bd connect                                               # show what this workspace is connected to
   bd connect --clear                                       # forget the server, restoring the previous backend
 `,
 	Args:          cobra.MaximumNArgs(1),
@@ -164,8 +172,11 @@ Examples:
 			return nil
 		}
 
+		if len(args) == 0 {
+			return reportConnectTarget(beadsDir, cmd.Flags().Changed("protocol"))
+		}
 		if len(args) != 1 {
-			return HandleError("connect requires a <url> argument (or --clear)")
+			return HandleError("connect takes at most one <url> argument")
 		}
 		rawURL := args[0]
 
@@ -333,6 +344,7 @@ Examples:
 			return HandleError("%v", err)
 		}
 
+		bdp := discoverBDP(ctx, target, dialOpts)
 		if jsonOutput {
 			out := map[string]any{
 				"url":           redactedURL,
@@ -343,21 +355,15 @@ Examples:
 				"ca_file":       caFile,
 				"capabilities":  snapshot.Capabilities,
 			}
-			// Only a connect that named its protocol reports it, so a connect
-			// without --protocol prints what it always did.
-			if cmd.Flags().Changed("protocol") {
-				out["protocol"] = string(protocol)
-			}
+			bdp.addJSON(out)
 			return outputJSON(out)
 		}
 		fmt.Printf("Connected %s to %s\n", beadsDir, redactedURL)
+		bdp.print()
 		fmt.Printf("  project:        %s\n", target.ExpectProjectID)
 		fmt.Printf("  bd serve:       %s (api %s, wire revision %d)\n", snapshot.BdVersion, snapshot.ApiVersion, snapshot.WireRevision)
 		if caFile != "" {
 			fmt.Printf("  ca_file:        %s\n", caFile)
-		}
-		if protocol == wire.ProtocolBDP {
-			fmt.Printf("  protocol:       %s\n", protocol)
 		}
 		return nil
 	},
@@ -371,4 +377,111 @@ func init() {
 	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "v0", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
 	rootCmd.AddCommand(connectCmd)
+}
+
+// connectProtocolReport is what `bd connect` says about the wire a workspace
+// speaks: the protocol, and for bdp the version the service's discovery
+// document names, or why it could not be read.
+type connectProtocolReport struct {
+	protocol   wire.Protocol
+	bdpVersion string
+	bdpErr     error
+}
+
+// discoverBDP reports target's protocol, reading the BDP discovery document
+// when the protocol is bdp. A discovery that fails is reported, never fatal:
+// the recorded url and protocol are still worth saying.
+func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions) connectProtocolReport {
+	p, err := wire.ParseProtocol(target.Protocol)
+	if err != nil {
+		return connectProtocolReport{protocol: wire.Protocol(target.Protocol), bdpErr: err}
+	}
+	r := connectProtocolReport{protocol: p}
+	if p != wire.ProtocolBDP {
+		return r
+	}
+	conn, err := httpclient.Dial(target, opts)
+	if err != nil {
+		r.bdpErr = err
+		return r
+	}
+	sd, err := conn.Discover(ctx)
+	if err != nil {
+		r.bdpErr = err
+		return r
+	}
+	r.bdpVersion = sd.Version
+	return r
+}
+
+func (r connectProtocolReport) addJSON(out map[string]any) {
+	out["protocol"] = string(r.protocol)
+	if r.protocol != wire.ProtocolBDP {
+		return
+	}
+	out["bdp_version"] = r.bdpVersion
+	if r.bdpErr != nil {
+		out["bdp_version_error"] = r.bdpErr.Error()
+	}
+}
+
+func (r connectProtocolReport) print() {
+	fmt.Printf("  protocol:       %s\n", r.protocol)
+	if r.protocol != wire.ProtocolBDP {
+		return
+	}
+	if r.bdpErr != nil {
+		fmt.Printf("  bdp version:    (could not fetch: %v)\n", r.bdpErr)
+		return
+	}
+	fmt.Printf("  bdp version:    %s\n", r.bdpVersion)
+}
+
+// reportConnectTarget is `bd connect` with no url: say what this workspace is
+// pointed at, without changing anything. A workspace with no sidecar is not
+// connected, and the report names the backend metadata.json selects instead.
+func reportConnectTarget(beadsDir string, protocolGiven bool) error {
+	if protocolGiven {
+		return HandleError("--protocol needs a <url>: run `bd connect <url> --protocol <v0|bdp>`")
+	}
+	target, err := httpclient.LoadTarget(beadsDir)
+	if errors.Is(err, httpclient.ErrNotConnected) {
+		backend := ""
+		if cfg, cfgErr := configfile.Load(beadsDir); cfgErr == nil && cfg != nil {
+			backend = cfg.GetBackend()
+		}
+		if jsonOutput {
+			return outputJSON(map[string]any{"connected": false, "beads_dir": beadsDir, "backend": backend})
+		}
+		if backend == "" {
+			fmt.Printf("%s is not connected to a server, and selects no backend.\n", beadsDir)
+		} else {
+			fmt.Printf("%s is not connected to a server; it uses the local %s backend.\n", beadsDir, backend)
+		}
+		return nil
+	}
+	if err != nil {
+		return HandleError("reading %s: %v", httpclient.TargetFileName, err)
+	}
+	report := discoverBDP(context.Background(), target, httpclient.DialOptions{
+		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
+	})
+	if jsonOutput {
+		out := map[string]any{
+			"connected":  true,
+			"beads_dir":  beadsDir,
+			"url":        target.String(),
+			"project_id": target.ExpectProjectID,
+			"ca_file":    target.CAFile,
+		}
+		report.addJSON(out)
+		return outputJSON(out)
+	}
+	fmt.Printf("%s is connected to %s\n", beadsDir, target.String())
+	report.print()
+	fmt.Printf("  project:        %s\n", target.ExpectProjectID)
+	if target.CAFile != "" {
+		fmt.Printf("  ca_file:        %s\n", target.CAFile)
+	}
+	return nil
 }
