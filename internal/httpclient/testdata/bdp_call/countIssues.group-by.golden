@@ -1,0 +1,22 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: countIssues
+POST /v0/countIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "group_by",
+      "value": "status"
+    },
+    {
+      "name": "status",
+      "value": "open"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

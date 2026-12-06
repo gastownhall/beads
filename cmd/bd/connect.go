@@ -12,6 +12,7 @@ import (
 	bdhttp "github.com/steveyegge/beads/backend/http"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 )
 
@@ -27,6 +28,7 @@ var (
 	connectForce           bool
 	connectAllowPlaintext  bool
 	connectClear           bool
+	connectProtocol        string
 )
 
 var connectCmd = &cobra.Command{
@@ -57,6 +59,11 @@ on every later command too, not only this one, without re-passing the flag
 or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
+
+--protocol picks the wire, and is recorded in the sidecar: v0 (the default)
+dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
+a BDP service in front of bd serve (the handshake included). Changing the
+protocol on the same url keeps the project pin.
 
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
@@ -260,7 +267,14 @@ Examples:
 			}
 		}
 
+		protocol, err := wire.ParseProtocol(connectProtocol)
+		if err != nil {
+			return HandleError("--protocol: %v", err)
+		}
 		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile, AllowInsecureCredential: connectAllowPlaintext}
+		if protocol == wire.ProtocolBDP {
+			target.Protocol = string(protocol)
+		}
 
 		ctx := context.Background()
 		snapshot, err := httpclient.Handshake(ctx, target, dialOpts)
@@ -320,7 +334,7 @@ Examples:
 		}
 
 		if jsonOutput {
-			return outputJSON(map[string]any{
+			out := map[string]any{
 				"url":           redactedURL,
 				"project_id":    target.ExpectProjectID,
 				"bd_version":    snapshot.BdVersion,
@@ -328,13 +342,22 @@ Examples:
 				"wire_revision": snapshot.WireRevision,
 				"ca_file":       caFile,
 				"capabilities":  snapshot.Capabilities,
-			})
+			}
+			// Only a connect that named its protocol reports it, so a connect
+			// without --protocol prints what it always did.
+			if cmd.Flags().Changed("protocol") {
+				out["protocol"] = string(protocol)
+			}
+			return outputJSON(out)
 		}
 		fmt.Printf("Connected %s to %s\n", beadsDir, redactedURL)
 		fmt.Printf("  project:        %s\n", target.ExpectProjectID)
 		fmt.Printf("  bd serve:       %s (api %s, wire revision %d)\n", snapshot.BdVersion, snapshot.ApiVersion, snapshot.WireRevision)
 		if caFile != "" {
 			fmt.Printf("  ca_file:        %s\n", caFile)
+		}
+		if protocol == wire.ProtocolBDP {
+			fmt.Printf("  protocol:       %s\n", protocol)
 		}
 		return nil
 	},
@@ -345,6 +368,7 @@ func init() {
 	connectCmd.Flags().StringVar(&connectCAFile, "ca-file", "", "trust ONLY this PEM file for this server (resolved and recorded as an absolute path)")
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
+	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "v0", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
 	rootCmd.AddCommand(connectCmd)
 }

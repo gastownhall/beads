@@ -23,6 +23,11 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
+--protocol picks the wire, and is recorded in the sidecar: v0 (the default)
+dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
+a BDP service in front of bd serve (the handshake included). Changing the
+protocol on the same url keeps the project pin.
+
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
@@ -40,6 +45,7 @@ Flags:
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
+      --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call) (default "v0")
 
 Global Flags:
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)

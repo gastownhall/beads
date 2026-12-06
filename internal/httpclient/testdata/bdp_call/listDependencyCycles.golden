@@ -1,0 +1,13 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: listDependencyCycles
+POST /v0/listDependencyCycles/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}

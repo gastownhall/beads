@@ -1229,6 +1229,11 @@ bd connect
     | DIFFERENT url starts that grant over; it is never carried forward to a
     | server it was not given for.
     |
+    | --protocol picks the wire, and is recorded in the sidecar: v0 (the default)
+    | dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
+    | a BDP service in front of bd serve (the handshake included). Changing the
+    | protocol on the same url keeps the project pin.
+    |
     | Examples:
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
@@ -1240,6 +1245,7 @@ bd connect
   flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
+  flag --protocol type=string default="v0" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)"
 
 bd context
   use: "context"

@@ -1,0 +1,11 @@
+=== call 1 of 1: getIssue
+POST /v0/getIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "id",
+      "value": "bd:1/x y"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

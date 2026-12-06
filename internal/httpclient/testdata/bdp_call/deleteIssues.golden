@@ -1,0 +1,36 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: deleteIssues
+POST /v0/deleteIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "cascade",
+      "value": false
+    },
+    {
+      "name": "dry_run",
+      "value": true
+    },
+    {
+      "name": "force",
+      "value": false
+    },
+    {
+      "name": "ids",
+      "value": [
+        "bd-1"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

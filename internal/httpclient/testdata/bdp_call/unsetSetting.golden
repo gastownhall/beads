@@ -1,0 +1,18 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: unsetSetting
+POST /v0/unsetSetting/-/call
+{
+  "arguments": [
+    {
+      "name": "key",
+      "value": "golden.key"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

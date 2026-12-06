@@ -1,0 +1,6 @@
+=== call 1 of 1: health
+POST /v0/health/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}

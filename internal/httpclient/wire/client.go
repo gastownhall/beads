@@ -120,6 +120,9 @@ type Options struct {
 	// OnStallRetry, when set, is told about every such retry. The process-wide
 	// count is StallRetryCount either way.
 	OnStallRetry func(StallRetry)
+	// Protocol selects the wire: "" or ProtocolV0 dials the v0 routes,
+	// ProtocolBDP sends every operation as a BDP call (bdp_dispatch.go).
+	Protocol Protocol
 }
 
 // Client is one workspace's connection to one bd serve.
@@ -144,6 +147,9 @@ type Client struct {
 	// single-row or settings read from the response already received
 	// (read_memo.go). Nil is off, the default.
 	memo *readMemo
+
+	// protocol is Options.Protocol, validated; "" is ProtocolV0.
+	protocol Protocol
 }
 
 // New builds a client for base.
@@ -180,6 +186,13 @@ func New(base *url.URL, creds CredentialProvider, opts Options) (*Client, error)
 		maxRetry:  opts.MaxRetryAfter,
 		expectID:  opts.ExpectProjectID,
 		onStall:   opts.OnStallRetry,
+	}
+	if opts.Protocol != "" {
+		p, err := ParseProtocol(string(opts.Protocol))
+		if err != nil {
+			return nil, err
+		}
+		c.protocol = p
 	}
 	switch {
 	case opts.ResponseHeaderTimeout == 0:
@@ -314,6 +327,9 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if c.protocol == ProtocolBDP {
+		return c.doBDP(ctx, r, out)
+	}
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -656,9 +672,15 @@ func (c *Client) stampRequest(ctx context.Context, op string, req *http.Request)
 	// whose min_client_wire_revision has moved past what this build speaks
 	// refuses with the typed wire_revision_unsupported problem rather than
 	// silently answering a body this client has already said it cannot decode.
-	req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
-	if c.expectID != "" {
-		req.Header.Set(ProjectIDHeader, c.expectID)
+	//
+	// Over the bdp protocol neither bd header is sent: a BDP call carries no
+	// bd wire vocabulary, and the project pin is still checked against
+	// getContext's answer at handshake.
+	if c.protocol != ProtocolBDP {
+		req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
+		if c.expectID != "" {
+			req.Header.Set(ProjectIDHeader, c.expectID)
+		}
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {

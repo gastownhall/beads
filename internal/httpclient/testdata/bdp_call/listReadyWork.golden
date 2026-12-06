@@ -1,0 +1,34 @@
+=== call 1 of 1: listReadyWork
+POST /v0/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "assignee",
+      "value": "alice"
+    },
+    {
+      "name": "label",
+      "value": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "name": "limit",
+      "value": "5"
+    },
+    {
+      "name": "priority",
+      "value": "1"
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    },
+    {
+      "name": "type",
+      "value": "bug"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
