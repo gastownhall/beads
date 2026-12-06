@@ -481,7 +481,7 @@ func (r connectProtocolReport) print() {
 		fmt.Printf("  bdp version:    %s\n", r.bdpVersion)
 	}
 	if r.v0NotOffered {
-		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; `bd call` is coming)\n")
+		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; use `bd call <operation>`)\n")
 	} else {
 		fmt.Printf("  v0 operations:  offered\n")
 	}

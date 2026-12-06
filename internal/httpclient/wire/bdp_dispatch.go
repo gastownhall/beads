@@ -272,7 +272,7 @@ type V0NotOfferedError struct {
 }
 
 func (e *V0NotOfferedError) Error() string {
-	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations (it has no %s), so bd's issue commands cannot run against it; `bd call` (coming) reaches its own operations",
+	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations (it has no %s), so bd's issue commands cannot run against it; use `bd call <operation>` to reach its own operations",
 		e.ServerURL, CallPath(e.Op))
 }
 

@@ -602,6 +602,48 @@ bd branch
     |   bd branch                    # List all branches
     |   bd branch feature-xyz        # Create a new branch named feature-xyz
 
+bd call
+  use: "call <operation> [--arguments '<json object>'] [--arg name=value ...]"
+  short: "Call any operation of the BDP service this workspace is connected to"
+  group: "advanced"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Call one operation of the BDP service this workspace is connected to
+    | (bd connect <url> --protocol bdp), by its operation path, and print the
+    | outcome.
+    |
+    | The operation path may be given with or without a leading "/":
+    | sys/stdlib/reflect and /sys/stdlib/reflect are the same operation. bd knows
+    | nothing about the operation; it sends the arguments you give and prints what
+    | the service answers.
+    |
+    | Arguments:
+    |   --arguments '<json object>'  each member becomes one argument, its value
+    |                                sent as the JSON it is
+    |   --arg name=value             one argument whose value is the string after
+    |                                the first "="; repeatable
+    |
+    | Both can be given; an --arg replaces an --arguments member of the same name.
+    |
+    | The outcome is printed as BDP Core encodes it: {"kind": "success", "value":
+    | ...}, {"kind": "failure", "error": ...}, {"kind": "fault", "problem": ...} or
+    | {"kind": "canceled", "reason": ...}. A call the service refused before running
+    | it (bad arguments, no credential, no such operation) has no outcome: bd prints
+    | {"problem": ...} and names the problem on stderr.
+    |
+    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
+    | no such operation or does not take calls; 1 bd could not make the call.
+    |
+    | Examples:
+    |   bd call sys/stdlib/reflect --arguments '{"member-type":"operation"}'
+    |   bd call v0/getIssue --arguments '{"id":"bd-a1b"}'
+    |   bd call /v0/getIssue --arg id=bd-a1b
+    |
+  flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
+  flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+
 bd children
   use: "children <parent-id>"
   short: "List child beads of a parent"

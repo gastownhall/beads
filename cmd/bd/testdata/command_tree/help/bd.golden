@@ -112,6 +112,7 @@ Maintenance:
 
 Integrations & Advanced:
   admin             Administrative commands for database maintenance
+  call              Call any operation of the BDP service this workspace is connected to
   jira              Jira integration commands
   linear            Linear integration commands
   repo              Manage multiple repository configuration

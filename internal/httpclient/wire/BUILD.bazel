@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bdp_call.go",
         "bdp_dispatch.go",
+        "bdp_generic_call.go",
         "bdp_reply.go",
         "bdp_spec.go",
         "client.go",
@@ -35,6 +36,7 @@ go_library(
 go_test(
     name = "wire_test",
     srcs = [
+        "bdp_generic_call_test.go",
         "bdp_test.go",
         "client_test.go",
         "credential_source_test.go",
