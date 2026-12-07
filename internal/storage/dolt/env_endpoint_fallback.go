@@ -122,13 +122,13 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	retry.DisableAutoStart = true
 	retryStore, retryErr := guardedOpen(ctx, &retry, open)
 	if retryErr != nil {
-		var retryMismatch *projectIdentityMismatch
-		if errors.As(retryErr, &retryMismatch) {
-			// The declared endpoint serves another project too: the original
-			// refusal, naming the endpoint the environment picked, stands.
-			return nil, err
-		}
-		return nil, retryErr
+		// The declared endpoint did not answer with this project's store —
+		// unreachable, missing, another project's, or a schema bd cannot
+		// open. Whichever it is, the question the user asked was about the
+		// endpoint the environment picked, so the original refusal, byte
+		// for byte, is the answer; the declared endpoint's error stays an
+		// implementation detail of the fallback attempt.
+		return nil, err
 	}
 	printEnvEndpointFallbackNote(cfg, &retry)
 	adoptDeclaredEndpoint(cfg, &retry)

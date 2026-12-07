@@ -215,6 +215,49 @@ func TestOpenWithEnvEndpointFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("failed alternate attempt returns the original refusal unchanged", func(t *testing.T) {
+		for name, retryErr := range map[string]error{
+			"declared endpoint serves another project": mismatchFor("11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333", "beads_project"),
+			"declared endpoint unreachable":            fmt.Errorf("dial tcp 127.0.0.1:43211: connect: connection refused"),
+			"declared database missing":                fmt.Errorf("database not found: beads_project"),
+			"schema-like failure":                      fmt.Errorf("opening store: schema mismatch: store schema v31 is older than required v32; run 'bd migrate'"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				beadsDir := t.TempDir()
+				saveMetadata(t, beadsDir, &configfile.Config{
+					ProjectID:      "11111111-1111-1111-1111-111111111111",
+					DoltServerHost: "127.0.0.1",
+					DoltServerPort: envFallbackDeclaredPort,
+				})
+				cfg := envFallbackBaseCfg(beadsDir)
+
+				first := mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project")
+				opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+					func(*Config) (*DoltStore, error) { return nil, first },
+					func(*Config) (*DoltStore, error) { return nil, retryErr },
+				}}
+
+				var got error
+				stderr := captureStderr(t, func() {
+					_, got = openWithEnvEndpointFallback(context.Background(), cfg, opener.open)
+				})
+
+				if len(opener.calls) != 2 {
+					t.Fatalf("opener called %d times, want 2 (env endpoint, then declared endpoint)", len(opener.calls))
+				}
+				if got != first {
+					t.Fatalf("returned error is not the exact original refusal:\ngot:  %v\nwant: %v", got, first)
+				}
+				if strings.Contains(stderr, "Note:") {
+					t.Errorf("a failed alternate attempt printed a success note:\n%s", stderr)
+				}
+				if cfg.ServerPort != envFallbackEnvPort {
+					t.Errorf("caller config now names port %d; a failed attempt must not adopt the declared endpoint", cfg.ServerPort)
+				}
+			})
+		}
+	})
+
 	t.Run("bare declared port uses the loopback host", func(t *testing.T) {
 		beadsDir := t.TempDir()
 		writeProjectYAML(t, beadsDir, fmt.Sprintf("port: %d", envFallbackDeclaredPort))
