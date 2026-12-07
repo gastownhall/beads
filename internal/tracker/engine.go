@@ -281,8 +281,8 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		if err := e.Store.SetLocalMetadata(ctx, prefix+".last_sync", lastSync); err != nil {
 			e.warn("Failed to update last_sync: %v", err)
 		}
-		// A selective pull or a push didn't fetch the whole window.
-		if opts.Pull && len(opts.IssueIDs) == 0 {
+		// Only an unfiltered pull saw the whole window ("all" filters nothing).
+		if opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all") {
 			fullPull = lastSync
 		}
 		if fullPull != "" {
@@ -743,7 +743,7 @@ func (e *Engine) fetchFloor(since time.Time) time.Time {
 // existing sends (PushHooks.PushFieldsEqual), or is older than existing. A
 // tracker that matches Since coarsely returns rows before the window when the
 // widened Since falls in the previous minute or day: Azure DevOps returns the
-// whole previous UTC day for a last_sync in a day's first five minutes.
+// whole previous UTC day for a cursor in a day's first five minutes.
 // ContentEqual never decides it: a push-side hook may skip by timestamp
 // (GitLab's does), which would drop every remote edit in the window.
 func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync, since *time.Time) bool {
