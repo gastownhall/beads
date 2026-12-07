@@ -10,13 +10,13 @@
 # PRs that change this file conflict on it. Resolve that by taking
 # main's bdp.pin and rerunning the script; never merge it by hand.
 repository https://github.com/gastownhall/bdp
-tag spec/sprint1-20261109
-tag-object c5ecd9add25ed7489ed3a45e7982be029695589d
-commit 286648546c8439e97631ea05a3748ee695358fbe
-spec-revision 3291f58e23f5398733b3991d0c2629a371382e72
-spec-revision-rule git log -1 --format=%H <commit> -- specs/profiles/core/core.md specs/profiles/write/write.md specs/profiles/types/types.md specs/profiles/events/events.md (bdp scripts/canonical-spec-revision.mjs; not --first-parent)
-lock a87eb934f705790451d1bec32041251d10e934dff4aaa58d6cc9bbd302a7dcd9
+tag bdp-core-0.2.3-rc3.1
+tag-object b915a641ac37545deda3e29c9ee0e90632ce67ee
+commit 3d9070ce719cd33b03f446bfb0e99528059d73af
+spec-revision 5be1b20f9d2cc8429e2eaaa9d330a9604970f6c6
+spec-revision-rule git log -1 --format=%H <commit> -- specs/src/core/core.lumen specs/src/bdp.md (bdp scripts/canonical-spec-revision.mjs; not --first-parent)
+lock 96137675a5042a0fabf12c2d7298f24cf3ed8733aa3be4a4bb3b7fecb57f1f2d
 file 1bc5a9f778e62e7383078d5588aed7296f6e266934de1cb9bff35fc9ee240816 1070 e47e3a488a78d44134ef3fe82d136d68a2cb3d45 LICENSE
-file 3bef1fb14bae15ec94307c09bd03c794a92fbfbc93fc6479c808a38e51655b65 8982 f325b56ed8419189ca3d6a841ec3b8680e22014b packages/conformance/catalog/current/callables-v1.json
-file 63e884c8e4a646a95f58de9795e7d80339025ca4dbefe7a1f5a15e512f5bdcd5 8812 e866414134cec3e44448d29b0a607f364ff9d822 packages/conformance/catalog/current/issue-package-v1.json
-file 0393066b8caef4fcae70a8a5623d11f6d853aed5dad630438fb7447326109d08 247459 1adb96ff54b17a64f737ce36b651e4e8486fbccf specs/profiles/core/bdp-v0.1.schema.json
+file 375784920fd014a245cac9f11b7367563fde8a6abfc3cbb9d07bbe29d3d02658 110359 dac47ce250d2adc8f9a7dd63a6ece260028fea2a specs/generated/openapi/core.openapi.json
+file 863c49da1420771850af1583933b0daa2832dc4fa87a0e5856eaa8aa482cc01b 75289 c41197161d7e791c0477a022a453aed114818327 specs/generated/schema/core.schema.json
+file 757392ecdf72aba63e40627f0a2de2640a775496da15806254e51011d1339892 206956 f436fe77da55673aca5ffedecaea791bda597ba0 specs/src/core/core.lumen

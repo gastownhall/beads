@@ -1,0 +1,3584 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "BDP Core",
+    "version": "0.2.3",
+    "description": "Generated from specs/src/core/core.lumen (Appendix C lowering)."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "paths": {
+    "/{id}": {
+      "get": {
+        "operationId": "get",
+        "summary": "Safe point read — resolve a `ref<T>` to the current representation `rep<T>`, or a pinned revision when the ref pins `rev",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Rev"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "omit",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "select",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/selector"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectedResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "put",
+        "summary": "Upsert / remember — idempotent full-state write",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Rev"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "precondition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patch",
+        "summary": "JSON Patch over the resource representation, ROOT-addressed (`/body/…`, `/metadata/…`, `/type`, `/authority`)",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Rev"
+            }
+          },
+          {
+            "name": "precondition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json-patch+json": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete",
+        "summary": "Retire a Resource, minting a final (tombstone) revision",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Rev"
+            }
+          },
+          {
+            "name": "precondition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          },
+          {
+            "name": "cascade",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{channel}": {
+      "get": {
+        "operationId": "pull",
+        "summary": "Read a Channel — the changefeed (well-known `/sys/changes`) or a declared stream — as a `source<T>` (a LIVE feed) of its",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Cursor"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Ordinal"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "format",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Transport"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success"
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "push",
+        "summary": "Append one or more events to a Channel",
+        "tags": [
+          "Core"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/jsonl": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{opPath}/-/call": {
+      "post": {
+        "operationId": "call",
+        "summary": "Invoke an Operation",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "sync ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reply"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "sync ok, mints a resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reply"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "declared failure — branch on the arm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reply"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "async — result at Location",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsyncResult"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{asyncResultId}/-/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "summary": "Kill -9 on a running AsyncResult — writes `reply.outcome = canceled`",
+        "tags": [
+          "Core"
+        ],
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceRef"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/-/create": {
+      "post": {
+        "operationId": "create",
+        "summary": "Admit a new Bead at `POST /-/create` (under the action fence; the bare root `GET /` is the ServiceDescriptor)",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/IdempotencyKey"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "success",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/-/list": {
+      "get": {
+        "operationId": "list",
+        "summary": "A collection of current resources in a scope, as a snapshot<Resource> (a FINITE cut)",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "where",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "omit",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "select",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/selector"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {}
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "format",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Transport"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourcePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{id}/-/revisions": {
+      "get": {
+        "operationId": "revisions",
+        "summary": "The history of one resource — id-targeted like `get`, list-shaped like `list`",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "select",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/selector"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "format",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Transport"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourcePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/-/export": {
+      "get": {
+        "operationId": "export",
+        "summary": "Bulk read of a scope — a `jsonl` BACKUP STREAM (`ExportBegin`, one resource line each, `ExportEnd`); `export` is the one",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "where",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          },
+          {
+            "name": "select",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/selector"
+            }
+          },
+          {
+            "name": "revisions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "format",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Transport"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "success"
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/-/import": {
+      "post": {
+        "operationId": "import",
+        "summary": "The bulk write path — put/create under If-Match with id remap; a history file is replayed in commit order to rebuild the",
+        "tags": [
+          "Core"
+        ],
+        "parameters": [
+          {
+            "name": "importId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ImportId"
+            }
+          },
+          {
+            "name": "fromOrdinal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Ordinal"
+            }
+          },
+          {
+            "name": "dedup",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "allowStale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "idRoot",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/jsonl": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportAck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "problem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BdpScope": {
+        "description": "The URL of a BDP scope (a store).",
+        "$ref": "#/components/schemas/AbsoluteUri"
+      },
+      "Scope": {
+        "description": "The decoder ring for every id — the namespace an `id` resolves in, and so how to read the `id`. The one place the three readings are defined; everything that carries an id is read through this.",
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "$ref": "#/components/schemas/BdpScope"
+          },
+          {
+            "const": "uri"
+          }
+        ]
+      },
+      "Rev": {
+        "description": "A resource-version token — opaque by definition; compared for exact equality only, never inspected.",
+        "type": "string"
+      },
+      "RevResult": {
+        "description": "The wire body of a bare-`Rev` return (a `-> Rev` callable such as `removeDependency`) — a minimal self-describing object `{ \"rev\": <Rev> }`, never a raw JSON string; the `ETag` header mirrors it. `delete` does NOT use this shape: it returns the richer [[core.lumen#DeleteResult]], a superset of `{ rev }`, because a delete may retire more than its target (a cascade) and a `dryRun` delete mints no `rev` at all.",
+        "type": "object",
+        "properties": {
+          "rev": {
+            "$ref": "#/components/schemas/Rev"
+          }
+        },
+        "required": [
+          "rev"
+        ],
+        "additionalProperties": false
+      },
+      "DeleteResult": {
+        "description": "The wire body of [[core.lumen#delete]] — a SUPERSET of [[core.lumen#RevResult]]. It carries the target's tombstone `rev` AND reports any cascade, so a client written to `{ rev }` still finds `rev` on an ordinary delete. `rev` is the minted tombstone and the `ETag` header mirrors it; it is ABSENT under `dryRun`, which mints nothing. `cascaded` lists the `cascade`-typed structural dependents the delete reaped (transitively), or — under `dryRun` — would reap; it is empty when the delete touched only its target.",
+        "type": "object",
+        "properties": {
+          "rev": {
+            "$ref": "#/components/schemas/Rev"
+          },
+          "cascaded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceRef"
+            }
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cascaded",
+          "dryRun"
+        ],
+        "additionalProperties": false
+      },
+      "Digest": {
+        "description": "A content-addressed rev (sha256 / commit) — a Rev that is a digest.",
+        "$ref": "#/components/schemas/Rev"
+      },
+      "ResourceId": {
+        "description": "The identity of a resource — a scope, an id within it, and an optional revision. The wire URL is the projection (scope URL ⊕ id).",
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "id": {
+            "type": "string"
+          },
+          "rev": {
+            "$ref": "#/components/schemas/Rev"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "ResourceRef": {
+        "description": "A reference to a resource is just its id.",
+        "$ref": "#/components/schemas/ResourceId"
+      },
+      "ref": {
+        "description": "A typed (phantom) reference — the by-reference form. `T` is the referenced resource's BODY type; it is checker-only and erases on the wire (a `ref` is a `ResourceId`).",
+        "$ref": "#/components/schemas/ResourceRef"
+      },
+      "pinned": {
+        "description": "A reference pinned to one exact revision (`rev` present).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ref"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rev": {
+                "$ref": "#/components/schemas/Rev"
+              }
+            },
+            "required": [
+              "rev"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "unpinned": {
+        "description": "An unpinned reference (`rev` absent) — floats to the current revision.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ref"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rev": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "rev"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "rep": {
+        "description": "The representation of a versioned resource — the protocol envelope around a typed `body: T`. The by-value form a read returns; `ref<T>` is the by-reference form. `Resource` is `rep<any>`, an untyped representation.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/Authority"
+          },
+          "type": {
+            "$ref": "#/components/schemas/PathString"
+          },
+          "body": {},
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "storageClass": {
+            "$ref": "#/components/schemas/StorageClass"
+          },
+          "retired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "Resource": {
+        "description": "An untyped representation — `rep<any>`. Used where the body type is unknown or open (a mixed listing, a generic read).",
+        "$ref": "#/components/schemas/rep"
+      },
+      "ProjectedResource": {
+        "description": "A possibly-projected representation — the read envelope whose payload MAY be omitted by a `selector`. A projection ([[core.lumen#selector]]) never drops `id` or `type`, so those are unconditional; `body` and every other envelope member MAY be absent. An UNPROJECTED read carries the full `body` (and is a [[core.lumen#rep]] / [[core.lumen#Resource]], which validates as a `ProjectedResource`); an ids-only or metadata-only projection — expressly contemplated by [[core.lumen#revisions]] — omits `body`. Projection-capable reads (`get` under a `selector`, and the items of projected `list` / `revisions`) declare THIS shape, so a valid projected response is in-schema.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/Authority"
+          },
+          "type": {
+            "$ref": "#/components/schemas/PathString"
+          },
+          "body": {},
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "storageClass": {
+            "$ref": "#/components/schemas/StorageClass"
+          },
+          "retired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "Bead": {
+        "description": "A vacuous type marker — a body type tagged `is Bead` is a record authored under an authoritative body. It adds no members; it marks intention, lets a signature demand a bead (`ref<Bead>`), and carries the enforcement that a bead body is a record under such an authority. It is the implicit ROOT of a bead's type path and contributes NO path segment: `type Issue is Bead` ⇒ type `\"issue\"`.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "Content": {
+        "description": "A vacuous type marker — a body type tagged `is Content` is a registry-named (media-type) resource with an opaque body (bytes / text). The complement of `Bead`; a root marker, no path segment.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "PathString": {
+        "description": "A slash-delimited path — `\"issue/task\"` (a bead type) or `\"text/plain\"` (a content media type).",
+        "type": "string"
+      },
+      "Authority": {
+        "description": "The reference and/or identifier of the authoritative body that defines and specifies this type (a bead's defining document, or a registry like IANA for content). A `ResourceRef`, silent as to whether it is a bdp reference or a plain URL; either serves.",
+        "$ref": "#/components/schemas/ResourceRef"
+      },
+      "Metadata": {
+        "description": "Opaque, open per-resource (or per-call) sidecar — data the protocol does not interpret.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "Provenance": {
+        "description": "Who took part in the change that made a revision, how the Resource's present period began, and when. `previousRevision` is the before-image pointer — the basis for compensation — and rides in the post-image, so a ChangeEvent carries it for free.",
+        "type": "object",
+        "properties": {
+          "principals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Principal"
+            }
+          },
+          "inception": {
+            "enum": [
+              "create",
+              "import",
+              "unknown"
+            ]
+          },
+          "committedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "previousRevision": {
+            "$ref": "#/components/schemas/Rev"
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "required": [
+          "principals",
+          "inception",
+          "committedAt"
+        ],
+        "additionalProperties": false
+      },
+      "Principal": {
+        "description": "An identity that took part in a change — a person, agent or service account. A role grants no permission; authorization is a separate decision.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "basis": {
+            "$ref": "#/components/schemas/IdentityBasis"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          }
+        },
+        "required": [
+          "id",
+          "basis"
+        ],
+        "additionalProperties": false
+      },
+      "IdentityBasis": {
+        "description": "How a service established a principal's identity.",
+        "oneOf": [
+          {
+            "const": "writer-supplied"
+          },
+          {
+            "const": "channel-authenticated"
+          },
+          {
+            "const": "unknown"
+          },
+          {
+            "type": "string",
+            "not": {
+              "enum": [
+                "writer-supplied",
+                "channel-authenticated",
+                "unknown"
+              ]
+            }
+          }
+        ]
+      },
+      "CallerProvenance": {
+        "description": "The caller-suppliable part of provenance, sent on `call` ([[core.lumen#Request]]) — the principals the caller attests, a free-text message, and opaque metadata. The service-supplied fields of [[core.lumen#Provenance]] (`inception`, `committedAt`, `previousRevision`) are NEVER caller input and are absent here; the service composes the stored `Provenance` from this plus what it establishes.",
+        "type": "object",
+        "properties": {
+          "principals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CallerPrincipal"
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CallerPrincipal": {
+        "description": "The caller-suppliable subset of [[core.lumen#Principal]] — an attested identity with its optional label and roles. `basis` and the channel-auth `authority` are service-assigned, never caller input, so they are absent here.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "StorageClass": {
+        "description": "How a Resource is kept — whether it is persisted, not whether it is versioned (that is the scope's revision model). Durable is replicated and exported; ephemeral is local and never exported; intrinsic is computed by the service, not stored (capability beads are intrinsic).",
+        "enum": [
+          "durable",
+          "ephemeral",
+          "intrinsic"
+        ]
+      },
+      "Timestamp": {
+        "description": "RFC 3339 date-time; uppercase `T` and `Z`.",
+        "type": "string",
+        "format": "date-time"
+      },
+      "Duration": {
+        "description": "A time span (e.g. a gate timeout). Wire form (ISO-8601 duration vs native span) is a small open.",
+        "type": "string"
+      },
+      "AbsoluteUri": {
+        "description": "Any absolute URI — a Problem `type`, a Principal `id`; need not resolve. NOT a resource reference (those are `ref<T>`).",
+        "type": "string",
+        "format": "uri"
+      },
+      "AbsoluteHttpUrl": {
+        "description": "An absolute, dereferenceable http(s) URL — a `Location` response header, a service link, an export stream's scope URL. Distinct from `AbsoluteUri` (any absolute URI, which need not resolve and may be a non-HTTP ref): an `AbsoluteHttpUrl` is expected to resolve over HTTP.",
+        "type": "string",
+        "format": "uri"
+      },
+      "SemVer": {
+        "description": "A semantic-version string.",
+        "type": "string"
+      },
+      "integer": {
+        "description": "A whole number — JSON `number` restricted to an integer value. Distinct from `number` (which admits fractions) so a typed or generated client maps it to an integer type (e.g. i64); on the wire it is an integer-valued JSON number. Use `integer` for counts, bounds, positions and priorities; keep `number` for genuinely fractional values (a score, a ratio).",
+        "type": "integer"
+      },
+      "rel": {
+        "description": "The relationship construct and its declaration form. `rel<F, T>` is a `Bead` body type that carries `source` (type F, the owning endpoint that asserts the relationship) and `target` (type T), plus the relationship type's own properties; its resource is `rep<rel<F, T>>`. A relationship type is declared `type X is <modifiers> rel<F, T> { <edge-fields> }` — a nominal refinement whose trailing record extends the body; a bare `<modifiers> rel<F, T>` is the same shape without the nominal identity. The declared name is the body type; `ref<X>` references the relationship, `rep<X>` is its representation.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ResourceRef"
+              },
+              "target": {
+                "$ref": "#/components/schemas/ResourceRef"
+              }
+            },
+            "required": [
+              "source",
+              "target"
+            ],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "Alias": {
+        "description": "A named pointer — a second name for a resource. The alias's own id is the name, under the reserved `sys/aliases/` root; its `target` names the resource the name stands for.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "target": {
+                "$ref": "#/components/schemas/ResourceRef"
+              }
+            },
+            "required": [
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ParameterDeclaration": {
+        "description": "One parameter of an operation — its name, its type, and whether it is required. A default value is NOT a core concern; it is a CLI surface hint carried outside the protocol.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/BeadSchema"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "BeadSchema": {
+        "description": "A type written down as a value — the ref-preserving type representation. (A `schema` has no identity, so a type-as-value is a `schema`.)",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "of": {
+                "enum": [
+                  "string",
+                  "number",
+                  "bool",
+                  "bytes"
+                ]
+              },
+              "kind": {
+                "const": "scalar"
+              }
+            },
+            "required": [
+              "kind",
+              "of"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "value": {},
+              "kind": {
+                "const": "literal"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "base": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "refinement": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": true
+              },
+              "kind": {
+                "const": "nominal"
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "base"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "$ref": "#/components/schemas/BeadSchema"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "type",
+                    "required"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "open": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "record"
+              }
+            },
+            "required": [
+              "kind",
+              "fields",
+              "open"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "arms": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tag": {
+                      "type": "string"
+                    },
+                    "payload": {
+                      "$ref": "#/components/schemas/BeadSchema"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "kind": {
+                "const": "d-u"
+              }
+            },
+            "required": [
+              "kind",
+              "arms"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BeadSchema"
+                }
+              },
+              "kind": {
+                "const": "union"
+              }
+            },
+            "required": [
+              "kind",
+              "options"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "element": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "kind": {
+                "const": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "element"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "element": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "on": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LocalName"
+                }
+              },
+              "kind": {
+                "const": "set"
+              }
+            },
+            "required": [
+              "kind",
+              "element"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "to": {
+                "$ref": "#/components/schemas/TypeRef"
+              },
+              "kind": {
+                "const": "type-ref"
+              }
+            },
+            "required": [
+              "kind",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "json-schema"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "LocalName": {
+        "description": "A short identifier token for a view or a well-known name; leading letter.",
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+      },
+      "TypeRef": {
+        "description": "The immutable, portable, globally-unique identifier for a nominal type — the same two fields the envelope uses to name a resource's own type (`authority` + `type`), bundled into one value so a type-as-value ([[core.lumen#BeadSchema]]) can name a nominal type.",
+        "type": "object",
+        "properties": {
+          "authority": {
+            "$ref": "#/components/schemas/Authority"
+          },
+          "type": {
+            "$ref": "#/components/schemas/PathString"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "Channel": {
+        "description": "A channel-descriptor bead body — its two event schemas, direction, and delivery characteristics. Its resource is `rep<Channel>`.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "pushSchema": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "pullSchema": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "direction": {
+                "enum": [
+                  "source",
+                  "sink",
+                  "duplex"
+                ]
+              },
+              "retention": {
+                "$ref": "#/components/schemas/Retention"
+              },
+              "cardinality": {
+                "enum": [
+                  "single",
+                  "broadcast"
+                ]
+              }
+            },
+            "required": [
+              "direction",
+              "retention",
+              "cardinality"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Retention": {
+        "description": "How far back a cursor can resume; below the floor a cursor faults `cursor-expired` and the reader resyncs (list-bootstrap + follow from head).",
+        "oneOf": [
+          {
+            "const": "forever"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "by": {
+                "enum": [
+                  "time",
+                  "count",
+                  "size"
+                ]
+              },
+              "amount": {
+                "type": "integer"
+              },
+              "kind": {
+                "const": "window"
+              }
+            },
+            "required": [
+              "kind",
+              "by",
+              "amount"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "window": {
+                "$ref": "#/components/schemas/Retention"
+              },
+              "kind": {
+                "const": "compacted"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "Ordinal": {
+        "description": "An event's position in its stream; monotone within one Channel.",
+        "type": "integer"
+      },
+      "Cursor": {
+        "description": "Opaque, transport-independent resume token, bound to one stream and the selection it came from; refused elsewhere. Also the point an export is cut at.",
+        "type": "string"
+      },
+      "Transport": {
+        "description": "The transport encoding a caller selects (the `--format` arm): `page` (windowed JSON pages), `jsonl` (bulk JSON-lines), or `sse` (live SSE). The token mirrors the typed projection — `page<T>` / `jsonl<T>` / `sse<T>`. `page` is the windowed encoding; `jsonl` is the bulk encoding, offered by the bulk reads (`export`, `pull`, stdlib `query`) but NOT the windowed resource reads `list`/`revisions` (which are `page`-only); `sse` is valid only on a `source` (a live feed, `pull`), and a `snapshot` (list/query/revisions/export) does not carry it in its support set.",
+        "enum": [
+          "page",
+          "jsonl",
+          "sse"
+        ]
+      },
+      "ReadRequest": {
+        "description": "The input to a streaming read — where to resume, how much, the transport, and per-item shaping. ONE request type for every read, `source` ([[core.lumen#pull]]) and `snapshot` ([[core.lumen#list]] / [[core.lumen#revisions]] / [[core.lumen#export]] / stdlib `query`) alike; the valid `format` set is DERIVED from the read's nature (a `source` admits `sse`, a `snapshot` does not). `after` (a cursor) xor `from` (a fresh ordinal) are mutually exclusive. The target is the op's first parameter, not restated here.",
+        "type": "object",
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "from": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "format": {
+            "$ref": "#/components/schemas/Transport"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "select": {
+            "$ref": "#/components/schemas/selector"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Page": {
+        "description": "One finite page of a stream — the windowed floor every service offers: one request, one page, nothing held open.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {}
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "head": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "ResourcePage": {
+        "description": "The wire shape of a windowed resource read (`list`, `revisions`) on the `page` transport — a `Page` whose items are (possibly projected) representations ([[core.lumen#ProjectedResource]]), each shaped by the request's selection parameters (`select`/`include`/`omit`/`expand`; absent ⇒ the full representation). The concrete `Page<ProjectedResource>` the reads' `snapshot` nature realizes as; naming it pins the element type in the generated schema, which the generic `Page<T>` leaves open.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectedResource"
+            }
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "head": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "PushEvent": {
+        "description": "One event offered to [[core.lumen#push]]. `body` is the payload (the channel's `pushSchema` type — which MAY be any value, not only a record, so `body: T` is deliberately unconstrained); `ordinal`, when present, is the pusher-assigned position that makes the append idempotent (keyed). Absent, the channel assigns the ordinal.",
+        "type": "object",
+        "properties": {
+          "ordinal": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "body": {}
+        },
+        "required": [
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "PushAck": {
+        "description": "What [[core.lumen#push]] returns — the high-water ordinal accepted, a per-event result, and the backpressure signal (`credit` + optional `retryAfter`). A short `results` with `credit: 0` and a deferred tail is normal flow, not an error.",
+        "type": "object",
+        "properties": {
+          "acceptedThrough": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PushResult"
+            }
+          },
+          "credit": {
+            "type": "integer"
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "acceptedThrough",
+          "results",
+          "credit"
+        ],
+        "additionalProperties": false
+      },
+      "PushResult": {
+        "description": "The fate of one offered event.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ordinal": {
+                "$ref": "#/components/schemas/Ordinal"
+              },
+              "kind": {
+                "const": "accepted"
+              }
+            },
+            "required": [
+              "kind",
+              "ordinal"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ordinal": {
+                "$ref": "#/components/schemas/Ordinal"
+              },
+              "kind": {
+                "const": "deduped"
+              }
+            },
+            "required": [
+              "kind",
+              "ordinal"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "const": "deferred"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "Operation": {
+        "description": "An operation-descriptor bead body — the call contract, the implementation, and the behavioural guarantees. Its resource is `rep<Operation>`.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "signature": {
+                "$ref": "#/components/schemas/Signature"
+              },
+              "implementation": {},
+              "pure": {
+                "type": "boolean"
+              },
+              "safe": {
+                "type": "boolean"
+              },
+              "idempotent": {
+                "type": "boolean"
+              },
+              "atomic": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "signature"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Signature": {
+        "description": "An operation's call contract — its interface, kept separate from the implementation and the effect markers.",
+        "type": "object",
+        "properties": {
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParameterDeclaration"
+            }
+          },
+          "success": {
+            "$ref": "#/components/schemas/BeadSchema"
+          },
+          "failure": {
+            "$ref": "#/components/schemas/BeadSchema"
+          },
+          "async": {
+            "enum": [
+              "no",
+              "optional",
+              "required"
+            ]
+          },
+          "creates": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Cause": {
+        "description": "A correlation token shared down a causal chain — minted at an initiating (often detached) call and propagated unchanged to every call it sets off; `causedBy` points at the parent cause. Correlates all of one initiation's work. See bdp.md §6.",
+        "type": "string"
+      },
+      "CallId": {
+        "description": "A correlation token naming one call — a node in the call tree; `calledBy` points at the parent call. Distinct from `Cause` (correlation to an initiation) and `Transaction` (the atomic commit). Diagnostic-tier.",
+        "type": "string"
+      },
+      "Transaction": {
+        "description": "A correlation token naming one atomic commit — shared by every change that commits together. Propagated by enlistment, not unconditionally (Required / RequiresNew / detach); crossing a scope forces a new one. See bdp.md §6.",
+        "type": "string"
+      },
+      "IdempotencyKey": {
+        "description": "Caller-chosen key that makes a retried write safe to collapse onto the first effect.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,256}$"
+      },
+      "Request": {
+        "description": "What a caller sends to `call`. `arguments` is a name/value list whose shape the Operation's `parameters` dictate.",
+        "type": "object",
+        "properties": {
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "name",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "async": {
+            "type": "boolean",
+            "default": false
+          },
+          "causedBy": {
+            "$ref": "#/components/schemas/Cause"
+          },
+          "calledBy": {
+            "$ref": "#/components/schemas/CallId"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/CallerProvenance"
+          },
+          "idempotencyKey": {
+            "$ref": "#/components/schemas/IdempotencyKey"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "required": [
+          "arguments",
+          "async",
+          "idempotencyKey"
+        ],
+        "additionalProperties": false
+      },
+      "Reply": {
+        "description": "What a `call` returns — flat, no context wrapper. `outcome` keeps the domain `Result` nested in `Outcome`.",
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/Outcome"
+          },
+          "cause": {
+            "$ref": "#/components/schemas/Cause"
+          },
+          "callId": {
+            "$ref": "#/components/schemas/CallId"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "required": [
+          "outcome",
+          "cause",
+          "callId"
+        ],
+        "additionalProperties": false
+      },
+      "Result": {
+        "description": "A callable's own verdict — succeeded with a value, or failed with its declared error.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": {},
+              "kind": {
+                "const": "success"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {},
+              "kind": {
+                "const": "failure"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "Outcome": {
+        "description": "What happened to an invocation — the domain Result, or a non-domain fate.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Result"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "problem": {
+                "$ref": "#/components/schemas/Problem"
+              },
+              "kind": {
+                "const": "fault"
+              }
+            },
+            "required": [
+              "kind",
+              "problem"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "canceled"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "not": {
+                  "enum": [
+                    "success",
+                    "failure",
+                    "fault",
+                    "canceled"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "ProblemCode": {
+        "description": "The closed set of Core problem codes — Appendix D.9's registry AS A TYPE, so it lowers to a JSON `enum` in the generated schema and a consumer DERIVES the register instead of transcribing the prose catalogue. Each has a stable problem-type URI `tag:bdp.dev,2026:problem/<code>` carried in `Problem.type`. Extension codes are declared in their own extensions, not here; a Core+extensions scope's `code` is this set OR an extension's (the extension's own `ProblemCode`), which is why Core's set is closed at the Core level, not open.",
+        "enum": [
+          "malformed-request",
+          "invalid-parameter",
+          "unauthenticated",
+          "forbidden",
+          "resource-not-found",
+          "resource-erased",
+          "revision-mismatch",
+          "precondition-failed",
+          "identity-taken",
+          "referential-integrity",
+          "validation-failed",
+          "cursor-expired",
+          "request-too-large",
+          "limit-exceeded",
+          "rate-limited",
+          "capability-not-supported",
+          "channel-not-pullable",
+          "channel-not-pushable"
+        ]
+      },
+      "Problem": {
+        "description": "An RFC 9457 problem document — what a `fault` carries, and the body of a failing response from the data primitives.",
+        "type": "object",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ProblemCode"
+          },
+          "retry": {
+            "enum": [
+              "never",
+              "after-state-change",
+              "after-delay"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "retry"
+        ],
+        "additionalProperties": true
+      },
+      "AsyncResult": {
+        "description": "The async result of one `call` — a handle you show for the record and `cancel` to kill. References a one-and-done source Channel that fires the Reply on settlement.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "$ref": "#/components/schemas/ResourceRef"
+              },
+              "cause": {
+                "$ref": "#/components/schemas/Cause"
+              },
+              "callId": {
+                "$ref": "#/components/schemas/CallId"
+              },
+              "request": {
+                "$ref": "#/components/schemas/Request"
+              },
+              "reply": {
+                "$ref": "#/components/schemas/Reply"
+              },
+              "replyChannel": {
+                "$ref": "#/components/schemas/ResourceRef"
+              }
+            },
+            "required": [
+              "operation",
+              "cause",
+              "callId",
+              "request",
+              "replyChannel"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "RequestedId": {
+        "description": "A caller-proposed identity at `create` ([[core.lumen#CreateCaps]] `clientProposedId`). A TAGGED shape so the two arms are unambiguous on the wire — a reader branches on `kind`, never inferring from which field is present. Absent, the server assigns the id.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "exact",
+              "prefix"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "selector": {
+        "description": "A read projection over a representation — include/omit subtrees (JSON Pointer) and expand. Query-string, so a projected read has its own cacheable identity; `type`/`id` are never dropped.",
+        "type": "object",
+        "properties": {
+          "include": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JsonPointer"
+            }
+          },
+          "omit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JsonPointer"
+            }
+          },
+          "expand": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalName"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "JsonPointer": {
+        "description": "A JSON Pointer (RFC 6901) into a representation.",
+        "type": "string"
+      },
+      "JsonPatchOp": {
+        "description": "One RFC 6902 operation. In `patch`, paths are root-addressed over the rep (`/body`, `/metadata`, `/type`, `/authority`; the rest is read-only).",
+        "type": "object",
+        "properties": {
+          "op": {
+            "enum": [
+              "add",
+              "remove",
+              "replace",
+              "move",
+              "copy",
+              "test"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "value": {},
+          "from": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "JsonPatch": {
+        "description": "An ordered list of JSON Patch operations — the `patch` body, and a change-event patch payload.",
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/JsonPatchOp"
+        }
+      },
+      "WriteBody": {
+        "description": "The request body of `create` and `put`. Its WRITABLE members are the representation a writer supplies — `type`, an optional `authority`, the `body`, optional `metadata`. `create` also reads `requestedId`, the caller-proposed identity; `put` REFUSES `requestedId` `400` (`invalid-parameter`) — it is a `create`-only input, not a representation member, and the URL is authoritative on `put` ([[core.lumen#put]]). The remaining representation members — `id`, `createdAt`, `provenance`, `storageClass`, `retired` — are ADMITTED so a `get` → `put` round-trip of a whole [[core.lumen#rep]] validates against this schema, but they are IGNORED on `put` (service-managed, or URL-authoritative for `id`) and REFUSED on `create` (a closed input: a writer forges no identity or service value at birth — propose an id via `requestedId`, never a bare `id`). So the schema is the full representation plus `requestedId`; the per-member write rules are [[core.lumen#put]]/§472, not the shape. Media type `application/json`.",
+        "type": "object",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/PathString"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/Authority"
+          },
+          "body": {},
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          },
+          "requestedId": {
+            "$ref": "#/components/schemas/RequestedId"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "storageClass": {
+            "$ref": "#/components/schemas/StorageClass"
+          },
+          "retired": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "Envelope": {
+        "description": "The query-tier body-form envelope — the ONE place a write guard rides a body. Used only when an over-budget `precondition` (or representation) spills to `POST /{id}/-/{put|patch|delete}`; the direct `put`/`patch`/`delete` verbs never carry it. Media type `application/vnd.bdp.envelope+json`.",
+        "type": "object",
+        "properties": {
+          "precondition": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "representation": {
+            "$ref": "#/components/schemas/WriteBody"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/JsonPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Filter": {
+        "description": "The low-bar list filter — a flat conjunction (and) of simple field conditions, exactly the query-string-expressible set. The baseline every service supports; the full boolean/traversal predicate is a stdlib capability (`query`, [[stdlib.lumen#query]]), not base.",
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/listCondition"
+        }
+      },
+      "listCondition": {
+        "description": "One flat field condition. `isType` matches against the resource's flat `type` PathString (the type path — there is no nested `type.id`): `prefix` ⊑ (the \"is it an issue(-ish)?\" test), `exact` =.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "op": {
+                "enum": [
+                  "eq",
+                  "ne",
+                  "lt",
+                  "le",
+                  "gt",
+                  "ge",
+                  "in"
+                ]
+              },
+              "value": {},
+              "kind": {
+                "const": "compare"
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "op",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "using": {
+                "enum": [
+                  "substring",
+                  "glob",
+                  "regex"
+                ]
+              },
+              "kind": {
+                "const": "matches"
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "pattern",
+              "using"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "kind": {
+                "const": "has"
+              }
+            },
+            "required": [
+              "kind",
+              "field"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "kind": {
+                "const": "missing"
+              }
+            },
+            "required": [
+              "kind",
+              "field"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "value": {},
+              "kind": {
+                "const": "contains"
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "values": {
+                "type": "array",
+                "items": {}
+              },
+              "kind": {
+                "const": "contains-any"
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "values"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/components/schemas/FieldPath"
+              },
+              "value": {},
+              "kind": {
+                "const": "excludes"
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "$ref": "#/components/schemas/RelativeId"
+              },
+              "match": {
+                "enum": [
+                  "exact",
+                  "prefix"
+                ],
+                "default": "prefix"
+              },
+              "kind": {
+                "const": "is-type"
+              }
+            },
+            "required": [
+              "kind",
+              "type",
+              "match"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "FieldPath": {
+        "description": "A field path as a segment array (disambiguates dotted keys); selector/patch keep JSON Pointer.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "SortKey": {
+        "description": "One ordering term for `list` — a field to order by, and the direction. A `[SortKey]` is lexicographic: the first key is primary, each next breaks ties. Server-side sort is offered iff [[core.lumen#ListCaps]] `sort`.",
+        "type": "object",
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/FieldPath"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "additionalProperties": false
+      },
+      "RelativeId": {
+        "description": "A type-path as a local id segment, relative to the scope (the target for isType's prefix/exact match).",
+        "type": "string"
+      },
+      "ChangeEvent": {
+        "description": "Core's report of one committed change to one Resource — Created / Updated / Deleted — or an operation-frame boundary (CallEnter / CallLeave) for an unsafe call. A top-level DU on lifecycle (a relationship change is an Updated to the relationship resource). `subject.rev` is the new (or tombstone) revision. Provenance rides in the post-image where there is one and is explicit where there is not.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Created"
+          },
+          {
+            "$ref": "#/components/schemas/Updated"
+          },
+          {
+            "$ref": "#/components/schemas/Deleted"
+          },
+          {
+            "$ref": "#/components/schemas/CallEnter"
+          },
+          {
+            "$ref": "#/components/schemas/CallLeave"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "ChangeEnvelope": {
+        "description": "Fields common to EVERY arm — position, time, and the correlation tokens. No subject: a resource arm adds that via [[core.lumen#ResourceChange]]; a frame arm (CallEnter / CallLeave) has none.",
+        "type": "object",
+        "properties": {
+          "ordinal": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction"
+          },
+          "cause": {
+            "$ref": "#/components/schemas/Cause"
+          },
+          "causedBy": {
+            "$ref": "#/components/schemas/Cause"
+          },
+          "callId": {
+            "$ref": "#/components/schemas/CallId"
+          },
+          "calledBy": {
+            "$ref": "#/components/schemas/CallId"
+          }
+        },
+        "required": [
+          "ordinal",
+          "at",
+          "transaction"
+        ],
+        "additionalProperties": false
+      },
+      "ResourceChange": {
+        "description": "What the resource arms (Created / Updated / Deleted) add to [[core.lumen#ChangeEnvelope]] — the subject and its denormalized type. A frame arm carries none of these.",
+        "type": "object",
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "subjectType": {
+            "$ref": "#/components/schemas/PathString"
+          },
+          "subjectAuthority": {
+            "$ref": "#/components/schemas/Authority"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "additionalProperties": true
+      },
+      "Created": {
+        "description": "A resource admitted. Full post-image; its provenance is the representation's provenance.",
+        "type": "object",
+        "properties": {
+          "representation": {
+            "$ref": "#/components/schemas/Resource"
+          }
+        },
+        "required": [
+          "representation"
+        ],
+        "additionalProperties": true
+      },
+      "Updated": {
+        "description": "A resource changed. `content` is the orthogonal encoding axis — `full` carries a post-image (provenance rides in it), `patch` is a delta with explicit provenance.",
+        "type": "object",
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/ChangeContent"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": true
+      },
+      "Deleted": {
+        "description": "A resource retired — the tombstone. No post-image, so provenance is explicit; `subject.rev` is the tombstone revision.",
+        "type": "object",
+        "properties": {
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          }
+        },
+        "required": [
+          "provenance"
+        ],
+        "additionalProperties": true
+      },
+      "CallEnter": {
+        "description": "An operation frame opened — the open boundary of an unsafe call on the changefeed. Carries the operation; its callId / cause / transaction ride the envelope.",
+        "type": "object",
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/ResourceRef"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": true
+      },
+      "CallLeave": {
+        "description": "An operation frame closed — the close boundary of an unsafe call. Carries the outcome (success / failure / fault / canceled, with the value); its callId / cause / transaction ride the envelope.",
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/Outcome"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "additionalProperties": true
+      },
+      "ChangeContent": {
+        "description": "The change payload for Updated — full-vs-patch, the encoding axis (orthogonal to lifecycle).",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "representation": {
+                "$ref": "#/components/schemas/Resource"
+              },
+              "kind": {
+                "const": "full"
+              }
+            },
+            "required": [
+              "kind",
+              "representation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "patch": {
+                "$ref": "#/components/schemas/JsonPatch"
+              },
+              "provenance": {
+                "$ref": "#/components/schemas/Provenance"
+              },
+              "kind": {
+                "const": "patch"
+              }
+            },
+            "required": [
+              "kind",
+              "patch",
+              "provenance"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "ExportRecord": {
+        "description": "One line of an export. The export is a strict in-order serialization, so a record's POSITION in the stream is its ordinal — the resume key a resumable `import` acks against ([[core.lumen#import]]). No ordinal field is added to the record: its position carries it, anchored on import by the request's `fromOrdinal` when the stream is chunked across requests. `ExportBegin` carries the changefeed cut the export was taken at.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ExportBegin"
+          },
+          {
+            "$ref": "#/components/schemas/Resource"
+          },
+          {
+            "$ref": "#/components/schemas/ExportEnd"
+          }
+        ]
+      },
+      "ExportBegin": {
+        "description": "The opening line — the Scope and the cursor the export was cut at (where a consumer resumes the changefeed). Told apart from a Resource line by `kind`.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "const": "export-begin"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "cursor"
+        ],
+        "additionalProperties": false
+      },
+      "ExportEnd": {
+        "description": "The closing line — a count of the Resource records, so a truncated file (one ending without this line) is detectable and never taken for whole.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "const": "export-end"
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "ImportStrategy": {
+        "description": "How `import` merges — strategy and id remap.",
+        "type": "object",
+        "properties": {
+          "dedup": {
+            "type": "boolean"
+          },
+          "allowStale": {
+            "type": "boolean"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "idRoot": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportConflict": {
+        "description": "One rejected import record. Keyed on its stream `ordinal` (always present, always unique); `id` and `revision` are optional context, absent when the record was malformed before its id could be read.",
+        "type": "object",
+        "properties": {
+          "ordinal": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Rev"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "ImportReport": {
+        "description": "The import tally — counts and any conflicted records. It is the `tallies` of the final [[core.lumen#ImportAck]] (the call that consumes `ExportEnd`); the old terminal whole-batch report folds here. Also returned directly by extension ops that summarize a bulk load.",
+        "type": "object",
+        "properties": {
+          "imported": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportConflict"
+            }
+          }
+        },
+        "required": [
+          "imported",
+          "skipped",
+          "conflicts"
+        ],
+        "additionalProperties": false
+      },
+      "ImportResult": {
+        "description": "The fate of one offered export record, in stream order — mirrors [[core.lumen#PushResult]] with an added hard-reject arm. The record is identified by its stream ordinal (its position in the export).",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ordinal": {
+                "$ref": "#/components/schemas/Ordinal"
+              },
+              "kind": {
+                "const": "accepted"
+              }
+            },
+            "required": [
+              "kind",
+              "ordinal"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ordinal": {
+                "$ref": "#/components/schemas/Ordinal"
+              },
+              "kind": {
+                "const": "deduped"
+              }
+            },
+            "required": [
+              "kind",
+              "ordinal"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "const": "deferred"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ordinal": {
+                "$ref": "#/components/schemas/Ordinal"
+              },
+              "id": {
+                "$ref": "#/components/schemas/ResourceRef"
+              },
+              "revision": {
+                "$ref": "#/components/schemas/Rev"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "conflicted"
+              }
+            },
+            "required": [
+              "kind",
+              "ordinal",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "ImportAck": {
+        "description": "What [[core.lumen#import]] returns — the push-style acknowledgement for a resumable, backpressured bulk load, mirroring [[core.lumen#PushAck]]. `acceptedThrough` is the high-water record ordinal PROCESSED by this call; the importer re-offers the deferred tail from `acceptedThrough + 1`. The call that consumes `ExportEnd` sets `complete: true` and carries the final `tallies`; a one-shot (non-resumable) import returns a single ack already `complete`.",
+        "type": "object",
+        "properties": {
+          "acceptedThrough": {
+            "$ref": "#/components/schemas/Ordinal"
+          },
+          "credit": {
+            "type": "integer"
+          },
+          "retryAfter": {
+            "type": "integer"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportResult"
+            }
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "tallies": {
+            "$ref": "#/components/schemas/ImportReport"
+          }
+        },
+        "required": [
+          "acceptedThrough",
+          "credit",
+          "results",
+          "tallies"
+        ],
+        "additionalProperties": false
+      },
+      "ImportId": {
+        "description": "A caller-minted token identifying one resumable import across its requests. Opaque to the scope; its only job is to correlate a resumed batch with the `acceptedThrough` the scope is tracking, and to keep concurrent imports into one scope from crossing.",
+        "type": "string"
+      },
+      "ServiceDescriptor": {
+        "description": "The bounded discovery signpost returned by `GET /` (a scope's base URL) — a THIN envelope that names the protocol and LINKS to the rest, never embedding it. With `get` and `/sys/capabilities`, it is the mandatory floor.",
+        "type": "object",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/SemVer"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Rev"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/BdpScope"
+          },
+          "base": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          },
+          "links": {
+            "$ref": "#/components/schemas/ServiceLinks"
+          }
+        },
+        "required": [
+          "version",
+          "links"
+        ],
+        "additionalProperties": false
+      },
+      "ServiceLinks": {
+        "description": "The discovery link set — RFC 8631 web-service link relations to the service's other resources. A relation's absence means the service does not offer it. Mirrored in the `Link` header.",
+        "type": "object",
+        "properties": {
+          "serviceDesc": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          },
+          "serviceMeta": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          },
+          "serviceDoc": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          },
+          "changes": {
+            "$ref": "#/components/schemas/AbsoluteHttpUrl"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Capabilities": {
+        "description": "What a scope advertises through discovery — read it by `get` on the well-known `/sys/capabilities` resource. It carries the CORE primitive capabilities (`core`), à la carte — a primitive is supported iff its capability is present — and the scope-wide traits that are not per-primitive (`scope`). The installed type / operation / channel surface is NOT advertised here; a typed catalog of it is a stdlib-profile concern, not Core's.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "core": {
+                "$ref": "#/components/schemas/CoreCapabilities"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/ScopeCapabilities"
+              }
+            },
+            "required": [
+              "core",
+              "scope"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "CoreCapabilities": {
+        "description": "The `core` primitive capabilities, à la carte — a primitive is supported iff its field is present, and its value carries that primitive's limits. `get` is always present (the floor). Each NUMERIC limit record advertises a dual with `limit-exceeded`; exceeding the bound declines `400` (`invalid-parameter`), the same status as requesting a BOOLEAN capability advertised `false` — the fault surface does not split them by status. These are the core primitives that advertise in the core record, `call` and `cancel` among them: the invoke/cancel MECHANISM is Core, and only the CALLABLE catalog an operation names is defined by the extension that declares the operation. The stdlib operations (`apply` = batch, `eval` = query) are not advertised here; discovering which operations a scope installs is a stdlib-profile concern.",
+        "type": "object",
+        "properties": {
+          "get": {
+            "$ref": "#/components/schemas/GetCaps"
+          },
+          "list": {
+            "$ref": "#/components/schemas/ListCaps"
+          },
+          "pull": {
+            "$ref": "#/components/schemas/PullCaps"
+          },
+          "create": {
+            "$ref": "#/components/schemas/CreateCaps"
+          },
+          "put": {
+            "$ref": "#/components/schemas/PutCaps"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/PatchCaps"
+          },
+          "delete": {
+            "$ref": "#/components/schemas/DeleteCaps"
+          },
+          "revisions": {
+            "$ref": "#/components/schemas/RevisionsCaps"
+          },
+          "export": {
+            "$ref": "#/components/schemas/ExportCaps"
+          },
+          "import": {
+            "$ref": "#/components/schemas/ImportCaps"
+          },
+          "push": {
+            "$ref": "#/components/schemas/PushCaps"
+          },
+          "call": {
+            "$ref": "#/components/schemas/CallCaps"
+          },
+          "cancel": {
+            "$ref": "#/components/schemas/CancelCaps"
+          }
+        },
+        "required": [
+          "get"
+        ],
+        "additionalProperties": false
+      },
+      "ScopeCapabilities": {
+        "description": "A scope's scope-wide traits — the capabilities that are not per-primitive. Storage classes, the revision model, and whether aliases are supported live here.",
+        "type": "object",
+        "properties": {
+          "storageClasses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageClass"
+            }
+          },
+          "revisionModel": {
+            "$ref": "#/components/schemas/RevisionModel"
+          },
+          "idModel": {
+            "$ref": "#/components/schemas/IdModel"
+          },
+          "aliases": {
+            "$ref": "#/components/schemas/AliasCaps"
+          },
+          "bodyFormSpill": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "storageClasses",
+          "revisionModel",
+          "idModel"
+        ],
+        "additionalProperties": false
+      },
+      "AliasCaps": {
+        "description": "Advertised for `aliases` — its presence signals that `Alias` resources under `sys/aliases/` and the scope-root overlay are active. An alias is always single-hop and same-scope (no chains); any further limits (e.g. a cap on aliases per target) ride here.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "RevisionModel": {
+        "description": "A scope's revision model — a scope-wide trait, stated outright (no implicit default).",
+        "enum": [
+          "versioned",
+          "unversioned"
+        ]
+      },
+      "IdModel": {
+        "description": "A scope's id model — a scope-wide trait, stated outright (no implicit default). Whether an id retired by `delete` is permanently spent or may be minted again.",
+        "enum": [
+          "permanent",
+          "reusable"
+        ]
+      },
+      "GetCaps": {
+        "description": "Limits advertised for `get`.",
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "additionalProperties": false
+      },
+      "ListCaps": {
+        "description": "Limits advertised for `list`.",
+        "type": "object",
+        "properties": {
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConditionKind"
+            }
+          },
+          "selector": {
+            "type": "boolean"
+          },
+          "sort": {
+            "type": "boolean"
+          },
+          "compactFilter": {
+            "type": "boolean"
+          },
+          "maxLimit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conditions",
+          "selector",
+          "sort",
+          "compactFilter"
+        ],
+        "additionalProperties": false
+      },
+      "ConditionKind": {
+        "description": "One operator in the low-bar `list` filter. The richer filter / query language is a corelib (query extension) capability, not core.",
+        "enum": [
+          "compare",
+          "matches",
+          "has",
+          "missing",
+          "contains",
+          "contains-any",
+          "excludes",
+          "is-type"
+        ]
+      },
+      "PullCaps": {
+        "description": "Limits advertised for `pull` (the changefeed and declared streams).",
+        "type": "object",
+        "properties": {
+          "sse": {
+            "type": "boolean"
+          },
+          "jsonl": {
+            "type": "boolean"
+          },
+          "filter": {
+            "type": "boolean"
+          },
+          "selector": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sse",
+          "jsonl",
+          "filter",
+          "selector"
+        ],
+        "additionalProperties": false
+      },
+      "CreateCaps": {
+        "description": "Limits advertised for `create`.",
+        "type": "object",
+        "properties": {
+          "serverAllocatesId": {
+            "type": "boolean"
+          },
+          "clientProposedId": {
+            "type": "boolean"
+          },
+          "idempotencyKey": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "serverAllocatesId",
+          "clientProposedId",
+          "idempotencyKey"
+        ],
+        "additionalProperties": false
+      },
+      "PutCaps": {
+        "description": "Limits advertised for `put` — which write guards it honors. The `precondition` operator set is ⊆ [[core.lumen#ListCaps]] `conditions`.",
+        "type": "object",
+        "properties": {
+          "ifRevision": {
+            "type": "boolean"
+          },
+          "ifAbsent": {
+            "type": "boolean"
+          },
+          "precondition": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ifRevision",
+          "ifAbsent",
+          "precondition"
+        ],
+        "additionalProperties": false
+      },
+      "PatchCaps": {
+        "description": "Limits advertised for `patch`. The `precondition` operator set is ⊆ [[core.lumen#ListCaps]] `conditions`.",
+        "type": "object",
+        "properties": {
+          "ifRevision": {
+            "type": "boolean"
+          },
+          "precondition": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ifRevision",
+          "precondition"
+        ],
+        "additionalProperties": false
+      },
+      "DeleteCaps": {
+        "description": "Limits advertised for `delete`. The `precondition` operator set is ⊆ [[core.lumen#ListCaps]] `conditions`.",
+        "type": "object",
+        "properties": {
+          "ifRevision": {
+            "type": "boolean"
+          },
+          "precondition": {
+            "type": "boolean"
+          },
+          "referentialIntegrity": {
+            "type": "boolean"
+          },
+          "cascade": {
+            "type": "boolean"
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ifRevision",
+          "precondition"
+        ],
+        "additionalProperties": false
+      },
+      "RevisionsCaps": {
+        "description": "Limits advertised for `revisions`; present only on a `versioned` scope (prior revisions are addressable).",
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "additionalProperties": false
+      },
+      "ExportCaps": {
+        "description": "Limits advertised for `export`.",
+        "type": "object",
+        "properties": {
+          "revisions": {
+            "type": "boolean"
+          },
+          "selector": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revisions",
+          "selector"
+        ],
+        "additionalProperties": false
+      },
+      "ImportCaps": {
+        "description": "Limits advertised for `import`.",
+        "type": "object",
+        "properties": {
+          "historyRestore": {
+            "type": "boolean"
+          },
+          "window": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "historyRestore"
+        ],
+        "additionalProperties": false
+      },
+      "PushCaps": {
+        "description": "Limits advertised for `push`.",
+        "type": "object",
+        "properties": {
+          "maxBatch": {
+            "type": "integer"
+          },
+          "window": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CallCaps": {
+        "description": "Limits advertised for `call` — the invoke primitive. Presence advertises that `call` is offered; its fields carry the invocation limits.",
+        "type": "object",
+        "properties": {
+          "async": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "async"
+        ],
+        "additionalProperties": false
+      },
+      "CancelCaps": {
+        "description": "Limits advertised for `cancel` — settle a running async result as `canceled`. Presence advertises that `cancel` is offered; it carries no further limits, so the record is empty. Offered only where `call` advertises `async`.",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  }
+}
