@@ -8,8 +8,6 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
-// TestEngineFullPullCursorMovesOnlyOnFullPull pins that a selective pull or a
-// push moves only last_sync.
 func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	stored := overlapLastSync.Format(time.RFC3339)
 	for _, test := range []struct {
@@ -18,6 +16,8 @@ func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 		moved bool
 	}{
 		{name: "full_pull", opts: SyncOptions{Pull: true}, moved: true},
+		{name: "state_all", opts: SyncOptions{Pull: true, State: "all"}, moved: true},
+		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
 		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
 		{name: "push", opts: SyncOptions{Push: true}},
 	} {
@@ -47,11 +47,8 @@ func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 	const ref = "https://test.test/EXT-1"
 	for _, test := range []struct {
-		name          string
-		localTitle    string
-		localUpdated  time.Duration // relative to the last full pull
-		remoteUpdated time.Duration // relative to the last full pull
-		wantTitle     string
+		name, localTitle, wantTitle string
+		localUpdated, remoteUpdated time.Duration // relative to the last full pull
 	}{
 		{
 			name:       "remote_rename",
