@@ -77,6 +77,9 @@ func declaredEndpointRetryConfig(first *Config) (*Config, declaredEndpoint, bool
 	if beadsDir == "" && first.Path != "" {
 		beadsDir = filepath.Dir(first.Path)
 	}
+	if !envEndpointFallbackEligible(first, beadsDir) {
+		return nil, declaredEndpoint{}, false
+	}
 	declared, ok := readProjectDeclaredEndpoint(beadsDir)
 	if !ok || sameEndpoint(first.ServerHost, first.ServerPort, declared.host, declared.port) {
 		return nil, declaredEndpoint{}, false
@@ -88,6 +91,25 @@ func declaredEndpointRetryConfig(first *Config) (*Config, declaredEndpoint, bool
 	retry.ServerPortSource = declared.source
 	retry.ServerPortSharedServer = false
 	return &retry, declared, true
+}
+
+// envEndpointFallbackEligible reports whether an open of first, as resolved
+// before it ran, may retry on the declared endpoint: its TCP port came from
+// the environment, and it is a plain server-mode open of a project database.
+// A socket, a gateway, a proxied server, bd init's own open, the shared
+// server (by port provenance or by mode, process-wide or in beadsDir's
+// config.yaml) and the global database each own their endpoint some other
+// way, so their refusal stands as it is.
+func envEndpointFallbackEligible(first *Config, beadsDir string) bool {
+	return first.ServerPortSource == doltserver.PortSourceEnv &&
+		first.ServerSocket == "" &&
+		!first.Gateway &&
+		!first.ProxiedServer &&
+		!first.OpenedByInit &&
+		!first.ServerPortSharedServer &&
+		first.Database != doltserver.GlobalDatabaseName &&
+		!doltserver.IsSharedServerMode() &&
+		!doltserver.IsSharedServerModeForDir(beadsDir)
 }
 
 // readProjectDeclaredEndpoint reads the server beadsDir's own files declare,
