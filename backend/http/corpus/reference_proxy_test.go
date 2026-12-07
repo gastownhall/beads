@@ -155,7 +155,7 @@ type referenceProxy struct {
 // "GET /" with Go's default User-Agent, seen in local runs), which must not
 // count toward a shape's requests or enter its transcript.
 func subjectUserAgent(ua string) bool {
-	return strings.HasPrefix(ua, "bd/") && strings.HasSuffix(ua, " "+httpclient.WireUserAgentSuffix)
+	return (strings.HasPrefix(ua, "bd/") && strings.HasSuffix(ua, " "+httpclient.WireUserAgentSuffix)) || translatorUserAgent(ua)
 }
 
 func newReferenceProxy(t *testing.T, profile *referenceProfile, upstreamAddr string) *referenceProxy {
