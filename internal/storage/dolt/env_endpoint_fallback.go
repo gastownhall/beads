@@ -67,6 +67,7 @@ type declaredEndpoint struct {
 	port     int
 	source   doltserver.PortSource
 	portFrom string // the declaration the port came from, for the note
+	user     string // metadata.json dolt_server_user, else the default
 }
 
 // declaredEndpointRetryConfig returns the config of the retry on the
@@ -90,6 +91,12 @@ func declaredEndpointRetryConfig(first *Config) (*Config, declaredEndpoint, bool
 	retry.ServerPort = declared.port
 	retry.ServerPortSource = declared.source
 	retry.ServerPortSharedServer = false
+	// The credentials the original open presented (the caller's, the
+	// environment's or a credential command's) were meant for the endpoint it
+	// named. D gets only the project's own user and the password the
+	// credentials file holds for D's host:port.
+	retry.ServerUser = declared.user
+	retry.ServerPassword = configfile.LookupCredentialsPassword(declared.host, declared.port)
 	// The retry uses a server and database that already exist: it neither
 	// creates the database nor starts a server (nor writes a port file, which
 	// only an auto-starting open does), and it accepts the database only on
@@ -128,7 +135,8 @@ func envEndpointFallbackEligible(first *Config, beadsDir string) bool {
 //     dolt_server_port; with neither there is no declaration;
 //   - host: metadata.json dolt_server_host, else config.yaml dolt.host, else
 //     loopback, the order the normal host chain takes once the environment
-//     and user-wide settings are set aside.
+//     and user-wide settings are set aside;
+//   - user: metadata.json dolt_server_user, else the default user.
 //
 // bd's own port file and the Dolt server's listener.port are bookkeeping,
 // not a declaration of where the project's server is, so they never count.
@@ -159,6 +167,10 @@ func readProjectDeclaredEndpoint(beadsDir string) (declaredEndpoint, bool) {
 		host = configfile.DefaultDoltServerHost
 	}
 	d.host = configfile.UnbracketHost(host)
+	d.user = configfile.DefaultDoltServerUser
+	if meta != nil && strings.TrimSpace(meta.DoltServerUser) != "" {
+		d.user = strings.TrimSpace(meta.DoltServerUser)
+	}
 	return d, true
 }
 
