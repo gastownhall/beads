@@ -28,7 +28,8 @@ import (
 // that typed refusal.
 //
 // On a successful retry it reports the switch on notes, one line, and
-// reflects the endpoint it used in cfg.
+// reflects the endpoint it used in cfg. When the retry fails it returns the
+// original refusal, the identical error, and prints nothing.
 func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOpener, notes io.Writer) (*DoltStore, error) {
 	// Snapshot the endpoint as resolved, before open normalizes or clears
 	// any of it.
@@ -44,7 +45,12 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	}
 	alt, altErr := openGuarded(ctx, retry, open)
 	if altErr != nil {
-		return nil, altErr
+		// The refusal names the problem the user hit; the retry was bd's
+		// own guess. Whatever stopped it (another project there too, no
+		// server, no database, a schema failure), the original refusal
+		// stands, and a direct open of the declared endpoint still reports
+		// its own error.
+		return store, err
 	}
 	adoptRetryEndpoint(cfg, retry)
 	fmt.Fprintf(notes,
