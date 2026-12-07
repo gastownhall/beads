@@ -61,6 +61,16 @@ Drop the foreign keys before `DROP PRIMARY KEY` and re-add them last. On the
 legacy `wisp_dependencies` shape the primary key is the only `issue_id`-leading
 index, so `fk_wisp_dep_issue` alone blocks the rebuild.
 
+Another index that leads with the same column does not help when the foreign key
+was added while `FOREIGN_KEY_CHECKS` was 0. Dolt records no backing index for
+such a key until a statement that has to check it runs, and until then it
+refuses `DROP PRIMARY KEY` on the key's table whatever else is indexed. On the
+2.6.0 engine any `UPDATE` of the parent or the child table recorded it as a side
+effect; on 2.8.0 an `UPDATE` does so only when it changes a column the foreign
+key names (go-mysql-server #4151). So a store that was migrated and never
+written still carries `fk_dep_issue` and `fk_dep_issue_target` that way after
+0043.
+
 **Updating a base column rewrites a stored generated column, and therefore any
 key over it.** Nulling one target column to satisfy a "exactly one target" check
 recomputes a `COALESCE` generated column, which can land the row on another
