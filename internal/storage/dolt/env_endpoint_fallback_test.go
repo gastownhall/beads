@@ -473,6 +473,197 @@ func TestDeclaredEndpointRetryConfig(t *testing.T) {
 	})
 }
 
+// TestFallbackGuards pins when the wrapper does NOT fall back (bd-wwnw0a
+// AC-4): every guard case runs one scripted first open against a project
+// that does declare a different endpoint, so the guard is the only thing
+// that can block the retry. A successful first open, a non-typed failure,
+// a non-env port source, an excluded mode (including effective shared
+// server mode and a socket the first open cleared), or no different
+// declared endpoint must leave exactly one opener call and the original
+// result. A wrapped typed refusal is the one failure that still qualifies.
+func TestFallbackGuards(t *testing.T) {
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "0")
+
+	// declaredDir returns a beadsDir declaring endpoint D (metadata form):
+	// 127.0.0.1:envFallbackDeclaredPort with the project's own ID.
+	declaredDir := func(t *testing.T) string {
+		t.Helper()
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      "11111111-1111-1111-1111-111111111111",
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: envFallbackDeclaredPort,
+		})
+		return beadsDir
+	}
+
+	// runGuarded runs one scripted first open through the wrapper and
+	// returns how often the opener ran, what the wrapper returned, and the
+	// store the scripted retry (if reached) handed back.
+	runGuarded := func(t *testing.T, beadsDir string, mutate func(*Config), firstResult func(*Config) (*DoltStore, error)) (int, error, *DoltStore) {
+		t.Helper()
+		cfg := envFallbackBaseCfg(beadsDir)
+		if mutate != nil {
+			mutate(cfg)
+		}
+		if firstResult == nil {
+			firstResult = func(*Config) (*DoltStore, error) {
+				return nil, mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project")
+			}
+		}
+		retryStore := &DoltStore{}
+		opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+			firstResult,
+			func(*Config) (*DoltStore, error) { return retryStore, nil },
+		}}
+		store, err := openWithEnvEndpointFallback(context.Background(), cfg, opener.open)
+		return len(opener.calls), err, store
+	}
+
+	// wantSingleCall asserts the guard held: one open, the original refusal.
+	wantSingleCall := func(t *testing.T, calls int, err error) {
+		t.Helper()
+		if calls != 1 {
+			t.Fatalf("opener called %d times, want exactly 1 (no fallback)", calls)
+		}
+		var mismatch *projectIdentityMismatch
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("want the original mismatch refusal preserved, got: %v", err)
+		}
+	}
+
+	t.Run("successful first open needs no fallback", func(t *testing.T) {
+		first := &DoltStore{}
+		calls, err, got := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) { return first, nil })
+		if calls != 1 || err != nil || got != first {
+			t.Fatalf("calls=%d err=%v store-mismatch=%v, want the first open's result untouched", calls, err, got != first)
+		}
+	})
+
+	t.Run("generic first-open failure is preserved", func(t *testing.T) {
+		generic := fmt.Errorf("dial tcp 127.0.0.1:39063: connection refused")
+		calls, err, _ := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) { return nil, generic })
+		if calls != 1 || err != generic {
+			t.Fatalf("calls=%d err=%v, want the original failure untouched", calls, err)
+		}
+	})
+
+	t.Run("untyped error with the mismatch phrase", func(t *testing.T) {
+		phrase := errors.New("open: PROJECT IDENTITY MISMATCH — refusing to connect\n\n  Local project ID (metadata.json):  a\n  Database project ID:               b")
+		calls, err, _ := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) { return nil, phrase })
+		if calls != 1 || err != phrase {
+			t.Fatalf("calls=%d err=%v, want the untyped phrase error preserved", calls, err)
+		}
+	})
+
+	t.Run("global mismatch stays outside the fallback", func(t *testing.T) {
+		global := globalProjectIdentityMismatchError("g-local", "g-db")
+		calls, err, _ := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) { return nil, global })
+		if calls != 1 || err != global {
+			t.Fatalf("calls=%d err=%v, want the global mismatch preserved", calls, err)
+		}
+	})
+
+	t.Run("non-env port sources keep their refusal", func(t *testing.T) {
+		for _, source := range []doltserver.PortSource{
+			doltserver.PortSourceCallerExplicit,
+			doltserver.PortSourceConfigYaml,
+			doltserver.PortSourceMetadataJSON,
+			doltserver.PortSourcePortFile,
+			doltserver.PortSourceDoltConfigYaml,
+			doltserver.PortSourceSharedServerDefault,
+		} {
+			t.Run(string(source), func(t *testing.T) {
+				calls, err, _ := runGuarded(t, declaredDir(t), func(c *Config) { c.ServerPortSource = source }, nil)
+				wantSingleCall(t, calls, err)
+			})
+		}
+	})
+
+	t.Run("env-named host does not make a non-env port eligible", func(t *testing.T) {
+		calls, err, _ := runGuarded(t, declaredDir(t), func(c *Config) {
+			c.ServerHost = "10.0.0.4" // as if BEADS_DOLT_SERVER_HOST named it
+			c.ServerPortSource = doltserver.PortSourceConfigYaml
+		}, nil)
+		wantSingleCall(t, calls, err)
+	})
+
+	excludedModes := map[string]func(*Config){
+		"a unix socket endpoint": func(c *Config) { c.ServerSocket = "/tmp/beads-dolt.sock" },
+		"gateway mode":           func(c *Config) { c.Gateway = true },
+		"proxied server":         func(c *Config) { c.ProxiedServer = true },
+		"opened by init":         func(c *Config) { c.OpenedByInit = true },
+		"shared-server port":     func(c *Config) { c.ServerPortSharedServer = true },
+		"the global database":    func(c *Config) { c.Database = doltserver.GlobalDatabaseName },
+	}
+	for name, mutate := range excludedModes {
+		t.Run("excluded mode: "+name, func(t *testing.T) {
+			calls, err, _ := runGuarded(t, declaredDir(t), mutate, nil)
+			wantSingleCall(t, calls, err)
+		})
+	}
+
+	t.Run("excluded mode: shared-server mode from the environment", func(t *testing.T) {
+		t.Setenv("BEADS_DOLT_SHARED_SERVER", "1")
+		calls, err, _ := runGuarded(t, declaredDir(t), nil, nil)
+		wantSingleCall(t, calls, err)
+	})
+
+	t.Run("excluded mode: target workspace in shared-server mode", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		writeProjectYAML(t, beadsDir, "shared-server: true", fmt.Sprintf("port: %d", envFallbackDeclaredPort))
+		t.Setenv("BEADS_DOLT_SHARED_SERVER", "") // the target's own config decides
+		calls, err, _ := runGuarded(t, beadsDir, nil, nil)
+		wantSingleCall(t, calls, err)
+	})
+
+	t.Run("socket cleared by the first open stays excluded", func(t *testing.T) {
+		calls, err, _ := runGuarded(t, declaredDir(t),
+			func(c *Config) { c.ServerSocket = "/tmp/beads-dolt.sock" },
+			func(c *Config) (*DoltStore, error) {
+				c.ServerSocket = "" // the opener mutates the config it was handed
+				return nil, mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project")
+			})
+		wantSingleCall(t, calls, err)
+	})
+
+	t.Run("a wrapped typed refusal still qualifies", func(t *testing.T) {
+		calls, err, got := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) {
+			return nil, fmt.Errorf("open: %w", mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project"))
+		})
+		if calls != 2 || err != nil || got == nil {
+			t.Fatalf("calls=%d err=%v store=%v, want the retry on the declared endpoint", calls, err, got)
+		}
+	})
+
+	t.Run("a declaration naming the env endpoint is not a different endpoint", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      "11111111-1111-1111-1111-111111111111",
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: envFallbackEnvPort,
+		})
+		calls, err, _ := runGuarded(t, beadsDir, nil, nil)
+		wantSingleCall(t, calls, err)
+	})
+
+	t.Run("bracketed IPv6 spells one endpoint", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      "11111111-1111-1111-1111-111111111111",
+			DoltServerHost: "::1",
+			DoltServerPort: envFallbackEnvPort,
+		})
+		calls, err, _ := runGuarded(t, beadsDir, func(c *Config) { c.ServerHost = "[::1]" }, nil)
+		wantSingleCall(t, calls, err)
+	})
+
+	t.Run("no declaration at all", func(t *testing.T) {
+		calls, err, _ := runGuarded(t, t.TempDir(), nil, nil)
+		wantSingleCall(t, calls, err)
+	})
+}
+
 // TestProjectIdentityMismatchTyped pins the typed refusal the fallback
 // classifies: errors.As matches it directly and through wrapping, the global
 // mismatch stays untyped, and both advice variants keep their message.

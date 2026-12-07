@@ -89,6 +89,12 @@ func guardedOpen(ctx context.Context, cfg *Config, open serverOpener) (*DoltStor
 // switch); when the declared endpoint serves another project too, the
 // original refusal stands.
 func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOpener) (*DoltStore, error) {
+	// Eligibility is judged on the config as New received it, not as the
+	// first open leaves it: the opener can mutate cfg while it works (a
+	// socket it took over gets cleared, endpoints get rewritten), and none
+	// of that may retroactively make the environment's endpoint yield. A
+	// socket the first open cleared was still a socket bd was asked to use.
+	snap := *cfg
 	store, err := guardedOpen(ctx, cfg, open)
 	if err == nil {
 		return store, nil
@@ -97,12 +103,12 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	if !errors.As(err, &mismatch) {
 		return nil, err
 	}
-	if !envEndpointFallbackEligible(cfg) {
-		return nil, err
+	ownDir := snap.BeadsDir
+	if ownDir == "" && snap.Path != "" {
+		ownDir = filepath.Dir(snap.Path) // snap.Path is .beads/dolt → parent is .beads/
 	}
-	ownDir := cfg.BeadsDir
-	if ownDir == "" && cfg.Path != "" {
-		ownDir = filepath.Dir(cfg.Path) // cfg.Path is .beads/dolt → parent is .beads/
+	if !envEndpointFallbackEligible(&snap, ownDir) {
+		return nil, err
 	}
 	declared, ok := resolveProjectDeclaredEndpoint(ownDir)
 	if !ok || envEndpointMatches(cfg, declared) {
@@ -141,15 +147,25 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 // mode the fallback must not answer for. Every other port source — a port the
 // caller asserted, config.yaml, metadata.json, the port file, Dolt's
 // listener.port — keeps its refusal: the user configured that endpoint
-// deliberately, or bd owns the bookkeeping.
-func envEndpointFallbackEligible(cfg *Config) bool {
-	if cfg.ServerPortSource != doltserver.PortSourceEnv {
+// deliberately, or bd owns the bookkeeping. snap is the config as New
+// received it, before the first open could mutate it.
+func envEndpointFallbackEligible(snap *Config, ownDir string) bool {
+	if snap.ServerPortSource != doltserver.PortSourceEnv {
 		return false
 	}
-	if cfg.ServerSocket != "" || cfg.Gateway || cfg.ProxiedServer || cfg.OpenedByInit {
+	if snap.ServerSocket != "" || snap.Gateway || snap.ProxiedServer || snap.OpenedByInit {
 		return false
 	}
-	if cfg.ServerPortSharedServer || cfg.Database == doltserver.GlobalDatabaseName {
+	if snap.ServerPortSharedServer || snap.Database == doltserver.GlobalDatabaseName {
+		return false
+	}
+	// Effective shared-server mode — the process environment, the merged
+	// config, or the target workspace's own config — routes every project to
+	// one server; a per-project endpoint would fight that arrangement.
+	if doltserver.IsSharedServerMode() {
+		return false
+	}
+	if ownDir != "" && doltserver.IsSharedServerModeForDir(ownDir) {
 		return false
 	}
 	return true
