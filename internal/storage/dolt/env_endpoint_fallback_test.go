@@ -726,6 +726,74 @@ func TestFallbackGuards(t *testing.T) {
 		wantSingleCall(t, calls, err)
 	})
 
+	t.Run("test mode: declared production ports keep the refusal and dial nothing", func(t *testing.T) {
+		productionDecls := map[string]struct {
+			port  int
+			setUp func(t *testing.T, beadsDir string)
+		}{
+			"the well-known 3307": {port: 3307},
+			"BEADS_PRODUCTION_PORT": {port: 46000, setUp: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_PRODUCTION_PORT", "46000")
+				t.Setenv("BEADS_TEST_SERVER", "")
+			}},
+			"the target's port file": {port: 46001, setUp: func(t *testing.T, beadsDir string) {
+				t.Setenv("BEADS_TEST_SERVER", "")
+				if err := os.WriteFile(filepath.Join(beadsDir, doltserver.PortFileName), []byte("46001\n"), 0o600); err != nil {
+					t.Fatalf("write port file: %v", err)
+				}
+			}},
+		}
+		for name, decl := range productionDecls {
+			t.Run(name, func(t *testing.T) {
+				beadsDir := t.TempDir()
+				saveMetadata(t, beadsDir, &configfile.Config{
+					ProjectID:      "11111111-1111-1111-1111-111111111111",
+					DoltServerHost: "127.0.0.1",
+					DoltServerPort: decl.port,
+				})
+				if decl.setUp != nil {
+					decl.setUp(t, beadsDir)
+				}
+				var panicked any
+				var calls int
+				var err error
+				func() {
+					defer func() { panicked = recover() }()
+					calls, err, _ = runGuarded(t, beadsDir, nil, nil)
+				}()
+				if panicked != nil {
+					t.Fatalf("the guarded open panicked on the declared production port instead of the fallback refusing before the dial: %v", panicked)
+				}
+				wantSingleCall(t, calls, err)
+			})
+		}
+	})
+
+	t.Run("test mode: the test-database firewall guards every attempt", func(t *testing.T) {
+		t.Setenv("BEADS_TEST_SERVER", "")
+		cfg := envFallbackBaseCfg(declaredDir(t))
+		cfg.Database = "beads_test_fallback"
+		opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+			func(*Config) (*DoltStore, error) {
+				return nil, mismatchFor("a", "b", "beads_test_fallback")
+			},
+		}}
+		_, err := openWithEnvEndpointFallback(context.Background(), cfg, opener.open)
+		if len(opener.calls) != 0 {
+			t.Fatalf("opener called %d times, want 0: the firewall must stop the dial before it", len(opener.calls))
+		}
+		if err == nil || !strings.Contains(err.Error(), "refusing to connect test database") {
+			t.Fatalf("want the test-database firewall refusal, got: %v", err)
+		}
+	})
+
+	t.Run("test mode: an allowed test endpoint stays eligible", func(t *testing.T) {
+		calls, err, got := runGuarded(t, declaredDir(t), nil, nil)
+		if calls != 2 || err != nil || got == nil {
+			t.Fatalf("calls=%d err=%v, want the retry on the allowed declared endpoint", calls, err)
+		}
+	})
+
 	t.Run("a wrapped typed refusal still qualifies", func(t *testing.T) {
 		calls, err, got := runGuarded(t, declaredDir(t), nil, func(*Config) (*DoltStore, error) {
 			return nil, fmt.Errorf("open: %w", mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project"))

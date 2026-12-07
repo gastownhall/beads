@@ -139,6 +139,18 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	// positively prove it serves this project's database, or the original
 	// refusal stands (the wrapper collapses the gate's refusal either way).
 	retry.fallbackStrictIdentity = true
+	// Reapply New's test-mode port guard to the retry's endpoint. The guard
+	// New applied (applyConfigDefaults) judged E's port; D's port enters
+	// after it. Under BEADS_TEST_MODE=1 a declared production port — 3307,
+	// an operator's BEADS_PRODUCTION_PORT, the target's own port file — must
+	// fail as a refusal, not as the panic the guarded open would raise
+	// mid-dial; a guard that rewrites the port means production, so dial
+	// nothing and keep the original refusal.
+	portBefore := retry.ServerPort
+	applyTestModePortGuard(&retry)
+	if retry.ServerPort != portBefore {
+		return nil, err
+	}
 	retryStore, retryErr := guardedOpen(ctx, &retry, open)
 	if retryErr != nil {
 		// The declared endpoint did not answer with this project's store —
