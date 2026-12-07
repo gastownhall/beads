@@ -407,3 +407,141 @@ func TestOpenWithEnvEndpointFallback_FailedRetryKeepsOriginalRefusal(t *testing.
 		})
 	}
 }
+
+// TestOpenWithEnvEndpointFallback_OpensOnce pins when there is no retry: the
+// first open's result is returned as is, after exactly one open, unless the
+// open was refused as another project's database, on a port the environment
+// named, in a plain server-mode open, with a different declared endpoint.
+func TestOpenWithEnvEndpointFallback_OpensOnce(t *testing.T) {
+	declares := &configfile.Config{ProjectID: "own-project", DoltServerPort: fbDeclaredPort}
+	generic := errors.New("dial tcp 127.0.0.1:43101: connection refused")
+	for _, tc := range []struct {
+		name   string
+		meta   *configfile.Config
+		yaml   string
+		setup  func(t *testing.T)
+		edit   func(cfg *Config)
+		answer func(*Config) (*DoltStore, error)
+	}{
+		{name: "successful open", meta: declares, answer: ownProject},
+		{name: "unrelated failure", meta: declares, answer: func(*Config) (*DoltStore, error) { return nil, generic }},
+		{name: "untyped error quoting the refusal", meta: declares, answer: func(*Config) (*DoltStore, error) {
+			return nil, errors.New("PROJECT IDENTITY MISMATCH — refusing to connect")
+		}},
+		{name: "global identity refusal", meta: declares, answer: func(*Config) (*DoltStore, error) {
+			return nil, globalProjectIdentityMismatchError("global-a", "global-b")
+		}},
+		{name: "caller-explicit port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceCallerExplicit }},
+		{name: "port-file port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourcePortFile }},
+		{name: "Dolt listener.port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceDoltConfigYaml }},
+		{name: "config.yaml port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceConfigYaml }},
+		{name: "metadata.json port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceMetadataJSON }},
+		{name: "external-host default port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceExternalHostDefault }},
+		{name: "shared-server default port", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceSharedServerDefault }},
+		{name: "unset port source", meta: declares, edit: func(c *Config) { c.ServerPortSource = doltserver.PortSourceUnset }},
+		{name: "env host with a non-env port", meta: declares,
+			setup: func(t *testing.T) { t.Setenv("BEADS_DOLT_SERVER_HOST", "127.0.0.1") },
+			edit:  func(c *Config) { c.ServerPortSource = doltserver.PortSourceCallerExplicit }},
+		{name: "socket the first open cleared", meta: declares,
+			edit: func(c *Config) { c.ServerSocket = "/nonexistent/dolt.sock" },
+			answer: func(c *Config) (*DoltStore, error) {
+				c.ServerSocket = "" // as newServerMode's TCP fallback does
+				return foreignProject(c)
+			}},
+		{name: "gateway", meta: declares, edit: func(c *Config) { c.Gateway = true }},
+		{name: "proxied server", meta: declares, edit: func(c *Config) { c.ProxiedServer = true }},
+		{name: "bd init's open", meta: declares, answer: func(c *Config) (*DoltStore, error) {
+			return nil, projectIdentityMismatchError("own-project", "foreign-project", fbDatabase, true)
+		}, edit: func(c *Config) { c.OpenedByInit = true }},
+		{name: "shared-server port", meta: declares, edit: func(c *Config) { c.ServerPortSharedServer = true }},
+		{name: "shared-server mode from the environment", meta: declares,
+			setup: func(t *testing.T) { t.Setenv("BEADS_DOLT_SHARED_SERVER", "1") }},
+		{name: "shared-server mode from the project's config.yaml", meta: declares, yaml: "dolt.shared-server: true\n"},
+		{name: "global database", meta: declares, edit: func(c *Config) { c.Database = doltserver.GlobalDatabaseName }},
+		{name: "nothing declared", meta: &configfile.Config{ProjectID: "own-project"}},
+		{name: "declared endpoint is the env's own", meta: &configfile.Config{ProjectID: "own-project", DoltServerPort: fbEnvPort}},
+		{name: "declared endpoint is the env's own, bracketed",
+			meta: &configfile.Config{ProjectID: "own-project", DoltServerHost: "[::1]", DoltServerPort: fbEnvPort},
+			edit: func(c *Config) { c.ServerHost = "::1" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			beadsDir := fallbackProject(t, tc.meta, tc.yaml)
+			cfg := envEndpointConfig(beadsDir)
+			if tc.edit != nil {
+				tc.edit(cfg)
+			}
+			answer := tc.answer
+			if answer == nil {
+				answer = foreignProject
+			}
+			var firstStore *DoltStore
+			var firstErr error
+			servers := newFakeServers()
+			record := func(c *Config) (*DoltStore, error) {
+				firstStore, firstErr = answer(c)
+				return firstStore, firstErr
+			}
+			servers.at(cfg.ServerHost, cfg.ServerPort, record)
+			servers.at("127.0.0.1", fbDeclaredPort, ownProject)
+			var notes bytes.Buffer
+
+			store, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, &notes)
+			if len(servers.calls) != 1 {
+				t.Fatalf("opens = %d, want 1", len(servers.calls))
+			}
+			if store != firstStore || err != firstErr { //nolint:errorlint // the identical result is the contract
+				t.Fatalf("open = (%p, %v), want the first open's (%p, %v)", store, err, firstStore, firstErr)
+			}
+			if notes.Len() != 0 {
+				t.Errorf("printed %q", notes.String())
+			}
+		})
+	}
+}
+
+// TestOpenWithEnvEndpointFallback_EligibleRefusals pins the opens that do
+// retry: a port from BEADS_DOLT_SERVER_PORT or the legacy BEADS_DOLT_PORT,
+// as New's port rule resolves it, and a typed refusal wrapped in context.
+func TestOpenWithEnvEndpointFallback_EligibleRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		envVar  string
+		wrapped bool
+	}{
+		{"BEADS_DOLT_SERVER_PORT", "BEADS_DOLT_SERVER_PORT", false},
+		{"legacy BEADS_DOLT_PORT", "BEADS_DOLT_PORT", false},
+		{"wrapped refusal", "BEADS_DOLT_SERVER_PORT", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			t.Setenv(tc.envVar, fmt.Sprint(fbEnvPort))
+			beadsDir := fallbackProject(t, &configfile.Config{ProjectID: "own-project", DoltServerPort: fbDeclaredPort}, "")
+			cfg := &Config{Path: filepath.Join(beadsDir, "dolt"), BeadsDir: beadsDir, Database: fbDatabase, ServerHost: "127.0.0.1"}
+			ResolveServerPort(cfg)
+			if cfg.ServerPort != fbEnvPort || cfg.ServerPortSource != doltserver.PortSourceEnv {
+				t.Fatalf("fixture: port rule gave %d (%s), want %d (env)", cfg.ServerPort, cfg.ServerPortSource, fbEnvPort)
+			}
+			servers := newFakeServers()
+			servers.at("127.0.0.1", fbEnvPort, func(c *Config) (*DoltStore, error) {
+				_, err := foreignProject(c)
+				if tc.wrapped {
+					err = fmt.Errorf("open store: %w", err)
+				}
+				return nil, err
+			})
+			servers.at("127.0.0.1", fbDeclaredPort, ownProject)
+
+			store, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, &bytes.Buffer{})
+			if err != nil || store == nil {
+				t.Fatalf("open = (%v, %v), want D's store", store, err)
+			}
+			if len(servers.calls) != 2 {
+				t.Fatalf("opens = %d, want 2", len(servers.calls))
+			}
+		})
+	}
+}
