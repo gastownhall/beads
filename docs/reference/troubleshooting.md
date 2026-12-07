@@ -325,6 +325,44 @@ If you want auto-start behavior, remove `dolt_server_port` from
 `.beads/metadata.json`, and unset `BEADS_DOLT_SERVER_MODE` or a port variable
 if one also declares the server externally managed.
 
+### Env-inherited Dolt server serves a different project (identity mismatch)
+
+**Symptom (server mode):** Running bd in one checkout from a session whose
+environment points at another workspace's Dolt server (`BEADS_DOLT_SERVER_PORT`,
+or the legacy `BEADS_DOLT_PORT`) fails with "PROJECT IDENTITY MISMATCH —
+refusing to connect", even though this checkout's `.beads` names its own
+server.
+
+**Cause:** A port in the environment outranks the project's own
+`config.yaml` and `metadata.json` declarations, so bd dials the inherited
+endpoint, finds another project's database under the same database name
+there, and the identity guard refuses. Without a fallback, the checkout is
+unusable from that session.
+
+**Behavior:** When the refusal is the typed project identity mismatch, the
+port came from the environment (a port from `config.yaml`, `metadata.json`,
+an explicit `--port`-style flag, the `.beads/dolt-server.port` file, or
+Dolt's own `listener.port` keeps its refusal), and this project's `.beads`
+declares a different endpoint, bd retries once on the declared endpoint:
+
+- The declared port comes from `config.yaml`'s `dolt.port`, else
+  `metadata.json`'s `dolt_server_port`; the declared host comes from
+  `metadata.json`'s `dolt_server_host`, else `config.yaml`'s `dolt.host`,
+  else loopback. Environment variables, user-wide config, the port file, and
+  `listener.port` never count as declarations.
+- The retry is a single attempt that does not create a database, start a
+  server, or rewrite the port file.
+- It sends the declared endpoint only the credentials scoped to it: the user
+  from `metadata.json`'s `dolt_server_user` (or the default), and the
+  credentials-file entry keyed to the declared host and port. Credentials
+  belonging to the inherited endpoint are not forwarded.
+- On success, bd proceeds against the declared endpoint and prints one note
+  on stderr naming the switch: `Note: the Dolt endpoint from the environment
+  (...) serves a different project; using this project's declared endpoint
+  (...) instead`.
+- When the declared endpoint also refuses (another project there too,
+  unreachable, missing database), the original refusal is returned unchanged.
+
 ### Port conflicts with multiple projects
 
 **Symptom (server mode):** Commands in a second project fail or connect to the

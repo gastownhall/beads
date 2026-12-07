@@ -2041,50 +2041,7 @@ func New(ctx context.Context, cfg *Config) (*DoltStore, error) {
 
 	applyConfigDefaults(cfg)
 
-	// Hard guard: tests must NEVER connect to the production Dolt server.
-	// applyConfigDefaults rewrites a production port to 1 in BEADS_TEST_MODE=1
-	// for fail-loud-but-continue behavior; this panic is defense-in-depth for
-	// any path that bypasses or post-edits the rewrite. Generalized via
-	// isProductionPort so non-3307 production deployments are covered.
-	if os.Getenv("BEADS_TEST_MODE") == "1" && isProductionPort(cfg) {
-		panic(buildTestModeProductionPortPanic(cfg))
-	}
-
-	// Database-name firewall: refuse to open a test-named database on any
-	// server unless the operator opted in via BEADS_TEST_SERVER=1. This is
-	// the second of two AD-01 defenses (the first is the production-port
-	// guard above). Returning an error (not panic) lets tests assert on it.
-	if isTestDatabaseName(cfg.Database) && os.Getenv("BEADS_TEST_SERVER") != "1" {
-		addr := doltutil.ServerAddr(cfg.ServerHost, cfg.ServerPort)
-		if cfg.ServerSocket != "" {
-			addr = cfg.ServerSocket
-		}
-		return nil, fmt.Errorf(
-			"refusing to connect test database %q to server %s: "+
-				"set BEADS_TEST_SERVER=1 on a dedicated test server, "+
-				"or use test helpers in internal/storage/dolt/testserver",
-			cfg.Database, remedy.PrintedValue(addr))
-	}
-
-	// Pin the server endpoint before presenting cfg.ServerPassword to it. Every
-	// store open funnels through New (NewFromConfig* end with New), so this is the
-	// one place that covers direct dolt.New callers too — bd doctor's federation,
-	// validation, maintenance and migration checks open the store this way with
-	// a password resolved from the shared-config host (doltServerConfig), which
-	// the PR's applyResolvedConfig gate does not reach. A no-op for bd's own
-	// local server and the vendor default; it refuses a shared-config host
-	// (metadata.json dolt_server_host / config.yaml dolt.host) the workspace
-	// never pinned, so a committed endpoint cannot harvest BEADS_DOLT_PASSWORD
-	// (GH#7886). The credentials-file password is already keyed to [host:port],
-	// so a swapped host finds no entry and sends nothing; this adds the check for
-	// BEADS_DOLT_PASSWORD, which is sent to whatever host is configured.
-	if cfg.ServerPassword != "" {
-		if err := doltserver.CheckEndpointTrust(cfg.BeadsDir, nil, cfg.ServerHost, cfg.ServerPort, cfg.ServerSocket); err != nil {
-			return nil, err
-		}
-	}
-
-	return newServerMode(ctx, cfg)
+	return openWithEnvEndpointFallback(ctx, cfg, newServerMode)
 }
 
 // resolveLocalActiveDatabaseDir returns an authoritative local path only for
@@ -2909,6 +2866,17 @@ func (s *DoltStore) verifyProjectIdentity(ctx context.Context, beadsDir string, 
 	return nil
 }
 
+// projectIdentityMismatch is the typed refusal projectIdentityMismatchError
+// builds. openWithEnvEndpointFallback classifies an open error with errors.As
+// on it to decide whether an endpoint the environment supplied may yield to
+// project's declared one; the type is the only thing it adds — the message is
+// the historical one, byte for byte, for both advice variants.
+type projectIdentityMismatch struct {
+	msg string
+}
+
+func (e *projectIdentityMismatch) Error() string { return e.msg }
+
 // projectIdentityMismatchError builds verifyProjectIdentity's refusal when
 // metadata.json and the database disagree on project_id.
 //
@@ -2920,7 +2888,7 @@ func (s *DoltStore) verifyProjectIdentity(ctx context.Context, beadsDir string, 
 // text.
 func projectIdentityMismatchError(localID, dbID, database string, openedByInit bool) error {
 	if openedByInit {
-		return fmt.Errorf(
+		return &projectIdentityMismatch{msg: fmt.Sprintf(
 			"PROJECT IDENTITY MISMATCH — refusing to initialize against an existing database\n\n"+
 				// The database name is variable-length, so it gets its own line:
 				// interpolating it into a label would unalign the two ID columns.
@@ -2941,9 +2909,9 @@ func projectIdentityMismatchError(localID, dbID, database string, openedByInit b
 				"     follow those steps)\n"+
 				"If this database really is this project's and metadata.json is stale,\n"+
 				"run 'bd doctor --fix' or 'bd bootstrap' to reconcile metadata.json with it.",
-			database, localID, dbID)
+			database, localID, dbID)}
 	}
-	return fmt.Errorf(
+	return &projectIdentityMismatch{msg: fmt.Sprintf(
 		"PROJECT IDENTITY MISMATCH — refusing to connect\n\n"+
 			"  Local project ID (metadata.json):  %s\n"+
 			"  Database project ID:               %s\n\n"+
@@ -2953,7 +2921,7 @@ func projectIdentityMismatchError(localID, dbID, database string, openedByInit b
 			"  - The server restarted with a different data directory\n\n"+
 			"To diagnose: bd dolt status\n"+
 			"Do NOT run 'bd init' — your data likely exists, just on a different server.",
-		localID, dbID)
+		localID, dbID)}
 }
 
 func (s *DoltStore) verifyGlobalProjectIdentity(ctx context.Context, beadsDir string) error {
