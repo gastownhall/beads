@@ -189,7 +189,7 @@ func (s *uowStore) ReconcileImportedParent(ctx context.Context, link ImportedPar
 			parents = append(parents, &dependency.Issue)
 		}
 		add := func(ctx context.Context, dep *types.Dependency, actor string) error {
-			_, err := deps.AddDependencies(ctx, []*types.Dependency{dep}, actor, domain.BulkAddDepsOpts{})
+			_, err := deps.AddDependencies(ctx, []*types.Dependency{dep}, actor, domain.BulkAddDepsOpts{SuppressEvents: true})
 			return err
 		}
 		remove := func(ctx context.Context, childID, parentID, actor string) error {

@@ -95,7 +95,11 @@ bd linear sync --pull --milestones
 With `--milestones`, bd creates or reuses one local epic per Linear
 `projectMilestone`, then adds parent-child links from each pulled issue to its
 milestone epic. Moving or unassigning a Linear issue updates its imported
-milestone parent on the next eligible pull and preserves other parents.
+milestone parent on the next pull that fetches the issue and preserves other
+parents. If the parent cannot be replaced, for example because the issue
+already has a different kind of link to the new milestone epic, the pull warns,
+keeps the previous parent, and continues. After resolving it, refresh that
+issue with `bd linear sync --pull --milestones --issues <id>`.
 Milestone epics are marked as Linear milestone records and are skipped by
 later Linear pushes.
 

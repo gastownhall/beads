@@ -771,13 +771,14 @@ func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
 	run("linear", "sync", "--pull", "--milestones", "--dry-run")
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child))
 	_, stderr, err := runBDExecSeparated(t, bin, dir, env, "linear", "sync", "--pull", "--milestones")
-	require.ErrorContains(t, err, "exit status")
+	require.NoError(t, err, "one issue's failed replacement must not fail the pull\n%s", stderr)
+	require.Contains(t, stderr, "Failed to prepare MOCK-1")
 	require.Contains(t, stderr, "related")
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child), "a failed replacement must retain the previous parent")
 
 	run("dep", "remove", child, secondID)
-	run("linear", "sync", "--pull", "--milestones")
-	assert.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "retry should replace only the milestone parent")
+	run("linear", "sync", "--pull", "--milestones", "--issues", child)
+	assert.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "a selective pull should replace only the milestone parent")
 
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	mock.mu.Lock()
