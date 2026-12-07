@@ -9,6 +9,7 @@ go_library(
         "batch_close.go",
         "batch_create.go",
         "batch_get.go",
+        "bdp_serve.go",
         "blocked.go",
         "blocking.go",
         "claim.go",
@@ -74,6 +75,7 @@ go_test(
         "batch_close_test.go",
         "batch_create_test.go",
         "batch_get_test.go",
+        "bdp_serve_test.go",
         "blocked_test.go",
         "blocking_test.go",
         "brief_projection_test.go",
@@ -135,6 +137,7 @@ go_test(
         ":repo_go_srcs",
         "//cmd/bd:list.go",
         "//cmd/bd:ready.go",
+        "//third_party/bdp:bdp.pin",
     ] + glob(["testdata/**"]),
     embed = [":httpapi"],
     deps = [

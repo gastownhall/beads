@@ -8,11 +8,18 @@ beads' own HTTP contract stays `/v0`, defined by
 `internal/httpapi/spec/openapi.v0.yaml` and
 [bd-serve-v0.md](bd-serve-v0.md).
 
-Main has no BDP protocol yet: no `--protocol` flag and no `/bdp` mount,
-only the vendored copy of the bdp files BDP's conformance tests will read
-and its pin (below). A default `bd serve` answers `/bdp` and the paths under
-it with v0's unrouted 404, which `TestDefaultSurfaceAnswersV0sUnrouted404`
-(`internal/httpapi/mount_census_test.go`) pins. The bring-up lands in small
+`bd serve --protocol bdp|both` answers BDP as one scope mounted at
+`/v-bdp`, beside `/v0` (`internal/httpapi/bdp_serve.go`). The mount is not
+`/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
+within a scope, and `/bdp/bdp/openapi` would stutter. So far it answers the
+floor Core requires of every scope: discovery (`GET /v-bdp/`) and
+`/sys/capabilities`, advertising `get`. `call` is next. A default
+`bd serve` answers `/v-bdp`, `/bdp` and the paths under them with v0's
+unrouted 404, which `TestDefaultSurfaceAnswersV0sUnrouted404`
+(`internal/httpapi/mount_census_test.go`) pins. The discovery document's
+`revision` is the pin's specRevision; `TestBDPDiscoveryRevisionIsThePins`
+holds the two together, so a pin bump updates `bdpSpecRevision` and
+`bdpVersion` in the same PR. The bring-up lands in small
 slices under [#8319](https://github.com/gastownhall/beads/issues/8319). Each
 slice that adds a BDP surface, file or test updates this page in the same
 PR.
@@ -159,5 +166,5 @@ the `bdp.pin` diff (the vendored bytes are marked generated, so their diff
 collapses) and `git -C <bdp> log --oneline OLD..NEW -- <vendored paths>`.
 Julian Knutsen approves it.
 
-The slice that adds `--protocol` will add a test that the specRevision
-`bd serve` advertises equals the pin's.
+`TestBDPDiscoveryRevisionIsThePins` (`internal/httpapi`) checks that the
+specRevision `bd serve` advertises equals the pin's.

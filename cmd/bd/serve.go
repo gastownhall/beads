@@ -54,6 +54,7 @@ var (
 	serveInsecureNoAuth    bool
 	serveAllowedHosts      []string
 	serveLargeApplyCeiling time.Duration
+	serveProtocol          string
 )
 
 var serveCmd = &cobra.Command{
@@ -179,6 +180,8 @@ func registerServeFlags(cmd *cobra.Command) {
 		"Additional Host header value to answer to, e.g. a service DNS name. Repeatable; matched exactly, with no wildcards")
 	cmd.Flags().DurationVar(&serveLargeApplyCeiling, "large-apply-ceiling", httpapi.DefaultLargeApplyCeiling,
 		"Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md")
+	cmd.Flags().StringVar(&serveProtocol, "protocol", string(httpapi.ServeProtocolV0),
+		"Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at "+httpapi.BDPMountPath+" (engdocs/design/bdp.md); both serves it beside /v0")
 }
 
 // serveOptions is the part of a server's configuration that depends on NEITHER
@@ -197,6 +200,7 @@ type serveOptions struct {
 	AllowedHosts      []string
 	Auth              *httpapi.TokenFileAuth
 	LargeApplyCeiling time.Duration
+	Protocol          httpapi.ServeProtocol
 }
 
 // applyTo writes the operator's choices onto the configuration a database arm
@@ -209,6 +213,7 @@ func (o serveOptions) applyTo(cfg *httpapi.Config) {
 	cfg.AllowedHosts = o.AllowedHosts
 	cfg.Auth = o.Auth
 	cfg.LargeApplyCeiling = o.LargeApplyCeiling
+	cfg.Protocol = o.Protocol
 }
 
 // resolveServeConfig turns the flags and their environment fallbacks into the
@@ -233,6 +238,11 @@ func resolveServeConfig() (serveOptions, error) {
 	if serveLargeApplyCeiling <= 0 {
 		return cfg, fmt.Errorf("--large-apply-ceiling must be positive, got %s", serveLargeApplyCeiling)
 	}
+	protocol, err := httpapi.ParseServeProtocol(serveProtocol)
+	if err != nil {
+		return cfg, fmt.Errorf("--protocol: %w", err)
+	}
+	cfg.Protocol = protocol
 
 	tokenFile := serveAuthTokenFile
 	if tokenFile == "" {

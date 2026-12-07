@@ -61,6 +61,19 @@ That is how a caller who asked for an ephemeral port discovers it — read one
 line from stdout and stop. Everything else, including the request log, goes to
 stderr, so the two can be redirected separately.
 
+### Serving BDP ([EXPERIMENTAL])
+
+`--protocol` chooses the wire: `v0` (the default), `bdp` or `both`. With
+`bdp` or `both`, bd serve also answers BDP 0.2.3, the Beads Protocol
+([design/bdp.md](design/bdp.md)), as one BDP scope at `/v-bdp`: the discovery
+document at `GET /v-bdp/` and the scope's capabilities at
+`GET /v-bdp/sys/capabilities`. `bdp` alone mounts no `/v0` operation but
+`/healthz`. Every `/v-bdp` route asks for the same bearer credential as `/v0`
+and refuses in BDP's own problem vocabulary (`resource-not-found`,
+`unauthenticated`, ...), not v0's. It does not offer `call` yet, so a call
+answers `405 capability-not-supported`. The request log books these requests
+under `op=bdpDiscovery`, `op=bdpGetCapabilities` and `op=bdpUnrouted`.
+
 ### Run it under a supervisor
 
 `bd serve` runs in the foreground and shuts down gracefully on **SIGHUP** as
