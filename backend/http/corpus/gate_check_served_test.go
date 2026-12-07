@@ -28,7 +28,7 @@ type gateCheckRequestLog struct {
 
 func (l *gateCheckRequestLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
-	l.seen = append(l.seen, r.Method+" "+r.URL.Path)
+	l.seen = append(l.seen, requestLine(r))
 	l.mu.Unlock()
 	l.next.ServeHTTP(w, r)
 }
@@ -179,7 +179,7 @@ esac
 		"BD_EXPORT_AUTO=false",
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
-	if r := runBD(t, bin, dir, env, "", frontConnectArgs([]string{"connect", "http://" + proxyAddr, "--expect-project-id", corpusProjectID, "--json"})...); r.code != 0 {
+	if r := runBD(t, bin, dir, env, "", frontConnectArgs([]string{"connect", connectURL(proxyAddr), "--expect-project-id", corpusProjectID, "--json"})...); r.code != 0 {
 		t.Fatalf("bd connect: %s", r)
 	}
 	reqs.take()

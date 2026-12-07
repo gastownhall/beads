@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/steveyegge/beads/internal/httpapi"
 )
 
 // The BDP front for the `bd serve` + `bd connect` parity tests (v0 bridge,
@@ -22,12 +24,34 @@ import (
 // Unset, the connect goes straight to bd serve: the v0 run is the control.
 const bdpFrontEnv = "BEADS_TEST_BDP_FRONT"
 
+// testProtocolEnv selects the protocol these tests speak to bd serve (v0
+// bridge, slice 3). With BEADS_TEST_PROTOCOL=bdp, a test's bd serve also
+// serves BDP (--protocol both) and its connect goes to bd serve's own /v-bdp
+// with --protocol bdp, so every operation runs as a BDP call answered inside
+// bd serve. BEADS_TEST_BDP_FRONT, when set, still wins: it is the outside
+// check through bdp-rs's rust:v0 front.
+const testProtocolEnv = "BEADS_TEST_PROTOCOL"
+
+// bdpInProcess reports whether the tests speak BDP to bd serve itself.
+func bdpInProcess() bool { return os.Getenv(testProtocolEnv) == "bdp" }
+
+// serveProtocolArgs is the --protocol a test's bd serve runs with.
+func serveProtocolArgs() []string {
+	if bdpInProcess() {
+		return []string{"--protocol", "both"}
+	}
+	return nil
+}
+
 // connectArgsFor is `connect <url> [--protocol bdp]` for a test's bd serve at
 // serveAddr, fronted by bdp when BEADS_TEST_BDP_FRONT is set. The caller
 // appends its own flags (--json).
 func connectArgsFor(t *testing.T, serveAddr string) []string {
 	t.Helper()
 	bin := os.Getenv(bdpFrontEnv)
+	if bin == "" && bdpInProcess() {
+		return []string{"connect", "http://" + serveAddr + httpapi.BDPMountPath, "--protocol", "bdp"}
+	}
 	if bin == "" {
 		return []string{"connect", "http://" + serveAddr}
 	}

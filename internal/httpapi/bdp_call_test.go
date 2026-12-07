@@ -320,3 +320,32 @@ func TestBDPFaultCodeIsACoreCode(t *testing.T) {
 		}
 	}
 }
+
+// TestBDPCallTargetIsTheV0RequestBDSends: the exported rebuild gives the
+// method, escaped target and body bd's client would have sent over v0.
+func TestBDPCallTargetIsTheV0RequestBDSends(t *testing.T) {
+	for _, tc := range []struct {
+		op     string
+		args   [][2]string
+		method string
+		target string
+		body   string
+	}{
+		{OpGetContext, nil, "GET", "/v0/beads/context", ""},
+		{OpGetIssue, [][2]string{{"id", `"bd-1"`}, {"include_comments", `true`}}, "GET", "/v0/beads/issues/bd-1?include_comments=true", ""},
+		{OpClaimIssue, [][2]string{{"id", `".."`}, {"actor", `"alice"`}}, "POST", "/v0/beads/issues/%2E%2E:claim", `{"actor":"alice"}`},
+		{OpClaimIssue, [][2]string{{"id", `"a:b/c"`}}, "POST", "/v0/beads/issues/a%3Ab%2Fc:claim", `{}`},
+		{OpCreateIssue, [][2]string{{"actor", `"alice"`}, {"title", `"one"`}}, "POST", "/v0/beads/issues", `{"actor":"alice","title":"one"}`},
+	} {
+		method, target, body, err := BDPCallTarget(tc.op, []byte(bdpCallBody(t, tc.args)))
+		if err != nil || method != tc.method || target != tc.target || string(body) != tc.body {
+			t.Errorf("%s %v = %s %s %s, %v; want %s %s %s", tc.op, tc.args, method, target, body, err, tc.method, tc.target, tc.body)
+		}
+	}
+	if _, _, _, err := BDPCallTarget(OpWatchEvents, []byte(`{"arguments":[]}`)); err == nil {
+		t.Error("watchEvents rebuilt a v0 request; it is not callable")
+	}
+	if _, _, _, err := BDPCallTarget(OpGetIssue, []byte(`{"arguments":[]}`)); err == nil {
+		t.Error("a call missing its path argument rebuilt a v0 request")
+	}
+}

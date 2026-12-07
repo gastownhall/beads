@@ -101,7 +101,7 @@ func startBDPFront(t *testing.T, bin, upstream string) string {
 // frontConnectArgs adds the protocol choice to a connect command line when the
 // front is on.
 func frontConnectArgs(args []string) []string {
-	if !bdpFrontOn() {
+	if !bdpFrontOn() && !bdpInProcess() {
 		return args
 	}
 	return append(args, "--protocol", "bdp")

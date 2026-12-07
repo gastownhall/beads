@@ -325,6 +325,41 @@ func (s *Server) bdpServeV0(h http.Handler, cw *bdpCaptureWriter, v0 *http.Reque
 	h.ServeHTTP(cw, v0)
 }
 
+// BDPCallTarget is the v0 request a BDP call on v0/<operationId> stands for:
+// its method, its request target (the escaped path and query) and its JSON
+// body, or nil for an operation that declares none. It is the rebuild the
+// call layer dispatches, exported for test harnesses that sit between bd's
+// client and bd serve and judge calls as the v0 requests they carry (the
+// served corpus's reference proxy). A call that cannot run is an error.
+func BDPCallTarget(operationID string, callBody []byte) (method, target string, body []byte, err error) {
+	table, err := bdpCallTable()
+	if err != nil {
+		return "", "", nil, err
+	}
+	op, ok := table[operationID]
+	if !ok {
+		return "", "", nil, fmt.Errorf("no callable operation %s%s", bdpCallPrefix, operationID)
+	}
+	var req bdpCallRequest
+	if err := json.Unmarshal(callBody, &req); err != nil {
+		return "", "", nil, fmt.Errorf("the call body is not a Request: %w", err)
+	}
+	carrier, err := http.NewRequest(http.MethodPost, "/", nil)
+	if err != nil {
+		return "", "", nil, err
+	}
+	v0, _, problem := op.v0Request(carrier, req)
+	if problem != "" {
+		return "", "", nil, errors.New(problem)
+	}
+	if op.hasBody {
+		if body, err = io.ReadAll(v0.Body); err != nil {
+			return "", "", nil, err
+		}
+	}
+	return v0.Method, v0.RequestURI, body, nil
+}
+
 // bdpRouteRow is the route row answering op. The call table holds only ops a
 // row answers (buildBDPCallTable).
 func bdpRouteRow(op string) route {

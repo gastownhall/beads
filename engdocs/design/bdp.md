@@ -22,7 +22,17 @@ the Reply's `success`; a 409 whose code the operation declares
 (`x-bd-codes`) is its `failure`; anything else is a `fault` at the closest
 Core code by status, the table bdp-rs's `rust:v0` bridge uses, with the v0
 problem in the Problem's `v0` member. Change events (a changefeed in place
-of `watchEvents`) are next. A default
+of `watchEvents`) are next.
+
+The served test tiers run over BDP with `BEADS_TEST_PROTOCOL=bdp`: the
+server serves `--protocol both` and the client connects to its `/v-bdp`
+with `--protocol bdp`. The served corpus (`backend/http/corpus`) judges each
+call as the v0 request it stands for (`httpapi.BDPCallTarget`), so the v0
+transcripts stay the goldens; the `bd serve` + `bd connect` parity tests in
+`cmd/bd` (`connectArgsFor`) compare output across routes as they do over
+v0. Unset, the tiers run over v0. `BEADS_TEST_BDP_FRONT=<bdp binary>`
+instead puts bdp-rs's `rust:v0` front between client and server, an
+independent implementation of the same mapping. A default
 `bd serve` answers `/v-bdp`, `/bdp` and the paths under them with v0's
 unrouted 404, which `TestDefaultSurfaceAnswersV0sUnrouted404`
 (`internal/httpapi/mount_census_test.go`) pins. The discovery document's

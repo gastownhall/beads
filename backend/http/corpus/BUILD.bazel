@@ -10,6 +10,7 @@ go_test(
     timeout = "long",
     srcs = [
         "bdp_front_test.go",
+        "bdp_inprocess_test.go",
         "corpus_parts_test.go",
         "corpus_test.go",
         "current_capability_test.go",

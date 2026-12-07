@@ -508,7 +508,7 @@ func servedEnv(proxyAddr string) []string {
 }
 
 func connectArgs(proxyAddr string) []string {
-	return frontConnectArgs([]string{"connect", "http://" + proxyAddr, "--expect-project-id", corpusProjectID, "--json"})
+	return frontConnectArgs([]string{"connect", connectURL(proxyAddr), "--expect-project-id", corpusProjectID, "--json"})
 }
 
 // warmPolicyCache answers the served side's policy cache once, after the
