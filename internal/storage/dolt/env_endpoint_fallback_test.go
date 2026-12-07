@@ -545,3 +545,81 @@ func TestOpenWithEnvEndpointFallback_EligibleRefusals(t *testing.T) {
 		})
 	}
 }
+
+// TestFallbackIdentityVerdict pins the identity gate's two modes: an
+// ordinary open keeps every soft-skip, the declared-endpoint retry's strict
+// check passes only on equal nonempty project IDs.
+func TestFallbackIdentityVerdict(t *testing.T) {
+	readErr := errors.New("table not found: metadata")
+	for _, tc := range []struct {
+		name              string
+		localID, dbID     string
+		dbErr             error
+		normal, strictErr func(error) bool
+	}{
+		{"matching IDs", "own", "own", nil, isNil, isNil},
+		{"foreign database", "own", "foreign", nil, isMismatch, isMismatch},
+		{"no local project ID", "", "own", nil, isNil, isUnproven},
+		{"empty database ID", "own", "", nil, isNil, isUnproven},
+		{"database ID unreadable", "own", "", readErr, isNil, isUnproven},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := projectIdentityVerdict(tc.localID, tc.dbID, tc.dbErr, false, fbDatabase, false); !tc.normal(err) {
+				t.Errorf("ordinary open verdict = %v", err)
+			}
+			if err := projectIdentityVerdict(tc.localID, tc.dbID, tc.dbErr, true, fbDatabase, false); !tc.strictErr(err) {
+				t.Errorf("strict verdict = %v", err)
+			}
+		})
+	}
+}
+
+func isNil(err error) bool { return err == nil }
+
+func isMismatch(err error) bool {
+	var mismatch *projectIdentityMismatch
+	return errors.As(err, &mismatch)
+}
+
+func isUnproven(err error) bool { return errors.Is(err, errProjectIdentityUnproven) }
+
+// TestOpenWithEnvEndpointFallback_RetryNeverProvisions pins the retry's own
+// flags: it requires a proven identity and may neither create the database
+// nor start a server, whatever the first open allowed; none of that leaks
+// into the caller's config.
+func TestOpenWithEnvEndpointFallback_RetryNeverProvisions(t *testing.T) {
+	isolateFallbackEnv(t)
+	beadsDir := fallbackProject(t, &configfile.Config{ProjectID: "own-project", DoltServerPort: fbDeclaredPort}, "")
+	servers := newFakeServers()
+	servers.at("127.0.0.1", fbEnvPort, foreignProject)
+	servers.at("127.0.0.1", fbDeclaredPort, ownProject)
+	cfg := envEndpointConfig(beadsDir)
+	cfg.CreateIfMissing = true
+	cfg.AutoStart = true
+	cfg.ServerTLS = true
+	cfg.ReadOnly = true
+
+	if _, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, &bytes.Buffer{}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if len(servers.calls) != 2 {
+		t.Fatalf("opens = %d, want 2", len(servers.calls))
+	}
+	retry := servers.calls[1]
+	if retry.CreateIfMissing || retry.AutoStart || !retry.DisableAutoStart {
+		t.Errorf("retry may provision: CreateIfMissing=%v AutoStart=%v DisableAutoStart=%v",
+			retry.CreateIfMissing, retry.AutoStart, retry.DisableAutoStart)
+	}
+	if !retry.requireProvenProjectIdentity {
+		t.Error("retry does not require a proven project identity")
+	}
+	if !retry.ServerTLS || !retry.ReadOnly || retry.Database != fbDatabase {
+		t.Errorf("retry dropped unrelated settings: TLS=%v ReadOnly=%v Database=%q", retry.ServerTLS, retry.ReadOnly, retry.Database)
+	}
+	if servers.calls[0].requireProvenProjectIdentity {
+		t.Error("first open required a proven identity")
+	}
+	if !cfg.CreateIfMissing || !cfg.AutoStart || cfg.DisableAutoStart || cfg.requireProvenProjectIdentity {
+		t.Errorf("retry-only flags leaked into the caller's config: %+v", cfg)
+	}
+}

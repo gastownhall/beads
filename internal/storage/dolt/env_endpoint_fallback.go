@@ -90,6 +90,14 @@ func declaredEndpointRetryConfig(first *Config) (*Config, declaredEndpoint, bool
 	retry.ServerPort = declared.port
 	retry.ServerPortSource = declared.source
 	retry.ServerPortSharedServer = false
+	// The retry uses a server and database that already exist: it neither
+	// creates the database nor starts a server (nor writes a port file, which
+	// only an auto-starting open does), and it accepts the database only on
+	// proof that it is this project's, checked before any schema work.
+	retry.CreateIfMissing = false
+	retry.AutoStart = false
+	retry.DisableAutoStart = true
+	retry.requireProvenProjectIdentity = true
 	return &retry, declared, true
 }
 
