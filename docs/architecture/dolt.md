@@ -26,7 +26,7 @@ Install a specific version. Do not install `releases/latest` — see
 version to use and why the pin exists.
 
 ```bash
-DOLT_VERSION=2.6.0   # see "Which Dolt version to install" below
+DOLT_VERSION=2.8.0   # see "Which Dolt version to install" below
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m | sed -e 's/^x86_64$/amd64/' -e 's/^aarch64$/arm64/')
@@ -44,14 +44,14 @@ against the pin below.
 
 ### Which Dolt version to install
 
-Beads pins Dolt to **2.6.0**. CI installs that same pin with
+Beads pins Dolt to **2.8.0**. CI installs that same pin with
 `scripts/ci/install-dolt.sh`, which records the per-version measurements and
 the criterion for raising it; raise the pin here and in that script together.
 
 This pin is about the standalone `dolt` CLI, which only server and
 proxied-server mode use. Embedded mode is unaffected either way: it links the
-Dolt 2.6.0 engine into `bd` (`dolthub/driver` v2.4.1 with
-`github.com/dolthub/dolt/go` at the v2.6.0 release, in `go.mod`), no matter
+Dolt 2.8.0 engine into `bd` (`dolthub/driver` at its commit 278c39ebc005 with
+`github.com/dolthub/dolt/go` at the v2.8.0 release, in `go.mod`), no matter
 which `dolt` CLI is on your PATH. The CLI pin tracks that engine, so every mode
 runs the same Dolt.
 
@@ -166,7 +166,8 @@ immediately calling the procedure:
 | 2.4.2 | yes | **no row** | 0 / 250 |
 | **2.5.0** | yes | correct | 0 / 500 |
 | **2.5.1** | yes | correct | 0 / 500 |
-| **2.6.0** (pinned) | yes | correct | 0 / 500; 0 / 1000 across fresh servers (2026-10-24) |
+| **2.6.0** (the minimum) | yes | correct | 0 / 500; 0 / 1000 across fresh servers (2026-10-24) |
+| **2.8.0** (pinned) | yes | correct | 0 / 2280 across fresh servers on darwin/arm64, 0 / 6560 on Linux (2026-12-07) |
 
 "Opens a database `bd` creates" means `information_schema` reads and writes
 don't fail with `table has unknown fields`. Every row of that column is
@@ -184,6 +185,21 @@ reads of `issues` still succeed on the releases marked "no".
   server starts, so one long-running server under-reports it: that day 2.3.1,
   the positive control, measured 0 / 300 on one server but 31 / 600 across 30
   fresh servers of 20 databases each. Measure across fresh servers.
+- 2.8.0 (2026-12-07), every count across fresh servers of 20 databases each.
+  On darwin/arm64: 0 / 1000 across 50 servers one at a time and 0 / 1280
+  with eight servers at a time, against 10 / 1880 on 2.3.1, the positive
+  control. On Linux (arm64, and the amd64 release under emulation): 0 / 6560
+  across 328 servers, against 2181 / 4960 on 2.3.1. The embedded engine
+  (`go.mod`'s `dolthub/dolt/go` at the v2.8.0 release, darwin/arm64, each
+  open its own process on an empty folder): 0 / 100 on one open, 0 / 2000
+  across 100 fresh opens one at a time and 0 / 3200 across 160 fresh opens
+  eight at a time. The same program built on the v2.3.1 engine is the
+  embedded control: 0 / 100 on one open, 11 / 2000 and 277 / 3200. So the
+  regression reaches embedded mode as well, and a fresh open under-reports
+  it less than one long open does.
+- 2.8.0 needs a `dolthub/driver` newer than v2.4.1, the newest tagged
+  release: with v2.4.1 the module builds, and every embedded open fails with
+  `engine: SqlEngineConfig.EngineVariables is required`.
 - 2.6.0: when two histories have more than one merge base (criss-cross
   merges, e.g. federation peers that pull from each other, or branches merged
   into each other), it merges against a virtual base like git's ORT strategy

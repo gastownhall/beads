@@ -12,12 +12,14 @@ import (
 // and the `dolt sql-server` that server mode and proxied-server mode connect
 // to. Below it bd refuses to run (see CheckRequired and CheckServer) with an
 // error that names the version it found, this minimum, and how to upgrade.
-// Embedded mode links the 2.6.0 engine into bd and never consults it.
+// Embedded mode links the 2.8.0 engine into bd and never consults it.
 //
-// 2.6.0 is the floor because it is the release the embedded engine, CI
+// 2.6.0 is the floor because it was the release the embedded engine, CI
 // (scripts/ci/install-dolt.sh, kept at or above this value by
 // TestPinnedDoltCLIAtLeastRequiredMin) and the servers bd is run against all
-// pin, so it is the only server release bd is tested with. It changes
+// pinned when the floor was set. The engine and the CI pin have since moved
+// to 2.8.0, which is now the only server release CI tests; the floor did not
+// move with them. 2.6.0 changes
 // behavior bd relies on: when two histories have more than one merge base
 // (criss-cross merges, e.g. federation peers that pull from each other, or
 // branches merged into each other), dolt_merge() merges against a virtual

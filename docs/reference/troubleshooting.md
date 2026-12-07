@@ -588,7 +588,7 @@ Dolt 2.3.3. Which engine that is depends on how `bd` runs Dolt:
 - **Embedded mode**: the push runs on the Dolt engine linked into `bd`
   itself, so only a `bd` build linking a fixed engine fixes it. The engine in
   beads v1.3.4 predates the fix and is affected; beads `main` already links
-  Dolt 2.6.0, which carries it. Upgrading a standalone `dolt` binary does not
+  Dolt 2.8.0, which carries it. Upgrading a standalone `dolt` binary does not
   replace the embedded engine.
 - **Server mode or an external Dolt**: git-protocol pushes and pulls run
   through the `dolt` CLI and the `dolt sql-server`, not the engine inside
