@@ -70,7 +70,6 @@ type PullHooks struct {
 	// a beads issue, transformed, and assigned an ID, but before it is stored.
 	// Hooks may mutate the conversion, for example by adding dependencies that
 	// should be created after all pulled issues have been saved.
-	// An error skips this issue and prevents the pull from advancing its cursor.
 	AfterConvert func(ctx context.Context, extIssue *TrackerIssue, conv *IssueConversion, ref string, existing *types.Issue, opts SyncOptions) error
 }
 
@@ -466,7 +465,6 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 	fallback := e.newPullFallbackIndex(localIssues, extIssues)
 	mapper := e.Tracker.FieldMapper()
 	var pendingDeps []DependencyInfo
-	var prepareErr error
 	var dryRunIssues []*types.Issue
 	var outsideRefs, skippedOutsideRefs []string
 
@@ -547,9 +545,6 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 		if e.PullHooks != nil && e.PullHooks.AfterConvert != nil {
 			if err := e.PullHooks.AfterConvert(ctx, &extIssue, conv, ref, existing, opts); err != nil {
 				e.warn("Failed to prepare %s: %v", extIssue.Identifier, err)
-				if prepareErr == nil {
-					prepareErr = fmt.Errorf("preparing %s: %w", extIssue.Identifier, err)
-				}
 				stats.Skipped++
 				continue
 			}
@@ -667,9 +662,6 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 		depErrors = e.createDependencies(ctx, pendingDeps)
 	}
 	stats.Skipped += depErrors
-	if prepareErr != nil {
-		return stats, prepareErr
-	}
 
 	span.SetAttributes(
 		attribute.Int("sync.created", stats.Created),
