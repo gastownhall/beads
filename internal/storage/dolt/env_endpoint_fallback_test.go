@@ -195,3 +195,157 @@ func TestOpenWithEnvEndpointFallback_UsesDeclaredEndpoint(t *testing.T) {
 		})
 	}
 }
+
+// TestDeclaredEndpointRetryConfig pins which declaration the fallback
+// dials: a valid config.yaml dolt.port before metadata.json
+// dolt_server_port; metadata.json dolt_server_host before config.yaml
+// dolt.host before loopback; and no environment, port-file or Dolt
+// listener.port value counts as a declaration.
+func TestDeclaredEndpointRetryConfig(t *testing.T) {
+	type want struct {
+		ok     bool
+		host   string
+		port   int
+		source doltserver.PortSource
+	}
+	none := want{}
+	for _, tc := range []struct {
+		name  string
+		meta  *configfile.Config
+		yaml  string
+		setup func(t *testing.T, beadsDir string)
+		want  want
+	}{
+		{
+			name: "config.yaml host and port",
+			yaml: "dolt.host: 127.0.0.3\ndolt.port: 43102\n",
+			want: want{true, "127.0.0.3", 43102, doltserver.PortSourceConfigYaml},
+		},
+		{
+			name: "config.yaml nested form",
+			yaml: "dolt:\n  host: 127.0.0.3\n  port: 43102\n",
+			want: want{true, "127.0.0.3", 43102, doltserver.PortSourceConfigYaml},
+		},
+		{
+			name: "config.yaml bare port dials loopback",
+			yaml: "dolt.port: 43102\n",
+			want: want{true, "127.0.0.1", 43102, doltserver.PortSourceConfigYaml},
+		},
+		{
+			name: "metadata.json only",
+			meta: &configfile.Config{DoltServerHost: "127.0.0.4", DoltServerPort: 43103},
+			want: want{true, "127.0.0.4", 43103, doltserver.PortSourceMetadataJSON},
+		},
+		{
+			name: "config.yaml port outranks metadata.json port; metadata.json host outranks config.yaml host",
+			meta: &configfile.Config{DoltServerHost: "127.0.0.4", DoltServerPort: 43103},
+			yaml: "dolt.host: 127.0.0.3\ndolt.port: 43102\n",
+			want: want{true, "127.0.0.4", 43102, doltserver.PortSourceConfigYaml},
+		},
+		{
+			name: "config.yaml host with a metadata.json port",
+			meta: &configfile.Config{DoltServerPort: 43103},
+			yaml: "dolt.host: 127.0.0.3\n",
+			want: want{true, "127.0.0.3", 43103, doltserver.PortSourceMetadataJSON},
+		},
+		{
+			name: "bracketed IPv6 host is unbracketed",
+			yaml: "dolt.host: '[::1]'\ndolt.port: 43102\n",
+			want: want{true, "::1", 43102, doltserver.PortSourceConfigYaml},
+		},
+		{
+			name: "malformed config.yaml port falls to metadata.json",
+			meta: &configfile.Config{DoltServerPort: 43103},
+			yaml: "dolt.port: not-a-port\n",
+			want: want{true, "127.0.0.1", 43103, doltserver.PortSourceMetadataJSON},
+		},
+		{
+			name: "out-of-range config.yaml port alone is no declaration",
+			yaml: "dolt.port: 70000\n",
+			want: none,
+		},
+		{
+			name: "out-of-range metadata.json port is no declaration",
+			meta: &configfile.Config{DoltServerPort: 70000},
+			want: none,
+		},
+		{
+			name: "host alone is no declaration",
+			meta: &configfile.Config{DoltServerHost: "127.0.0.4"},
+			yaml: "dolt.host: 127.0.0.3\n",
+			want: none,
+		},
+		{
+			name: "nothing declared",
+			want: none,
+		},
+		{
+			name: "environment endpoint is no declaration",
+			setup: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_DOLT_SERVER_PORT", "43104")
+				t.Setenv("BEADS_DOLT_SERVER_HOST", "127.0.0.9")
+			},
+			want: none,
+		},
+		{
+			name: "environment host does not replace the declared host",
+			meta: &configfile.Config{DoltServerPort: 43103},
+			setup: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_DOLT_SERVER_HOST", "127.0.0.9")
+			},
+			want: want{true, "127.0.0.1", 43103, doltserver.PortSourceMetadataJSON},
+		},
+		{
+			name: "port file is no declaration",
+			setup: func(t *testing.T, beadsDir string) {
+				if err := os.WriteFile(filepath.Join(beadsDir, doltserver.PortFileName), []byte("43105"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p := doltserver.ReadPortFile(beadsDir); p != 43105 {
+					t.Fatalf("fixture: port file reads %d, want 43105", p)
+				}
+			},
+			want: none,
+		},
+		{
+			name: "Dolt listener.port is no declaration",
+			setup: func(t *testing.T, beadsDir string) {
+				doltDir := filepath.Join(beadsDir, "dolt")
+				if err := os.MkdirAll(doltDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(doltDir, "config.yaml"), []byte("listener:\n  port: 43106\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if p := doltserver.DoltConfigYamlPort(beadsDir); p != 43106 {
+					t.Fatalf("fixture: listener.port reads %d, want 43106", p)
+				}
+			},
+			want: none,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			beadsDir := fallbackProject(t, tc.meta, tc.yaml)
+			if tc.setup != nil {
+				tc.setup(t, beadsDir)
+			}
+			first := envEndpointConfig(beadsDir)
+			retry, _, ok := declaredEndpointRetryConfig(first)
+			if ok != tc.want.ok {
+				t.Fatalf("declared endpoint found = %v, want %v (retry %+v)", ok, tc.want.ok, retry)
+			}
+			if !ok {
+				return
+			}
+			if retry.ServerHost != tc.want.host || retry.ServerPort != tc.want.port || retry.ServerPortSource != tc.want.source {
+				t.Errorf("retry endpoint = %s:%d (%s), want %s:%d (%s)",
+					retry.ServerHost, retry.ServerPort, retry.ServerPortSource,
+					tc.want.host, tc.want.port, tc.want.source)
+			}
+			if retry.BeadsDir != beadsDir {
+				t.Errorf("retry BeadsDir = %q, want %q", retry.BeadsDir, beadsDir)
+			}
+		})
+	}
+}

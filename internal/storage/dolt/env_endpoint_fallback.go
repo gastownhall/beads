@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -82,26 +84,58 @@ func declaredEndpointRetryConfig(first *Config) (*Config, declaredEndpoint, bool
 	return &retry, declared, true
 }
 
-// readProjectDeclaredEndpoint reads the server beadsDir's own files declare.
+// readProjectDeclaredEndpoint reads the server beadsDir's own files declare,
+// without the environment, user-wide config or the process's loaded
+// configuration (which may be another workspace's):
+//
+//   - port: a valid config.yaml dolt.port, else a valid metadata.json
+//     dolt_server_port; with neither there is no declaration;
+//   - host: metadata.json dolt_server_host, else config.yaml dolt.host, else
+//     loopback, the order the normal host chain takes once the environment
+//     and user-wide settings are set aside.
+//
+// bd's own port file and the Dolt server's listener.port are bookkeeping,
+// not a declaration of where the project's server is, so they never count.
 func readProjectDeclaredEndpoint(beadsDir string) (declaredEndpoint, bool) {
 	if beadsDir == "" {
 		return declaredEndpoint{}, false
 	}
 	meta, err := configfile.LoadForDiscovery(beadsDir)
-	if err != nil || meta == nil || meta.DoltServerPort <= 0 {
+	if err != nil {
+		meta = nil
+	}
+	var d declaredEndpoint
+	if p, ok := parseDeclaredPort(config.GetStringFromDir(beadsDir, "dolt.port")); ok {
+		d.port, d.source, d.portFrom = p, doltserver.PortSourceConfigYaml, "config.yaml dolt.port"
+	} else if meta != nil && validDeclaredPort(meta.DoltServerPort) {
+		d.port, d.source, d.portFrom = meta.DoltServerPort, doltserver.PortSourceMetadataJSON, "metadata.json dolt_server_port"
+	} else {
 		return declaredEndpoint{}, false
 	}
-	host := meta.DoltServerHost
+	host := ""
+	if meta != nil {
+		host = strings.TrimSpace(meta.DoltServerHost)
+	}
+	if host == "" {
+		host = strings.TrimSpace(config.GetStringFromDir(beadsDir, "dolt.host"))
+	}
 	if host == "" {
 		host = configfile.DefaultDoltServerHost
 	}
-	return declaredEndpoint{
-		host:     configfile.UnbracketHost(host),
-		port:     meta.DoltServerPort,
-		source:   doltserver.PortSourceMetadataJSON,
-		portFrom: "metadata.json dolt_server_port",
-	}, true
+	d.host = configfile.UnbracketHost(host)
+	return d, true
 }
+
+// parseDeclaredPort parses a declared port, accepting only a TCP port.
+func parseDeclaredPort(raw string) (int, bool) {
+	p, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || !validDeclaredPort(p) {
+		return 0, false
+	}
+	return p, true
+}
+
+func validDeclaredPort(p int) bool { return p > 0 && p <= 65535 }
 
 // sameEndpoint reports whether two host:port pairs name the same endpoint as
 // written; an IPv6 literal may be bracketed or bare. No DNS is consulted.
