@@ -157,11 +157,26 @@ func envEndpointFallbackEligible(cfg *Config) bool {
 
 // declaredEndpoint is the endpoint the project declares for itself, read from
 // its own .beads: the port from config.yaml's dolt.port, else metadata.json's
-// dolt_server_port, each recorded with the source it came from.
+// dolt_server_port, each recorded with the source it came from. The host is
+// metadata.json's dolt_server_host, else config.yaml's dolt.host, else
+// loopback — the design's precedence, which points the dial at the endpoint
+// the workspace pinned (metadata.json is bd's own record) before anything a
+// hand-edited YAML says.
 type declaredEndpoint struct {
 	host       string
 	port       int
 	portSource doltserver.PortSource
+}
+
+// validDeclaredPort parses and range-checks one declared port candidate: a
+// declaration names a real TCP port, 1..65535, or it declares nothing and the
+// next source gets its turn.
+func validDeclaredPort(s string) int {
+	p, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || p < 1 || p > 65535 {
+		return 0
+	}
+	return p
 }
 
 // resolveProjectDeclaredEndpoint reads the project's own endpoint declaration
@@ -179,17 +194,22 @@ func resolveProjectDeclaredEndpoint(beadsDir string) (declaredEndpoint, bool) {
 	}
 	var port int
 	var source doltserver.PortSource
-	if p, err := strconv.Atoi(strings.TrimSpace(config.GetStringFromDir(beadsDir, "dolt.port"))); err == nil && p > 0 {
+	if p := validDeclaredPort(config.GetStringFromDir(beadsDir, "dolt.port")); p != 0 {
 		port, source = p, doltserver.PortSourceConfigYaml
-	} else if meta != nil && meta.DoltServerPort > 0 {
-		port, source = meta.DoltServerPort, doltserver.PortSourceMetadataJSON
+	} else if meta != nil {
+		if p := validDeclaredPort(strconv.Itoa(meta.DoltServerPort)); p != 0 {
+			port, source = p, doltserver.PortSourceMetadataJSON
+		}
 	}
 	if port == 0 {
 		return declaredEndpoint{}, false
 	}
-	host := config.GetStringFromDir(beadsDir, "dolt.host")
-	if host == "" && meta != nil {
-		host = meta.DoltServerHost
+	host := ""
+	if meta != nil {
+		host = strings.TrimSpace(meta.DoltServerHost)
+	}
+	if host == "" {
+		host = strings.TrimSpace(config.GetStringFromDir(beadsDir, "dolt.host"))
 	}
 	if host == "" {
 		host = configfile.DefaultDoltServerHost

@@ -240,6 +240,196 @@ func TestOpenWithEnvEndpointFallback(t *testing.T) {
 	})
 }
 
+// saveMetadata writes beadsDir/metadata.json.
+func saveMetadata(t *testing.T, beadsDir string, meta *configfile.Config) {
+	t.Helper()
+	if err := meta.Save(beadsDir); err != nil {
+		t.Fatalf("save metadata: %v", err)
+	}
+}
+
+// TestDeclaredEndpointRetryConfig pins how the fallback resolves the
+// project's declared endpoint D (bd-wwnw0a AC-2): a valid config.yaml
+// dolt.port wins over metadata.json's dolt_server_port; the host comes from
+// metadata.json's dolt_server_host, else config.yaml's dolt.host, else
+// loopback; a declared port must be 1..65535; and nothing the environment,
+// user-wide config, the port file, or Dolt's own listener.port records is a
+// declaration — none of them authorizes the fallback's dial.
+func TestDeclaredEndpointRetryConfig(t *testing.T) {
+	// runDeclared seeds nothing itself: it runs one eligible env mismatch
+	// through the wrapper against whatever beadsDir already declares and
+	// returns the endpoint the single retry dialed. ok=false means no retry
+	// happened — the original refusal stood.
+	runDeclared := func(t *testing.T, beadsDir string) (declaredEndpoint, bool) {
+		t.Helper()
+		cfg := envFallbackBaseCfg(beadsDir)
+		stores := storesFor(1)
+		var dialed declaredEndpoint
+		opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+			func(*Config) (*DoltStore, error) {
+				return nil, mismatchFor("local", "foreign", "beads_project")
+			},
+			func(c *Config) (*DoltStore, error) {
+				dialed = declaredEndpoint{host: c.ServerHost, port: c.ServerPort, portSource: c.ServerPortSource}
+				return stores[0], nil
+			},
+		}}
+		_, err := openWithEnvEndpointFallback(context.Background(), cfg, opener.open)
+		if len(opener.calls) == 2 {
+			if err != nil {
+				t.Fatalf("openWithEnvEndpointFallback: %v", err)
+			}
+			return dialed, true
+		}
+		if len(opener.calls) != 1 {
+			t.Fatalf("opener called %d times, want 1 or 2", len(opener.calls))
+		}
+		var mismatch *projectIdentityMismatch
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("without a declaration the original mismatch refusal must stand, got: %v", err)
+		}
+		return declaredEndpoint{}, false
+	}
+
+	const metadataPort = 43212
+	ownID := "11111111-1111-1111-1111-111111111111"
+
+	t.Run("valid YAML port beats metadata port", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		writeProjectYAML(t, beadsDir, fmt.Sprintf("port: %d", envFallbackDeclaredPort))
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      ownID,
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: metadataPort,
+		})
+		dialed, ok := runDeclared(t, beadsDir)
+		if !ok {
+			t.Fatal("no retry despite a YAML dolt.port declaration")
+		}
+		if dialed.port != envFallbackDeclaredPort || dialed.portSource != doltserver.PortSourceConfigYaml {
+			t.Errorf("dialed port %d (source %q), want the YAML port %d (%q)",
+				dialed.port, dialed.portSource, envFallbackDeclaredPort, doltserver.PortSourceConfigYaml)
+		}
+	})
+
+	t.Run("invalid YAML port falls to metadata", func(t *testing.T) {
+		for name, yamlPort := range map[string]string{
+			"malformed text": "not-a-port",
+			"zero":           "0",
+			"negative":       "-1",
+			"above 65535":    "70000",
+			"empty string":   `""`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				beadsDir := t.TempDir()
+				writeProjectYAML(t, beadsDir, "port: "+yamlPort)
+				saveMetadata(t, beadsDir, &configfile.Config{
+					ProjectID:      ownID,
+					DoltServerHost: "127.0.0.1",
+					DoltServerPort: metadataPort,
+				})
+				dialed, ok := runDeclared(t, beadsDir)
+				if !ok {
+					t.Fatal("no retry despite a valid metadata dolt_server_port declaration")
+				}
+				if dialed.port != metadataPort || dialed.portSource != doltserver.PortSourceMetadataJSON {
+					t.Errorf("dialed port %d (source %q), want the metadata port %d (%q)",
+						dialed.port, dialed.portSource, metadataPort, doltserver.PortSourceMetadataJSON)
+				}
+			})
+		}
+	})
+
+	t.Run("out-of-range metadata port is not a declaration", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      ownID,
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: 70000,
+		})
+		if _, ok := runDeclared(t, beadsDir); ok {
+			t.Fatal("retried on an out-of-range metadata port, which is not a valid declaration")
+		}
+	})
+
+	t.Run("metadata host beats YAML host beats loopback", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		writeProjectYAML(t, beadsDir, "host: 10.0.0.6", fmt.Sprintf("port: %d", envFallbackDeclaredPort))
+		saveMetadata(t, beadsDir, &configfile.Config{ProjectID: ownID, DoltServerHost: "10.0.0.5"})
+		dialed, ok := runDeclared(t, beadsDir)
+		if !ok {
+			t.Fatal("no retry despite declarations")
+		}
+		if dialed.host != "10.0.0.5" {
+			t.Errorf("dialed host %q, want the metadata dolt_server_host 10.0.0.5", dialed.host)
+		}
+	})
+
+	t.Run("YAML host when metadata declares none", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		writeProjectYAML(t, beadsDir, "host: 10.0.0.6", fmt.Sprintf("port: %d", envFallbackDeclaredPort))
+		saveMetadata(t, beadsDir, &configfile.Config{ProjectID: ownID})
+		dialed, ok := runDeclared(t, beadsDir)
+		if !ok {
+			t.Fatal("no retry despite declarations")
+		}
+		if dialed.host != "10.0.0.6" {
+			t.Errorf("dialed host %q, want the YAML dolt.host 10.0.0.6", dialed.host)
+		}
+	})
+
+	t.Run("dotted YAML keys declare host and port", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		dotted := fmt.Sprintf("dolt.port: %d\ndolt.host: 10.0.0.7\n", envFallbackDeclaredPort)
+		if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte(dotted), 0o600); err != nil {
+			t.Fatalf("write config.yaml: %v", err)
+		}
+		dialed, ok := runDeclared(t, beadsDir)
+		if !ok {
+			t.Fatal("no retry despite dotted YAML declarations")
+		}
+		if dialed.host != "10.0.0.7" || dialed.port != envFallbackDeclaredPort {
+			t.Errorf("dialed %s:%d, want 10.0.0.7:%d", dialed.host, dialed.port, envFallbackDeclaredPort)
+		}
+	})
+
+	t.Run("environment, user config, port file, listener.port are not declarations", func(t *testing.T) {
+		beadsDir := t.TempDir()
+		// bd's own bookkeeping: the port file records the endpoint a command
+		// reached once; Dolt's config.yaml in the data directory holds
+		// listener.port. Neither is a project declaration.
+		if err := os.WriteFile(filepath.Join(beadsDir, doltserver.PortFileName), []byte(fmt.Sprintf("%d\n", envFallbackDeclaredPort)), 0o600); err != nil {
+			t.Fatalf("write port file: %v", err)
+		}
+		doltDir := filepath.Join(beadsDir, "dolt")
+		if err := os.MkdirAll(doltDir, 0o700); err != nil {
+			t.Fatalf("mkdir dolt dir: %v", err)
+		}
+		listener := fmt.Sprintf("listener:\n  port: %d\n", envFallbackDeclaredPort)
+		if err := os.WriteFile(filepath.Join(doltDir, "config.yaml"), []byte(listener), 0o600); err != nil {
+			t.Fatalf("write dolt config.yaml: %v", err)
+		}
+		// A user-wide config.yaml naming an endpoint must not declare this
+		// project's way out either.
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".beads"), 0o700); err != nil {
+			t.Fatalf("mkdir user config dir: %v", err)
+		}
+		userCfg := fmt.Sprintf("dolt:\n  host: 10.0.0.9\n  port: %d\n", envFallbackDeclaredPort)
+		if err := os.WriteFile(filepath.Join(home, ".beads", "config.yaml"), []byte(userCfg), 0o600); err != nil {
+			t.Fatalf("write user config: %v", err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("BEADS_DOLT_SERVER_HOST", "10.0.0.8")
+		t.Setenv("BEADS_DOLT_PORT", "43213")
+
+		if _, ok := runDeclared(t, beadsDir); ok {
+			t.Fatal("retried on an environment / user-config / port-file / listener.port value, none of which is a declaration")
+		}
+	})
+}
+
 // TestProjectIdentityMismatchTyped pins the typed refusal the fallback
 // classifies: errors.As matches it directly and through wrapping, the global
 // mismatch stays untyped, and both advice variants keep their message.
