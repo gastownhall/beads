@@ -43,6 +43,15 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	if !ok {
 		return store, err
 	}
+	// Under BEADS_TEST_MODE the declared endpoint gets the same production-port
+	// guard the resolved one got in applyConfigDefaults. A production D is not
+	// dialed at all (the guard's rewrite to port 1 would only fail later with
+	// a less useful error, and openGuarded would panic on it unrewritten).
+	declaredPort := retry.ServerPort
+	applyTestModePortGuard(retry)
+	if retry.ServerPort != declaredPort {
+		return store, err
+	}
 	alt, altErr := openGuarded(ctx, retry, open)
 	if altErr != nil {
 		// The refusal names the problem the user hit; the retry was bd's
