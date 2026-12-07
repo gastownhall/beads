@@ -126,6 +126,15 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	retry.CreateIfMissing = false
 	retry.AutoStart = false
 	retry.DisableAutoStart = true
+	// Scoped credentials: the retry presents only what is scoped to the
+	// declared endpoint — the user its own metadata names (dolt_server_user,
+	// else the default) and the credentials-file entry keyed to exactly its
+	// host:port. Anything the original endpoint's config carries — a user
+	// from the environment, BEADS_DOLT_PASSWORD, E's credentials-file entry,
+	// a credential command's token — is never presented to D. TLS and the
+	// database selection stay as resolved.
+	retry.ServerUser = declared.user
+	retry.ServerPassword = configfile.LookupCredentialsPassword(declared.host, declared.port)
 	// The retry's identity gate is strict: the declared endpoint must
 	// positively prove it serves this project's database, or the original
 	// refusal stands (the wrapper collapses the gate's refusal either way).
@@ -181,11 +190,13 @@ func envEndpointFallbackEligible(snap *Config, ownDir string) bool {
 // metadata.json's dolt_server_host, else config.yaml's dolt.host, else
 // loopback — the design's precedence, which points the dial at the endpoint
 // the workspace pinned (metadata.json is bd's own record) before anything a
-// hand-edited YAML says.
+// hand-edited YAML says. user is the endpoint's own MySQL user: metadata.json's
+// dolt_server_user, else the default.
 type declaredEndpoint struct {
 	host       string
 	port       int
 	portSource doltserver.PortSource
+	user       string
 }
 
 // validDeclaredPort parses and range-checks one declared port candidate: a
@@ -234,7 +245,13 @@ func resolveProjectDeclaredEndpoint(beadsDir string) (declaredEndpoint, bool) {
 	if host == "" {
 		host = configfile.DefaultDoltServerHost
 	}
-	return declaredEndpoint{host: host, port: port, portSource: source}, true
+	user := configfile.DefaultDoltServerUser
+	if meta != nil {
+		if u := strings.TrimSpace(meta.DoltServerUser); u != "" {
+			user = u
+		}
+	}
+	return declaredEndpoint{host: host, port: port, portSource: source, user: user}, true
 }
 
 // envEndpointMatches reports whether the project's declaration names the same
@@ -247,13 +264,16 @@ func envEndpointMatches(cfg *Config, declared declaredEndpoint) bool {
 
 // adoptDeclaredEndpoint copies the effective connection of a successful
 // fallback open back into the caller's config, so the caller sees the endpoint
-// the store it holds is actually connected to.
+// — and the credentials that endpoint was actually opened with — the store it
+// holds is connected to.
 func adoptDeclaredEndpoint(cfg *Config, retry *Config) {
 	cfg.ServerHost = retry.ServerHost
 	cfg.ServerPort = retry.ServerPort
 	cfg.ServerPortSource = retry.ServerPortSource
 	cfg.ServerPortSharedServer = retry.ServerPortSharedServer
 	cfg.ServerSocket = retry.ServerSocket
+	cfg.ServerUser = retry.ServerUser
+	cfg.ServerPassword = retry.ServerPassword
 }
 
 // printEnvEndpointFallbackNote says on stderr, once per successful fallback,

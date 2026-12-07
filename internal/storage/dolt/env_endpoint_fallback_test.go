@@ -215,6 +215,105 @@ func TestOpenWithEnvEndpointFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("the retry presents only declared-endpoint-scoped credentials", func(t *testing.T) {
+		home := t.TempDir()
+		credentials := filepath.Join(home, "credentials")
+		content := fmt.Sprintf("[127.0.0.1:%d]\npassword=E-secret\n\n[127.0.0.1:%d]\npassword=D-secret\n",
+			envFallbackEnvPort, envFallbackDeclaredPort)
+		if err := os.WriteFile(credentials, []byte(content), 0o600); err != nil {
+			t.Fatalf("write credentials file: %v", err)
+		}
+		t.Setenv("BEADS_CREDENTIALS_FILE", credentials)
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      "11111111-1111-1111-1111-111111111111",
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: envFallbackDeclaredPort,
+			DoltServerUser: "declared-user",
+		})
+		cfg := envFallbackBaseCfg(beadsDir)
+		// As if the session had supplied E's credentials: a user from the
+		// environment, a password from BEADS_DOLT_PASSWORD or a credential
+		// command. None of it may reach D.
+		cfg.ServerUser = "env-user"
+		cfg.ServerPassword = "env-secret"
+		cfg.ServerTLS = true
+
+		stores := storesFor(1)
+		opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+			func(*Config) (*DoltStore, error) {
+				return nil, mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project")
+			},
+			func(c *Config) (*DoltStore, error) {
+				if c.ServerUser != "declared-user" {
+					return nil, fmt.Errorf("retry user = %q, want D's metadata dolt_server_user %q", c.ServerUser, "declared-user")
+				}
+				if c.ServerPassword != "D-secret" {
+					return nil, fmt.Errorf("retry password = %q, want D's own credentials-file entry %q (E's and the environment's must not be forwarded)", c.ServerPassword, "D-secret")
+				}
+				if !c.ServerTLS || c.Database != "beads_project" {
+					return nil, fmt.Errorf("retry changed selection it had no business changing: TLS=%v database=%q", c.ServerTLS, c.Database)
+				}
+				return stores[0], nil
+			},
+		}}
+
+		if _, err := openWithEnvEndpointFallback(context.Background(), cfg, opener.open); err != nil {
+			t.Fatalf("openWithEnvEndpointFallback: %v", err)
+		}
+		if len(opener.calls) != 2 {
+			t.Fatalf("opener called %d times, want 2", len(opener.calls))
+		}
+		if cfg.ServerUser != "declared-user" || cfg.ServerPassword != "D-secret" {
+			t.Errorf("caller config credentials = %q/%q, want D's adopted", cfg.ServerUser, cfg.ServerPassword)
+		}
+	})
+
+	t.Run("no declared-endpoint credentials means none are presented", func(t *testing.T) {
+		home := t.TempDir()
+		credentials := filepath.Join(home, "credentials")
+		content := fmt.Sprintf("[127.0.0.1:%d]\npassword=E-secret\n", envFallbackEnvPort) // only E has an entry
+		if err := os.WriteFile(credentials, []byte(content), 0o600); err != nil {
+			t.Fatalf("write credentials file: %v", err)
+		}
+		t.Setenv("BEADS_CREDENTIALS_FILE", credentials)
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+		beadsDir := t.TempDir()
+		saveMetadata(t, beadsDir, &configfile.Config{
+			ProjectID:      "11111111-1111-1111-1111-111111111111",
+			DoltServerHost: "127.0.0.1",
+			DoltServerPort: envFallbackDeclaredPort,
+		})
+		cfg := envFallbackBaseCfg(beadsDir)
+		cfg.ServerUser = "env-user"
+		cfg.ServerPassword = "env-secret"
+
+		stores := storesFor(1)
+		opener := &fakeOpener{t: t, results: []func(*Config) (*DoltStore, error){
+			func(*Config) (*DoltStore, error) {
+				return nil, mismatchFor("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "beads_project")
+			},
+			func(c *Config) (*DoltStore, error) {
+				if c.ServerUser != configfile.DefaultDoltServerUser {
+					return nil, fmt.Errorf("retry user = %q, want the default %q (no dolt_server_user declared)", c.ServerUser, configfile.DefaultDoltServerUser)
+				}
+				if c.ServerPassword != "" {
+					return nil, fmt.Errorf("retry password = %q, want empty: D has no credentials-file entry, so nothing is presented", c.ServerPassword)
+				}
+				return stores[0], nil
+			},
+		}}
+
+		if _, err := openWithEnvEndpointFallback(context.Background(), cfg, opener.open); err != nil {
+			t.Fatalf("openWithEnvEndpointFallback: %v", err)
+		}
+	})
+
 	t.Run("failed alternate attempt returns the original refusal unchanged", func(t *testing.T) {
 		for name, retryErr := range map[string]error{
 			"declared endpoint serves another project": mismatchFor("11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333", "beads_project"),
