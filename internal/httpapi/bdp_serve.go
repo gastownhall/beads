@@ -15,10 +15,10 @@ import (
 // answers BDP 0.2.3 Core (third_party/bdp/spec/specs/src/core/core.lumen) under
 // BDPMountPath, beside /v0. A bd serve process is one BDP Scope whose base URL
 // is http://HOST:PORT/v-bdp, so BDP's own reserved first segments (`bdp`, `sys`)
-// sit under it: /v-bdp/sys/capabilities. This slice answers the floor Core
-// requires of every scope: the discovery document (`GET /`) and a readable
-// /sys/capabilities. It offers `get` and nothing else, so it advertises `get`
-// alone; `call` arrives, and is advertised, in the next slice.
+// sit under it: /v-bdp/sys/capabilities. It answers the floor Core requires
+// of every scope (the discovery document, `GET /`, and a readable
+// /sys/capabilities) and `call`, on which every v0 operation is callable as
+// `v0/<operationId>` (bdp_call.go).
 //
 // Every BDP mount answers in BDP's vocabulary, not v0's: a refusal is a Core
 // Problem (`tag:bdp.dev,2026:problem/<code>`), never a v0 problem. It asks for
@@ -85,8 +85,8 @@ type bdpProblem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// bdpCodes are the Core codes this surface answers, with their statuses
-// (core.lumen, Appendix D.8) and titles.
+// bdpCodes are the Core codes this surface answers as a bare Problem, with
+// their statuses (core.lumen, Appendix D.8) and titles.
 var bdpCodes = map[string]struct {
 	status int
 	title  string
@@ -94,6 +94,9 @@ var bdpCodes = map[string]struct {
 	"unauthenticated":          {http.StatusUnauthorized, "Authentication required"},
 	"resource-not-found":       {http.StatusNotFound, "No such resource"},
 	"capability-not-supported": {http.StatusMethodNotAllowed, "Capability not supported"},
+	"malformed-request":        {http.StatusBadRequest, "Malformed request"},
+	"invalid-parameter":        {http.StatusBadRequest, "Invalid parameter"},
+	"request-too-large":        {http.StatusRequestEntityTooLarge, "Request too large"},
 }
 
 // failBDP writes a Core Problem and records its code for the request line.
@@ -127,6 +130,7 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "GET " + BDPMountPath, handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/{$}", handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/sys/capabilities", handler: s.bdpRoute("bdpGetCapabilities", s.bdpCapabilities), bdpOp: "bdpGetCapabilities"},
+		{pattern: "POST " + BDPMountPath + "/" + bdpCallPrefix + "{op}/-/call", handler: s.bdpRoute("bdpCall", s.bdpCall), bdpOp: "bdpCall"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}
@@ -194,6 +198,9 @@ type bdpCapabilitiesRep struct {
 			Get struct {
 				Selector bool `json:"selector"`
 			} `json:"get"`
+			Call struct {
+				Async bool `json:"async"`
+			} `json:"call"`
 		} `json:"core"`
 		Scope struct {
 			StorageClasses []string `json:"storageClasses"`
@@ -203,7 +210,8 @@ type bdpCapabilitiesRep struct {
 	} `json:"body"`
 }
 
-// bdpCapabilities advertises the floor: `get`, without a selector. The scope
+// bdpCapabilities advertises the floor, `get` without a selector, and `call`,
+// sync only. The scope
 // traits are those of a scope that hosts no resources of its own yet: no
 // storage classes, no revisions, reusable ids (the pair Core permits).
 func (s *Server) bdpCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -216,13 +224,8 @@ func (s *Server) bdpCapabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rep)
 }
 
-// bdpUnrouted answers every other path under the scope. A `call` names a
-// primitive this scope does not offer yet, which Core declines 405
-// capability-not-supported (never 501); anything else is an absent resource.
+// bdpUnrouted answers every other path under the scope: an absent resource,
+// including a call on an operation outside v0/.
 func (s *Server) bdpUnrouted(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/-/call") {
-		s.failBDP(w, r, "capability-not-supported", "this scope does not offer call")
-		return
-	}
 	s.failBDP(w, r, "resource-not-found", r.Method+" "+strings.TrimPrefix(r.URL.Path, BDPMountPath))
 }

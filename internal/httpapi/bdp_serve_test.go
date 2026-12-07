@@ -119,8 +119,8 @@ func TestBDPDiscoveryRevisionIsThePins(t *testing.T) {
 }
 
 // TestBDPCapabilities: /sys/capabilities is a rep of Core's Capabilities that
-// advertises `get` (the floor every scope offers) and nothing it does not
-// offer: no `call` until the call layer answers it.
+// advertises `get` (the floor every scope offers) and `call`, sync only, and
+// nothing it does not offer.
 func TestBDPCapabilities(t *testing.T) {
 	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth})
 	status, _, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+"/sys/capabilities", "")
@@ -136,8 +136,12 @@ func TestBDPCapabilities(t *testing.T) {
 	if _, ok := core["get"]; !ok {
 		t.Error("core.get is absent; Core requires every scope to offer get")
 	}
+	call, ok := core["call"].(map[string]any)
+	if !ok || call["async"] != false {
+		t.Errorf("core.call = %v, want {async: false}", core["call"])
+	}
 	for name := range core {
-		if name != "get" {
+		if name != "get" && name != "call" {
 			t.Errorf("core.%s is advertised, but this scope does not offer it", name)
 		}
 	}
@@ -162,7 +166,8 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 		{http.MethodGet, "/bd-1", http.StatusNotFound, "resource-not-found"},
 		{http.MethodGet, "/bdp/openapi", http.StatusNotFound, "resource-not-found"},
 		{http.MethodGet, "/sys/changes", http.StatusNotFound, "resource-not-found"},
-		{http.MethodPost, "/v0/getIssue/-/call", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPost, "/v0/noSuchOp/-/call", http.StatusNotFound, "resource-not-found"},
+		{http.MethodGet, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
 		{http.MethodDelete, "/sys/capabilities", http.StatusNotFound, "resource-not-found"},
 	} {
 		status, hdr, body := ts.bdpDo(t, tc.method, BDPMountPath+tc.path, "")

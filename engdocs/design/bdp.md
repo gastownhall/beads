@@ -11,9 +11,18 @@ beads' own HTTP contract stays `/v0`, defined by
 `bd serve --protocol bdp|both` answers BDP as one scope mounted at
 `/v-bdp`, beside `/v0` (`internal/httpapi/bdp_serve.go`). The mount is not
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
-within a scope, and `/bdp/bdp/openapi` would stutter. So far it answers the
-floor Core requires of every scope: discovery (`GET /v-bdp/`) and
-`/sys/capabilities`, advertising `get`. `call` is next. A default
+within a scope, and `/bdp/bdp/openapi` would stutter. It answers the floor
+Core requires of every scope, discovery (`GET /v-bdp/`) and
+`/sys/capabilities`, and advertises `get` and sync `call`. Every v0 operation
+but the streaming `watchEvents` is callable as `v0/<operationId>`
+(`internal/httpapi/bdp_call.go`): the call table is read from the embedded
+v0 document, not written by hand, and each call runs as its v0 request
+through that operation's route row, so it gets the row's own checks. A 2xx is
+the Reply's `success`; a 409 whose code the operation declares
+(`x-bd-codes`) is its `failure`; anything else is a `fault` at the closest
+Core code by status, the table bdp-rs's `rust:v0` bridge uses, with the v0
+problem in the Problem's `v0` member. Change events (a changefeed in place
+of `watchEvents`) are next. A default
 `bd serve` answers `/v-bdp`, `/bdp` and the paths under them with v0's
 unrouted 404, which `TestDefaultSurfaceAnswersV0sUnrouted404`
 (`internal/httpapi/mount_census_test.go`) pins. The discovery document's

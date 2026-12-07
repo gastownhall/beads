@@ -70,9 +70,14 @@ document at `GET /v-bdp/` and the scope's capabilities at
 `GET /v-bdp/sys/capabilities`. `bdp` alone mounts no `/v0` operation but
 `/healthz`. Every `/v-bdp` route asks for the same bearer credential as `/v0`
 and refuses in BDP's own problem vocabulary (`resource-not-found`,
-`unauthenticated`, ...), not v0's. It does not offer `call` yet, so a call
-answers `405 capability-not-supported`. The request log books these requests
-under `op=bdpDiscovery`, `op=bdpGetCapabilities` and `op=bdpUnrouted`.
+`unauthenticated`, ...), not v0's. Every v0 operation but `watchEvents` is
+callable as `v0/<operationId>` at `POST /v-bdp/v0/<operationId>/-/call`, and
+runs through that operation's own `/v0` checks, `bdp` alone included: the
+answer is a BDP `Reply` whose `success` value is the v0 response body, whose
+`failure` is a 409 the operation declares, and whose `fault` carries any other
+v0 problem in its `v0` member. The request log books these requests under
+`op=bdpDiscovery`, `op=bdpGetCapabilities`, `op=bdpCall:v0/<operationId>` and
+`op=bdpUnrouted`.
 
 ### Run it under a supervisor
 
