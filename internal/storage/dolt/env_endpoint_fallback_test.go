@@ -349,3 +349,61 @@ func TestDeclaredEndpointRetryConfig(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenWithEnvEndpointFallback_FailedRetryKeepsOriginalRefusal pins the
+// failure contract: whatever stops the retry on D, the open returns E's own
+// refusal, the identical error with its message unchanged, prints no note
+// and leaves the caller's config on E.
+func TestOpenWithEnvEndpointFallback_FailedRetryKeepsOriginalRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		declared func(*Config) (*DoltStore, error)
+	}{
+		{"declared endpoint serves another project too", func(*Config) (*DoltStore, error) {
+			return nil, projectIdentityMismatchError("own-project", "third-project", fbDatabase, false)
+		}},
+		{"declared endpoint unreachable", nil},
+		{"declared endpoint lacks the database", func(*Config) (*DoltStore, error) {
+			return nil, errors.New("database not found: " + fbDatabase)
+		}},
+		{"schema failure on the declared endpoint", func(*Config) (*DoltStore, error) {
+			return nil, errors.New("failed to initialize schema: boom")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			beadsDir := fallbackProject(t, &configfile.Config{ProjectID: "own-project", DoltServerPort: fbDeclaredPort}, "")
+			var original error
+			servers := newFakeServers()
+			servers.at("127.0.0.1", fbEnvPort, func(cfg *Config) (*DoltStore, error) {
+				_, original = foreignProject(cfg)
+				return nil, original
+			})
+			if tc.declared != nil {
+				servers.at("127.0.0.1", fbDeclaredPort, tc.declared)
+			}
+			cfg := envEndpointConfig(beadsDir)
+			var notes bytes.Buffer
+
+			store, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, &notes)
+			if store != nil {
+				t.Fatalf("open returned a store: %+v", store)
+			}
+			if len(servers.calls) != 2 {
+				t.Fatalf("opens = %d, want 2 (E then D)", len(servers.calls))
+			}
+			if err != original { //nolint:errorlint // the identical error object is the contract
+				t.Fatalf("open error = %v, want E's original refusal %v", err, original)
+			}
+			if err.Error() != projectIdentityMismatchError("own-project", "foreign-project", fbDatabase, false).Error() {
+				t.Errorf("refusal text changed:\n%s", err)
+			}
+			if notes.Len() != 0 {
+				t.Errorf("failed fallback printed %q", notes.String())
+			}
+			if cfg.ServerPort != fbEnvPort || cfg.ServerPortSource != doltserver.PortSourceEnv {
+				t.Errorf("caller config moved to %s:%d (%s) on a failed fallback", cfg.ServerHost, cfg.ServerPort, cfg.ServerPortSource)
+			}
+		})
+	}
+}
