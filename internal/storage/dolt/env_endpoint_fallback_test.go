@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -621,5 +622,75 @@ func TestOpenWithEnvEndpointFallback_RetryNeverProvisions(t *testing.T) {
 	}
 	if !cfg.CreateIfMissing || !cfg.AutoStart || cfg.DisableAutoStart || cfg.requireProvenProjectIdentity {
 		t.Errorf("retry-only flags leaked into the caller's config: %+v", cfg)
+	}
+}
+
+// TestOpenWithEnvEndpointFallback_DeclaredEndpointCredentials pins the
+// credentials the retry presents: the project's metadata.json user (else the
+// default) and the credentials-file password for D's host:port, never the
+// original open's user or password, BEADS_DOLT_PASSWORD,
+// BEADS_DOLT_SERVER_USER or a credential command's output.
+func TestOpenWithEnvEndpointFallback_DeclaredEndpointCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metaUser string
+		creds    string
+		wantUser string
+		wantPass string
+	}{
+		{
+			name:     "metadata user and D's credentials-file password",
+			metaUser: "proj-user",
+			creds:    "[127.0.0.1:43101]\npassword=e-file-pass\n\n[127.0.0.1:43102]\npassword=d-file-pass\n",
+			wantUser: "proj-user",
+			wantPass: "d-file-pass",
+		},
+		{
+			name:     "default user and no password when D has no entry",
+			creds:    "[127.0.0.1:43101]\npassword=e-file-pass\n",
+			wantUser: configfile.DefaultDoltServerUser,
+			wantPass: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			t.Setenv("BEADS_DOLT_PASSWORD", "env-pass")
+			t.Setenv("BEADS_DOLT_SERVER_USER", "env-user")
+			t.Setenv("BEADS_DOLT_CREDENTIAL_COMMAND", "echo command-pass")
+			if err := os.WriteFile(os.Getenv("BEADS_CREDENTIALS_FILE"), []byte(tc.creds), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			beadsDir := fallbackProject(t, &configfile.Config{
+				ProjectID: "own-project", DoltMode: "server",
+				DoltServerPort: fbDeclaredPort, DoltServerUser: tc.metaUser,
+			}, "")
+			servers := newFakeServers()
+			servers.at("127.0.0.1", fbEnvPort, foreignProject)
+			servers.at("127.0.0.1", fbDeclaredPort, ownProject)
+			cfg := envEndpointConfig(beadsDir)
+			cfg.ServerUser = "orig-user"
+			cfg.ServerPassword = "orig-pass"
+			cfg.ServerTLS = true
+
+			if _, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, io.Discard); err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if len(servers.calls) != 2 {
+				t.Fatalf("opens = %d, want 2", len(servers.calls))
+			}
+			if first := servers.calls[0]; first.ServerUser != "orig-user" || first.ServerPassword != "orig-pass" {
+				t.Errorf("first open credentials = %q/%q, want the original orig-user/orig-pass", first.ServerUser, first.ServerPassword)
+			}
+			retry := servers.calls[1]
+			if retry.ServerUser != tc.wantUser || retry.ServerPassword != tc.wantPass {
+				t.Errorf("retry credentials = %q/%q, want %q/%q", retry.ServerUser, retry.ServerPassword, tc.wantUser, tc.wantPass)
+			}
+			if !retry.ServerTLS || retry.Database != fbDatabase {
+				t.Errorf("retry TLS/database = %v/%q, want unchanged true/%q", retry.ServerTLS, retry.Database, fbDatabase)
+			}
+			if cfg.ServerUser != tc.wantUser || cfg.ServerPassword != tc.wantPass {
+				t.Errorf("caller config credentials = %q/%q, want D's %q/%q", cfg.ServerUser, cfg.ServerPassword, tc.wantUser, tc.wantPass)
+			}
+		})
 	}
 }
