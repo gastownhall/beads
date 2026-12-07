@@ -664,6 +664,49 @@ func TestFallbackGuards(t *testing.T) {
 	})
 }
 
+// TestFallbackIdentityVerdict pins the shared decision core of the identity
+// gates (bd-wwnw0a AC-5): only matching nonempty IDs pass, present-and-
+// unequal IDs mismatch, and every missing or unreadable input is a skip —
+// which the normal gate tolerates and the strict fallback gate refuses.
+func TestFallbackIdentityVerdict(t *testing.T) {
+	const localID = "11111111-1111-1111-1111-111111111111"
+	meta := &configfile.Config{ProjectID: localID}
+
+	cases := []struct {
+		name    string
+		meta    *configfile.Config
+		metaErr error
+		dbID    string
+		dbErr   error
+		want    projectIdentityVerdict
+	}{
+		{name: "matching IDs pass", meta: meta, dbID: localID, want: identityPass},
+		{name: "foreign database ID", meta: meta, dbID: "22222222-2222-2222-2222-222222222222", want: identityMismatch},
+		{name: "no metadata.json", meta: nil, dbID: localID, want: identitySkip},
+		{name: "metadata unreadable", meta: meta, metaErr: errors.New("read metadata.json: permission denied"), dbID: localID, want: identitySkip},
+		{name: "empty local project ID", meta: &configfile.Config{}, dbID: localID, want: identitySkip},
+		{name: "database read error", meta: meta, dbErr: errors.New("no such table"), want: identitySkip},
+		{name: "empty database project ID", meta: meta, dbID: "", want: identitySkip},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := identityVerdict(tc.meta, tc.metaErr, tc.dbID, tc.dbErr); got != tc.want {
+				t.Fatalf("identityVerdict = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// The soft gate tolerates every skip: an old setup keeps opening.
+	for _, tc := range cases {
+		if tc.want == identityMismatch {
+			continue
+		}
+		if got := identityVerdict(tc.meta, tc.metaErr, tc.dbID, tc.dbErr); got == identityMismatch {
+			t.Fatalf("case %q: a non-mismatch input must never mismatch", tc.name)
+		}
+	}
+}
+
 // TestProjectIdentityMismatchTyped pins the typed refusal the fallback
 // classifies: errors.As matches it directly and through wrapping, the global
 // mismatch stays untyped, and both advice variants keep their message.

@@ -126,6 +126,10 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 	retry.CreateIfMissing = false
 	retry.AutoStart = false
 	retry.DisableAutoStart = true
+	// The retry's identity gate is strict: the declared endpoint must
+	// positively prove it serves this project's database, or the original
+	// refusal stands (the wrapper collapses the gate's refusal either way).
+	retry.fallbackStrictIdentity = true
 	retryStore, retryErr := guardedOpen(ctx, &retry, open)
 	if retryErr != nil {
 		// The declared endpoint did not answer with this project's store —

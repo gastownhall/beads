@@ -530,6 +530,13 @@ type Config struct {
 	// re-run bd init.
 	OpenedByInit bool
 
+	// fallbackStrictIdentity is set only on the env-endpoint fallback's
+	// single retry (openWithEnvEndpointFallback): the identity gate refuses
+	// on anything but a positive ID match instead of soft-skipping, so the
+	// fallback can never adopt a database that fails to prove it belongs to
+	// this project. Never persisted, never user-settable.
+	fallbackStrictIdentity bool
+
 	// ServerMode indicates this config targets an external dolt sql-server
 	// rather than the embedded Dolt engine. Set by the store factory based
 	// on metadata.json dolt_mode or BEADS_DOLT_SERVER_MODE env var.
@@ -2562,9 +2569,14 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 		// Verify against the resolved beadsDir that credentials and CLIDir
 		// use, so a Path-only open such as beads.Open is checked too (GH#5559).
 		var verifyErr error
-		if cfg.Database == doltserver.GlobalDatabaseName {
+		switch {
+		case cfg.fallbackStrictIdentity:
+			// The env-endpoint fallback's retry: positive proof or refusal,
+			// no soft-skips, still ahead of initSchema below.
+			verifyErr = store.verifyProjectIdentityStrict(ctx, beadsDir)
+		case cfg.Database == doltserver.GlobalDatabaseName:
 			verifyErr = store.verifyGlobalProjectIdentity(ctx, beadsDir)
-		} else {
+		default:
 			verifyErr = store.verifyProjectIdentity(ctx, beadsDir, cfg.OpenedByInit)
 		}
 		if verifyErr != nil {
@@ -2846,24 +2858,91 @@ func (s *DoltStore) verifyProjectIdentity(ctx context.Context, beadsDir string, 
 	// Load local project ID from metadata.json. A read: LoadForDiscovery
 	// never migrates a legacy config.json, which a read-only open must not.
 	metaCfg, err := configfile.LoadForDiscovery(beadsDir)
-	if err != nil || metaCfg == nil {
-		return nil // no local config — skip verification
-	}
-	localID := metaCfg.ProjectID
-	if localID == "" {
-		return nil // old-style metadata.json without project_id — skip
+	if err != nil || metaCfg == nil || metaCfg.ProjectID == "" {
+		return nil // no local project ID — skip verification (and the db read below)
 	}
 
 	// Read project ID from database metadata table
-	dbID, err := s.GetMetadata(ctx, "_project_id")
-	if err != nil || dbID == "" {
-		return nil // old database without project_id — skip
-	}
-
-	if localID != dbID {
-		return projectIdentityMismatchError(localID, dbID, s.database, openedByInit)
+	dbID, dbErr := s.GetMetadata(ctx, "_project_id")
+	if identityVerdict(metaCfg, err, dbID, dbErr) == identityMismatch {
+		return projectIdentityMismatchError(metaCfg.ProjectID, dbID, s.database, openedByInit)
 	}
 	return nil
+}
+
+// projectIdentityVerdict is what the identity gate concludes from its two
+// reads: the local metadata.json's project ID and the database's recorded
+// _project_id. Factored pure so the normal soft gate and the fallback's
+// strict gate share one definition of mismatch.
+type projectIdentityVerdict int
+
+const (
+	// identityPass: both IDs are present and equal — the database belongs to
+	// this project.
+	identityPass projectIdentityVerdict = iota
+	// identitySkip: an input is missing or unreadable (no metadata.json, no
+	// local project ID, database read error, no recorded ID). The normal
+	// gate tolerates this — an old setup must keep opening (GH#4637's
+	// soft-skips). The strict gate refuses: an endpoint the fallback dialed
+	// on the project's behalf must positively prove itself.
+	identitySkip
+	// identityMismatch: both IDs are present and disagree — the database
+	// belongs to a different project. Both gates refuse.
+	identityMismatch
+)
+
+// identityVerdict is verifyProjectIdentity's decision core, shared with the
+// fallback's strict gate: what the local metadata and the database's
+// recorded project ID say about belonging together.
+func identityVerdict(metaCfg *configfile.Config, metaErr error, dbID string, dbErr error) projectIdentityVerdict {
+	if metaErr != nil || metaCfg == nil || metaCfg.ProjectID == "" {
+		return identitySkip
+	}
+	if dbErr != nil || dbID == "" {
+		return identitySkip
+	}
+	if metaCfg.ProjectID != dbID {
+		return identityMismatch
+	}
+	return identityPass
+}
+
+// verifyProjectIdentityStrict is the fallback retry's identity gate
+// (Config.fallbackStrictIdentity): the same reads verifyProjectIdentity
+// makes, with none of its soft-skips. The fallback dialed this endpoint on
+// the project's own declaration, so the open may proceed only on positive
+// proof — metadata.json read with a nonempty project ID, the database's
+// _project_id read with a nonempty value, and the two equal. Anything else
+// refuses here, before initSchema can write; openWithEnvEndpointFallback
+// collapses the refusal into the original env-endpoint error either way.
+func (s *DoltStore) verifyProjectIdentityStrict(ctx context.Context, beadsDir string) error {
+	if beadsDir == "" {
+		return fmt.Errorf("env fallback: no project directory to prove identity against")
+	}
+	metaCfg, metaErr := configfile.LoadForDiscovery(beadsDir)
+	// The database read runs even when the local side is missing: its
+	// outcome shapes the refusal.
+	dbID, dbErr := s.GetMetadata(ctx, "_project_id")
+	switch identityVerdict(metaCfg, metaErr, dbID, dbErr) {
+	case identityPass:
+		return nil
+	case identityMismatch:
+		return projectIdentityMismatchError(metaCfg.ProjectID, dbID, s.database, false)
+	default:
+		localID := ""
+		if metaCfg != nil {
+			localID = metaCfg.ProjectID
+		}
+		metaRead, dbRead := "ok", "ok"
+		if metaErr != nil {
+			metaRead = metaErr.Error()
+		}
+		if dbErr != nil {
+			dbRead = dbErr.Error()
+		}
+		return fmt.Errorf("env fallback: the declared endpoint did not prove project identity (metadata read: %s; local project ID %q; database read: %s; database project ID %q)",
+			metaRead, localID, dbRead, dbID)
+	}
 }
 
 // projectIdentityMismatch is the typed refusal projectIdentityMismatchError

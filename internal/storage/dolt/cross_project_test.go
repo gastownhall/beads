@@ -20,9 +20,12 @@ package dolt
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +35,8 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/types"
+
+	mysql "github.com/go-sql-driver/mysql"
 )
 
 // setupTwoProjectStores creates two DoltStore instances on the same server,
@@ -1103,5 +1108,164 @@ func TestCrossProject_IdentityCheck_PathOnly_SoftSkipAndMatch(t *testing.T) {
 				t.Errorf("_project_id = %q, want %q", got, dbID)
 			}
 		})
+	}
+}
+
+// TestCrossProject_EnvEndpointFallback pins the fallback's strict identity
+// gate against real servers (bd-wwnw0a AC-5). The env-inherited endpoint E
+// (the suite's container) serves the same-named database owned by a foreign
+// project; the project's declared endpoint D — a second dolt sql-server —
+// hosts the database with NO _project_id: nothing there proves it belongs to
+// this project. The fallback must keep the original E refusal, unchanged,
+// and must not write a schema into D's unproven database. The
+// positive-proof path (D carrying the matching _project_id) is
+// TestEnvInheritedServerYieldsToProjectDeclaredEndpoint.
+func TestCrossProject_EnvEndpointFallback(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+
+	doltPath, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt binary not found: %v", err)
+	}
+
+	envPort := testServerPort // the suite's container stands in for E
+	dbName := uniqueTestDBName(t)
+	const ownID = "11111111-1111-1111-1111-111111111111"
+	const foreignID = "22222222-2222-2222-2222-222222222222"
+
+	// D: the project's declared server — a second dolt sql-server.
+	serverHome := t.TempDir()
+	serverBeads := filepath.Join(serverHome, ".beads")
+	serverDolt := filepath.Join(serverBeads, "dolt")
+	if err := os.MkdirAll(serverDolt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initCmd := exec.Command(doltPath, "init", "--name", "test", "--email", "test@example.com")
+	initCmd.Dir = serverDolt
+	initCmd.Env = append(os.Environ(), "HOME="+serverHome, "DOLT_ROOT_PATH="+serverHome)
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("dolt init: %v\n%s", err, out)
+	}
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "0")
+	t.Setenv("BEADS_DOLT_AUTO_START", "1")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("BEADS_DOLT_PORT", "")
+	state, err := doltserver.Start(serverBeads)
+	if err != nil {
+		t.Fatalf("start declared server: %v", err)
+	}
+	t.Cleanup(func() { _ = doltserver.Stop(serverBeads) })
+	declaredPort := state.Port
+	if declaredPort == envPort {
+		t.Fatalf("declared server port %d equals env server port", declaredPort)
+	}
+
+	// A raw admin connection to D, borrowed from a seeding open's DSN, so
+	// the test can create and inspect databases without bd writing schema.
+	seedDB := uniqueTestDBName(t)
+	seedStore, err := openStoreWithOwnBudget(t, &Config{
+		Path: filepath.Join(serverBeads, "dolt"), BeadsDir: serverBeads, Database: seedDB,
+		ServerHost: "127.0.0.1", ServerPort: declaredPort, CreateIfMissing: true,
+		CommitterName: "test", CommitterEmail: "test@test.com",
+	})
+	if err != nil {
+		t.Fatalf("seed a D connection DSN: %v", err)
+	}
+	dsn, err := mysql.ParseDSN(seedStore.connStr)
+	if err != nil {
+		seedStore.Close()
+		t.Fatalf("parse D DSN: %v", err)
+	}
+	seedStore.Close()
+	dsn.DBName = ""
+	admin, err := sql.Open("mysql", dsn.FormatDSN())
+	if err != nil {
+		t.Fatalf("open D admin connection: %v", err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+
+	// D hosts the project's database name with no bd schema and no
+	// _project_id: an unproven database.
+	if _, err := admin.ExecContext(context.Background(), fmt.Sprintf("CREATE DATABASE `%s`", dbName)); err != nil {
+		t.Fatalf("create the unproven database on D: %v", err)
+	}
+	tableCount := func(t *testing.T) int {
+		t.Helper()
+		var n int
+		if err := admin.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?", dbName).Scan(&n); err != nil {
+			t.Fatalf("count tables in D's unproven database: %v", err)
+		}
+		return n
+	}
+	if n := tableCount(t); n != 0 {
+		t.Fatalf("the unproven database starts with %d tables, want 0", n)
+	}
+
+	// E serves the same database name owned by a foreign project — the
+	// typed refusal that triggers the fallback.
+	foreignBeads := filepath.Join(t.TempDir(), ".beads")
+	if err := os.MkdirAll(foreignBeads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&configfile.Config{ProjectID: foreignID}).Save(foreignBeads); err != nil {
+		t.Fatalf("save foreign metadata: %v", err)
+	}
+	foreignStore, err := openStoreWithOwnBudget(t, &Config{
+		Path: filepath.Join(foreignBeads, "dolt"), BeadsDir: foreignBeads, Database: dbName,
+		ServerHost: "127.0.0.1", ServerPort: envPort, CreateIfMissing: true,
+		CommitterName: "test", CommitterEmail: "test@test.com",
+	})
+	if err != nil {
+		t.Fatalf("seed E: %v", err)
+	}
+	seedCtx, seedCancel := testContext(t)
+	if err := foreignStore.SetMetadata(seedCtx, "_project_id", foreignID); err != nil {
+		foreignStore.Close()
+		seedCancel()
+		t.Fatalf("seed foreign _project_id: %v", err)
+	}
+	seedCancel()
+	foreignStore.Close()
+
+	// The project owns ownID and declares D as its endpoint.
+	projDir := t.TempDir()
+	projBeads := filepath.Join(projDir, ".beads")
+	if err := os.MkdirAll(projBeads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&configfile.Config{
+		ProjectID:      ownID,
+		DoltMode:       "server",
+		DoltServerHost: "127.0.0.1",
+		DoltServerPort: declaredPort,
+		DoltDatabase:   dbName,
+	}).Save(projBeads); err != nil {
+		t.Fatalf("save project metadata: %v", err)
+	}
+
+	// The session's env names E; D's database cannot prove it is this
+	// project's. The original E refusal must stand and D must stay unwritten.
+	t.Setenv("BEADS_DOLT_SERVER_PORT", strconv.Itoa(envPort))
+	ctx, cancel := testContext(t)
+	defer cancel()
+	store, err := NewFromConfig(ctx, projBeads)
+	if err == nil {
+		store.Close()
+		t.Fatalf("the fallback adopted a declared endpoint whose database has no _project_id; it must keep the original refusal")
+	}
+	if !strings.Contains(err.Error(), "PROJECT IDENTITY MISMATCH") {
+		t.Fatalf("want the original PROJECT IDENTITY MISMATCH refusal, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), foreignID) {
+		t.Errorf("the refusal is not the env endpoint's original one (its database project ID %q is absent): %v", foreignID, err)
+	}
+	if strings.Contains(err.Error(), "env fallback") {
+		t.Errorf("the strict gate's internal refusal leaked past the wrapper: %v", err)
+	}
+	if n := tableCount(t); n != 0 {
+		t.Fatalf("the failed fallback wrote %d table(s) into D's unproven database", n)
 	}
 }
