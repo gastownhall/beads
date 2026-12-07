@@ -602,6 +602,15 @@ type Config struct {
 	// wy-sbgucn) raise its own default without overriding an operator's
 	// explicit choice. 0 = keep the built-in default.
 	PoolReadTimeoutFallback time.Duration
+
+	// requireProvenProjectIdentity is set only on the config of
+	// openWithEnvEndpointFallback's retry on the project's declared
+	// endpoint. The identity gate then accepts the database only on a
+	// positive match of nonempty project IDs, where an ordinary open
+	// soft-skips a missing ID or an unreadable one: bd chose that endpoint
+	// itself, so nothing short of proof that it holds this project's
+	// database may let the open continue.
+	requireProvenProjectIdentity bool
 }
 
 // Defaults for the *sql.DB connection pool. Exported for tests/callers that
@@ -2613,14 +2622,14 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	// this open not hard-failing first. This gap is specific to Part A's
 	// server-existence check; it does not reopen the separate "foreign
 	// server, no bd database at all" gap tracked as Part B (mybd-y18b).
-	if !cfg.CreateIfMissing || dbFacts.alreadyExisted {
+	if !cfg.CreateIfMissing || dbFacts.alreadyExisted || cfg.requireProvenProjectIdentity {
 		// Verify against the resolved beadsDir that credentials and CLIDir
 		// use, so a Path-only open such as beads.Open is checked too (GH#5559).
 		var verifyErr error
 		if cfg.Database == doltserver.GlobalDatabaseName {
 			verifyErr = store.verifyGlobalProjectIdentity(ctx, beadsDir)
 		} else {
-			verifyErr = store.verifyProjectIdentity(ctx, beadsDir, cfg.OpenedByInit)
+			verifyErr = store.verifyProjectIdentity(ctx, beadsDir, cfg.OpenedByInit, cfg.requireProvenProjectIdentity)
 		}
 		if verifyErr != nil {
 			return nil, verifyErr
@@ -2892,34 +2901,55 @@ func shouldPersistResolvedPortFile() bool {
 // If both the local metadata.json and the database have a project_id, they must match.
 // Returns nil if verification passes or is not applicable (missing IDs = old setup).
 // openedByInit is Config.OpenedByInit: it only shapes the error's advice (see
-// projectIdentityMismatchError), never whether the check runs.
-func (s *DoltStore) verifyProjectIdentity(ctx context.Context, beadsDir string, openedByInit bool) error {
-	if beadsDir == "" {
-		return nil // can't verify without knowing beadsDir
+// projectIdentityMismatchError), never whether the check runs. strict is
+// Config.requireProvenProjectIdentity: see projectIdentityVerdict.
+func (s *DoltStore) verifyProjectIdentity(ctx context.Context, beadsDir string, openedByInit, strict bool) error {
+	var localID string
+	if beadsDir != "" {
+		// Load local project ID from metadata.json. A read: LoadForDiscovery
+		// never migrates a legacy config.json, which a read-only open must not.
+		if metaCfg, err := configfile.LoadForDiscovery(beadsDir); err == nil && metaCfg != nil {
+			localID = metaCfg.ProjectID
+		}
 	}
-
-	// Load local project ID from metadata.json. A read: LoadForDiscovery
-	// never migrates a legacy config.json, which a read-only open must not.
-	metaCfg, err := configfile.LoadForDiscovery(beadsDir)
-	if err != nil || metaCfg == nil {
-		return nil // no local config — skip verification
-	}
-	localID := metaCfg.ProjectID
 	if localID == "" {
-		return nil // old-style metadata.json without project_id — skip
+		// Nothing local to compare against: no beadsDir, no metadata.json, or
+		// an old-style one without project_id.
+		return projectIdentityVerdict(localID, "", nil, strict, s.database, openedByInit)
 	}
-
-	// Read project ID from database metadata table
+	// Read project ID from database metadata table.
 	dbID, err := s.GetMetadata(ctx, "_project_id")
-	if err != nil || dbID == "" {
-		return nil // old database without project_id — skip
-	}
+	return projectIdentityVerdict(localID, dbID, err, strict, s.database, openedByInit)
+}
 
-	if localID != dbID {
-		return projectIdentityMismatchError(localID, dbID, s.database, openedByInit)
+// projectIdentityVerdict decides verifyProjectIdentity's check from the
+// local project ID (empty when there is none), the database's ID and the
+// error reading it. Unequal nonempty IDs are the typed refusal. An ordinary
+// open soft-skips everything else: an old setup without IDs, or a database
+// without bd's schema yet, has nothing to compare. A strict check (the
+// declared-endpoint retry's) passes only on equal nonempty IDs and refuses
+// the rest with errProjectIdentityUnproven.
+func projectIdentityVerdict(localID, dbID string, dbErr error, strict bool, database string, openedByInit bool) error {
+	switch {
+	case localID == "":
+		if strict {
+			return fmt.Errorf("%w: metadata.json names no project ID to check database %q against", errProjectIdentityUnproven, database)
+		}
+		return nil // no local project ID — skip
+	case dbErr != nil || dbID == "":
+		if strict {
+			return fmt.Errorf("%w: database %q has no readable project ID", errProjectIdentityUnproven, database)
+		}
+		return nil // old database without project_id — skip
+	case localID != dbID:
+		return projectIdentityMismatchError(localID, dbID, database, openedByInit)
 	}
 	return nil
 }
+
+// errProjectIdentityUnproven is a strict identity check's refusal of a
+// database it cannot prove belongs to this project.
+var errProjectIdentityUnproven = errors.New("project identity not proven")
 
 // projectIdentityMismatchError builds verifyProjectIdentity's refusal when
 // metadata.json and the database disagree on project_id.

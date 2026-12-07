@@ -231,6 +231,7 @@ go_test(
         "edge_reader_contract_test.go",
         "empty_commit_test.go",
         "endpoint_credentials_test.go",
+        "env_endpoint_fallback_dolt_test.go",
         "env_endpoint_fallback_test.go",
         "env_endpoint_yield_repro_test.go",
         "ephemeral_routing_test.go",
