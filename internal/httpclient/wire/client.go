@@ -120,6 +120,13 @@ type Options struct {
 	// OnStallRetry, when set, is told about every such retry. The process-wide
 	// count is StallRetryCount either way.
 	OnStallRetry func(StallRetry)
+	// Protocol selects the wire: "" or ProtocolV0 dials the v0 routes,
+	// ProtocolBDP sends every operation as a BDP call (bdp_dispatch.go).
+	Protocol Protocol
+	// V0NotOffered, with ProtocolBDP, records that the service offers none
+	// of bd's v0 operations (bd connect found so): every operation is then
+	// refused locally with *V0NotOfferedError instead of dialing.
+	V0NotOffered bool
 }
 
 // Client is one workspace's connection to one bd serve.
@@ -144,6 +151,10 @@ type Client struct {
 	// single-row or settings read from the response already received
 	// (read_memo.go). Nil is off, the default.
 	memo *readMemo
+
+	// protocol is Options.Protocol, validated; "" is ProtocolV0.
+	protocol     Protocol
+	v0NotOffered bool
 }
 
 // New builds a client for base.
@@ -181,6 +192,14 @@ func New(base *url.URL, creds CredentialProvider, opts Options) (*Client, error)
 		expectID:  opts.ExpectProjectID,
 		onStall:   opts.OnStallRetry,
 	}
+	if opts.Protocol != "" {
+		p, err := ParseProtocol(string(opts.Protocol))
+		if err != nil {
+			return nil, err
+		}
+		c.protocol = p
+	}
+	c.v0NotOffered = opts.V0NotOffered && c.protocol == ProtocolBDP
 	switch {
 	case opts.ResponseHeaderTimeout == 0:
 		c.headerTimeout = DefaultResponseHeaderTimeout
@@ -314,6 +333,9 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if c.protocol == ProtocolBDP {
+		return c.doBDP(ctx, r, out)
+	}
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -656,9 +678,15 @@ func (c *Client) stampRequest(ctx context.Context, op string, req *http.Request)
 	// whose min_client_wire_revision has moved past what this build speaks
 	// refuses with the typed wire_revision_unsupported problem rather than
 	// silently answering a body this client has already said it cannot decode.
-	req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
-	if c.expectID != "" {
-		req.Header.Set(ProjectIDHeader, c.expectID)
+	//
+	// Over the bdp protocol neither bd header is sent: a BDP call carries no
+	// bd wire vocabulary, and the project pin is still checked against
+	// getContext's answer at handshake.
+	if c.protocol != ProtocolBDP {
+		req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
+		if c.expectID != "" {
+			req.Header.Set(ProjectIDHeader, c.expectID)
+		}
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
@@ -675,10 +703,13 @@ type ConnectError struct {
 	Op        string
 	ServerURL string
 	Err       error
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ConnectError) Error() string {
-	return fmt.Sprintf("cannot reach bd serve at %s: %v", e.ServerURL, e.Err)
+	return fmt.Sprintf("cannot reach %s at %s: %v", serverLabel(e.Server), e.ServerURL, e.Err)
 }
 
 func (e *ConnectError) Unwrap() error { return e.Err }
@@ -696,6 +727,9 @@ type RedirectRefusedError struct {
 	Op        string
 	ServerURL string
 	Status    int
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 	// Location is the redirect target with its query and any userinfo stripped:
 	// it is server-controlled text on its way into a log line, and the scheme,
 	// host and path are the whole of what diagnoses this.
@@ -704,10 +738,10 @@ type RedirectRefusedError struct {
 
 func (e *RedirectRefusedError) Error() string {
 	if e.Location == "" {
-		return fmt.Sprintf("%s: bd serve at %s answered %d; redirects are refused", e.Op, e.ServerURL, e.Status)
+		return fmt.Sprintf("%s: %s at %s answered %d; redirects are refused", e.Op, serverLabel(e.Server), e.ServerURL, e.Status)
 	}
-	return fmt.Sprintf("%s: bd serve at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a bd serve)",
-		e.Op, e.ServerURL, e.Status, e.Location)
+	return fmt.Sprintf("%s: %s at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a %s)",
+		e.Op, serverLabel(e.Server), e.ServerURL, e.Status, e.Location, serverLabel(e.Server))
 }
 
 func (e *RedirectRefusedError) Unwrap() error { return ErrRedirected }
@@ -733,10 +767,13 @@ type ResponseTooLargeError struct {
 	Op        string
 	ServerURL string
 	Limit     int64
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("%s: response from bd serve at %s exceeds the %d-byte limit", e.Op, e.ServerURL, e.Limit)
+	return fmt.Sprintf("%s: response from %s at %s exceeds the %d-byte limit", e.Op, serverLabel(e.Server), e.ServerURL, e.Limit)
 }
 
 func (e *ResponseTooLargeError) Unwrap() error { return ErrResponseTooLarge }

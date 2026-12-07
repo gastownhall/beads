@@ -129,6 +129,9 @@ type EventStream struct {
 // re-read is on a ~1s gate. Everything else the server can answer before the
 // stream opens comes back as the typed error roundTrip would have produced.
 func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, error) {
+	if c.protocol == ProtocolBDP {
+		return nil, fmt.Errorf("%s: %w", OpWatchEvents, ErrUnsupportedOverBDP)
+	}
 	q := url.Values{}
 	// FormatInt, not Itoa: since is an int64 and a resume can sit anywhere in the
 	// range, so a 32-bit conversion would silently wrap a large checkpoint.

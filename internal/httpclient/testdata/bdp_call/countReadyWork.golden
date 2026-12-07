@@ -1,0 +1,24 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: countReadyWork
+POST /v0/countReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "assignee",
+      "value": "alice"
+    },
+    {
+      "name": "label",
+      "value": [
+        "a"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

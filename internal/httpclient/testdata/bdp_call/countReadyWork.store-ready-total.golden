@@ -1,0 +1,29 @@
+=== call 1 of 3: listReadyWork
+POST /v0/listReadyWork/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "1"
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 3: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 3 of 3: countReadyWork
+POST /v0/countReadyWork/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}

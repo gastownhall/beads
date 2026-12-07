@@ -151,7 +151,7 @@ func TestServedGateCheckOverAwaitTypedGates(t *testing.T) {
 	profile.Capabilities = slices.DeleteFunc(profile.Capabilities, func(c string) bool { return c == "issues.update.gates" })
 	proxy := newReferenceProxy(t, profile, srv.Addr())
 	reqs := &gateCheckRequestLog{next: proxy}
-	proxyAddr := startProxy(t, reqs)
+	proxyAddr := clientAddr(t, startProxy(t, reqs))
 
 	// gh and gt are fakes on PATH: gh answers the run discovery and the two PR
 	// states, gt records each escalation.
@@ -179,7 +179,7 @@ esac
 		"BD_EXPORT_AUTO=false",
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
-	if r := runBD(t, bin, dir, env, "", "connect", "http://"+proxyAddr, "--expect-project-id", corpusProjectID, "--json"); r.code != 0 {
+	if r := runBD(t, bin, dir, env, "", frontConnectArgs([]string{"connect", "http://" + proxyAddr, "--expect-project-id", corpusProjectID, "--json"})...); r.code != 0 {
 		t.Fatalf("bd connect: %s", r)
 	}
 	reqs.take()

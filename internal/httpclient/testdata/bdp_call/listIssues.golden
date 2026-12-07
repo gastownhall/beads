@@ -1,0 +1,38 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: listIssues
+POST /v0/listIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "assignee",
+      "value": "alice"
+    },
+    {
+      "name": "label",
+      "value": [
+        "x"
+      ]
+    },
+    {
+      "name": "limit",
+      "value": "10"
+    },
+    {
+      "name": "sort",
+      "value": "priority"
+    },
+    {
+      "name": "status",
+      "value": [
+        "open"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

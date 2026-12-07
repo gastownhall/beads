@@ -1,0 +1,22 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: createIssue
+POST /v0/createIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "title",
+      "value": "golden"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

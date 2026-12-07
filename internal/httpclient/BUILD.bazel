@@ -10,6 +10,7 @@ go_library(
         "batchcloser.go",
         "batchcreator.go",
         "batchgetter.go",
+        "bdp_handshake.go",
         "blocked_querier.go",
         "blocked_recomputer.go",
         "blockedlister.go",
@@ -102,6 +103,8 @@ go_test(
     srcs = [
         "backend_credential_test.go",
         "batchapplier_test.go",
+        "bdp_call_golden_test.go",
+        "bdp_target_test.go",
         "blocked_querier_test.go",
         "blockedlister_test.go",
         "brief_test.go",
@@ -226,7 +229,10 @@ go_test(
     # census, the wire package's non-test source
     # (//internal/httpclient/wire:repo_go_srcs), and its goldens under
     # testdata/v0_wire.
-    data = glob(["*.go"]) + glob(["testdata/v0_wire/*.golden"]) + [
+    data = glob(["*.go"]) + glob([
+        "testdata/v0_wire/*.golden",
+        "testdata/bdp_call/*.golden",
+    ]) + [
         "//internal/httpclient/wire:repo_go_srcs",
     ],
     embed = [":httpclient"],

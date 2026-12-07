@@ -1,0 +1,311 @@
+package wire
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+)
+
+// The BDP dispatcher (v0 bridge piece C4): with Options.Protocol set to
+// ProtocolBDP, Do sends every v0 operation as a BDP `call` on
+// `{base}/v0/<Op>/-/call` instead of dialing the v0 route. Everything above
+// Do (Preflight, the capability cache, the roles, the encoders, the error
+// sentinels) is unchanged; getContext is just `call v0/getContext`.
+
+// Protocol names the wire a Client speaks.
+type Protocol string
+
+const (
+	// ProtocolV0 is the v0 HTTP surface, the default.
+	ProtocolV0 Protocol = "v0"
+	// ProtocolBDP sends every v0 operation as a BDP call.
+	ProtocolBDP Protocol = "bdp"
+)
+
+// ParseProtocol reads a protocol name; "" is ProtocolV0.
+func ParseProtocol(s string) (Protocol, error) {
+	switch Protocol(s) {
+	case "", ProtocolV0:
+		return ProtocolV0, nil
+	case ProtocolBDP:
+		return ProtocolBDP, nil
+	}
+	return "", fmt.Errorf("unknown protocol %q; want %q or %q", s, ProtocolV0, ProtocolBDP)
+}
+
+// ErrUnsupportedOverBDP reports an operation the BDP dispatcher does not
+// carry: watchEvents streams outside Do, and a call is one request and one
+// reply.
+var ErrUnsupportedOverBDP = errors.New("operation is not supported over the bdp protocol")
+
+// Protocol is the wire this client speaks.
+func (c *Client) Protocol() Protocol {
+	if c.protocol == "" {
+		return ProtocolV0
+	}
+	return c.protocol
+}
+
+// doBDP is Do's twin for ProtocolBDP. It differs from Do only where the wire
+// does: the request is a call body POSTed to the operation's call path, the
+// answer is a Reply (replyToV0 turns it back into the v0 response), and the
+// read memo is keyed by operation and arguments rather than URL.
+//
+// The idempotency key is minted once per Do and rides in the body, so both
+// of roundTrip's replays (a stalled replayable request, the 401 retry) resend
+// it unchanged.
+func (c *Client) doBDP(ctx context.Context, r Request, out any) error {
+	return c.relabel(c.doBDPCall(ctx, r, out))
+}
+
+func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
+	if c.v0NotOffered {
+		return &V0NotOfferedError{Op: r.Op, ServerURL: c.base.Redacted()}
+	}
+	if r.Op == OpWatchEvents {
+		return fmt.Errorf("%s: %w", r.Op, ErrUnsupportedOverBDP)
+	}
+	call, err := EncodeCall(r, NewIdempotencyKey())
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(call)
+	if err != nil {
+		return fmt.Errorf("%s: encoding the call: %w", r.Op, err)
+	}
+
+	var cr Request
+	cr.Op = r.Op
+	cr.Method = http.MethodPost
+	cr.Path = CallPath(r.Op) + "/-/call"
+	cr.IssueID, cr.DependsOnID, cr.Actor = r.IssueID, r.DependsOnID, r.Actor
+	cr.Idempotent = r.Replayable()
+	cr.Timeout = r.Timeout
+	u, err := c.resolve(cr.Path, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", r.Op, err)
+	}
+
+	var (
+		res     *response
+		memoKey string
+		memoGen uint64
+	)
+	switch {
+	case c.memo == nil:
+	case memoable(r):
+		args, err := json.Marshal(call.Arguments)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.Op, err)
+		}
+		key := "bdp " + r.Op + " " + string(args)
+		if res, memoGen = c.memo.lookup(key); res == nil {
+			memoKey = key
+		}
+	case r.Method != http.MethodGet:
+		c.memo.clear()
+		defer c.memo.clear()
+	}
+	if res == nil {
+		if res, err = c.bdpRoundTrip(ctx, cr, u, body); err != nil {
+			return err
+		}
+	}
+
+	if res.status == http.StatusUnauthorized && c.creds != nil {
+		retry, err := c.creds.Refresh(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)
+		}
+		if retry {
+			if res, err = c.bdpRoundTrip(ctx, cr, u, body); err != nil {
+				return err
+			}
+		}
+	}
+
+	if res.status < 200 || res.status >= 300 {
+		prob := mapProblem(c.target(r), res.status, res.header, res.body, c.maxRetry)
+		if res.status == http.StatusUnauthorized {
+			prob.CredentialSource = credentialSource(c.creds)
+		}
+		return prob
+	}
+	if out == nil {
+		return nil
+	}
+	if len(bytes.TrimSpace(res.body)) == 0 {
+		return fmt.Errorf("%s: the %s at %s answered %d with an empty value", r.Op, bdpServer, c.base.Redacted(), res.status)
+	}
+	decodeBody := res.body
+	if revisionBearingResponse(out) && c.serverPredatesRevisionStrings() {
+		decodeBody = tolerateLegacyRevisionNumbers(decodeBody, out)
+	}
+	if err := json.Unmarshal(decodeBody, out); err != nil {
+		return fmt.Errorf("%s: decoding the reply from the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)
+	}
+	if memoKey != "" {
+		c.memo.put(memoKey, res, memoGen)
+	}
+	return nil
+}
+
+// bdpRoundTrip sends the call and returns the v0 response its Reply stands
+// for.
+func (c *Client) bdpRoundTrip(ctx context.Context, cr Request, u *url.URL, body []byte) (*response, error) {
+	res, err := c.roundTrip(ctx, cr, u, body)
+	if err != nil {
+		return nil, err
+	}
+	v0, err := replyToV0(cr.Op, res)
+	var no *V0NotOfferedError
+	if errors.As(err, &no) {
+		no.ServerURL = c.base.Redacted()
+	}
+	return v0, err
+}
+
+// ServiceDescriptor is the part of a BDP discovery signpost
+// (core.lumen#ServiceDescriptor, `GET /` on the service base) this client
+// reads.
+type ServiceDescriptor struct {
+	// Version is the BDP protocol version the service speaks, a full SemVer.
+	Version string `json:"version"`
+}
+
+// Discover reads the BDP discovery signpost at the client's base URL. It is
+// meaningful only for a ProtocolBDP client, and refuses on any other.
+func (c *Client) Discover(ctx context.Context) (*ServiceDescriptor, error) {
+	sd, err := c.discover(ctx)
+	return sd, c.relabel(err)
+}
+
+func (c *Client) discover(ctx context.Context) (*ServiceDescriptor, error) {
+	const op = "bdpDiscovery"
+	if c.protocol != ProtocolBDP {
+		return nil, fmt.Errorf("%s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
+	}
+	var dr Request
+	dr.Op, dr.Method, dr.Path = op, http.MethodGet, "/"
+	u, err := c.resolve(dr.Path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	res, err := c.roundTrip(ctx, dr, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.status < 200 || res.status >= 300 {
+		return nil, mapProblem(c.target(dr), res.status, res.header, res.body, c.maxRetry)
+	}
+	var sd ServiceDescriptor
+	if err := json.Unmarshal(res.body, &sd); err != nil {
+		return nil, fmt.Errorf("%s: decoding the discovery document from %s: %w", op, c.base.Redacted(), err)
+	}
+	if sd.Version == "" {
+		return nil, fmt.Errorf("%s: the discovery document from %s names no version", op, c.base.Redacted())
+	}
+	return &sd, nil
+}
+
+// bdpServer is what a bdp client's errors call the server it dialed.
+const bdpServer = "BDP service"
+
+// serverLabel is the server noun an error's Server field selects: "" is
+// bd serve, the v0 default.
+func serverLabel(server string) string {
+	if server == "" {
+		return "bd serve"
+	}
+	return server
+}
+
+// relabel makes err name a BDP service rather than bd serve when the client
+// speaks bdp. A v0 client's errors are returned untouched.
+func (c *Client) relabel(err error) error {
+	if err == nil || c.protocol != ProtocolBDP {
+		return err
+	}
+	var (
+		ce  *ConnectError
+		pe  *ProblemError
+		rr  *RedirectRefusedError
+		tl  *ResponseTooLargeError
+		ave *APIVersionError
+		pm  *ProjectMismatchError
+	)
+	if errors.As(err, &ce) {
+		ce.Server = bdpServer
+	}
+	if errors.As(err, &pe) {
+		pe.Server = bdpServer
+	}
+	if errors.As(err, &rr) {
+		rr.Server = bdpServer
+	}
+	if errors.As(err, &tl) {
+		tl.Server = bdpServer
+	}
+	if errors.As(err, &ave) {
+		ave.Server = bdpServer
+	}
+	if errors.As(err, &pm) {
+		pm.Server = bdpServer
+	}
+	return err
+}
+
+// ErrV0NotOffered reports a BDP service that does not offer bd's v0
+// operations (v0/<operationId>): a native BDP server, not a bridge in front of
+// a bd serve.
+var ErrV0NotOffered = errors.New("the BDP service does not offer bd's v0 operations")
+
+// V0NotOfferedError is that refusal for one operation. It is what every
+// v0-backed command gets from such a service, in place of a bare 404.
+type V0NotOfferedError struct {
+	Op        string
+	ServerURL string
+}
+
+func (e *V0NotOfferedError) Error() string {
+	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations (it has no %s), so bd's issue commands cannot run against it; use `bd call <operation>` to reach its own operations",
+		e.ServerURL, CallPath(e.Op))
+}
+
+func (e *V0NotOfferedError) Unwrap() error { return ErrV0NotOffered }
+
+// CallAdvertised reports whether the service's capabilities
+// (core.lumen#Capabilities, `GET /sys/capabilities`) advertise `call`.
+func (c *Client) CallAdvertised(ctx context.Context) (bool, error) {
+	const op = "bdpCapabilities"
+	if c.protocol != ProtocolBDP {
+		return false, fmt.Errorf("%s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
+	}
+	var cr Request
+	cr.Op, cr.Method, cr.Path = op, http.MethodGet, "sys/capabilities"
+	u, err := c.resolve(cr.Path, nil)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", op, err)
+	}
+	res, err := c.roundTrip(ctx, cr, u, nil)
+	if err != nil {
+		return false, c.relabel(err)
+	}
+	if res.status < 200 || res.status >= 300 {
+		return false, c.relabel(mapProblem(c.target(cr), res.status, res.header, res.body, c.maxRetry))
+	}
+	var caps struct {
+		Body struct {
+			Core map[string]json.RawMessage `json:"core"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(res.body, &caps); err != nil {
+		return false, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
+	}
+	_, ok := caps.Body.Core["call"]
+	return ok, nil
+}

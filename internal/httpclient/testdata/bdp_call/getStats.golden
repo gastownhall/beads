@@ -1,0 +1,18 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: getStats
+POST /v0/getStats/-/call
+{
+  "arguments": [
+    {
+      "name": "skip_blocked",
+      "value": "true"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

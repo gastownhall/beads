@@ -1,0 +1,34 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: countDependencyEdges
+POST /v0/countDependencyEdges/-/call
+{
+  "arguments": [
+    {
+      "name": "direction",
+      "value": "in"
+    },
+    {
+      "name": "issue_id",
+      "value": [
+        "bd-1"
+      ]
+    },
+    {
+      "name": "status",
+      "value": "open"
+    },
+    {
+      "name": "type",
+      "value": [
+        "blocks"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -9,6 +9,7 @@ go_test(
     size = "large",
     timeout = "long",
     srcs = [
+        "bdp_front_test.go",
         "corpus_parts_test.go",
         "corpus_test.go",
         "current_capability_test.go",

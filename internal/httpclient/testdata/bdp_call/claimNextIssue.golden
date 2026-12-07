@@ -1,0 +1,28 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: claimNextIssue
+POST /v0/claimNextIssue/-/call
+{
+  "arguments": [
+    {
+      "name": "label",
+      "value": [
+        "a"
+      ]
+    },
+    {
+      "name": "sort",
+      "value": "hybrid"
+    },
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

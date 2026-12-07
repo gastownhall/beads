@@ -1,0 +1,31 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: applyBatch
+POST /v0/applyBatch/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "items",
+      "value": [
+        {
+          "kind": "create",
+          "create": {
+            "key": "k1",
+            "priority": 2,
+            "title": "golden"
+          }
+        }
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

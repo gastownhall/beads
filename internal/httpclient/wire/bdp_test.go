@@ -1,0 +1,522 @@
+package wire
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
+	"github.com/steveyegge/beads/issueops"
+)
+
+// --- C1: the spec index ---------------------------------------------------
+
+func TestBDPSpecIndexCoversEveryWireOp(t *testing.T) {
+	ops, err := specOps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := wireOpConstants(t)
+	if len(consts) != 46 {
+		t.Fatalf("read %d Op constants from paths.go, want 46", len(consts))
+	}
+	for _, op := range consts {
+		if ops[op] == nil {
+			t.Errorf("wire.Op %q is not an operationId of the embedded spec", op)
+		}
+	}
+	if len(ops) != len(consts) {
+		t.Errorf("the spec has %d operations, paths.go %d Op constants", len(ops), len(consts))
+	}
+}
+
+// wireOpConstants reads the Op* string constants out of paths.go.
+func wireOpConstants(t *testing.T) []string {
+	t.Helper()
+	src, err := readPathsGo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, m := range regexp.MustCompile(`(?m)^\s+Op[A-Za-z]+\s+= "([A-Za-z]+)"`).FindAllStringSubmatch(src, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func TestBDPSpecIndexEntries(t *testing.T) {
+	for _, tc := range []struct {
+		op, method, template string
+		path                 []string
+		query                map[string]bool
+		body                 bool
+	}{
+		{op: OpHealth, method: "GET", template: "/healthz", query: map[string]bool{}},
+		{op: OpGetIssue, method: "GET", template: "/v0/beads/issues/{id}", path: []string{"id"}},
+		{op: OpClaimIssue, method: "POST", template: "/v0/beads/issues/{id}:claim", path: []string{"id"}, body: true},
+		{op: OpGetSetting, method: "GET", template: "/v0/beads/config/{key}", path: []string{"key"}},
+		{op: OpCreateIssue, method: "POST", template: "/v0/beads/issues", body: true},
+	} {
+		so, err := lookupSpecOp(tc.op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if so.Method != tc.method || so.Template != tc.template || so.HasBody != tc.body || !reflect.DeepEqual(so.PathParams, tc.path) {
+			t.Errorf("%s: got %s %s path=%v body=%v, want %s %s path=%v body=%v",
+				tc.op, so.Method, so.Template, so.PathParams, so.HasBody, tc.method, tc.template, tc.path, tc.body)
+		}
+		if tc.query != nil && !reflect.DeepEqual(so.Query, tc.query) {
+			t.Errorf("%s: query %v, want %v", tc.op, so.Query, tc.query)
+		}
+	}
+	li, err := lookupSpecOp(OpListIssues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, array := range map[string]bool{"label": true, "label_any": true, "limit": false, "assignee": false} {
+		if got, ok := li.Query[name]; !ok || got != array {
+			t.Errorf("listIssues query %q: array=%v known=%v, want array=%v", name, got, ok, array)
+		}
+	}
+}
+
+// --- C2: the request encoder ----------------------------------------------
+
+func TestBDPEncodeCall(t *testing.T) {
+	var r Request
+	r.Op, r.Method = OpClaimIssue, http.MethodPost
+	r.Path = "/v0/beads/issues/%2E%2E%3Ax:claim"
+	r.Body = apigen.ClaimRequest{Actor: "alice"}
+	call, err := EncodeCall(r, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(call)
+	want := `{"arguments":[{"name":"id","value":"..:x"},{"name":"actor","value":"alice"}],"idempotencyKey":"k1"}`
+	if string(got) != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+
+	r = Request{}
+	r.Op, r.Method, r.Path = OpListIssues, http.MethodGet, PathIssues
+	r.Query = url.Values{"label": {"a", "b"}, "limit": {"10"}, "label_any": {"c"}}
+	call, err = EncodeCall(r, "k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ = json.Marshal(call)
+	want = `{"arguments":[{"name":"label","value":["a","b"]},{"name":"label_any","value":["c"]},{"name":"limit","value":"10"}],"idempotencyKey":"k2"}`
+	if string(got) != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestBDPEncodeCallRefusals(t *testing.T) {
+	for name, mk := range map[string]func(*Request){
+		"unknown op":         func(r *Request) { r.Op = "nope" },
+		"wrong method":       func(r *Request) { r.Method = http.MethodPost },
+		"path off template":  func(r *Request) { r.Path = "/v0/beads/elsewhere" },
+		"unknown query":      func(r *Request) { r.Query = url.Values{"nope": {"1"}} },
+		"scalar given twice": func(r *Request) { r.Query = url.Values{"limit": {"1", "2"}} },
+		"undeclared body":    func(r *Request) { r.Body = map[string]any{"x": 1} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var r Request
+			r.Op, r.Method, r.Path = OpListIssues, http.MethodGet, PathIssues
+			mk(&r)
+			if _, err := EncodeCall(r, "k"); err == nil {
+				t.Fatal("encoded; want a refusal")
+			}
+		})
+	}
+	var r Request
+	r.Op, r.Method, r.Path = OpCreateIssue, http.MethodPost, PathIssues
+	r.Body = []int{1}
+	if _, err := EncodeCall(r, "k"); err == nil {
+		t.Fatal("a non-object body encoded; want a refusal")
+	}
+}
+
+func TestBDPIdempotencyKeyShape(t *testing.T) {
+	re := regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+	a, b := NewIdempotencyKey(), NewIdempotencyKey()
+	if !re.MatchString(a) || a == b {
+		t.Fatalf("keys %q %q", a, b)
+	}
+}
+
+// --- C3: the reply decoder ------------------------------------------------
+
+func TestBDPReplyDecoding(t *testing.T) {
+	const notFound = `{"type":"about:blank","title":"Not Found","status":404,"code":"not_found","detail":"no issue bd-9"}`
+	const claimed = `{"type":"about:blank","title":"Conflict","status":409,"code":"already_claimed","detail":"held","assignee":"bob"}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error  // errors.Is target; nil means success
+		value  string // the decoded issue's id on success
+		check  func(*testing.T, error)
+	}{
+		{name: "success", status: 200, body: `{"outcome":{"kind":"success","value":{"id":"bd-1","title":"t"}},"cause":"c","callId":"i"}`, value: "bd-1"},
+		{name: "success 201", status: 201, body: `{"outcome":{"kind":"success","value":{"id":"bd-2"}},"cause":"c","callId":"i"}`, value: "bd-2"},
+		{name: "failure is the v0 problem", status: 409, body: `{"outcome":{"kind":"failure","error":` + claimed + `},"cause":"c","callId":"i"}`, want: issueops.ErrAlreadyClaimed},
+		{name: "fault with v0 member", status: 404, body: `{"outcome":{"kind":"fault","problem":{"type":"tag:bdp.dev,2026:problem/resource-not-found","title":"nf","status":404,"code":"resource-not-found","retry":"never","v0":` + notFound + `}},"cause":"c","callId":"i"}`, want: issueops.ErrNotFound},
+		{name: "fault without v0 member", status: 503, body: `{"outcome":{"kind":"fault","problem":{"type":"tag:bdp.dev,2026:problem/rate-limited","title":"busy","status":503,"code":"rate-limited","retry":"after-delay"}},"cause":"c","callId":"i"}`,
+			check: func(t *testing.T, err error) {
+				var pe *ProblemError
+				if !errors.As(err, &pe) || pe.Status != 503 {
+					t.Fatalf("got %v, want a 503 ProblemError", err)
+				}
+			}},
+		{name: "bare problem with v0 member", status: 404, body: `{"type":"x","title":"nf","status":404,"code":"resource-not-found","v0":` + notFound + `}`, want: issueops.ErrNotFound},
+		{name: "bare v0 problem", status: 404, body: notFound, want: issueops.ErrNotFound},
+		{name: "bare 401", status: 401, body: `{"type":"x","title":"u","status":401,"code":"unauthenticated"}`, want: ErrUnauthenticated},
+		{name: "not JSON", status: 502, body: `<html>bad gateway</html>`, check: func(t *testing.T, err error) {
+			var pe *ProblemError
+			if !errors.As(err, &pe) || pe.Status != 502 {
+				t.Fatalf("got %v, want a 502 ProblemError", err)
+			}
+		}},
+		{name: "canceled", status: 200, body: `{"outcome":{"kind":"canceled","reason":"timed_out"},"cause":"c","callId":"i"}`, check: func(t *testing.T, err error) {
+			var ue *UnsupportedOutcomeError
+			if !errors.As(err, &ue) || ue.Kind != "canceled" {
+				t.Fatalf("got %v, want UnsupportedOutcomeError{canceled}", err)
+			}
+		}},
+		{name: "unknown arm", status: 200, body: `{"outcome":{"kind":"deferred"},"cause":"c","callId":"i"}`, check: func(t *testing.T, err error) {
+			var ue *UnsupportedOutcomeError
+			if !errors.As(err, &ue) {
+				t.Fatalf("got %v, want UnsupportedOutcomeError", err)
+			}
+		}},
+		{name: "2xx with no outcome", status: 200, body: `{"id":"bd-1"}`, check: func(t *testing.T, err error) {
+			if err == nil || !strings.Contains(err.Error(), "no outcome") {
+				t.Fatalf("got %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var r Request
+			r.Op, r.Method, r.Path, r.IssueID = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", "bd-1"
+			var out apigen.Issue
+			err := c.Do(context.Background(), r, &out)
+			switch {
+			case tc.check != nil:
+				tc.check(t, err)
+			case tc.want == nil:
+				if err != nil || out.ID != tc.value {
+					t.Fatalf("got %v, id %q; want id %q", err, out.ID, tc.value)
+				}
+			default:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want errors.Is %v", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// --- C4: the dispatcher against a fake BDP service ------------------------
+
+// fakeBDP is a BDP service answering `call v0/<op>` from per-op handlers that
+// see the decoded call body.
+type fakeBDP struct {
+	mu    sync.Mutex
+	calls []CallRequest
+	ops   []string
+}
+
+func (f *fakeBDP) handler(t *testing.T, answer func(op string, call CallRequest) (int, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		op, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v0/"), "/-/call")
+		if r.Method != http.MethodPost || !ok {
+			t.Errorf("not a call: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		for _, h := range []string{WireRevisionHeader, ProjectIDHeader} {
+			if v := r.Header.Get(h); v != "" {
+				t.Errorf("%s: sent bd header %s: %s", op, h, v)
+			}
+		}
+		var call CallRequest
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.IdempotencyKey == "" {
+			t.Errorf("%s: bad call body (%v), key %q", op, err, call.IdempotencyKey)
+		}
+		f.mu.Lock()
+		f.calls = append(f.calls, call)
+		f.ops = append(f.ops, op)
+		f.mu.Unlock()
+		status, body := answer(op, call)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+func success(value string) string {
+	return `{"outcome":{"kind":"success","value":` + value + `},"cause":"c","callId":"i"}`
+}
+
+func argValue(call CallRequest, name string) any {
+	for _, a := range call.Arguments {
+		if a.Name == name {
+			return a.Value
+		}
+	}
+	return nil
+}
+
+func TestBDPDispatcherHelloWorld(t *testing.T) {
+	f := &fakeBDP{}
+	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.create", "issues.read")
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(op string, call CallRequest) (int, string) {
+		switch op {
+		case OpGetContext:
+			return 200, success(ctxBody)
+		case OpGetIssue:
+			if argValue(call, "id") == "bd-404" {
+				return 404, `{"outcome":{"kind":"fault","problem":{"type":"x","title":"nf","status":404,"code":"resource-not-found","retry":"never","v0":{"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}}},"cause":"c","callId":"i"}`
+			}
+			return 200, success(`{"id":"` + argValue(call, "id").(string) + `","title":"hi"}`)
+		case OpCreateIssue:
+			return 201, success(`{"id":"bd-new","title":"` + argValue(call, "title").(string) + `"}`)
+		}
+		return 404, `{"type":"x","title":"no such operation","status":404,"code":"resource-not-found","retry":"never"}`
+	}))
+	if c.Protocol() != ProtocolBDP {
+		t.Fatalf("Protocol() = %q", c.Protocol())
+	}
+	ctx := context.Background()
+
+	snap, err := c.Handshake(ctx)
+	if err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	if snap.Context.ProjectId != "proj-1" {
+		t.Fatalf("project %q", snap.Context.ProjectId)
+	}
+
+	var r Request
+	r.Op, r.Method, r.Path, r.IssueID = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", "bd-1"
+	var issue apigen.Issue
+	if err := c.Do(ctx, r, &issue); err != nil || issue.ID != "bd-1" {
+		t.Fatalf("getIssue: %v %+v", err, issue)
+	}
+	r.Path, r.IssueID = "/v0/beads/issues/bd-404", "bd-404"
+	if err := c.Do(ctx, r, &issue); !errors.Is(err, issueops.ErrNotFound) {
+		t.Fatalf("missing issue: got %v, want ErrNotFound", err)
+	}
+
+	created, err := c.CreateIssue(ctx, apigen.CreateIssueRequest{Title: "Hello, world"})
+	if err != nil || created.ID != "bd-new" || created.Title != "Hello, world" {
+		t.Fatalf("createIssue: %v %+v", err, created)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if want := []string{OpGetContext, OpGetIssue, OpGetIssue, OpCreateIssue}; !reflect.DeepEqual(f.ops, want) {
+		t.Errorf("calls %v, want %v", f.ops, want)
+	}
+	seen := map[string]bool{}
+	for _, call := range f.calls {
+		if seen[call.IdempotencyKey] {
+			t.Errorf("idempotency key %q reused across calls", call.IdempotencyKey)
+		}
+		seen[call.IdempotencyKey] = true
+	}
+}
+
+func TestBDPDispatcherChecksTheProjectPin(t *testing.T) {
+	f := &fakeBDP{}
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(string, CallRequest) (int, string) {
+		return 200, success(contextBodyWithWireRevision("v0", "proj-2", ClientWireRevision, 0))
+	}))
+	var pm *ProjectMismatchError
+	if _, err := c.Handshake(context.Background()); !errors.As(err, &pm) {
+		t.Fatalf("got %v, want ProjectMismatchError", err)
+	}
+}
+
+func TestBDPDispatcherReusesTheKeyOnReplay(t *testing.T) {
+	f := &fakeBDP{}
+	n := 0
+	creds := &staticToken{tokens: []string{"old", "new"}, retry: true}
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, creds, f.handler(t, func(string, CallRequest) (int, string) {
+		n++
+		if n == 1 {
+			return 401, `{"type":"x","title":"u","status":401,"code":"unauthenticated","retry":"never"}`
+		}
+		return 200, success(`{"id":"bd-1"}`)
+	}))
+	var r Request
+	r.Op, r.Method, r.Path = OpCreateIssue, http.MethodPost, PathIssues
+	r.Body = apigen.CreateIssueRequest{Title: "t"}
+	if err := c.Do(context.Background(), r, &apigen.Issue{}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 2 || f.calls[0].IdempotencyKey != f.calls[1].IdempotencyKey {
+		t.Fatalf("calls %+v: want two carrying one key", f.calls)
+	}
+}
+
+func TestBDPDispatcherReadMemo(t *testing.T) {
+	f := &fakeBDP{}
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, f.handler(t, func(op string, call CallRequest) (int, string) {
+		if op == OpGetContext {
+			// The revision-tolerance check on a decoded issue handshakes.
+			return 200, success(contextBodyWithWireRevision("v0", "p", ClientWireRevision, 0))
+		}
+		return 200, success(`{"id":"` + argValue(call, "id").(string) + `"}`)
+	}))
+	c.EnableReadMemo()
+	get := func(id string) string {
+		var r Request
+		r.Op, r.Method, r.Path = OpGetIssue, http.MethodGet, "/v0/beads/issues/"+id
+		var out apigen.Issue
+		if err := c.Do(context.Background(), r, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+	if get("bd-1") != "bd-1" || get("bd-1") != "bd-1" || get("bd-2") != "bd-2" {
+		t.Fatal("wrong answers")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if want := []string{OpGetIssue, OpGetIssue}; !reflect.DeepEqual(f.ops, want) {
+		t.Fatalf("calls %v, want %v: the repeated getIssue should be a memo hit", f.ops, want)
+	}
+}
+
+func TestBDPDispatcherRefusesWatchEvents(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(http.ResponseWriter, *http.Request) {})
+	if _, err := c.WatchEvents(context.Background(), 0); !errors.Is(err, ErrUnsupportedOverBDP) {
+		t.Fatalf("got %v", err)
+	}
+	if rec.count() != 0 {
+		t.Fatal("watchEvents reached the network")
+	}
+}
+
+func TestBDPProtocolOption(t *testing.T) {
+	base, _ := url.Parse("http://127.0.0.1:1")
+	if _, err := New(base, nil, Options{Protocol: "grpc"}); err == nil {
+		t.Fatal("an unknown protocol was accepted")
+	}
+	c, err := New(base, nil, Options{})
+	if err != nil || c.Protocol() != ProtocolV0 {
+		t.Fatalf("default protocol: %v %q", err, c.Protocol())
+	}
+}
+
+func readPathsGo() (string, error) {
+	b, err := os.ReadFile("paths.go")
+	return string(b), err
+}
+
+func TestBDPDiscover(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":"0.2.3","base":"http://x","links":{"serviceDesc":"/bdp/openapi"}}`)
+	})
+	sd, err := c.Discover(context.Background())
+	if err != nil || sd.Version != "0.2.3" {
+		t.Fatalf("Discover: %v %+v", err, sd)
+	}
+	if got := rec.at(t, 0); got.method != http.MethodGet || got.path != "/" {
+		t.Fatalf("sent %s %s, want GET /", got.method, got.path)
+	}
+
+	noVersion, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"links":{}}`)
+	})
+	if _, err := noVersion.Discover(context.Background()); err == nil {
+		t.Fatal("a discovery document with no version was accepted")
+	}
+	v0, _ := newTestClient(t, Options{}, nil, func(http.ResponseWriter, *http.Request) {})
+	if _, err := v0.Discover(context.Background()); err == nil {
+		t.Fatal("a v0 client discovered")
+	}
+}
+
+func TestBDPNativeServerOffersNoV0(t *testing.T) {
+	// chris-bot's answer to `call v0/getContext`: a bare BDP Problem.
+	const unknownRoute = `{"type":"tag:bdp.dev,2026:problem/resource-not-found","title":"resource-not-found","status":404,"code":"resource-not-found","retry":"never","detail":"Unknown action-fence route"}`
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		problemJSON(w, 404, unknownRoute)
+	})
+	_, err := c.GetContext(context.Background())
+	var no *V0NotOfferedError
+	if !errors.Is(err, ErrV0NotOffered) || !errors.As(err, &no) || no.Op != OpGetContext || no.ServerURL == "" {
+		t.Fatalf("got %v, want V0NotOfferedError for getContext", err)
+	}
+	if strings.Contains(err.Error(), "bd serve") {
+		t.Errorf("the bdp error names bd serve: %v", err)
+	}
+
+	recorded, rec := newTestClient(t, Options{Protocol: ProtocolBDP, V0NotOffered: true}, nil, func(http.ResponseWriter, *http.Request) {})
+	var r Request
+	r.Op, r.Method, r.Path = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1"
+	if err := recorded.Do(context.Background(), r, &apigen.Issue{}); !errors.Is(err, ErrV0NotOffered) {
+		t.Fatalf("got %v, want ErrV0NotOffered", err)
+	}
+	if rec.count() != 0 {
+		t.Fatal("a recorded not-offered service was dialed")
+	}
+}
+
+func TestBDPCallAdvertised(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"call":{"async":false}},"scope":{}}}`:  true,
+		`{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"get":{"selector":true}},"scope":{}}}`: false,
+	} {
+		c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		got, err := c.CallAdvertised(context.Background())
+		if err != nil || got != want {
+			t.Errorf("CallAdvertised = %v, %v; want %v", got, err, want)
+		}
+		if p := rec.at(t, 0).path; p != "/sys/capabilities" {
+			t.Errorf("read %s, want /sys/capabilities", p)
+		}
+	}
+}
+
+func TestBDPErrorsNeverSayBdServe(t *testing.T) {
+	base, _ := url.Parse("http://127.0.0.1:1")
+	bdp, err := New(base, nil, Options{Protocol: ProtocolBDP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bdp.Discover(context.Background()); err == nil || strings.Contains(err.Error(), "bd serve") || !strings.Contains(err.Error(), "BDP service") {
+		t.Errorf("bdp dial error: %v", err)
+	}
+	var r Request
+	r.Op, r.Method, r.Path = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1"
+	if err := bdp.Do(context.Background(), r, &apigen.Issue{}); err == nil || strings.Contains(err.Error(), "bd serve") {
+		t.Errorf("bdp call error: %v", err)
+	}
+	v0, _ := New(base, nil, Options{})
+	if err := v0.Do(context.Background(), r, &apigen.Issue{}); err == nil || !strings.Contains(err.Error(), "cannot reach bd serve at") {
+		t.Errorf("the v0 error text changed: %v", err)
+	}
+}

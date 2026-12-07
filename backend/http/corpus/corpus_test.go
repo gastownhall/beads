@@ -399,7 +399,7 @@ func testServedCorpus(t *testing.T, part int) {
 
 	serverAddr := startCorpusServer(t)
 	proxy := newReferenceProxy(t, profile, serverAddr)
-	proxyAddr := startProxy(t, proxy)
+	proxyAddr := clientAddr(t, startProxy(t, proxy))
 	served := &side{name: "served", dir: t.TempDir(), files: t.TempDir(), env: servedEnv(proxyAddr)}
 	servedErr := prepareSide(ctx, t, bin, c, served, connectArgs(proxyAddr))
 	if servedErr != nil {
@@ -508,7 +508,7 @@ func servedEnv(proxyAddr string) []string {
 }
 
 func connectArgs(proxyAddr string) []string {
-	return []string{"connect", "http://" + proxyAddr, "--expect-project-id", corpusProjectID, "--json"}
+	return frontConnectArgs([]string{"connect", "http://" + proxyAddr, "--expect-project-id", corpusProjectID, "--json"})
 }
 
 // warmPolicyCache answers the served side's policy cache once, after the

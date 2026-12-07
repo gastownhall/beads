@@ -1,0 +1,27 @@
+=== call 1 of 2: getContext
+POST /v0/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: batchCloseIssues
+POST /v0/batchCloseIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "items",
+      "value": [
+        {
+          "id": "bd-1",
+          "reason": "done"
+        }
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

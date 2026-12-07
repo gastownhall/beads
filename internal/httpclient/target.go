@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // TargetFileName is the per-user, untracked activation sidecar that names the
@@ -65,6 +67,18 @@ type Target struct {
 	// but this one, so it must never be installed system-wide or exported via
 	// SSL_CERT_FILE.
 	CAFile string
+	// Protocol is the wire this workspace speaks to the server, set by
+	// `bd connect --protocol`: "" or "v0" is the v0 HTTP surface, "bdp" sends
+	// every v0 operation as a BDP call (wire.ProtocolBDP). An absent value in
+	// the sidecar is v0, so every sidecar written before the flag keeps
+	// working.
+	Protocol string
+	// V0NotOffered records that `bd connect --protocol bdp` found a BDP
+	// service offering none of bd's v0 operations (a native BDP server). The
+	// workspace is connected to it all the same; every v0-backed command is
+	// then refused locally with wire.V0NotOfferedError. Meaningful only for
+	// bdp.
+	V0NotOffered bool
 }
 
 // String renders the target for error text. A zero Target renders empty, which
@@ -109,6 +123,11 @@ type targetFile struct {
 	// deliberately: this is the one record of what a human typed, and the
 	// JSON key should read that way on disk.
 	AllowPlaintext bool `json:"allow_plaintext,omitempty"`
+	// Protocol mirrors Target.Protocol; absent is v0, and v0 is written as
+	// absent, so a v0 connect writes the sidecar it always did.
+	Protocol string `json:"protocol,omitempty"`
+	// V0NotOffered mirrors Target.V0NotOffered.
+	V0NotOffered bool `json:"v0_not_offered,omitempty"`
 }
 
 // TargetPath is the sidecar's location for a workspace.
@@ -150,7 +169,12 @@ func LoadTarget(beadsDir string) (Target, error) {
 	if err := checkCAFileAbsolute(f.CAFile); err != nil {
 		return Target{}, err
 	}
+	if _, err := wire.ParseProtocol(f.Protocol); err != nil {
+		return Target{}, fmt.Errorf("%s: %w", TargetFileName, err)
+	}
 	return Target{
+		Protocol:                f.Protocol,
+		V0NotOffered:            f.V0NotOffered,
 		BaseURL:                 u,
 		ExpectProjectID:         f.ExpectProjectID,
 		CAFile:                  f.CAFile,
@@ -206,6 +230,13 @@ func SaveTarget(beadsDir string, t Target) error {
 		CAFile:          t.CAFile,
 		PreviousBackend: t.PreviousBackend,
 		AllowPlaintext:  t.AllowInsecureCredential,
+	}
+	switch p, err := wire.ParseProtocol(t.Protocol); {
+	case err != nil:
+		return err
+	case p == wire.ProtocolBDP:
+		f.Protocol = string(p)
+		f.V0NotOffered = t.V0NotOffered
 	}
 	if t.BaseURL != nil {
 		f.URL = t.BaseURL.String()

@@ -257,11 +257,15 @@ type ProblemError struct {
 	// Err is the canonical sentinel this code maps to. It is what Unwrap
 	// returns, so errors.Is and errors.As reach it.
 	Err error
+
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ProblemError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: bd serve at %s answered %d", e.Op, e.ServerURL, e.Status)
+	fmt.Fprintf(&b, "%s: %s at %s answered %d", e.Op, serverLabel(e.Server), e.ServerURL, e.Status)
 	if e.Code != "" {
 		fmt.Fprintf(&b, " %s", e.Code)
 	}
