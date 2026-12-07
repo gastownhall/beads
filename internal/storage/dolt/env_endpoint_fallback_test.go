@@ -694,3 +694,128 @@ func TestOpenWithEnvEndpointFallback_DeclaredEndpointCredentials(t *testing.T) {
 		})
 	}
 }
+
+// TestFallbackGuards pins the test-mode guards on the retry: when D is a
+// production port (3307, BEADS_PRODUCTION_PORT, or the port file in the
+// project's .beads), the retry is not dialed and the original refusal
+// stands, with no panic; a test-named database is refused by the firewall
+// before any open. An allowed test endpoint remains eligible.
+func TestFallbackGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		declaredPort int
+		database     string
+		setup        func(t *testing.T, beadsDir string)
+		wantOpens    int
+		wantRetried  bool
+	}{
+		{
+			name:         "D on the default production port",
+			declaredPort: DefaultSQLPort,
+			wantOpens:    1,
+		},
+		{
+			name:         "D is BEADS_PRODUCTION_PORT",
+			declaredPort: fbDeclaredPort,
+			setup: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_TEST_SERVER", "")
+				t.Setenv("BEADS_PRODUCTION_PORT", fmt.Sprint(fbDeclaredPort))
+			},
+			wantOpens: 1,
+		},
+		{
+			name:         "D is the project's port file",
+			declaredPort: fbDeclaredPort,
+			setup: func(t *testing.T, beadsDir string) {
+				t.Setenv("BEADS_TEST_SERVER", "")
+				if err := os.WriteFile(filepath.Join(beadsDir, doltserver.PortFileName), []byte(fmt.Sprint(fbDeclaredPort)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOpens: 1,
+		},
+		{
+			name:         "test database outside the test-server lane",
+			declaredPort: fbDeclaredPort,
+			database:     "testdb_fallback",
+			setup: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_TEST_SERVER", "")
+			},
+			wantOpens: 0,
+		},
+		{
+			name:         "allowed test endpoint",
+			declaredPort: fbDeclaredPort,
+			wantOpens:    2,
+			wantRetried:  true,
+		},
+		{
+			name:         "BEADS_PRODUCTION_PORT suppressed in the test-server lane",
+			declaredPort: fbDeclaredPort,
+			setup: func(t *testing.T, _ string) {
+				t.Setenv("BEADS_TEST_SERVER", "1")
+				t.Setenv("BEADS_PRODUCTION_PORT", fmt.Sprint(fbDeclaredPort))
+			},
+			wantOpens:   2,
+			wantRetried: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFallbackEnv(t)
+			t.Setenv("BEADS_TEST_MODE", "1")
+			beadsDir := fallbackProject(t, &configfile.Config{
+				ProjectID: "own-project", DoltMode: "server", DoltServerPort: tc.declaredPort,
+			}, "")
+			if tc.setup != nil {
+				tc.setup(t, beadsDir)
+			}
+			servers := newFakeServers()
+			servers.at("127.0.0.1", fbEnvPort, foreignProject)
+			servers.at("127.0.0.1", tc.declaredPort, ownProject)
+			cfg := envEndpointConfig(beadsDir)
+			if tc.database != "" {
+				cfg.Database = tc.database
+			}
+			var original error
+			if tc.wantOpens > 0 {
+				_, original = openGuarded(t.Context(), envEndpointConfig(beadsDir), func(_ context.Context, c *Config) (*DoltStore, error) { return foreignProject(c) })
+			}
+			var notes bytes.Buffer
+
+			var store *DoltStore
+			var err error
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("fallback panicked: %v", r)
+					}
+				}()
+				store, err = openWithEnvEndpointFallback(t.Context(), cfg, servers.open, &notes)
+			}()
+			if len(servers.calls) != tc.wantOpens {
+				t.Fatalf("opens = %d, want %d", len(servers.calls), tc.wantOpens)
+			}
+			if tc.wantRetried {
+				if err != nil || store == nil {
+					t.Fatalf("open = %v, want D's store", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("open succeeded; want the original refusal")
+			}
+			if notes.Len() != 0 {
+				t.Errorf("note printed on a refused open: %q", notes.String())
+			}
+			if tc.wantOpens == 0 {
+				if !strings.Contains(err.Error(), "refusing to connect test database") {
+					t.Errorf("open error = %v, want the test-database firewall refusal", err)
+				}
+				return
+			}
+			if err.Error() != original.Error() || !isMismatch(err) {
+				t.Errorf("open error = %v, want the original refusal %v", err, original)
+			}
+		})
+	}
+}
