@@ -1247,6 +1247,21 @@ type MoleculeAutoCloseProber interface {
 	ServesMoleculeAutoClose(ctx context.Context) (bool, error)
 }
 
+// BlockedColumnProber is implemented by a DoltStorage whose blocked flag comes
+// from a server: httpclient.Store, whose server advertises
+// dependencies.blocking.isBlockedColumn when it can answer the stored
+// is_blocked column (issueops.BlockingRequest.IsBlockedColumn) rather than the
+// external-dependency policy's flag. Every local backend answers the column
+// directly and does not implement this.
+//
+// It matters only against a server that applies the policy itself
+// (ExternalDependencyPolicyProber): there the plain flag is the policy's, and
+// a caller that wants the column asks for it, which a server answering false
+// cannot serve.
+type BlockedColumnProber interface {
+	ServesBlockedColumn(ctx context.Context) (bool, error)
+}
+
 // ServesMoleculeAutoClose reports whether closes through s may set
 // issueops.CloseRequest.AutoCloseMolecule (MoleculeAutoCloseProber, looked up
 // through every decorator). A store that does not implement the prober runs

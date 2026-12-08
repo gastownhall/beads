@@ -867,7 +867,7 @@ func TestCapabilitiesAdvertiseEveryImplementedOperation(t *testing.T) {
 		"issues.list.noAssignee", "issues.list.title", "issues.list.ids", "issues.update.persistence", "dependencies.blocking.isBlocked", "issues.update.claim",
 		"issues.create.gates", "issues.update.gates", "issues.list.filters", "issues.arrivalSeq",
 		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes",
-		"issues.update.closedBySession")
+		"issues.update.closedBySession", "dependencies.blocking.isBlockedColumn")
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("capabilities = %v, want %v", got, want)
