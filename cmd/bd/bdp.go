@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -26,8 +27,12 @@ import (
 // are the commands that work against any BDP scope, and they are the
 // baseline the package redesign maps bd's own commands onto.
 //
-// Only `list` is here so far; the rest of the primitive table (bdp-cli.md
-// §3) follows.
+// `list` and `get` are here so far; the rest of the primitive table
+// (bdp-cli.md §3) follows.
+//
+// The output mode defaults to text, not bdp-cli.md's json (Donna's call for
+// bd): --output-mode wins, then --json (raw), then the workspace or user
+// setting bdp.output-mode (BD_BDP_OUTPUT_MODE), then text.
 
 // Exit statuses, bdp-cli.md §10. bdpExitLocal is a refusal that never
 // reached the scope, so it carries no Problem.
@@ -53,8 +58,12 @@ BDP scope, not only bd serve.
 The target is --scope <url> when given, otherwise the BDP service this
 workspace is connected to (bd connect <url> --protocol bdp).
 
-Output (--output-mode): json (pretty, the default), raw (compact JSON), or
-text (a table for a list). --json is raw.
+Output (--output-mode): text (the default: a table for a list, a property
+view for one resource), json (pretty) or raw (compact JSON). --json is raw.
+Change the default with the bdp.output-mode setting: for every workspace,
+'output-mode: json' under 'bdp:' in ~/.config/bd/config.yaml; for one
+workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
+the BD_BDP_OUTPUT_MODE environment variable.
 
 Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
 refused the request (a 4xx); 5 anything else, including a request bd refused
@@ -127,7 +136,7 @@ Examples:
 		ctx := context.Background()
 		var local *bdpSelection
 		if sel != nil {
-			advertised, err := bdpListSelectorAdvertised(ctx, conn)
+			advertised, err := bdpSelectorAdvertised(ctx, conn, "list")
 			if err != nil {
 				return bdpLocalError("%v", err)
 			}
@@ -164,7 +173,7 @@ Examples:
 
 func init() {
 	bdpCmd.PersistentFlags().StringVar(&bdpScopeFlag, "scope", "", "the BDP scope, by URL (default: the BDP service this workspace is connected to)")
-	bdpCmd.PersistentFlags().StringVar(&bdpOutputModeFlag, "output-mode", "json", "json (pretty), raw (compact) or text (shape-aware)")
+	bdpCmd.PersistentFlags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
 
 	bdpListCmd.Flags().StringVar(&bdpListWhere, "where", "", "a Filter as JSON: a list of conditions, all of which must hold")
 	bdpListCmd.Flags().IntVarP(&bdpListLimit, "limit", "n", 0, "cap the page at this many resources")
@@ -178,18 +187,36 @@ func init() {
 	rootCmd.AddCommand(bdpCmd)
 }
 
-// bdpOutputMode is the command's --output-mode, or raw under --json.
+// bdpOutputModeKey is the setting that picks the default output mode, in
+// config.yaml or as BD_BDP_OUTPUT_MODE.
+const bdpOutputModeKey = "bdp.output-mode"
+
+// bdpDefaultOutputMode is the output mode when nothing else picks one.
+const bdpDefaultOutputMode = "text"
+
+// bdpOutputMode is the command's output mode: --output-mode when given, raw
+// under --json, then the bdp.output-mode setting, then text.
 func bdpOutputMode(cmd *cobra.Command) (string, error) {
-	mode := bdpOutputModeFlag
-	if jsonOutput && !cmd.Flags().Changed("output-mode") {
+	mode, from := bdpOutputModeFlag, "--output-mode"
+	// cmd.Flag finds the persistent flag on bd bdp too, before cobra has
+	// merged it into the subcommand's own set.
+	f := cmd.Flag("output-mode")
+	switch {
+	case f != nil && f.Changed:
+	case jsonOutput:
 		mode = "raw"
+	default:
+		mode, from = strings.TrimSpace(config.GetString(bdpOutputModeKey)), bdpOutputModeKey
+		if mode == "" {
+			mode = bdpDefaultOutputMode
+		}
 	}
 	for _, m := range bdpOutputModes {
 		if mode == m {
 			return mode, nil
 		}
 	}
-	return "", fmt.Errorf("--output-mode %q: want one of %s", mode, strings.Join(bdpOutputModes, ", "))
+	return "", fmt.Errorf("%s %q: want one of %s", from, mode, strings.Join(bdpOutputModes, ", "))
 }
 
 // bdpLocalError reports a refusal that never reached the scope and exits
@@ -241,11 +268,11 @@ func dialBDPScope(scope string) (*httpclient.Conn, string, error) {
 	return conn, target.String(), nil
 }
 
-// bdpListSelectorAdvertised reports whether the service advertises a
-// selector on list (core.lumen#ListCaps `selector`). A service that does not
-// offer list at all says no here; the list request itself then gets the
+// bdpSelectorAdvertised reports whether the service advertises a selector on
+// primitive (core.lumen#GetCaps / #ListCaps `selector`). A service that does
+// not offer the primitive says no here; the request itself then gets the
 // service's own refusal.
-func bdpListSelectorAdvertised(ctx context.Context, conn *httpclient.Conn) (bool, error) {
+func bdpSelectorAdvertised(ctx context.Context, conn *httpclient.Conn, primitive string) (bool, error) {
 	core, err := conn.CoreCapabilities(ctx)
 	if err != nil {
 		return false, err
@@ -253,7 +280,7 @@ func bdpListSelectorAdvertised(ctx context.Context, conn *httpclient.Conn) (bool
 	var caps struct {
 		Selector bool `json:"selector"`
 	}
-	if raw, ok := core["list"]; ok {
+	if raw, ok := core[primitive]; ok {
 		_ = json.Unmarshal(raw, &caps)
 	}
 	return caps.Selector, nil
@@ -284,12 +311,14 @@ func bdpReportProblem(w io.Writer, mode, primitive, serverURL string, status int
 }
 
 // bdpPrint writes v in the output mode: indented JSON, compact JSON, or for
-// text a table when v is a page and indented JSON otherwise.
+// text a table when v is a page and a property view when it is one object.
 func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
 	var buf bytes.Buffer
 	switch {
 	case mode == "text" && isPage:
 		return bdpPrintPageTable(w, v)
+	case mode == "text" && bytes.HasPrefix(bytes.TrimSpace(v), []byte("{")):
+		return bdpPrintPropertyView(w, v)
 	case mode == "raw":
 		if err := json.Compact(&buf, v); err != nil {
 			return err
@@ -390,6 +419,108 @@ func bdpCell(v any) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > 60 {
 		s = string(r[:59]) + "…"
+	}
+	return s
+}
+
+// bdpProperty is one key and its value, in the order the answer gave them.
+type bdpProperty struct {
+	key   string
+	value json.RawMessage
+}
+
+// bdpObjectProperties reads a JSON object's members in their order.
+func bdpObjectProperties(raw json.RawMessage) ([]bdpProperty, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("not a JSON object")
+	}
+	var out []bdpProperty
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := tok.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, bdpProperty{key, v})
+	}
+	return out, nil
+}
+
+// bdpPrintPropertyView writes one object as aligned "key: value" lines
+// (bdp-cli.md §5.1): for a representation, its id and type first, then its
+// body's properties in the order the service gave them, then the rest of the
+// envelope; any other object (a Problem) as its members in order. A null
+// value is left out.
+func bdpPrintPropertyView(w io.Writer, raw json.RawMessage) error {
+	top, err := bdpObjectProperties(raw)
+	if err != nil {
+		return fmt.Errorf("the answer is not an object: %v", err)
+	}
+	var head, body, rest []bdpProperty
+	for _, p := range top {
+		switch p.key {
+		case "id":
+			var id struct {
+				ID  string `json:"id"`
+				Rev string `json:"rev"`
+			}
+			if json.Unmarshal(p.value, &id) == nil && id.ID != "" {
+				head = append(head, bdpProperty{"id", bdpQuoted(id.ID)})
+				if id.Rev != "" {
+					rest = append(rest, bdpProperty{"rev", bdpQuoted(id.Rev)})
+				}
+				continue
+			}
+			head = append(head, p)
+		case "type":
+			head = append(head, p)
+		case "body":
+			if props, err := bdpObjectProperties(p.value); err == nil {
+				body = props
+				continue
+			}
+			rest = append(rest, p)
+		default:
+			rest = append(rest, p)
+		}
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, group := range [][]bdpProperty{head, body, rest} {
+		for _, p := range group {
+			if string(bytes.TrimSpace(p.value)) == "null" {
+				continue
+			}
+			fmt.Fprintf(tw, "%s:\t%s\n", p.key, bdpValueText(p.value))
+		}
+	}
+	return tw.Flush()
+}
+
+// bdpQuoted is s as a JSON string.
+func bdpQuoted(s string) json.RawMessage {
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// bdpValueText is a value on one line of a property view: a string as it
+// is, anything else as compact JSON, cut to 200 runes.
+func bdpValueText(v json.RawMessage) string {
+	var s string
+	if json.Unmarshal(v, &s) != nil {
+		var buf bytes.Buffer
+		if json.Compact(&buf, v) != nil {
+			return string(v)
+		}
+		s = buf.String()
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:199]) + "…"
 	}
 	return s
 }

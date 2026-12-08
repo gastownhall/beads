@@ -579,14 +579,44 @@ bd bdp
     | The target is --scope <url> when given, otherwise the BDP service this
     | workspace is connected to (bd connect <url> --protocol bdp).
     |
-    | Output (--output-mode): json (pretty, the default), raw (compact JSON), or
-    | text (a table for a list). --json is raw.
+    | Output (--output-mode): text (the default: a table for a list, a property
+    | view for one resource), json (pretty) or raw (compact JSON). --json is raw.
+    | Change the default with the bdp.output-mode setting: for every workspace,
+    | 'output-mode: json' under 'bdp:' in ~/.config/bd/config.yaml; for one
+    | workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
+    | the BD_BDP_OUTPUT_MODE environment variable.
     |
     | Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
     | refused the request (a 4xx); 5 anything else, including a request bd refused
     | before sending.
-  persistent-flag --output-mode type=string default="json" usage="json (pretty), raw (compact) or text (shape-aware)"
+  persistent-flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
   persistent-flag --scope type=string default="" usage="the BDP scope, by URL (default: the BDP service this workspace is connected to)"
+
+bd bdp get
+  use: "get <id>[@<rev>]"
+  aliases: ["show"]
+  short: "get: one resource, by its path id"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | get: one resource (BDP get, GET /{id}), by its path id, such as
+    | collections/article/ask-the-wonk. ID@REV reads that revision, and bd checks
+    | that the service answered it.
+    |
+    | --include, --omit and --expand project the resource (a selector). When the
+    | service advertises a selector on get, bd sends it; otherwise bd applies
+    | --include and --omit to the answer itself, and refuses --expand, which only
+    | the service can do.
+    |
+    | Examples:
+    |   bd bdp get collections/article/ask-the-wonk
+    |   bd bdp get issues/team-a/bd-42@r3 --output-mode json
+    |   bd bdp get collections/article/ask-the-wonk --include /body/title
+  flag --expand type=stringArray default="[]" usage="inline this named reference (repeatable); needs the service's selector"
+  flag --include type=stringArray default="[]" usage="keep only this subtree, a JSON Pointer (repeatable); id and type stay"
+  flag --omit type=stringArray default="[]" usage="drop this subtree, a JSON Pointer (repeatable); id and type stay"
+  flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
 
 bd bdp list
   use: "list"

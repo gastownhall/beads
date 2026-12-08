@@ -245,6 +245,9 @@ Examples:
 		// is the explicit "I mean it" escape hatch this check otherwise has
 		// none of.
 		effectiveExpectedProjectID := connectExpectProjectID
+		// pinnedBy is the service the workspace's existing connection points
+		// at, when the pin came from that connection and not from the flag.
+		pinnedBy := ""
 		if !connectForce {
 			priorTarget, loadErr := httpclient.LoadTarget(beadsDir)
 			if loadErr != nil && !errors.Is(loadErr, httpclient.ErrNotConnected) {
@@ -254,6 +257,9 @@ Examples:
 				switch {
 				case effectiveExpectedProjectID == "":
 					effectiveExpectedProjectID = priorTarget.ExpectProjectID
+					if priorTarget.BaseURL != nil {
+						pinnedBy = priorTarget.BaseURL.Redacted()
+					}
 				case effectiveExpectedProjectID != priorTarget.ExpectProjectID:
 					return HandleError(
 						"this workspace is already connected to project %q; pass --force to re-pin it to %q, or pass --expect-project-id %q to confirm the existing pin",
@@ -314,7 +320,7 @@ Examples:
 			report.bdpVersion, report.v0NotOffered = hs.BDPVersion, hs.V0NotOffered
 			if hs.Context == nil {
 				if target.ExpectProjectID != "" {
-					return HandleError("the BDP service at %s does not offer bd's v0 operations, so the project pin %q cannot be verified; pass --force (without --expect-project-id) to connect with no pin", redactedURL, target.ExpectProjectID)
+					return HandleError("%s", connectUnconfirmedPinMessage(redactedURL, target.ExpectProjectID, pinnedBy))
 				}
 				target.V0NotOffered = true
 			}
@@ -520,6 +526,22 @@ func (r connectProtocolReport) print() {
 	} else {
 		fmt.Printf("  v0 operations:  offered\n")
 	}
+}
+
+// connectUnconfirmedPinMessage is the refusal when the workspace is pinned to
+// a project and the BDP service at url, which does not offer bd's v0
+// operations, cannot confirm it. pinnedBy is the service the workspace is
+// already connected to when the pin came from that connection, and "" when it
+// came from --expect-project-id.
+func connectUnconfirmedPinMessage(url, project, pinnedBy string) string {
+	if pinnedBy != "" {
+		return fmt.Sprintf("this workspace is already connected to %s and pinned to its project %q. "+
+			"The BDP service at %s does not offer bd's v0 operations, so it cannot confirm that project, and bd will not repoint the workspace to it. "+
+			"To use %s, run bd connect in a fresh workspace, or pass --force to repoint this one and drop its pin",
+			pinnedBy, project, url, url)
+	}
+	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations, so it cannot confirm project %q (--expect-project-id). "+
+		"Drop --expect-project-id and pass --force to connect with no pin", url, project)
 }
 
 // bdpServiceHint is what a failed v0 handshake adds when the url answers as

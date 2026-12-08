@@ -58,7 +58,7 @@ var ErrGetNotJSON = errors.New("the BDP service answered get with something that
 // answer the service gives is a GetResult; an error is returned only when no
 // answer could be read. It is meaningful only for a ProtocolBDP client.
 func (c *Client) Get(ctx context.Context, id string) (*GetResult, error) {
-	res, err := c.get(ctx, Ref{ID: id})
+	res, err := c.get(ctx, Ref{ID: id}, nil)
 	return res, c.relabel(err)
 }
 
@@ -73,11 +73,18 @@ var ErrGetNotPinned = errors.New("the BDP service did not answer the pinned revi
 // representation must name the pinned revision, or the answer is
 // ErrGetNotPinned rather than a representation of another revision.
 func (c *Client) GetRef(ctx context.Context, ref Ref) (*GetResult, error) {
-	res, err := c.get(ctx, ref)
+	res, err := c.get(ctx, ref, nil)
 	return res, c.relabel(err)
 }
 
-func (c *Client) get(ctx context.Context, ref Ref) (*GetResult, error) {
+// GetSelect is GetRef with a selector (core.lumen#selector), sent as the
+// `select` query parameter, its JSON verbatim, when it is not empty.
+func (c *Client) GetSelect(ctx context.Context, ref Ref, sel json.RawMessage) (*GetResult, error) {
+	res, err := c.get(ctx, ref, sel)
+	return res, c.relabel(err)
+}
+
+func (c *Client) get(ctx context.Context, ref Ref, sel json.RawMessage) (*GetResult, error) {
 	if c.protocol != ProtocolBDP {
 		return nil, fmt.Errorf("get %s: the client speaks %s, not %s", ref, c.Protocol(), ProtocolBDP)
 	}
@@ -88,6 +95,12 @@ func (c *Client) get(ctx context.Context, ref Ref) (*GetResult, error) {
 	var query url.Values
 	if ref.Pinned() {
 		query = url.Values{"revision": {ref.Rev}}
+	}
+	if len(sel) > 0 {
+		if query == nil {
+			query = url.Values{}
+		}
+		query.Set("select", string(sel))
 	}
 	var r Request
 	r.Op = "get"

@@ -169,11 +169,12 @@ func TestBDPListAgainstAService(t *testing.T) {
 	}
 	run := func(t *testing.T, scope string, args ...string) (string, int) {
 		t.Helper()
-		bdpScopeFlag, bdpOutputModeFlag = scope, "raw"
+		bdpScopeFlag = scope
+		bdpSetOutputModeForTest(t, "raw")
 		bdpListWhere, bdpListLimit, bdpListCursor, bdpListSelect = "", 0, "", ""
 		bdpListInclude, bdpListOmit, bdpListExpand = nil, nil, nil
 		t.Cleanup(func() {
-			bdpScopeFlag, bdpOutputModeFlag = "", "json"
+			bdpScopeFlag = ""
 			bdpListWhere, bdpListLimit, bdpListCursor, bdpListSelect = "", 0, "", ""
 			bdpListInclude, bdpListOmit, bdpListExpand = nil, nil, nil
 		})

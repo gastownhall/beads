@@ -351,6 +351,20 @@ commands:
           exit: 3
           words: 'capability-not-supported'
           embedded_exit: 5
+  - command: bd bdp get
+    cases:
+      - id: bdp-get
+        class: refuses
+        note: 'bd bdp get sends only the BDP get primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, get, sys/capabilities]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp answers get on its capabilities resource, which bd bdp get shows as a property view (text, the default output mode); the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^id:\s+sys/capabilities$'
+          embedded_exit: 5
   - command: bd blocked
     cases:
       - id: blocked

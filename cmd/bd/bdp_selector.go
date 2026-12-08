@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -85,6 +86,19 @@ func (s *bdpSelection) projectPage(raw json.RawMessage) (json.RawMessage, error)
 	}
 	page["items"] = b
 	return json.Marshal(page)
+}
+
+// projectOne applies the selector's include and omit to one representation,
+// for a service that advertises no selector on get. Numbers keep their
+// spelling.
+func (s *bdpSelection) projectOne(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var rep map[string]any
+	if err := dec.Decode(&rep); err != nil {
+		return nil, err
+	}
+	return json.Marshal(s.project(rep))
 }
 
 // project is one representation with the selector's include and omit

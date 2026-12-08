@@ -104,6 +104,10 @@ var YamlOnlyKeys = map[string]bool{
 	"routing.maintainer":  true,
 	"routing.contributor": true,
 
+	// bd bdp: the default --output-mode, read through viper when a bd bdp
+	// command starts.
+	"bdp.output-mode": true,
+
 	// Create command settings
 	"create.require-description": true,
 
