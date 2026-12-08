@@ -1606,8 +1606,9 @@ bd connect
     | server it was not given for.
     |
     | With no url, bd connect changes nothing and reports what this workspace is
-    | connected to: the url, the protocol, and for bdp the BDP version the
-    | service's discovery document names (or why it could not be fetched). A
+    | connected to: the url, the protocol, and for bdp the BDP version and spec
+    | revision the service's discovery document names (or why it could not be
+    | fetched, or why bd cannot speak that version). A
     | workspace with no sidecar is reported as not connected, with the local
     | backend it selects.
     |
@@ -1615,7 +1616,10 @@ bd connect
     | serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
     | service. Without --protocol, bd detects it: it tries v0 first, and when the
     | url is not a bd serve but answers BDP discovery, it connects over bdp and
-    | says it detected it. Over bdp the handshake is BDP discovery, and connect succeeds
+    | says it detected it. Over bdp the handshake is BDP discovery, which follows a
+    | 307 to the same host (a canonical url redirecting to its version's url)
+    | and refuses a service whose BDP major.minor is not the 0.2 bd speaks (any
+    | 0.2 patch, pre-release or build is accepted). Connect succeeds
     | whenever discovery answers: a native BDP server that offers none of bd's v0
     | operations is connected to with no project pin, reported as "v0 operations:
     | not offered", and bd's issue commands refuse against it. Changing the

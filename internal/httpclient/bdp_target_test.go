@@ -64,3 +64,23 @@ func TestTargetProtocolRefusesUnknown(t *testing.T) {
 		t.Fatal("LoadTarget accepted protocol grpc")
 	}
 }
+
+// TestCheckBDPVersion: bd speaks BDP 0.2.x, so it accepts any 0.2 patch,
+// pre-release or build, and refuses another major.minor with the fix named.
+func TestCheckBDPVersion(t *testing.T) {
+	for _, ok := range []string{"0.2.3", "0.2.0", "0.2.9-rc5", "0.2.3+8bbd46c8"} {
+		if err := CheckBDPVersion(ok); err != nil {
+			t.Errorf("CheckBDPVersion(%q) = %v", ok, err)
+		}
+	}
+	for _, refused := range []string{"0.3.0", "1.2.3", "0.1.9", "nonsense"} {
+		err := CheckBDPVersion(refused)
+		if err == nil {
+			t.Errorf("CheckBDPVersion(%q) accepted", refused)
+			continue
+		}
+		if refused != "nonsense" && !strings.Contains(err.Error(), "this bd speaks BDP "+wire.SpokenBDPMinor+".x") {
+			t.Errorf("CheckBDPVersion(%q) = %v; want it to name the version bd speaks", refused, err)
+		}
+	}
+}

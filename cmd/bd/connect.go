@@ -64,8 +64,9 @@ DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
 With no url, bd connect changes nothing and reports what this workspace is
-connected to: the url, the protocol, and for bdp the BDP version the
-service's discovery document names (or why it could not be fetched). A
+connected to: the url, the protocol, and for bdp the BDP version and spec
+revision the service's discovery document names (or why it could not be
+fetched, or why bd cannot speak that version). A
 workspace with no sidecar is reported as not connected, with the local
 backend it selects.
 
@@ -73,7 +74,10 @@ backend it selects.
 serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
 service. Without --protocol, bd detects it: it tries v0 first, and when the
 url is not a bd serve but answers BDP discovery, it connects over bdp and
-says it detected it. Over bdp the handshake is BDP discovery, and connect succeeds
+says it detected it. Over bdp the handshake is BDP discovery, which follows a
+307 to the same host (a canonical url redirecting to its version's url)
+and refuses a service whose BDP major.minor is not the 0.2 bd speaks (any
+0.2 patch, pre-release or build is accepted). Connect succeeds
 whenever discovery answers: a native BDP server that offers none of bd's v0
 operations is connected to with no project pin, reported as "v0 operations:
 not offered", and bd's issue commands refuse against it. Changing the
@@ -325,7 +329,7 @@ Examples:
 			if err != nil {
 				return HandleError("connecting to %s: %v", redactedURL, err)
 			}
-			report.bdpVersion, report.v0NotOffered = hs.BDPVersion, hs.V0NotOffered
+			report.bdpVersion, report.bdpRevision, report.v0NotOffered = hs.BDPVersion, hs.BDPRevision, hs.V0NotOffered
 			if hs.Context == nil {
 				if target.ExpectProjectID != "" {
 					return HandleError("%s", connectUnconfirmedPinMessage(redactedURL, target.ExpectProjectID, pinnedBy))
@@ -476,9 +480,10 @@ func connectProtocolChoice(cmd *cobra.Command) (string, bool, error) {
 // speaks: the protocol, and for bdp the version the service's discovery
 // document names, or why it could not be read.
 type connectProtocolReport struct {
-	protocol   wire.Protocol
-	bdpVersion string
-	bdpErr     error
+	protocol    wire.Protocol
+	bdpVersion  string
+	bdpRevision string
+	bdpErr      error
 	// v0NotOffered, for bdp, says the service offers none of bd's v0
 	// operations.
 	v0NotOffered bool
@@ -508,7 +513,8 @@ func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.
 		r.bdpErr = err
 		return r
 	}
-	r.bdpVersion = sd.Version
+	r.bdpVersion, r.bdpRevision = sd.Version, sd.Revision
+	r.bdpErr = httpclient.CheckBDPVersion(sd.Version)
 	return r
 }
 
@@ -521,6 +527,9 @@ func (r connectProtocolReport) addJSON(out map[string]any) {
 		return
 	}
 	out["bdp_version"] = r.bdpVersion
+	if r.bdpRevision != "" {
+		out["bdp_revision"] = r.bdpRevision
+	}
 	if r.bdpErr != nil {
 		out["bdp_version_error"] = r.bdpErr.Error()
 	}
@@ -545,10 +554,16 @@ func (r connectProtocolReport) print() {
 	if r.protocol != wire.ProtocolBDP {
 		return
 	}
-	if r.bdpErr != nil {
+	switch {
+	case r.bdpVersion == "" && r.bdpErr != nil:
 		fmt.Printf("  bdp version:    (could not fetch: %v)\n", r.bdpErr)
-	} else {
+	case r.bdpErr != nil:
+		fmt.Printf("  bdp version:    %s (%v)\n", r.bdpVersion, r.bdpErr)
+	default:
 		fmt.Printf("  bdp version:    %s\n", r.bdpVersion)
+	}
+	if r.bdpRevision != "" {
+		fmt.Printf("  bdp revision:   %s\n", r.bdpRevision)
 	}
 	if r.v0NotOffered {
 		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; use `bd call <operation>`)\n")

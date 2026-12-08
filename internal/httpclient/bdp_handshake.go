@@ -16,6 +16,7 @@ import (
 type HandshakeResult struct {
 	Context      *apigen.ContextResponse
 	BDPVersion   string
+	BDPRevision  string
 	V0NotOffered bool
 }
 
@@ -35,7 +36,10 @@ func BDPHandshake(ctx context.Context, target Target, opts DialOptions) (Handsha
 	if err != nil {
 		return r, fmt.Errorf("BDP discovery: %w", err)
 	}
-	r.BDPVersion = sd.Version
+	r.BDPVersion, r.BDPRevision = sd.Version, sd.Revision
+	if err := CheckBDPVersion(sd.Version); err != nil {
+		return r, err
+	}
 	if callOK, capErr := conn.CallAdvertised(ctx); capErr == nil && !callOK {
 		r.V0NotOffered = true
 		return r, nil
@@ -50,6 +54,20 @@ func BDPHandshake(ctx context.Context, target Target, opts DialOptions) (Handsha
 	}
 	r.Context = snapshot
 	return r, nil
+}
+
+// CheckBDPVersion refuses a service whose BDP major.minor this bd does not
+// speak. The patch, and any pre-release or build suffix, is never compared:
+// a patch release is compatible within its minor (gastownhall/bdp#721).
+func CheckBDPVersion(version string) error {
+	minor, err := wire.BDPMinor(version)
+	if err != nil {
+		return fmt.Errorf("BDP discovery: %w", err)
+	}
+	if minor != wire.SpokenBDPMinor {
+		return fmt.Errorf("the service speaks BDP %s; this bd speaks BDP %s.x (upgrade bd, or connect to a %s.x url the service lists)", version, wire.SpokenBDPMinor, wire.SpokenBDPMinor)
+	}
+	return nil
 }
 
 // DiscoverBDP reads target's BDP discovery document, dialing it as bdp

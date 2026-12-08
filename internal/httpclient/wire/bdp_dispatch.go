@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 )
 
 // The BDP dispatcher (v0 bridge piece C4): with Options.Protocol set to
@@ -173,9 +175,41 @@ func (c *Client) bdpRoundTrip(ctx context.Context, cr Request, u *url.URL, body 
 // (core.lumen#ServiceDescriptor, `GET /` on the service base) this client
 // reads.
 type ServiceDescriptor struct {
-	// Version is the BDP protocol version the service speaks, a full SemVer.
+	// Version is the BDP protocol version the service speaks, a full SemVer
+	// that may carry a pre-release or build suffix (gastownhall/bdp#721).
 	Version string `json:"version"`
+	// Revision is the spec revision the service was built against, when it
+	// says. It is shown, never checked. supportedVersions is not read: its
+	// shape is still settling (gastownhall/bdp#721), and 0.2.3 has one
+	// dialect.
+	Revision string `json:"revision,omitempty"`
 }
+
+// SpokenBDPMinor is the BDP major.minor this client speaks. A patch release
+// within it is compatible, so the patch is never compared.
+const SpokenBDPMinor = "0.2"
+
+// BDPMinor is version's major.minor, ignoring the patch and any pre-release
+// or build suffix, or an error when version is not a SemVer.
+func BDPMinor(version string) (string, error) {
+	core := version
+	if i := strings.IndexAny(core, "-+"); i >= 0 {
+		core = core[:i]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("BDP version %q is not major.minor.patch", version)
+	}
+	for _, p := range parts {
+		if _, err := strconv.ParseUint(p, 10, 64); err != nil {
+			return "", fmt.Errorf("BDP version %q is not major.minor.patch", version)
+		}
+	}
+	return parts[0] + "." + parts[1], nil
+}
+
+// maxDiscoveryRedirects bounds the same-origin redirects discovery follows.
+const maxDiscoveryRedirects = 3
 
 // Discover reads the BDP discovery signpost at the client's base URL. It is
 // meaningful only for a ProtocolBDP client, and refuses on any other.
@@ -191,11 +225,27 @@ func (c *Client) discover(ctx context.Context) (*ServiceDescriptor, error) {
 	}
 	var dr Request
 	dr.Op, dr.Method, dr.Path = op, http.MethodGet, "/"
+	dr.passRedirect = true
 	u, err := c.resolve(dr.Path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	res, err := c.roundTrip(ctx, dr, u, nil)
+	// A canonical (version-less) discovery url may answer 307 to the current
+	// version's pinned url (gastownhall/bdp#721). Only 307: the canonical url
+	// is a moving pointer to whichever version is current, so a 308
+	// (permanent) there is a service bug, and is refused with every other
+	// redirect. Discovery follows a 307 only within the same scheme and host:
+	// a redirect elsewhere would carry the credential to a host the user
+	// never named.
+	for hops := 0; err == nil && res.status == http.StatusTemporaryRedirect; hops++ {
+		next, ok := sameOriginRedirect(u, res.header.Get("Location"))
+		if !ok || hops == maxDiscoveryRedirects {
+			return nil, redirectRefused(op, c.base.Redacted(), &http.Response{StatusCode: res.status, Header: res.header})
+		}
+		u = next
+		res, err = c.roundTrip(ctx, dr, u, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +260,23 @@ func (c *Client) discover(ctx context.Context) (*ServiceDescriptor, error) {
 		return nil, fmt.Errorf("%s: the discovery document from %s names no version", op, c.base.Redacted())
 	}
 	return &sd, nil
+}
+
+// sameOriginRedirect resolves location against from and returns it when it
+// keeps from's scheme and host.
+func sameOriginRedirect(from *url.URL, location string) (*url.URL, bool) {
+	if location == "" {
+		return nil, false
+	}
+	loc, err := url.Parse(location)
+	if err != nil {
+		return nil, false
+	}
+	next := from.ResolveReference(loc)
+	if next.Scheme != from.Scheme || next.Host != from.Host || next.User != nil {
+		return nil, false
+	}
+	return next, true
 }
 
 // bdpServer is what a bdp client's errors call the server it dialed.

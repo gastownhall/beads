@@ -309,6 +309,10 @@ type Request struct {
 	// itself grants longer than DefaultTimeout (see LargeApplyTimeout);
 	// shortening a request is the caller's context's job.
 	Timeout time.Duration
+	// passRedirect hands a 307 back to the caller as a response rather than
+	// refusing it, for BDP discovery to follow within the same origin
+	// (discover). Every other request refuses every redirect.
+	passRedirect bool
 }
 
 // Replayable reports whether r may be sent again after an attempt that got no
@@ -653,6 +657,9 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if r.passRedirect && resp.StatusCode == http.StatusTemporaryRedirect {
+		return &response{status: resp.StatusCode, header: resp.Header}, nil
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, redirectRefused(r.Op, c.base.Redacted(), resp)
 	}

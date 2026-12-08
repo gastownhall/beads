@@ -475,6 +475,68 @@ func TestBDPDiscover(t *testing.T) {
 	}
 }
 
+// TestBDPDiscoverFollowsSameOriginRedirects: a canonical discovery url may
+// answer 307 to the current version's pinned url (gastownhall/bdp#721).
+// Discovery follows that within the same scheme and host, and refuses a
+// redirect anywhere else, one that never ends, or any code but 307.
+func TestBDPDiscoverFollowsSameOriginRedirects(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Location", "/v0.2.3/")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, `{"version":"0.2.3-rc5+build.7","revision":"8bbd46c8","supportedVersions":[{"version":"0.2.3","uri":"/v0.2.3/"}]}`)
+	})
+	sd, err := c.Discover(context.Background())
+	if err != nil || sd.Version != "0.2.3-rc5+build.7" || sd.Revision != "8bbd46c8" {
+		t.Fatalf("Discover: %v %+v", err, sd)
+	}
+	if got := rec.at(t, 1).path; got != "/v0.2.3/" {
+		t.Fatalf("followed to %s, want /v0.2.3/", got)
+	}
+
+	for name, location := range map[string]string{
+		"another host": "http://elsewhere.example/v0.2.3/",
+		"a loop":       "/",
+	} {
+		away, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		})
+		if _, err := away.Discover(context.Background()); !errors.Is(err, ErrRedirected) {
+			t.Errorf("%s: Discover = %v, want a refused redirect", name, err)
+		}
+	}
+
+	// Only 307: a 308 (permanent) would pin a moving pointer, and a 302
+	// need not keep the method.
+	for _, code := range []int{http.StatusPermanentRedirect, http.StatusFound} {
+		other, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/v0.2.3/")
+			w.WriteHeader(code)
+		})
+		if _, err := other.Discover(context.Background()); !errors.Is(err, ErrRedirected) {
+			t.Errorf("%d: Discover = %v, want a refused redirect (discovery follows only 307)", code, err)
+		}
+	}
+}
+
+func TestBDPMinor(t *testing.T) {
+	for version, want := range map[string]string{
+		"0.2.3": "0.2", "0.2.3-rc5": "0.2", "0.2.3+sha.8bbd46c8": "0.2", "1.10.0": "1.10",
+	} {
+		if got, err := BDPMinor(version); err != nil || got != want {
+			t.Errorf("BDPMinor(%q) = %q, %v; want %q", version, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "0.2", "0.2.x", "v0.2.3", "0.2.3.4"} {
+		if _, err := BDPMinor(bad); err == nil {
+			t.Errorf("BDPMinor(%q) accepted", bad)
+		}
+	}
+}
+
 func TestBDPNativeServerOffersNoV0(t *testing.T) {
 	// chris-bot's answer to `call sys/packages/asbuilt/getContext`: a bare BDP Problem.
 	const unknownRoute = `{"type":"tag:bdp.dev,2026:problem/resource-not-found","title":"resource-not-found","status":404,"code":"resource-not-found","retry":"never","detail":"Unknown action-fence route"}`
