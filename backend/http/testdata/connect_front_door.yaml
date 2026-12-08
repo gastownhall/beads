@@ -329,6 +329,15 @@ commands:
         args: [branch, '--json']
         exit: 1
         words: 'operation "ListBranches" not supported by the http backend'
+  - command: bd call
+    cases:
+      - id: call
+        class: refuses
+        note: 'bd call speaks BDP whatever wire the workspace uses; this workspace is connected over v0, whose server has no call route, so the server refuses the call before running it'
+        args: [call, v0/getContext, '--json']
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
   - command: bd children
     cases:
       - id: children
