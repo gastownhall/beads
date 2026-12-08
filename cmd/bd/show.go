@@ -163,6 +163,15 @@ var showCmd = &cobra.Command{
 			}
 		}()
 
+		// A selector holding "/" is a BDP path id (gastownhall/beads#8715),
+		// read with BDP get and never resolved as a bd ID.
+		pathIDFlags, _ := cmd.Flags().GetStringArray("id")
+		if isPath, err := pathIDSelectors(args, pathIDFlags); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		} else if isPath {
+			return runShowPathIDs(args)
+		}
+
 		if usesProxiedServer() {
 			return runShowProxiedServer(cmd, rootCtx, args)
 		}

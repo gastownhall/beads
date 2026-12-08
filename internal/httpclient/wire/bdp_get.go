@@ -1,0 +1,112 @@
+package wire
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// Path ids (gastownhall/beads#8715). A BDP resource is named by an id that
+// is a slash-delimited path (core.lumen#PathString), such as
+// `issues/team-a/bd-42`. bd IDs never contain `/`, so a selector that does is
+// a path id: it is used exactly as given, never resolved as a bd ID, and
+// read with BDP `get` on GET {base}/{id}.
+
+// IsPathID reports whether selector is a path id rather than a bd ID.
+func IsPathID(selector string) bool { return strings.Contains(selector, "/") }
+
+// ParsePathID checks a path id and returns it unchanged. A leading or
+// trailing `/`, an empty segment, a `.` or `..` segment, and a bare `-`
+// segment (BDP's action fence) are selector errors, never repaired.
+func ParsePathID(id string) (string, error) {
+	if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") {
+		return "", fmt.Errorf("path id %q has a leading or trailing \"/\"", id)
+	}
+	if strings.ContainsAny(id, "?#") {
+		return "", fmt.Errorf("path id %q has a query or fragment; a path id is segments only", id)
+	}
+	for _, seg := range strings.Split(id, "/") {
+		switch seg {
+		case "":
+			return "", fmt.Errorf("path id %q has an empty segment", id)
+		case ".", "..":
+			return "", fmt.Errorf("path id %q has a %q segment", id, seg)
+		case "-":
+			return "", fmt.Errorf("path id %q has a bare \"-\" segment, which BDP reserves as its action fence", id)
+		}
+	}
+	return id, nil
+}
+
+// GetResult is the service's answer to a BDP `get`: the representation on a
+// 2xx, otherwise the Problem it answered with.
+type GetResult struct {
+	Status         int
+	Representation json.RawMessage
+	Problem        json.RawMessage
+}
+
+// ErrGetNotJSON reports a 2xx `get` answer that is not a JSON object.
+var ErrGetNotJSON = errors.New("the BDP service answered get with something that is not a representation")
+
+// Get reads the resource at path id id with BDP `get`: GET {base}/{id}. Any
+// answer the service gives is a GetResult; an error is returned only when no
+// answer could be read. It is meaningful only for a ProtocolBDP client.
+func (c *Client) Get(ctx context.Context, id string) (*GetResult, error) {
+	res, err := c.get(ctx, id)
+	return res, c.relabel(err)
+}
+
+func (c *Client) get(ctx context.Context, id string) (*GetResult, error) {
+	if c.protocol != ProtocolBDP {
+		return nil, fmt.Errorf("get %s: the client speaks %s, not %s", id, c.Protocol(), ProtocolBDP)
+	}
+	id, err := ParsePathID(id)
+	if err != nil {
+		return nil, err
+	}
+	var r Request
+	r.Op = "get"
+	r.Method = http.MethodGet
+	r.Path = id
+	r.Idempotent = true
+	u, err := c.resolve(id, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get %s: %w", id, err)
+	}
+	res, err := c.roundTrip(ctx, r, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.status == http.StatusUnauthorized && c.creds != nil {
+		retry, err := c.creds.Refresh(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get %s: refreshing the credential for the %s at %s: %w", id, bdpServer, c.base.Redacted(), err)
+		}
+		if retry {
+			if res, err = c.roundTrip(ctx, r, u, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out := &GetResult{Status: res.status}
+	body := bytes.TrimSpace(res.body)
+	if res.status >= 200 && res.status < 300 {
+		if !bytes.HasPrefix(body, []byte("{")) || !json.Valid(body) {
+			return nil, fmt.Errorf("get %s: %w (status %d)", id, ErrGetNotJSON, res.status)
+		}
+		out.Representation = json.RawMessage(body)
+		return out, nil
+	}
+	if json.Valid(body) && len(body) > 0 {
+		out.Problem = json.RawMessage(body)
+	} else {
+		quoted, _ := json.Marshal(string(body))
+		out.Problem = json.RawMessage(`{"status":` + fmt.Sprint(res.status) + `,"detail":` + string(quoted) + `}`)
+	}
+	return out, nil
+}
