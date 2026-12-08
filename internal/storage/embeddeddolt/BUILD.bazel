@@ -264,6 +264,7 @@ go_test(
         "search_missing_table_test.go",
         "state_hasher_contract_test.go",
         "stats_reporter_contract_test.go",
+        "status_default_test.go",
         "sweeper_contract_test.go",
         "test_fixture_test.go",
         "test_helpers_pure_test.go",

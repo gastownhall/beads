@@ -520,6 +520,7 @@ var roleContractCases = []roleContract{
 		RunLifecycleCreateWritesEveryScalarField,
 		RunLifecycleCreateEchoesSubSecondTimestamps,
 		RunLifecycleCreateAppliesTheDefaultPriority,
+		RunLifecycleCreateAppliesTheStatusDefault,
 		RunLifecycleCreateWritesTheGateMembers,
 		RunLifecycleCreateBoundsTheGateMembers,
 	),

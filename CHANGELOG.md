@@ -189,6 +189,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`status.default` sets the status a new issue starts in.** Set it with
+  `bd config set status.default <status>`. A single create with no status
+  then takes it instead of `open`: `bd create`, and a `POST /v0/beads/issues`
+  over HTTP or the SDK with no `status` member. `--status` wins over it, and
+  a future `--defer` still gives `deferred`. Batch creates (`--file`,
+  `--graph`, `bd batch create`, `issues:apply`), `bd q`, `bd create-form` and
+  `bd todo add` still start issues in `open`. A cross-repo create ignores
+  both workspaces' defaults. The value must be a built-in or `status.custom`
+  status; `bd config set` refuses another value, and a create refuses an
+  invalid default only when it would apply.
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same

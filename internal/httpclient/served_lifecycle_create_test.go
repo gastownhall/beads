@@ -48,6 +48,7 @@ func newServedCreateFixture(t *testing.T, prefix string) conformance.LifecycleCr
 		CreateIssue: env.createIssue,
 		GetIssue:    env.getIssue,
 		WispExists:  env.wispExists,
+		SetConfig:   env.setConfig,
 	}
 }
 
@@ -122,6 +123,10 @@ func TestServedLifecycleCreateEchoesSubSecondTimestamps(t *testing.T) {
 
 func TestServedLifecycleCreateAppliesTheDefaultPriority(t *testing.T) {
 	conformance.RunLifecycleCreateAppliesTheDefaultPriority(t, t.Context(), newServedCreateFixture(t, "hlcprio"))
+}
+
+func TestServedLifecycleCreateAppliesTheStatusDefault(t *testing.T) {
+	conformance.RunLifecycleCreateAppliesTheStatusDefault(t, t.Context(), newServedCreateFixture(t, "hlcstat"))
 }
 
 // TestServedLifecycleCreateWritesTheGateMembers RUNS: the

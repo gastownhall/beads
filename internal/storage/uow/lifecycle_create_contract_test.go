@@ -43,6 +43,9 @@ func TestLifecycleCreateContract(t *testing.T) {
 	t.Run("AppliesTheDefaultPriority", func(t *testing.T) {
 		conformance.RunLifecycleCreateAppliesTheDefaultPriority(t, ctx, fixture)
 	})
+	t.Run("AppliesTheStatusDefault", func(t *testing.T) {
+		conformance.RunLifecycleCreateAppliesTheStatusDefault(t, ctx, fixture)
+	})
 	t.Run("WritesTheGateMembers", func(t *testing.T) {
 		conformance.RunLifecycleCreateWritesTheGateMembers(t, ctx, fixture)
 	})
@@ -71,6 +74,7 @@ func newUOWLifecycleCreateFixture(t *testing.T, ctx context.Context, prefix stri
 		Lifecycle:   lifecycle,
 		CreateIssue: kit.CreateIssue,
 		WispExists:  newUOWContractWispProbe(provider),
+		SetConfig:   kit.SetConfig,
 		// The frozen kit reads through QueryScalar. This block reads its
 		// post-state through the backend's own both-plane issue read instead,
 		// so no case in it depends on raw SQL.

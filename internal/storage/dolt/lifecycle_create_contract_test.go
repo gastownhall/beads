@@ -42,6 +42,9 @@ func TestLifecycleCreateContract(t *testing.T) {
 	t.Run("AppliesTheDefaultPriority", func(t *testing.T) {
 		conformance.RunLifecycleCreateAppliesTheDefaultPriority(t, ctx, fixture)
 	})
+	t.Run("AppliesTheStatusDefault", func(t *testing.T) {
+		conformance.RunLifecycleCreateAppliesTheStatusDefault(t, ctx, fixture)
+	})
 	t.Run("WritesTheGateMembers", func(t *testing.T) {
 		conformance.RunLifecycleCreateWritesTheGateMembers(t, ctx, fixture)
 	})
@@ -78,6 +81,7 @@ func newDoltLifecycleCreateFixture(t *testing.T, prefix string) (conformance.Lif
 		// depends on raw SQL.
 		GetIssue:   store.GetIssue,
 		WispExists: newDoltContractWispProbe(store),
+		SetConfig:  store.SetConfig,
 	}
 	return fixture, ctx, func() {
 		cancel()
