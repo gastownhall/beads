@@ -69,7 +69,7 @@ const (
 	bdpVersion = "0.2.3"
 	// bdpSpecRevision is the pin's spec-revision, which discovery echoes as
 	// `revision`. TestBDPDiscoveryRevisionIsThePins holds it to the pin.
-	bdpSpecRevision = "5be1b20f9d2cc8429e2eaaa9d330a9604970f6c6"
+	bdpSpecRevision = "8bbd46c8a3c215a2c79b53204cc899cf38e85174"
 )
 
 // bdpProblemTypePrefix prefixes every Core problem-type URI.

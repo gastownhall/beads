@@ -373,7 +373,7 @@
         }
       }
     },
-    "/{channel}": {
+    "/{channel}/-/pull": {
       "get": {
         "operationId": "pull",
         "summary": "Read a Channel — the changefeed (well-known `/sys/changes`) or a declared stream — as a `source<T>` (a LIVE feed) of its",
@@ -459,7 +459,9 @@
             }
           }
         }
-      },
+      }
+    },
+    "/{channel}/-/push": {
       "post": {
         "operationId": "push",
         "summary": "Append one or more events to a Channel",
@@ -1189,23 +1191,7 @@
       },
       "unpinned": {
         "description": "An unpinned reference (`rev` absent) — floats to the current revision.",
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ref"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "rev": {
-                "type": "null"
-              }
-            },
-            "required": [
-              "rev"
-            ],
-            "additionalProperties": false
-          }
-        ]
+        "$ref": "#/components/schemas/ref"
       },
       "rep": {
         "description": "The representation of a versioned resource — the protocol envelope around a typed `body: T`. The by-value form a read returns; `ref<T>` is the by-reference form. `Resource` is `rep<any>`, an untyped representation.",
@@ -1256,7 +1242,7 @@
             "$ref": "#/components/schemas/ResourceId"
           },
           "authority": {
-            "$ref": "#/components/schemas/Authority"
+            "$ref": "#/components/schemas/Authority__projected"
           },
           "type": {
             "$ref": "#/components/schemas/PathString"
@@ -1266,7 +1252,7 @@
             "$ref": "#/components/schemas/Metadata"
           },
           "provenance": {
-            "$ref": "#/components/schemas/Provenance"
+            "$ref": "#/components/schemas/Provenance__projected"
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -1541,7 +1527,7 @@
         "additionalProperties": false
       },
       "BeadSchema": {
-        "description": "A type written down as a value — the ref-preserving type representation. (A `schema` has no identity, so a type-as-value is a `schema`.)",
+        "description": "A type written down as a value — the structural, ref-preserving type representation. (A `schema` has no identity, so a type-as-value is a `schema`.)",
         "oneOf": [
           {
             "type": "object",
@@ -1550,9 +1536,43 @@
                 "enum": [
                   "string",
                   "number",
+                  "integer",
                   "bool",
                   "bytes"
                 ]
+              },
+              "constraints": {
+                "type": "object",
+                "properties": {
+                  "minimum": {
+                    "type": "number"
+                  },
+                  "maximum": {
+                    "type": "number"
+                  },
+                  "exclusiveMinimum": {
+                    "type": "number"
+                  },
+                  "exclusiveMaximum": {
+                    "type": "number"
+                  },
+                  "multipleOf": {
+                    "type": "number"
+                  },
+                  "minLength": {
+                    "type": "integer"
+                  },
+                  "maxLength": {
+                    "type": "integer"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "format": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
               },
               "kind": {
                 "const": "scalar"
@@ -1581,32 +1601,7 @@
           {
             "type": "object",
             "properties": {
-              "name": {
-                "type": "string"
-              },
-              "base": {
-                "$ref": "#/components/schemas/BeadSchema"
-              },
-              "refinement": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": true
-              },
-              "kind": {
-                "const": "nominal"
-              }
-            },
-            "required": [
-              "kind",
-              "name",
-              "base"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "fields": {
+              "properties": {
                 "type": "array",
                 "items": {
                   "type": "object",
@@ -1619,6 +1614,12 @@
                     },
                     "required": {
                       "type": "boolean"
+                    },
+                    "access": {
+                      "enum": [
+                        "computed",
+                        "readonly"
+                      ]
                     }
                   },
                   "required": [
@@ -1638,7 +1639,7 @@
             },
             "required": [
               "kind",
-              "fields",
+              "properties",
               "open"
             ],
             "additionalProperties": false
@@ -1699,6 +1700,21 @@
               "element": {
                 "$ref": "#/components/schemas/BeadSchema"
               },
+              "constraints": {
+                "type": "object",
+                "properties": {
+                  "minItems": {
+                    "type": "integer"
+                  },
+                  "maxItems": {
+                    "type": "integer"
+                  },
+                  "uniqueItems": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
               "kind": {
                 "const": "array"
               }
@@ -1738,15 +1754,41 @@
                 "$ref": "#/components/schemas/TypeRef"
               },
               "kind": {
-                "const": "type-ref"
+                "const": "ref"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "jsonSchema": {
+                "$ref": "#/components/schemas/JsonSchemaSource"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "json-type"
               }
             },
             "required": [
               "kind",
-              "to"
+              "jsonSchema"
             ],
             "additionalProperties": false
-          },
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind"
+        }
+      },
+      "JsonSchemaSource": {
+        "description": "Where a `JsonType`'s JSON Schema document comes from — carried by value or by URL. A DU so the two are mutually exclusive (illegal states unrepresentable), internally-tagged `kind` like every protocol DU.",
+        "oneOf": [
           {
             "type": "object",
             "properties": {
@@ -1754,12 +1796,28 @@
                 "type": "string"
               },
               "kind": {
-                "const": "json-schema"
+                "const": "inline"
               }
             },
             "required": [
               "kind",
               "text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "url"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
             ],
             "additionalProperties": false
           }
@@ -1774,7 +1832,7 @@
         "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
       },
       "TypeRef": {
-        "description": "The immutable, portable, globally-unique identifier for a nominal type — the same two fields the envelope uses to name a resource's own type (`authority` + `type`), bundled into one value so a type-as-value ([[core.lumen#BeadSchema]]) can name a nominal type.",
+        "description": "The immutable, portable, globally-unique identifier for a type — the same two fields the envelope uses to name a resource's own type (`authority` + `type`), bundled into one value. A `Ref { to }` ([[core.lumen#BeadSchema]]) and a `BeadType.refines` edge carry a `TypeRef`; a resource's own type is this same pair unbundled into its envelope fields.",
         "type": "object",
         "properties": {
           "authority": {
@@ -1789,11 +1847,105 @@
         ],
         "additionalProperties": false
       },
+      "PackageMember": {
+        "description": "The abstract identity base shared by a package's three member kinds — a BeadType, an Operation, or a Channel. It carries the member's own portable identity and nothing else; every member is one of the three. A `list` over PackageMember with an `isType` filter is how `reflect` enumerates members by kind.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Bead"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "packageAuthority": {
+                "$ref": "#/components/schemas/Authority"
+              },
+              "memberName": {
+                "$ref": "#/components/schemas/PathString"
+              }
+            },
+            "required": [
+              "memberName"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "BeadType": {
+        "description": "A type DEFINITION, reflected as a bead — a definition in the classical sense: the written-down structure of a type (`bodySchema`) together with its place in the refinement hierarchy (`refines` — the single parent type it specializes, from which `supertypes` is computed). Its resource is `rep<BeadType>`. A relationship type is defined by the [[core.lumen#RelationshipType]] refinement below, which adds the edge structure.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PackageMember"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "refines": {
+                "$ref": "#/components/schemas/TypeRef"
+              },
+              "abstract": {
+                "type": "boolean"
+              },
+              "bodySchema": {
+                "$ref": "#/components/schemas/BeadSchema"
+              },
+              "supertypes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TypeRef"
+                }
+              }
+            },
+            "required": [
+              "bodySchema",
+              "supertypes"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "RelationshipType": {
+        "description": "A relationship-type DEFINITION — the [[core.lumen#BeadType]] refinement that describes a `type X is <modifiers> rel<F, T>`. It adds, to the BeadType it refines, the endpoint types and the graph / referential-integrity modifiers that core [[core.lumen#rel]] governs; `source`/`target` are the relationship's structural endpoints (NOT `bodySchema` properties). A type's descriptor is a RelationshipType — rather than a plain BeadType — exactly when its lineage roots at `rel`. Enables `bd reflect` / `bd type show` to describe a relationship type fully.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BeadType"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/TypeRef"
+              },
+              "target": {
+                "$ref": "#/components/schemas/TypeRef"
+              },
+              "referentialIntegrity": {
+                "enum": [
+                  "cascade",
+                  "dangle"
+                ]
+              },
+              "unique": {
+                "type": "boolean"
+              },
+              "acyclic": {
+                "type": "boolean"
+              },
+              "symmetric": {
+                "type": "boolean"
+              },
+              "reflexive": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
       "Channel": {
         "description": "A channel-descriptor bead body — its two event schemas, direction, and delivery characteristics. Its resource is `rep<Channel>`.",
         "allOf": [
           {
-            "$ref": "#/components/schemas/Bead"
+            "$ref": "#/components/schemas/PackageMember"
           },
           {
             "type": "object",
@@ -2048,10 +2200,10 @@
         }
       },
       "Operation": {
-        "description": "An operation-descriptor bead body — the call contract, the implementation, and the behavioural guarantees. Its resource is `rep<Operation>`.",
+        "description": "An operation-descriptor bead body — the call contract and the behavioural guarantees. Its resource is `rep<Operation>`.",
         "allOf": [
           {
-            "$ref": "#/components/schemas/Bead"
+            "$ref": "#/components/schemas/PackageMember"
           },
           {
             "type": "object",
@@ -2059,7 +2211,6 @@
               "signature": {
                 "$ref": "#/components/schemas/Signature"
               },
-              "implementation": {},
               "pure": {
                 "type": "boolean"
               },
@@ -2546,7 +2697,7 @@
         }
       },
       "listCondition": {
-        "description": "One flat field condition. `isType` matches against the resource's flat `type` PathString (the type path — there is no nested `type.id`): `prefix` ⊑ (the \"is it an issue(-ish)?\" test), `exact` =.",
+        "description": "One flat field condition. `isType` tests the resource's type — by refinement MEMBERSHIP (`is-a`) or `exact` equality — against a [[core.lumen#TypeRef]] (the resource's own type is its flat root member `[\"type\"]`, not a nested `type.id`); see the arm below.",
         "oneOf": [
           {
             "type": "object",
@@ -2699,14 +2850,14 @@
             "type": "object",
             "properties": {
               "type": {
-                "$ref": "#/components/schemas/RelativeId"
+                "$ref": "#/components/schemas/TypeRef"
               },
               "match": {
                 "enum": [
                   "exact",
-                  "prefix"
+                  "is-a"
                 ],
-                "default": "prefix"
+                "default": "is-a"
               },
               "kind": {
                 "const": "is-type"
@@ -2751,7 +2902,7 @@
         "additionalProperties": false
       },
       "RelativeId": {
-        "description": "A type-path as a local id segment, relative to the scope (the target for isType's prefix/exact match).",
+        "description": "A type-path as a local id segment, relative to the scope.",
         "type": "string"
       },
       "ChangeEvent": {
@@ -3236,7 +3387,7 @@
         ]
       },
       "CoreCapabilities": {
-        "description": "The `core` primitive capabilities, à la carte — a primitive is supported iff its field is present, and its value carries that primitive's limits. `get` is always present (the floor). Each NUMERIC limit record advertises a dual with `limit-exceeded`; exceeding the bound declines `400` (`invalid-parameter`), the same status as requesting a BOOLEAN capability advertised `false` — the fault surface does not split them by status. These are the core primitives that advertise in the core record, `call` and `cancel` among them: the invoke/cancel MECHANISM is Core, and only the CALLABLE catalog an operation names is defined by the extension that declares the operation. The stdlib operations (`apply` = batch, `eval` = query) are not advertised here; discovering which operations a scope installs is a stdlib-profile concern.",
+        "description": "The `core` primitive capabilities, à la carte — a primitive is supported iff its field is present, and its value carries that primitive's limits. `get` is always present (the floor). Each NUMERIC limit record advertises a dual with `limit-exceeded`; exceeding the bound declines `400` (`invalid-parameter`), the same status as requesting a BOOLEAN capability advertised `false` — the fault surface does not split them by status. (The read page ceiling `maxLimit` is the exception — an over-`maxLimit` `limit` CLAMPS to `maxLimit` items + a resume cursor rather than declining: a ceiling a read pages past, not a bound it faults on.) These are the core primitives that advertise in the core record, `call` and `cancel` among them: the invoke/cancel MECHANISM is Core, and only the CALLABLE catalog an operation names is defined by the extension that declares the operation. The stdlib operations (`apply` = batch, `eval` = query) are not advertised here; discovering which operations a scope installs is a stdlib-profile concern.",
         "type": "object",
         "properties": {
           "get": {
@@ -3577,6 +3728,87 @@
         "description": "Limits advertised for `cancel` — settle a running async result as `canceled`. Presence advertises that `cancel` is offered; it carries no further limits, so the record is empty. Offered only where `call` advertises `async`.",
         "type": "object",
         "properties": {},
+        "additionalProperties": false
+      },
+      "ResourceId__projected": {
+        "description": "The identity of a resource — a scope, an id within it, and an optional revision. The wire URL is the projection (scope URL ⊕ id).",
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "id": {
+            "type": "string"
+          },
+          "rev": {
+            "$ref": "#/components/schemas/Rev"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResourceRef__projected": {
+        "description": "A reference to a resource is just its id.",
+        "$ref": "#/components/schemas/ResourceId__projected"
+      },
+      "Authority__projected": {
+        "description": "The reference and/or identifier of the authoritative body that defines and specifies this type (a bead's defining document, or a registry like IANA for content). A `ResourceRef`, silent as to whether it is a bdp reference or a plain URL; either serves.",
+        "$ref": "#/components/schemas/ResourceRef__projected"
+      },
+      "Principal__projected": {
+        "description": "An identity that took part in a change — a person, agent or service account. A role grants no permission; authorization is a separate decision.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "basis": {
+            "$ref": "#/components/schemas/IdentityBasis"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/AbsoluteUri"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Provenance__projected": {
+        "description": "Who took part in the change that made a revision, how the Resource's present period began, and when. `previousRevision` is the before-image pointer — the basis for compensation — and rides in the post-image, so a ChangeEvent carries it for free.",
+        "type": "object",
+        "properties": {
+          "principals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Principal__projected"
+            }
+          },
+          "inception": {
+            "enum": [
+              "create",
+              "import",
+              "unknown"
+            ]
+          },
+          "committedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "previousRevision": {
+            "$ref": "#/components/schemas/Rev"
+          },
+          "message": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
         "additionalProperties": false
       }
     }

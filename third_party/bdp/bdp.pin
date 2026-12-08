@@ -10,13 +10,13 @@
 # PRs that change this file conflict on it. Resolve that by taking
 # main's bdp.pin and rerunning the script; never merge it by hand.
 repository https://github.com/gastownhall/bdp
-tag bdp-core-0.2.3-rc3.1
-tag-object b915a641ac37545deda3e29c9ee0e90632ce67ee
-commit 3d9070ce719cd33b03f446bfb0e99528059d73af
-spec-revision 5be1b20f9d2cc8429e2eaaa9d330a9604970f6c6
+tag bdp-core-0.2.3-rc4
+tag-object be93c155a1440318149fc34a80feab8e6c3b2c6b
+commit ae2c501e22a4f38270dc1329f2e6926dd5fc6ea6
+spec-revision 8bbd46c8a3c215a2c79b53204cc899cf38e85174
 spec-revision-rule git log -1 --format=%H <commit> -- specs/src/core/core.lumen specs/src/bdp.md (bdp scripts/canonical-spec-revision.mjs; not --first-parent)
-lock 96137675a5042a0fabf12c2d7298f24cf3ed8733aa3be4a4bb3b7fecb57f1f2d
+lock 831cf9777e6554495d53dd8e116d9a6a8cc9138cef73d908b6f16c41cc8bf60d
 file 1bc5a9f778e62e7383078d5588aed7296f6e266934de1cb9bff35fc9ee240816 1070 e47e3a488a78d44134ef3fe82d136d68a2cb3d45 LICENSE
-file 375784920fd014a245cac9f11b7367563fde8a6abfc3cbb9d07bbe29d3d02658 110359 dac47ce250d2adc8f9a7dd63a6ece260028fea2a specs/generated/openapi/core.openapi.json
-file 863c49da1420771850af1583933b0daa2832dc4fa87a0e5856eaa8aa482cc01b 75289 c41197161d7e791c0477a022a453aed114818327 specs/generated/schema/core.schema.json
-file 757392ecdf72aba63e40627f0a2de2640a775496da15806254e51011d1339892 206956 f436fe77da55673aca5ffedecaea791bda597ba0 specs/src/core/core.lumen
+file 10aa58d550823da0e279b1819c577471339994c9d0653ae0e339d8b02b1786ca 119236 22587a18fa64626a0a13290eb8a12db3965281a4 specs/generated/openapi/core.openapi.json
+file 8b4ad0d30b691ccffd9a4d989fdd0ab274e2da53c50adf4ff8ad6ce3cb530ba7 83393 3427e1eb40bf114a46c52ed66a0c5197376a16b0 specs/generated/schema/core.schema.json
+file 223149c432827a8f262bc897238c6e0c6acfcaebe6d8c7098fcbfd5790ca126c 232992 8b22202b7f8b8e80250e3bf9340e3eba25cb43f7 specs/src/core/core.lumen
