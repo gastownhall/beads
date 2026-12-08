@@ -35,9 +35,15 @@ func (r Ref) String() string {
 	return r.ID
 }
 
+// unpinnedRevisions are the suffixes that name the current revision rather
+// than a pinned one (gastownhall/beads#7659, #8714): `ID@current` and
+// `ID@unpinned` read the same as `ID`.
+var unpinnedRevisions = map[string]bool{"current": true, "unpinned": true}
+
 // ParseRef reads `ID` or `ID@REV`. More than one `@`, an empty id and an
-// empty revision are selector errors, never repaired. An id that is a path
-// id (it holds a `/`) is checked as one (ParsePathID).
+// empty revision are selector errors, never repaired. `@current` and
+// `@unpinned` are the current revision, an unpinned ref. An id that is a
+// path id (it holds a `/`) is checked as one (ParsePathID).
 func ParseRef(s string) (Ref, error) {
 	id, rev, pinned := strings.Cut(s, RefRevisionSeparator)
 	switch {
@@ -52,6 +58,9 @@ func ParseRef(s string) (Ref, error) {
 		if _, err := ParsePathID(id); err != nil {
 			return Ref{}, err
 		}
+	}
+	if unpinnedRevisions[rev] {
+		rev = ""
 	}
 	return Ref{ID: id, Rev: rev}, nil
 }

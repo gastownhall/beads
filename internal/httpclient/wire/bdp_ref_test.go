@@ -30,6 +30,12 @@ func TestParseRef(t *testing.T) {
 			t.Errorf("ParseRef(%q) = %s (%q), want %s", tc.in, b, r.String(), tc.want)
 		}
 	}
+	for _, in := range []string{"bd-42@current", "issues/a@unpinned"} {
+		r, err := ParseRef(in)
+		if err != nil || r.Pinned() {
+			t.Errorf("ParseRef(%q) = %+v, %v; want the current revision, unpinned", in, r, err)
+		}
+	}
 	for _, in := range []string{"", "@r1", "a@", "a/b@", "a@r1@r2", "/a@r1", "a//b@r1", "a/-/b"} {
 		if r, err := ParseRef(in); err == nil {
 			t.Errorf("ParseRef(%q) = %+v, want an error", in, r)
