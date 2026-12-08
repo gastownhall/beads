@@ -226,7 +226,7 @@ func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, er
 	}
 	if res.Kind != "success" {
 		// Say what reflect answered, exactly as bd call would.
-		return nil, reportCallResult(reflectOp, c.serverURL, res)
+		return nil, reportCallResult(reflectOp, c.serverURL, res, c.mode)
 	}
 	var o struct {
 		Value []reflectedMember `json:"value"`

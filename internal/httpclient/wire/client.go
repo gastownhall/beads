@@ -286,6 +286,10 @@ type Request struct {
 	Query  url.Values
 	// Body is marshaled as JSON when non-nil.
 	Body any
+	// Header holds request headers set after the defaults, so it can carry a
+	// BDP write guard (If-Match, If-None-Match) or replace the Content-Type
+	// (a patch is application/json-patch+json).
+	Header http.Header
 
 	IssueID     string
 	DependsOnID string
@@ -577,6 +581,12 @@ func (c *Client) newRequest(ctx context.Context, r Request, u *url.URL, body []b
 	req.Header.Set("Accept", "application/json, application/problem+json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range r.Header {
+		req.Header.Del(k)
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if err := c.stampRequest(ctx, r.Op, req); err != nil {
 		return nil, err

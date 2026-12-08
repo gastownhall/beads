@@ -31,11 +31,15 @@ var (
 	callArgFlags      []string
 )
 
-var callCmd = &cobra.Command{
-	Use:     "call <operation> [--arguments '<json object>'] [--arg name=value ...]",
-	GroupID: "advanced",
-	Short:   "Call any operation of the BDP service this workspace is connected to",
-	Long: `Call one operation of the BDP service this workspace is connected to
+// bd call and bd bdp call are one command: bd bdp call is BDP's call
+// primitive (bdp-cli.md §3), and bd call its top-level alias, with the same
+// flags, output and exit status. bd bdp call also takes bd bdp's --scope.
+var (
+	callCmd    = newCallCommand(true)
+	bdpCallCmd = newCallCommand(false)
+)
+
+const callLong = `Call one operation of the BDP service this workspace is connected to
 (bd connect <url> --protocol bdp), by its operation path, and print the
 outcome.
 
@@ -58,6 +62,11 @@ The outcome is printed as BDP Core encodes it: {"kind": "success", "value":
 it (bad arguments, no credential, no such operation) has no outcome: bd prints
 {"problem": ...} and names the problem on stderr.
 
+Output (--output-mode): text (the default: the success value as a table or
+property view, a refusal's problem as a property view), json (the outcome,
+pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
+setting changes the default (see bd bdp --help).
+
 Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
 no such operation or does not take calls; 1 bd could not make the call.
 
@@ -65,35 +74,76 @@ Examples:
   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
   bd call sys/packages/asbuilt/getIssue --arguments '{"id":"bd-a1b"}'
   bd call /sys/packages/asbuilt/getIssue --arg id=bd-a1b
-`,
-	Args:          cobra.ExactArgs(1),
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	// Like connect, call reaches only the http sidecar, never a local store.
-	Annotations: map[string]string{skipStoreAnnotation: "1"},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		evt := metrics.NewCommandEvent("call")
-		defer func() {
-			if c := metrics.Global(); c != nil {
-				c.CloseEventAndAdd(evt)
-			}
-		}()
+`
 
-		op, err := wire.NormalizeCallOp(args[0])
-		if err != nil {
-			return HandleError("%v", err)
-		}
-		callArguments, err := buildCallArguments(callArgumentsJSON, callArgFlags)
-		if err != nil {
-			return HandleError("%v", err)
-		}
+func newCallCommand(top bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "call <operation> [--arguments '<json object>'] [--arg name=value ...]",
+		Short: "call: any operation of the BDP service, by its operation path",
+		Long:  callLong,
+		Args:  cobra.ExactArgs(1),
+		// Like connect, call reaches only the http sidecar, never a local store.
+		Annotations:   map[string]string{skipStoreAnnotation: "1"},
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE:          runCallCommand,
+	}
+	if top {
+		cmd.GroupID = "advanced"
+		cmd.Short = "Call any operation of the BDP service this workspace is connected to (bd bdp call)"
+		addOutputModeFlag(cmd)
+	}
+	cmd.Flags().StringVar(&callArgumentsJSON, "arguments", "", "a JSON object whose members are the call's arguments")
+	cmd.Flags().StringArrayVar(&callArgFlags, "arg", nil, "one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)")
+	return cmd
+}
 
-		caller, err := dialCaller()
-		if err != nil {
-			return err
+// addOutputModeFlag gives a top-level alias of a bd bdp command bd bdp's
+// --output-mode.
+func addOutputModeFlag(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
+}
+
+func runCallCommand(cmd *cobra.Command, args []string) error {
+	evt := metrics.NewCommandEvent("call")
+	defer func() {
+		if c := metrics.Global(); c != nil {
+			c.CloseEventAndAdd(evt)
 		}
-		return caller.run(op, callArguments)
-	},
+	}()
+
+	mode, err := bdpOutputMode(cmd)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	op, err := wire.NormalizeCallOp(args[0])
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	callArguments, err := buildCallArguments(callArgumentsJSON, callArgFlags)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+
+	caller, err := dialCallerFor(cmd)
+	if err != nil {
+		return err
+	}
+	caller.mode = mode
+	return caller.run(op, callArguments)
+}
+
+// dialCallerFor dials --scope when cmd has bd bdp's and it is given,
+// otherwise this workspace's BDP service.
+func dialCallerFor(cmd *cobra.Command) (*caller, error) {
+	if f := cmd.Flag("scope"); f != nil && f.Value.String() != "" {
+		conn, serverURL, err := dialBDPScope(f.Value.String())
+		if err != nil {
+			return nil, err
+		}
+		return &caller{conn: conn, serverURL: serverURL}, nil
+	}
+	return dialCaller()
 }
 
 // caller is a dialed connection to the BDP service this workspace is
@@ -101,6 +151,9 @@ Examples:
 type caller struct {
 	conn      *httpclient.Conn
 	serverURL string
+	// mode is the output mode (text, json or raw); empty prints the outcome
+	// as JSON, compact under --json, as bd call always has.
+	mode string
 }
 
 // dialCaller dials this workspace's http target for calls. Any failure is
@@ -146,13 +199,12 @@ func (c *caller) run(op string, args []wire.CallArgument) error {
 	if err != nil {
 		return err
 	}
-	return reportCallResult(op, c.serverURL, res)
+	return reportCallResult(op, c.serverURL, res, c.mode)
 }
 
 func init() {
-	callCmd.Flags().StringVar(&callArgumentsJSON, "arguments", "", "a JSON object whose members are the call's arguments")
-	callCmd.Flags().StringArrayVar(&callArgFlags, "arg", nil, "one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)")
 	rootCmd.AddCommand(callCmd)
+	bdpCmd.AddCommand(bdpCallCmd)
 }
 
 // buildCallArguments is the call's argument list: the members of the
@@ -227,14 +279,14 @@ func jsonObjectMembers(raw []byte) ([]wire.CallArgument, error) {
 // reportCallResult prints a call's answer and picks the exit status. stdout
 // always carries the outcome (or, for a refusal, the problem) as JSON; stderr
 // names whatever was not a success.
-func reportCallResult(op, serverURL string, res *wire.CallResult) error {
+func reportCallResult(op, serverURL string, res *wire.CallResult, mode string) error {
 	var shown json.RawMessage
 	if res.Outcome != nil {
 		shown = res.Outcome
 	} else {
 		shown = json.RawMessage(`{"problem":` + string(res.Problem) + `}`)
 	}
-	if err := printCallJSON(shown); err != nil {
+	if err := printCallAnswer(mode, shown); err != nil {
 		return HandleError("printing the answer: %v", err)
 	}
 
@@ -257,6 +309,35 @@ func reportCallResult(op, serverURL string, res *wire.CallResult) error {
 		}
 		return &exitError{Code: callExitFailed}
 	}
+}
+
+// printCallAnswer writes a call's answer (an outcome, or {"problem": ...})
+// in the output mode. Text shows a success's value by its shape and anything
+// else's problem or error as a property view; an empty mode is printCallJSON.
+func printCallAnswer(mode string, v json.RawMessage) error {
+	switch mode {
+	case "":
+		return printCallJSON(v)
+	case "text":
+		var o struct {
+			Kind    string          `json:"kind"`
+			Value   json.RawMessage `json:"value"`
+			Error   json.RawMessage `json:"error"`
+			Problem json.RawMessage `json:"problem"`
+		}
+		if json.Unmarshal(v, &o) == nil {
+			switch {
+			case o.Kind == "success":
+				return bdpPrintValue(os.Stdout, o.Value)
+			case len(o.Problem) > 0:
+				return bdpPrintValue(os.Stdout, o.Problem)
+			case len(o.Error) > 0:
+				return bdpPrintValue(os.Stdout, o.Error)
+			}
+		}
+		return bdpPrintValue(os.Stdout, v)
+	}
+	return bdpPrint(os.Stdout, mode, v, false)
 }
 
 // printCallJSON writes v indented, or compact under --json.

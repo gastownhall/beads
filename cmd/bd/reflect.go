@@ -25,7 +25,9 @@ var reflectCmd = &cobra.Command{
 the BDP service this workspace is connected to offers (bd connect <url>
 --protocol bdp). It calls the standard library's reflect,
 sys/packages/stdlib/reflect: the same call as bd stdlib reflect and
-bd call sys/packages/stdlib/reflect, with the same output and exit status.
+bd call sys/packages/stdlib/reflect, with the same output (text by default,
+a table of the members; --output-mode json or raw for the outcome) and exit
+status.
 
   --memberType  only members of this kind: operation, type or channel
   --authority   only members of the package this authority URL names
@@ -49,6 +51,10 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+		mode, err := bdpOutputMode(cmd)
+		if err != nil {
+			return HandleError("%v", err)
+		}
 		var args []wire.CallArgument
 		if cmd.Flags().Changed("memberType") {
 			args = append(args, wire.CallArgument{Name: "memberType", Value: reflectMemberType})
@@ -60,6 +66,7 @@ Examples:
 		if err != nil {
 			return err
 		}
+		c.mode = mode
 		return c.run(reflectOp, args)
 	},
 }
@@ -67,5 +74,6 @@ Examples:
 func init() {
 	reflectCmd.Flags().StringVar(&reflectMemberType, "memberType", "", "only members of this kind: operation, type or channel")
 	reflectCmd.Flags().StringVar(&reflectAuthority, "authority", "", "only members of the package this authority URL names")
+	addOutputModeFlag(reflectCmd)
 	rootCmd.AddCommand(reflectCmd)
 }

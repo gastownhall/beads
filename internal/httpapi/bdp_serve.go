@@ -147,6 +147,12 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "POST " + BDPMountPath + "/-/create", handler: s.bdpRoute("bdpCreate", s.bdpNotOffered("create")), bdpOp: "bdpCreate"},
 		{pattern: "GET " + BDPMountPath + "/-/export", handler: s.bdpRoute("bdpExport", s.bdpNotOffered("export")), bdpOp: "bdpExport"},
 		{pattern: "POST " + BDPMountPath + "/-/import", handler: s.bdpRoute("bdpImport", s.bdpNotOffered("import")), bdpOp: "bdpImport"},
+		// The resource-level writes, on any id: put, patch and delete are
+		// not offered either, so they too answer capability-not-supported
+		// rather than the unrouted 404 below.
+		{pattern: "PUT " + BDPMountPath + "/", handler: s.bdpRoute("bdpPut", s.bdpNotOffered("put")), bdpOp: "bdpPut"},
+		{pattern: "PATCH " + BDPMountPath + "/", handler: s.bdpRoute("bdpPatch", s.bdpNotOffered("patch")), bdpOp: "bdpPatch"},
+		{pattern: "DELETE " + BDPMountPath + "/", handler: s.bdpRoute("bdpDelete", s.bdpNotOffered("delete")), bdpOp: "bdpDelete"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}

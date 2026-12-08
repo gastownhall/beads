@@ -58,6 +58,10 @@ BDP scope, not only bd serve.
 The target is --scope <url> when given, otherwise the BDP service this
 workspace is connected to (bd connect <url> --protocol bdp).
 
+Reads: get (alias show), list. Writes: create, put, update (alias patch),
+delete. Operations and channels: call and pull, which bd call and bd pull
+are the top-level aliases of.
+
 Output (--output-mode): text (the default: a table for a list, a property
 view for one resource), json (pretty) or raw (compact JSON). --json is raw.
 Change the default with the bdp.output-mode setting: for every workspace,
@@ -67,7 +71,8 @@ the BD_BDP_OUTPUT_MODE environment variable.
 
 Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
 refused the request (a 4xx); 5 anything else, including a request bd refused
-before sending.`,
+before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+request bd could not make.`,
 	Annotations: map[string]string{skipStoreAnnotation: "1"},
 }
 
@@ -349,6 +354,21 @@ var bdpTableColumns = []struct {
 // saying how many items it holds and, when a cursor is present, how to read
 // the next page.
 func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
+	var generic struct {
+		Items  []json.RawMessage `json:"items"`
+		Cursor string            `json:"cursor"`
+	}
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return fmt.Errorf("the answer is not a page: %v", err)
+	}
+	for _, it := range generic.Items {
+		if !bdpIsResource(it) {
+			if err := bdpPrintItemsTable(w, generic.Items); err != nil {
+				return err
+			}
+			return bdpPageFooter(w, len(generic.Items), generic.Cursor)
+		}
+	}
 	var page struct {
 		Items []struct {
 			ID struct {
@@ -400,11 +420,112 @@ func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	if page.Cursor != "" {
-		_, err := fmt.Fprintf(w, "\n(%d shown; more remain: --cursor %s)\n", len(page.Items), page.Cursor)
+	return bdpPageFooter(w, len(page.Items), page.Cursor)
+}
+
+// bdpPageFooter says how many items a table showed, and the cursor to the
+// rest when there is one.
+func bdpPageFooter(w io.Writer, n int, cursor string) error {
+	if cursor != "" {
+		_, err := fmt.Fprintf(w, "\n(%d shown; more remain: --cursor %s)\n", n, cursor)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "\n(%d shown)\n", len(page.Items))
+	_, err := fmt.Fprintf(w, "\n(%d shown)\n", n)
+	return err
+}
+
+// bdpIsResource reports whether v is a representation: an object whose id
+// is an object with an id.
+func bdpIsResource(v json.RawMessage) bool {
+	var r struct {
+		ID struct {
+			ID string `json:"id"`
+		} `json:"id"`
+	}
+	return json.Unmarshal(v, &r) == nil && r.ID.ID != ""
+}
+
+// bdpMaxItemColumns bounds a table of items that are not representations.
+const bdpMaxItemColumns = 6
+
+// bdpPrintItemsTable prints items that are not representations (a call's
+// list, such as reflect's members) as a table: one column for each of the
+// first scalar members the items have, in the order they first appear.
+func bdpPrintItemsTable(w io.Writer, items []json.RawMessage) error {
+	var cols []string
+	have := map[string]bool{}
+	rows := make([]map[string]string, len(items))
+	for i, it := range items {
+		rows[i] = map[string]string{}
+		props, err := bdpObjectProperties(it)
+		if err != nil {
+			rows[i][""] = bdpValueText(it)
+			continue
+		}
+		for _, p := range props {
+			v := bytes.TrimSpace(p.value)
+			if len(v) == 0 || v[0] == '{' || v[0] == '[' || string(v) == "null" {
+				continue
+			}
+			rows[i][p.key] = strings.Join(strings.Fields(bdpValueText(v)), " ")
+			if !have[p.key] && len(cols) < bdpMaxItemColumns {
+				have[p.key] = true
+				cols = append(cols, p.key)
+			}
+		}
+	}
+	if len(cols) == 0 {
+		for _, it := range items {
+			if _, err := fmt.Fprintln(w, bdpValueText(it)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	header := make([]string, len(cols))
+	for c, k := range cols {
+		header[c] = strings.ToUpper(k)
+	}
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	for _, r := range rows {
+		cells := make([]string, len(cols))
+		for c, k := range cols {
+			if cells[c] = r[k]; cells[c] == "" {
+				cells[c] = "-"
+			}
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	}
+	return tw.Flush()
+}
+
+// bdpPrintValue prints any JSON value in text: a page or a list as a table,
+// an object as a property view, anything else on one line.
+func bdpPrintValue(w io.Writer, v json.RawMessage) error {
+	t := bytes.TrimSpace(v)
+	switch {
+	case len(t) == 0:
+		return nil
+	case t[0] == '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(t, &items); err != nil {
+			return err
+		}
+		if err := bdpPrintItemsTable(w, items); err != nil {
+			return err
+		}
+		return bdpPageFooter(w, len(items), "")
+	case t[0] == '{':
+		var page struct {
+			Items json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(t, &page) == nil && bytes.HasPrefix(bytes.TrimSpace(page.Items), []byte("[")) {
+			return bdpPrintPageTable(w, t)
+		}
+		return bdpPrintPropertyView(w, t)
+	}
+	_, err := fmt.Fprintln(w, bdpValueText(t))
 	return err
 }
 

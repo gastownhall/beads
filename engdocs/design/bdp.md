@@ -50,9 +50,10 @@ cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
 off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
 
-bd serve offers no `list`, `create`, `export` or `import`. Their scope-level
-actions (`/-/list`, `/-/create`, `/-/export`, `/-/import`) answer
-`capability-not-supported` (405), as Core requires of an un-offered
+bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch` or
+`delete`. Their scope-level actions (`/-/list`, `/-/create`, `/-/export`,
+`/-/import`) and a `PUT`, `PATCH` or `DELETE` on any path under the scope
+answer `capability-not-supported` (405), as Core requires of an un-offered
 primitive, rather than the unrouted 404.
 
 `bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in

@@ -37,6 +37,7 @@ go_test(
         "e2e_blocked_flags_test.go",
         "e2e_blocked_test.go",
         "e2e_cli_test.go",
+        "e2e_connect_detect_test.go",
         "e2e_connect_front_door_test.go",
         "e2e_export_test.go",
         "e2e_gates_test.go",

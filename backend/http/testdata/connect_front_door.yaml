@@ -365,6 +365,95 @@ commands:
           note: 'over BDP the server''s /v-bdp answers get on its capabilities resource, which bd bdp get shows as a property view (text, the default output mode); the embedded oracle has no BDP connection'
           expect_stdout: '(?m)^id:\s+sys/capabilities$'
           embedded_exit: 5
+  - command: bd bdp call
+    cases:
+      - id: bdp-call
+        class: refuses
+        note: 'bd bdp call is bd call (bd call is its top-level alias): it speaks BDP whatever wire the workspace uses; this workspace is connected over v0, whose server has no call route, so the server refuses the call before running it'
+        args: [bdp, call, sys/packages/asbuilt/getContext, '--json']
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp takes calls, so the call runs and sys/packages/asbuilt/getContext answers its success outcome; BDP has no embedded equivalent'
+          expect_stdout: '"kind":"success","value":\{"api_version":"v0"'
+          embedded_exit: 1
+  - command: bd bdp create
+    cases:
+      - id: bdp-create
+        class: refuses
+        note: 'bd bdp create sends only the BDP create primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, create, --type, note, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer create, and refuses it as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp delete
+    cases:
+      - id: bdp-delete
+        class: refuses
+        note: 'bd bdp delete sends only the BDP delete primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, delete, notes/x, --force]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer delete on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp pull
+    cases:
+      - id: bdp-pull-no-channel
+        class: refuses
+        note: 'bd bdp pull is bd pull (bd pull is its top-level alias); this case names a channel no server has, so the server refuses before a stream opens. Over v0 the server has no such route'
+        args: [bdp, pull, no/such-channel]
+        exit: 3
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, so pull is refused before a stream opens'
+          exit: 3
+          words: 'refused pull on no/such-channel'
+          embedded_exit: 1
+  - command: bd bdp put
+    cases:
+      - id: bdp-put
+        class: refuses
+        note: 'bd bdp put sends only the BDP put primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, put, notes/x, --type, note, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer put on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
+  - command: bd bdp update
+    cases:
+      - id: bdp-update
+        class: refuses
+        note: 'bd bdp update sends only the BDP patch primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, update, notes/x, --set-property, title=x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer patch on any id, and refuses it as capability-not-supported'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
   - command: bd blocked
     cases:
       - id: blocked
@@ -1756,7 +1845,7 @@ commands:
         bdp:
           class: served-only
           note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect: reflect itself, then every asbuilt operation; the embedded oracle has no BDP service to reflect'
-          expect_stdout: '"memberName": "getIssue"'
+          expect_stdout: '(?m)^getIssue\s'
           embedded_exit: 1
   - command: bd remember
     cases:

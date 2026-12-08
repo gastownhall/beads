@@ -12,6 +12,7 @@ go_library(
         "bdp_ref.go",
         "bdp_reply.go",
         "bdp_spec.go",
+        "bdp_write.go",
         "client.go",
         "credential.go",
         "dial_error.go",

@@ -579,6 +579,10 @@ bd bdp
     | The target is --scope <url> when given, otherwise the BDP service this
     | workspace is connected to (bd connect <url> --protocol bdp).
     |
+    | Reads: get (alias show), list. Writes: create, put, update (alias patch),
+    | delete. Operations and channels: call and pull, which bd call and bd pull
+    | are the top-level aliases of.
+    |
     | Output (--output-mode): text (the default: a table for a list, a property
     | view for one resource), json (pretty) or raw (compact JSON). --json is raw.
     | Change the default with the bdp.output-mode setting: for every workspace,
@@ -588,9 +592,103 @@ bd bdp
     |
     | Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
     | refused the request (a 4xx); 5 anything else, including a request bd refused
-    | before sending.
+    | before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+    | request bd could not make.
   persistent-flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
   persistent-flag --scope type=string default="" usage="the BDP scope, by URL (default: the BDP service this workspace is connected to)"
+
+bd bdp call
+  use: "call <operation> [--arguments '<json object>'] [--arg name=value ...]"
+  short: "call: any operation of the BDP service, by its operation path"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Call one operation of the BDP service this workspace is connected to
+    | (bd connect <url> --protocol bdp), by its operation path, and print the
+    | outcome.
+    |
+    | The operation path may be given with or without a leading "/":
+    | sys/packages/stdlib/reflect and /sys/packages/stdlib/reflect are the same
+    | operation. bd knows nothing about the operation; it sends the arguments you
+    | give and prints what the service answers.
+    |
+    | Arguments:
+    |   --arguments '<json object>'  each member becomes one argument, its value
+    |                                sent as the JSON it is
+    |   --arg name=value             one argument whose value is the string after
+    |                                the first "="; repeatable
+    |
+    | Both can be given; an --arg replaces an --arguments member of the same name.
+    |
+    | The outcome is printed as BDP Core encodes it: {"kind": "success", "value":
+    | ...}, {"kind": "failure", "error": ...}, {"kind": "fault", "problem": ...} or
+    | {"kind": "canceled", "reason": ...}. A call the service refused before running
+    | it (bad arguments, no credential, no such operation) has no outcome: bd prints
+    | {"problem": ...} and names the problem on stderr.
+    |
+    | Output (--output-mode): text (the default: the success value as a table or
+    | property view, a refusal's problem as a property view), json (the outcome,
+    | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
+    | setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
+    | no such operation or does not take calls; 1 bd could not make the call.
+    |
+    | Examples:
+    |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
+    |   bd call sys/packages/asbuilt/getIssue --arguments '{"id":"bd-a1b"}'
+    |   bd call /sys/packages/asbuilt/getIssue --arg id=bd-a1b
+    |
+  flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
+  flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+
+bd bdp create
+  use: "create --type <type> [--properties <json>] [--set-property K=V ...]"
+  short: "create: a new resource (POST /-/create)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | create: a new resource (BDP create, POST /-/create). The service picks
+    | the id unless --id (exact) or --id-prefix (a fresh id under the prefix) asks
+    | for one, and answers with the new resource's pinned ref.
+    |
+    | The body is built from --properties and --set-property, the metadata from
+    | --metadata and --set-metadata; a key set twice is refused.
+    |
+    | Examples:
+    |   bd bdp create --type note --set-property title=Hello --set-property pinned=true
+    |   bd bdp create --type issue/task --id issues/demo/t-1 --properties '{"title":"Try BDP","priority":2}'
+  flag --authority type=string default="" usage="the package the type belongs to, as a bare ref such as pkg/issue"
+  flag --id type=string default="" usage="ask for this exact path id"
+  flag --id-prefix type=string default="" usage="ask for a fresh id under this prefix"
+  flag --idempotency-key type=string default="" usage="a key that makes a repeat of this create return the first one's answer"
+  flag --metadata type=string default="" usage="a JSON object whose keys are set in the metadata"
+  flag --properties type=string default="" usage="a JSON object whose keys are set in the body"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --type type=string default="" usage="the resource's type path, such as issue/task (required)"
+
+bd bdp delete
+  use: "delete <id> --force"
+  short: "delete: retire a resource (DELETE /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | delete: retire a resource (BDP delete, DELETE /{id}), minting its
+    | tombstone revision. It needs --force, unless --dry-run asks only what a delete
+    | would do. --cascade also retires the resources that structurally depend on it.
+    |
+    | Examples:
+    |   bd bdp delete notes/hello --dry-run
+    |   bd bdp delete notes/hello --force --if-revision r4
+  flag --cascade type=bool default="false" usage="also retire the resources that structurally depend on it"
+  flag --dry-run type=bool default="false" usage="report what a delete would do, and do nothing"
+  flag --force type=bool default="false" usage="retire the resource"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
 
 bd bdp get
   use: "get <id>[@<rev>]"
@@ -649,6 +747,113 @@ bd bdp list
   flag --omit type=stringArray default="[]" usage="drop this subtree of each item, a JSON Pointer (repeatable); id and type stay"
   flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
   flag --where type=string default="" usage="a Filter as JSON: a list of conditions, all of which must hold"
+
+bd bdp pull
+  use: "pull [channel]"
+  short: "pull: stream a channel's events (default sys/changes)"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Experimental: read a channel of the BDP service this workspace is connected
+    | to (bd connect <url> --protocol bdp) as a live stream, with BDP pull on
+    | <channel>/-/pull and the sse transport. The channel defaults to sys/changes,
+    | the scope's changefeed. Each event is printed as it arrives, until the stream
+    | ends or you interrupt bd.
+    |
+    |   --after <cursor>  resume after this cursor (exclusive); for bd serve's
+    |                     changefeed the cursor is an event's sequence number
+    |
+    | Output (--output-mode): text (the default: one line per event, its
+    | ordinal, time, kind and subject), raw (each event as one line of compact
+    | JSON, as sent; --json is raw) or json (each event pretty). The
+    | bdp.output-mode setting changes the default (see bd bdp --help).
+    |
+    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
+    | channel or does not offer pull; 4 the service refused the request; 1 bd could
+    | not open the stream.
+    |
+    | Examples:
+    |   bd pull
+    |   bd pull --after 120
+    |   bd pull sys/changes
+  flag --after type=string default="" usage="resume after this cursor (exclusive)"
+
+bd bdp put
+  use: "put <id> --type <type> [--properties <json>] [--set-property K=V ...]"
+  short: "put: create or wholly replace the resource at an id (PUT /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | put: create or wholly replace the resource at a path id (BDP put,
+    | PUT /{id}). put is a full-state write, not a merge: the body is exactly what
+    | --properties and --set-property build, and a key left out is gone. To change
+    | some keys and keep the rest, use update.
+    |
+    | --if-revision writes only over that revision; --if-absent writes only if
+    | nothing is there (create-if-absent); --precondition writes only if the
+    | resource matches a filter.
+    |
+    | Examples:
+    |   bd bdp put notes/hello --type note --set-property title=Hello
+    |   bd bdp put notes/hello --type note --properties '{"title":"Hi"}' --if-revision r3
+  flag --authority type=string default="" usage="the package the type belongs to, as a bare ref such as pkg/issue"
+  flag --if-absent type=bool default="false" usage="write only if nothing is at the id (If-None-Match: *)"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --metadata type=string default="" usage="a JSON object whose keys are set in the metadata"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
+  flag --properties type=string default="" usage="a JSON object whose keys are set in the body"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --type type=string default="" usage="the resource's type path, such as issue/task (required)"
+
+bd bdp update
+  use: "update <id> [modifiers]"
+  aliases: ["patch"]
+  short: "update: change part of a resource (PATCH /{id})"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | update: change part of a resource (BDP patch, PATCH /{id}). Every
+    | modifier lowers to one root-addressed JSON Patch:
+    |
+    |   --properties J          --metadata J           set each of the object's keys
+    |   --replace-properties J  --replace-metadata J   replace the whole sub-tree
+    |   --set-property K=V      --set-metadata K=V     set one key (repeatable)
+    |   --unset-property K      --unset-metadata K     remove one key (repeatable)
+    |   --patch-properties A    --patch-metadata A     an RFC 6902 patch, its paths
+    |                                                  rebased under /body or /metadata
+    |
+    | Key modifiers compose, but a key touched twice is refused; --replace-* and
+    | --patch-* are each exclusive with every other modifier on their sub-tree.
+    | --patch is a raw, root-addressed patch (/body/..., /metadata/..., /type,
+    | /authority), exclusive with all of them.
+    |
+    | Guards: --if-revision (If-Match), --precondition (a filter), and
+    | --expect-property K=V / --expect-metadata K=V, each a JSON Patch test
+    | prepended to the patch, so the write is refused if the value differs.
+    |
+    | Examples:
+    |   bd bdp update notes/hello --set-property title=Hi --unset-property draft
+    |   bd bdp update notes/hello --set-property status=closed --expect-property status=open
+    |   bd bdp update notes/hello --patch '[{"op":"replace","path":"/type","value":"note/archived"}]'
+  flag --expect-metadata type=stringArray default="[]" usage="refuse the write unless metadata key K is V, K=V (repeatable)"
+  flag --expect-property type=stringArray default="[]" usage="refuse the write unless body key K is V, K=V (repeatable)"
+  flag --if-revision type=string default="" usage="write only if the resource is at this revision (If-Match)"
+  flag --metadata type=string default="" usage="set each key of this JSON object in the metadata"
+  flag --patch type=string default="" usage="a raw root-addressed RFC 6902 patch; exclusive with the other modifiers"
+  flag --patch-metadata type=string default="" usage="an RFC 6902 patch whose paths are under /metadata"
+  flag --patch-properties type=string default="" usage="an RFC 6902 patch whose paths are under /body"
+  flag --precondition type=string default="" usage="write only if the resource matches this filter, a JSON array of conditions"
+  flag --properties type=string default="" usage="set each key of this JSON object in the body"
+  flag --replace-metadata type=string default="" usage="replace the whole metadata with this JSON object"
+  flag --replace-properties type=string default="" usage="replace the whole body with this JSON object"
+  flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
+  flag --unset-metadata type=stringArray default="[]" usage="remove one metadata key (repeatable)"
+  flag --unset-property type=stringArray default="[]" usage="remove one body key (repeatable)"
 
 bd blocked
   use: "blocked"
@@ -727,7 +932,7 @@ bd branch
 
 bd call
   use: "call <operation> [--arguments '<json object>'] [--arg name=value ...]"
-  short: "Call any operation of the BDP service this workspace is connected to"
+  short: "Call any operation of the BDP service this workspace is connected to (bd bdp call)"
   group: "advanced"
   hidden: false
   runnable: true
@@ -756,6 +961,11 @@ bd call
     | it (bad arguments, no credential, no such operation) has no outcome: bd prints
     | {"problem": ...} and names the problem on stderr.
     |
+    | Output (--output-mode): text (the default: the success value as a table or
+    | property view, a refusal's problem as a property view), json (the outcome,
+    | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
+    | setting changes the default (see bd bdp --help).
+    |
     | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
     | no such operation or does not take calls; 1 bd could not make the call.
     |
@@ -766,6 +976,7 @@ bd call
     |
   flag --arg type=stringArray default="[]" usage="one argument as name=value, its value a string (repeatable; wins over an --arguments member of the same name)"
   flag --arguments type=string default="" usage="a JSON object whose members are the call's arguments"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd children
   use: "children <parent-id>"
@@ -1400,9 +1611,11 @@ bd connect
     | workspace with no sidecar is reported as not connected, with the local
     | backend it selects.
     |
-    | --protocol picks the wire, and is recorded in the sidecar: v0 (the default)
-    | dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
-    | a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
+    | --protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+    | serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+    | service. Without --protocol, bd detects it: it tries v0 first, and when the
+    | url is not a bd serve but answers BDP discovery, it connects over bdp and
+    | says it detected it. Over bdp the handshake is BDP discovery, and connect succeeds
     | whenever discovery answers: a native BDP server that offers none of bd's v0
     | operations is connected to with no project pin, reported as "v0 operations:
     | not offered", and bd's issue commands refuse against it. Changing the
@@ -1413,6 +1626,7 @@ bd connect
     |   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
     |   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
     |   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+    |   bd connect https://bdp.example.com                       # a BDP service: bdp is detected
     |   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
     |   bd connect                                               # show what this workspace is connected to
     |   bd connect --clear                                       # forget the server, restoring the previous backend
@@ -1423,7 +1637,7 @@ bd connect
   flag --clear type=bool default="false" usage="remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json"
   flag --expect-project-id type=string default="" usage="pin the workspace identity the server must present at every handshake"
   flag --force type=bool default="false" usage="allow switching a workspace that already selects a different backend"
-  flag --protocol type=string default="v0" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)"
+  flag --protocol type=string default="" usage="the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected"
   flag --v0 type=bool default="false" usage="same as --protocol v0"
 
 bd context
@@ -6165,7 +6379,7 @@ bd prune
 
 bd pull
   use: "pull [channel]"
-  short: "Experimental: stream a channel's events from the connected BDP service"
+  short: "Experimental: stream a channel's events from the connected BDP service (bd bdp pull)"
   group: "advanced"
   hidden: false
   runnable: true
@@ -6174,11 +6388,16 @@ bd pull
     | Experimental: read a channel of the BDP service this workspace is connected
     | to (bd connect <url> --protocol bdp) as a live stream, with BDP pull on
     | <channel>/-/pull and the sse transport. The channel defaults to sys/changes,
-    | the scope's changefeed. Each event is printed as one line of JSON, as the
-    | service sent it, until the stream ends or you interrupt bd.
+    | the scope's changefeed. Each event is printed as it arrives, until the stream
+    | ends or you interrupt bd.
     |
     |   --after <cursor>  resume after this cursor (exclusive); for bd serve's
     |                     changefeed the cursor is an event's sequence number
+    |
+    | Output (--output-mode): text (the default: one line per event, its
+    | ordinal, time, kind and subject), raw (each event as one line of compact
+    | JSON, as sent; --json is raw) or json (each event pretty). The
+    | bdp.output-mode setting changes the default (see bd bdp --help).
     |
     | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
     | channel or does not offer pull; 4 the service refused the request; 1 bd could
@@ -6189,6 +6408,7 @@ bd pull
     |   bd pull --after 120
     |   bd pull sys/changes
   flag --after type=string default="" usage="resume after this cursor (exclusive)"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd purge
   use: "purge"
@@ -6551,7 +6771,9 @@ bd reflect
     | the BDP service this workspace is connected to offers (bd connect <url>
     | --protocol bdp). It calls the standard library's reflect,
     | sys/packages/stdlib/reflect: the same call as bd stdlib reflect and
-    | bd call sys/packages/stdlib/reflect, with the same output and exit status.
+    | bd call sys/packages/stdlib/reflect, with the same output (text by default,
+    | a table of the members; --output-mode json or raw for the outcome) and exit
+    | status.
     |
     |   --memberType  only members of this kind: operation, type or channel
     |   --authority   only members of the package this authority URL names
@@ -6565,6 +6787,7 @@ bd reflect
     |   bd reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
   flag --authority type=string default="" usage="only members of the package this authority URL names"
   flag --memberType type=string default="" usage="only members of this kind: operation, type or channel"
+  flag --output-mode type=string default="" usage="text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd remember
   use: "remember \"<insight>\""

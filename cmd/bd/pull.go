@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -23,18 +24,27 @@ import (
 
 var pullAfter string
 
-var pullCmd = &cobra.Command{
-	Use:     "pull [channel]",
-	GroupID: "advanced",
-	Short:   "Experimental: stream a channel's events from the connected BDP service",
-	Long: `Experimental: read a channel of the BDP service this workspace is connected
+// bd pull and bd bdp pull are one command: bd bdp pull is BDP's pull
+// primitive (bdp-cli.md §3), and bd pull its top-level alias, with the same
+// flags, output and exit status. bd bdp pull also takes bd bdp's --scope.
+var (
+	pullCmd    = newPullCommand(true)
+	bdpPullCmd = newPullCommand(false)
+)
+
+const pullLong = `Experimental: read a channel of the BDP service this workspace is connected
 to (bd connect <url> --protocol bdp) as a live stream, with BDP pull on
 <channel>/-/pull and the sse transport. The channel defaults to sys/changes,
-the scope's changefeed. Each event is printed as one line of JSON, as the
-service sent it, until the stream ends or you interrupt bd.
+the scope's changefeed. Each event is printed as it arrives, until the stream
+ends or you interrupt bd.
 
   --after <cursor>  resume after this cursor (exclusive); for bd serve's
                     changefeed the cursor is an event's sequence number
+
+Output (--output-mode): text (the default: one line per event, its
+ordinal, time, kind and subject), raw (each event as one line of compact
+JSON, as sent; --json is raw) or json (each event pretty). The
+bdp.output-mode setting changes the default (see bd bdp --help).
 
 Exit status: 0 the stream ended or was interrupted; 3 the service has no such
 channel or does not offer pull; 4 the service refused the request; 1 bd could
@@ -43,40 +53,61 @@ not open the stream.
 Examples:
   bd pull
   bd pull --after 120
-  bd pull sys/changes`,
-	Args:          cobra.MaximumNArgs(1),
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	// Like call, pull reaches only the http sidecar, never a local store.
-	Annotations: map[string]string{skipStoreAnnotation: "1"},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		evt := metrics.NewCommandEvent("pull")
-		defer func() {
-			if c := metrics.Global(); c != nil {
-				c.CloseEventAndAdd(evt)
-			}
-		}()
-		channel := wire.BDPChangesPath
-		if len(args) == 1 {
-			ch, err := wire.ParsePathID(args[0])
-			if err != nil {
-				return HandleError("%v", err)
-			}
-			channel = ch
+  bd pull sys/changes`
+
+func newPullCommand(top bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "pull [channel]",
+		Short: "pull: stream a channel's events (default sys/changes)",
+		Long:  pullLong,
+		Args:  cobra.MaximumNArgs(1),
+		// Like call, pull reaches only the http sidecar, never a local store.
+		Annotations:   map[string]string{skipStoreAnnotation: "1"},
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE:          runPullCommand,
+	}
+	if top {
+		cmd.GroupID = "advanced"
+		cmd.Short = "Experimental: stream a channel's events from the connected BDP service (bd bdp pull)"
+		addOutputModeFlag(cmd)
+	}
+	cmd.Flags().StringVar(&pullAfter, "after", "", "resume after this cursor (exclusive)")
+	return cmd
+}
+
+func runPullCommand(cmd *cobra.Command, args []string) error {
+	evt := metrics.NewCommandEvent("pull")
+	defer func() {
+		if c := metrics.Global(); c != nil {
+			c.CloseEventAndAdd(evt)
 		}
-		c, err := dialCaller()
+	}()
+	mode, err := bdpOutputMode(cmd)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	channel := wire.BDPChangesPath
+	if len(args) == 1 {
+		ch, err := wire.ParsePathID(args[0])
 		if err != nil {
-			return err
+			return HandleError("%v", err)
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runPull(ctx, c, channel, pullAfter)
-	},
+		channel = ch
+	}
+	c, err := dialCallerFor(cmd)
+	if err != nil {
+		return err
+	}
+	c.mode = mode
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runPull(ctx, c, channel, pullAfter)
 }
 
 func init() {
-	pullCmd.Flags().StringVar(&pullAfter, "after", "", "resume after this cursor (exclusive)")
 	rootCmd.AddCommand(pullCmd)
+	bdpCmd.AddCommand(bdpPullCmd)
 }
 
 // runPull opens the stream and prints each event's data as one line until
@@ -106,14 +137,63 @@ func runPull(ctx context.Context, c *caller, channel, after string) error {
 			}
 			return HandleError("pull on %s: %v", channel, err)
 		}
-		// One event per line: JSON compacted, anything else as it came.
-		line := ev.Data
-		var buf bytes.Buffer
-		if json.Compact(&buf, ev.Data) == nil {
-			line = buf.Bytes()
-		}
-		if _, err := fmt.Fprintf(os.Stdout, "%s\n", line); err != nil {
+		if err := printPullEvent(os.Stdout, c.mode, ev.Data); err != nil {
 			return HandleError("printing the event: %v", err)
 		}
 	}
+}
+
+// printPullEvent prints one event in the output mode. raw (and an empty
+// mode) is one line of compact JSON, anything not JSON as it came; json is
+// the event pretty; text is one line: the event's ordinal, time, kind and
+// subject, or its compact JSON when it has none of them.
+func printPullEvent(w io.Writer, mode string, data []byte) error {
+	var buf bytes.Buffer
+	switch mode {
+	case "json":
+		if json.Indent(&buf, data, "", "  ") == nil {
+			buf.WriteByte('\n')
+			_, err := w.Write(buf.Bytes())
+			return err
+		}
+	case "text":
+		if line, ok := pullEventLine(data); ok {
+			_, err := fmt.Fprintln(w, line)
+			return err
+		}
+	}
+	line := data
+	if json.Compact(&buf, data) == nil {
+		line = buf.Bytes()
+	}
+	_, err := fmt.Fprintf(w, "%s\n", line)
+	return err
+}
+
+// pullEventLine is a change event on one line, ordinal, time, kind and
+// subject id@rev, tab-separated. ok is false for an event with none of them.
+func pullEventLine(data []byte) (string, bool) {
+	var e struct {
+		Ordinal json.RawMessage `json:"ordinal"`
+		At      string          `json:"at"`
+		Kind    string          `json:"kind"`
+		Subject struct {
+			ID  string `json:"id"`
+			Rev string `json:"rev"`
+		} `json:"subject"`
+	}
+	if json.Unmarshal(data, &e) != nil || (len(e.Ordinal) == 0 && e.At == "" && e.Kind == "" && e.Subject.ID == "") {
+		return "", false
+	}
+	subject := e.Subject.ID
+	if e.Subject.Rev != "" {
+		subject += "@" + e.Subject.Rev
+	}
+	cells := []string{string(e.Ordinal), e.At, e.Kind, subject}
+	for i, c := range cells {
+		if c == "" {
+			cells[i] = "-"
+		}
+	}
+	return strings.Join(cells, "\t"), true
 }

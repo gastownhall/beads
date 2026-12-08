@@ -357,9 +357,10 @@ func TestBDPChangesDescriptorRefusals(t *testing.T) {
 		{http.MethodGet, "?expand=x", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodGet, "?revision=1", http.StatusBadRequest, "invalid-parameter"},
 		{http.MethodGet, "?after=0", http.StatusBadRequest, "invalid-parameter"},
-		{http.MethodPut, "", http.StatusNotFound, "resource-not-found"},
-		{http.MethodPatch, "", http.StatusNotFound, "resource-not-found"},
-		{http.MethodDelete, "", http.StatusNotFound, "resource-not-found"},
+		// The writes are primitives bd serve does not offer anywhere.
+		{http.MethodPut, "", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPatch, "", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodDelete, "", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodPost, "", http.StatusNotFound, "resource-not-found"},
 	} {
 		status, hdr, body := ts.bdpDo(t, tc.method, BDPMountPath+bdpChangesPath+tc.query, "")

@@ -69,9 +69,11 @@ service's discovery document names (or why it could not be fetched). A
 workspace with no sidecar is reported as not connected, with the local
 backend it selects.
 
---protocol picks the wire, and is recorded in the sidecar: v0 (the default)
-dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
-a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
+--protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+service. Without --protocol, bd detects it: it tries v0 first, and when the
+url is not a bd serve but answers BDP discovery, it connects over bdp and
+says it detected it. Over bdp the handshake is BDP discovery, and connect succeeds
 whenever discovery answers: a native BDP server that offers none of bd's v0
 operations is connected to with no project pin, reported as "v0 operations:
 not offered", and bd's issue commands refuse against it. Changing the
@@ -82,6 +84,7 @@ Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bdp.example.com                       # a BDP service: bdp is detected
   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
   bd connect                                               # show what this workspace is connected to
   bd connect --clear                                       # forget the server, restoring the previous backend
@@ -295,9 +298,13 @@ Examples:
 			}
 		}
 
-		protocol, err := wire.ParseProtocol(protocolChoice)
-		if err != nil {
-			return HandleError("--protocol: %v", err)
+		// Without --protocol, --bdp or --v0 the protocol is detected: v0
+		// first, then bdp when the url answers BDP discovery instead.
+		protocol := wire.ProtocolV0
+		if protocolGiven {
+			if protocol, err = wire.ParseProtocol(protocolChoice); err != nil {
+				return HandleError("--protocol: %v", err)
+			}
 		}
 		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile, AllowInsecureCredential: connectAllowPlaintext}
 		if protocol == wire.ProtocolBDP {
@@ -309,10 +316,11 @@ Examples:
 			hs     httpclient.HandshakeResult
 			report = connectProtocolReport{protocol: protocol}
 		)
-		if protocol == wire.ProtocolBDP {
-			// Over bdp the handshake IS discovery: a BDP service whose
-			// discovery answers is connected to, whether or not it offers
-			// bd's v0 operations (httpclient.BDPHandshake).
+		// Over bdp the handshake IS discovery: a BDP service whose discovery
+		// answers is connected to, whether or not it offers bd's v0
+		// operations (httpclient.BDPHandshake).
+		connectBDP := func() error {
+			target.Protocol = string(wire.ProtocolBDP)
 			hs, err = httpclient.BDPHandshake(ctx, target, dialOpts)
 			if err != nil {
 				return HandleError("connecting to %s: %v", redactedURL, err)
@@ -324,9 +332,21 @@ Examples:
 				}
 				target.V0NotOffered = true
 			}
+			return nil
+		}
+		if protocol == wire.ProtocolBDP {
+			if err := connectBDP(); err != nil {
+				return err
+			}
 		} else {
 			hs.Context, err = httpclient.Handshake(ctx, target, dialOpts)
-			if err != nil {
+			if err != nil && !protocolGiven && connectAnswersBDP(ctx, target, dialOpts, err) {
+				// Not a bd serve, but a BDP service: connect over bdp.
+				report = connectProtocolReport{protocol: wire.ProtocolBDP, detected: true}
+				if err := connectBDP(); err != nil {
+					return err
+				}
+			} else if err != nil {
 				return HandleError("connecting to %s: %v%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
 			}
 		}
@@ -419,7 +439,7 @@ func init() {
 	connectCmd.Flags().StringVar(&connectCAFile, "ca-file", "", "trust ONLY this PEM file for this server (resolved and recorded as an absolute path)")
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
-	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "v0", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call)")
+	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected")
 	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
 	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
@@ -462,6 +482,8 @@ type connectProtocolReport struct {
 	// v0NotOffered, for bdp, says the service offers none of bd's v0
 	// operations.
 	v0NotOffered bool
+	// detected says connect chose the protocol itself (no --protocol).
+	detected bool
 }
 
 // discoverBDP reports target's protocol, reading the BDP discovery document
@@ -492,6 +514,9 @@ func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.
 
 func (r connectProtocolReport) addJSON(out map[string]any) {
 	out["protocol"] = string(r.protocol)
+	if r.detected {
+		out["protocol_detected"] = true
+	}
 	if r.protocol != wire.ProtocolBDP {
 		return
 	}
@@ -512,7 +537,11 @@ func (r connectProtocolReport) v0Operations() string {
 }
 
 func (r connectProtocolReport) print() {
-	fmt.Printf("  protocol:       %s\n", r.protocol)
+	if r.detected {
+		fmt.Printf("  protocol:       %s (detected: the url answers BDP discovery, not bd serve's v0 routes)\n", r.protocol)
+	} else {
+		fmt.Printf("  protocol:       %s\n", r.protocol)
+	}
 	if r.protocol != wire.ProtocolBDP {
 		return
 	}
@@ -542,6 +571,18 @@ func connectUnconfirmedPinMessage(url, project, pinnedBy string) string {
 	}
 	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations, so it cannot confirm project %q (--expect-project-id). "+
 		"Drop --expect-project-id and pass --force to connect with no pin", url, project)
+}
+
+// connectAnswersBDP reports whether a url whose v0 handshake failed with
+// err is a BDP service: the server answered (a Problem, not a dial failure)
+// and its BDP discovery document reads.
+func connectAnswersBDP(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) bool {
+	var prob *wire.ProblemError
+	if !errors.As(err, &prob) {
+		return false
+	}
+	_, discErr := httpclient.DiscoverBDP(ctx, target, opts)
+	return discErr == nil
 }
 
 // bdpServiceHint is what a failed v0 handshake adds when the url answers as

@@ -29,9 +29,11 @@ service's discovery document names (or why it could not be fetched). A
 workspace with no sidecar is reported as not connected, with the local
 backend it selects.
 
---protocol picks the wire, and is recorded in the sidecar: v0 (the default)
-dials bd serve's own HTTP routes; bdp sends every operation as a BDP call to
-a BDP service. Over bdp the handshake is BDP discovery, and connect succeeds
+--protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+service. Without --protocol, bd detects it: it tries v0 first, and when the
+url is not a bd serve but answers BDP discovery, it connects over bdp and
+says it detected it. Over bdp the handshake is BDP discovery, and connect succeeds
 whenever discovery answers: a native BDP server that offers none of bd's v0
 operations is connected to with no project pin, reported as "v0 operations:
 not offered", and bd's issue commands refuse against it. Changing the
@@ -42,6 +44,7 @@ Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bdp.example.com                       # a BDP service: bdp is detected
   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
   bd connect                                               # show what this workspace is connected to
   bd connect --clear                                       # forget the server, restoring the previous backend
@@ -58,7 +61,7 @@ Flags:
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
-      --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call) (default "v0")
+      --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected
       --v0                         same as --protocol v0
 
 Global Flags:

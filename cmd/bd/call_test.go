@@ -56,7 +56,7 @@ func TestReportCallResultExitCodes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := reportCallResult("x/y", "http://svc", &tc.res)
+			err := reportCallResult("x/y", "http://svc", &tc.res, "")
 			code := 0
 			if err != nil {
 				c, ok := exitCodeFromError(err)
