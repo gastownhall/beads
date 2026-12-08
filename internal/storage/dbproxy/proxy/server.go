@@ -112,6 +112,17 @@ const LockHeldExitCode = 75
 // LockHeldExitCode and exit cleanly.
 var ErrLockHeld = errors.New("proxy lock held by another proxy on this rootDir")
 
+// ConfinementRefusedExitCode is the exit code a child proxy uses when its
+// database server refused to start because bd could not confine the
+// server's SQL file access (server.ErrFileConfinement). Only a change to the
+// config fixes that, so the spawning parent does not spawn again: it returns
+// ErrConfinementRefused. 78 is EX_CONFIG.
+const ConfinementRefusedExitCode = 78
+
+// ErrConfinementRefused matches (errors.Is) the error a proxy start returns
+// when its child exited with ConfinementRefusedExitCode.
+var ErrConfinementRefused = errors.New("the proxied Dolt server refused to start because bd cannot confine its SQL file access")
+
 const (
 	serverReadyTimeout     = 30 * time.Second
 	readyDialTimeout       = 2 * time.Second

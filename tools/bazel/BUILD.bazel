@@ -198,6 +198,7 @@ release_cross_build(
         "//internal/creds:creds",
         "//internal/debug:debug",
         "//internal/doltremote:doltremote",
+        "//internal/doltsecure:doltsecure",
         "//internal/doltserver:doltserver",
         "//internal/doltversion:doltversion",
         "//internal/endpointtrust:endpointtrust",

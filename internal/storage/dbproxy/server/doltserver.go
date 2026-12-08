@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/remedy"
@@ -69,7 +71,9 @@ const maxStartPortAttempts = 5
 const RuntimeConfigFileName = "proxy-child.runtime-config.yaml"
 
 // LaunchConfigFileName is the private snapshot of the operator config used
-// for every dolt sql-server attempt.
+// for every dolt sql-server attempt: the operator's bytes, plus
+// secure_file_priv naming the root's private directory when the operator
+// config sets none (launchConfig).
 const LaunchConfigFileName = "proxy-child.launch-config.yaml"
 
 // ErrPortInUse reports that the dolt sql-server Start launched exited before
@@ -330,6 +334,125 @@ func (s *DoltServer) SetConfigValidator(fn ConfigValidator) {
 	s.configValidator = fn
 }
 
+// ErrFileConfinement matches (errors.Is) a refusal to launch a managed
+// proxied server whose SQL file access bd cannot confine: an operator config
+// bd cannot add secure_file_priv to, or one that, read as dolt reads it,
+// leaves the setting empty or sets it more than once. A retry would refuse
+// again: the config has to change first.
+var ErrFileConfinement = errors.New("cannot confine the SQL file access of the dolt sql-server")
+
+// confinementError marks err as ErrFileConfinement and keeps its message.
+type confinementError struct{ err error }
+
+func (e confinementError) Error() string        { return e.err.Error() }
+func (e confinementError) Unwrap() error        { return e.err }
+func (e confinementError) Is(target error) bool { return target == ErrFileConfinement }
+
+// launchConfig returns raw, an operator config for the proxied root rootDir,
+// as the managed proxied server is launched from it: with secure_file_priv set
+// to dir (the root's private directory), added or put in place of whatever
+// the config sets, as a textual edit that keeps every other byte
+// (doltsecure.InjectIntoConfig). Only with doltsecure.KeepEnv set to "keep"
+// is a value of the config's own kept, and then it must pass
+// doltsecure.CheckKeptValue (workspace is the directory that holds the
+// root; "" skips that part); warning is set when it is wide
+// (doltsecure.WideValue). It fails, matching ErrFileConfinement, unless the
+// result, read as dolt reads it, sets secure_file_priv exactly once.
+// configPath names the config in errors.
+func launchConfig(configPath string, raw []byte, workspace, dir string) (launch []byte, warning string, err error) {
+	keep := doltsecure.KeepOperatorValue()
+	replace := func(string) bool { return !keep }
+	launch, injected, err := doltsecure.InjectIntoConfig(raw, dir, replace)
+	if err != nil {
+		return nil, "", confinementError{fmt.Errorf("config %q: %w", configPath, err)}
+	}
+	cfg, err := parseAsDolt(configPath, launch)
+	if err != nil {
+		if injected {
+			return nil, "", confinementError{fmt.Errorf("parse config %q with %s added: %w", configPath, doltsecure.Variable, err)}
+		}
+		return nil, "", fmt.Errorf("parse config %q: %w", configPath, err)
+	}
+	if err := requireConfined(cfg, dir, injected); err != nil {
+		return nil, "", confinementError{fmt.Errorf("config %q: %w", configPath, err)}
+	}
+	if !injected {
+		value, _, _ := doltsecure.ConfiguredValue(cfg.SystemVars())
+		if !keep {
+			if s, ok := value.(string); !ok || s != dir {
+				return nil, "", confinementError{fmt.Errorf("config %q: bd could not set %s in it; not starting dolt sql-server", configPath, doltsecure.Variable)}
+			}
+			return launch, "", nil
+		}
+		if err := doltsecure.CheckKeptValue(value, workspace, configPath); err != nil {
+			return nil, "", confinementError{fmt.Errorf("config %q: %w; not starting dolt sql-server", configPath, err)}
+		}
+		if why := doltsecure.WideValue(value.(string)); why != "" {
+			warning = fmt.Sprintf("Warning: %s sets %s to %s (kept: %s=keep), and %s: SQL on the proxied server can read and write files there.\n",
+				configPath, doltsecure.Variable, value, doltsecure.KeepEnv, why)
+		}
+	}
+	return launch, warning, nil
+}
+
+// PreflightFileConfinement makes Start's file-confinement check of the
+// operator config raw, read from configPath, without starting anything, so
+// that a bd about to spawn the proxy child can refuse at once with the
+// reason. A refusal matches ErrFileConfinement. A wide operator value is
+// warned about on w, once per process per config. Start checks again, and
+// also checks the root's private directory.
+func PreflightFileConfinement(w io.Writer, configPath string, raw []byte) error {
+	if _, err := doltsecure.Home(); err != nil {
+		return confinementError{err}
+	}
+	// Only the config is judged; any absolute root and directory stand in
+	// for the real ones, and nothing is created.
+	root := filepath.Join(os.TempDir(), "bd-proxied-server-root")
+	_, warning, err := launchConfig(configPath, raw, "", filepath.Join(root, "files"))
+	if err != nil && !errors.Is(err, ErrFileConfinement) {
+		return nil // Start reports a config dolt cannot parse
+	}
+	if err == nil && warning != "" {
+		doltsecure.WarnOnce(w, "operator-value:"+configPath, remedy.PrintedText(warning))
+	}
+	return err
+}
+
+// checkRootParent checks the directory that holds rootDir as
+// doltsecure.CheckRootParent does (another user who could write it could
+// replace the root).
+func checkRootParent(rootDir string) (warning string, err error) {
+	warning, err = doltsecure.CheckRootParent(filepath.Dir(rootDir))
+	if err != nil {
+		return "", confinementError{err}
+	}
+	return warning, nil
+}
+
+// parseAsDolt parses body, a config read from configPath, as dolt sql-server
+// reads its --config file: placeholders expanded, then strict YAML.
+func parseAsDolt(configPath string, body []byte) (servercfg.ServerConfig, error) {
+	name := filepath.Base(configPath)
+	return servercfg.YamlConfigFromFile(filesys.NewInMemFS(nil, map[string][]byte{name: body}, ""), name)
+}
+
+// requireConfined fails unless cfg, a parsed launch config (placeholders
+// expanded, as dolt reads it), sets secure_file_priv exactly once: to dir
+// when bd added it (injected), to a value of the operator's own otherwise.
+func requireConfined(cfg servercfg.ServerConfig, dir string, injected bool) error {
+	got, ok, err := doltsecure.ConfiguredValue(cfg.SystemVars())
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w (placeholders expanded); not starting dolt sql-server", err)
+	case !ok:
+		return fmt.Errorf("with its placeholders expanded, the config sets an empty %s; not starting dolt sql-server: "+
+			"set system_variables.%s to a directory, or leave it out and bd sets its own", doltsecure.Variable, doltsecure.Variable)
+	case injected && got != dir:
+		return fmt.Errorf("the launch config sets %s to %v, not %s; not starting dolt sql-server", doltsecure.Variable, got, dir)
+	}
+	return nil
+}
+
 func (s *DoltServer) Start(ctx context.Context) error {
 	if s.eg != nil || s.egCtx != nil {
 		return fmt.Errorf("server: DoltServer.Start: server already started")
@@ -350,15 +473,48 @@ func (s *DoltServer) Start(ctx context.Context) error {
 		lock.Unlock()
 		return fmt.Errorf("server: DoltServer.Start: read config %q: %w", s.configPath, err)
 	}
+	// The server is confined even when the operator config sets no
+	// secure_file_priv (a config an earlier bd generated sets none, and bd
+	// never rewrites it): the snapshot gets the setting, the operator file
+	// does not. Judged before anything is written or spawned.
+	warning, err := checkRootParent(s.rootDir)
+	if err != nil {
+		lock.Unlock()
+		return fmt.Errorf("server: DoltServer.Start: %w", err)
+	}
+	if warning != "" {
+		_, _ = fmt.Fprint(os.Stderr, remedy.PrintedText(warning))
+	}
+	dir, err := doltsecure.EnsureDir(s.rootDir)
+	if err != nil {
+		lock.Unlock()
+		return fmt.Errorf("server: DoltServer.Start: %w", confinementError{err})
+	}
+	launch, valueWarning, err := launchConfig(s.configPath, raw, filepath.Dir(s.rootDir), dir)
+	if err != nil {
+		lock.Unlock()
+		return fmt.Errorf("server: DoltServer.Start: %w", err)
+	}
+	if valueWarning != "" {
+		_, _ = fmt.Fprint(os.Stderr, remedy.PrintedText(valueWarning))
+	}
+	raw = launch
 	if err := writeFileAtomic(s.launchSnapshotPath(), raw); err != nil {
 		lock.Unlock()
 		return fmt.Errorf("server: DoltServer.Start: snapshot config %q: %w", s.configPath, err)
 	}
+	// Read back from the file dolt is launched with, so what is checked
+	// below is what dolt reads.
 	cfg, err := servercfg.YamlConfigFromFile(filesys.LocalFS, s.launchSnapshotPath())
 	if err != nil {
 		_ = os.Remove(s.launchSnapshotPath())
 		lock.Unlock()
 		return fmt.Errorf("server: DoltServer.Start: parse config %q: %w", s.configPath, err)
+	}
+	if err := requireConfined(cfg, "", false); err != nil {
+		_ = os.Remove(s.launchSnapshotPath())
+		lock.Unlock()
+		return fmt.Errorf("server: DoltServer.Start: %w", confinementError{fmt.Errorf("%s: %w", s.launchSnapshotPath(), err)})
 	}
 	if s.configValidator != nil {
 		if err := s.configValidator(cfg); err != nil {
@@ -456,6 +612,11 @@ func (s *DoltServer) useRuntimePort(inUse int) error {
 	effective, err := servercfg.YamlConfigFromFile(filesys.LocalFS, s.runtimeConfigPath())
 	if err != nil {
 		return fmt.Errorf("re-read %s: %w", s.runtimeConfigPath(), err)
+	}
+	// The launch snapshot it was rendered from confines the server's SQL file
+	// access (launchConfig); the moved config must too.
+	if err := requireConfined(effective, "", false); err != nil {
+		return fmt.Errorf("%s: %w", s.runtimeConfigPath(), err)
 	}
 	s.config = effective
 	s.launchConfigPath = s.runtimeConfigPath()

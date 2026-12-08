@@ -21,6 +21,7 @@ go_library(
         "//internal/remedy",
         "//internal/storage",
         "//internal/storage/dbproxy/proxy",
+        "//internal/storage/dbproxy/server",
         "//internal/storage/uow",
         "//internal/versionedhistory",
         "@com_github_dolthub_dolt_go//libraries/doltcore/servercfg",
@@ -37,6 +38,7 @@ go_test(
         "//internal/configfile",
         "//internal/doltserver",
         "//internal/storage/dbproxy/proxy",
+        "//internal/storage/dbproxy/server",
         "@com_github_dolthub_dolt_go//libraries/doltcore/servercfg",
     ],
 )
