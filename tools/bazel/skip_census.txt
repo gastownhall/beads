@@ -21,6 +21,7 @@
 # Check:      python3 tools/bazel/check_skip_census.py --lint
 
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-blocked-flags other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-close-claim-next WAITING ON donnabox fixes-b B10
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-heartbeat-wisp other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-list-on-boot-workflow other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-polecat-title-contains-closed-after other
@@ -43,7 +44,6 @@
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-update-await-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/wf-session-cleanup other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-blocked other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-close-claim-next WAITING ON donnabox fixes-b B10
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-heartbeat-closed other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-list-on-boot other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-polecat-title-contains other

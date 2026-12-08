@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
@@ -55,6 +56,12 @@ type BatchBurnResult struct {
 	Results      []BurnResult `json:"results"`
 	TotalDeleted int          `json:"total_deleted"`
 	FailedCount  int          `json:"failed_count"`
+	// Errors says why each failed burn attempt failed, in the order they
+	// failed.
+	Errors []string `json:"errors,omitempty"`
+
+	// burnFailed is set by recordFailure: a burn was attempted and failed.
+	burnFailed bool
 }
 
 func runMolBurn(cmd *cobra.Command, args []string) error {
@@ -190,6 +197,7 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		FailedCount: len(failedResolve),
 	}
 
+	burned := 0
 	// Batch delete all wisps in one call
 	if len(wispIDs) > 0 {
 		result, err := burnWisps(ctx, store, wispIDs, currentActor())
@@ -197,7 +205,9 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 			if !jsonOutput {
 				fmt.Fprintf(os.Stderr, "Error burning wisps: %v\n", err)
 			}
+			batchResult.recordFailure(len(wispIDs), fmt.Errorf("burning wisps %s: %w", strings.Join(wispIDs, ", "), err))
 		} else {
+			burned += len(wispIDs)
 			batchResult.TotalDeleted += result.DeletedCount
 			batchResult.Results = append(batchResult.Results, *result)
 		}
@@ -210,7 +220,7 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 			if !jsonOutput {
 				fmt.Fprintf(os.Stderr, "Warning: failed to load subgraph for %s: %s\n", id, remedy.PrintedMessage(err))
 			}
-			batchResult.FailedCount++
+			batchResult.recordFailure(1, fmt.Errorf("loading subgraph for %s: %w", id, err))
 			continue
 		}
 
@@ -222,6 +232,7 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		if err := deleteBatch(nil, issueIDs, true, false, false, false, false, nil, "mol burn"); err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+		burned++
 		batchResult.TotalDeleted += len(issueIDs)
 		batchResult.Results = append(batchResult.Results, BurnResult{
 			MoleculeID:   id,
@@ -230,13 +241,38 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		})
 	}
 
-	if jsonOutput {
-		return outputJSON(batchResult)
-	}
+	return finishBatchBurn(batchResult, burned)
+}
 
-	fmt.Printf("%s Burned %d molecule(s): %d issues deleted\n", ui.RenderPass("✓"), len(wispIDs)+len(persistentIDs), batchResult.TotalDeleted)
-	if batchResult.FailedCount > 0 {
-		fmt.Printf("  %d failed\n", batchResult.FailedCount)
+// recordFailure counts molecules molecules that a burn attempt failed to
+// delete and keeps why.
+func (r *BatchBurnResult) recordFailure(molecules int, err error) {
+	r.FailedCount += molecules
+	r.Errors = append(r.Errors, err.Error())
+	r.burnFailed = true
+}
+
+// finishBatchBurn reports a multi-id burn. burned counts the molecules that
+// were deleted. A burn attempt that failed (not an id that failed to resolve,
+// which was never attempted) makes the command exit non-zero after the report,
+// so a caller never reads a partial burn as success.
+func finishBatchBurn(r BatchBurnResult, burned int) error {
+	if jsonOutput {
+		if err := outputJSON(r); err != nil {
+			return err
+		}
+	} else {
+		mark := ui.RenderPass("✓")
+		if r.burnFailed {
+			mark = ui.RenderFail("✗")
+		}
+		fmt.Printf("%s Burned %d molecule(s): %d issues deleted\n", mark, burned, r.TotalDeleted)
+		if r.FailedCount > 0 {
+			fmt.Printf("  %d failed\n", r.FailedCount)
+		}
+	}
+	if r.burnFailed {
+		return &exitError{Code: 1}
 	}
 	return nil
 }
@@ -380,8 +416,8 @@ func burnPersistentMolecule(ctx context.Context, resolvedID string, dryRun, forc
 // hydrateRemoteSubgraphEphemeral restores the Ephemeral flag on a remote
 // backend's subgraph members. The served dependents listing that
 // loadTemplateSubgraph walks carries a shallow projection of each child
-// (id, status, type, priority, title), so every child arrives with
-// Ephemeral=false and a wisp molecule would burn its root alone. A member
+// (workapi.shallowDep: id, status, type, priority, title and close_reason,
+// beside the dependency type), so every child arrives with Ephemeral=false and a wisp molecule would burn its root alone. A member
 // read as non-ephemeral is re-read in full; the root already was. Off a
 // remote backend the listing carries the full row and this does nothing.
 func hydrateRemoteSubgraphEphemeral(ctx context.Context, s storage.DoltStorage, subgraph *TemplateSubgraph) error {
