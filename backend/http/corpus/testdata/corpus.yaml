@@ -862,7 +862,6 @@ shapes:
     args: [mol, burn, e2e-wisp-m, --force]
     compare: exit
     verify: [[show, --json, e2e-wisp-m.1]]
-    pending: {slice: "S17", reason: "mol burn needs RunInTransaction (B3 #14)"}
 
   # ---------------------------------------------------------------- deps / comments / labels / config writes
   - id: gc-dep-add
@@ -936,6 +935,26 @@ shapes:
     compare: exit
     verify: [[show, --json, e2e-t-gaw]]
     pending: {slice: "SRV-1", reason: "bd update --await-id sends await_id on updateIssue behind issues.update.gates, which the reference server does not advertise, so the client refuses before dialing (pinned passing against the current server by backend/http TestE2E_GatesOverHTTP); remove the mark when reference_server.json is upgraded"}
+
+  # ---------------------------------------------------------------- mol burn, mixed molecule
+  - id: mc-mol-burn-mixed
+    source: mc review fixtures (mol burn --force --json on a wisp molecule with a nested wisp step, a durable member bonded in, and a durable dependent of a step)
+    # The served dependents listing carries no ephemeral flag, so a remote
+    # burn re-reads each member before it chooses the wisps (PR #8723); the
+    # durable member and the durable dependent must survive on both sides.
+    # The dependent's text cites no burned id: the server's delete rewrites
+    # such a citation to [deleted:<id>] and an embedded burn does not (a
+    # documented difference). No id here is a prefix of another (embedded
+    # `show` prefix-matches, the served one does not).
+    setup:
+      - [create, "mixed wisp mol", -t, epic, --id, e2e-t-mxa, --ephemeral, --json]
+      - [create, "mixed step one", -t, task, --id, e2e-t-mxb, --ephemeral, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed step two", -t, task, --id, e2e-t-mxc, --ephemeral, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed nested step", -t, task, --id, e2e-t-mxe, --ephemeral, --deps, "parent-child:e2e-t-mxc", --json]
+      - [create, "mixed durable bonded", -t, task, --id, e2e-t-mxd, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed durable dependent", -t, task, --id, e2e-t-mxx, --description, "waits on the first step", --deps, "e2e-t-mxb", --json]
+    args: [mol, burn, e2e-t-mxa, --force, --json]
+    verify: [[show, --json, e2e-t-mxa], [show, --json, e2e-t-mxb], [show, --json, e2e-t-mxc], [show, --json, e2e-t-mxe], [show, --json, e2e-t-mxd], [show, --json, e2e-t-mxx]]
 
   # ---------------------------------------------------------------- close --claim-next (keep last)
   # Over bd connect the client refuses CloseBatchRequest.ClaimNext before it
