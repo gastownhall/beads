@@ -33,6 +33,7 @@ go_test(
     srcs = [
         "attach_test.go",
         "connect_front_door_test.go",
+        "e2e_bdp_test.go",
         "e2e_blocked_flags_test.go",
         "e2e_blocked_test.go",
         "e2e_cli_test.go",

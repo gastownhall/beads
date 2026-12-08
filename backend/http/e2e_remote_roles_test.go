@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/httpapi"
 )
 
 // remoteRolesFixture is one workspace seeded through the CLI, whichever
@@ -155,7 +157,7 @@ func newEmbeddedFixture(t *testing.T, bin string) *remoteRolesFixture {
 func newHTTPFixture(t *testing.T, bin, addr string) *remoteRolesFixture {
 	t.Helper()
 	f := &remoteRolesFixture{t: t, bin: bin, dir: t.TempDir(), ids: map[string]string{}}
-	f.mustRun(nil, "connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json")
+	f.mustRun(nil, e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")...)
 	return f
 }
 
@@ -234,7 +236,8 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	if mask != nil {
 		proxy.ModifyResponse = func(resp *http.Response) error {
-			if resp.Request.URL.Path != "/v0/beads/context" || resp.StatusCode != http.StatusOK {
+			path := resp.Request.URL.Path
+			if (path != "/v0/beads/context" && path != httpapi.BDPMountPath+"/v0/getContext/-/call") || resp.StatusCode != http.StatusOK {
 				return nil
 			}
 			raw, err := io.ReadAll(resp.Body)
@@ -242,12 +245,7 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 			if err != nil {
 				return err
 			}
-			var body map[string]any
-			if err := json.Unmarshal(raw, &body); err != nil {
-				return err
-			}
-			mask(body)
-			if raw, err = json.Marshal(body); err != nil {
+			if raw, err = e2eMaskContext(raw, mask); err != nil {
 				return err
 			}
 			resp.Body = io.NopCloser(bytes.NewReader(raw))
@@ -261,10 +259,12 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		counter.mu.Lock()
-		counter.paths = append(counter.paths, r.Method+" "+r.URL.Path)
-		counter.uris = append(counter.uris, r.Method+" "+r.URL.RequestURI())
-		counter.mu.Unlock()
+		if v0 := e2eV0Request(r); v0 != nil {
+			counter.mu.Lock()
+			counter.paths = append(counter.paths, v0.Method+" "+v0.URL.Path)
+			counter.uris = append(counter.uris, v0.Method+" "+v0.URL.RequestURI())
+			counter.mu.Unlock()
+		}
 		proxy.ServeHTTP(w, r)
 	})}
 	go func() { _ = srv.Serve(ln) }()

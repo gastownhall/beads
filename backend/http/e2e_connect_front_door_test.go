@@ -171,7 +171,7 @@ func frontDoorWriteAssets(f *frontDoorFile, sd *frontDoorSide) error {
 }
 
 func frontDoorConnectArgs(addr string) []string {
-	return []string{"connect", "http://" + addr, "--expect-project-id", e2eProjectID, "--json"}
+	return e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")
 }
 
 var frontDoorInitArgs = []string{"init", "--prefix", "e2e", "--quiet", "--non-interactive", "--skip-hooks", "--skip-agents"}
