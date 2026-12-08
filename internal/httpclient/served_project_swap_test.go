@@ -141,7 +141,7 @@ func TestServedReadsAndWritesRefuseAfterAPostHandshakeServerSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the proxy URL: %v", err)
 	}
-	client, err := wire.New(base, nil, servedWireOptions(newServedWitness(t, "the post-handshake swap client"), wire.Options{ExpectProjectID: projA}))
+	client, err := wire.New(servedBase(base), nil, servedWireOptions(newServedWitness(t, "the post-handshake swap client"), wire.Options{ExpectProjectID: projA}))
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
 	}

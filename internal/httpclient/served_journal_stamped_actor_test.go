@@ -109,7 +109,7 @@ type stampedSide struct {
 func newStampedSide(t *testing.T, env *servedEnv, name, subject string) stampedSide {
 	t.Helper()
 	proxy := stampingProxy(t, env.base, subject)
-	client, err := wire.New(proxy, nil, servedWireOptions(newServedWitness(t, "stamped side "+name), wire.Options{}))
+	client, err := wire.New(servedBase(proxy), nil, servedWireOptions(newServedWitness(t, "stamped side "+name), wire.Options{}))
 	if err != nil {
 		t.Fatalf("build %s's client: %v", name, err)
 	}
