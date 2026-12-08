@@ -241,6 +241,15 @@ commands:
   - command: bd ado sync
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Azure DevOps project and its network API, which no test lane has, so its behavior over bd connect is unexercised'
+  - command: bd asbuilt
+    cases:
+      - id: asbuilt
+        class: refuses
+        note: 'bd asbuilt builds its tree from the connected BDP service''s reflection (a call to stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [asbuilt]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
   - command: bd assign
     cases:
       - id: assign
@@ -1867,6 +1876,15 @@ commands:
       - id: statuses
         class: works
         args: [statuses, '--json']
+  - command: bd stdlib
+    cases:
+      - id: stdlib
+        class: refuses
+        note: 'bd stdlib builds its tree from the connected BDP service''s reflection (a call to stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [stdlib]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
   - command: bd supersede
     cases:
       - id: supersede
