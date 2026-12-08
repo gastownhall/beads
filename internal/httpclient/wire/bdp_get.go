@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -57,26 +58,46 @@ var ErrGetNotJSON = errors.New("the BDP service answered get with something that
 // answer the service gives is a GetResult; an error is returned only when no
 // answer could be read. It is meaningful only for a ProtocolBDP client.
 func (c *Client) Get(ctx context.Context, id string) (*GetResult, error) {
-	res, err := c.get(ctx, id)
+	res, err := c.get(ctx, Ref{ID: id})
 	return res, c.relabel(err)
 }
 
-func (c *Client) get(ctx context.Context, id string) (*GetResult, error) {
+// ErrGetNotPinned reports a 2xx answer to a pinned `get` whose
+// representation does not carry the pinned revision as its resolved one
+// (`id.rev`): the service answered some other revision, or would not say
+// which, so the answer is not the one asked for.
+var ErrGetNotPinned = errors.New("the BDP service did not answer the pinned revision")
+
+// GetRef reads ref with BDP `get`: GET {base}/{id}, adding ?revision=REV
+// when ref is pinned (core.lumen#get). A pinned read is checked: its
+// representation must name the pinned revision, or the answer is
+// ErrGetNotPinned rather than a representation of another revision.
+func (c *Client) GetRef(ctx context.Context, ref Ref) (*GetResult, error) {
+	res, err := c.get(ctx, ref)
+	return res, c.relabel(err)
+}
+
+func (c *Client) get(ctx context.Context, ref Ref) (*GetResult, error) {
 	if c.protocol != ProtocolBDP {
-		return nil, fmt.Errorf("get %s: the client speaks %s, not %s", id, c.Protocol(), ProtocolBDP)
+		return nil, fmt.Errorf("get %s: the client speaks %s, not %s", ref, c.Protocol(), ProtocolBDP)
 	}
-	id, err := ParsePathID(id)
+	id, err := ParsePathID(ref.ID)
 	if err != nil {
 		return nil, err
+	}
+	var query url.Values
+	if ref.Pinned() {
+		query = url.Values{"revision": {ref.Rev}}
 	}
 	var r Request
 	r.Op = "get"
 	r.Method = http.MethodGet
 	r.Path = id
+	r.Query = query
 	r.Idempotent = true
-	u, err := c.resolve(id, nil)
+	u, err := c.resolve(id, query)
 	if err != nil {
-		return nil, fmt.Errorf("get %s: %w", id, err)
+		return nil, fmt.Errorf("get %s: %w", ref, err)
 	}
 	res, err := c.roundTrip(ctx, r, u, nil)
 	if err != nil {
@@ -85,7 +106,7 @@ func (c *Client) get(ctx context.Context, id string) (*GetResult, error) {
 	if res.status == http.StatusUnauthorized && c.creds != nil {
 		retry, err := c.creds.Refresh(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("get %s: refreshing the credential for the %s at %s: %w", id, bdpServer, c.base.Redacted(), err)
+			return nil, fmt.Errorf("get %s: refreshing the credential for the %s at %s: %w", ref, bdpServer, c.base.Redacted(), err)
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, nil); err != nil {
@@ -97,7 +118,22 @@ func (c *Client) get(ctx context.Context, id string) (*GetResult, error) {
 	body := bytes.TrimSpace(res.body)
 	if res.status >= 200 && res.status < 300 {
 		if !bytes.HasPrefix(body, []byte("{")) || !json.Valid(body) {
-			return nil, fmt.Errorf("get %s: %w (status %d)", id, ErrGetNotJSON, res.status)
+			return nil, fmt.Errorf("get %s: %w (status %d)", ref, ErrGetNotJSON, res.status)
+		}
+		if ref.Pinned() {
+			var rep struct {
+				ID struct {
+					Rev string `json:"rev"`
+				} `json:"id"`
+			}
+			_ = json.Unmarshal(body, &rep)
+			switch rep.ID.Rev {
+			case ref.Rev:
+			case "":
+				return nil, fmt.Errorf("get %s: %w: its answer names no revision", ref, ErrGetNotPinned)
+			default:
+				return nil, fmt.Errorf("get %s: %w: it answered revision %q", ref, ErrGetNotPinned, rep.ID.Rev)
+			}
 		}
 		out.Representation = json.RawMessage(body)
 		return out, nil

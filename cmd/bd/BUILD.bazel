@@ -570,6 +570,7 @@ go_test(
         "agent_artifacts_embedded_test.go",
         "agent_hook_test.go",
         "arrival_seq_json_e2e_test.go",
+        "asbuilt_ref_test.go",
         "asbuilt_test.go",
         "assign_fence_embedded_test.go",
         "assign_fence_proxied_test.go",

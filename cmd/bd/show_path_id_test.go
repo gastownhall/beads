@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/httpclient"
@@ -105,5 +106,17 @@ func TestShowPathIDNeedsBDP(t *testing.T) {
 	t.Cleanup(func() { jsonOutput = oldJSON })
 	if err := runShowPathIDs([]string{"issues/team-a/bd-42"}); err == nil {
 		t.Error("bd show <path id> ran over a v0 connection")
+	}
+}
+
+func TestUnpinnedBDIDs(t *testing.T) {
+	got, err := unpinnedBDIDs([]string{"bd-1", "bd-2@current", "bd-3@unpinned"})
+	if err != nil || strings.Join(got, " ") != "bd-1 bd-2 bd-3" {
+		t.Errorf("unpinnedBDIDs = %q, %v; want the IDs, unpinned", got, err)
+	}
+	for _, args := range [][]string{{"bd-1@r7"}, {"bd-1", "bd-2@r7"}, {"bd-1@"}, {"bd-1@a@b"}} {
+		if got, err := unpinnedBDIDs(args); err == nil {
+			t.Errorf("unpinnedBDIDs(%q) = %q; want a refusal", args, got)
+		}
 	}
 }

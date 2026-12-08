@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -18,6 +19,12 @@ import (
 // prints the representation the service answers. A workspace that is not
 // connected over BDP refuses, since nothing else can address a path id.
 // `--id <literal>` stays literal, as it always was.
+//
+// A path id may pin a revision, `issues/team-a/bd-42@REV` (#8714): bd splits
+// it with wire.ParseRef, the parser every ref<T> argument shares, and reads
+// that revision (`?revision=REV`). The service must answer the pinned
+// revision; one that answers another (or will not say which) is an error,
+// never shown as if it were the revision asked for.
 
 // showExitNotFound is a path id the service has no resource at (404) or
 // whose resource is retired (410).
@@ -42,14 +49,42 @@ func pathIDSelectors(args, idFlags []string) (bool, error) {
 	return true, nil
 }
 
+// unpinnedBDIDs returns the bd-ID selectors in args with any `@current` or
+// `@unpinned` suffix removed, and refuses one that pins a revision: bd's own
+// backends (embedded, Dolt server, v0 HTTP) keep no revision a read can
+// select, so a pinned read could only be answered with the current state.
+// An ID that really contains `@` stays reachable through --id, which is
+// literal.
+func unpinnedBDIDs(args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if !strings.Contains(a, wire.RefRevisionSeparator) {
+			out = append(out, a)
+			continue
+		}
+		ref, err := wire.ParseRef(a)
+		if err != nil {
+			return nil, fmt.Errorf("%v (an ID that contains %q is read with --id)", err, wire.RefRevisionSeparator)
+		}
+		if ref.Pinned() {
+			return nil, fmt.Errorf("%s pins revision %q, but bd IDs have no pinned reads: only a BDP path id (with \"/\") on a workspace connected over BDP takes @REV. Read the current revision with `bd show %s`, or use --id for an ID that contains %q", a, ref.Rev, ref.ID, wire.RefRevisionSeparator)
+		}
+		out = append(out, ref.ID)
+	}
+	return out, nil
+}
+
 // runShowPathIDs reads each path id with BDP `get` and prints the
 // representations: indented one after another, or under --json a JSON array
 // in selector order.
 func runShowPathIDs(ids []string) error {
+	refs := make([]wire.Ref, 0, len(ids))
 	for _, id := range ids {
-		if _, err := wire.ParsePathID(id); err != nil {
+		ref, err := wire.ParseRef(id)
+		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+		refs = append(refs, ref)
 	}
 	beadsDir := resolveInitBeadsDir()
 	if beadsDir == "" {
@@ -78,8 +113,9 @@ func runShowPathIDs(ids []string) error {
 	}
 
 	reps := make([]json.RawMessage, 0, len(ids))
-	for _, id := range ids {
-		res, err := conn.Get(context.Background(), id)
+	for _, ref := range refs {
+		id := ref.String()
+		res, err := conn.GetRef(context.Background(), ref)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
