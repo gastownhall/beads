@@ -1730,7 +1730,8 @@ func TestBatchCloseWithoutClaimNextSendsNoMember(t *testing.T) {
 
 // TestBatchCloseClaimNextRefusesAnInexpressibleFilter: the claim shares
 // countReadyWork's refusal walk, so a MolType (no wire member) refuses before
-// the dial.
+// the dial. The refusal names the operation the caller asked for,
+// batchCloseIssues, not the countReadyWork table it borrows.
 func TestBatchCloseClaimNextRefusesAnInexpressibleFilter(t *testing.T) {
 	w := &stubWire{}
 	closer, err := claimNextBatchCloseStore(t, w).BatchCloser()
@@ -1741,6 +1742,13 @@ func TestBatchCloseClaimNextRefusesAnInexpressibleFilter(t *testing.T) {
 	_, err = closer.CloseBatch(t.Context(), claimNextCloseRequest(issueops.ReadyRequest{Sort: "priority", MolType: &mol}))
 	if !errors.Is(err, encode.ErrRefused) {
 		t.Fatalf("CloseBatch(ClaimNext.MolType) = %v, want the ledgered refusal", err)
+	}
+	var refused *encode.RefusedError
+	if !errors.As(err, &refused) || refused.Op != encode.OpBatchCloseIssues || refused.Row.ID != "E-ReadyRequest.MolType" {
+		t.Errorf("CloseBatch(ClaimNext.MolType) refused as %+v, want row E-ReadyRequest.MolType under %s", refused, encode.OpBatchCloseIssues)
+	}
+	if msg := err.Error(); !strings.HasPrefix(msg, string(encode.OpBatchCloseIssues)+": ") || strings.Contains(msg, string(encode.OpCountReadyWork)+":") {
+		t.Errorf("CloseBatch(ClaimNext.MolType) = %q, want it to name %s, not the borrowed %s", msg, encode.OpBatchCloseIssues, encode.OpCountReadyWork)
 	}
 	if len(w.calls) != 0 {
 		t.Errorf("a refused ClaimNext dialed %v", w.calls)

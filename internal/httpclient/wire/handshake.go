@@ -414,9 +414,12 @@ const CapCloseAutoCloseMolecule = "issues.close.autoCloseMolecule"
 // batchCloseIssues accepts `claim_next` and answers `claimed_next`: the next
 // claim made inside the batch close's own transaction. Spelled exactly as
 // httpapi's CapBatchCloseClaimNext, and as the hosted and bd-enterprise servers
-// advertise it. batchcloser.go sends the member only when this is advertised;
-// against an older server a ClaimNext is refused before it is dialed with the
-// typed capability error, never dropped.
+// advertise it, with the same members. It names the members, not the claim's
+// order: bd serve claims in `priority` order, and a server that advertises it
+// but predates its claim-order fix claims in `hybrid` order. batchcloser.go
+// sends the member only when this is advertised; against an older server a
+// ClaimNext is refused before it is dialed with the typed capability error,
+// never dropped.
 const CapBatchCloseClaimNext = "issues.batchClose.claimNext"
 
 // CapExternalDependencies is the CONDITIONAL behavior capability announcing

@@ -107,8 +107,8 @@ func (b *httpBatchCloser) CloseBatch(ctx context.Context, req issueops.CloseBatc
 		if err := validateReadySortPolicy(req.ClaimNext.Sort); err != nil {
 			return issueops.CloseBatchResult{}, err
 		}
-		// The wire's claim_next object has no `sort` member: the server claims
-		// in listReadyWork's default order, `priority`. Any other policy (the
+		// The wire's claim_next object has no `sort` member: bd serve claims in
+		// `priority` order, `bd close --claim-next`'s. Any other policy (the
 		// empty one included, which is the storage layer's `hybrid`) would claim
 		// a different row than the caller asked for, so it refuses before the
 		// dial rather than being dropped. W-CloseBatchRequest.ClaimNext.
@@ -422,9 +422,12 @@ func perItemCloseRefusal(issueID string, err error) (issueops.CloseOutcome, bool
 }
 
 // wireClaimNextSort is the one ready order the batch close's claim_next
-// expresses: listReadyWork's default, which the server applies because the
-// object has no `sort` member. It is `bd close --claim-next`'s order on every
-// backend (closeClaimNextRequest).
+// expresses: `bd close --claim-next`'s order on every local backend
+// (closeClaimNextRequest), which bd serve applies because the object has no
+// `sort` member. The token does not promise it: a server that advertises
+// issues.batchClose.claimNext but predates its claim-order fix claims in
+// `hybrid` order, and nothing on the wire lets this client tell the two apart
+// (ledger row W-CloseBatchRequest.ClaimNext).
 const wireClaimNextSort = "priority"
 
 // addClaimNext encodes req's ClaimNext onto body's claim_next object, through

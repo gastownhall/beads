@@ -6,9 +6,16 @@
 package httpclient
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/issueops"
 )
 
 // The BatchCloser contract against the served surface.
@@ -141,4 +148,81 @@ func TestServedBatchCloserSettlesTheDependersOfWhatItClosed(t *testing.T) {
 // `assignee`) and is rebuilt into the same typed error a local batch returns.
 func TestServedBatchCloserItemsAnswerToTheCloseGuards(t *testing.T) {
 	conformance.RunBatchCloserItemsAnswerToTheCloseGuards(t, t.Context(), newServedBatchCloserFixture(t, "hbcgd"))
+}
+
+// TestServedBatchCloserClaimFilterTheStoreRefusesClosesNothing drives the
+// claim_next refusals bd serve attributes to a member (httpapi's
+// refuseClaimFilter) through a real store, where internal/httpapi's fakes
+// cannot reach them.
+//
+// The query builder refuses a metadata key it cannot spell before the
+// transaction opens. The database refuses a label_regex it cannot compile only
+// when the claim's scan runs, INSIDE the closes' transaction and after the
+// item closed, so that refusal has to roll the close back, and its text has to
+// be the one the handler matches or the caller gets a 500 for its own typo.
+// Every case comes back as the 400 on `claim_next.<member>`, which the client
+// reads as ErrValidation, with the item still open and the candidate
+// unclaimed.
+func TestServedBatchCloserClaimFilterTheStoreRefusesClosesNothing(t *testing.T) {
+	ctx := t.Context()
+	fixture := newServedBatchCloserFixture(t, "hbcrefuse")
+	// The row the claim would win, LABELED: label_regex is matched against the
+	// labels table, so without a label row the pattern has nothing to run on.
+	candidate := fixture.IssuePrefix + "-candidate"
+	seedServedClaimFilterIssue(t, ctx, fixture, candidate, "tech-debt")
+	for i, tc := range []struct {
+		name   string
+		claim  issueops.ReadyRequest
+		member string
+	}{
+		{"a label_regex the database cannot compile", issueops.ReadyRequest{LabelRegex: "tech-("}, "label_regex"},
+		{"a has_metadata_key the query layer cannot spell", issueops.ReadyRequest{HasMetadataKey: "1bad"}, "has_metadata_key"},
+		{"a metadata_field key the query layer cannot spell", issueops.ReadyRequest{MetadataFields: map[string]string{"1bad": "x"}}, "metadata_field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closeable := fmt.Sprintf("%s-closeable-%d", fixture.IssuePrefix, i)
+			seedServedClaimFilterIssue(t, ctx, fixture, closeable)
+			claim := tc.claim
+			claim.Sort = "priority"
+
+			result, err := fixture.Closer.CloseBatch(ctx, issueops.CloseBatchRequest{
+				Actor:     "closer",
+				Items:     []issueops.BatchCloseItem{{IssueID: closeable}},
+				ClaimNext: &claim,
+			})
+			if !errors.Is(err, issueops.ErrValidation) {
+				t.Fatalf("CloseBatch = %v, want the 400 the client reads as ErrValidation", err)
+			}
+			var problem *wire.ProblemError
+			if !errors.As(err, &problem) || problem.Status != http.StatusBadRequest || problem.Param != "claim_next."+tc.member {
+				t.Errorf("CloseBatch error = %v, want a 400 naming claim_next.%s", err, tc.member)
+			}
+			if result.Outcomes != nil || result.ClaimedNext != nil {
+				t.Errorf("a refused batch returned outcomes or a claim beside its error: %+v", result)
+			}
+			if got := servedClaimFilterScalar(t, ctx, fixture, "SELECT status FROM issues WHERE id = ?", closeable); got != string(types.StatusOpen) {
+				t.Errorf("durable status of %s = %q, want open: a refused batch closes nothing", closeable, got)
+			}
+			if got := servedClaimFilterScalar(t, ctx, fixture, "SELECT COALESCE(assignee, '') FROM issues WHERE id = ?", candidate); got != "" {
+				t.Errorf("durable assignee of %s = %q, want it unclaimed: a refused batch claims nothing", candidate, got)
+			}
+		})
+	}
+}
+
+func seedServedClaimFilterIssue(t *testing.T, ctx context.Context, fixture conformance.BatchCloserFixture, id string, labels ...string) {
+	t.Helper()
+	issue := &types.Issue{ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Labels: labels}
+	if err := fixture.CreateIssue(ctx, issue, "seed"); err != nil {
+		t.Fatalf("seed issue %s: %v", id, err)
+	}
+}
+
+func servedClaimFilterScalar(t *testing.T, ctx context.Context, fixture conformance.BatchCloserFixture, query, id string) string {
+	t.Helper()
+	var got string
+	if err := fixture.QueryScalar(ctx, query, []any{id}, &got); err != nil {
+		t.Fatalf("%s [%s]: %v", query, id, err)
+	}
+	return got
 }

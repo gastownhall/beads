@@ -875,7 +875,7 @@ type BatchCloseRequest struct {
 	//
 	// Behind the `issues.batchClose.claimNext` behavior token: a server that does not advertise it answers `unknown_parameter` for this member, and a client checks the token before sending one.
 	//
-	// The atomicity is why it is a member of this body: `bd close <ids> --claim-next` has to land the claim inside the closes' transaction, and a second request cannot. The filter is `listReadyWork`'s vocabulary spelled as an object, decoded by the same function the query string goes through, so the two front doors admit the same members and refuse the same malformed values. A malformed `claim_next` is a `400` naming `claim_next.<member>`, and the batch never ran.
+	// The atomicity is why it is a member of this body: `bd close <ids> --claim-next` has to land the claim inside the closes' transaction, and a second request cannot. The filter is `listReadyWork`'s vocabulary spelled as an object, decoded by the same function the query string goes through, so the two front doors admit the same members and refuse the same malformed values. A malformed `claim_next` is a `400` naming `claim_next.<member>`, and the batch never ran. So is a filter the store refuses: a `metadata_field` or `has_metadata_key` key the query layer cannot spell, or a `label_regex` the database cannot compile. The database compiles `label_regex` only when the claim's scan runs, inside the closes' transaction, which then rolls back. A batch that closes nothing runs no scan, so there a pattern the database cannot compile is not refused.
 	ClaimNext *ClaimNextFilter `json:"claim_next,omitempty"`
 
 	// Force Bypass close policy — the open-children refusal and the live-blocker refusal — and the pin and the assignee guard for EVERY item, and nothing else. It never bypasses the template guard or validation, and it never bypasses existence: an id that names nothing refuses whether or not this is set. It is request-wide because the flag that spells it is.
@@ -1007,7 +1007,7 @@ type BlockingAnnotations struct {
 // BondRef A constituent of a compound molecule.
 type BondRef = types.BondRef
 
-// ClaimNextFilter The filter that chooses `BatchCloseRequest.claim_next`'s issue. Its members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE — every member here has the meaning the `listReadyWork` parameter of the same name documents, and a value this server cannot decode is refused the same way that operation refuses it. It excludes only what a claim has no use for: `limit`, the page bound, and `sort`. The claim takes the ready front in `listReadyWork`'s default order, `priority`, which is the order `bd close --claim-next` claims in on every backend. An unknown member is a `400`.
+// ClaimNextFilter The filter that chooses `BatchCloseRequest.claim_next`'s issue. Its members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE — every member here has the meaning the `listReadyWork` parameter of the same name documents, and a value this server cannot decode is refused the same way that operation refuses it. It excludes `limit`, the page bound a claim has no use for, and `sort`: this server takes the ready front in `priority` order, the order `bd close --claim-next` claims in on every local backend. An unknown member is a `400`.
 type ClaimNextFilter struct {
 	// Assignee As `listReadyWork`'s `assignee` parameter.
 	Assignee *string `json:"assignee,omitempty"`

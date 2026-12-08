@@ -235,9 +235,13 @@ func ClaimNextParams(req issueops.ReadyRequest) (url.Values, error) {
 // leans on: the JSON body and the URL query are two front doors onto one
 // vocabulary.
 //
-// The ORDER is not encoded: the object has no `sort` member, and the server
-// claims in listReadyWork's default order, `priority`. The caller refuses any
-// other policy before it gets here (W-CloseBatchRequest.ClaimNext).
+// The ORDER is not encoded: the object has no `sort` member, and bd serve
+// claims in `priority` order, `bd close --claim-next`'s. The caller refuses
+// any other policy before it gets here (W-CloseBatchRequest.ClaimNext).
+//
+// A refusal is reported under OpBatchCloseIssues, the operation the caller is
+// encoding for, not under the countReadyWork table it borrows: a caller who
+// asked for a batch close must not be told countReadyWork refused it.
 //
 // The value projection is rendered as the TYPED claim_next members rather than
 // through url.Values, because the server decodes `claim_next` as JSON with
@@ -249,6 +253,12 @@ func ClaimNextBody(req issueops.ReadyRequest) (apigen.ClaimNextFilter, error) {
 	b := newBuilder(OpCountReadyWork, "")
 	b.refuseInexpressible(req)
 	if _, err := b.done(); err != nil {
+		var refused *RefusedError
+		if errors.As(err, &refused) {
+			rehomed := *refused
+			rehomed.Op = OpBatchCloseIssues
+			return apigen.ClaimNextFilter{}, &rehomed
+		}
 		return apigen.ClaimNextFilter{}, err
 	}
 

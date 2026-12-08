@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -549,9 +551,10 @@ func TestBatchClosePathReachesItsHandler(t *testing.T) {
 }
 
 // The cases below are the batch close's `claim_next` member, behind
-// issues.batchClose.claimNext. The wire contract is the one the hosted and
-// bd-enterprise servers already publish under the same token, member for
-// member, so an OSS client and those servers interoperate.
+// issues.batchClose.claimNext. The token and the members are the ones the
+// hosted and bd-enterprise servers publish, member for member. The claim's
+// ORDER is this server's own (batchCloseClaimSort): a server that advertises
+// the same token can claim in another one.
 
 // TestBatchCloseReturnsClaimedNext is the atomic close-then-claim: the filter
 // reaches the role, and the row it won comes back on `claimed_next` in the
@@ -588,11 +591,14 @@ func TestBatchCloseReturnsClaimedNext(t *testing.T) {
 	if reqs[0].ClaimNext.Limit != nil || reqs[0].ClaimNext.Offset != 0 {
 		t.Errorf("claim_next reached the role with a limit/offset set: %+v", reqs[0].ClaimNext)
 	}
-	// The claim takes the ready front in listReadyWork's default order, which
-	// is what `bd close --claim-next` asks for locally. Left empty it would be
-	// the storage layer's `hybrid`, which claims a different row.
-	if reqs[0].ClaimNext.Sort != readySortDefault {
-		t.Errorf("claim_next reached the role with sort %q, want %q", reqs[0].ClaimNext.Sort, readySortDefault)
+	// The claim takes the ready front in `bd close --claim-next`'s order. Left
+	// empty it would be the storage layer's `hybrid`, which claims a different
+	// row. The wanted value is the LITERAL, for the reason
+	// TestReadyForwardsAnExplicitSortPolicy gives: an assertion against the
+	// constant the handler read would hold for any value it took, and
+	// readySortDefault would follow `bd ready --sort`'s default wherever it moved.
+	if got := reqs[0].ClaimNext.Sort; got != "priority" {
+		t.Errorf("claim_next reached the role with sort %q, want \"priority\" (bd close --claim-next's order)", got)
 	}
 }
 
@@ -663,6 +669,115 @@ func TestBatchCloseRefusesAMalformedClaimNext(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBatchCloseRefusesAClaimNextFilterTheStoreRefuses: a claim_next that
+// decodes but names a metadata key the query layer cannot spell is the
+// caller's typo, the 400 on `claim_next.<member>` the document promises, not a
+// 500 that pages an operator. It runs the REAL role (the provider source builds
+// uow's batch closer), because the refusal is raised by the query builder that
+// role runs, before its transaction opens, which is also why no unit of work is
+// handed out. TestBatchCloseRefusesAMalformedClaimNext's fake role never sees
+// this: its refusals all land at the edge decode.
+func TestBatchCloseRefusesAClaimNextFilterTheStoreRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name, claimNext, wantParam string
+	}{
+		{"a metadata_field key the query layer cannot spell", `{"metadata_field":["1bad=x"]}`, "claim_next.metadata_field"},
+		{"a has_metadata_key the query layer cannot spell", `{"has_metadata_key":"1bad"}`, "claim_next.has_metadata_key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &fakeProvider{issues: &fakeIssues{}, readIssues: &recordingIssues{}, readConfig: emptyConfig{}}
+			ts := newTestServer(t, Config{Provider: provider})
+
+			resp := ts.batchClose(t, `{"actor":"alice","items":[{"id":"bd-1"}],"claim_next":`+tc.claimNext+`}`)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+			}
+			body := decodeBody(t, resp)
+			if body["code"] != string(CodeInvalidArgument) || body["param"] != tc.wantParam || body["reason"] != string(ReasonInvalidValue) {
+				t.Errorf("body = %v, want invalid_argument on %s with reason invalid_value", body, tc.wantParam)
+			}
+			// The builder's own message is the detail, as on the ready
+			// listing: it reflects the caller's input back.
+			if detail, _ := body["detail"].(string); !strings.Contains(detail, `"1bad"`) {
+				t.Errorf("detail = %q, want the builder's message naming the key", detail)
+			}
+			if n := len(provider.openedUOWs()); n != 0 {
+				t.Errorf("%d units of work opened; the builder refuses before the transaction", n)
+			}
+		})
+	}
+}
+
+// TestBatchCloseAttributesAnUncompilableClaimNextLabelRegex: the database
+// compiles label_regex only when the claim's scan runs, inside the closes'
+// transaction, so its refusal rolls the closes back and the batch never ran.
+// It is the caller's typo, the 400 on claim_next.label_regex, as listReadyWork
+// and claimNextIssue answer the same pattern. The role is a fake because only
+// a real engine raises the error; internal/httpclient's
+// TestServedBatchCloserClaimFilterTheStoreRefusesClosesNothing drives it
+// through a real store.
+func TestBatchCloseAttributesAnUncompilableClaimNextLabelRegex(t *testing.T) {
+	engineErr := errors.New("close batch: claim next: Error 1105 (HY000): the given regular expression is invalid")
+	ts := newBatchCloseServer(t, &roleBatchCloser{err: engineErr})
+
+	resp := ts.batchClose(t, `{"actor":"alice","items":[{"id":"bd-1"}],"claim_next":{"label_regex":"tech-("}}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	body := decodeBody(t, resp)
+	if body["code"] != string(CodeInvalidArgument) || body["param"] != "claim_next.label_regex" || body["reason"] != string(ReasonInvalidValue) {
+		t.Errorf("body = %v, want invalid_argument on claim_next.label_regex with reason invalid_value", body)
+	}
+	if detail, _ := body["detail"].(string); !strings.Contains(detail, `"tech-("`) {
+		t.Errorf("detail = %q, want it to name the pattern the database could not compile", detail)
+	}
+}
+
+// TestBatchCloseFilterRefusalTextWithoutTheMemberStaysAServerFault: the
+// attribution keys on the request having SENT the member. The same text on a
+// batch that asked for no claim, or on a claim that never carried the member,
+// is not the caller's to fix, and claiming it was would send them to change a
+// value they never sent. It keeps the generic 500.
+func TestBatchCloseFilterRefusalTextWithoutTheMemberStaysAServerFault(t *testing.T) {
+	regexErr := errors.New("close batch: claim next: Error 1105 (HY000): the given regular expression is invalid")
+	metadataErr := claimFilterBuilderError(t, issueops.ReadyRequest{MetadataFields: map[string]string{"1bad": "x"}})
+	hasKeyErr := claimFilterBuilderError(t, issueops.ReadyRequest{HasMetadataKey: "1bad"})
+	for _, tc := range []struct {
+		name, body string
+		err        error
+	}{
+		{"regex text, no claim", `{"actor":"alice","items":[{"id":"bd-1"}]}`, regexErr},
+		{"regex text, a claim without label_regex", `{"actor":"alice","items":[{"id":"bd-1"}],"claim_next":{"label":["api"]}}`, regexErr},
+		{"metadata_field text, no claim", `{"actor":"alice","items":[{"id":"bd-1"}]}`, metadataErr},
+		{"metadata_field text, a claim without metadata_field", `{"actor":"alice","items":[{"id":"bd-1"}],"claim_next":{"has_metadata_key":"team"}}`, metadataErr},
+		{"has_metadata_key text, a claim without has_metadata_key", `{"actor":"alice","items":[{"id":"bd-1"}],"claim_next":{"metadata_field":["env=prod"]}}`, hasKeyErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newBatchCloseServer(t, &roleBatchCloser{err: tc.err})
+			resp := ts.batchClose(t, tc.body)
+			if resp.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500: %s", resp.StatusCode, readAll(t, resp))
+			}
+			if body := decodeBody(t, resp); body["code"] != string(CodeInternal) {
+				t.Errorf("code = %v, want %s", body["code"], CodeInternal)
+			}
+		})
+	}
+}
+
+// claimFilterBuilderError is the query builder's own refusal of req's filter,
+// produced by the builder rather than spelled, so a reworded message reaches
+// the tests through the same function the role runs.
+func claimFilterBuilderError(t *testing.T, req issueops.ReadyRequest) error {
+	t.Helper()
+	req.Sort = "priority"
+	if _, err := workapi.BuildReadyFilter(req); err != nil {
+		return err
+	}
+	t.Fatalf("BuildReadyFilter(%+v) accepted the filter; the case needs its refusal", req)
+	return nil
 }
 
 // TestBatchCloseRefusesAClaimTheRequestNeverEarned holds a closer's claim to

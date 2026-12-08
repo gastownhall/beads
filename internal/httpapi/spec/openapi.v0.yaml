@@ -5536,10 +5536,13 @@ paths:
             oversized body, an unknown body or item member, an `actor` refused
             by the rules `ClaimRequest.actor` states, an `items` that is absent,
             empty or longer than 100, an item that is not an object or carries
-            no `id`, a `reason`/`session` longer than the column holds, or a
+            no `id`, a `reason`/`session` longer than the column holds, a
             `claim_next` that is not an object or carries a member or value
-            `ClaimNextFilter` does not admit (`param` names
-            `claim_next.<member>`).
+            `ClaimNextFilter` does not admit, or a `claim_next` filter the
+            store refuses: a `metadata_field` or `has_metadata_key` key the
+            query layer cannot spell, or a `label_regex` the database cannot
+            compile (`param` names `claim_next.<member>`; nothing was closed or
+            claimed).
           x-bd-codes: [invalid_argument]
           content:
             application/problem+json:
@@ -12645,11 +12648,10 @@ components:
         members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE —
         every member here has the meaning the `listReadyWork` parameter of the
         same name documents, and a value this server cannot decode is refused
-        the same way that operation refuses it. It excludes only what a claim
-        has no use for: `limit`, the page bound, and `sort`. The claim takes
-        the ready front in `listReadyWork`'s default order, `priority`, which
-        is the order `bd close --claim-next` claims in on every backend. An
-        unknown member is a `400`.
+        the same way that operation refuses it. It excludes `limit`, the page
+        bound a claim has no use for, and `sort`: this server takes the ready
+        front in `priority` order, the order `bd close --claim-next` claims in
+        on every local backend. An unknown member is a `400`.
       properties:
         assignee:
           type: string
@@ -12778,7 +12780,13 @@ components:
             same function the query string goes through, so the two front doors
             admit the same members and refuse the same malformed values. A
             malformed `claim_next` is a `400` naming `claim_next.<member>`, and
-            the batch never ran.
+            the batch never ran. So is a filter the store refuses: a
+            `metadata_field` or `has_metadata_key` key the query layer cannot
+            spell, or a `label_regex` the database cannot compile. The
+            database compiles `label_regex` only when the claim's scan runs,
+            inside the closes' transaction, which then rolls back. A batch
+            that closes nothing runs no scan, so there a pattern the database
+            cannot compile is not refused.
         auto_close_molecule:
           type: boolean
           default: false

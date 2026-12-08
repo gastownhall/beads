@@ -72,6 +72,12 @@ func (s *Server) handleBatchClose(w http.ResponseWriter, r *http.Request) {
 	closer = claimCheckedBatchCloser{inner: closer}
 	result, err := closer.CloseBatch(r.Context(), request)
 	if err != nil {
+		// A claim_next filter the store refused is the caller's to fix and
+		// wrote nothing (refuseClaimFilter says why), so it is the 400 on
+		// `claim_next.<member>` the document promises, not a 500.
+		if request.ClaimNext != nil && s.refuseClaimFilter(w, r, err, *request.ClaimNext, claimNextParam+".") {
+			return
+		}
 		s.failBatchClose(w, r, err)
 		return
 	}
@@ -272,10 +278,10 @@ func (s *Server) batchCloseRequest(w http.ResponseWriter, r *http.Request) (issu
 // is what ClaimNext's contract requires and readyFilters never sets, so the
 // role's own limit/offset refusal is unreachable from this front door.
 //
-// THE ORDER IS listReadyWork's DEFAULT, `priority`, rather than the storage
+// THE ORDER IS batchCloseClaimSort, `priority`, rather than the storage
 // layer's empty-policy fallback (`hybrid`), because `bd close --claim-next`
 // claims in priority order on every local backend and the two policies pick
-// different rows. claimNextIssue's absent `sort` means the same thing.
+// different rows.
 func (s *Server) batchCloseClaimNext(w http.ResponseWriter, r *http.Request, members map[string]json.RawMessage) (*issueops.ReadyRequest, bool) {
 	raw, ok := members[claimNextParam]
 	if !ok {
@@ -292,9 +298,18 @@ func (s *Server) batchCloseClaimNext(w http.ResponseWriter, r *http.Request, mem
 		s.fail(w, r, *res)
 		return nil, false
 	}
-	req.Sort = readySortDefault
+	req.Sort = batchCloseClaimSort
 	return &req, true
 }
+
+// batchCloseClaimSort is the order claim_next claims in: `bd close
+// --claim-next`'s, which cmd/bd's closeClaimNextRequest spells with the same
+// typed constant, and the only order the http client sends a ClaimNext in
+// (wireClaimNextSort). It is NOT readySortDefault. That one is `bd ready
+// --sort`'s default and moves with that flag (TestDefaultsMatchCLIFlags), and
+// a change to the listing's default must not silently change which row a
+// close claims. TestBatchCloseReturnsClaimedNext asserts the literal.
+const batchCloseClaimSort = string(types.SortPolicyPriority)
 
 // claimNextParam is the batch close's next-claim member, and it prefixes a
 // refusal inside it, so `claim_next.priority` tells a client which member of
