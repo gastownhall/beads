@@ -1303,6 +1303,12 @@ func TestUpdateBoundsClosedBySession(t *testing.T) {
 			if body["param"] != want {
 				t.Errorf("param = %v, want %q", body["param"], want)
 			}
+			// invalid_value, not unknown_parameter: a server that did not know
+			// the member would name it too, so the reason is what proves the
+			// bound was the one applied.
+			if body["reason"] != string(ReasonInvalidValue) {
+				t.Errorf("reason = %v, want %s", body["reason"], ReasonInvalidValue)
+			}
 			if got := lifecycle.updateRequests(); len(got) != 0 {
 				t.Errorf("a refused session reached the role: %+v", got)
 			}

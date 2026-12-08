@@ -536,6 +536,39 @@ func TestE2E_CloseAndReopenUnderClaudeSession(t *testing.T) {
 		t.Errorf("after bd close under CLAUDE_CODE_SESSION_ID: status=%v closed_by_session=%v; want closed/sess-harness", row["status"], row["closed_by_session"])
 	}
 
+	// A session the wire's bounds refuse (a control character, C1 and U+2028
+	// included, or more than the column's 255 characters) is usually ambient,
+	// an input the caller never typed, so it must not fail the close: the CLI
+	// omits it with the notice, exactly as against a server without the
+	// token, rather than sending a member the server answers with a 400.
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		args   []string
+		notice string
+	}{
+		{"explicit control character", nil, []string{"--session", "x\x07y"}, "--session is not recorded"},
+		{"ambient C1 control", []string{"CLAUDE_SESSION_ID=x\u0085y"}, nil, "CLAUDE_SESSION_ID is not recorded"},
+		{"ambient U+2028", []string{"CLAUDE_CODE_SESSION_ID=x\u2028y"}, nil, "CLAUDE_CODE_SESSION_ID is not recorded"},
+		{"over the column", nil, []string{"--session", strings.Repeat("x", 256)}, "--session is not recorded"},
+	} {
+		f.mustRun(nil, "reopen", id, "--json")
+		r := f.run(tc.env, append([]string{"update", id, "--status", "closed", "--json"}, tc.args...)...)
+		if r.code != 0 {
+			t.Errorf("%s: update -s closed exited %d, want 0 (the session is attribution only): stderr=%s", tc.name, r.code, r.stderr)
+		}
+		if !strings.Contains(r.stderr, tc.notice) {
+			t.Errorf("%s: the omitted session gave no notice naming %q: stderr=%s", tc.name, tc.notice, r.stderr)
+		}
+		row := status()
+		if row["status"] != "closed" {
+			t.Errorf("%s: status = %v, want closed", tc.name, row["status"])
+		}
+		if got, ok := row["closed_by_session"]; ok && got != "" {
+			t.Errorf("%s: closed_by_session = %q, want absent", tc.name, got)
+		}
+	}
+
 	t.Run("server without issues.update.closedBySession", func(t *testing.T) {
 		updateCloseSessionAgainstAServerWithoutTheToken(t, bin)
 	})
