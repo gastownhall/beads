@@ -109,6 +109,14 @@ func v0Problem(problem json.RawMessage) json.RawMessage {
 	return problem
 }
 
+// v0Member is the verbatim v0 document a BDP document carries in its `v0`
+// member: a changefeed ChangeEvent's journal record, or a Problem's v0
+// problem. A document with no object `v0` member is returned as it is, so a
+// payload this client cannot follow still fails as v0's would.
+func v0Member(doc []byte) []byte {
+	return v0Problem(doc)
+}
+
 // problemResponse is a v0 error response carrying problem. Its status is the
 // problem's own when that is an HTTP error status, else the call's.
 func problemResponse(res *response, problem json.RawMessage) *response {

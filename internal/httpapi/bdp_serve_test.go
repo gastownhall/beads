@@ -78,12 +78,14 @@ func TestBDPDiscovery(t *testing.T) {
 		if links["serviceMeta"] != meta {
 			t.Errorf("GET %s: links.serviceMeta = %v, want %s", path, links["serviceMeta"], meta)
 		}
-		for _, rel := range []string{"serviceDesc", "changes"} {
-			if _, ok := links[rel]; ok {
-				t.Errorf("GET %s: links.%s is present, but the scope does not offer it yet", path, rel)
-			}
+		changes := base + "/sys/changes"
+		if links["changes"] != changes {
+			t.Errorf("GET %s: links.changes = %v, want %s", path, links["changes"], changes)
 		}
-		if got := hdr.Get("Link"); got != "<"+meta+`>; rel="service-meta"` {
+		if _, ok := links["serviceDesc"]; ok {
+			t.Errorf("GET %s: links.serviceDesc is present, but the scope does not offer it yet", path)
+		}
+		if got := hdr.Get("Link"); got != "<"+meta+`>; rel="service-meta", <`+changes+`>; rel="tag:bdp.dev,2026:rel/changes"` {
 			t.Errorf("GET %s: Link = %q", path, got)
 		}
 	}
@@ -119,8 +121,8 @@ func TestBDPDiscoveryRevisionIsThePins(t *testing.T) {
 }
 
 // TestBDPCapabilities: /sys/capabilities is a rep of Core's Capabilities that
-// advertises `get` (the floor every scope offers) and `call`, sync only, and
-// nothing it does not offer.
+// advertises `get` (the floor every scope offers), `call`, sync only, and
+// `pull` on the changefeed, page and sse only, and nothing it does not offer.
 func TestBDPCapabilities(t *testing.T) {
 	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth})
 	status, _, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+"/sys/capabilities", "")
@@ -140,8 +142,12 @@ func TestBDPCapabilities(t *testing.T) {
 	if !ok || call["async"] != false {
 		t.Errorf("core.call = %v, want {async: false}", core["call"])
 	}
+	pull, ok := core["pull"].(map[string]any)
+	if !ok || pull["sse"] != true || pull["jsonl"] != false || pull["filter"] != false || pull["selector"] != false {
+		t.Errorf("core.pull = %v, want {sse: true, jsonl: false, filter: false, selector: false}", core["pull"])
+	}
 	for name := range core {
-		if name != "get" && name != "call" {
+		if name != "get" && name != "call" && name != "pull" {
 			t.Errorf("core.%s is advertised, but this scope does not offer it", name)
 		}
 	}

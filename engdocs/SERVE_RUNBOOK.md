@@ -75,9 +75,12 @@ callable as `v0/<operationId>` at `POST /v-bdp/v0/<operationId>/-/call`, and
 runs through that operation's own `/v0` checks, `bdp` alone included: the
 answer is a BDP `Reply` whose `success` value is the v0 response body, whose
 `failure` is a 409 the operation declares, and whose `fault` carries any other
-v0 problem in its `v0` member. The request log books these requests under
-`op=bdpDiscovery`, `op=bdpGetCapabilities`, `op=bdpCall:v0/<operationId>` and
-`op=bdpUnrouted`.
+v0 problem in its `v0` member. The events journal is the changefeed,
+`GET /v-bdp/sys/changes` (BDP `pull`): a page of ChangeEvents by default, or
+the live stream with the `format: sse` header, which holds one of the
+`watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The request
+log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
+`op=bdpCall:v0/<operationId>`, `op=bdpPull:/sys/changes` and `op=bdpUnrouted`.
 
 ### Run it under a supervisor
 

@@ -1,0 +1,444 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// The changefeed (v0 bridge, slice 4; plan:
+// docs/plans/2026-12-07-bd-serve-bdp-call.md). `pull` on /v-bdp/sys/changes
+// reads the same durable events journal v0's listEvents pages and
+// watchEvents streams: the page transport runs the listEvents row, the sse
+// transport runs the watchEvents row, each under its own posture, and every
+// journal record comes back as a core.lumen#ChangeEvent.
+//
+// A record maps to a resource arm by its op: `create` is Created, `delete`
+// is Deleted, and every other op (update, close, dep_add, dep_remove,
+// comment, and any op v0 adds later) is Updated with the full post-image.
+// The subject is the issue, its rev the record's seq, and the record itself
+// rides verbatim in a `v0` member, as a fault carries its v0 problem, so a
+// v0 client rebuilds exactly the record v0 would have sent.
+//
+// The ordinal and the cursor are both the record's seq; the cursor is the
+// seq in decimal, which is opaque to callers and is the `since` v0 takes.
+// `from` N starts at ordinal N, so it is since N-1.
+
+// bdpChangesPath is the changefeed channel's well-known id under the scope.
+const bdpChangesPath = "/sys/changes"
+
+// bdpIssueType is the subjectType and representation type of a journal
+// record's issue.
+const bdpIssueType = "v0/Issue"
+
+// bdpChanges answers GET /v-bdp/sys/changes: `pull` on the changefeed.
+func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
+	rec := requestInfo(r.Context())
+	q := r.URL.Query()
+	for name := range q {
+		switch name {
+		case "after", "from", "limit", "format":
+		default:
+			s.failBDP(w, r, "invalid-parameter", "unknown query parameter "+name)
+			return
+		}
+	}
+	format := r.Header.Get("format")
+	if qf := q.Get("format"); qf != "" {
+		if format != "" && format != qf {
+			s.failBDP(w, r, "malformed-request", "format: the header and the query name different transports")
+			return
+		}
+		format = qf
+	}
+	switch format {
+	case "", "page", "sse":
+	case "jsonl":
+		s.failBDP(w, r, "invalid-parameter", "format: this scope does not offer jsonl on pull (core.pull.jsonl is false)")
+		return
+	default:
+		s.failBDP(w, r, "invalid-parameter", "format: want page or sse, not "+strconv.Quote(format))
+		return
+	}
+	if q.Has("after") && q.Has("from") {
+		s.failBDP(w, r, "malformed-request", "after and from are mutually exclusive")
+		return
+	}
+	since := int64(0)
+	switch {
+	case q.Has("after"):
+		n, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || n < 0 {
+			s.failBDP(w, r, "invalid-parameter", "after: not a cursor of this changefeed")
+			return
+		}
+		since = n
+	case q.Has("from"):
+		n, err := strconv.ParseInt(q.Get("from"), 10, 64)
+		if err != nil || n < 1 {
+			s.failBDP(w, r, "invalid-parameter", "from: want an ordinal of at least 1")
+			return
+		}
+		since = n - 1
+	}
+
+	v0q := url.Values{}
+	v0q.Set("since", strconv.FormatInt(since, 10))
+	op := OpListEvents
+	if format == "sse" {
+		if q.Has("limit") {
+			s.failBDP(w, r, "invalid-parameter", "limit: the sse transport follows the live edge and takes no limit")
+			return
+		}
+		op = OpWatchEvents
+	} else {
+		// The page form is an ordinary request: it gets the deadline the
+		// stream does not (bdpStreamRoute).
+		ctx, cancel := context.WithTimeout(r.Context(), requestDeadline)
+		defer cancel()
+		r = r.WithContext(ctx)
+		if q.Has("limit") {
+			n, err := strconv.Atoi(q.Get("limit"))
+			if err != nil || n < 1 {
+				s.failBDP(w, r, "invalid-parameter", "limit: want a positive integer")
+				return
+			}
+			v0q.Set("limit", strconv.Itoa(n))
+		}
+	}
+	rec.op = "bdpPull:" + bdpChangesPath
+
+	rt := bdpRouteRow(op)
+	target := rt.pattern + "?" + v0q.Encode()
+	v0 := r.Clone(r.Context())
+	v0.Method = http.MethodGet
+	v0.URL = &url.URL{Path: rt.pattern, RawQuery: v0q.Encode()}
+	v0.RequestURI = target
+	v0.Pattern = ""
+	v0.Header = r.Header.Clone()
+	v0.Header.Del("format")
+	v0.Body = http.NoBody
+	v0.ContentLength = 0
+	innerRec := &reqInfo{id: rec.id, status: http.StatusOK}
+	v0 = v0.WithContext(context.WithValue(r.Context(), reqInfoKey{}, innerRec))
+
+	if op == OpWatchEvents {
+		v0.Header.Set("Accept", "text/event-stream")
+		sw := &bdpChangeStream{w: w}
+		s.route(rt).ServeHTTP(sw, v0)
+		rec.semWait, rec.uowWait = innerRec.semWait, innerRec.uowWait
+		sw.finish(rec)
+		return
+	}
+
+	cw := &bdpCaptureWriter{header: http.Header{}}
+	s.bdpServeV0(s.route(rt), cw, v0)
+	rec.semWait, rec.uowWait = innerRec.semWait, innerRec.uowWait
+	status := cw.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if status < 200 || status >= 300 {
+		bdpWriteChangesFault(w, rec, status, cw.body.Bytes())
+		return
+	}
+	var page struct {
+		Records []json.RawMessage `json:"records"`
+		Head    int64             `json:"head"`
+	}
+	if err := json.Unmarshal(cw.body.Bytes(), &page); err != nil {
+		bdpWriteChangesFault(w, rec, http.StatusInternalServerError, cw.body.Bytes())
+		return
+	}
+	out := bdpChangePage{Items: make([]json.RawMessage, 0, len(page.Records))}
+	last := since
+	for _, raw := range page.Records {
+		ev, seq, err := bdpChangeEvent(raw)
+		if err != nil {
+			bdpWriteChangesFault(w, rec, http.StatusInternalServerError, raw)
+			return
+		}
+		out.Items = append(out.Items, ev)
+		last = seq
+	}
+	// A live source always carries a cursor: where the next read resumes.
+	out.Cursor = strconv.FormatInt(last, 10)
+	out.Head = last >= page.Head
+	writeJSON(w, out)
+}
+
+// bdpChangePage is core.lumen#Page of ChangeEvent.
+type bdpChangePage struct {
+	Items  []json.RawMessage `json:"items"`
+	Cursor string            `json:"cursor"`
+	Head   bool              `json:"head"`
+}
+
+// bdpJournalRecord is the part of a v0 EventRecord the mapping reads.
+type bdpJournalRecord struct {
+	Seq     int64           `json:"seq"`
+	TS      string          `json:"ts"`
+	Op      string          `json:"op"`
+	IssueID string          `json:"issue_id"`
+	Issue   json.RawMessage `json:"issue"`
+}
+
+// bdpChangeEvent is the ChangeEvent for one journal record, and its seq.
+func bdpChangeEvent(raw json.RawMessage) (json.RawMessage, int64, error) {
+	var jr bdpJournalRecord
+	if err := json.Unmarshal(raw, &jr); err != nil {
+		return nil, 0, err
+	}
+	rev := strconv.FormatInt(jr.Seq, 10)
+	ev := map[string]any{
+		"ordinal": jr.Seq,
+		"at":      jr.TS,
+		// The journal names no commit: one record is its own token. Records
+		// one v0 commit wrote share no token here (gastownhall/bdp bdpbridge
+		// issue: changefeed transaction).
+		"transaction": "v0-seq-" + rev,
+		"subject":     map[string]any{"id": jr.IssueID, "rev": rev},
+		"subjectType": bdpIssueType,
+		"v0":          raw,
+	}
+	representation := func() map[string]any {
+		return map[string]any{
+			"id":   map[string]any{"id": jr.IssueID, "rev": rev},
+			"type": bdpIssueType,
+			"body": jr.Issue,
+		}
+	}
+	switch jr.Op {
+	case "create":
+		ev["kind"] = "created"
+		ev["representation"] = representation()
+	case "delete":
+		ev["kind"] = "deleted"
+		// No principal is invented for the actor (core.lumen#Provenance);
+		// the actor rides in the v0 record.
+		ev["provenance"] = map[string]any{"principals": []any{}, "inception": "unknown", "committedAt": jr.TS}
+	default:
+		ev["kind"] = "updated"
+		ev["content"] = map[string]any{"kind": "full", "representation": representation()}
+	}
+	out, err := json.Marshal(ev)
+	return out, jr.Seq, err
+}
+
+// bdpWriteChangesFault answers a pull the journal refused as a bare Core
+// Problem carrying the v0 problem in `v0`. A disabled journal is a channel
+// that does not exist here (404 resource-not-found); a checkpoint pruned
+// past is cursor-expired (410); the rest take the call layer's table.
+func bdpWriteChangesFault(w http.ResponseWriter, rec *reqInfo, v0Status int, raw []byte) {
+	status, code := bdpFaultCode(v0Status)
+	if v0Status == http.StatusConflict && bdpV0Code(raw) == "events_journal_disabled" {
+		status, code = http.StatusNotFound, "resource-not-found"
+	}
+	rec.code = Code(code)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(bdpChangesProblem(status, code, raw))
+}
+
+// bdpChangesProblem is the Core Problem for a v0 problem raw.
+func bdpChangesProblem(status int, code string, raw []byte) bdpV0Upstream {
+	var v0 struct {
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+	}
+	payload := json.RawMessage(bytes.TrimSpace(raw))
+	if json.Unmarshal(raw, &v0) != nil || !json.Valid(payload) {
+		quoted, _ := json.Marshal(string(raw))
+		payload = quoted
+	}
+	title := v0.Title
+	if title == "" {
+		title = "v0 fault"
+	}
+	return bdpV0Upstream{
+		bdpProblem: bdpProblem{
+			Type:   bdpProblemTypePrefix + code,
+			Title:  title,
+			Status: status,
+			Code:   code,
+			Retry:  bdpRetry(status),
+			Detail: v0.Detail,
+		},
+		V0: payload,
+	}
+}
+
+// bdpChangeStream is the ResponseWriter the watchEvents row writes to under
+// pull's sse transport. A refusal (any non-2xx, decided before a stream
+// byte) is held and answered as a Core Problem by finish. A stream is
+// passed through frame by frame: a record's `data:` becomes its ChangeEvent,
+// the `truncated` event's problem becomes the Core cursor-expired problem
+// carrying it, and everything else (ids, retry advisories, heartbeats) is
+// written as it came. Flush writes every complete frame first, so a record
+// reaches the client when v0 would have sent it.
+type bdpChangeStream struct {
+	w       http.ResponseWriter
+	header  http.Header
+	status  int
+	stream  bool
+	pending []byte
+	held    bytes.Buffer
+}
+
+func (c *bdpChangeStream) Header() http.Header {
+	if c.header == nil {
+		c.header = http.Header{}
+	}
+	return c.header
+}
+
+func (c *bdpChangeStream) WriteHeader(status int) {
+	if c.status != 0 {
+		return
+	}
+	c.status = status
+	if status < 200 || status >= 300 {
+		return
+	}
+	c.stream = true
+	for k, v := range c.header {
+		c.w.Header()[k] = v
+	}
+	c.w.WriteHeader(status)
+}
+
+func (c *bdpChangeStream) Write(p []byte) (int, error) {
+	if c.status == 0 {
+		c.WriteHeader(http.StatusOK)
+	}
+	if !c.stream {
+		return c.held.Write(p)
+	}
+	c.pending = append(c.pending, p...)
+	if err := c.drain(); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// Flush writes every complete frame and flushes the client connection.
+func (c *bdpChangeStream) Flush() {
+	_ = c.FlushError()
+}
+
+// FlushError is Flush for http.ResponseController.
+func (c *bdpChangeStream) FlushError() error {
+	if !c.stream {
+		return nil
+	}
+	if err := c.drain(); err != nil {
+		return err
+	}
+	return http.NewResponseController(c.w).Flush()
+}
+
+// Unwrap lets http.ResponseController reach the connection's deadlines.
+func (c *bdpChangeStream) Unwrap() http.ResponseWriter { return c.w }
+
+// drain writes every complete frame in pending.
+func (c *bdpChangeStream) drain() error {
+	for {
+		i := bytes.Index(c.pending, []byte("\n\n"))
+		if i < 0 {
+			return nil
+		}
+		frame := c.pending[:i+2]
+		if _, err := c.w.Write(bdpTranslateFrame(frame)); err != nil {
+			return err
+		}
+		c.pending = c.pending[i+2:]
+	}
+}
+
+// finish settles a refusal. A stream that ended mid-frame drops the partial
+// frame: SSE dispatches nothing without its blank line, so a client would
+// discard it anyway.
+func (c *bdpChangeStream) finish(rec *reqInfo) {
+	if c.stream {
+		return
+	}
+	status := c.status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	bdpWriteChangesFault(c.w, rec, status, c.held.Bytes())
+}
+
+// bdpTranslateFrame rewrites one SSE frame (ending in a blank line). A frame
+// whose data does not decode is passed through: the client meets it as v0's
+// own poisoned record.
+func bdpTranslateFrame(frame []byte) []byte {
+	lines := strings.Split(strings.TrimSuffix(string(frame), "\n\n"), "\n")
+	var name string
+	var data []string
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "event:"):
+			name = strings.TrimSpace(strings.TrimPrefix(l, "event:"))
+		case strings.HasPrefix(l, "data:"):
+			data = append(data, strings.TrimPrefix(strings.TrimPrefix(l, "data:"), " "))
+		}
+	}
+	if len(data) == 0 {
+		return frame
+	}
+	payload := []byte(strings.Join(data, "\n"))
+	var out []byte
+	switch name {
+	case "":
+		ev, _, err := bdpChangeEvent(payload)
+		if err != nil {
+			return frame
+		}
+		out = ev
+	case "truncated":
+		var err error
+		out, err = json.Marshal(bdpChangesProblem(http.StatusGone, "cursor-expired", payload))
+		if err != nil {
+			return frame
+		}
+	default:
+		return frame
+	}
+	var b strings.Builder
+	wrote := false
+	for _, l := range lines {
+		if strings.HasPrefix(l, "data:") {
+			if !wrote {
+				b.WriteString("data: ")
+				b.Write(out)
+				b.WriteByte('\n')
+				wrote = true
+			}
+			continue
+		}
+		b.WriteString(l)
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	return []byte(b.String())
+}
+
+// bdpStreamRoute is bdpRoute without the request deadline, for the one BDP
+// mount that may hold a response open (pull's sse transport; the page
+// transport sets its own deadline).
+func (s *Server) bdpStreamRoute(op string, h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := requestInfo(r.Context())
+		rec.op = op
+		if s.auth != nil && !s.credentialAccepted(r, rec) {
+			s.failBDP(w, r, "unauthenticated", "")
+			return
+		}
+		h(w, r)
+	})
+}

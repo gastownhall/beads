@@ -13,7 +13,7 @@ beads' own HTTP contract stays `/v0`, defined by
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
 within a scope, and `/bdp/bdp/openapi` would stutter. It answers the floor
 Core requires of every scope, discovery (`GET /v-bdp/`) and
-`/sys/capabilities`, and advertises `get` and sync `call`. Every v0 operation
+`/sys/capabilities`, and advertises `get`, sync `call` and `pull`. Every v0 operation
 but the streaming `watchEvents` is callable as `v0/<operationId>`
 (`internal/httpapi/bdp_call.go`): the call table is read from the embedded
 v0 document, not written by hand, and each call runs as its v0 request
@@ -21,8 +21,20 @@ through that operation's route row, so it gets the row's own checks. A 2xx is
 the Reply's `success`; a 409 whose code the operation declares
 (`x-bd-codes`) is its `failure`; anything else is a `fault` at the closest
 Core code by status, the table bdp-rs's `rust:v0` bridge uses, with the v0
-problem in the Problem's `v0` member. Change events (a changefeed in place
-of `watchEvents`) are next.
+problem in the Problem's `v0` member.
+
+Change events are the scope's changefeed, `pull` on `/v-bdp/sys/changes`
+(`internal/httpapi/bdp_changes.go`), in place of `watchEvents`. It reads the
+same events journal: the `page` transport runs the `listEvents` row and the
+`sse` transport the `watchEvents` row (`jsonl` is not offered). Each journal
+record is a ChangeEvent: `create` is `created`, `delete` is `deleted`, and
+every other op is `updated` with the full post-image. The subject is the
+issue, its revision and the event's ordinal are the record's `seq`, and the
+record rides verbatim in a `v0` member, so bd's client (`WatchEvents` over
+`--protocol bdp`) hands back exactly the records it gets over v0. The cursor is
+the `seq` in decimal. A disabled journal is an absent channel (404), and a
+checkpoint pruned past is `cursor-expired` (410), each with v0's problem in
+`v0`.
 
 The served test tiers run over BDP with `BEADS_TEST_PROTOCOL=bdp`: the
 server serves `--protocol both` and the client connects to its `/v-bdp`

@@ -1,0 +1,290 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/storage"
+)
+
+// changesServer serves both protocols over one live journal, with the watch
+// cadences shrunk as watchServer shrinks them.
+func changesServer(t *testing.T, journal storage.EventsJournalCursor, enabled bool) *testServer {
+	t.Helper()
+	return newTestServer(t, rolesConfig(Config{EventsJournal: journal, EventsJournalEnabled: enabled, Protocol: ServeProtocolBoth}),
+		func(s *Server) {
+			s.watchPoll = 5 * time.Millisecond
+			s.watchBeat = 40 * time.Millisecond
+		})
+}
+
+// commitEveryOp writes one record of each journal op, the delete with no
+// surviving issue, and returns how many it wrote.
+func commitEveryOp(journal *liveEventsJournal) int {
+	rows := []storage.EventsJournalRow{
+		{Op: "create", IssueID: "bd-1", Actor: "ann"},
+		{Op: "update", IssueID: "bd-1", Actor: "ann", IssueJSON: `{"id":"bd-1","title":"t"}`},
+		{Op: "dep_add", IssueID: "bd-1", DepJSON: `{"kind":"blocks","target":"bd-2","metadata":null}`},
+		{Op: "comment", IssueID: "bd-1", CommentJSON: `{"id":"c1","author":"ann","text":"hi","created_at":"2026-01-02T03:04:05Z","source":""}`},
+		{Op: "close", IssueID: "bd-1"},
+		{Op: "delete", IssueID: "bd-1", IssueJSON: "null"},
+	}
+	for _, row := range rows {
+		journal.commit(row)
+	}
+	return len(rows)
+}
+
+// wireClient is bd's own client for base, speaking protocol.
+func wireClient(t *testing.T, base string, protocol wire.Protocol) *wire.Client {
+	t.Helper()
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := wire.New(u, nil, wire.Options{Protocol: protocol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// drain reads n events from WatchEvents(since) through c.
+func drain(t *testing.T, c *wire.Client, since int64, n int) []wire.StreamEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := c.WatchEvents(ctx, since)
+	if err != nil {
+		t.Fatalf("WatchEvents(%d) over %s: %v", since, c.Protocol(), err)
+	}
+	defer stream.Close()
+	var out []wire.StreamEvent
+	for len(out) < n {
+		ev, err := stream.Next()
+		if err != nil {
+			t.Fatalf("Next over %s after %d events: %v", c.Protocol(), len(out), err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// TestBDPChangesStreamIsTheV0Stream: bd's client, following the journal over
+// BDP (`pull` on /sys/changes, sse), hands back exactly the events it hands
+// back over v0's watchEvents: the same seqs, the same names, the same record
+// bytes, for every journal op, from the start and from a resume point.
+func TestBDPChangesStreamIsTheV0Stream(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	n := commitEveryOp(journal)
+
+	v0 := wireClient(t, ts.base, wire.ProtocolV0)
+	bdp := wireClient(t, ts.base+BDPMountPath, wire.ProtocolBDP)
+	for _, since := range []int64{0, 3} {
+		want := drain(t, v0, since, n-int(since))
+		got := drain(t, bdp, since, n-int(since))
+		for i := range want {
+			if got[i].Seq != want[i].Seq || got[i].Name != want[i].Name || string(got[i].Data) != string(want[i].Data) {
+				t.Errorf("since %d, event %d:\n bdp %d %q %s\n  v0 %d %q %s", since, i,
+					got[i].Seq, got[i].Name, got[i].Data, want[i].Seq, want[i].Name, want[i].Data)
+			}
+		}
+	}
+
+	// Live: a record committed while the stream is open arrives too.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := bdp.WatchEvents(ctx, int64(n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	seq := journal.commit(storage.EventsJournalRow{IssueID: "bd-live"})
+	ev, err := stream.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec struct {
+		Seq     int64  `json:"seq"`
+		IssueID string `json:"issue_id"`
+	}
+	if err := json.Unmarshal(ev.Data, &rec); err != nil || ev.Seq != seq || rec.Seq != seq || rec.IssueID != "bd-live" {
+		t.Errorf("live event = seq %d %s (%v), want seq %d bd-live", ev.Seq, ev.Data, err, seq)
+	}
+}
+
+// TestBDPChangesStreamFramesChangeEvents: on the wire each record is a
+// ChangeEvent whose arm follows the op, carrying the record in `v0`.
+func TestBDPChangesStreamFramesChangeEvents(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	n := commitEveryOp(journal)
+
+	ws := openWatch(t, ts, BDPMountPath+bdpChangesPath, http.Header{"Format": {"sse"}})
+	wantKinds := []string{"created", "updated", "updated", "updated", "updated", "deleted"}
+	got := 0
+	for got < n {
+		frame := ws.next(t)
+		if !strings.Contains(frame, "data: ") {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(dataOf(t, frame)), &ev); err != nil {
+			t.Fatalf("frame %q: %v", frame, err)
+		}
+		if ev["kind"] != wantKinds[got] {
+			t.Errorf("event %d kind = %v, want %s", got, ev["kind"], wantKinds[got])
+		}
+		if ord, _ := ev["ordinal"].(float64); int(ord) != got+1 {
+			t.Errorf("event %d ordinal = %v", got, ev["ordinal"])
+		}
+		if _, ok := ev["v0"].(map[string]any); !ok {
+			t.Errorf("event %d carries no v0 record: %s", got, frame)
+		}
+		got++
+	}
+}
+
+// TestBDPChangesPage is the page transport: the window, the cursor that
+// resumes it, `from`, and `head`.
+func TestBDPChangesPage(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	n := commitEveryOp(journal)
+
+	read := func(query string) (items []map[string]any, cursor string, head bool) {
+		t.Helper()
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+query, "", nil)
+		if status != http.StatusOK {
+			t.Fatalf("pull%s = %d %s", query, status, raw)
+		}
+		var page struct {
+			Items  []map[string]any `json:"items"`
+			Cursor *string          `json:"cursor"`
+			Head   bool             `json:"head"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil || page.Cursor == nil {
+			t.Fatalf("pull%s = %s (%v); want a Page with a cursor", query, raw, err)
+		}
+		return page.Items, *page.Cursor, page.Head
+	}
+
+	items, cursor, head := read("?limit=4")
+	if len(items) != 4 || head {
+		t.Fatalf("first window: %d items, head %v; want 4, not head", len(items), head)
+	}
+	rest, cursor2, head2 := read("?after=" + url.QueryEscape(cursor))
+	if len(rest) != n-4 || !head2 {
+		t.Fatalf("resumed window: %d items, head %v; want %d at head", len(rest), head2, n-4)
+	}
+	if ord, _ := rest[0]["ordinal"].(float64); int(ord) != 5 {
+		t.Errorf("resumed at ordinal %v, want 5", rest[0]["ordinal"])
+	}
+	if empty, cursor3, head3 := read("?after=" + cursor2); len(empty) != 0 || !head3 || cursor3 != cursor2 {
+		t.Errorf("caught-up read: %d items, head %v, cursor %q; want none, head, cursor %q", len(empty), head3, cursor3, cursor2)
+	}
+	if from, _, _ := read("?from=6"); len(from) != 1 || from[0]["kind"] != "deleted" {
+		t.Errorf("from=6 = %v, want the one delete", from)
+	}
+}
+
+// TestBDPChangesRefusals: the request errors are Core's, and the journal's
+// own refusals are Core Problems carrying v0's problem.
+func TestBDPChangesRefusals(t *testing.T) {
+	journal := &liveEventsJournal{}
+	ts := changesServer(t, journal, true)
+	commitEveryOp(journal)
+
+	for _, tc := range []struct {
+		query   string
+		headers map[string]string
+		status  int
+		code    string
+	}{
+		{"?after=1&from=1", nil, 400, "malformed-request"},
+		{"?after=x", nil, 400, "invalid-parameter"},
+		{"?from=0", nil, 400, "invalid-parameter"},
+		{"?limit=0", nil, 400, "invalid-parameter"},
+		{"?since=0", nil, 400, "invalid-parameter"},
+		{"", map[string]string{"format": "jsonl"}, 400, "invalid-parameter"},
+		{"?limit=2", map[string]string{"format": "sse"}, 400, "invalid-parameter"},
+	} {
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+tc.query, "", tc.headers)
+		var p struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if status != tc.status || p.Code != tc.code {
+			t.Errorf("pull%s %v = %d %s, want %d %s", tc.query, tc.headers, status, raw, tc.status, tc.code)
+		}
+	}
+
+	// Pruned past: cursor-expired, with v0's truncation problem inside, and
+	// bd's client reads it back as v0's 410.
+	journal.prune(4)
+	for _, headers := range []map[string]string{nil, {"format": "sse"}} {
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+"?after=0", "", headers)
+		var p struct {
+			Code string `json:"code"`
+			V0   struct {
+				Code string `json:"code"`
+			} `json:"v0"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if status != http.StatusGone || p.Code != "cursor-expired" || p.V0.Code != "events_journal_truncated" {
+			t.Errorf("pull after a prune %v = %d %s", headers, status, raw)
+		}
+	}
+	_, err := wireClient(t, ts.base+BDPMountPath, wire.ProtocolBDP).WatchEvents(context.Background(), 0)
+	var prob *wire.ProblemError
+	if !errors.As(err, &prob) || prob.Status != http.StatusGone || prob.Code != "events_journal_truncated" {
+		t.Errorf("WatchEvents over BDP after a prune = %v, want v0's 410 events_journal_truncated", err)
+	}
+
+	// No journal: the channel does not exist here.
+	off := changesServer(t, &liveEventsJournal{}, false)
+	status, raw := off.send(t, http.MethodGet, BDPMountPath+bdpChangesPath, "", nil)
+	if status != http.StatusNotFound {
+		t.Errorf("pull with the journal off = %d %s, want 404", status, raw)
+	}
+	_, err = wireClient(t, off.base+BDPMountPath, wire.ProtocolBDP).WatchEvents(context.Background(), 0)
+	if !errors.As(err, &prob) || prob.Status != http.StatusConflict || prob.Code != "events_journal_disabled" {
+		t.Errorf("WatchEvents over BDP with the journal off = %v, want v0's 409 events_journal_disabled", err)
+	}
+}
+
+// TestBDPChangesAdvertised: discovery links the changefeed and the
+// capabilities offer pull with sse only.
+func TestBDPChangesAdvertised(t *testing.T) {
+	ts := changesServer(t, &liveEventsJournal{}, true)
+	_, raw := ts.send(t, http.MethodGet, BDPMountPath+"/", "", nil)
+	var d struct {
+		Links struct {
+			Changes string `json:"changes"`
+		} `json:"links"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.Links.Changes != ts.base+BDPMountPath+bdpChangesPath {
+		t.Errorf("discovery = %s, want links.changes = %s", raw, ts.base+BDPMountPath+bdpChangesPath)
+	}
+	_, raw = ts.send(t, http.MethodGet, BDPMountPath+"/sys/capabilities", "", nil)
+	var c struct {
+		Body struct {
+			Core struct {
+				Pull *struct {
+					SSE, JSONL, Filter, Selector bool
+				} `json:"pull"`
+			} `json:"core"`
+		} `json:"body"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c.Body.Core.Pull == nil || !c.Body.Core.Pull.SSE || c.Body.Core.Pull.JSONL {
+		t.Errorf("capabilities = %s, want core.pull {sse: true, jsonl: false}", raw)
+	}
+}

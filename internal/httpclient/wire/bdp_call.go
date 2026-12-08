@@ -41,6 +41,10 @@ type CallRequest struct {
 // CallPath is the BDP operation path a v0 operation is called on.
 func CallPath(op string) string { return "v0/" + op }
 
+// BDPChangesPath is the scope's changefeed channel, read with `pull`; over
+// BDP, WatchEvents follows it.
+const BDPChangesPath = "sys/changes"
+
 // NewIdempotencyKey mints a fresh BDP idempotency key: 128 random bits,
 // base64url without padding, inside core.lumen#IdempotencyKey's
 // ^[A-Za-z0-9_-]{1,256}$.

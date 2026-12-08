@@ -131,6 +131,7 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "GET " + BDPMountPath + "/{$}", handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/sys/capabilities", handler: s.bdpRoute("bdpGetCapabilities", s.bdpCapabilities), bdpOp: "bdpGetCapabilities"},
 		{pattern: "POST " + BDPMountPath + "/" + bdpCallPrefix + "{op}/-/call", handler: s.bdpRoute("bdpCall", s.bdpCall), bdpOp: "bdpCall"},
+		{pattern: "GET " + BDPMountPath + bdpChangesPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}
@@ -168,21 +169,22 @@ type bdpDiscoveryDoc struct {
 }
 
 // bdpServiceLinks is core.lumen#ServiceLinks. A relation's absence means the
-// service does not offer it: no OpenAPI document (`serviceDesc`) and no
-// changefeed (`changes`) yet.
+// service does not offer it: no OpenAPI document (`serviceDesc`) yet.
 type bdpServiceLinks struct {
 	ServiceMeta string `json:"serviceMeta"`
+	Changes     string `json:"changes"`
 }
 
 func (s *Server) bdpDiscovery(w http.ResponseWriter, r *http.Request) {
 	base := bdpBase(r)
 	meta := base + "/sys/capabilities"
-	w.Header().Set("Link", "<"+meta+`>; rel="service-meta"`)
+	changes := base + bdpChangesPath
+	w.Header().Set("Link", "<"+meta+`>; rel="service-meta", <`+changes+`>; rel="tag:bdp.dev,2026:rel/changes"`)
 	writeJSON(w, bdpDiscoveryDoc{
 		Version:  bdpVersion,
 		Revision: bdpSpecRevision,
 		Base:     base,
-		Links:    bdpServiceLinks{ServiceMeta: meta},
+		Links:    bdpServiceLinks{ServiceMeta: meta, Changes: changes},
 	})
 }
 
@@ -201,6 +203,12 @@ type bdpCapabilitiesRep struct {
 			Call struct {
 				Async bool `json:"async"`
 			} `json:"call"`
+			Pull struct {
+				SSE      bool `json:"sse"`
+				JSONL    bool `json:"jsonl"`
+				Filter   bool `json:"filter"`
+				Selector bool `json:"selector"`
+			} `json:"pull"`
 		} `json:"core"`
 		Scope struct {
 			StorageClasses []string `json:"storageClasses"`
@@ -218,6 +226,9 @@ func (s *Server) bdpCapabilities(w http.ResponseWriter, r *http.Request) {
 	var rep bdpCapabilitiesRep
 	rep.ID.ID = "sys/capabilities"
 	rep.Type = "core/capabilities"
+	// pull reads the changefeed (bdp_changes.go): page and sse, no jsonl,
+	// no filter, no projection.
+	rep.Body.Core.Pull.SSE = true
 	rep.Body.Scope.StorageClasses = []string{}
 	rep.Body.Scope.RevisionModel = "unversioned"
 	rep.Body.Scope.IDModel = "reusable"

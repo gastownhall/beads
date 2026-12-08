@@ -406,13 +406,31 @@ func TestBDPDispatcherReadMemo(t *testing.T) {
 	}
 }
 
-func TestBDPDispatcherRefusesWatchEvents(t *testing.T) {
-	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(http.ResponseWriter, *http.Request) {})
-	if _, err := c.WatchEvents(context.Background(), 0); !errors.Is(err, ErrUnsupportedOverBDP) {
-		t.Fatalf("got %v", err)
+// TestBDPWatchEventsPullsTheChangefeed: over BDP, WatchEvents is `pull` on
+// {base}/sys/changes with the sse transport, resuming after the seq, and
+// each event's data is the v0 record its ChangeEvent carries.
+func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
+	record := `{"seq":8,"ts":"2026-01-02T03:04:05Z","op":"create","issue_id":"bd-1","issue":{"id":"bd-1"}}`
+	var got *http.Request
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(r.Context())
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = io.WriteString(w, "retry: 3000\n\n: heartbeat\n\nid: 8\ndata: {\"kind\":\"created\",\"ordinal\":8,\"v0\":"+record+"}\n\n")
+	})
+	stream, err := c.WatchEvents(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rec.count() != 0 {
-		t.Fatal("watchEvents reached the network")
+	defer stream.Close()
+	ev, err := stream.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URL.Path != "/"+BDPChangesPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
+		t.Errorf("request = %s %s?%s format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("format"), got.Header.Get("Accept"))
+	}
+	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {
+		t.Errorf("event = %d %q %s, want 8 and the v0 record", ev.Seq, ev.Name, ev.Data)
 	}
 }
 
