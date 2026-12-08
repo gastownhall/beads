@@ -477,13 +477,13 @@ func checkServedClaim(req issueops.CloseBatchRequest, claimed *types.IssueWithCo
 		return nil
 	}
 	if claimed.Issue == nil {
-		return fmt.Errorf("bd serve returned a batch-close claim carrying no issue")
+		return fmt.Errorf("the server returned a batch-close claim carrying no issue")
 	}
 	if req.ClaimNext == nil {
-		return fmt.Errorf("bd serve returned a batch-close claim of %q for a request that asked for none", claimed.ID)
+		return fmt.Errorf("the server returned a batch-close claim of %q for a request that asked for none", claimed.ID)
 	}
 	if !closeBatchLanded(outcomes) {
-		return fmt.Errorf("bd serve returned a batch-close claim of %q for a batch that closed nothing", claimed.ID)
+		return fmt.Errorf("the server returned a batch-close claim of %q for a batch that closed nothing", claimed.ID)
 	}
 	return nil
 }
