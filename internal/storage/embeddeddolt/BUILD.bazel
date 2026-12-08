@@ -115,6 +115,7 @@ go_test(
         "batch_closer_contract_test.go",
         "batch_creator_contract_test.go",
         "batch_getter_contract_test.go",
+        "blocked_lister_benchmark_test.go",
         "blocked_lister_contract_test.go",
         "blocked_recheck_internal_test.go",
         "blocked_recheck_regression_internal_test.go",

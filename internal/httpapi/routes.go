@@ -186,6 +186,11 @@ const CapIssuesListFilters = "issues.list.filters"
 // (E9-S2), adopted unchanged so the two servers publish one `id`.
 const CapListIDs = "issues.list.ids"
 
+// CapBlockedListIDs advertises GET /v0/beads/blocked's repeatable exact `id`
+// filter. The client checks it before sending a scoped blocked listing, so an
+// older server cannot silently reject the filter or return a wider set.
+const CapBlockedListIDs = "blocked.list.ids"
+
 // CapDependenciesBlockingIsBlocked is the behavior capability that advertises
 // GET /v0/beads/dependencies/blocking's `is_blocked` parameter (blocking.go):
 // issueops.BlockingRequest.IncludeIsBlocked, which adds each item's stored,
@@ -1217,7 +1222,7 @@ var behaviorCapabilities = []string{
 	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapIssuesCloseAutoCloseMolecule, CapIssuesListSearch,
-	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
+	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapBlockedListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapIssuesListFilters,
 	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 }

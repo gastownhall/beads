@@ -427,6 +427,8 @@ func workFilterRows() []Row {
 			"listReadyWork publishes include_ephemeral, which admits the wisp plane wholesale, and nothing that selects a wisp TYPE within it"),
 		bridge("ExcludeIDs", "an id exclusion set on ready work refuses",
 			"listReadyWork publishes no id-exclusion parameter; the set is what the external-dependency policy decorator (upstream #4753) injects to hide sources behind unsatisfied external blockers, and dropping it would widen the answer to exactly the issues the caller's policy excluded (L12). A server that advertises policy.external_dependencies applies the policy itself, so the client never builds the set for it"),
+		bridge("IDs", "an id scope on ready work refuses",
+			"listReadyWork publishes no id-scope parameter; WorkFilter.IDs scopes only the blocked listing (listBlockedIssues' id parameter), and dropping it here would answer with all ready work instead of the requested ids"),
 		bridge("Offset", "a non-zero Offset on ready work refuses",
 			"no wire parameter, and ready work carries no keyset position to page by; see E-ReadyRequest.Offset"),
 	}

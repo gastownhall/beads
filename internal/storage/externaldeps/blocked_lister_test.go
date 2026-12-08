@@ -94,6 +94,8 @@ var externalOnlyLabelCases = []struct {
 	want []string
 }{
 	{"no filter", publicops.BlockedRequest{}, []string{"be-tagged", "be-bare"}},
+	{"id exact match", publicops.BlockedRequest{IDs: []string{"be-tagged", "be-missing"}}, []string{"be-tagged"}},
+	{"id excludes other external rows", publicops.BlockedRequest{IDs: []string{"be-absent"}}, nil},
 	{"label", publicops.BlockedRequest{Labels: []string{"lane:a"}}, []string{"be-tagged"}},
 	{"labels are all required", publicops.BlockedRequest{Labels: []string{"lane:a", "team:y"}}, nil},
 	{"label matches exactly", publicops.BlockedRequest{Labels: []string{"Lane:A"}}, nil},
