@@ -862,7 +862,6 @@ shapes:
     args: [mol, burn, e2e-wisp-m, --force]
     compare: exit
     verify: [[show, --json, e2e-wisp-m.1]]
-    pending: {slice: "S17", reason: "mol burn needs RunInTransaction (B3 #14)"}
 
   # ---------------------------------------------------------------- deps / comments / labels / config writes
   - id: gc-dep-add
