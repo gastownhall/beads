@@ -511,8 +511,11 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 	}
 	target, err := httpclient.LoadTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
+		// A report reads the backend without migrating anything, as every
+		// read of a workspace bd was not launched in must
+		// (TestConfigfileLoadCallersAreClassified).
 		backend := ""
-		if cfg, cfgErr := configfile.Load(beadsDir); cfgErr == nil && cfg != nil {
+		if cfg, cfgErr := configfile.LoadForDiscovery(beadsDir); cfgErr == nil && cfg != nil {
 			backend = cfg.GetBackend()
 		}
 		if jsonOutput {
