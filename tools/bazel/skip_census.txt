@@ -40,7 +40,6 @@
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-delete-cascade other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-heartbeat-non-holder other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-list-id other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-mol-burn other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-update-await-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/wf-session-cleanup other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-blocked other
