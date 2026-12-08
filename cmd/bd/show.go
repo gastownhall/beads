@@ -171,6 +171,14 @@ var showCmd = &cobra.Command{
 		} else if isPath {
 			return runShowPathIDs(args)
 		}
+		// A bd ID may not pin a revision (gastownhall/beads#8714): no bd
+		// backend serves one, so ID@REV is refused rather than looked up
+		// as a literal ID. ID@current and ID@unpinned are the ID.
+		unpinned, err := unpinnedBDIDs(args)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		args = unpinned
 
 		if usesProxiedServer() {
 			return runShowProxiedServer(cmd, rootCtx, args)
