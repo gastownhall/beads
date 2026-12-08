@@ -31,7 +31,7 @@ func TestParsePathID(t *testing.T) {
 // TestBDPGetReadsTheResource: Get is GET {base}/{id}; a 2xx answer is the
 // representation, any other answer is its Problem.
 func TestBDPGetReadsTheResource(t *testing.T) {
-	const rep = `{"id":"issues/team-a/bd-42","type":"beads/Issue","body":{"title":"hello"}}`
+	const rep = `{"id":{"id":"issues/team-a/bd-42"},"type":"beads/Issue","body":{"title":"hello"}}`
 	var gotMethod, gotPath string
 	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
 		gotMethod, gotPath = r.Method, r.URL.Path

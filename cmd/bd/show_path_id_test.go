@@ -43,7 +43,7 @@ func pathIDWorkspace(t *testing.T, protocol string) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/issues/team-a/bd-42" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"id":"issues/team-a/bd-42","type":"beads/Issue","body":{"title":"path id issue"}}`)
+			_, _ = io.WriteString(w, `{"id":{"id":"issues/team-a/bd-42"},"type":"beads/Issue","body":{"title":"path id issue"}}`)
 			return
 		}
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -79,7 +79,7 @@ func TestShowPathIDReadsTheBDPResource(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &reps); err != nil {
 		t.Fatalf("output %q is not a JSON array: %v", out, err)
 	}
-	if len(reps) != 1 || reps[0]["id"] != "issues/team-a/bd-42" || reps[0]["type"] != "beads/Issue" {
+	if len(reps) != 1 || reps[0]["id"].(map[string]any)["id"] != "issues/team-a/bd-42" || reps[0]["type"] != "beads/Issue" {
 		t.Errorf("representations = %v", reps)
 	}
 
