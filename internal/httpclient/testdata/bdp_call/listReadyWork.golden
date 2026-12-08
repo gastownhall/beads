@@ -1,5 +1,5 @@
 === call 1 of 1: listReadyWork
-POST /v0/listReadyWork/-/call
+POST /sys/packages/asbuilt/listReadyWork/-/call
 {
   "arguments": [
     {

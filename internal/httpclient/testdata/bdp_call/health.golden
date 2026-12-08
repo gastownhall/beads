@@ -1,5 +1,5 @@
 === call 1 of 1: health
-POST /v0/health/-/call
+POST /sys/packages/asbuilt/health/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"

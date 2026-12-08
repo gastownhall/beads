@@ -213,7 +213,8 @@ func (r servedRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 // servedProtocolForbids is the tier's protocol rule: why a request may not be
 // sent, or "" if it may. Under v0 the tier sends nothing to a BDP mount (the
 // old /bdp, or bd serve's /v-bdp). Under BDP every request goes to the
-// server's BDP scope: a v0 operation travels as POST {scope}/v0/<op>/-/call,
+// server's BDP scope: a v0 operation travels as POST
+// {scope}/sys/packages/asbuilt/<op>/-/call,
 // change events as GET {scope}/sys/changes/-/pull, and BDP's own reads (discovery,
 // capabilities) are GETs under the scope; nothing reaches /v0 or the root.
 func servedProtocolForbids(method, path string) string {
@@ -972,7 +973,7 @@ func TestTheServedSwitchUnderBDP(t *testing.T) {
 		method, path string
 		allowed      bool
 	}{
-		{http.MethodPost, httpapi.BDPMountPath + "/v0/getIssue/-/call", true},
+		{http.MethodPost, httpapi.BDPMountPath + "/sys/packages/asbuilt/getIssue/-/call", true},
 		{http.MethodGet, httpapi.BDPMountPath + "/sys/changes/-/pull", true},
 		{http.MethodGet, httpapi.BDPMountPath, true},
 		{http.MethodGet, httpapi.BDPMountPath + "/sys/capabilities", true},

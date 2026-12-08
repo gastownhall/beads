@@ -18,7 +18,7 @@ import (
 // sit under it: /v-bdp/sys/capabilities. It answers the floor Core requires
 // of every scope (the discovery document, `GET /`, and a readable
 // /sys/capabilities) and `call`, on which every v0 operation is callable as
-// `v0/<operationId>` (bdp_call.go).
+// `sys/packages/asbuilt/<operationId>` (bdp_call.go).
 //
 // Every BDP mount answers in BDP's vocabulary, not v0's: a refusal is a Core
 // Problem (`tag:bdp.dev,2026:problem/<code>`), never a v0 problem. It asks for
@@ -135,8 +135,18 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "GET " + BDPMountPath + "/{$}", handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/sys/capabilities", handler: s.bdpRoute("bdpGetCapabilities", s.bdpCapabilities), bdpOp: "bdpGetCapabilities"},
 		{pattern: "POST " + BDPMountPath + "/" + bdpCallPrefix + "{op}/-/call", handler: s.bdpRoute("bdpCall", s.bdpCall), bdpOp: "bdpCall"},
+		{pattern: "POST " + BDPMountPath + "/" + bdpReflectCall + "/-/call", handler: s.bdpRoute("bdpReflect", s.bdpReflect), bdpOp: "bdpReflect"},
 		{pattern: "GET " + BDPMountPath + bdpChangesPath, handler: s.bdpRoute("bdpGetChanges", s.bdpChangesDescriptor), bdpOp: "bdpGetChanges"},
 		{pattern: "GET " + BDPMountPath + bdpChangesPullPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
+		// The scope-level actions of the Core primitives this scope does not
+		// offer. A request for an un-offered primitive is refused
+		// capability-not-supported, not a bare 404 (core.lumen#Capabilities),
+		// so a client can tell "no such primitive here" from "no such
+		// resource".
+		{pattern: "GET " + BDPMountPath + "/-/list", handler: s.bdpRoute("bdpList", s.bdpNotOffered("list")), bdpOp: "bdpList"},
+		{pattern: "POST " + BDPMountPath + "/-/create", handler: s.bdpRoute("bdpCreate", s.bdpNotOffered("create")), bdpOp: "bdpCreate"},
+		{pattern: "GET " + BDPMountPath + "/-/export", handler: s.bdpRoute("bdpExport", s.bdpNotOffered("export")), bdpOp: "bdpExport"},
+		{pattern: "POST " + BDPMountPath + "/-/import", handler: s.bdpRoute("bdpImport", s.bdpNotOffered("import")), bdpOp: "bdpImport"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}
@@ -240,8 +250,16 @@ func (s *Server) bdpCapabilities(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rep)
 }
 
+// bdpNotOffered answers a Core primitive this scope does not advertise in
+// /sys/capabilities: capability-not-supported (405), naming the primitive.
+func (s *Server) bdpNotOffered(primitive string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.failBDP(w, r, "capability-not-supported", primitive+": this scope does not offer it (see /sys/capabilities)")
+	}
+}
+
 // bdpUnrouted answers every other path under the scope: an absent resource,
-// including a call on an operation outside v0/.
+// including a call on an operation outside sys/packages/asbuilt/.
 func (s *Server) bdpUnrouted(w http.ResponseWriter, r *http.Request) {
 	s.failBDP(w, r, "resource-not-found", r.Method+" "+strings.TrimPrefix(r.URL.Path, BDPMountPath))
 }

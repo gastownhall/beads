@@ -237,7 +237,7 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 	if mask != nil {
 		proxy.ModifyResponse = func(resp *http.Response) error {
 			path := resp.Request.URL.Path
-			if (path != "/v0/beads/context" && path != httpapi.BDPMountPath+"/v0/getContext/-/call") || resp.StatusCode != http.StatusOK {
+			if (path != "/v0/beads/context" && path != httpapi.BDPMountPath+"/sys/packages/asbuilt/getContext/-/call") || resp.StatusCode != http.StatusOK {
 				return nil
 			}
 			raw, err := io.ReadAll(resp.Body)

@@ -11,9 +11,9 @@ import (
 )
 
 // The BDP bridge's spec index (v0 bridge piece C1). The bdp protocol sends
-// every v0 operation as a BDP `call` on `v0/<operationId>`, and the call's
-// arguments are recovered mechanically from the v0 request: which of a
-// request's parts is which parameter is read from the embedded OpenAPI
+// every v0 operation as a BDP `call` on `sys/packages/asbuilt/<operationId>`,
+// and the call's arguments are recovered mechanically from the v0 request:
+// which of a request's parts is which parameter is read from the embedded OpenAPI
 // document, never from a hand-written table. See bdp_call.go.
 
 // specOp is one operation of the embedded v0 spec, as the call encoder needs

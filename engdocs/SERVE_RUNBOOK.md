@@ -71,11 +71,13 @@ document at `GET /v-bdp/` and the scope's capabilities at
 `/healthz`. Every `/v-bdp` route asks for the same bearer credential as `/v0`
 and refuses in BDP's own problem vocabulary (`resource-not-found`,
 `unauthenticated`, ...), not v0's. Every v0 operation but `watchEvents` is
-callable as `v0/<operationId>` at `POST /v-bdp/v0/<operationId>/-/call`, and
+callable at `POST /v-bdp/sys/packages/asbuilt/<operationId>/-/call`, and
 runs through that operation's own `/v0` checks, `bdp` alone included: the
 answer is a BDP `Reply` whose `success` value is the v0 response body, whose
 `failure` is a 409 the operation declares, and whose `fault` carries any other
-v0 problem in its `v0` member. The events journal is the changefeed,
+v0 problem in its `v0` member. `POST /v-bdp/sys/packages/stdlib/reflect/-/call`
+(the standard library's `reflect`) lists those operations, after `reflect`
+itself, without running any of them. The events journal is the changefeed,
 `GET /v-bdp/sys/changes/-/pull` (BDP `pull`): a page of ChangeEvents by default, or
 the live stream with the `format: sse` header, which holds one of the
 `watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The bare
@@ -83,8 +85,10 @@ the live stream with the `format: sse` header, which holds one of the
 `Channel` whose retention is the workspace's `events-journal-retain-rows`
 floor; with the journal off, it and `pull` are both 404. The request
 log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
-`op=bdpCall:v0/<operationId>`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes` and
-`op=bdpUnrouted`.
+`op=bdpCall:sys/packages/asbuilt/<operationId>`, `op=bdpReflect`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes`,
+`op=bdpUnrouted`, and `op=bdpList`, `op=bdpCreate`, `op=bdpExport` and
+`op=bdpImport` for the Core primitives bd serve does not offer, which answer
+`capability-not-supported` (405).
 
 ### Run it under a supervisor
 

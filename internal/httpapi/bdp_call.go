@@ -23,8 +23,9 @@ import (
 // BDP `call` on bd serve (v0 bridge, slice 2; plan:
 // docs/plans/2026-12-07-bd-serve-bdp-call.md).
 //
-// Every v0 operation is callable as `v0/<operationId>`:
-// POST /v-bdp/v0/<operationId>/-/call. The call carries no semantics of its
+// Every v0 operation is callable as `sys/packages/asbuilt/<operationId>`:
+// POST /v-bdp/sys/packages/asbuilt/<operationId>/-/call (gastownhall/bdp#727
+// rules package members onto /sys/packages/<binding>/<name>). The call carries no semantics of its
 // own. Its arguments are turned back into the v0 request the operation
 // documents, and that request runs through the operation's own route row
 // (s.route), so a call gets exactly the checks, limits and answers the v0
@@ -59,8 +60,10 @@ import (
 // watchEvents is not callable: it streams, and `call` answers once. Change
 // events reach BDP through the changefeed instead (slice 4).
 
-// bdpCallPrefix is the call address prefix every v0 operation is called on.
-const bdpCallPrefix = "v0/"
+// bdpCallPrefix is the call address prefix every v0 operation is called on:
+// the asbuilt binding under /sys/packages. The client spells the same prefix
+// as wire.AsbuiltCallPrefix.
+const bdpCallPrefix = "sys/packages/asbuilt/"
 
 // bdpCallOp is one callable v0 operation, as the call layer needs it.
 type bdpCallOp struct {
@@ -222,7 +225,7 @@ type bdpCallRequest struct {
 // room for the envelope around its members.
 const maxBDPCallBodyBytes = maxApplyBatchBodyBytes + 1<<20
 
-// bdpCall answers POST /v-bdp/v0/{op}/-/call. It runs behind bdpRoute, so the
+// bdpCall answers POST /v-bdp/sys/packages/asbuilt/{op}/-/call. It runs behind bdpRoute, so the
 // credential has been checked; the v0 row checks it again, on the same header.
 //
 // The v0 request goes to its route row directly, not through a router (the
@@ -325,7 +328,7 @@ func (s *Server) bdpServeV0(h http.Handler, cw *bdpCaptureWriter, v0 *http.Reque
 	h.ServeHTTP(cw, v0)
 }
 
-// BDPCallTarget is the v0 request a BDP call on v0/<operationId> stands for:
+// BDPCallTarget is the v0 request a BDP call on sys/packages/asbuilt/<operationId> stands for:
 // its method, its request target (the escaped path and query) and its JSON
 // body, or nil for an operation that declares none. It is the rebuild the
 // call layer dispatches, exported for test harnesses that sit between bd's

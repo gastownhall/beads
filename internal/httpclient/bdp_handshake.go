@@ -21,9 +21,9 @@ type HandshakeResult struct {
 
 // BDPHandshake is `bd connect --protocol bdp`'s handshake. BDP discovery
 // (GET /) must answer, or it fails. Then, if the capabilities advertise
-// `call` (or cannot be read), `call v0/getContext` runs the usual api_version
+// `call` (or cannot be read), `call sys/packages/asbuilt/getContext` runs the usual api_version
 // and project-pin checks. A service that does not advertise `call`, or
-// answers that it has no v0/getContext, still handshakes: the result has no
+// answers that it has no sys/packages/asbuilt/getContext, still handshakes: the result has no
 // Context and says V0NotOffered.
 func BDPHandshake(ctx context.Context, target Target, opts DialOptions) (HandshakeResult, error) {
 	var r HandshakeResult

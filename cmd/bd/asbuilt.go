@@ -17,18 +17,18 @@ import (
 // reflect returns. The tree is binding-rooted, `bd <binding> <memberName
 // segments…>`: a binding is a client-side name for a package authority, and
 // asbuilt is the binding for bd's own v0 operations. It is built only when
-// argv reaches `asbuilt`, from one call to stdlib/reflect, and is thrown away
-// when the command ends: every other command pays nothing, and nothing
-// outside this node changes.
+// argv reaches `asbuilt`, from one call to sys/packages/stdlib/reflect, and
+// is thrown away when the command ends: every other command pays nothing,
+// and nothing outside this node changes.
 
 // reflectOp is the operation that lists a service's package members.
-const reflectOp = "stdlib/reflect"
+const reflectOp = wire.StdlibCallPrefix + "reflect"
 
 // binding is a client-side name for a package authority: the command a
 // package's members mount under, and the prefix that turns a member name
-// into the operation path it is called at. The prefix is out of band: reflect
-// does not say where a member is called (gastownhall/bdp#653 §7 leaves the
-// call addressing open).
+// into the operation path it is called at: /sys/packages/<binding>/, the
+// address stdlib.lumen#reflect gives a member (gastownhall/bdp#727). Reflect
+// does not carry the address, so the prefix stays a client-side table.
 type binding struct {
 	// Name is the command the authority's members mount under.
 	Name string
@@ -49,13 +49,13 @@ var bindings = []binding{
 	{
 		Name:       "asbuilt",
 		Authority:  "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml",
-		CallPrefix: "v0/",
+		CallPrefix: wire.AsbuiltCallPrefix,
 		Short:      "bd's as-built v0 operations, tunneled through BDP call",
 	},
 	{
 		Name:       "stdlib",
 		Authority:  "https://github.com/gastownhall/bdp/blob/main/specs/src/packs/stdlib/stdlib.lumen",
-		CallPrefix: "stdlib/",
+		CallPrefix: wire.StdlibCallPrefix,
 		Short:      "The BDP standard library",
 	},
 }
@@ -74,13 +74,15 @@ var asbuiltCmd = bindingCommand("asbuilt",
 	"Experimental: bd's as-built v0 operations, as commands built from the service's reflection",
 	`Experimental: bd's as-built v0 operations on the BDP service this workspace
 is connected to (bd connect <url> --protocol bdp), as a command tree built
-from the service's own reflection (stdlib/reflect), with no other metadata.
+from the service's own reflection (sys/packages/stdlib/reflect), with no
+other metadata.
 
 asbuilt is a binding: a client-side name for the package authority of bd's
 v0 operations. Each member's name is a command under it, and running one
-calls v0/<memberName>: bd asbuilt getIssue calls v0/getIssue. A member name
-with "/" in it nests a command per segment. Command names match in any case
-(getissue, getIssue); help lists them as the service spells them.
+calls sys/packages/asbuilt/<memberName>: bd asbuilt getIssue calls
+sys/packages/asbuilt/getIssue. A member name with "/" in it nests a
+command per segment. Command names match in any case (getissue, getIssue);
+help lists them as the service spells them.
 
 Each parameter is a flag, --<name> <value>, sent as a string; an array
 parameter is a repeatable flag, sent as an array of strings.
@@ -101,13 +103,14 @@ var stdlibCmd = bindingCommand("stdlib",
 	"Experimental: the BDP standard library's operations, as commands built from the service's reflection",
 	`Experimental: the BDP standard library's operations on the BDP service this
 workspace is connected to (bd connect <url> --protocol bdp), as a command
-tree built from the service's own reflection (stdlib/reflect), with no other
-metadata.
+tree built from the service's own reflection (sys/packages/stdlib/reflect),
+with no other metadata.
 
 stdlib is a binding: a client-side name for the standard library's package
 authority. Each member's name is a command under it, and running one calls
-stdlib/<memberName>: bd stdlib reflect calls stdlib/reflect. Parameters,
-positionals, case matching and exit status are as for bd asbuilt.
+sys/packages/stdlib/<memberName>: bd stdlib reflect calls
+sys/packages/stdlib/reflect. Parameters, positionals, case matching and
+exit status are as for bd asbuilt.
 
 reflect lists a service's package members:
   --memberType  only members of this kind: operation, type or channel

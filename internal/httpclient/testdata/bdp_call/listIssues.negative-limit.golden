@@ -1,5 +1,5 @@
 === call 1 of 1: listIssues
-POST /v0/listIssues/-/call
+POST /sys/packages/asbuilt/listIssues/-/call
 {
   "arguments": [
     {

@@ -84,7 +84,9 @@ var defaultSurfacePaths = []string{
 	"/v-bdp/sys/capabilities",
 	"/v-bdp/sys/changes",
 	"/v-bdp/sys/changes/-/pull",
-	"/v-bdp/v0/getIssue/-/call",
+	"/v-bdp/sys/packages/asbuilt/getIssue/-/call",
+	// The scope-level action of a Core primitive bd serve does not offer.
+	"/v-bdp/-/list",
 	// A single-segment resource address.
 	"/bd-1",
 	// A path outside every namespace.

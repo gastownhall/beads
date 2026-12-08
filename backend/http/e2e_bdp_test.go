@@ -54,7 +54,7 @@ func e2eConnect(addr string, more ...string) []string {
 	return append(args, more...)
 }
 
-var e2eBDPCallPath = regexp.MustCompile(`^` + regexp.QuoteMeta(httpapi.BDPMountPath) + `/v0/([^/]+)/-/call$`)
+var e2eBDPCallPath = regexp.MustCompile(`^` + regexp.QuoteMeta(httpapi.BDPMountPath) + `/sys/packages/asbuilt/([^/]+)/-/call$`)
 
 // e2eV0Request is the v0 request r carries, for a proxy that records what a
 // command sends. Under v0 it is r. Under BDP a call is rebuilt as its v0

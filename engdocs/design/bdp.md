@@ -14,9 +14,16 @@ beads' own HTTP contract stays `/v0`, defined by
 within a scope, and `/bdp/bdp/openapi` would stutter. It answers the floor
 Core requires of every scope, discovery (`GET /v-bdp/`) and
 `/sys/capabilities`, and advertises `get`, sync `call` and `pull`. Every v0 operation
-but the streaming `watchEvents` is callable as `v0/<operationId>`
-(`internal/httpapi/bdp_call.go`): the call table is read from the embedded
-v0 document, not written by hand, and each call runs as its v0 request
+but the streaming `watchEvents` is callable as
+`sys/packages/asbuilt/<operationId>` (`internal/httpapi/bdp_call.go`), the
+member address `/sys/packages/<binding>/<name>` that stdlib.lumen gives a
+package operation (gastownhall/bdp#727). The one other package member it
+serves is the standard library's `reflect`, at
+`sys/packages/stdlib/reflect` (`internal/httpapi/bdp_reflect.go`): it lists
+itself and then every asbuilt operation, read from the same document in its
+own order, in the shape bdp-rs gives the same package, so `bd asbuilt` and
+`bd stdlib` build the same tree from either service. The call table is read from the
+embedded v0 document, not written by hand, and each call runs as its v0 request
 through that operation's route row, so it gets the row's own checks. A 2xx is
 the Reply's `success`; a 409 whose code the operation declares
 (`x-bd-codes`) is its `failure`; anything else is a `fault` at the closest
@@ -42,6 +49,22 @@ cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
 `Retention` gives its amount no unit). It is absent (404) when the journal is
 off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
+
+bd serve offers no `list`, `create`, `export` or `import`. Their scope-level
+actions (`/-/list`, `/-/create`, `/-/export`, `/-/import`) answer
+`capability-not-supported` (405), as Core requires of an un-offered
+primitive, rather than the unrouted 404.
+
+`bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in
+gastownhall/bdp) specifies them: each sends only its primitive, takes the
+primitive's flags, prints the answer in `--output-mode json|raw|text`, and
+exits by that document's table (0 ok, 3 not offered, 4 refused, 5 other). It
+targets `--scope <url>` or else the workspace's BDP connection, so it works
+against any BDP scope. Only `bd bdp list` is here (`cmd/bd/bdp.go`); the
+rest of the primitive table follows. A selector (`--include`, `--omit`,
+`--expand`, `--select`) is sent as `select` when the scope advertises one on
+`list`; otherwise bd projects `--include` and `--omit` itself and refuses
+`--expand`.
 
 On the client, a ref is written `ID` or `ID@REV`, and only
 `wire.ParseRef` (`internal/httpclient/wire/bdp_ref.go`) reads one. It turns

@@ -178,9 +178,16 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 		{http.MethodGet, "/bd-1", http.StatusNotFound, "resource-not-found"},
 		{http.MethodGet, "/bdp/openapi", http.StatusNotFound, "resource-not-found"},
 		{http.MethodDelete, "/sys/changes", http.StatusNotFound, "resource-not-found"},
-		{http.MethodPost, "/v0/noSuchOp/-/call", http.StatusNotFound, "resource-not-found"},
-		{http.MethodGet, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
+		{http.MethodPost, "/sys/packages/asbuilt/noSuchOp/-/call", http.StatusNotFound, "resource-not-found"},
+		{http.MethodGet, "/sys/packages/asbuilt/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
+		// The call address before gastownhall/bdp#727 is no longer an alias.
+		{http.MethodPost, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
 		{http.MethodDelete, "/sys/capabilities", http.StatusNotFound, "resource-not-found"},
+		// A Core primitive the scope does not offer is refused as such.
+		{http.MethodGet, "/-/list", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPost, "/-/create", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "/-/export", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPost, "/-/import", http.StatusMethodNotAllowed, "capability-not-supported"},
 	} {
 		status, hdr, body := ts.bdpDo(t, tc.method, BDPMountPath+tc.path, "")
 		if status != tc.status || body["code"] != tc.code {

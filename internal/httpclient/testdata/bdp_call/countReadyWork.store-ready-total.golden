@@ -1,5 +1,5 @@
 === call 1 of 3: listReadyWork
-POST /v0/listReadyWork/-/call
+POST /sys/packages/asbuilt/listReadyWork/-/call
 {
   "arguments": [
     {
@@ -15,14 +15,14 @@ POST /v0/listReadyWork/-/call
 }
 
 === call 2 of 3: getContext
-POST /v0/getContext/-/call
+POST /sys/packages/asbuilt/getContext/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"
 }
 
 === call 3 of 3: countReadyWork
-POST /v0/countReadyWork/-/call
+POST /sys/packages/asbuilt/countReadyWork/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"

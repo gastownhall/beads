@@ -58,7 +58,7 @@ func connectURL(proxyAddr string) string {
 	return "http://" + proxyAddr
 }
 
-var bdpCallPath = regexp.MustCompile(`^` + regexp.QuoteMeta(httpapi.BDPMountPath) + `/v0/([^/]+)/-/call$`)
+var bdpCallPath = regexp.MustCompile(`^` + regexp.QuoteMeta(httpapi.BDPMountPath) + `/sys/packages/asbuilt/([^/]+)/-/call$`)
 
 // serveBDP answers a request under /v-bdp. A call is judged as its v0
 // request; anything else passes through, counted but not recorded.
@@ -146,7 +146,7 @@ func (p *referenceProxy) answerCall(w *httptest.ResponseRecorder, r, v0 *http.Re
 }
 
 // maskContextReply masks the ContextResponse inside a successful
-// call v0/getContext Reply, as serveContext masks it on /v0.
+// call sys/packages/asbuilt/getContext Reply, as serveContext masks it on /v0.
 func (p *referenceProxy) maskContextReply(w *httptest.ResponseRecorder) {
 	var reply map[string]json.RawMessage
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reply) != nil {

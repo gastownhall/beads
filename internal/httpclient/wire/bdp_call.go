@@ -38,8 +38,21 @@ type CallRequest struct {
 	IdempotencyKey string         `json:"idempotencyKey"`
 }
 
+// PackagesPath is where a scope addresses its package members:
+// /sys/packages/<binding>/<name>, so a member operation is called at
+// /sys/packages/<binding>/<name>/-/call (stdlib.lumen#reflect;
+// gastownhall/bdp#727 records that the spec also spells the short form).
+const PackagesPath = "sys/packages/"
+
+// AsbuiltCallPrefix is the binding bd's as-built v0 operations are called
+// under.
+const AsbuiltCallPrefix = PackagesPath + "asbuilt/"
+
+// StdlibCallPrefix is the binding the BDP standard library is called under.
+const StdlibCallPrefix = PackagesPath + "stdlib/"
+
 // CallPath is the BDP operation path a v0 operation is called on.
-func CallPath(op string) string { return "v0/" + op }
+func CallPath(op string) string { return AsbuiltCallPrefix + op }
 
 // BDPChangesPath is the scope's changefeed channel; over BDP, WatchEvents
 // follows it.

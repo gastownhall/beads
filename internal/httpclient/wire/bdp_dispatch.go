@@ -14,7 +14,7 @@ import (
 // ProtocolBDP, Do sends every v0 operation as a BDP `call` on
 // `{base}/v0/<Op>/-/call` instead of dialing the v0 route. Everything above
 // Do (Preflight, the capability cache, the roles, the encoders, the error
-// sentinels) is unchanged; getContext is just `call v0/getContext`.
+// sentinels) is unchanged; getContext is just `call sys/packages/asbuilt/getContext`.
 
 // Protocol names the wire a Client speaks.
 type Protocol string
@@ -281,22 +281,35 @@ func (e *V0NotOfferedError) Unwrap() error { return ErrV0NotOffered }
 // CallAdvertised reports whether the service's capabilities
 // (core.lumen#Capabilities, `GET /sys/capabilities`) advertise `call`.
 func (c *Client) CallAdvertised(ctx context.Context) (bool, error) {
+	core, err := c.CoreCapabilities(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := core["call"]
+	return ok, nil
+}
+
+// CoreCapabilities reads the service's capabilities (`GET /sys/capabilities`)
+// and returns their `core` member: one entry per primitive the service
+// offers, each holding that primitive's limits (core.lumen#CoreCapabilities).
+// A primitive with no entry is not offered.
+func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessage, error) {
 	const op = "bdpCapabilities"
 	if c.protocol != ProtocolBDP {
-		return false, fmt.Errorf("%s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
+		return nil, fmt.Errorf("%s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
 	}
 	var cr Request
 	cr.Op, cr.Method, cr.Path = op, http.MethodGet, "sys/capabilities"
 	u, err := c.resolve(cr.Path, nil)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", op, err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	res, err := c.roundTrip(ctx, cr, u, nil)
 	if err != nil {
-		return false, c.relabel(err)
+		return nil, c.relabel(err)
 	}
 	if res.status < 200 || res.status >= 300 {
-		return false, c.relabel(mapProblem(c.target(cr), res.status, res.header, res.body, c.maxRetry))
+		return nil, c.relabel(mapProblem(c.target(cr), res.status, res.header, res.body, c.maxRetry))
 	}
 	var caps struct {
 		Body struct {
@@ -304,8 +317,7 @@ func (c *Client) CallAdvertised(ctx context.Context) (bool, error) {
 		} `json:"body"`
 	}
 	if err := json.Unmarshal(res.body, &caps); err != nil {
-		return false, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
+		return nil, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
 	}
-	_, ok := caps.Body.Core["call"]
-	return ok, nil
+	return caps.Body.Core, nil
 }

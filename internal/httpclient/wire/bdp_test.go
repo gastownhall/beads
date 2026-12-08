@@ -243,7 +243,7 @@ type fakeBDP struct {
 
 func (f *fakeBDP) handler(t *testing.T, answer func(op string, call CallRequest) (int, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		op, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v0/"), "/-/call")
+		op, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/"+AsbuiltCallPrefix), "/-/call")
 		if r.Method != http.MethodPost || !ok {
 			t.Errorf("not a call: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -476,7 +476,7 @@ func TestBDPDiscover(t *testing.T) {
 }
 
 func TestBDPNativeServerOffersNoV0(t *testing.T) {
-	// chris-bot's answer to `call v0/getContext`: a bare BDP Problem.
+	// chris-bot's answer to `call sys/packages/asbuilt/getContext`: a bare BDP Problem.
 	const unknownRoute = `{"type":"tag:bdp.dev,2026:problem/resource-not-found","title":"resource-not-found","status":404,"code":"resource-not-found","retry":"never","detail":"Unknown action-fence route"}`
 	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
 		problemJSON(w, 404, unknownRoute)

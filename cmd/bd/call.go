@@ -40,9 +40,9 @@ var callCmd = &cobra.Command{
 outcome.
 
 The operation path may be given with or without a leading "/":
-sys/stdlib/reflect and /sys/stdlib/reflect are the same operation. bd knows
-nothing about the operation; it sends the arguments you give and prints what
-the service answers.
+sys/packages/stdlib/reflect and /sys/packages/stdlib/reflect are the same
+operation. bd knows nothing about the operation; it sends the arguments you
+give and prints what the service answers.
 
 Arguments:
   --arguments '<json object>'  each member becomes one argument, its value
@@ -62,9 +62,9 @@ Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
 no such operation or does not take calls; 1 bd could not make the call.
 
 Examples:
-  bd call sys/stdlib/reflect --arguments '{"member-type":"operation"}'
-  bd call v0/getIssue --arguments '{"id":"bd-a1b"}'
-  bd call /v0/getIssue --arg id=bd-a1b
+  bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
+  bd call sys/packages/asbuilt/getIssue --arguments '{"id":"bd-a1b"}'
+  bd call /sys/packages/asbuilt/getIssue --arg id=bd-a1b
 `,
 	Args:          cobra.ExactArgs(1),
 	SilenceUsage:  true,

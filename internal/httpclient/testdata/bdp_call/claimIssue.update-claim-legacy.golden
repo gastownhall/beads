@@ -1,12 +1,12 @@
 === call 1 of 4: getContext
-POST /v0/getContext/-/call
+POST /sys/packages/asbuilt/getContext/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"
 }
 
 === call 2 of 4: getIssue
-POST /v0/getIssue/-/call
+POST /sys/packages/asbuilt/getIssue/-/call
 {
   "arguments": [
     {
@@ -18,7 +18,7 @@ POST /v0/getIssue/-/call
 }
 
 === call 3 of 4: claimIssue
-POST /v0/claimIssue/-/call
+POST /sys/packages/asbuilt/claimIssue/-/call
 {
   "arguments": [
     {
@@ -34,7 +34,7 @@ POST /v0/claimIssue/-/call
 }
 
 === call 4 of 4: getIssue
-POST /v0/getIssue/-/call
+POST /sys/packages/asbuilt/getIssue/-/call
 {
   "arguments": [
     {

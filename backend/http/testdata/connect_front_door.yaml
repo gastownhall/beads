@@ -257,16 +257,15 @@ commands:
     cases:
       - id: asbuilt
         class: refuses
-        note: 'bd asbuilt builds its tree from the connected BDP service''s reflection (a call to stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        note: 'bd asbuilt builds its tree from the connected BDP service''s reflection (a call to sys/packages/stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
         args: [asbuilt]
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
-          class: refuses
-          note: 'over BDP the server''s /v-bdp takes calls but serves no stdlib/reflect, so bd asbuilt has no operations to build its tree from'
-          exit: 3
-          words: 'has no stdlib/reflect'
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect, and bd asbuilt builds its tree from the asbuilt operations it lists; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '(?m)^\s+getIssue\s'
           embedded_exit: 1
   - command: bd assign
     cases:
@@ -337,6 +336,21 @@ commands:
         exit: 1
         words: 'operation "RunInTransaction" not supported by the http backend'
         code: batch_error
+  - command: bd bdp list
+    cases:
+      - id: bdp-list
+        class: refuses
+        note: 'bd bdp list sends only the BDP list primitive, to --scope or to the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, list]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp does not offer list, and refuses it as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
   - command: bd blocked
     cases:
       - id: blocked
@@ -361,13 +375,13 @@ commands:
       - id: call
         class: refuses
         note: 'bd call speaks BDP whatever wire the workspace uses; this workspace is connected over v0, whose server has no call route, so the server refuses the call before running it'
-        args: [call, v0/getContext, '--json']
+        args: [call, sys/packages/asbuilt/getContext, '--json']
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
           class: served-only
-          note: 'over BDP the workspace is connected to the server''s /v-bdp, which takes calls, so the call runs: v0/getContext answers its success outcome. BDP has no embedded equivalent, so there is no twin to compare with'
+          note: 'over BDP the workspace is connected to the server''s /v-bdp, which takes calls, so the call runs: sys/packages/asbuilt/getContext answers its success outcome. BDP has no embedded equivalent, so there is no twin to compare with'
           expect_stdout: '"kind":"success","value":\{"api_version":"v0"'
           embedded_exit: 1
   - command: bd children
@@ -1615,6 +1629,21 @@ commands:
       - id: prune-dry-run
         class: works
         args: [prune, '--pattern', '*', '--dry-run', '--json']
+  - command: bd pull
+    cases:
+      - id: pull-no-channel
+        class: refuses
+        note: 'bd pull reads a channel of the connected service live, so a case that listens cannot be compared; this one names a channel no server has, so the server refuses before a stream opens. bd pull speaks BDP whatever wire the workspace uses: over v0 the server has no such route'
+        args: [pull, no/such-channel]
+        exit: 3
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, the unrouted 404, so pull is refused before a stream opens'
+          exit: 3
+          words: 'refused pull on no/such-channel'
+          embedded_exit: 1
   - command: bd purge
     cases:
       - id: purge-dry-run
@@ -1696,10 +1725,25 @@ commands:
     cases:
       - id: recompute-blocked
         class: works
-        note: over connect the server maintains is_blocked and says so
+        note: 'over connect the server maintains is_blocked and says so. Fresh: the embedded twin refuses a recompute while an earlier case in its part leaves uncommitted issue changes ("needs a clean working set"), so its result would depend on which part the round robin deals it to'
+        fresh: true
         args: [recompute-blocked, '--json']
         ignore_fields: [maintained_by]
         expect_stdout: '"maintained_by": "server"'
+  - command: bd reflect
+    cases:
+      - id: reflect
+        class: refuses
+        note: 'bd reflect calls sys/packages/stdlib/reflect on the connected BDP service; this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        args: [reflect]
+        exit: 4
+        words: 'no such route on this server'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect: reflect itself, then every asbuilt operation; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '"memberName": "getIssue"'
+          embedded_exit: 1
   - command: bd remember
     cases:
       - id: remember
@@ -1903,16 +1947,15 @@ commands:
     cases:
       - id: stdlib
         class: refuses
-        note: 'bd stdlib builds its tree from the connected BDP service''s reflection (a call to stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
+        note: 'bd stdlib builds its tree from the connected BDP service''s reflection (a call to sys/packages/stdlib/reflect); this workspace is connected over v0, whose server has no call route, so the server refuses the call'
         args: [stdlib]
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
-          class: refuses
-          note: 'over BDP the server''s /v-bdp takes calls but serves no stdlib/reflect, so bd stdlib has no operations to build its tree from'
-          exit: 3
-          words: 'has no stdlib/reflect'
+          class: served-only
+          note: 'over BDP the server''s /v-bdp serves sys/packages/stdlib/reflect, so bd stdlib lists reflect; the embedded oracle has no BDP service to reflect'
+          expect_stdout: '(?m)^\s+reflect\s+sys/packages/stdlib/reflect'
           embedded_exit: 1
   - command: bd supersede
     cases:

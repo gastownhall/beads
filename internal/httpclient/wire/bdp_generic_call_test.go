@@ -13,9 +13,9 @@ var idempotencyKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 
 func TestNormalizeCallOp(t *testing.T) {
 	for in, want := range map[string]string{
-		"sys/stdlib/reflect":  "sys/stdlib/reflect",
-		"/sys/stdlib/reflect": "sys/stdlib/reflect",
-		" v0/getIssue ":       "v0/getIssue",
+		"sys/packages/stdlib/reflect":     "sys/packages/stdlib/reflect",
+		"/sys/packages/stdlib/reflect":    "sys/packages/stdlib/reflect",
+		" sys/packages/asbuilt/getIssue ": "sys/packages/asbuilt/getIssue",
 	} {
 		got, err := NormalizeCallOp(in)
 		if err != nil || got != want {
@@ -53,7 +53,7 @@ func TestBDPGenericCall(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			})
-			res, err := c.Call(context.Background(), "/sys/stdlib/reflect", []CallArgument{
+			res, err := c.Call(context.Background(), "/sys/packages/stdlib/reflect", []CallArgument{
 				{Name: "member-type", Value: json.RawMessage(`"operation"`)},
 				{Name: "limit", Value: "10"},
 			})
@@ -67,7 +67,7 @@ func TestBDPGenericCall(t *testing.T) {
 				t.Errorf("no outcome kept")
 			}
 			got := rec.at(t, 0)
-			if got.method != http.MethodPost || got.path != "/sys/stdlib/reflect/-/call" {
+			if got.method != http.MethodPost || got.path != "/sys/packages/stdlib/reflect/-/call" {
 				t.Errorf("sent %s %s", got.method, got.path)
 			}
 			var sent CallRequest

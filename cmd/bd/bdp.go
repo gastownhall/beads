@@ -1,0 +1,395 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+)
+
+// bd bdp: the BDP primitives, one command each, as the bdp CLI specifies
+// them (gastownhall/bdp docs/cli-design/bdp-cli.md). Each command sends only
+// its primitive on the wire, takes that primitive's flags, prints what the
+// service answers in the spec's output modes, and exits by the spec's exit
+// status table (bdp-cli.md §10). Nothing here knows bd's issue model: these
+// are the commands that work against any BDP scope, and they are the
+// baseline the package redesign maps bd's own commands onto.
+//
+// Only `list` is here so far; the rest of the primitive table (bdp-cli.md
+// §3) follows.
+
+// Exit statuses, bdp-cli.md §10. bdpExitLocal is a refusal that never
+// reached the scope, so it carries no Problem.
+const (
+	bdpExitNotSupported = 3
+	bdpExitClientError  = 4
+	bdpExitOther        = 5
+	bdpExitLocal        = 5
+)
+
+// bdpOutputModes are the --output-mode values bdp-cli.md §2 defines.
+var bdpOutputModes = []string{"json", "raw", "text"}
+
+var bdpCmd = &cobra.Command{
+	Use:     "bdp",
+	GroupID: "advanced",
+	Short:   "Experimental: the BDP primitives, one command each, against any BDP service",
+	Long: `Experimental: the BDP primitives, one command each, as the BDP CLI specifies
+them (bdp-cli.md in gastownhall/bdp). Each command sends only its primitive
+to the BDP service and prints the service's answer, so it works against any
+BDP scope, not only bd serve.
+
+The target is --scope <url> when given, otherwise the BDP service this
+workspace is connected to (bd connect <url> --protocol bdp).
+
+Output (--output-mode): json (pretty, the default), raw (compact JSON), or
+text (a table for a list). --json is raw.
+
+Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
+refused the request (a 4xx); 5 anything else, including a request bd refused
+before sending.`,
+	Annotations: map[string]string{skipStoreAnnotation: "1"},
+}
+
+var (
+	bdpScopeFlag      string
+	bdpOutputModeFlag string
+	bdpListWhere      string
+	bdpListLimit      int
+	bdpListCursor     string
+	bdpListInclude    []string
+	bdpListOmit       []string
+	bdpListExpand     []string
+	bdpListSelect     string
+)
+
+var bdpListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "list: the scope's current resources, one page at a time",
+	Long: `list: the scope's current resources (BDP list, GET /-/list), one page at a
+time. The answer is a page, {items, cursor, head}: items are the resources,
+and cursor, when present, resumes after this page (--cursor). Without
+--limit the service bounds the page by its own maxLimit.
+
+--where is a Filter, the flat conjunction of conditions list takes, as JSON.
+--include, --omit and --expand project each item (a selector). When the
+service advertises a selector on list, bd sends it; otherwise bd applies
+--include and --omit to the answer itself, and refuses --expand, which only
+the service can do.
+
+Examples:
+  bd bdp list
+  bd bdp list -n 20 --output-mode text
+  bd bdp list --where '[{"kind":"isType","type":"issue"}]'
+  bd bdp list --include /body/title
+  bd bdp list --scope https://example.com/bdp --cursor <cursor>`,
+	Args:          cobra.NoArgs,
+	SilenceUsage:  true,
+	SilenceErrors: true,
+	Annotations:   map[string]string{skipStoreAnnotation: "1"},
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		mode, err := bdpOutputMode(cmd)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
+		var params wire.ListParams
+		if strings.TrimSpace(bdpListWhere) != "" {
+			if !json.Valid([]byte(bdpListWhere)) || !strings.HasPrefix(strings.TrimSpace(bdpListWhere), "[") {
+				return bdpLocalError("--where: want a Filter, a JSON array of conditions")
+			}
+			params.Where = json.RawMessage(bdpListWhere)
+		}
+		if bdpListLimit < 0 {
+			return bdpLocalError("--limit: want a count of 0 or more")
+		}
+		params.Limit = bdpListLimit
+		params.After = bdpListCursor
+		sel, err := bdpSelector(bdpListSelect, bdpListInclude, bdpListOmit, bdpListExpand)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
+
+		conn, serverURL, err := dialBDPScope(bdpScopeFlag)
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		var local *bdpSelection
+		if sel != nil {
+			advertised, err := bdpListSelectorAdvertised(ctx, conn)
+			if err != nil {
+				return bdpLocalError("%v", err)
+			}
+			if advertised {
+				raw, _ := json.Marshal(sel)
+				params.Select = raw
+			} else {
+				if len(sel.Expand) > 0 {
+					return bdpLocalError("--expand: the BDP service at %s advertises no selector on list, and only the service can expand a reference", serverURL)
+				}
+				local = sel
+			}
+		}
+
+		res, err := conn.List(ctx, params)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
+		if res.Page == nil {
+			return bdpReportProblem(os.Stdout, mode, "list", serverURL, res.Status, res.Problem)
+		}
+		page := res.Page
+		if local != nil {
+			if page, err = local.projectPage(page); err != nil {
+				return bdpLocalError("projecting the answer: %v", err)
+			}
+		}
+		if err := bdpPrint(os.Stdout, mode, page, true); err != nil {
+			return bdpLocalError("printing the answer: %v", err)
+		}
+		return nil
+	},
+}
+
+func init() {
+	bdpCmd.PersistentFlags().StringVar(&bdpScopeFlag, "scope", "", "the BDP scope, by URL (default: the BDP service this workspace is connected to)")
+	bdpCmd.PersistentFlags().StringVar(&bdpOutputModeFlag, "output-mode", "json", "json (pretty), raw (compact) or text (shape-aware)")
+
+	bdpListCmd.Flags().StringVar(&bdpListWhere, "where", "", "a Filter as JSON: a list of conditions, all of which must hold")
+	bdpListCmd.Flags().IntVarP(&bdpListLimit, "limit", "n", 0, "cap the page at this many resources")
+	bdpListCmd.Flags().StringVar(&bdpListCursor, "cursor", "", "resume after this cursor, the one a previous page printed")
+	bdpListCmd.Flags().StringArrayVar(&bdpListInclude, "include", nil, "keep only this subtree of each item, a JSON Pointer (repeatable); id and type stay")
+	bdpListCmd.Flags().StringArrayVar(&bdpListOmit, "omit", nil, "drop this subtree of each item, a JSON Pointer (repeatable); id and type stay")
+	bdpListCmd.Flags().StringArrayVar(&bdpListExpand, "expand", nil, "inline this named reference (repeatable); needs the service's selector")
+	bdpListCmd.Flags().StringVar(&bdpListSelect, "select", "", `the whole selector as JSON, {"include":[...],"omit":[...],"expand":[...]}`)
+
+	bdpCmd.AddCommand(bdpListCmd)
+	rootCmd.AddCommand(bdpCmd)
+}
+
+// bdpOutputMode is the command's --output-mode, or raw under --json.
+func bdpOutputMode(cmd *cobra.Command) (string, error) {
+	mode := bdpOutputModeFlag
+	if jsonOutput && !cmd.Flags().Changed("output-mode") {
+		mode = "raw"
+	}
+	for _, m := range bdpOutputModes {
+		if mode == m {
+			return mode, nil
+		}
+	}
+	return "", fmt.Errorf("--output-mode %q: want one of %s", mode, strings.Join(bdpOutputModes, ", "))
+}
+
+// bdpLocalError reports a refusal that never reached the scope and exits
+// bdpExitLocal (bdp-cli.md §10: it has no Problem to print).
+func bdpLocalError(format string, args ...any) error {
+	fmt.Fprintf(os.Stderr, "Error: "+format+"\n", args...)
+	return &exitError{Code: bdpExitLocal}
+}
+
+// dialBDPScope dials the scope named by scope, or, when it is "", the BDP
+// service this workspace is connected to. It returns the connection and the
+// scope's URL as messages name it.
+func dialBDPScope(scope string) (*httpclient.Conn, string, error) {
+	var target httpclient.Target
+	if scope != "" {
+		u, err := url.Parse(scope)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, "", bdpLocalError("--scope %q: want the scope's http(s) URL", scope)
+		}
+		target.BaseURL = u
+	} else {
+		beadsDir := resolveInitBeadsDir()
+		if beadsDir == "" {
+			return nil, "", bdpLocalError("no --scope, and no workspace to read a connection from (set BEADS_DIR, or run from inside a workspace)")
+		}
+		t, err := httpclient.LoadTarget(beadsDir)
+		if errors.Is(err, httpclient.ErrNotConnected) {
+			return nil, "", bdpLocalError("no --scope, and %s is not connected to a service (run 'bd connect <url> --protocol bdp')", beadsDir)
+		}
+		if err != nil {
+			return nil, "", bdpLocalError("reading %s: %v", httpclient.TargetFileName, err)
+		}
+		if t.Protocol != string(wire.ProtocolBDP) {
+			return nil, "", bdpLocalError("no --scope, and %s is connected over v0, not BDP (reconnect with 'bd connect <url> --protocol bdp')", beadsDir)
+		}
+		target = t
+	}
+	// The primitives are BDP's own, not v0 operations: no project pin (a v0
+	// handshake check) applies, and they do not need bd's v0 operations.
+	target.Protocol = string(wire.ProtocolBDP)
+	target.ExpectProjectID = ""
+	target.V0NotOffered = false
+	conn, err := httpclient.Dial(target, httpclient.DialOptions{
+		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
+	})
+	if err != nil {
+		return nil, "", bdpLocalError("%v", err)
+	}
+	return conn, target.String(), nil
+}
+
+// bdpListSelectorAdvertised reports whether the service advertises a
+// selector on list (core.lumen#ListCaps `selector`). A service that does not
+// offer list at all says no here; the list request itself then gets the
+// service's own refusal.
+func bdpListSelectorAdvertised(ctx context.Context, conn *httpclient.Conn) (bool, error) {
+	core, err := conn.CoreCapabilities(ctx)
+	if err != nil {
+		return false, err
+	}
+	var caps struct {
+		Selector bool `json:"selector"`
+	}
+	if raw, ok := core["list"]; ok {
+		_ = json.Unmarshal(raw, &caps)
+	}
+	return caps.Selector, nil
+}
+
+// bdpReportProblem prints a refusal's Problem in the output mode and picks
+// the exit status by bdp-cli.md §10: 3 for capability-not-supported, 4 for
+// any other 4xx, 5 for the rest.
+func bdpReportProblem(w io.Writer, mode, primitive, serverURL string, status int, problem json.RawMessage) error {
+	if err := bdpPrint(w, mode, problem, false); err != nil {
+		// A Problem that is not JSON was wrapped by the client, so this is
+		// only a write failure.
+		return bdpLocalError("printing the answer: %v", err)
+	}
+	var p struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(problem, &p)
+	code := bdpExitOther
+	switch {
+	case p.Code == "capability-not-supported":
+		code = bdpExitNotSupported
+	case status >= 400 && status < 500:
+		code = bdpExitClientError
+	}
+	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s (%d%s)\n", serverURL, primitive, status, problemSummary(problem))
+	return &exitError{Code: code}
+}
+
+// bdpPrint writes v in the output mode: indented JSON, compact JSON, or for
+// text a table when v is a page and indented JSON otherwise.
+func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
+	var buf bytes.Buffer
+	switch {
+	case mode == "text" && isPage:
+		return bdpPrintPageTable(w, v)
+	case mode == "raw":
+		if err := json.Compact(&buf, v); err != nil {
+			return err
+		}
+	default:
+		if err := json.Indent(&buf, v, "", "  "); err != nil {
+			return err
+		}
+	}
+	buf.WriteByte('\n')
+	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+// bdpTableColumns are the body properties a text table shows after the id,
+// in order (bdp-cli.md §5.1: the title or name, status, priority). A column
+// no item fills is left out.
+var bdpTableColumns = []struct {
+	header string
+	keys   []string
+}{
+	{"TITLE", []string{"title", "name"}},
+	{"STATUS", []string{"status"}},
+	{"PRIORITY", []string{"priority"}},
+}
+
+// bdpPrintPageTable writes a page as a table, one row per item, then a line
+// saying how many items it holds and, when a cursor is present, how to read
+// the next page.
+func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
+	var page struct {
+		Items []struct {
+			ID struct {
+				ID string `json:"id"`
+			} `json:"id"`
+			Body map[string]any `json:"body"`
+		} `json:"items"`
+		Cursor string `json:"cursor"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return fmt.Errorf("the answer is not a page: %v", err)
+	}
+	cells := make([][]string, len(page.Items))
+	used := make([]bool, len(bdpTableColumns))
+	for i, it := range page.Items {
+		row := make([]string, len(bdpTableColumns))
+		for c, col := range bdpTableColumns {
+			for _, k := range col.keys {
+				if v, ok := it.Body[k]; ok && v != nil {
+					row[c] = bdpCell(v)
+					used[c] = true
+					break
+				}
+			}
+		}
+		cells[i] = row
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	header := []string{"ID"}
+	for c, col := range bdpTableColumns {
+		if used[c] {
+			header = append(header, col.header)
+		}
+	}
+	fmt.Fprintln(tw, strings.Join(header, "\t"))
+	for i, it := range page.Items {
+		row := []string{it.ID.ID}
+		for c := range bdpTableColumns {
+			if used[c] {
+				v := cells[i][c]
+				if v == "" {
+					v = "-"
+				}
+				row = append(row, v)
+			}
+		}
+		fmt.Fprintln(tw, strings.Join(row, "\t"))
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if page.Cursor != "" {
+		_, err := fmt.Fprintf(w, "\n(%d shown; more remain: --cursor %s)\n", len(page.Items), page.Cursor)
+		return err
+	}
+	_, err := fmt.Fprintf(w, "\n(%d shown)\n", len(page.Items))
+	return err
+}
+
+// bdpCell is a body value as one table cell: a string as it is, anything
+// else as compact JSON, cut to 60 runes.
+func bdpCell(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		b, _ := json.Marshal(v)
+		s = string(b)
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:59]) + "…"
+	}
+	return s
+}

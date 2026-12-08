@@ -11,7 +11,7 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
-// asbuiltFixture is a recorded stdlib/reflect answer (memberType
+// asbuiltFixture is a recorded sys/packages/stdlib/reflect answer (memberType
 // operation, no authority) from a bdp serve fronting a bd serve (rust:v0):
 // stdlib's reflect itself plus bd's 45 v0 operations, as bare PackageMember
 // bodies.
@@ -100,7 +100,7 @@ func TestAsbuiltTreeShape(t *testing.T) {
 		for _, k := range c.Commands() {
 			if len(k.Commands()) == 0 {
 				leaves++
-				shown := "v0/" + strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/asbuilt/")
+				shown := wire.AsbuiltCallPrefix + strings.TrimPrefix(strings.ReplaceAll(k.CommandPath(), " ", "/"), "bd/asbuilt/")
 				if k.Short != shown {
 					t.Errorf("leaf %q says it calls %q", k.CommandPath(), k.Short)
 				}
@@ -121,12 +121,12 @@ func TestAsbuiltLeafMapping(t *testing.T) {
 		op   string
 		want string
 	}{
-		{"positional", []string{"getIssue", "xx-foo"}, "v0/getIssue", `[{"name":"id","value":"xx-foo"}]`},
-		{"required as a flag", []string{"getIssue", "--id", "xx-foo", "--brief_deps", "true"}, "v0/getIssue",
+		{"positional", []string{"getIssue", "xx-foo"}, "sys/packages/asbuilt/getIssue", `[{"name":"id","value":"xx-foo"}]`},
+		{"required as a flag", []string{"getIssue", "--id", "xx-foo", "--brief_deps", "true"}, "sys/packages/asbuilt/getIssue",
 			`[{"name":"id","value":"xx-foo"},{"name":"brief_deps","value":"true"}]`},
-		{"array param repeats", []string{"listIssues", "--status", "open", "--status", "closed", "--limit", "5"}, "v0/listIssues",
+		{"array param repeats", []string{"listIssues", "--status", "open", "--status", "closed", "--limit", "5"}, "sys/packages/asbuilt/listIssues",
 			`[{"name":"status","value":["open","closed"]},{"name":"limit","value":"5"}]`},
-		{"no params", []string{"health"}, "v0/health", `null`},
+		{"no params", []string{"health"}, "sys/packages/asbuilt/health", `null`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestAsbuiltHelp(t *testing.T) {
 	out, _ = runAsbuilt(t, root, "getIssue", "--help")
 	for _, want := range []string{
 		"bd asbuilt getIssue <id>",
-		"Calls v0/getIssue",
+		"Calls sys/packages/asbuilt/getIssue",
 		"Effects: safe",
 		"id  json-type {}, required",
 		"include_comments  json-type {}",
@@ -198,13 +198,13 @@ func TestAsbuiltHelp(t *testing.T) {
 
 	stdlib, stdlibCalls := bindingTree(t, "stdlib")
 	out, _ = runAsbuilt(t, stdlib, "reflect", "--help")
-	if !strings.Contains(out, `memberType  one of literal "type" | literal "operation" | literal "channel"`) || !strings.Contains(out, "Effects: pure, safe") || !strings.Contains(out, "Calls stdlib/reflect") {
+	if !strings.Contains(out, `memberType  one of literal "type" | literal "operation" | literal "channel"`) || !strings.Contains(out, "Effects: pure, safe") || !strings.Contains(out, "Calls sys/packages/stdlib/reflect") {
 		t.Errorf("stdlib reflect --help:\n%s", out)
 	}
 	// A fresh tree, as each bd invocation builds: cobra keeps --help set on
 	// a tree that has already run.
 	stdlib, stdlibCalls = bindingTree(t, "stdlib")
-	if _, err := runAsbuilt(t, stdlib, "reflect", "--memberType", "operation"); err != nil || len(*stdlibCalls) != 1 || (*stdlibCalls)[0].op != "stdlib/reflect" {
+	if _, err := runAsbuilt(t, stdlib, "reflect", "--memberType", "operation"); err != nil || len(*stdlibCalls) != 1 || (*stdlibCalls)[0].op != "sys/packages/stdlib/reflect" {
 		t.Errorf("stdlib reflect ran %v, calls %+v", err, *stdlibCalls)
 	}
 
@@ -258,7 +258,7 @@ func TestAsbuiltTreeEdgeCases(t *testing.T) {
 
 func TestBindingTable(t *testing.T) {
 	asbuilt, ok := bindingNamed("asbuilt")
-	if !ok || asbuilt.CallPrefix != "v0/" || !strings.HasSuffix(asbuilt.Authority, "/openapi.v0.yaml") {
+	if !ok || asbuilt.CallPrefix != "sys/packages/asbuilt/" || !strings.HasSuffix(asbuilt.Authority, "/openapi.v0.yaml") {
 		t.Errorf("asbuilt binding = %+v", asbuilt)
 	}
 	stdlib, ok := bindingNamed("stdlib")

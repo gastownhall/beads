@@ -79,8 +79,8 @@ func TestAsbuiltRefArgumentsAreParsedBeforeDispatch(t *testing.T) {
 				t.Fatalf("%d calls", len(*calls))
 			}
 			got, _ := json.Marshal((*calls)[0].args)
-			if (*calls)[0].op != "stdlib/pin" || string(got) != tc.want {
-				t.Errorf("called %s %s; want stdlib/pin %s", (*calls)[0].op, got, tc.want)
+			if (*calls)[0].op != "sys/packages/stdlib/pin" || string(got) != tc.want {
+				t.Errorf("called %s %s; want sys/packages/stdlib/pin %s", (*calls)[0].op, got, tc.want)
 			}
 		})
 	}

@@ -118,6 +118,9 @@ type EventStream struct {
 	// ChangeEvent (or, on `truncated`, a Core Problem) carrying the v0 record
 	// (or problem) in its `v0` member, which Next hands back.
 	bdp bool
+	// raw keeps each event's data as the service sent it (Pull), never
+	// unwrapping a `v0` member.
+	raw bool
 }
 
 // WatchEvents opens the journal stream from since, in ONE connect.
@@ -194,19 +197,26 @@ func (c *Client) streamClient() *http.Client {
 // dialStream performs one connect and returns either a live stream or the typed
 // error the server answered with before the stream opened.
 func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*EventStream, error) {
+	return c.dialStreamAs(ctx, hc, u, OpWatchEvents, false)
+}
+
+// dialStreamAs is dialStream for op. A raw stream hands back each event's
+// data as the service sent it; otherwise a BDP changefeed event is unwrapped
+// to the v0 record it carries.
+func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, op string, raw bool) (*EventStream, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("%s: %w", OpWatchEvents, err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	bdp := c.protocol == ProtocolBDP
 	if bdp {
 		req.Header.Set("format", "sse")
 	}
-	if err := c.stampRequest(streamCtx, OpWatchEvents, req); err != nil {
+	if err := c.stampRequest(streamCtx, op, req); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -216,16 +226,16 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
-		if de := dialFailure(OpWatchEvents, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
-			return nil, &ConnectError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), Err: de}
+		if de := dialFailure(op, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
+			return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: de}
 		}
-		return nil, &ConnectError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), Err: err}
+		return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: err}
 	}
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, redirectRefused(OpWatchEvents, c.base.Redacted(), resp)
+		return nil, redirectRefused(op, c.base.Redacted(), resp)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -241,7 +251,11 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 			res := problemResponse(&response{status: status, header: resp.Header, body: raw}, raw)
 			status, raw = res.status, res.body
 		}
-		prob := mapProblem(c.target(Request{Op: OpWatchEvents}), status, resp.Header, raw, c.maxRetry)
+		// The literal names watchEvents, the one v0 operation this dials, so
+		// the v0 wire census can attribute it; a BDP pull relabels it.
+		target := Request{Op: OpWatchEvents}
+		target.Op = op
+		prob := mapProblem(c.target(target), status, resp.Header, raw, c.maxRetry)
 		if resp.StatusCode == http.StatusUnauthorized {
 			prob.CredentialSource = credentialSource(c.creds)
 		}
@@ -255,11 +269,11 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 	if !isEventStream(resp.Header.Get("Content-Type")) {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, &NotEventStreamError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
+		return nil, &NotEventStreamError{Op: op, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
 	}
 
 	return &EventStream{
-		op:        OpWatchEvents,
+		op:        op,
 		serverURL: c.base.Redacted(),
 		body:      resp.Body,
 		reader:    bufio.NewReader(resp.Body),
@@ -267,6 +281,7 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 		parentCtx: ctx,
 		cancel:    cancel,
 		bdp:       bdp,
+		raw:       raw,
 	}, nil
 }
 
@@ -323,7 +338,7 @@ func (s *EventStream) Next() (StreamEvent, error) {
 				continue
 			}
 			data := ev.data
-			if s.bdp {
+			if s.bdp && !s.raw {
 				data = v0Member(data)
 			}
 			return StreamEvent{Seq: ev.seq, Name: ev.name, Data: data, Retry: s.retry}, nil

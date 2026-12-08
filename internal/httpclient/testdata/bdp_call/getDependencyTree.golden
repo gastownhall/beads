@@ -1,12 +1,12 @@
 === call 1 of 2: getContext
-POST /v0/getContext/-/call
+POST /sys/packages/asbuilt/getContext/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"
 }
 
 === call 2 of 2: getDependencyTree
-POST /v0/getDependencyTree/-/call
+POST /sys/packages/asbuilt/getDependencyTree/-/call
 {
   "arguments": [
     {

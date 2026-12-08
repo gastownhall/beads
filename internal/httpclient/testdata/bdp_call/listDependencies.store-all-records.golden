@@ -1,5 +1,5 @@
 === call 1 of 3: listIssues
-POST /v0/listIssues/-/call
+POST /sys/packages/asbuilt/listIssues/-/call
 {
   "arguments": [
     {
@@ -31,14 +31,14 @@ POST /v0/listIssues/-/call
 }
 
 === call 2 of 3: getContext
-POST /v0/getContext/-/call
+POST /sys/packages/asbuilt/getContext/-/call
 {
   "arguments": [],
   "idempotencyKey": "golden-idempotency-key"
 }
 
 === call 3 of 3: listDependencies
-POST /v0/listDependencies/-/call
+POST /sys/packages/asbuilt/listDependencies/-/call
 {
   "arguments": [
     {
