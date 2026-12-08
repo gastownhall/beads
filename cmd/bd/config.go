@@ -1438,6 +1438,10 @@ var recognizedConfigKeys = map[string]bool{
 	// remember` (0 = off). Yaml-only for the same reason the prime caps are:
 	// it is read through viper, so a DB-backed write would never be seen.
 	"memories.budget-chars": true,
+	// Opt-in decline guard of `bd remember`: a Go regexp, and the sentence a
+	// declined write is answered with. Yaml-only for the same reason as the
+	// budget: both are read through viper.
+	"memories.decline-pattern": true, "memories.decline-reason": true,
 	// The events-journal family. All four are startup settings that land in
 	// config.yaml (config.YamlOnlyKeys), and every one of them is documented as
 	// a `bd config set` invocation — including the auto-prune opt-out, where an

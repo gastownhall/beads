@@ -189,6 +189,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd remember` can decline a note that matches a pattern the workspace
+  sets, and say why.** Two config keys beside `memories.budget-chars`, both
+  unset by default: `memories.decline-pattern` holds a Go regular expression
+  and `memories.decline-reason` holds one sentence. A note whose content
+  matches the pattern (case as written; an empty match does not count) is not
+  stored: the command prints the matched text and the sentence once on stderr
+  with any control characters spelled out, or as the usual error
+  envelope under `--json`, and exits nonzero. `--force` stores the note and
+  says what matched. `bd config set` refuses a pattern that does not compile,
+  and a pattern that reaches bd broken some other way refuses the write
+  rather than passing every note. Like the budget, this is a policy of the
+  `bd remember` command only: `bd config set` on a memory key, the HTTP API
+  and an import do not pass it. With the pattern unset nothing changes.
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same

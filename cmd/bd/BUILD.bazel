@@ -1066,6 +1066,7 @@ go_test(
         "max_rows_test.go",
         "memory_bare_key_test.go",
         "memory_budget_pure_test.go",
+        "memory_decline_pure_test.go",
         "memory_embedded_test.go",
         "memory_proxied_integration_test.go",
         "memory_pure_test.go",

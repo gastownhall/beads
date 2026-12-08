@@ -6352,12 +6352,18 @@ bd remember
     | injected, formatting included, so a budget equal to that cap does not
     | guarantee prime injects every memory; set the budget below it for that.
     |
+    | Decline pattern (opt-in, off by default): set the memories.decline-pattern
+    | config key to a Go regular expression, and optionally memories.decline-reason
+    | to one sentence. A note whose content matches the pattern is refused with the
+    | matched text and that sentence, and --force overrides. The match is on the
+    | content only, with case as written. With the pattern unset nothing changes.
+    |
     | Examples:
     |   bd remember "always run tests with -race flag"
     |   bd remember "Dolt phantom DBs hide in three places" --key dolt-phantoms
     |   bd remember "auth module uses JWT not sessions" --key auth-jwt
     |   bd remember dolt-phantoms        # bare existing key: reads it (= bd recall)
-  flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
+  flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget or the note matches memories.decline-pattern (no effect when neither is set)"
   flag --key type=string default="" usage="Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
 
 bd rename
