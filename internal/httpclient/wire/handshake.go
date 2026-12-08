@@ -208,6 +208,16 @@ const CapListFilters = "issues.list.filters"
 // server that would answer `unknown_parameter`.
 const CapBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapBlockingIsBlockedColumn is the behavior capability announcing that
+// listBlockingAnnotations honors `is_blocked_column`
+// (issueops.BlockingRequest.IsBlockedColumn: each is_blocked is the stored
+// column, not the external-dependency policy's flag), spelled exactly as
+// httpapi's CapDependenciesBlockingIsBlockedColumn. The annotator refuses a
+// request asking for the column LOCALLY, naming this token, when the server
+// does not advertise it: an older server answers `unknown_parameter`, and
+// dropping the member would pass the policy flag off as the column.
+const CapBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapArrivalSeq is the behavior capability announcing `arrival_seq` on every
 // Issue-shaped response (types.Issue.ArrivalSeq), spelled exactly as httpapi's
 // CapIssuesArrivalSeq. It is build-level: whether rows are actually being
@@ -523,6 +533,7 @@ var behaviorCapabilities = []string{
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
 	CapArrivalSeq, CapDeleteContainmentCascade,
 	CapIssuesUpdateClosedBySession,
+	CapBlockingIsBlockedColumn,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

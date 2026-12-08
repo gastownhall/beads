@@ -6312,6 +6312,15 @@
     },
     {
       "schema": "param:listBlockingAnnotations",
+      "member": "query:is_blocked_column",
+      "type": "boolean",
+      "required": false,
+      "style": "form",
+      "explode": true,
+      "default": "false"
+    },
+    {
+      "schema": "param:listBlockingAnnotations",
       "member": "query:issue_id",
       "type": "array",
       "required": true,

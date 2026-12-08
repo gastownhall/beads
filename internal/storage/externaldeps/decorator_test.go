@@ -1283,3 +1283,37 @@ func TestBlockingAnnotatorAddsNoFlagUnasked(t *testing.T) {
 		t.Fatalf("AnnotateBlocking is_blocked = %v, want %v", got, want)
 	}
 }
+
+// TestBlockingAnnotatorColumnSkipsThePolicyFlag: a request for the stored
+// column (IsBlockedColumn) keeps the backend's own flag, which has no external
+// term, where the policy flag would call an unsatisfied external ref
+// blocked; blocked_by stays the policy decoration either way. This is the
+// store arm `bd serve` answers dependencies.blocking.isBlockedColumn from.
+func TestBlockingAnnotatorColumnSkipsThePolicyFlag(t *testing.T) {
+	a := issue("be-a")
+	raw := &fakeStore{ready: []*types.Issue{a}, deps: map[string][]*types.Dependency{
+		a.ID: {externalDep(a.ID, "external:remote:payments", types.DepBlocks)},
+	}}
+	annotator, err := testStore(raw, &fakeStore{}, true).BlockingAnnotator()
+	if err != nil {
+		t.Fatalf("BlockingAnnotator: %v", err)
+	}
+
+	policy, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{a.ID}, IncludeIsBlocked: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking: %v", err)
+	}
+	if got, want := blockedFlags(policy), map[string]string{a.ID: "true"}; !maps.Equal(got, want) {
+		t.Fatalf("policy is_blocked = %v, want %v", got, want)
+	}
+	column, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{a.ID}, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	if got, want := blockedFlags(column), map[string]string{a.ID: "false"}; !maps.Equal(got, want) {
+		t.Errorf("column is_blocked = %v, want %v", got, want)
+	}
+	if len(column.Items) != 1 || !slices.Contains(column.Items[0].BlockedBy, "external:remote:payments") {
+		t.Errorf("column answer blocked_by = %+v, want the policy's external ref kept", column.Items)
+	}
+}

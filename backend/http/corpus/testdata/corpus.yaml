@@ -442,7 +442,7 @@ shapes:
     args: [blocked, --flags, --raw, --json]
     stdin: "e2e-mol\ne2e-mol.1\ne2e-mol.2\ne2e-no-such-row\n"
     compare: json
-    pending: {slice: "SRV-1", reason: "bd blocked --flags reads listBlockingAnnotations is_blocked behind dependencies.blocking.isBlocked, which the reference server does not advertise, so the client refuses at its capability preflight (pinned passing against the current server by backend/http TestE2E_BlockedFlagsOverHTTP); remove the mark when reference_server.json is upgraded"}
+    pending: {slice: "SRV-1", reason: "the reference server advertises policy.external_dependencies, so its is_blocked is the policy flag and --raw asks for the stored column with is_blocked_column behind dependencies.blocking.isBlockedColumn, which the reference profile (bd 1.3.0) predates, so the client refuses before the annotation read (pinned passing against the current server by TestServedCorpusCurrentCapabilityTranscripts and backend/http TestE2E_BlockedFlagsOverHTTP); remove the mark when reference_server.json is upgraded"}
   - id: gc-blocked-parent
     source: bd blocked --parent (the molecule-scoped blocked listing)
     args: [blocked, --json, --parent, e2e-mol]

@@ -21,8 +21,9 @@ import (
 // client change on the current path (fix D7's "always claimIssue plus a
 // read-back") leaves every reference transcript as it was. These catch it,
 // together with the request paths the native fixes are recorded as changing
-// over bd connect: update --claim (D7), ready and list text (D1, D2) and
-// close --claim-next (B10).
+// over bd connect: update --claim (D7), ready and list text (D1, D2),
+// close --claim-next (B10) and blocked --flags --raw against a server that
+// applies the external-dependency policy (is_blocked_column).
 var currentCapabilityShapes = []string{
 	"gc-update-claim",
 	"gc-update-claim-actor",
@@ -35,6 +36,7 @@ var currentCapabilityShapes = []string{
 	"mc-list-plain",
 	"gc-close-claim-next",
 	"mc-update-meta-status-closed",
+	"gc-blocked-flags-raw",
 }
 
 // currentCapabilityChecks are per-shape assertions on top of the transcript,
