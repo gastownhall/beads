@@ -1657,7 +1657,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a narrow `COLUMNS` read the server's row without `sql-server`, took the
   PID as reused, removed both state files and started a second server, which
   then failed on the database lock. bd now asks `ps` for unlimited width
-  (`-ww`). macOS `ps` was not affected. (#8663, PR #8668 by kyoto-bonsai)
+  (`-ww`). macOS `ps` was not affected. (#8663, from #8668 by @kyoto-bonsai)
 
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
