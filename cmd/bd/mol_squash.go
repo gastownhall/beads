@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -480,7 +482,8 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 		case errors.As(err, &unsupported):
 			fmt.Fprintf(os.Stderr, "Note: %s is closed but stays a wisp: this server cannot move it off the wisp plane, so wisp cleanup may reclaim it\n", root.ID)
 		case err != nil:
-			return nil, fmt.Errorf("%s and root %s closed, but moving the root off the wisp plane failed (bd promote %s): %w", done, root.ID, root.ID, err)
+			arg, note := remedy.CommandArg(runtime.GOOS, root.ID, "<id>")
+			return nil, fmt.Errorf("%s and root %s closed, but moving the root off the wisp plane failed (bd promote %s%s): %w", done, root.ID, arg, note, err)
 		}
 	}
 	return result, nil
