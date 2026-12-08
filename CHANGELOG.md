@@ -122,6 +122,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that does not resolve is still counted without changing the exit code, as
   before.
 
+- **`bd update -s closed` records the session on an http workspace.**
+  Against a `bd serve` backend the update closed the issue but dropped
+  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
+  patch had no member for it; an embedded or Dolt-server workspace recorded
+  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
+  `patch`, advertised by the new behavior capability
+  `issues.update.closedBySession`, and bd sends it only to a server that
+  advertises that capability. Against an older server (including bd 1.4.0
+  serves) the update still closes and still prints the notice; it never
+  sends the member such a server would refuse. `bd close` already recorded
+  the session over http and is unchanged.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the

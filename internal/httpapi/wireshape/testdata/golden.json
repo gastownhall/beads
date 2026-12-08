@@ -3373,6 +3373,12 @@
     },
     {
       "schema": "IssuePatchBody",
+      "member": "closed_by_session",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "IssuePatchBody",
       "member": "defer_until",
       "type": "string",
       "format": "date-time",

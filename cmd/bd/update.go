@@ -546,9 +546,26 @@ pointless).`,
 			// earlier transaction) silently erased concurrent writers' keys —
 			// both processes exited 0, one process's committed write vanished.
 			patch := basePatch
-			// S6d: a store whose wire cannot carry closed_by_session still
-			// closes; the session is attribution only (remote_backend.go).
-			if patch.ClosedBySession.Set && !storeCarriesCallerAttribution(issueStore) {
+			// S6d / OSS-4: a store whose wire cannot carry closed_by_session
+			// (an http server without issues.update.closedBySession) still
+			// closes; the session is attribution only (remote_backend.go). A
+			// server that advertises the token records it, as every local
+			// backend does.
+			carriesSession := true
+			if patch.ClosedBySession.Set {
+				served, probeErr := storage.ServesClosedBySessionPatch(ctx, issueStore)
+				if probeErr != nil {
+					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedMessage(probeErr))
+					recordFailure(id, fmt.Sprintf("updating issue: %v", probeErr))
+					closeIfUnmutated(result)
+					continue
+				}
+				// A session the wire's bounds refuse would turn the close
+				// into a 400; it is usually ambient, so it is omitted with
+				// the notice like an unadvertised member (sessionFitsWire).
+				carriesSession = served && (!sessionCrossesTheWire(issueStore) || sessionFitsWire(patch.ClosedBySession.Value))
+			}
+			if patch.ClosedBySession.Set && !carriesSession {
 				patch.ClosedBySession = issueops.Field[string]{}
 				if !warnedSessionOmitted {
 					warnedSessionOmitted = true

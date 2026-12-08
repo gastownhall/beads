@@ -350,6 +350,16 @@ const (
 	CapIssuesUpdateGates = "issues.update.gates"
 )
 
+// CapIssuesUpdateClosedBySession is the behavior capability announcing that
+// updateIssue's patch accepts `closed_by_session` (issueops.IssuePatch.
+// ClosedBySession, OSS-4), spelled exactly as httpapi's constant of the same
+// name. lifecycle.go sends it only to a server advertising it and refuses it
+// before the dial otherwise; `bd update` reads it first
+// (Store.ServesClosedBySessionPatch) and against an older server omits the
+// session with a stderr notice instead. issues:batchApply's patch does not
+// carry it under this token.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
+
 // CapIssuesCreateDefaultPriority is the behavior capability announcing that
 // the server stores the create default priority for an ABSENT `priority`
 // member on issues.create, issues.batchCreate and issues.batchApply create
@@ -512,6 +522,7 @@ var behaviorCapabilities = []string{
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
 	CapArrivalSeq, CapDeleteContainmentCascade,
+	CapIssuesUpdateClosedBySession,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

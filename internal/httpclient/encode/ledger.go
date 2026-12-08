@@ -747,7 +747,8 @@ func writeSideRows() []Row {
 		patchRow("SpecID", "a spec-id edit refuses", "neither IssuePatchBody nor ApplyPatchBody publishes spec_id"),
 		patchRow("Owner", "an owner edit refuses ON updateIssue",
 			"IssuePatchBody excludes owner — which the document itself calls an accident of order rather than a decision, since ApplyPatchBody DOES publish it and issues:batchApply's update item carries it"),
-		patchRow("ClosedBySession", "a closed-by-session edit refuses", "neither IssuePatchBody nor ApplyPatchBody publishes closed_by_session"),
+		patchRow("ClosedBySession", "a closed-by-session edit refuses ON issues:batchApply",
+			"ApplyPatchBody excludes closed_by_session, and no batch writer sends one. IssuePatchBody publishes it behind issues.update.closedBySession (OSS-4), and updateIssue's encoder carries it (refusing before the dial against a server without that token; `bd update --status closed` asks first and omits the session with a stderr notice instead)"),
 		patchRow("Persistence", "a persistence-mode edit refuses ON issues:batchApply",
 			"ApplyPatchBody excludes persistence: moving a row between planes mid-plan is a different act from writing its fields. IssuePatchBody publishes it behind issues.update.persistence, and updateIssue's encoder carries it (refusing before the dial against a server without that token)"),
 		{
