@@ -239,6 +239,55 @@ func TestWrapUOWProviderBlockedFlagAgreesWithReadyWork(t *testing.T) {
 	}
 }
 
+// TestWrapUOWProviderBlockedColumnPeelsThePolicy: bd serve's unit-of-work
+// arm answers dependencies.blocking.isBlockedColumn by reading the flag from
+// BENEATH the policy's DependencyUseCase (uow.BaseDependencyUseCase), so a
+// row whose only blocker is an unsatisfied external ref reads the stored
+// column's false there, while the policy flag reads true.
+func TestWrapUOWProviderBlockedColumnPeelsThePolicy(t *testing.T) {
+	blocked, free := issue("be-blocked"), issue("be-free")
+	const ghost = "be-ghost"
+	inner := &fakeUOW{
+		issues: &fakeIssueUseCase{ready: []*types.Issue{blocked, free}},
+		deps: &fakeDependencyUseCase{
+			external: map[string][]*types.Dependency{
+				blocked.ID: {externalDep(blocked.ID, "external:remote:payments", types.DepBlocks)},
+			},
+			isBlocked: map[string]bool{blocked.ID: false, free.ID: false},
+		},
+	}
+	provider := WrapUOWProvider(&fakeUOWProvider{uw: inner}, func(ProjectName) (string, bool) {
+		return "", false
+	}, nil)
+	uw, err := provider.NewUOW(t.Context())
+	if err != nil {
+		t.Fatalf("NewUOW: %v", err)
+	}
+	if base := uow.BaseDependencyUseCase(uw.DependencyUseCase()); base != domain.DependencyUseCase(inner.deps) {
+		t.Fatalf("BaseDependencyUseCase = %T, want the provider's own use case", base)
+	}
+
+	annotator, err := provider.(uow.BlockingAnnotatorSource).BlockingAnnotator()
+	if err != nil {
+		t.Fatalf("BlockingAnnotator: %v", err)
+	}
+	asked := []string{blocked.ID, free.ID, ghost}
+	policy, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: asked, IncludeIsBlocked: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking: %v", err)
+	}
+	if got, want := blockedFlags(policy), map[string]string{blocked.ID: "true", free.ID: "false", ghost: "absent"}; !maps.Equal(got, want) {
+		t.Errorf("policy is_blocked = %v, want %v", got, want)
+	}
+	column, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: asked, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	if got, want := blockedFlags(column), map[string]string{blocked.ID: "false", free.ID: "false", ghost: "absent"}; !maps.Equal(got, want) {
+		t.Errorf("column is_blocked = %v, want %v", got, want)
+	}
+}
+
 // TestWrapUOWProviderBlockedFlagResolvesOnlyTheAskedRefs: a client asks for
 // the served flag in chunks, so unlike Ready, which must resolve every
 // external ref in the workspace, IsBlockedBatch opens only the foreign
