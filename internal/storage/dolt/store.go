@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -44,6 +45,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/doltremote"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/gittraceenv"
@@ -2518,6 +2520,7 @@ func newServerMode(ctx context.Context, cfg *Config) (*DoltStore, error) {
 	if beadsDir == "" && cfg.Path != "" {
 		beadsDir = filepath.Dir(cfg.Path) // cfg.Path is .beads/dolt → parent is .beads/
 	}
+	warnIfManagedServerUnconfined(ctx, db, cfg, beadsDir, os.Stderr)
 
 	store := &DoltStore{
 		db:                     db,
@@ -3242,6 +3245,28 @@ func requireServerDoltVersion(ctx context.Context, q doltversion.RowQuerier, cfg
 		debug.Logf("dolt: could not determine the version of %s; not checking it against the required minimum %s: %v\n",
 			subject, doltversion.RequiredMin, remedy.PrintedError(err))
 	})
+}
+
+// warnIfManagedServerUnconfined warns on w, once per process, when the server
+// this open reached is the one bd manages for the workspace (the state-file
+// proof doltserver.ManagesLiveServerOnPort gives) and it does not confine SQL
+// file access: an older bd started it without secure_file_priv, and it keeps
+// running that way until it restarts. A server bd does not manage is its
+// operator's to configure, and is not checked. It never fails the open.
+func warnIfManagedServerUnconfined(ctx context.Context, db *sql.DB, cfg *Config, beadsDir string, w io.Writer) {
+	if beadsDir == "" || cfg.Gateway || cfg.ProxiedServer || cfg.ServerTLS || cfg.ServerSocket != "" ||
+		!configfile.BdRunsServerAt(cfg.ServerHost) {
+		return
+	}
+	serverDir := doltserver.ResolveServerDirForTarget(beadsDir)
+	if !doltserver.ManagesLiveServerOnPort(serverDir, cfg.ServerPort) {
+		return
+	}
+	mode := doltsecure.ServerMode
+	if doltserver.IsSharedServerModeForDir(beadsDir) {
+		mode = doltsecure.SharedServerMode
+	}
+	doltsecure.WarnIfUnconfined(ctx, db, w, mode, serverDir)
 }
 
 // openServerConnection connects to (and if needed creates) the target database
