@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/remedy"
 )
 
 // bd show <path id> (gastownhall/beads#8715). A positional selector holding
@@ -67,7 +69,10 @@ func unpinnedBDIDs(args []string) ([]string, error) {
 			return nil, fmt.Errorf("%v (an ID that contains %q is read with --id)", err, wire.RefRevisionSeparator)
 		}
 		if ref.Pinned() {
-			return nil, fmt.Errorf("%s pins revision %q, but bd IDs have no pinned reads: only a BDP path id (with \"/\") on a workspace connected over BDP takes @REV. Read the current revision with `bd show %s`, or use --id for an ID that contains %q", a, ref.Rev, ref.ID, wire.RefRevisionSeparator)
+			// The ID came from the command line, so it is pasted into the
+			// suggested command only as a word the shell reads back unchanged.
+			id, note := remedy.CommandArg(runtime.GOOS, ref.ID, "<id>")
+			return nil, fmt.Errorf("%s pins revision %q, but bd IDs have no pinned reads: only a BDP path id (with \"/\") on a workspace connected over BDP takes @REV. Read the current revision with 'bd show %s'%s, or use --id for an ID that contains %q", remedy.PrintedValue(a), ref.Rev, id, note, wire.RefRevisionSeparator)
 		}
 		out = append(out, ref.ID)
 	}
