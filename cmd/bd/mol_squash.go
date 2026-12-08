@@ -365,15 +365,16 @@ func squashRootCloseReason(children []*types.Issue, digestID string) string {
 //  2. close the digest with the reason a local squash stores on it (the create
 //     wire carries no close reason);
 //  3. delete the wisps in ONE forced, non-cascaded request, which the server
-//     applies all-or-nothing, as burnWispsRemote does;
+//     applies all-or-nothing, as burnWispsRemote does; when that request
+//     fails, one wisp is read back to learn whether it went through anyway;
 //  4. for a wisp root, close it, then
 //  5. promote it off the wisp plane, where the transactional path clears its
 //     ephemeral flag.
 //
 // The steps are separate requests, so this is not atomic. It is RETRY-SAFE:
-// a failure at step 2 or 3 deletes the digest step 1 created (and reports
-// both errors if that fails too), so the molecule is as it was and the squash
-// can simply run again. A failure at step 4 or 5 comes after the wisps are
+// a failure at step 2, or at step 3 with the wisps still there, deletes the
+// digest step 1 created (and reports both errors if that fails too), so the
+// molecule is as it was and the squash can simply run again. A failure at step 4 or 5 comes after the wisps are
 // gone; the error says what has already happened, and running the squash
 // again would find no wisps to squash.
 //
@@ -405,6 +406,12 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 		preview := wispDelete
 		preview.DryRun = true
 		if _, err := deleter.Delete(opsCtx, preview); err != nil {
+			var unsupported *issueops.ErrUnsupported
+			if errors.As(err, &unsupported) {
+				// A server can leave deletion off (Beads Cloud does by
+				// default); the digest alone needs no delete.
+				return nil, fmt.Errorf("cannot delete the wisps, nothing was written (use --keep-children to squash without deleting them): %w", err)
+			}
 			return nil, fmt.Errorf("cannot delete the wisps, nothing was written: %w", err)
 		}
 	}
@@ -449,7 +456,21 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 
 	if deleteWisps {
 		if _, err := deleter.Delete(opsCtx, wispDelete); err != nil {
-			return nil, undo(fmt.Errorf("failed to delete wisps: %w", err))
+			// The failure may say nothing about the outcome (a timeout or a
+			// reset after the server committed). The delete is all-or-nothing,
+			// so one wisp tells which: still there, the delete did not happen
+			// and the digest is undone; gone, it did, and the squash goes on.
+			// Undoing on a delete that went through would lose the digest
+			// with the wisps.
+			_, getErr := s.GetIssue(ctx, childIDs[0])
+			switch {
+			case getErr == nil:
+				return nil, undo(fmt.Errorf("failed to delete wisps: %w", err))
+			case errors.Is(getErr, issueops.ErrNotFound):
+				// Deleted after all; carry on.
+			default:
+				return nil, fmt.Errorf("deleting the wisps failed with an unknown outcome (%w), and checking %s failed too (%v); digest %s was kept: if the wisps still exist, delete it before squashing again", err, childIDs[0], getErr, digestID)
+			}
 		}
 		result.DeletedCount = len(childIDs)
 	}

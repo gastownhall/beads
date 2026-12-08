@@ -26,6 +26,8 @@ type squashRemoteStore struct {
 	live    map[string]bool
 	minted  int
 	digests []string
+	gets    []string
+	getErr  error
 }
 
 func (*squashRemoteStore) IsRemoteBackendStore() bool { return true }
@@ -33,6 +35,18 @@ func (*squashRemoteStore) IsRemoteBackendStore() bool { return true }
 func (s *squashRemoteStore) RunInTransaction(context.Context, string, func(storage.Transaction) error) error {
 	s.transactions++
 	return &storage.ErrUnsupported{Op: "RunInTransaction", Backend: "http"}
+}
+
+// getErr answers GetIssue instead of the rows when set.
+func (s *squashRemoteStore) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	s.gets = append(s.gets, id)
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	if !s.live[id] {
+		return nil, fmt.Errorf("%w: issue %s", issueops.ErrNotFound, id)
+	}
+	return &types.Issue{ID: id}, nil
 }
 
 func (s *squashRemoteStore) IssueLifecycle() (issueops.Lifecycle, error) { return s.lifecycle, nil }
@@ -43,6 +57,9 @@ type squashRecordingDeleter struct {
 	requests []issueops.DeleteRequest
 	// fail answers a request with an error; nil lets it through.
 	fail func(issueops.DeleteRequest) error
+	// failAfter answers a request with an error AFTER applying it: a
+	// timeout or reset once the server has committed.
+	failAfter func(issueops.DeleteRequest) error
 }
 
 func (d *squashRecordingDeleter) Delete(_ context.Context, req issueops.DeleteRequest) (issueops.DeleteResult, error) {
@@ -60,6 +77,11 @@ func (d *squashRecordingDeleter) Delete(_ context.Context, req issueops.DeleteRe
 	if !req.DryRun {
 		for _, id := range req.IDs {
 			delete(d.store.live, id)
+		}
+	}
+	if d.failAfter != nil {
+		if err := d.failAfter(req); err != nil {
+			return issueops.DeleteResult{}, err
 		}
 	}
 	return issueops.DeleteResult{Deleted: len(req.IDs), DeletedIDs: slices.Clone(req.IDs)}, nil
@@ -363,5 +385,78 @@ func TestSquashMoleculeRemoteLateFailureSaysWhatHappened(t *testing.T) {
 				t.Errorf("digests = %v, want the one kept", got)
 			}
 		})
+	}
+}
+
+func isWispDelete(req issueops.DeleteRequest) bool {
+	return !req.DryRun && slices.Contains(req.IDs, "bd-wm.1")
+}
+
+// TestSquashMoleculeRemoteDeleteCommittedDespiteError: the wisp delete went
+// through but its answer was lost (504, timeout, reset). The squash must not
+// undo the digest — that left neither wisps nor digest, said "the molecule
+// is unchanged", and kept the root an open wisp. It reads a wisp back, finds
+// it gone, keeps the digest and completes the root.
+func TestSquashMoleculeRemoteDeleteCommittedDespiteError(t *testing.T) {
+	s := newSquashRemoteStore()
+	s.deleter.failAfter = func(req issueops.DeleteRequest) error {
+		if isWispDelete(req) {
+			return errors.New("504 gateway timeout")
+		}
+		return nil
+	}
+	root, children := squashFixture()
+	result, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+	if err != nil {
+		t.Fatalf("squash error = %v, want the squash to complete", err)
+	}
+	if got := s.liveDigests(); !slices.Equal(got, []string{"bd-digest-1"}) {
+		t.Errorf("digests = %v, want the one digest kept", got)
+	}
+	if !slices.Contains(s.lifecycle.calls, "close bd-wm") || !slices.Contains(s.lifecycle.calls, "update bd-wm") {
+		t.Errorf("root not completed: calls=%v", s.lifecycle.calls)
+	}
+	if result.DeletedCount != 2 || !result.WispSquash {
+		t.Errorf("result = %+v", result)
+	}
+}
+
+// TestSquashMoleculeRemoteDeleteOutcomeUnknown: the delete failed and the
+// read-back fails too, so nobody knows whether the wisps are gone. The
+// digest is kept and the error says the outcome is unknown and names it.
+func TestSquashMoleculeRemoteDeleteOutcomeUnknown(t *testing.T) {
+	s := newSquashRemoteStore()
+	s.deleter.failAfter = func(req issueops.DeleteRequest) error {
+		if isWispDelete(req) {
+			s.getErr = errors.New("connection reset")
+			return errors.New("504 gateway timeout")
+		}
+		return nil
+	}
+	root, children := squashFixture()
+	_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+	if err == nil || !strings.Contains(err.Error(), "unknown outcome") || !strings.Contains(err.Error(), "bd-digest-1") {
+		t.Fatalf("squash error = %v, want an unknown outcome naming the digest", err)
+	}
+	if got := s.liveDigests(); !slices.Equal(got, []string{"bd-digest-1"}) {
+		t.Errorf("digests = %v, want the digest kept", got)
+	}
+	if slices.Contains(s.lifecycle.calls, "close bd-wm") {
+		t.Errorf("root closed on an unknown outcome: calls=%v", s.lifecycle.calls)
+	}
+}
+
+// TestSquashMoleculeRemoteNoDeleteCapabilityHintsKeepChildren: a server
+// with deletion off (Beads Cloud's default) refuses the preview; the error
+// points at --keep-children.
+func TestSquashMoleculeRemoteNoDeleteCapabilityHintsKeepChildren(t *testing.T) {
+	s := newSquashRemoteStore()
+	s.deleter.fail = func(issueops.DeleteRequest) error {
+		return &issueops.ErrUnsupported{Op: "deleteIssues", Backend: "http", Capability: "issues.delete"}
+	}
+	root, children := squashFixture()
+	_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+	if err == nil || !strings.Contains(err.Error(), "--keep-children") {
+		t.Fatalf("squash error = %v, want a --keep-children hint", err)
 	}
 }

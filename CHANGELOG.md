@@ -1647,7 +1647,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
   stored proto missed variables used only in step text. On a remote backend
   the loader now reads every member below the root in full (one read per
-  member). A real `bd mol pour`, `bd mol bond` and `bd mol cook --persist`
+  member). A real `bd mol pour`, `bd mol bond` and `bd cook --persist`
   are still refused over HTTP, because they need a client-side transaction.
 
   `bd mol squash` also no longer needs a client-side transaction there. It
@@ -1658,7 +1658,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are separate requests, so a remote squash is not atomic, but it is
   retry-safe: a failure while closing the digest or deleting the wisps
   deletes the digest again, and a later failure says what has already
-  happened. As with a remote burn, the server's delete rewrites references to
+  happened. A failed wisp delete is checked by reading a wisp back: if the
+  delete went through anyway (a timeout after the server committed), the
+  squash keeps the digest and goes on; if that cannot be told, it keeps the
+  digest and says the outcome is unknown. A server with deletion turned off
+  refuses before anything is written, and bd points at `--keep-children`. As with a remote burn, the server's delete rewrites references to
   the deleted wisps in the surviving beads linked to them (the root's
   description, durable dependents) to `[deleted:<id>]`; an embedded squash
   keeps the text. A server that does not advertise
