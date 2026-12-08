@@ -80,6 +80,9 @@ func stampPrincipal(body []byte, subject string) []byte {
 	if err := json.Unmarshal(body, &members); err != nil || members == nil {
 		return body
 	}
+	if servedProtocol() == wire.ProtocolBDP {
+		return stampCallPrincipal(members, body, subject)
+	}
 	stamped := false
 	for _, member := range []string{"actor", "author"} {
 		if _, ok := members[member]; ok {
@@ -91,6 +94,34 @@ func stampPrincipal(body []byte, subject string) []byte {
 	if !stamped {
 		return body
 	}
+	out, err := json.Marshal(members)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// stampCallPrincipal is stampPrincipal's policy for a BDP call: a v0 body's
+// members travel as the call's top-level arguments, so the principal
+// arguments ("actor", "author") are the ones set to subject.
+func stampCallPrincipal(members map[string]json.RawMessage, body []byte, subject string) []byte {
+	var args []map[string]json.RawMessage
+	if err := json.Unmarshal(members["arguments"], &args); err != nil {
+		return body
+	}
+	encoded, _ := json.Marshal(subject)
+	stamped := false
+	for _, arg := range args {
+		var name string
+		if json.Unmarshal(arg["name"], &name) == nil && (name == "actor" || name == "author") {
+			arg["value"] = encoded
+			stamped = true
+		}
+	}
+	if !stamped {
+		return body
+	}
+	members["arguments"], _ = json.Marshal(args)
 	out, err := json.Marshal(members)
 	if err != nil {
 		return body

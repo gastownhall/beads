@@ -172,7 +172,9 @@ func TestServedSourceGateDecisions(t *testing.T) {
 var (
 	servedStartupDB           = regexp.MustCompile(`(?m)\bevent=startup\b.*\bdb=(\S+)`)
 	servedStartupCapabilities = regexp.MustCompile(`(?m)\bevent=startup\b.*\bcapabilities=(\S+)`)
-	servedCreateRequestUOW    = regexp.MustCompile(`(?m)\bevent=request\b.*\bop=` +
+	// Over BDP the request line is the call's, op=bdpCall:v0/createIssue,
+	// carrying the operation's wait times (internal/httpapi/bdp_call.go).
+	servedCreateRequestUOW = regexp.MustCompile(`(?m)\bevent=request\b.*\bop=(?:bdpCall:v0/)?` +
 		regexp.QuoteMeta(httpapi.OpCreateIssue) + `\b.*\buow_ms=([0-9.]+)`)
 )
 
