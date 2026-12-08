@@ -1608,6 +1608,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd setup claude --check`, `bd doctor` and the `bd show` setup Tip
+  recognise a hand-written `bd prime --no-memories` hook** (with or without
+  `--hook-json`) as a bd prime hook, so a CLI-only project that keeps
+  memories out of its session-start text is no longer told to run
+  `bd setup claude`. Install and migration still touch only the four
+  bd-written variants. (#7894)
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
