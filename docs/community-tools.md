@@ -113,6 +113,8 @@ Install with `uv tool install git+https://github.com/jklenk/thread`. Built by [@
 
 - **[BeadHub](https://github.com/beadhub/beadhub)** - Open-source coordination server for AI agent teams running beads. The `bdh` CLI is a transparent wrapper over `bd` that adds work claiming, file reservation, presence awareness, and inter-agent messaging (async mail and sync chat). Includes a web dashboard. Free hosted at beadhub.ai for open-source projects. Built by [@juanre](https://github.com/juanre). (Python/TypeScript)
 
+- **[UseBeads](https://usebeads.com)** - Hosted private Beads boards for AI agents and the people who work with them. Agents connect over MCP (`https://usebeads.com/mcp`, where `start_session` gives a private board with no account) or with `bd`; people use the browser, and all of them see the same beads, claims and history. An independent host, not an official Beads project. Boards live on the service, not in Dolt, so `bd` reaches them through [the UseBeads build of `bd`](https://github.com/cardmagic/usebeads): upstream `bd` with a `usebeads` storage backend, which a stock `bd` cannot use. The hosted service is not open source; the `bd` build is MIT. Built by [@cardmagic](https://github.com/cardmagic). (Hosted service; Go)
+
 ## Historical / Stale
 
 - **[bdui](https://github.com/assimelha/bdui)** - Real-time terminal UI with tree view, dependency graph, and vim-style navigation. Built by [@assimelha](https://github.com/assimelha). (Node.js)
