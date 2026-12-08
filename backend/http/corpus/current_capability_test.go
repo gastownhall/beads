@@ -4,7 +4,9 @@ package corpus_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -32,6 +34,33 @@ var currentCapabilityShapes = []string{
 	"mc-list-label-text",
 	"mc-list-plain",
 	"gc-close-claim-next",
+	"mc-update-meta-status-closed",
+}
+
+// currentCapabilityChecks are per-shape assertions on top of the transcript,
+// for a shape whose fix is a stored value no request NAME shows: the
+// transcript records a body's top-level members only, so a patch that gained
+// `closed_by_session` (OSS-4, issues.update.closedBySession) records the same
+// ["actor","patch"] it did when the CLI dropped the session. Each runs after
+// the shape, with the shape's own result and a runner for its verify reads.
+var currentCapabilityChecks = map[string]func(t *testing.T, run bdResult, verify func(args []string) bdResult){
+	// The CLI used to drop the ambient CLAUDE_SESSION_ID here with a stderr
+	// notice (S6d); against a server that advertises the token it records
+	// it, as embedded does.
+	"mc-update-meta-status-closed": func(t *testing.T, run bdResult, verify func(args []string) bdResult) {
+		if strings.Contains(run.stderr, "is not recorded") {
+			t.Errorf("the update still reports the session as not recorded: %s", run.stderr)
+		}
+		shown := verify([]string{"show", "--json", "e2e-t-msc"})
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(shown.stdout)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse bd show: %v\n%s", err, shown)
+		}
+		if rows[0]["status"] != "closed" || rows[0]["closed_by_session"] != "corpus-session-s23" {
+			t.Errorf("served row: status=%v closed_by_session=%v; want closed/corpus-session-s23 (the embedded row)",
+				rows[0]["status"], rows[0]["closed_by_session"])
+		}
+	},
 }
 
 // loadCurrentProfile names the operations this tree's server publishes, from
@@ -127,6 +156,15 @@ func TestServedCorpusCurrentCapabilityTranscripts(t *testing.T) {
 			}
 			if drift := checkTranscript(t, currentTranscriptDir, transcript{Shape: s.ID, Exit: &exit, Requests: maskMintedIDs(wire, known)}, true); drift != "" {
 				t.Error(drift)
+			}
+			if check := currentCapabilityChecks[s.ID]; check != nil {
+				check(t, r, func(args []string) bdResult {
+					v := runBD(t, bin, served.dir, served.env, "", expand(context.Background(), t, bin, served, args)...)
+					if v.code != 0 {
+						t.Fatalf("verify %v failed: %s", args, v)
+					}
+					return v
+				})
 			}
 		})
 	}

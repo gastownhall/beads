@@ -3204,13 +3204,15 @@ paths:
         Nothing has asked for it.
 
 
-        `closed_by_session` and `close_reason` — written under first-close-wins
-        by `{id}:close`, which a patch write would bypass. A `status` that
-        crosses into the done category still answers to close POLICY here; it
-        does not acquire the close's semantics, and that includes its close
-        guards: a patch is never refused `issue_pinned` or `not_assignee`.
-        That is why `{id}:close` remains the operation to reach for when what
-        you mean is "close this".
+        `close_reason` — written under first-close-wins by `{id}:close`,
+        which a patch write would bypass. A `status` that crosses into the
+        done category still answers to close POLICY here; it does not acquire
+        the close's semantics, and that includes its close guards: a patch is
+        never refused `issue_pinned` or `not_assignee`. That is why
+        `{id}:close` remains the operation to reach for when what you mean is
+        "close this". (`closed_by_session` IS a patch member, behind
+        `issues.update.closedBySession`, and it is a plain write rather than
+        the close's first-close-wins one: see `IssuePatchBody`.)
 
 
         `created_at`, `created_by` — `POST /v0/beads/issues` withholds them for
@@ -9294,7 +9296,11 @@ components:
             `PATCH /v0/beads/issues/{id}`'s `patch` accepts
             `remove_label_prefixes` and an `issues:batchApply` update item's
             label patch accepts `remove_prefixes` (see `IssuePatchBody` and
-            `ApplyLabelPatch`), rather than a `400` naming the member unknown.
+            `ApplyLabelPatch`), rather than a `400` naming the member unknown,
+            and `issues.update.closedBySession`, which announces that
+            `PATCH /v0/beads/issues/{id}`'s `patch` accepts
+            `closed_by_session` (see `IssuePatchBody`) rather than a `400`
+            naming the member unknown.
             One behavior token is
             CONDITIONAL rather than build-level: `policy.external_dependencies`
             announces that this server's ready, blocked-listing, claim,
@@ -13539,6 +13545,23 @@ components:
             `issues.update.labelPrefixes`: a server that predates the member
             answers it with a `400` naming it unknown, so a client that does
             not see the token refuses the update before the dial.
+        closed_by_session:
+          type: string
+          maxLength: 255
+          description: >-
+            The working session that closed the issue, read back as the
+            issue's `closed_by_session` — what `bd update --status closed`
+            records from `--session` or the caller's ambient session. A PLAIN
+            write, as the direct route's update makes it: it is not
+            first-close-wins (that is `{id}:close`'s `session`) and it is not
+            restricted to a patch that also closes; bd itself sends it only
+            beside a `status` in the done category. Not nullable; the same
+            bounds as close's `session` (the column's width, no control
+            characters), and a value past them is a `400` naming this member.
+            Requires the behavior token `issues.update.closedBySession`: a
+            server that predates the member answers it with a `400` naming it
+            unknown, so a client that does not see the token must not send it
+            (bd omits the session and says so on stderr).
         estimated_minutes:
           type: integer
           nullable: true

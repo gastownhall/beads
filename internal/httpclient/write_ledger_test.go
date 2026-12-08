@@ -337,6 +337,12 @@ func writeShapes() []writeShape {
 				// W-IssuePatch.Persistence stays a refusal there — the Owner
 				// row's arrangement, the other way round.
 				"Persistence": member("persistence"),
+				// The closing session, carried since
+				// issues.update.closedBySession (OSS-4, `bd update --status
+				// closed` over http). Only this shape, Persistence's
+				// arrangement: ApplyPatchBody still excludes it, so
+				// W-IssuePatch.ClosedBySession stays a refusal on the batch.
+				"ClosedBySession": member("closed_by_session"),
 				// The gate members, behind issues.update.gates.
 				// They sat in the pending set while the
 				// wire published them under the W-IssuePatch.AwaitID and
