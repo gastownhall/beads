@@ -10,6 +10,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 )
 
@@ -75,5 +76,28 @@ func NewDoltServerUOWProvider(
 		return nil, fmt.Errorf("uow: get proxy endpoint: %w", err)
 	}
 
-	return openAndInitSchema(ctx, proxy.DataNetwork, ep, "", database, rootUser, rootPassword, "", teamServer, expectedProjectID, resolved, newProxyEndpointResolver(discover))
+	provider, err := openAndInitSchema(ctx, proxy.DataNetwork, ep, "", database, rootUser, rootPassword, "", teamServer, expectedProjectID, resolved, newProxyEndpointResolver(discover))
+	if err != nil {
+		return nil, err
+	}
+	// A backend an older bd's proxy child started runs without
+	// secure_file_priv until it stops: say so, once per process.
+	if backend == proxy.BackendLocalServer {
+		warnIfProxiedServerUnconfined(ctx, provider, absServerRootDir)
+	}
+	return provider, nil
+}
+
+// warnIfProxiedServerUnconfined writes doltsecure's warning to stderr when
+// the managed proxied server behind provider reports no secure_file_priv.
+func warnIfProxiedServerUnconfined(ctx context.Context, provider UnitOfWorkProvider, rootDir string) {
+	p, ok := provider.(*doltSQLProvider)
+	if !ok {
+		return
+	}
+	db, err := p.pool()
+	if err != nil {
+		return
+	}
+	doltsecure.WarnIfUnconfined(ctx, db, os.Stderr, doltsecure.ProxiedServerMode, rootDir)
 }

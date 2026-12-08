@@ -86,6 +86,7 @@ go_library(
         "//internal/configfile",
         "//internal/debug",
         "//internal/doltremote",
+        "//internal/doltsecure",
         "//internal/doltserver",
         "//internal/doltversion",
         "//internal/execenv",
