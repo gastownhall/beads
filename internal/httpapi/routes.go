@@ -195,6 +195,15 @@ const CapListIDs = "issues.list.ids"
 // token, against a server that does not advertise it.
 const CapDependenciesBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapDependenciesBlockingIsBlockedColumn is the behavior capability that
+// advertises GET /v0/beads/dependencies/blocking's `is_blocked_column`
+// parameter (blocking.go): issueops.BlockingRequest.IsBlockedColumn, which
+// makes each `is_blocked` the stored column itself rather than the
+// external-dependency policy's flag. It is what `bd blocked --flags --raw`
+// asks a server that advertises policy.external_dependencies; the client
+// refuses --raw there, before the read, when this token is absent.
+const CapDependenciesBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapIssuesArrivalSeq is the behavior capability announcing `arrival_seq` on
 // every Issue-shaped response: the commit-ordered create sequence storage
 // stamps on a wisp-plane row (types.Issue.ArrivalSeq) — the events-journal seq
@@ -1232,6 +1241,7 @@ var behaviorCapabilities = []string{
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapIssuesListFilters,
 	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 	CapIssuesUpdateClosedBySession,
+	CapDependenciesBlockingIsBlockedColumn,
 }
 
 // Capabilities lists what this build advertises in ContextResponse.capabilities:

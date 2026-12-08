@@ -45,7 +45,10 @@ var blockedFlagFilterFlags = []string{"parent", "label", "label-any", "exclude-l
 //
 // --raw answers the stored column itself, without the external-dependency
 // decoration (blockedFlagsAnnotator): exactly what reading is_blocked from
-// the issues and wisps tables returns.
+// the issues and wisps tables returns. Over HTTP against a server that
+// applies the policy it adds is_blocked_column, behind
+// dependencies.blocking.isBlockedColumn, and is refused before the read
+// against such a server without that token.
 func runBlockedFlags(cmd *cobra.Command, ctx context.Context, in io.Reader) error {
 	for _, name := range blockedFlagFilterFlags {
 		if cmd.Flags().Changed(name) {
@@ -133,35 +136,65 @@ func blockedFlagsAnnotator(ctx context.Context, raw bool) (issueops.BlockingAnno
 	if store == nil {
 		return nil, fmt.Errorf("no storage available")
 	}
-	base := storage.UnwrapStore(store)
-	if err := refuseRawFlagsFromAPolicyServer(ctx, base); err != nil {
-		return nil, err
-	}
-	return base.BlockingAnnotator()
+	return rawBlockedFlagsAnnotator(ctx, storage.UnwrapStore(store))
 }
 
-// refuseRawFlagsFromAPolicyServer refuses --raw against a served workspace
-// whose server applies the external-dependency policy itself
-// (policy.external_dependencies). That server's blocking annotation already
-// sets the flag for an unsatisfied external: blocker, the v0 wire has no
-// member that asks it for the bare column, and the decorated flag cannot be
-// turned back into the column on this side (a row that is externally blocked
-// may or may not also carry the stored flag). Answering anyway would be the
-// decorated flag spelled as the raw one. Against a server that does not apply
-// the policy, its annotation IS the column, and --raw is served.
-func refuseRawFlagsFromAPolicyServer(ctx context.Context, base storage.DoltStorage) error {
+// rawBlockedFlagsAnnotator is --raw's annotator on a direct route, over the
+// innermost store. A local store and a served one whose server does not apply
+// the external-dependency policy answer the column as their plain flag. A
+// server that applies the policy (policy.external_dependencies) answers the
+// policy's flag instead, so it is asked for the column itself
+// (issueops.BlockingRequest.IsBlockedColumn, the wire's is_blocked_column)
+// when it advertises dependencies.blocking.isBlockedColumn, and refused before
+// any read when it does not: the decorated flag cannot be turned back into the
+// column on this side (a row that is externally blocked may or may not also
+// carry the stored flag), and answering anyway would be the decorated flag
+// spelled as the raw one.
+func rawBlockedFlagsAnnotator(ctx context.Context, base storage.DoltStorage) (issueops.BlockingAnnotator, error) {
+	column, err := rawFlagsNeedTheColumn(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	annotator, err := base.BlockingAnnotator()
+	if err != nil || !column {
+		return annotator, err
+	}
+	return blockedColumnAnnotator{inner: annotator}, nil
+}
+
+// rawFlagsNeedTheColumn reports whether base's server applies the
+// external-dependency policy and so must be asked for the column, and refuses
+// --raw when it applies it and cannot be asked.
+func rawFlagsNeedTheColumn(ctx context.Context, base storage.DoltStorage) (bool, error) {
 	prober, ok := base.(storage.ExternalDependencyPolicyProber)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	enforced, err := prober.ServerEnforcesExternalDependencyPolicy(ctx)
-	if err != nil {
-		return err
+	if err != nil || !enforced {
+		return false, err
 	}
-	if enforced {
-		return fmt.Errorf("bd blocked --flags --raw is not served by this workspace's server: it applies the " +
-			"external-dependency policy (policy.external_dependencies) to the blocked flag it answers, and the v0 " +
-			"wire cannot ask it for the stored column; use bd blocked --flags (the policy-aware flag)")
+	served := false
+	if column, ok := base.(storage.BlockedColumnProber); ok {
+		if served, err = column.ServesBlockedColumn(ctx); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	if !served {
+		// The text up to "(policy.external_dependencies)" is pinned by the
+		// hosted /v0 conformance lane as this refusal's signature.
+		return false, fmt.Errorf("bd blocked --flags --raw is not served by this workspace's server: it applies the " +
+			"external-dependency policy (policy.external_dependencies) to the blocked flag it answers, and it does not " +
+			"advertise dependencies.blocking.isBlockedColumn, the v0 parameter that asks it for the stored column; " +
+			"use bd blocked --flags (the policy-aware flag), or upgrade the server")
+	}
+	return true, nil
+}
+
+// blockedColumnAnnotator asks every request for the stored column.
+type blockedColumnAnnotator struct{ inner issueops.BlockingAnnotator }
+
+func (a blockedColumnAnnotator) AnnotateBlocking(ctx context.Context, req issueops.BlockingRequest) (issueops.BlockingResult, error) {
+	req.IsBlockedColumn = true
+	return a.inner.AnnotateBlocking(ctx, req)
 }

@@ -37,6 +37,11 @@ func newPolicyAnnotatorServedEnv(t *testing.T, prefix string) *servedEnv {
 	t.Helper()
 	var env *servedEnv
 	env = newServedEnv(t, prefix, func(cfg *httpapi.Config) {
+		if cfg.Provider != nil {
+			// Already the policy-wrapped provider, and httpapi takes exactly
+			// one database source.
+			return
+		}
 		cfg.ExternalDependencyPolicy = true
 		cfg.BlockingAnnotator = lazyBlockingAnnotator{get: func() (issueops.BlockingAnnotator, error) {
 			decorated := externaldeps.New(env.reference, nil, nil)

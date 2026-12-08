@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/steveyegge/beads/internal/storage/domain"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	publicops "github.com/steveyegge/beads/issueops"
 )
@@ -12,6 +13,25 @@ import (
 // offers for the blocking-decoration role, the sibling of EdgeReaderSource.
 type BlockingAnnotatorSource interface {
 	BlockingAnnotator() (publicops.BlockingAnnotator, error)
+}
+
+// DependencyUseCaseUnwrapper is implemented by a DependencyUseCase decorator
+// that exposes the use case it wraps, as storage.Unwrapper does for stores.
+type DependencyUseCaseUnwrapper interface {
+	Unwrap() domain.DependencyUseCase
+}
+
+// BaseDependencyUseCase peels every DependencyUseCaseUnwrapper off d and
+// returns the innermost use case: the one whose IsBlockedBatch answers the
+// stored is_blocked column with no policy term folded in.
+func BaseDependencyUseCase(d domain.DependencyUseCase) domain.DependencyUseCase {
+	for {
+		u, ok := d.(DependencyUseCaseUnwrapper)
+		if !ok {
+			return d
+		}
+		d = u.Unwrap()
+	}
 }
 
 // blockingAnnotator answers blocking annotations through a unit of work.
@@ -61,7 +81,13 @@ func (a *blockingAnnotator) AnnotateBlocking(ctx context.Context, request public
 		}
 		result := storageissueops.FinishBlockingAnnotation(anchors, info.BlockedBy, info.Blocks, info.Parent)
 		if request.IncludeIsBlocked {
-			flags, err := uw.DependencyUseCase().IsBlockedBatch(ctx, anchors)
+			deps := uw.DependencyUseCase()
+			if request.IsBlockedColumn {
+				// The stored column: read beneath every decorator, so the
+				// external-dependency policy's term is not folded in.
+				deps = BaseDependencyUseCase(deps)
+			}
+			flags, err := deps.IsBlockedBatch(ctx, anchors)
 			if err != nil {
 				return publicops.BlockingResult{}, err
 			}
