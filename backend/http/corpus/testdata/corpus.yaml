@@ -731,7 +731,7 @@ shapes:
     args: [update, e2e-t-msc, --set-metadata, review.verdict=done, --status, closed]
     compare: exit
     verify: [[show, --json, e2e-t-msc]]
-    pending: {slice: "S6d", reason: "a silent data difference, not a refusal: the update succeeds on both sides under CLAUDE_SESSION_ID, but the served update records no closed_by_session (an http update patch cannot carry one, so the CLI drops it without a word; bd close does carry it) where embedded records the session, so the verify show differs (B3 #7)"}
+    pending: {slice: "S6d", reason: "the reference profile predates issues.update.closedBySession (OSS-4): the update succeeds on both sides under CLAUDE_SESSION_ID, but against it the CLI omits closed_by_session with a stderr notice (not silently) where embedded records the session, so the verify show differs (B3 #7). Against a server that advertises the token the session is recorded; currentCapabilityShapes holds that"}
   - id: mc-update-unset-metadata
     source: mc adopt-pr-operator (update --unset-metadata)
     args: [update, e2e-t-um, --unset-metadata, k]

@@ -177,6 +177,7 @@ func TestUpdateLeavesAbsentMembersUntouched(t *testing.T) {
 		{"external_ref", p.ExternalRef.Set},
 		{"due_at", p.DueAt.Set},
 		{"defer_until", p.DeferUntil.Set},
+		{"closed_by_session", p.ClosedBySession.Set},
 	} {
 		if tc.set {
 			t.Errorf("%s: Set is true though the member was absent; an absent member must leave the field untouched", tc.name)
@@ -186,7 +187,7 @@ func TestUpdateLeavesAbsentMembersUntouched(t *testing.T) {
 	// the body said — they are not in the accepted set, so they cannot be
 	// reached even by name.
 	if p.Status.Set || p.Assignee.Set || p.Owner.Set || p.ParentID.Set ||
-		p.Persistence.Set || p.ClosedBySession.Set || p.SpecID.Set || p.AwaitID.Set {
+		p.Persistence.Set || p.SpecID.Set || p.AwaitID.Set {
 		t.Errorf("an unpublished patch member was set: %+v", p)
 	}
 	if p.Metadata.Replace.Set || p.Metadata.Merge.Set || len(p.Metadata.Set) > 0 || len(p.Metadata.Unset) > 0 {
@@ -1238,6 +1239,74 @@ func TestUpdateAcceptsTheLabelPrefixMember(t *testing.T) {
 	}
 	if got := lifecycle.updateRequests(); len(got) != 1 {
 		t.Fatalf("the role was called %d times, want 1", len(got))
+	}
+}
+
+// TestUpdateCarriesClosedBySession is OSS-4: `bd update --status closed`
+// records the closing session on the direct route (the role writes
+// IssuePatch.ClosedBySession as a plain column), and the patch now publishes
+// the member behind issues.update.closedBySession, so a served update records
+// it too instead of the CLI dropping it with a notice. It reaches the role
+// verbatim, beside the status it usually rides with.
+func TestUpdateCarriesClosedBySession(t *testing.T) {
+	lifecycle := &roleLifecycle{updateResult: issueops.UpdateResult{Issue: updatedIssue("bd-1"), Changed: true}}
+	ts := newUpdateServer(t, lifecycle)
+
+	resp := ts.updateIssue(t, updatePath,
+		`{"actor":"alice","patch":{"status":"closed","closed_by_session":"sess-oss4"}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+	}
+	got := lifecycle.updateRequests()
+	if len(got) != 1 {
+		t.Fatalf("the role was called %d times, want 1", len(got))
+	}
+	p := got[0].Patch
+	if !p.ClosedBySession.Set || p.ClosedBySession.Value != "sess-oss4" {
+		t.Errorf("ClosedBySession = %+v, want set to sess-oss4", p.ClosedBySession)
+	}
+	if !p.Status.Set || p.Status.Value != "closed" {
+		t.Errorf("Status = %+v, want set to closed", p.Status)
+	}
+}
+
+// TestUpdateBoundsClosedBySession holds the member to close's `session`
+// bounds and to the patch's presence rules: it is not nullable, it is a
+// string, it fits the column and carries no control characters. Each refusal
+// names the member and reaches no role.
+func TestUpdateBoundsClosedBySession(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"null", `null`},
+		{"wrong type", `7`},
+		{"over the column", fmt.Sprintf("%q", strings.Repeat("s", types.MaxFieldLen+1))},
+		{"control character", `"sess\u0007"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lifecycle := &roleLifecycle{}
+			ts := newUpdateServer(t, lifecycle)
+
+			resp := ts.updateIssue(t, updatePath,
+				`{"actor":"alice","patch":{"status":"closed","closed_by_session":`+tc.value+`}}`)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+			}
+			body := decodeBody(t, resp)
+			// The type refusal is about the document as a whole (the typed
+			// decode cannot name its offender); every other names the member.
+			want := patchParam("closed_by_session")
+			if tc.name == "wrong type" {
+				want = patchParam("")
+			}
+			if body["param"] != want {
+				t.Errorf("param = %v, want %q", body["param"], want)
+			}
+			if got := lifecycle.updateRequests(); len(got) != 0 {
+				t.Errorf("a refused session reached the role: %+v", got)
+			}
+		})
 	}
 }
 
