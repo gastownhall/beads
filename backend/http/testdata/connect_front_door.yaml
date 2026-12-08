@@ -49,6 +49,18 @@
 #                   none (as refuses), or local (.beads may change, the
 #                   server's store may not; needs fresh).
 #
+# Over BDP (BEADS_TEST_PROTOCOL=bdp: the served workspace connects to the
+# server's /v-bdp with --protocol bdp), a case is judged by its `bdp` map when
+# it has one. That map holds expectations only (class, exit, words, code, note,
+# ruling, observed, embedded_exit, skip_embedded, compare, ignore_fields,
+# expect_stdout, verify), which replace the case's own; the argv, setup, env,
+# stdin and fresh stay the case's. It also admits one more class:
+#   served-only     the served run exits `exit` (default 0), its stdout matches
+#                   `expect_stdout`, and it writes nothing (as refuses); the
+#                   embedded oracle exits `embedded_exit`. For a command that
+#                   works only served, such as one that speaks BDP, which has
+#                   no embedded equivalent to compare with; `note` says so.
+#
 # Placeholders: {file:NAME} is that side's copy of asset NAME ({file:.} its
 # assets directory). An asset with install_to is also copied to that path in
 # both workspaces. seed runs on both sides after attach; seed_kv keys go into
@@ -250,6 +262,12 @@ commands:
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp takes calls but serves no stdlib/reflect, so bd asbuilt has no operations to build its tree from'
+          exit: 3
+          words: 'has no stdlib/reflect'
+          embedded_exit: 1
   - command: bd assign
     cases:
       - id: assign
@@ -347,6 +365,11 @@ commands:
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'over BDP the workspace is connected to the server''s /v-bdp, which takes calls, so the call runs: v0/getContext answers its success outcome. BDP has no embedded equivalent, so there is no twin to compare with'
+          expect_stdout: '"kind":"success","value":\{"api_version":"v0"'
+          embedded_exit: 1
   - command: bd children
     cases:
       - id: children
@@ -1885,6 +1908,12 @@ commands:
         exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp takes calls but serves no stdlib/reflect, so bd stdlib has no operations to build its tree from'
+          exit: 3
+          words: 'has no stdlib/reflect'
+          embedded_exit: 1
   - command: bd supersede
     cases:
       - id: supersede

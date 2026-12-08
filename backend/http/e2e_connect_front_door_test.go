@@ -257,6 +257,12 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 	skipUnlessEmbeddedDolt(t)
 	f := loadConnectFrontDoor(t)
 	runs := frontDoorPart(frontDoorRuns(f), part, frontDoorParts)
+	// Over BDP each case is judged by its bdp expectations, where it has them.
+	if e2eBDP() {
+		for i := range runs {
+			runs[i].c = runs[i].c.overBDP()
+		}
+	}
 	bin := buildBD(t)
 
 	start := time.Now()
@@ -518,8 +524,8 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 	}
 
-	checkStore := c.Class == classRefuses || c.Class == classPendingRuling
-	checkLocal := c.Class == classRefuses || (c.Class == classPendingRuling && c.Observed.Writes == "none")
+	checkStore := c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
+	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
 	if checkStore {
@@ -587,6 +593,13 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		if c.Code != "" && !frontDoorHasCode(sr, c.Code) {
 			failf("the served refusal carries no JSON code %q: %s", c.Code, sr)
 		}
+	case classServedOnly:
+		if sr.code != c.wantExit() {
+			failf("served exit %d, want %d (served-only): %s", sr.code, c.wantExit(), sr)
+		}
+		if !regexp.MustCompile(c.ExpectStdout).MatchString(sr.stdout) {
+			failf("served stdout does not match expect_stdout %q: %s", c.ExpectStdout, sr)
+		}
 	case classPendingRuling:
 		o := c.Observed
 		if o.Listens {
@@ -605,7 +618,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 			failf("served stdout now matches stdout_absent %q: %s", o.StdoutAbsent, sr)
 		}
 	}
-	if (c.Class == classRefuses || c.Class == classPendingRuling) && !c.SkipEmbedded {
+	if (c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly) && !c.SkipEmbedded {
 		if lr := run(oracle, c.Args); lr.code != c.wantEmbeddedExit() {
 			failf("MATRIX BUG: the embedded oracle exited %d, want %d (embedded_exit), so the argv itself may be broken: %s", lr.code, c.wantEmbeddedExit(), lr)
 		}

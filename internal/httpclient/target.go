@@ -107,7 +107,9 @@ func withoutUserinfo(u *url.URL) *url.URL {
 
 // targetFile is the on-disk sidecar. `api` is recorded so a future path major
 // can be detected without a handshake; D6 still gates on the server's own
-// api_version.
+// api_version. It names bd's operation set, not the wire: a workspace
+// connected over BDP (`protocol: "bdp"`) still runs the v0 operations, called
+// as `v0/<operationId>`, so it records "v0" too.
 type targetFile struct {
 	URL             string `json:"url"`
 	ExpectProjectID string `json:"expect_project_id,omitempty"`
