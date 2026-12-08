@@ -36,6 +36,24 @@ the `seq` in decimal. A disabled journal is an absent channel (404), and a
 checkpoint pruned past is `cursor-expired` (410), each with v0's problem in
 `v0`.
 
+On the client, a ref is written `ID` or `ID@REV`, and only
+`wire.ParseRef` (`internal/httpclient/wire/bdp_ref.go`) reads one. It turns
+the string into the `ResourceId` object (`{"id","rev"?}`) a BDP `ref<T>` is
+on the wire. The CLI never splits `@` itself:
+
+- `bd show` reads a selector holding `/` as a path id and pins it with `@`.
+  It sends a BDP `get` (`GET {base}/{id}`, adding `?revision=REV` when
+  pinned).
+- The commands built from a service's reflection (`bd asbuilt`,
+  `bd stdlib`) parse a value only when its parameter is reflected as a ref
+  (`{"kind":"ref"}`, gastownhall/bdp#653). Every other value goes on as the
+  string typed.
+
+A pinned answer must carry the pinned revision as its `id.rev`; any other
+answer is an error, never shown as that revision (gastownhall/bdp#716). The
+tunnelled v0 operations take plain-string ids and have no revisions, so `@`
+means nothing to them (gastownhall/beads#8714).
+
 The served test tiers run over BDP with `BEADS_TEST_PROTOCOL=bdp`: the
 server serves `--protocol both` and the client connects to its `/v-bdp`
 with `--protocol bdp`. The served corpus (`backend/http/corpus`) judges each

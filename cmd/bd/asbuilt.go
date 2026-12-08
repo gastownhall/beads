@@ -383,17 +383,61 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 			case isPos && given:
 				return fmt.Errorf("%s is given both as an argument and as --%s", fv.param.Name, fv.flag)
 			case isPos:
-				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: pos})
+				v, err := asbuiltArgValue(fv.param.Type, pos)
+				if err != nil {
+					return fmt.Errorf("%s: %w", fv.param.Name, err)
+				}
+				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: v})
 			case given && fv.array:
-				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: *fv.values})
+				v, err := asbuiltArrayValue(fv.param.Type, *fv.values)
+				if err != nil {
+					return fmt.Errorf("--%s: %w", fv.flag, err)
+				}
+				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: v})
 			case given:
-				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: *fv.str})
+				v, err := asbuiltArgValue(fv.param.Type, *fv.str)
+				if err != nil {
+					return fmt.Errorf("--%s: %w", fv.flag, err)
+				}
+				callArgs = append(callArgs, wire.CallArgument{Name: fv.param.Name, Value: v})
 			case fv.param.Required:
 				return fmt.Errorf("%s needs %s: give it as an argument or as --%s", op, fv.param.Name, fv.flag)
 			}
 		}
 		return run(op, callArgs)
 	}
+}
+
+// asbuiltArgValue is the call-argument value for s, given on the command
+// line for a parameter of reflected type t. The CLI hands every value over as
+// the string typed; only here, where the parameter's type is known, is a
+// ref<T> (`ID` or `ID@REV`) read into the ResourceId object it is on the wire
+// (wire.ParseRef). Every other value goes on as the string it is.
+func asbuiltArgValue(t json.RawMessage, s string) (any, error) {
+	if wire.IsRefType(t) {
+		return wire.ParseRef(s)
+	}
+	return s, nil
+}
+
+// asbuiltArrayValue is asbuiltArgValue for each element of an array
+// parameter of reflected type t.
+func asbuiltArrayValue(t json.RawMessage, values []string) (any, error) {
+	var arr struct {
+		Element json.RawMessage `json:"element"`
+	}
+	if json.Unmarshal(t, &arr) != nil || !wire.IsRefType(arr.Element) {
+		return values, nil
+	}
+	refs := make([]wire.Ref, 0, len(values))
+	for _, v := range values {
+		r, err := wire.ParseRef(v)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, r)
+	}
+	return refs, nil
 }
 
 // asbuiltLeafHelp is an operation's --help body: its path, effect markers
@@ -471,6 +515,8 @@ func asbuiltTypeString(t json.RawMessage) string {
 			opts[i] = asbuiltTypeString(o)
 		}
 		return "one of " + strings.Join(opts, " | ")
+	case ty.Kind == "ref":
+		return "ref (ID or ID@REV)"
 	case ty.Kind == "json-schema" && ty.Text != "":
 		return "json-schema " + ty.Text
 	}

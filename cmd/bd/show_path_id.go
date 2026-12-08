@@ -18,6 +18,12 @@ import (
 // prints the representation the service answers. A workspace that is not
 // connected over BDP refuses, since nothing else can address a path id.
 // `--id <literal>` stays literal, as it always was.
+//
+// A path id may pin a revision, `issues/team-a/bd-42@REV` (#8714): bd splits
+// it with wire.ParseRef, the parser every ref<T> argument shares, and reads
+// that revision (`?revision=REV`). The service must answer the pinned
+// revision; one that answers another (or will not say which) is an error,
+// never shown as if it were the revision asked for.
 
 // showExitNotFound is a path id the service has no resource at (404) or
 // whose resource is retired (410).
@@ -46,10 +52,13 @@ func pathIDSelectors(args, idFlags []string) (bool, error) {
 // representations: indented one after another, or under --json a JSON array
 // in selector order.
 func runShowPathIDs(ids []string) error {
+	refs := make([]wire.Ref, 0, len(ids))
 	for _, id := range ids {
-		if _, err := wire.ParsePathID(id); err != nil {
+		ref, err := wire.ParseRef(id)
+		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+		refs = append(refs, ref)
 	}
 	beadsDir := resolveInitBeadsDir()
 	if beadsDir == "" {
@@ -78,8 +87,9 @@ func runShowPathIDs(ids []string) error {
 	}
 
 	reps := make([]json.RawMessage, 0, len(ids))
-	for _, id := range ids {
-		res, err := conn.Get(context.Background(), id)
+	for _, ref := range refs {
+		id := ref.String()
+		res, err := conn.GetRef(context.Background(), ref)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
