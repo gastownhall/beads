@@ -417,6 +417,11 @@ type Config struct {
 	// a server without this flag would answer "you are caught up" to a consumer
 	// polling a workspace that will never emit a record.
 	EventsJournalEnabled bool
+	// EventsJournalRetainRows is the workspace's events-journal-retain-rows
+	// floor: every prune keeps at least the newest this many records. BDP's
+	// changefeed descriptor advertises it as the feed's retention
+	// (bdp_changes.go). Zero, or below, promises nothing.
+	EventsJournalRetainRows int
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's

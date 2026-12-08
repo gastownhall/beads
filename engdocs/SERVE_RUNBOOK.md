@@ -78,9 +78,13 @@ answer is a BDP `Reply` whose `success` value is the v0 response body, whose
 v0 problem in its `v0` member. The events journal is the changefeed,
 `GET /v-bdp/sys/changes/-/pull` (BDP `pull`): a page of ChangeEvents by default, or
 the live stream with the `format: sse` header, which holds one of the
-`watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The request
+`watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The bare
+`GET /v-bdp/sys/changes` (BDP `get`) is the changefeed's descriptor, a Core
+`Channel` whose retention is the workspace's `events-journal-retain-rows`
+floor; with the journal off, it and `pull` are both 404. The request
 log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
-`op=bdpCall:v0/<operationId>`, `op=bdpPull:/sys/changes` and `op=bdpUnrouted`.
+`op=bdpCall:v0/<operationId>`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes` and
+`op=bdpUnrouted`.
 
 ### Run it under a supervisor
 

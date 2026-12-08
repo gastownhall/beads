@@ -495,6 +495,9 @@ func startServeEventsJournalMaintenance(beadsDir string, source any) func() {
 // from it by name (runsPostCommandMaintenance, cmd/bd/main.go).
 func serveListen(opts serveOptions, cfg httpapi.Config) error {
 	opts.applyTo(&cfg)
+	// The journal's retention floor is the workspace's, read from the same
+	// setting every prune of this workspace honors.
+	cfg.EventsJournalRetainRows = eventsJournalAutoPruneOptions().RetainRows
 
 	// The posture warning belongs here rather than on either source arm: it
 	// reports what this bind does not protect, which is a property of the

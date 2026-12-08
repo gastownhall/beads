@@ -288,3 +288,87 @@ func TestBDPChangesAdvertised(t *testing.T) {
 		t.Errorf("capabilities = %s, want core.pull {sse: true, jsonl: false}", raw)
 	}
 }
+
+// TestBDPChangesDescriptor: a bare GET on the changefeed is `get` of its
+// descriptor (core.lumen#pull, gastownhall/bdp#649), the intrinsic
+// rep<Channel> Core reserves at /sys/changes: a source of core's
+// ChangeEvent, cited at the pinned commit, broadcast, kept for the
+// journal's retain-rows floor.
+func TestBDPChangesDescriptor(t *testing.T) {
+	ts := newTestServer(t, rolesConfig(Config{EventsJournal: &liveEventsJournal{}, EventsJournalEnabled: true, Protocol: ServeProtocolBoth, EventsJournalRetainRows: 1234}))
+	status, hdr, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+bdpChangesPath, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET %s = %d %v, want 200", bdpChangesPath, status, body)
+	}
+	if got := hdr.Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	want := map[string]any{
+		"id":           map[string]any{"id": "sys/changes"},
+		"type":         "channel",
+		"storageClass": "intrinsic",
+		"body": map[string]any{
+			"memberName": "sys/changes",
+			"pullSchema": map[string]any{
+				"kind": "json-type",
+				"jsonSchema": map[string]any{
+					"kind": "url",
+					"url":  "https://raw.githubusercontent.com/gastownhall/bdp/" + bdpSpecCommit + "/specs/generated/schema/core.schema.json",
+				},
+				"id": "#/$defs/ChangeEvent",
+			},
+			"direction":   "source",
+			"retention":   map[string]any{"kind": "window", "by": "count", "amount": float64(1234)},
+			"cardinality": "broadcast",
+		},
+	}
+	got, _ := json.Marshal(body)
+	wantRaw, _ := json.Marshal(want)
+	if string(got) != string(wantRaw) {
+		t.Errorf("descriptor =\n%s\nwant\n%s", got, wantRaw)
+	}
+
+	// No floor promises nothing: a count window of zero, never forever.
+	zero := newTestServer(t, rolesConfig(Config{EventsJournal: &liveEventsJournal{}, EventsJournalEnabled: true, Protocol: ServeProtocolBDP, EventsJournalRetainRows: -1}))
+	_, _, body = zero.bdpDo(t, http.MethodGet, BDPMountPath+bdpChangesPath, "")
+	b, _ := body["body"].(map[string]any)
+	if r, _ := json.Marshal(b["retention"]); string(r) != `{"amount":0,"by":"count","kind":"window"}` {
+		t.Errorf("retention with no floor = %s, want a zero count window", r)
+	}
+}
+
+// TestBDPChangesDescriptorRefusals: get here offers no selector and no
+// revision, and the descriptor takes no other method: each is a Core Problem.
+// A workspace whose journal is off has no changefeed, so no descriptor.
+func TestBDPChangesDescriptorRefusals(t *testing.T) {
+	off := newTestServer(t, Config{Protocol: ServeProtocolBoth})
+	if status, _, body := off.bdpDo(t, http.MethodGet, BDPMountPath+bdpChangesPath, ""); status != http.StatusNotFound || body["code"] != "resource-not-found" {
+		t.Errorf("GET %s with the journal off = %d %v, want 404 resource-not-found", bdpChangesPath, status, body["code"])
+	}
+	ts := newTestServer(t, rolesConfig(Config{EventsJournal: &liveEventsJournal{}, EventsJournalEnabled: true, Protocol: ServeProtocolBoth}))
+	for _, tc := range []struct {
+		method, query string
+		status        int
+		code          string
+	}{
+		{http.MethodGet, "?select=body", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "?include=/body", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "?omit=/body", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "?expand=x", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "?revision=1", http.StatusBadRequest, "invalid-parameter"},
+		{http.MethodGet, "?after=0", http.StatusBadRequest, "invalid-parameter"},
+		{http.MethodPut, "", http.StatusNotFound, "resource-not-found"},
+		{http.MethodPatch, "", http.StatusNotFound, "resource-not-found"},
+		{http.MethodDelete, "", http.StatusNotFound, "resource-not-found"},
+		{http.MethodPost, "", http.StatusNotFound, "resource-not-found"},
+	} {
+		status, hdr, body := ts.bdpDo(t, tc.method, BDPMountPath+bdpChangesPath+tc.query, "")
+		if status != tc.status || body["code"] != tc.code {
+			t.Errorf("%s %s%s = %d %v, want %d %s", tc.method, bdpChangesPath, tc.query, status, body["code"], tc.status, tc.code)
+			continue
+		}
+		if got := hdr.Get("Content-Type"); got != "application/problem+json" {
+			t.Errorf("%s %s%s: Content-Type = %q", tc.method, bdpChangesPath, tc.query, got)
+		}
+	}
+}

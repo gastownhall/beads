@@ -93,20 +93,26 @@ func TestBDPDiscovery(t *testing.T) {
 
 // TestBDPDiscoveryRevisionIsThePins: the revision discovery advertises is the
 // spec-revision of the vendored checkpoint (engdocs/design/bdp.md), and the
-// version is the checkpoint's.
+// version and the commit are the checkpoint's.
 func TestBDPDiscoveryRevisionIsThePins(t *testing.T) {
 	raw, err := os.ReadFile("../../third_party/bdp/bdp.pin")
 	if err != nil {
 		t.Fatalf("read the pin: %v", err)
 	}
-	var revision, tag string
+	var revision, tag, commit string
 	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "commit "); ok {
+			commit = v
+		}
 		if v, ok := strings.CutPrefix(line, "spec-revision "); ok {
 			revision = v
 		}
 		if v, ok := strings.CutPrefix(line, "tag "); ok {
 			tag = v
 		}
+	}
+	if commit != bdpSpecCommit {
+		t.Errorf("bdpSpecCommit = %s, but the pin's commit is %s: a pin bump must update it", bdpSpecCommit, commit)
 	}
 	if revision != bdpSpecRevision {
 		t.Errorf("bdpSpecRevision = %s, but the pin's spec-revision is %s: a pin bump must update it", bdpSpecRevision, revision)
@@ -171,7 +177,7 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 	}{
 		{http.MethodGet, "/bd-1", http.StatusNotFound, "resource-not-found"},
 		{http.MethodGet, "/bdp/openapi", http.StatusNotFound, "resource-not-found"},
-		{http.MethodGet, "/sys/changes", http.StatusNotFound, "resource-not-found"},
+		{http.MethodDelete, "/sys/changes", http.StatusNotFound, "resource-not-found"},
 		{http.MethodPost, "/v0/noSuchOp/-/call", http.StatusNotFound, "resource-not-found"},
 		{http.MethodGet, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
 		{http.MethodDelete, "/sys/capabilities", http.StatusNotFound, "resource-not-found"},

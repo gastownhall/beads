@@ -34,7 +34,14 @@ record rides verbatim in a `v0` member, so bd's client (`WatchEvents` over
 `--protocol bdp`) hands back exactly the records it gets over v0. The cursor is
 the `seq` in decimal. A disabled journal is an absent channel (404), and a
 checkpoint pruned past is `cursor-expired` (410), each with v0's problem in
-`v0`.
+`v0`. A bare `GET /v-bdp/sys/changes` is `get` of the channel's descriptor, the
+intrinsic `rep<Channel>` Core reserves there: a `source` whose `pullSchema`
+cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
+`broadcast`, with a `count` retention window of the workspace's
+`events-journal-retain-rows` floor (a time window cannot be stated: Core's
+`Retention` gives its amount no unit). It is absent (404) when the journal is
+off, as `pull` is. The other readings match the descriptor bdp-rs serves for
+its own changefeed, which states `forever` because its stores never trim.
 
 On the client, a ref is written `ID` or `ID@REV`, and only
 `wire.ParseRef` (`internal/httpclient/wire/bdp_ref.go`) reads one. It turns

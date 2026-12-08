@@ -70,6 +70,10 @@ const (
 	// bdpSpecRevision is the pin's spec-revision, which discovery echoes as
 	// `revision`. TestBDPDiscoveryRevisionIsThePins holds it to the pin.
 	bdpSpecRevision = "8bbd46c8a3c215a2c79b53204cc899cf38e85174"
+	// bdpSpecCommit is the pin's commit, where the documents the surface
+	// cites by URL live. TestBDPDiscoveryRevisionIsThePins holds it to the
+	// pin.
+	bdpSpecCommit = "ae2c501e22a4f38270dc1329f2e6926dd5fc6ea6"
 )
 
 // bdpProblemTypePrefix prefixes every Core problem-type URI.
@@ -131,6 +135,7 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "GET " + BDPMountPath + "/{$}", handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/sys/capabilities", handler: s.bdpRoute("bdpGetCapabilities", s.bdpCapabilities), bdpOp: "bdpGetCapabilities"},
 		{pattern: "POST " + BDPMountPath + "/" + bdpCallPrefix + "{op}/-/call", handler: s.bdpRoute("bdpCall", s.bdpCall), bdpOp: "bdpCall"},
+		{pattern: "GET " + BDPMountPath + bdpChangesPath, handler: s.bdpRoute("bdpGetChanges", s.bdpChangesDescriptor), bdpOp: "bdpGetChanges"},
 		{pattern: "GET " + BDPMountPath + bdpChangesPullPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},

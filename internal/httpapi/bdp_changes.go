@@ -34,9 +34,108 @@ const bdpChangesPath = "/sys/changes"
 
 // bdpChangesPullPath is where `pull` reads the changefeed's events: the
 // channel behind BDP's action fence (core.lumen#pull, gastownhall/bdp#649).
-// The bare channel path is a `get` of its descriptor, which bd serve does
-// not serve, so it answers Core's unrouted 404.
+// The bare channel path is a `get` of the channel's descriptor
+// (bdpChangesDescriptor).
 const bdpChangesPullPath = bdpChangesPath + "/-/pull"
+
+// bdpCoreSchemaURL is core.schema.json at the pinned bdp commit: the
+// document the changefeed descriptor cites for its events' schema.
+const bdpCoreSchemaURL = "https://raw.githubusercontent.com/gastownhall/bdp/" + bdpSpecCommit + "/specs/generated/schema/core.schema.json"
+
+// bdpChannelRep is the changefeed's representation: a core.lumen#rep of
+// core.lumen#Channel. Core reserves the changefeed at /sys/changes with type
+// `channel` and storage class intrinsic (core.lumen#PathString, FIXED CORE
+// TYPE PATHS), and `pull` offered means a changefeed is there
+// (core.lumen#CoreCapabilities).
+type bdpChannelRep struct {
+	ID struct {
+		ID string `json:"id"`
+	} `json:"id"`
+	Type         string         `json:"type"`
+	StorageClass string         `json:"storageClass"`
+	Body         bdpChannelBody `json:"body"`
+}
+
+// bdpChannelBody is core.lumen#Channel. These readings are bd's, chosen
+// where the spec leaves the value open, and they match the descriptor
+// bdp-rs serves for its own changefeed:
+//   - memberName is the channel's path in the scope. There is no
+//     packageAuthority, and the envelope has no authority, since the core
+//     authority has no URL to cite (as on /sys/capabilities).
+//   - pullSchema names core's ChangeEvent through the JsonType escape, by
+//     URL at the pinned commit: a structural BeadSchema for ChangeEvent would
+//     be bd's invention, and Ref is a ref<T>, not a type citation.
+//   - retention is a count window of the journal's retain-rows floor. The
+//     journal is pruned, so it is never forever. Its other floor,
+//     retain-days, is not stated: Retention's time window gives its amount
+//     no unit, and either floor alone is a true lower bound.
+//   - cardinality is broadcast: every reader sees every event.
+type bdpChannelBody struct {
+	MemberName  string           `json:"memberName"`
+	PullSchema  bdpJSONTypeByURL `json:"pullSchema"`
+	Direction   string           `json:"direction"`
+	Retention   bdpRetention     `json:"retention"`
+	Cardinality string           `json:"cardinality"`
+}
+
+// bdpRetention is core.lumen#Retention's Window arm.
+type bdpRetention struct {
+	Kind   string `json:"kind"`
+	By     string `json:"by"`
+	Amount int    `json:"amount"`
+}
+
+// bdpJSONTypeByURL is core.lumen#BeadSchema's JsonType arm with a URL
+// document (gastownhall/bdp#653).
+type bdpJSONTypeByURL struct {
+	Kind       string `json:"kind"`
+	JSONSchema struct {
+		Kind string `json:"kind"`
+		URL  string `json:"url"`
+	} `json:"jsonSchema"`
+	ID string `json:"id"`
+}
+
+// bdpChangesDescriptor answers GET /v-bdp/sys/changes: `get` of the
+// changefeed's descriptor (core.lumen#pull: a bare GET /{channel} reads the
+// channel's rep<Channel>). get is offered without a selector, so a
+// projection is refused as an un-offered capability. The scope is
+// unversioned and the descriptor has no revision, so a pinned read is
+// refused too (what one should answer is gastownhall/bdp#716). A workspace
+// whose journal is off has no changefeed, so its descriptor is absent, the
+// same 404 `pull` answers there.
+func (s *Server) bdpChangesDescriptor(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.EventsJournalEnabled {
+		s.failBDP(w, r, "resource-not-found", strings.TrimPrefix(bdpChangesPath, "/")+": this workspace's events journal is off, so it has no changefeed")
+		return
+	}
+	for name := range r.URL.Query() {
+		switch name {
+		case "select", "include", "omit", "expand":
+			s.failBDP(w, r, "capability-not-supported", "get: this scope offers no selector")
+			return
+		case "revision":
+			s.failBDP(w, r, "invalid-parameter", "revision: this scope is unversioned and "+strings.TrimPrefix(bdpChangesPath, "/")+" has no revisions")
+			return
+		default:
+			s.failBDP(w, r, "invalid-parameter", "unknown query parameter "+name)
+			return
+		}
+	}
+	var rep bdpChannelRep
+	rep.ID.ID = strings.TrimPrefix(bdpChangesPath, "/")
+	rep.Type = "channel"
+	rep.StorageClass = "intrinsic"
+	rep.Body.MemberName = rep.ID.ID
+	rep.Body.PullSchema.Kind = "json-type"
+	rep.Body.PullSchema.JSONSchema.Kind = "url"
+	rep.Body.PullSchema.JSONSchema.URL = bdpCoreSchemaURL
+	rep.Body.PullSchema.ID = "#/$defs/ChangeEvent"
+	rep.Body.Direction = "source"
+	rep.Body.Retention = bdpRetention{Kind: "window", By: "count", Amount: max(s.cfg.EventsJournalRetainRows, 0)}
+	rep.Body.Cardinality = "broadcast"
+	writeJSON(w, rep)
+}
 
 // bdpIssueType is the subjectType and representation type of a journal
 // record's issue.
