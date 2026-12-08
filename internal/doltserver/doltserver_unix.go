@@ -52,7 +52,8 @@ func findPIDOnPort(port int) int {
 // Callers take a list that was read but lacks a PID as proof that the PID
 // was reused (GH#2670), so a process's identity must not depend on the
 // caller's terminal environment: -ww asks for unlimited width and psEnv drops
-// the variables that cut the command column (GH#8663).
+// the variables that cut the command column or hide the server's row
+// (GH#8663).
 func readDoltProcessPIDs() ([]int, error) {
 	cmd := exec.Command("ps", "-ww", "-axo", "pid=,state=,command=")
 	cmd.Env = psEnv()
@@ -63,11 +64,15 @@ func readDoltProcessPIDs() ([]int, error) {
 	return parseDoltProcessPIDs(out), nil
 }
 
-// psEnvDenylist names the environment variables that make ps truncate the
-// command column. procps-ng ps cuts its last column at an exported COLUMNS
-// even when stdout is a pipe, and BSD ps reads COLUMNS as its width.
-// PS_PERSONALITY or CMD_ENV set to hpux makes procps-ng drop the row (or
-// refuse -axo) even under -ww (GH#8663).
+// psEnvDenylist names the environment variables that change what ps lists
+// for a dolt server (GH#8663). procps-ng ps (Linux) cuts its last column at
+// an exported COLUMNS even when stdout is a pipe, which hides "sql-server".
+// On procps-ng -ww and dropping COLUMNS each prevent that; both are kept on
+// purpose, as defense in depth. macOS ps does not cut a row written to a
+// pipe. PS_PERSONALITY or CMD_ENV set to hpux makes procps-ng list only
+// processes that have a controlling terminal, even under -ww. That hides a
+// server started without one (from a hook, an IDE or CI) or whose terminal
+// has closed.
 var psEnvDenylist = []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"}
 
 // psEnv returns the caller's environment without psEnvDenylist, for running ps

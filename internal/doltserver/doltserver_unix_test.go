@@ -312,7 +312,9 @@ func TestParseDoltProcessPIDs(t *testing.T) {
 // startLongCmdlineDoltStandIn starts a shell whose command line reads
 // "<long dir>/dolt -c 'read line' sql-server", so "sql-server" sits far past
 // column 20 of a ps row. The shell blocks on its stdin (a builtin read, never
-// an exec that would replace the command line) until the test ends.
+// an exec that would replace the command line) until the test ends. It runs
+// in a session of its own, so it has no controlling terminal even when the
+// test runs in one, like a dolt server started from a hook, an IDE or CI.
 func startLongCmdlineDoltStandIn(t *testing.T) int {
 	t.Helper()
 	binDir := filepath.Join(t.TempDir(), strings.Repeat("a", 60))
@@ -324,6 +326,9 @@ func startLongCmdlineDoltStandIn(t *testing.T) int {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(doltPath, "-c", "read line", "sql-server")
+	// A stand-in that shared the test's terminal would stay listed under the
+	// hpux personality, and the hpux subtests would pass without psEnv.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -355,9 +360,9 @@ func unsetEnvForTest(t *testing.T, name string) {
 
 // TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv covers GH#8663:
 // procps ps cuts its last column at an exported COLUMNS even when stdout is a
-// pipe, and PS_PERSONALITY/CMD_ENV=hpux cut it even under -ww. The process
-// list must identify a live dolt sql-server whatever the caller's terminal or
-// ps-personality environment.
+// pipe, and PS_PERSONALITY/CMD_ENV=hpux hide every row without a controlling
+// terminal even under -ww. The process list must identify a live dolt
+// sql-server whatever the caller's terminal or ps-personality environment.
 func TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv(t *testing.T) {
 	for _, name := range []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"} {
 		unsetEnvForTest(t, name)
