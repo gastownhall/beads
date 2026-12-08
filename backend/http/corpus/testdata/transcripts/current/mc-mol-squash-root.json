@@ -9,6 +9,7 @@
     {"method":"GET","operation_id":"getIssue","path":"/v0/beads/issues/e2e-t-msr.1","status":200},
     {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
     {"method":"GET","operation_id":"listDependencies","path":"/v0/beads/dependencies","query":["issue_id"],"status":200},
+    {"method":"POST","operation_id":"deleteIssues","path":"/v0/beads/issues:delete","body":["actor","cascade","dry_run","force","ids"],"status":200},
     {"method":"POST","operation_id":"createIssue","path":"/v0/beads/issues","body":["actor","description","issue_type","parent_id","priority","title"],"status":200},
     {"method":"POST","operation_id":"closeIssue","path":"/v0/beads/issues/<minted-1>:close","body":["actor","force","reason"],"status":200},
     {"method":"POST","operation_id":"deleteIssues","path":"/v0/beads/issues:delete","body":["actor","cascade","dry_run","force","ids"],"status":200},

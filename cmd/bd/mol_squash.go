@@ -356,20 +356,29 @@ func squashRootCloseReason(children []*types.Issue, digestID string) string {
 // which has no client-side transaction to open. It runs the same steps through
 // the roles, in the transactional path's order:
 //
+//  0. preview the wisp deletion (a dry-run deleteIssues): the request cap, the
+//     server's issues.delete capability and every refusal the real delete
+//     would meet are found before anything is written;
 //  1. create the digest as a child of the root (one request, the edge with it);
 //  2. close the digest with the reason a local squash stores on it (the create
 //     wire carries no close reason);
 //  3. delete the wisps in ONE forced, non-cascaded request, which the server
 //     applies all-or-nothing, as burnWispsRemote does;
-//  4. for a wisp root, close it and promote it off the wisp plane, where the
-//     transactional path clears its ephemeral flag.
+//  4. for a wisp root, close it, then
+//  5. promote it off the wisp plane, where the transactional path clears its
+//     ephemeral flag.
 //
-// The steps are separate requests, so unlike the local squash this is not
-// atomic: a failure stops at that step and reports it, and what ran before
-// stays. The digest comes first so a failure never loses the wisps' record.
-// A server without issues.update.persistence cannot do the promotion; the
+// The steps are separate requests, so this is not atomic. It is RETRY-SAFE:
+// a failure at step 2 or 3 deletes the digest step 1 created (and reports
+// both errors if that fails too), so the molecule is as it was and the squash
+// can simply run again. A failure at step 4 or 5 comes after the wisps are
+// gone; the error says what has already happened, and running the squash
+// again would find no wisps to squash.
+//
+// A server without issues.update.persistence (1.3.0) cannot do step 5; the
 // squash is then complete except that the closed root stays a wisp, which a
-// notice on stderr says.
+// notice on stderr says. A closed wisp is what wisp cleanup reclaims, so such
+// a root can later be swept.
 func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *types.Issue, children []*types.Issue, keepChildren bool, summary string, actorName string) (*SquashResult, error) {
 	childIDs := make([]string, len(children))
 	for i, c := range children {
@@ -379,9 +388,23 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 	if err != nil {
 		return nil, err
 	}
+	deleter, err := s.Deleter()
+	if err != nil {
+		return nil, err
+	}
 	opsCtx, err := issueOpsContext(ctx)
 	if err != nil {
 		return nil, err
+	}
+	deleteWisps := !keepChildren && len(childIDs) > 0
+	wispDelete := issueops.DeleteRequest{Actor: actorName, IDs: childIDs, Force: true}
+
+	if deleteWisps {
+		preview := wispDelete
+		preview.DryRun = true
+		if _, err := deleter.Delete(opsCtx, preview); err != nil {
+			return nil, fmt.Errorf("cannot delete the wisps, nothing was written: %w", err)
+		}
 	}
 
 	result := &SquashResult{
@@ -400,42 +423,49 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 		return nil, fmt.Errorf("failed to create digest issue: %w", err)
 	}
 	commandDidWrite.Store(true)
-	result.DigestID = created.Issue.ID
+	digestID := created.Issue.ID
+	result.DigestID = digestID
+
+	// undo removes the digest after a failure at step 2 or 3, so nothing the
+	// squash wrote survives it and a retry does not make a second digest.
+	undo := func(stepErr error) error {
+		_, err := deleter.Delete(opsCtx, issueops.DeleteRequest{Actor: actorName, IDs: []string{digestID}, Force: true})
+		if err != nil {
+			return fmt.Errorf("%w; removing digest %s also failed, delete it by hand: %v", stepErr, digestID, err)
+		}
+		return fmt.Errorf("%w (digest %s removed; the molecule is unchanged)", stepErr, digestID)
+	}
 
 	if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
 		Actor:   actorName,
-		IssueID: result.DigestID,
+		IssueID: digestID,
 		Reason:  squashDigestCloseReason(children),
 		Force:   true,
 	}); err != nil {
-		return nil, fmt.Errorf("failed to close digest issue %s: %w", result.DigestID, err)
+		return nil, undo(fmt.Errorf("failed to close digest issue %s: %w", digestID, err))
 	}
 
-	if !keepChildren && len(childIDs) > 0 {
-		deleter, err := s.Deleter()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := deleter.Delete(opsCtx, issueops.DeleteRequest{
-			Actor: actorName,
-			IDs:   childIDs,
-			Force: true,
-		}); err != nil {
-			return nil, fmt.Errorf("failed to delete wisps: %w", err)
+	if deleteWisps {
+		if _, err := deleter.Delete(opsCtx, wispDelete); err != nil {
+			return nil, undo(fmt.Errorf("failed to delete wisps: %w", err))
 		}
 		result.DeletedCount = len(childIDs)
 	}
 
 	if root.Ephemeral {
+		done := fmt.Sprintf("digest %s was created", digestID)
+		if deleteWisps {
+			done = fmt.Sprintf("digest %s was created and %d wisp(s) deleted", digestID, len(childIDs))
+		}
 		// Forced as the transactional CloseIssue is unguarded: no pin, assignee
 		// or open-child policy stops a squash from completing its molecule.
 		if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
 			Actor:   actorName,
 			IssueID: root.ID,
-			Reason:  squashRootCloseReason(children, result.DigestID),
+			Reason:  squashRootCloseReason(children, digestID),
 			Force:   true,
 		}); err != nil {
-			return nil, fmt.Errorf("failed to close wisp root %s: %w", root.ID, err)
+			return nil, fmt.Errorf("%s, but closing wisp root %s failed (close it by hand): %w", done, root.ID, err)
 		}
 		result.WispSquash = true
 		_, err := lifecycle.Update(opsCtx, issueops.UpdateRequest{
@@ -448,9 +478,9 @@ func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *type
 		var unsupported *issueops.ErrUnsupported
 		switch {
 		case errors.As(err, &unsupported):
-			fmt.Fprintf(os.Stderr, "Note: %s is closed but stays a wisp: this server cannot move it off the wisp plane\n", root.ID)
+			fmt.Fprintf(os.Stderr, "Note: %s is closed but stays a wisp: this server cannot move it off the wisp plane, so wisp cleanup may reclaim it\n", root.ID)
 		case err != nil:
-			return nil, fmt.Errorf("failed to clear ephemeral flag on root %s: %w", root.ID, err)
+			return nil, fmt.Errorf("%s and root %s closed, but moving the root off the wisp plane failed (bd promote %s): %w", done, root.ID, root.ID, err)
 		}
 	}
 	return result, nil

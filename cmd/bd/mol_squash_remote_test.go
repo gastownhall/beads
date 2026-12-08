@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,12 +15,17 @@ import (
 
 // squashRemoteStore is a network client of a remote bd serve (`bd connect`):
 // it refuses RunInTransaction, as the HTTP backend does, and serves the
-// lifecycle and deletion roles, recording every request.
+// lifecycle and deletion roles over one shared row set, recording every
+// request, so a test can see what a squash left behind.
 type squashRemoteStore struct {
 	storage.DoltStorage
 	lifecycle    *squashRecordingLifecycle
-	deleter      *burnRecordingDeleter
+	deleter      *squashRecordingDeleter
 	transactions int
+	// live holds the rows that exist; a create adds one, a delete removes.
+	live    map[string]bool
+	minted  int
+	digests []string
 }
 
 func (*squashRemoteStore) IsRemoteBackendStore() bool { return true }
@@ -32,12 +38,42 @@ func (s *squashRemoteStore) RunInTransaction(context.Context, string, func(stora
 func (s *squashRemoteStore) IssueLifecycle() (issueops.Lifecycle, error) { return s.lifecycle, nil }
 func (s *squashRemoteStore) Deleter() (issueops.Deleter, error)          { return s.deleter, nil }
 
+type squashRecordingDeleter struct {
+	store    *squashRemoteStore
+	requests []issueops.DeleteRequest
+	// fail answers a request with an error; nil lets it through.
+	fail func(issueops.DeleteRequest) error
+}
+
+func (d *squashRecordingDeleter) Delete(_ context.Context, req issueops.DeleteRequest) (issueops.DeleteResult, error) {
+	d.requests = append(d.requests, req)
+	if d.fail != nil {
+		if err := d.fail(req); err != nil {
+			return issueops.DeleteResult{}, err
+		}
+	}
+	for _, id := range req.IDs {
+		if !d.store.live[id] {
+			return issueops.DeleteResult{}, errors.New("not found: " + id)
+		}
+	}
+	if !req.DryRun {
+		for _, id := range req.IDs {
+			delete(d.store.live, id)
+		}
+	}
+	return issueops.DeleteResult{Deleted: len(req.IDs), DeletedIDs: slices.Clone(req.IDs)}, nil
+}
+
 type squashRecordingLifecycle struct {
 	issueops.Lifecycle
+	store   *squashRemoteStore
 	calls   []string
 	creates []issueops.CreateRequest
 	closes  []issueops.CloseRequest
 	updates []issueops.UpdateRequest
+	// closeErr answers a Close of the named issue.
+	closeErr map[string]error
 	// updateErr answers Update; the HTTP backend answers a plane move to a
 	// server without issues.update.persistence with a capability refusal.
 	updateErr error
@@ -46,14 +82,20 @@ type squashRecordingLifecycle struct {
 func (l *squashRecordingLifecycle) Create(_ context.Context, req issueops.CreateRequest) (issueops.CreateResult, error) {
 	l.calls = append(l.calls, "create")
 	l.creates = append(l.creates, req)
+	l.store.minted++
 	created := *req.Issue
-	created.ID = "bd-digest"
+	created.ID = fmt.Sprintf("bd-digest-%d", l.store.minted)
+	l.store.live[created.ID] = true
+	l.store.digests = append(l.store.digests, created.ID)
 	return issueops.CreateResult{Issue: &created}, nil
 }
 
 func (l *squashRecordingLifecycle) Close(_ context.Context, req issueops.CloseRequest) (issueops.CloseResult, error) {
 	l.calls = append(l.calls, "close "+req.IssueID)
 	l.closes = append(l.closes, req)
+	if err := l.closeErr[req.IssueID]; err != nil {
+		return issueops.CloseResult{}, err
+	}
 	return issueops.CloseResult{Changed: true}, nil
 }
 
@@ -67,7 +109,21 @@ func (l *squashRecordingLifecycle) Update(_ context.Context, req issueops.Update
 }
 
 func newSquashRemoteStore() *squashRemoteStore {
-	return &squashRemoteStore{lifecycle: &squashRecordingLifecycle{}, deleter: &burnRecordingDeleter{}}
+	s := &squashRemoteStore{live: map[string]bool{"bd-wm": true, "bd-wm.1": true, "bd-wm.2": true}}
+	s.lifecycle = &squashRecordingLifecycle{store: s, closeErr: map[string]error{}}
+	s.deleter = &squashRecordingDeleter{store: s}
+	return s
+}
+
+// liveDigests are the digests a squash created that still exist.
+func (s *squashRemoteStore) liveDigests() []string {
+	var out []string
+	for _, id := range s.digests {
+		if s.live[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func squashFixture() (*types.Issue, []*types.Issue) {
@@ -81,9 +137,9 @@ func squashFixture() (*types.Issue, []*types.Issue) {
 
 // TestSquashMoleculeRemoteBackend pins the 1.4.1 squash fix: on an
 // HTTP-backed workspace squashMolecule opened a client-side transaction, which
-// the http backend refuses. Over the roles it creates the digest under the
-// root, closes it, deletes the wisps in ONE forced, non-cascaded request, and
-// then closes and promotes the wisp root.
+// the http backend refuses. Over the roles it previews the wisp deletion,
+// creates the digest under the root, closes it, deletes the wisps in ONE
+// forced, non-cascaded request, and then closes and promotes the wisp root.
 func TestSquashMoleculeRemoteBackend(t *testing.T) {
 	ctx := context.Background()
 	s := newSquashRemoteStore()
@@ -97,7 +153,7 @@ func TestSquashMoleculeRemoteBackend(t *testing.T) {
 		t.Errorf("squash opened %d transaction(s) on a remote backend, want 0", s.transactions)
 	}
 	l := s.lifecycle
-	if want := []string{"create", "close bd-digest", "close bd-wm", "update bd-wm"}; !slices.Equal(l.calls, want) {
+	if want := []string{"create", "close bd-digest-1", "close bd-wm", "update bd-wm"}; !slices.Equal(l.calls, want) {
 		t.Fatalf("lifecycle calls = %v, want %v", l.calls, want)
 	}
 
@@ -120,29 +176,35 @@ func TestSquashMoleculeRemoteBackend(t *testing.T) {
 		t.Errorf("digest close = %+v", c)
 	}
 
-	if got := len(s.deleter.requests); got != 1 {
-		t.Fatalf("deletion requests = %d, want exactly 1", got)
+	// A dry run first, then the one real deletion.
+	if got := len(s.deleter.requests); got != 2 {
+		t.Fatalf("deletion requests = %d, want the preview and exactly 1 deletion", got)
 	}
-	del := s.deleter.requests[0]
-	if !slices.Equal(del.IDs, []string{"bd-wm.1", "bd-wm.2"}) || !del.Force || del.Cascade || del.DryRun || del.Actor != "worker" {
-		t.Errorf("delete request = %+v, want the two wisps, forced, not cascaded", del)
+	for i, del := range s.deleter.requests {
+		if !slices.Equal(del.IDs, []string{"bd-wm.1", "bd-wm.2"}) || !del.Force || del.Cascade || del.DryRun != (i == 0) || del.Actor != "worker" {
+			t.Errorf("delete request %d = %+v, want the two wisps, forced, not cascaded, dry run first", i, del)
+		}
 	}
 
-	if c := l.closes[1]; c.Reason != "Squashed: 2 steps → digest bd-digest" || !c.Force {
+	if c := l.closes[1]; c.Reason != "Squashed: 2 steps → digest bd-digest-1" || !c.Force {
 		t.Errorf("root close = %+v", c)
 	}
 	if u := l.updates[0]; !u.Patch.Persistence.Set || u.Patch.Persistence.Value != issueops.PersistenceModePersistent {
 		t.Errorf("root update = %+v, want the plane move to persistent", u)
 	}
 
-	if result.DigestID != "bd-digest" || result.SquashedCount != 2 || result.DeletedCount != 2 ||
+	if result.DigestID != "bd-digest-1" || result.SquashedCount != 2 || result.DeletedCount != 2 ||
 		!result.WispSquash || result.KeptChildren || !slices.Equal(result.SquashedIDs, []string{"bd-wm.1", "bd-wm.2"}) {
 		t.Errorf("result = %+v", result)
+	}
+	if s.live["bd-wm.1"] || s.live["bd-wm.2"] || !slices.Equal(s.liveDigests(), []string{"bd-digest-1"}) {
+		t.Errorf("after the squash live=%v, want the wisps gone and one digest", s.live)
 	}
 }
 
 // TestSquashMoleculeRemoteKeepChildrenDurableRoot: --keep-children deletes
-// nothing, and a durable root is neither closed nor moved.
+// nothing (and previews nothing), and a durable root is neither closed nor
+// moved.
 func TestSquashMoleculeRemoteKeepChildrenDurableRoot(t *testing.T) {
 	s := newSquashRemoteStore()
 	root, children := squashFixture()
@@ -154,7 +216,7 @@ func TestSquashMoleculeRemoteKeepChildrenDurableRoot(t *testing.T) {
 	if len(s.deleter.requests) != 0 {
 		t.Errorf("--keep-children sent %d deletion request(s)", len(s.deleter.requests))
 	}
-	if want := []string{"create", "close bd-digest"}; !slices.Equal(s.lifecycle.calls, want) {
+	if want := []string{"create", "close bd-digest-1"}; !slices.Equal(s.lifecycle.calls, want) {
 		t.Errorf("lifecycle calls = %v, want %v", s.lifecycle.calls, want)
 	}
 	if got := s.lifecycle.creates[0].Issue.Description; got != "agent summary" {
@@ -182,17 +244,124 @@ func TestSquashMoleculeRemoteRootStaysWispWithoutPlaneMove(t *testing.T) {
 	}
 }
 
-// TestSquashMoleculeRemoteDeleteRefusalStops: a refused deletion fails the
-// squash before the root is touched.
-func TestSquashMoleculeRemoteDeleteRefusalStops(t *testing.T) {
+// TestSquashMoleculeRemotePreviewRefusalWritesNothing: a deletion the server
+// would refuse (the 1000-id cap, a server without issues.delete, a missing
+// wisp) is found by the dry run, before the digest exists.
+func TestSquashMoleculeRemotePreviewRefusalWritesNothing(t *testing.T) {
 	s := newSquashRemoteStore()
-	refusal := errors.New("not found: bd-wm.2")
-	s.deleter.fail = refusal
+	refusal := &issueops.ErrUnsupported{Op: "deleteIssues", Backend: "http", Capability: "issues.delete"}
+	s.deleter.fail = func(issueops.DeleteRequest) error { return refusal }
 	root, children := squashFixture()
-	if _, err := squashMolecule(context.Background(), s, root, children, false, "", "worker"); !errors.Is(err, refusal) {
-		t.Fatalf("squash error = %v, want the deletion refusal", err)
+	_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+	if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "nothing was written") {
+		t.Fatalf("squash error = %v, want the preview's refusal, saying nothing was written", err)
 	}
-	if want := []string{"create", "close bd-digest"}; !slices.Equal(s.lifecycle.calls, want) {
-		t.Errorf("lifecycle calls = %v, want %v (root untouched)", s.lifecycle.calls, want)
+	if len(s.lifecycle.calls) != 0 || len(s.digests) != 0 {
+		t.Errorf("a refused preview still wrote: calls=%v digests=%v", s.lifecycle.calls, s.digests)
+	}
+}
+
+// TestSquashMoleculeRemoteUndoesDigestOnFailure: a failure at step 2 (closing
+// the digest) or step 3 (deleting the wisps) deletes the digest step 1
+// created, so the molecule is as it was, and says so.
+func TestSquashMoleculeRemoteUndoesDigestOnFailure(t *testing.T) {
+	for _, step := range []string{"close digest", "delete wisps"} {
+		t.Run(step, func(t *testing.T) {
+			s := newSquashRemoteStore()
+			stepErr := errors.New("server said no")
+			if step == "close digest" {
+				s.lifecycle.closeErr["bd-digest-1"] = stepErr
+			} else {
+				s.deleter.fail = func(req issueops.DeleteRequest) error {
+					if !req.DryRun && slices.Contains(req.IDs, "bd-wm.1") {
+						return stepErr
+					}
+					return nil
+				}
+			}
+			root, children := squashFixture()
+			_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+			if !errors.Is(err, stepErr) || !strings.Contains(err.Error(), "digest bd-digest-1 removed") {
+				t.Fatalf("squash error = %v, want the step's error and the digest's removal", err)
+			}
+			if got := s.liveDigests(); len(got) != 0 {
+				t.Errorf("digest left behind: %v", got)
+			}
+			if !s.live["bd-wm.1"] || !s.live["bd-wm.2"] || slices.Contains(s.lifecycle.calls, "close bd-wm") {
+				t.Errorf("molecule touched: live=%v calls=%v", s.live, s.lifecycle.calls)
+			}
+		})
+	}
+}
+
+// TestSquashMoleculeRemoteUndoFailureReportsBoth: when removing the digest
+// fails too, both errors are reported and the digest is named.
+func TestSquashMoleculeRemoteUndoFailureReportsBoth(t *testing.T) {
+	s := newSquashRemoteStore()
+	stepErr := errors.New("close refused")
+	undoErr := errors.New("delete refused")
+	s.lifecycle.closeErr["bd-digest-1"] = stepErr
+	s.deleter.fail = func(req issueops.DeleteRequest) error {
+		if slices.Contains(req.IDs, "bd-digest-1") {
+			return undoErr
+		}
+		return nil
+	}
+	root, children := squashFixture()
+	_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+	if err == nil || !errors.Is(err, stepErr) || !strings.Contains(err.Error(), undoErr.Error()) ||
+		!strings.Contains(err.Error(), "bd-digest-1") {
+		t.Fatalf("squash error = %v, want both errors and the digest id", err)
+	}
+}
+
+// TestSquashMoleculeRemoteRetryAfterFailureMakesOneDigest: a squash that
+// failed at the wisp deletion, run again, ends with exactly one digest.
+// Before the undo it left the first digest behind and the retry made a
+// second.
+func TestSquashMoleculeRemoteRetryAfterFailureMakesOneDigest(t *testing.T) {
+	s := newSquashRemoteStore()
+	failOnce := true
+	s.deleter.fail = func(req issueops.DeleteRequest) error {
+		if !req.DryRun && slices.Contains(req.IDs, "bd-wm.1") && failOnce {
+			failOnce = false
+			return errors.New("transient")
+		}
+		return nil
+	}
+	root, children := squashFixture()
+	if _, err := squashMolecule(context.Background(), s, root, children, false, "", "worker"); err == nil {
+		t.Fatal("first squash succeeded, want the injected failure")
+	}
+	if _, err := squashMolecule(context.Background(), s, root, children, false, "", "worker"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := s.liveDigests(); len(got) != 1 {
+		t.Errorf("digests after a failed squash and a retry = %v, want exactly one", got)
+	}
+}
+
+// TestSquashMoleculeRemoteLateFailureSaysWhatHappened: a failure at step 4 or
+// 5 comes after the wisps are deleted, so it cannot be undone; the error says
+// what already happened.
+func TestSquashMoleculeRemoteLateFailureSaysWhatHappened(t *testing.T) {
+	for _, step := range []string{"close root", "promote root"} {
+		t.Run(step, func(t *testing.T) {
+			s := newSquashRemoteStore()
+			stepErr := errors.New("server said no")
+			if step == "close root" {
+				s.lifecycle.closeErr["bd-wm"] = stepErr
+			} else {
+				s.lifecycle.updateErr = stepErr
+			}
+			root, children := squashFixture()
+			_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+			if !errors.Is(err, stepErr) || !strings.Contains(err.Error(), "digest bd-digest-1 was created and 2 wisp(s) deleted") {
+				t.Fatalf("squash error = %v, want the step's error and what already happened", err)
+			}
+			if got := s.liveDigests(); !slices.Equal(got, []string{"bd-digest-1"}) {
+				t.Errorf("digests = %v, want the one kept", got)
+			}
+		})
 	}
 }
