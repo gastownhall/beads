@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
+	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
@@ -246,7 +249,7 @@ func TestDoltServer_Start_FakeReadyLine(t *testing.T) {
 }
 
 func TestDoltServerStartUsesValidatedLaunchSnapshot(t *testing.T) {
-	s, _ := newFakeDoltServer(t, "ready", freeTestPort(t))
+	s, rootDir := newFakeDoltServer(t, "ready", freeTestPort(t))
 	original, err := os.ReadFile(s.configPath)
 	require.NoError(t, err)
 	wantPort := s.config.Port()
@@ -258,7 +261,9 @@ func TestDoltServerStartUsesValidatedLaunchSnapshot(t *testing.T) {
 	assert.Equal(t, s.launchSnapshotPath(), s.launchConfigPath)
 	body, err := os.ReadFile(s.launchSnapshotPath())
 	require.NoError(t, err)
-	assert.Equal(t, original, body)
+	// The operator's bytes, plus secure_file_priv (launchConfig).
+	requireOneInjectedLine(t, string(body), string(original), 0)
+	assert.Equal(t, privateFilesDir(t, rootDir), s.config.SystemVars()["secure_file_priv"])
 	assert.Equal(t, wantPort, s.config.Port())
 	info, err := os.Stat(s.launchSnapshotPath())
 	require.NoError(t, err)
@@ -294,7 +299,8 @@ func TestUseRuntimePort_CopiesRawText(t *testing.T) {
 	t.Setenv("BD_TEST_HOST", "127.0.0.1")
 	rootDir := t.TempDir()
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
-	require.NoError(t, os.WriteFile(cfg, []byte("log_level: info\ndata_dir: \"a$$b\"\nlistener:\n  host: ${BD_TEST_HOST}\n  port: 40001\n"), 0o600))
+	require.NoError(t, os.WriteFile(cfg, []byte("log_level: info\ndata_dir: \"a$$b\"\nlistener:\n  host: ${BD_TEST_HOST}\n  port: 40001\n"+
+		"system_variables:\n  secure_file_priv: \"/srv/sfp$$dir\"\n"), 0o600))
 	s, err := NewDoltServer(os.Args[0], rootDir, cfg, "", 0, "")
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", s.config.Host())
@@ -306,6 +312,8 @@ func TestUseRuntimePort_CopiesRawText(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "${BD_TEST_HOST}", "placeholder must be copied, not expanded")
 	assert.Contains(t, string(body), "a$$b", "a $$ escape must be copied, not unescaped")
+	assert.Contains(t, string(body), "/srv/sfp$$dir", "secure_file_priv must be carried, unexpanded")
+	assert.Equal(t, "/srv/sfp$dir", s.config.SystemVars()["secure_file_priv"], "dolt reads the moved config's secure_file_priv")
 	assert.Equal(t, "127.0.0.1", s.config.Host(), "the server dials the interpolated host")
 	assert.NotEqual(t, 40001, s.config.Port())
 	assert.Equal(t, filepath.Join(rootDir, RuntimeConfigFileName), s.launchConfigPath)
@@ -336,6 +344,277 @@ func TestUseRuntimePort_KeepsSecureFilePriv(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, 40001, moved.Port())
 	assert.Equal(t, filesDir, moved.SystemVars()["secure_file_priv"])
+}
+
+// privateFilesDir is doltsecure.Dir(rootDir).
+func privateFilesDir(t *testing.T, rootDir string) string {
+	t.Helper()
+	dir, err := doltsecure.Dir(rootDir)
+	require.NoError(t, err)
+	return dir
+}
+
+// requireOneInjectedLine fails unless body, a launch snapshot, is operator
+// with exactly one line added, at line index at:
+// "system_variables: {secure_file_priv: ...}". The directory itself is
+// checked through the parsed config, not the quoted text, so the check holds
+// for a Windows path too.
+func requireOneInjectedLine(t *testing.T, body, operator string, at int) {
+	t.Helper()
+	assert.Equal(t, 1, strings.Count(body, "secure_file_priv"), "secure_file_priv must be set exactly once:\n%s", body)
+	lines := strings.SplitAfter(body, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "system_variables: {secure_file_priv: ") {
+			continue
+		}
+		assert.Equal(t, at, i, "line bd added")
+		assert.True(t, strings.HasSuffix(line, "}\n"), "line bd added: %q", line)
+		rest := strings.Join(append(append([]string{}, lines[:i]...), lines[i+1:]...), "")
+		assert.Equal(t, operator, rest, "the snapshot must be the operator config plus one line")
+		return
+	}
+	t.Fatalf("the launch snapshot has no secure_file_priv line:\n%s", body)
+}
+
+// TestUseRuntimePort_RefusesAConfigWithoutSecureFilePriv: a port move never
+// produces a config that runs the server unconfined.
+func TestUseRuntimePort_RefusesAConfigWithoutSecureFilePriv(t *testing.T) {
+	rootDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: 40001\n"), 0o600))
+	s, err := NewDoltServer(os.Args[0], rootDir, cfg, "", 0, "")
+	require.NoError(t, err)
+	require.ErrorContains(t, s.useRuntimePort(40001), "secure_file_priv")
+	assert.Empty(t, s.launchConfigPath, "the unconfined runtime config must not become the launch config")
+}
+
+// newOperatorConfigServer is newFakeDoltServer with body as the operator
+// config, and the server's root and config path.
+func newOperatorConfigServer(t *testing.T, body string) (*DoltServer, string, string) {
+	t.Helper()
+	t.Setenv("BEADS_TEST_FAKE_DOLT", "ready")
+	rootDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
+	s, err := NewDoltServer(os.Args[0], rootDir, cfg, filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+	return s, rootDir, cfg
+}
+
+// TestDoltServerStartConfinesFileAccessInTheLaunchSnapshot pins how Start
+// confines the server's SQL file access when the operator config sets no
+// secure_file_priv: the launch snapshot is the operator config byte for byte
+// (comments, and a ${VAR} placeholder in a non-string field of a flow
+// mapping, which a typed round trip of the uninterpolated text cannot even
+// parse) plus the setting, naming the files directory in the root's private
+// parent outside the workspace (doltsecure.Dir); the operator config itself
+// is never modified; and the parent is created 0700, the directory itself
+// not.
+func TestDoltServerStartConfinesFileAccessInTheLaunchSnapshot(t *testing.T) {
+	port := freeTestPort(t)
+	t.Setenv("BD_TEST_AUTOCOMMIT", "true")
+	raw := fmt.Sprintf("# operator config\nlog_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n"+
+		"behavior: {autocommit: ${BD_TEST_AUTOCOMMIT}} # keep\n", port)
+	s, rootDir, cfgPath := newOperatorConfigServer(t, raw)
+
+	require.NoError(t, s.Start(context.Background()))
+	body, err := os.ReadFile(s.launchSnapshotPath())
+	require.NoError(t, err)
+	requireOneInjectedLine(t, string(body), raw, 1)
+	assert.Equal(t, privateFilesDir(t, rootDir), s.config.SystemVars()["secure_file_priv"])
+	operator, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, raw, string(operator), "the operator config must never be modified")
+	assert.NoDirExists(t, privateFilesDir(t, rootDir), "bd does not create the directory")
+	parent := filepath.Dir(privateFilesDir(t, rootDir))
+	if runtime.GOOS != "windows" {
+		info, err := os.Lstat(parent)
+		require.NoError(t, err)
+		assert.True(t, info.IsDir())
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "bd creates the private parent 0700")
+	}
+}
+
+// TestDoltServerStartOverridesAnOperatorSecureFilePriv: whatever the config
+// sets (a directory, "", null, a relative path, a placeholder), the launch
+// snapshot names the root's private directory; only with
+// BEADS_DOLT_SECURE_FILE_PRIV=keep is a value of the config's own kept.
+func TestDoltServerStartOverridesAnOperatorSecureFilePriv(t *testing.T) {
+	t.Setenv("BD_TEST_SFP_EMPTY", "''")
+	t.Setenv("BD_TEST_SFP_NULL", "~")
+	for name, value := range map[string]string{
+		"a directory": "/srv/imports", "empty": `""`, "null": "~", "relative": ".", "root": "/",
+		"a placeholder": "${PWD}/files", "placeholder to ''": "${BD_TEST_SFP_EMPTY}", "placeholder to null": "${BD_TEST_SFP_NULL}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\nsystem_variables:\n  secure_file_priv: %s\n", freeTestPort(t), value)
+			s, rootDir, cfgPath := newOperatorConfigServer(t, raw)
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, privateFilesDir(t, rootDir), s.config.SystemVars()["secure_file_priv"])
+			body, err := os.ReadFile(s.launchSnapshotPath())
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(body2s(body), "secure_file_priv"))
+			operator, err := os.ReadFile(cfgPath)
+			require.NoError(t, err)
+			assert.Equal(t, raw, string(operator), "the operator config must never be modified")
+		})
+	}
+	t.Run("kept with BEADS_DOLT_SECURE_FILE_PRIV=keep", func(t *testing.T) {
+		t.Setenv("BEADS_DOLT_SECURE_FILE_PRIV", "keep")
+		// Outside the workspace: the root here is a temp directory, and the
+		// workspace check covers the directory that holds it.
+		imports, err := os.MkdirTemp("", "imports")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(imports) })
+		raw := fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\nsystem_variables:\n  secure_file_priv: %q\n", freeTestPort(t), imports)
+		// The config too must be outside the workspace and any git work tree.
+		cfgDir, err := os.MkdirTemp("", "cfg")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(cfgDir) })
+		cfgPath := filepath.Join(cfgDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(raw), 0o600))
+		t.Setenv("BEADS_TEST_FAKE_DOLT", "ready")
+		s, err := NewDoltServer(os.Args[0], t.TempDir(), cfgPath, filepath.Join(t.TempDir(), "server.log"), 0, "")
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = s.Stop(ctx)
+		})
+		require.NoError(t, s.Start(context.Background()))
+		body, rerr := os.ReadFile(s.launchSnapshotPath())
+		require.NoError(t, rerr)
+		assert.Equal(t, raw, string(body))
+		assert.Equal(t, imports, s.config.SystemVars()["secure_file_priv"])
+	})
+}
+
+func body2s(b []byte) string { return string(b) }
+
+// TestKeptValueRefusals: with BEADS_DOLT_SECURE_FILE_PRIV=keep, a value that
+// resolves (through a symlink too) to /, the home directory or a directory
+// that holds it, or that lies in the workspace or a git work tree, is
+// refused; a value that confines nothing is refused too.
+func TestKeptValueRefusals(t *testing.T) {
+	t.Setenv("BEADS_DOLT_SECURE_FILE_PRIV", "keep")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(t.TempDir(), "repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".beads", "dolt"), 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(ws, ".git"), 0o700))
+	links := t.TempDir()
+	toRoot, toHome := filepath.Join(links, "to-root"), filepath.Join(links, "to-home")
+	require.NoError(t, os.Symlink("/", toRoot))
+	require.NoError(t, os.Symlink(home, toHome))
+	root := filepath.Join(ws, ".beads", "dolt")
+	dir := filepath.Join(t.TempDir(), "private", "files")
+	for name, tc := range map[string]struct{ value, want string }{
+		"a link to /":            {toRoot, "file system root"},
+		"a link to home":         {toHome, "home directory"},
+		"home":                   {home, "home directory"},
+		"inside the workspace":   {filepath.Join(ws, ".beads", "files"), "inside the workspace"},
+		"inside a git work tree": {filepath.Join(ws, "imports"), "git work tree"},
+		"relative":               {".", "not an absolute path"},
+		"inside home":            {filepath.Join(home, "Documents"), "inside your home directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := "listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: " + fmt.Sprintf("%q", tc.value) + "\n"
+			_, _, err := launchConfig("/x/config.yaml", []byte(raw), filepath.Dir(root), dir)
+			require.ErrorIs(t, err, ErrFileConfinement)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+	t.Run("a config inside the workspace", func(t *testing.T) {
+		raw := "listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: " + fmt.Sprintf("%q", filepath.Join(t.TempDir(), "imports")) + "\n"
+		_, _, err := launchConfig(filepath.Join(root, "config.yaml"), []byte(raw), filepath.Dir(root), dir)
+		require.ErrorIs(t, err, ErrFileConfinement)
+		assert.ErrorContains(t, err, "inside the workspace")
+	})
+	t.Run("under ~/.beads", func(t *testing.T) {
+		under := filepath.Join(home, ".beads", "imports")
+		raw := "listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: " + fmt.Sprintf("%q", under) + "\n"
+		_, _, err := launchConfig("/x/config.yaml", []byte(raw), filepath.Dir(root), dir)
+		require.NoError(t, err)
+	})
+	ok := filepath.Join(t.TempDir(), "imports")
+	_, _, err := launchConfig("/x/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: "+fmt.Sprintf("%q", ok)+"\n"), filepath.Dir(root), dir)
+	require.NoError(t, err)
+}
+
+// TestDoltServerStartRefusesAConfigItCannotConfine: the snapshot is judged
+// as dolt reads it, placeholders expanded. A placeholder that adds a second
+// spelling of secure_file_priv would leave the server confined at random,
+// and a config bd cannot add
+// the setting to without guessing (an anchored flow mapping) cannot be
+// confined either, so Start refuses before it writes or spawns anything,
+// with a refusal no retry can fix (ErrFileConfinement).
+func TestDoltServerStartRefusesAConfigItCannotConfine(t *testing.T) {
+	t.Setenv("BD_TEST_SFP_EMPTY", "''")
+	t.Setenv("BD_TEST_SFP_NULL", "~")
+	t.Setenv("BD_TEST_SFP_KEY", "SECURE_FILE_PRIV")
+	t.Setenv("BD_TEST_SFP_LINES", "10\n  SECURE_FILE_PRIV: ''")
+	for name, tmpl := range map[string]string{
+		"key expands to a 2nd spelling": "system_variables:\n  ${BD_TEST_SFP_KEY}: ''\n",
+		"value expands to more lines":   "system_variables:\n  max_connections: ${BD_TEST_SFP_LINES}\n",
+		"set twice":                     "system_variables:\n  secure_file_priv: /a\n  SECURE_FILE_PRIV: /b\n",
+		"an anchored flow mapping":      "system_variables: &sv {max_connections: 200}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n", freeTestPort(t)) + tmpl
+			s, rootDir, _ := newOperatorConfigServer(t, raw)
+			err := s.Start(context.Background())
+			require.ErrorContains(t, err, "secure_file_priv")
+			require.ErrorIs(t, err, ErrFileConfinement)
+			assert.False(t, s.Running(context.Background()))
+			assert.NoFileExists(t, filepath.Join(rootDir, PIDFileName), "nothing may be spawned")
+			assert.NoFileExists(t, s.launchSnapshotPath())
+		})
+	}
+}
+
+// TestDoltServerStartFailuresARetryCanFixAreNotConfinementRefusals: only the
+// refusals a retry would repeat are ErrFileConfinement; a port another
+// process holds is not one.
+func TestDoltServerStartFailuresARetryCanFixAreNotConfinementRefusals(t *testing.T) {
+	s, _ := newFakeDoltServer(t, "inuse", freeTestPort(t))
+	err := s.Start(context.Background())
+	require.ErrorIs(t, err, ErrPortInUse)
+	assert.NotErrorIs(t, err, ErrFileConfinement)
+}
+
+// TestPreflightFileConfinement: the config check Start makes before it
+// launches a server, made by the bd about to spawn the proxy child, so that a
+// refusal comes at once and says why.
+func TestPreflightFileConfinement(t *testing.T) {
+	t.Setenv("BD_TEST_SFP_EMPTY", "''")
+	const listener = "log_level: info\nlistener:\n  host: 127.0.0.1\n  port: 40001\n"
+	for name, tc := range map[string]struct{ config, want string }{
+		"an anchored system_variables": {"system_variables: &sv {max_connections: 200}\n", "YAML anchor &sv"},
+		"set twice":                    {"system_variables:\n  secure_file_priv: /a\n  SECURE_FILE_PRIV: /b\n", "more than once"},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			err := PreflightFileConfinement(io.Discard, "/srv/config.yaml", []byte(listener+tc.config))
+			require.ErrorIs(t, err, ErrFileConfinement)
+			assert.ErrorContains(t, err, tc.want)
+			assert.ErrorContains(t, err, "/srv/config.yaml")
+		})
+	}
+	for name, config := range map[string]string{
+		"no secure_file_priv":       listener,
+		"the operator's own":        listener + "system_variables:\n  secure_file_priv: /srv/imports\n",
+		"an empty one, filled in":   listener + "system_variables:\n  secure_file_priv: \"\"\n",
+		"an anchored block mapping": listener + "system_variables: &sv\n  max_connections: 200\n",
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			require.NoError(t, PreflightFileConfinement(io.Discard, "/srv/config.yaml", []byte(config)))
+		})
+	}
+	assert.NoDirExists(t, filepath.Join(os.TempDir(), "bd-proxied-server-root"), "the stand-in root is never created")
 }
 
 // newScriptDoltServer builds a DoltServer whose dolt is a shell script that
@@ -471,4 +750,77 @@ func TestDoltServer_Start_ImmediateExitRealCapture(t *testing.T) {
 		require.Error(t, err)
 		require.True(t, errors.Is(err, ErrPortInUse), "attempt %d: got %v", i, err)
 	}
+}
+
+// TestDoltServerStartRefusesARootInAWorldWritableDirectory: another user
+// could replace a root in a directory anyone can write, so Start refuses it
+// before it spawns anything; with the sticky bit (as /tmp has) it starts.
+func TestDoltServerStartRefusesARootInAWorldWritableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes are checked on Windows")
+	}
+	for name, mode := range map[string]os.FileMode{"open": 0o777, "group-writable (tightened)": 0o775, "sticky": 0o777 | os.ModeSticky} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("BEADS_TEST_FAKE_DOLT", "ready")
+			shared := filepath.Join(t.TempDir(), "shared")
+			require.NoError(t, os.Mkdir(shared, 0o700))
+			require.NoError(t, os.Chmod(shared, mode)) //nolint:gosec // G302: the open mode is the point
+			rootDir := filepath.Join(shared, "dolt")
+			cfg := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n", freeTestPort(t))), 0o600))
+			s, err := NewDoltServer(os.Args[0], rootDir, cfg, filepath.Join(t.TempDir(), "server.log"), 0, "")
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = s.Stop(ctx)
+			})
+			err = s.Start(context.Background())
+			if mode&os.ModeSticky != 0 {
+				require.NoError(t, err)
+				return
+			}
+			if mode&0o002 == 0 {
+				require.NoError(t, err, "a group-writable directory the user owns is tightened")
+				info, serr := os.Stat(shared)
+				require.NoError(t, serr)
+				assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+				return
+			}
+			require.ErrorIs(t, err, ErrFileConfinement)
+			assert.ErrorContains(t, err, "chmod go-w")
+			assert.NoFileExists(t, filepath.Join(rootDir, PIDFileName), "nothing may be spawned")
+		})
+	}
+}
+
+// TestPreflightFileConfinementRefusesARelativeHome: the private directory is
+// under ~/.beads, so a relative or unset HOME is refused before a child is
+// spawned.
+func TestPreflightFileConfinementRefusesARelativeHome(t *testing.T) {
+	t.Setenv("HOME", "relhome")
+	err := PreflightFileConfinement(io.Discard, "/srv/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\n"))
+	require.ErrorIs(t, err, ErrFileConfinement)
+	assert.ErrorContains(t, err, "not an absolute path")
+}
+
+// TestPreflightFileConfinementWarnsAboutAWideValue: with
+// BEADS_DOLT_SECURE_FILE_PRIV=keep, a kept value other users can write is
+// warned about once.
+func TestPreflightFileConfinementWarnsAboutAWideValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes on Windows")
+	}
+	t.Setenv("BEADS_DOLT_SECURE_FILE_PRIV", "keep")
+	open := filepath.Join(t.TempDir(), "open")
+	require.NoError(t, os.Mkdir(open, 0o700))
+	require.NoError(t, os.Chmod(open, 0o777)) //nolint:gosec // G302: the open mode is the point
+	cfg := "listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: " + fmt.Sprintf("%q", open) + "\n"
+	var w strings.Builder
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, PreflightFileConfinement(&w, path, []byte(cfg)))
+	assert.Contains(t, w.String(), "other users can write it")
+	w.Reset()
+	require.NoError(t, PreflightFileConfinement(&w, path, []byte(cfg)))
+	assert.Empty(t, w.String(), "warned once per config")
 }

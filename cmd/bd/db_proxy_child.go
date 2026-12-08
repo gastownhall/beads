@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/proxiedopen"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 )
@@ -44,6 +47,10 @@ not intended to be invoked directly by users.`,
 	PersistentPreRun:  func(cmd *cobra.Command, args []string) {},
 	PersistentPostRun: func(cmd *cobra.Command, args []string) {},
 
+	// The child's stderr is the server log: an error there needs no usage
+	// text after it.
+	SilenceUsage: true,
+
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		backend := proxy.Backend(dbProxyChildBackend)
 		if err := backend.Validate(); err != nil {
@@ -65,13 +72,29 @@ not intended to be invoked directly by users.`,
 
 		p := proxy.NewProxyServer(dbProxyChildProxyOpts(srv))
 		if err := p.ListenAndServe(cmd.Context()); err != nil {
-			if errors.Is(err, proxy.ErrLockHeld) {
-				return &exitError{Code: proxy.LockHeldExitCode}
-			}
-			return err
+			return dbProxyChildExit(cmd, os.Stderr, err)
 		}
 		return nil
 	},
+}
+
+// dbProxyChildExit maps the error ListenAndServe returned to the child's
+// exit. A lost spawn race exits with LockHeldExitCode. A database server that
+// refused to start because bd cannot confine its SQL file access
+// (server.ErrFileConfinement) exits with ConfinementRefusedExitCode, which
+// tells the spawning bd not to spawn it again, after writing the reason to
+// stderr, the server log. Anything else is returned as it is.
+func dbProxyChildExit(cmd *cobra.Command, stderr io.Writer, err error) error {
+	switch {
+	case errors.Is(err, proxy.ErrLockHeld):
+		return &exitError{Code: proxy.LockHeldExitCode}
+	case errors.Is(err, server.ErrFileConfinement):
+		_, _ = fmt.Fprintf(stderr, "Error: %s\n", remedy.PrintedText(err.Error()))
+		// The line above is the error; cobra's own line would only repeat it.
+		cmd.SilenceErrors = true
+		return &exitError{Code: proxy.ConfinementRefusedExitCode}
+	}
+	return err
 }
 
 // dbProxyChildProxyOpts builds the child's proxy options from its flags.

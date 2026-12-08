@@ -312,7 +312,10 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 				registerDataAddress(rootDir, ep)
 				return ep, nil
 			}
-			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) {
+			// A refusal to confine the server's file access would only
+			// repeat on every respawn until the deadline.
+			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) ||
+				errors.Is(lastSpawnErr, ErrConfinementRefused) {
 				return Endpoint{}, lastSpawnErr
 			}
 		case !lockfile.IsLocked(err):
@@ -486,14 +489,19 @@ func spawnAndHandoff(
 				childErr = errors.New("child exited without reporting an error")
 			}
 			// A LockHeldExitCode exit is a lost spawn race, not a listen
-			// failure; any other exit gets the child's log path so the real
-			// error (listen, backend start, ...) is findable.
+			// failure; a ConfinementRefusedExitCode exit is a refusal a
+			// respawn would repeat; any exit but a lost race gets the child's
+			// log path so the real error (listen, backend start, ...) is
+			// findable.
 			var exitErr *exec.ExitError
 			if errors.As(childErr, &exitErr) && exitErr.ExitCode() == LockHeldExitCode {
 				return Endpoint{}, fmt.Errorf(
 					"proxy child lost the proxy.lock spawn race for %s: %w",
 					rootDir, childErr,
 				)
+			}
+			if errors.As(childErr, &exitErr) && exitErr.ExitCode() == ConfinementRefusedExitCode {
+				return Endpoint{}, fmt.Errorf("%w (see %s)", ErrConfinementRefused, opts.LogFilePath)
 			}
 			if opts.Port != 0 {
 				return Endpoint{}, fmt.Errorf(

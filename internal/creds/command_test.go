@@ -211,6 +211,8 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_HTTP_RESPONSE_HEADER_TIMEOUT", ok: true},
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
 		{key: "BD_TOKEN_BUDGET", ok: true},
+		{key: "BEADS_DOLT_SECURE_FILE_PRIV", reason: "security opt-outs must come from your shell environment"},
+		{key: "beads_dolt_secure_file_priv", reason: "security opt-outs must come from your shell environment"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			ok, reason := AllowedProjectEnvKey(tc.key)

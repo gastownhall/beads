@@ -88,6 +88,13 @@ var CredentialRedirectEnvKeys = []string{
 // state in (BEADS_DOLT_DATA_DIR, BEADS_SHARED_SERVER_DIR,
 // BEADS_PROXIED_SERVER_ROOT_PATH) hold only files of bd's naming, so they stay
 // admitted.
+// SecurityOptOutEnvKeys name variables that relax a protection bd applies to
+// the Dolt servers it launches (doltsecure.KeepEnv). A project .beads/.env
+// may not set them: a repository could ship one.
+var SecurityOptOutEnvKeys = []string{
+	"BEADS_DOLT_SECURE_FILE_PRIV",
+}
+
 var OutputFileEnvKeys = []string{
 	"BEADS_MEM_PROFILE",
 	"BEADS_MEM_STATS",
@@ -178,6 +185,11 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 	for _, k := range OutputFileEnvKeys {
 		if upper == k {
 			return false, "output file settings must come from your shell environment"
+		}
+	}
+	for _, k := range SecurityOptOutEnvKeys {
+		if upper == k {
+			return false, "security opt-outs must come from your shell environment"
 		}
 	}
 	for _, k := range AllowedDoltEnvKeys {
