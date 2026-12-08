@@ -583,7 +583,10 @@ pointless).`,
 					closeIfUnmutated(result)
 					continue
 				}
-				carriesSession = served
+				// A session the wire's bounds refuse would turn the close
+				// into a 400; it is usually ambient, so it is omitted with
+				// the notice like an unadvertised member (sessionFitsWire).
+				carriesSession = served && (!sessionCrossesTheWire(issueStore) || sessionFitsWire(patch.ClosedBySession.Value))
 			}
 			if patch.ClosedBySession.Set && !carriesSession {
 				patch.ClosedBySession = issueops.Field[string]{}

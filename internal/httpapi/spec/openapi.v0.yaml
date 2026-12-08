@@ -13554,7 +13554,7 @@ components:
             records from `--session` or the caller's ambient session. A PLAIN
             write, as the direct route's update makes it: it is not
             first-close-wins (that is `{id}:close`'s `session`) and it is not
-            restricted to a patch that also closes, so a caller sends it
+            restricted to a patch that also closes; bd itself sends it only
             beside a `status` in the done category. Not nullable; the same
             bounds as close's `session` (the column's width, no control
             characters), and a value past them is a `400` naming this member.

@@ -1174,19 +1174,16 @@ type RemoteBackendStore interface {
 }
 
 // CallerAttributionLimitedStore is implemented by a DoltStorage whose write
-// transport cannot carry two caller-authored attribution members:
+// transport cannot carry a caller-authored history entry's Provenance label
+// (UpdateRequest.Provenance, ReopenRequest.Provenance), because the serving
+// process labels the entries it writes itself.
 //
-//   - a history entry's Provenance label (UpdateRequest.Provenance,
-//     ReopenRequest.Provenance), because the serving process labels the
-//     entries it writes itself;
-//   - a patch's ClosedBySession, which only the close operation carries.
-//
-// Its role implementations refuse those members rather than drop them, since a
-// library caller may mean them. A front door that knows its own value is
-// derivable or advisory — `bd reopen`'s fixed "bd: reopen <id>" label, the
-// ambient session ID on `bd update -s closed` — omits it for such a
-// store instead of failing the write; cmd/bd/remote_backend.go records
-// which members it omits and why.
+// Its role implementations refuse that member rather than drop it, since a
+// library caller may mean it. A front door that knows its own value is
+// derivable — `bd reopen`'s fixed "bd: reopen <id>" label — omits it for such
+// a store instead of failing the write; cmd/bd/remote_backend.go records
+// which members it omits and why. A patch's ClosedBySession is no longer
+// part of this: it is negotiated per server (ClosedBySessionPatchProber).
 type CallerAttributionLimitedStore interface {
 	CallerAttributionLimited() bool
 }
