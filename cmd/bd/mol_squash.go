@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var molSquashCmd = &cobra.Command{
@@ -242,6 +245,9 @@ func squashMolecule(ctx context.Context, s storage.DoltStorage, root *types.Issu
 	if s == nil {
 		return nil, fmt.Errorf("no database connection")
 	}
+	if storeIsRemoteBackend(s) {
+		return squashMoleculeRemote(ctx, s, root, children, keepChildren, summary, actorName)
+	}
 
 	var result *SquashResult
 	err := transact(ctx, s, fmt.Sprintf("bd: squash molecule %s", root.ID), func(tx storage.Transaction) error {
@@ -265,26 +271,12 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 		childIDs[i] = c.ID
 	}
 
-	// Use agent-provided summary if available, otherwise generate basic digest
-	var digestContent string
-	if summary != "" {
-		digestContent = summary
-	} else {
-		digestContent = generateDigest(root, children)
-	}
-
 	// Create digest issue (permanent, not a wisp)
 	now := time.Now()
-	digestIssue := &types.Issue{
-		Title:       fmt.Sprintf("Digest: %s", root.Title),
-		Description: digestContent,
-		Status:      types.StatusClosed,
-		CloseReason: fmt.Sprintf("Squashed from %d wisps", len(children)),
-		Priority:    root.Priority,
-		IssueType:   types.TypeTask,
-		Ephemeral:   false, // Digest is permanent, not a wisp
-		ClosedAt:    &now,
-	}
+	digestIssue := squashDigest(root, children, summary)
+	digestIssue.Status = types.StatusClosed
+	digestIssue.CloseReason = squashDigestCloseReason(children)
+	digestIssue.ClosedAt = &now
 
 	result := &SquashResult{
 		MoleculeID:    root.ID,
@@ -321,7 +313,7 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 
 	// Auto-close the root if it's a wisp — squash completes the molecule lifecycle
 	if root.Ephemeral {
-		reason := fmt.Sprintf("Squashed: %d steps → digest %s", len(children), result.DigestID)
+		reason := squashRootCloseReason(children, result.DigestID)
 		if err := w.CloseIssue(ctx, root.ID, reason, actorName); err != nil {
 			return nil, fmt.Errorf("failed to close wisp root %s: %w", root.ID, err)
 		}
@@ -332,6 +324,135 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 		result.WispSquash = true
 	}
 
+	return result, nil
+}
+
+// squashDigest is the open digest issue for a squash: permanent, not a wisp,
+// holding the agent-provided summary if there is one and a generated digest
+// otherwise.
+func squashDigest(root *types.Issue, children []*types.Issue, summary string) *types.Issue {
+	content := summary
+	if content == "" {
+		content = generateDigest(root, children)
+	}
+	return &types.Issue{
+		Title:       fmt.Sprintf("Digest: %s", root.Title),
+		Description: content,
+		Priority:    root.Priority,
+		IssueType:   types.TypeTask,
+		Ephemeral:   false, // Digest is permanent, not a wisp
+	}
+}
+
+func squashDigestCloseReason(children []*types.Issue) string {
+	return fmt.Sprintf("Squashed from %d wisps", len(children))
+}
+
+func squashRootCloseReason(children []*types.Issue, digestID string) string {
+	return fmt.Sprintf("Squashed: %d steps → digest %s", len(children), digestID)
+}
+
+// squashMoleculeRemote is squashMolecule on a remote backend (`bd connect`),
+// which has no client-side transaction to open. It runs the same steps through
+// the roles, in the transactional path's order:
+//
+//  1. create the digest as a child of the root (one request, the edge with it);
+//  2. close the digest with the reason a local squash stores on it (the create
+//     wire carries no close reason);
+//  3. delete the wisps in ONE forced, non-cascaded request, which the server
+//     applies all-or-nothing, as burnWispsRemote does;
+//  4. for a wisp root, close it and promote it off the wisp plane, where the
+//     transactional path clears its ephemeral flag.
+//
+// The steps are separate requests, so unlike the local squash this is not
+// atomic: a failure stops at that step and reports it, and what ran before
+// stays. The digest comes first so a failure never loses the wisps' record.
+// A server without issues.update.persistence cannot do the promotion; the
+// squash is then complete except that the closed root stays a wisp, which a
+// notice on stderr says.
+func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *types.Issue, children []*types.Issue, keepChildren bool, summary string, actorName string) (*SquashResult, error) {
+	childIDs := make([]string, len(children))
+	for i, c := range children {
+		childIDs[i] = c.ID
+	}
+	lifecycle, err := writeOps(s)
+	if err != nil {
+		return nil, err
+	}
+	opsCtx, err := issueOpsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &SquashResult{
+		MoleculeID:    root.ID,
+		SquashedIDs:   childIDs,
+		SquashedCount: len(children),
+		KeptChildren:  keepChildren,
+	}
+
+	created, err := lifecycle.Create(opsCtx, issueops.CreateRequest{
+		Actor:    actorName,
+		Issue:    squashDigest(root, children, summary),
+		ParentID: root.ID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create digest issue: %w", err)
+	}
+	commandDidWrite.Store(true)
+	result.DigestID = created.Issue.ID
+
+	if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
+		Actor:   actorName,
+		IssueID: result.DigestID,
+		Reason:  squashDigestCloseReason(children),
+		Force:   true,
+	}); err != nil {
+		return nil, fmt.Errorf("failed to close digest issue %s: %w", result.DigestID, err)
+	}
+
+	if !keepChildren && len(childIDs) > 0 {
+		deleter, err := s.Deleter()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := deleter.Delete(opsCtx, issueops.DeleteRequest{
+			Actor: actorName,
+			IDs:   childIDs,
+			Force: true,
+		}); err != nil {
+			return nil, fmt.Errorf("failed to delete wisps: %w", err)
+		}
+		result.DeletedCount = len(childIDs)
+	}
+
+	if root.Ephemeral {
+		// Forced as the transactional CloseIssue is unguarded: no pin, assignee
+		// or open-child policy stops a squash from completing its molecule.
+		if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
+			Actor:   actorName,
+			IssueID: root.ID,
+			Reason:  squashRootCloseReason(children, result.DigestID),
+			Force:   true,
+		}); err != nil {
+			return nil, fmt.Errorf("failed to close wisp root %s: %w", root.ID, err)
+		}
+		result.WispSquash = true
+		_, err := lifecycle.Update(opsCtx, issueops.UpdateRequest{
+			Actor:   actorName,
+			IssueID: root.ID,
+			Patch: issueops.IssuePatch{
+				Persistence: issueops.Field[issueops.PersistenceMode]{Set: true, Value: issueops.PersistenceModePersistent},
+			},
+		})
+		var unsupported *issueops.ErrUnsupported
+		switch {
+		case errors.As(err, &unsupported):
+			fmt.Fprintf(os.Stderr, "Note: %s is closed but stays a wisp: this server cannot move it off the wisp plane\n", root.ID)
+		case err != nil:
+			return nil, fmt.Errorf("failed to clear ephemeral flag on root %s: %w", root.ID, err)
+		}
+	}
 	return result, nil
 }
 

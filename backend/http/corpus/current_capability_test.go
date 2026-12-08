@@ -19,8 +19,8 @@ import (
 // client change on the current path (fix D7's "always claimIssue plus a
 // read-back") leaves every reference transcript as it was. These catch it,
 // together with the request paths the native fixes are recorded as changing
-// over bd connect: update --claim (D7), ready and list text (D1, D2) and
-// close --claim-next (B10).
+// over bd connect: update --claim (D7), ready and list text (D1, D2),
+// close --claim-next (B10) and the squashed wisp root's plane move (1.4.1).
 var currentCapabilityShapes = []string{
 	"gc-update-claim",
 	"gc-update-claim-actor",
@@ -32,6 +32,7 @@ var currentCapabilityShapes = []string{
 	"mc-list-label-text",
 	"mc-list-plain",
 	"gc-close-claim-next",
+	"mc-mol-squash-root",
 }
 
 // loadCurrentProfile names the operations this tree's server publishes, from

@@ -1615,9 +1615,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletion role in one forced request, which the server applies
   all-or-nothing. The served dependents listing also carries each child
   without its ephemeral flag, so a burn that got past the transaction would
-  have deleted the molecule's root and left its steps; a remote burn re-reads
-  each member listed as durable before deciding what to delete. Embedded and
+  have deleted the molecule's root and left its steps; the molecule loader
+  now reads each member in full on a remote backend (below). Embedded and
   SQL-server workspaces burn as before.
+
+- **`bd mol squash` and `bd mol distill` see a molecule's real steps on a
+  workspace connected to a remote `bd serve`.** The served dependents listing
+  carries each child as a shallow row (id, status, type, priority, title),
+  and the molecule loader took the rows as they came. `bd mol squash
+  <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
+  0 with every wisp left in place; `bd mol distill` wrote a formula whose
+  steps had no description or labels, and a `--var` found only in step text
+  was refused; `bd mol pour` and `bd mol wisp --dry-run` from a stored proto
+  missed variables used only in step text. On a remote backend the loader
+  now reads every member below the root in full (one read per member).
+  `bd mol squash` also no longer needs a client-side transaction there: it
+  creates and closes the digest, deletes the wisps in one forced request,
+  then closes the wisp root and moves it off the wisp plane. These are
+  separate requests, so a remote squash is not atomic, and a server that does
+  not advertise `issues.update.persistence` leaves the closed root a wisp,
+  which bd reports on stderr. Embedded and SQL-server workspaces are
+  unchanged.
 
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
