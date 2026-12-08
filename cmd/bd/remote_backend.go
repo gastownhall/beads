@@ -28,10 +28,12 @@ import (
 //     never silent — pointing at `bd close`, whose wire operation does carry
 //     the session.
 //
-// No capability token is spent on either: the wire publishes neither member,
-// so there is nothing to negotiate yet. When a wire revision publishes one,
-// the store's CallerAttributionLimited answer becomes the handshake check and
-// these call sites need no change.
+// The second is negotiated since OSS-4: updateIssue's patch publishes
+// `closed_by_session` behind issues.update.closedBySession, so `bd update`
+// asks storage.ServesClosedBySessionPatch and omits the session (with the
+// notice) only against a server that does not advertise it. The first still
+// spends no token — the wire publishes no reopen provenance member — and
+// stays on the store's CallerAttributionLimited answer below.
 
 // storeCarriesCallerAttribution reports whether s can record the caller's own
 // history label and closed_by_session.

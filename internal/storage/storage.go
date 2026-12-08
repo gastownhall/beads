@@ -1319,6 +1319,32 @@ func ServesLabelPrefixPatch(ctx context.Context, s DoltStorage) (bool, error) {
 	return prober.ServesLabelPrefixPatch(ctx)
 }
 
+// ClosedBySessionPatchProber is implemented by a DoltStorage whose updates
+// may not accept issueops.IssuePatch.ClosedBySession — today exactly
+// httpclient.Store, whose server advertises it with
+// issues.update.closedBySession. Every local backend writes the column in
+// the update's own transaction and does not implement this.
+type ClosedBySessionPatchProber interface {
+	ServesClosedBySessionPatch(ctx context.Context) (bool, error)
+}
+
+// ServesClosedBySessionPatch reports whether updates through s may carry
+// issueops.IssuePatch.ClosedBySession (ClosedBySessionPatchProber, looked up
+// through every decorator). A store that does not implement the prober
+// writes it itself and is answered true. A probe that fails returns its
+// error.
+//
+// `bd update --status closed` asks before it builds the patch: told false,
+// it omits the session (attribution only) and says so on stderr rather than
+// sending a member an older server answers with a 400.
+func ServesClosedBySessionPatch(ctx context.Context, s DoltStorage) (bool, error) {
+	prober, ok := UnwrapStore(s).(ClosedBySessionPatchProber)
+	if !ok {
+		return true, nil
+	}
+	return prober.ServesClosedBySessionPatch(ctx)
+}
+
 // ExcludeIDsUnsupportedStore is implemented by a DoltStorage whose ready-work
 // reads cannot express types.WorkFilter.ExcludeIDs over their own transport.
 // Today that is exactly httpclient.Store: the v0 wire's listReadyWork and

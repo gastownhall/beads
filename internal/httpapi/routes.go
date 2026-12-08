@@ -389,6 +389,17 @@ const CapIssuesUpdateGates = "issues.update.gates"
 // it read instead.
 const CapIssuesUpdateLabelPrefixes = "issues.update.labelPrefixes"
 
+// CapIssuesUpdateClosedBySession is the behavior capability that advertises
+// IssuePatchBody's `closed_by_session` on updateIssue (issueops.IssuePatch.
+// ClosedBySession): the session `bd update --status closed` records from
+// --session or the caller's ambient session, written as the direct route
+// writes it. Only updateIssue's patch carries it; issues:batchApply's
+// ApplyPatchBody does not. An older server answers the member with
+// `400 unknown_parameter`, so a client that does not see this token never
+// sends it: `bd update` omits the session and says so on stderr, and the
+// http Lifecycle.Update refuses it before the dial.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
+
 // CapExternalDependencies is the CONDITIONAL behavior capability announcing
 // that this server's ready, blocked-listing, claim, claim-next, close,
 // blocking-annotation and dependency-tree operations already apply bd's
@@ -1220,6 +1231,7 @@ var behaviorCapabilities = []string{
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapIssuesListFilters,
 	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
+	CapIssuesUpdateClosedBySession,
 }
 
 // Capabilities lists what this build advertises in ContextResponse.capabilities:
