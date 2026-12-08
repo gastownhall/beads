@@ -16,8 +16,11 @@
             "name": "authority",
             "required": false,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
@@ -84,30 +87,42 @@
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "unassigned",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "exclude_type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -116,8 +131,11 @@
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -126,8 +144,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -136,8 +157,11 @@
             "name": "exclude_label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -145,37 +169,52 @@
           {
             "name": "label_pattern",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label_regex",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata_field",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -183,43 +222,61 @@
           {
             "name": "has_metadata_key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_deferred",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "sort",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "limit",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "brief",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -239,15 +296,21 @@
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "skip_blocked",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -267,16 +330,22 @@
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -285,8 +354,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -295,8 +367,11 @@
             "name": "exclude_label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -331,29 +406,41 @@
           {
             "name": "root_id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "direction",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "max_depth",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "status",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -373,30 +460,42 @@
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "unassigned",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "exclude_type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -405,8 +504,11 @@
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -415,8 +517,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -425,8 +530,11 @@
             "name": "exclude_label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -434,37 +542,52 @@
           {
             "name": "label_pattern",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label_regex",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata_field",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -472,22 +595,31 @@
           {
             "name": "has_metadata_key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_deferred",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -508,8 +640,11 @@
             "name": "status",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -517,23 +652,32 @@
           {
             "name": "type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -542,8 +686,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -552,8 +699,11 @@
             "name": "exclude_label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -561,65 +711,92 @@
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "all",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_templates",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_gates",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_infra",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "created_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "created_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata_field",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -627,37 +804,52 @@
           {
             "name": "has_metadata_key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "q",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "title",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "id",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -665,163 +857,232 @@
           {
             "name": "title_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "desc_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "notes_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "external_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "external_ref",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "spec",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label_pattern",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label_regex",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "updated_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "updated_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "closed_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "closed_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "defer_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "defer_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "due_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "due_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority_min",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority_max",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "empty_description",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_labels",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "exclude_type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -830,8 +1091,11 @@
             "name": "exclude_status",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -839,71 +1103,101 @@
           {
             "name": "pinned",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_pinned",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "deferred",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "overdue",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "mol_type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "wisp_type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "sort",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "cursor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "limit",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "brief",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -922,93 +1216,132 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "title",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "description",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "design",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "acceptance_criteria",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "notes",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "issue_type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "status",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "owner",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "labels",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1016,79 +1349,112 @@
           {
             "name": "estimated_minutes",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "external_ref",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "due_at",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "defer_until",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "sender",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_history",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "parent_id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "inherit_labels_from_parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "dependencies",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1096,30 +1462,42 @@
           {
             "name": "await_type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "await_id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "timeout",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "waiters",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1127,15 +1505,21 @@
           {
             "name": "waits_for",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_id_prefix",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1155,36 +1539,51 @@
           {
             "name": "q",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "all",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "sort",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "reverse",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "limit",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1204,51 +1603,72 @@
           {
             "name": "status",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority_min",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority_max",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1257,8 +1677,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1266,107 +1689,152 @@
           {
             "name": "title",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "title_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "desc_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "notes_contains",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "created_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "created_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "updated_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "updated_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "closed_after",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "closed_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "empty_description",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_labels",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata_field",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1374,44 +1842,62 @@
           {
             "name": "include_ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "has_metadata_key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_infra",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "no_parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "exclude_type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1420,8 +1906,11 @@
             "name": "exclude_status",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1429,8 +1918,11 @@
           {
             "name": "group_by",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1451,29 +1943,41 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_comments",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_dependents",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "brief_deps",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1493,85 +1997,121 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "patch",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "claim",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_version",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_status",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_close_policy",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_assignee_transfer",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_notes_overwrite",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_claim_blocked",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "allow_template",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1592,23 +2132,32 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "direction",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -1630,22 +2179,31 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "author",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "text",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1665,15 +2223,21 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1693,29 +2257,41 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1735,15 +2311,21 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1763,50 +2345,71 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "reason",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "session",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_version",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "auto_close_molecule",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1826,22 +2429,31 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "auto_claim",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1861,29 +2473,41 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "reason",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_version",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1903,36 +2527,51 @@
             "name": "id",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "value",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -1951,64 +2590,91 @@
           {
             "name": "tier",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "closed_before",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "pattern",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "protect_referenced",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "dry_run",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "protect_live_dependents",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "limit",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "retain_ids",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2028,8 +2694,11 @@
             "name": "ids",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2037,36 +2706,51 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "cascade",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "dry_run",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "expected_version",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2086,8 +2770,11 @@
             "name": "ids",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2108,23 +2795,32 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "older_than_seconds",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "ids",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2133,8 +2829,11 @@
             "name": "assignees",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2143,8 +2842,11 @@
             "name": "labels",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2153,8 +2855,11 @@
             "name": "labels_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2163,8 +2868,11 @@
             "name": "exclude_labels",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2172,15 +2880,21 @@
           {
             "name": "any_replica",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "dry_run",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2199,16 +2913,22 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "items",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2229,16 +2949,22 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "items",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2246,22 +2972,31 @@
           {
             "name": "provenance",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force_id_prefix",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "skip_per_edge_cycle_check",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2280,16 +3015,22 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "items",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2297,22 +3038,31 @@
           {
             "name": "session",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "force",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "auto_close_molecule",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2331,30 +3081,42 @@
           {
             "name": "assignee",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "unassigned",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "exclude_type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2363,8 +3125,11 @@
             "name": "label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2373,8 +3138,11 @@
             "name": "label_any",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2383,8 +3151,11 @@
             "name": "exclude_label",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2392,37 +3163,52 @@
           {
             "name": "label_pattern",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "label_regex",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "priority",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "parent",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "metadata_field",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2430,36 +3216,51 @@
           {
             "name": "has_metadata_key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_ephemeral",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "include_deferred",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "sort",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2493,8 +3294,11 @@
             "name": "key",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2514,15 +3318,21 @@
             "name": "key",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "value",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2542,8 +3352,11 @@
             "name": "key",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2564,8 +3377,11 @@
             "name": "issue_id",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2574,8 +3390,11 @@
             "name": "type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2598,8 +3417,11 @@
             "name": "issue_id",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2607,16 +3429,22 @@
           {
             "name": "direction",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "type",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2624,8 +3452,11 @@
           {
             "name": "status",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2646,8 +3477,11 @@
             "name": "issue_id",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2655,8 +3489,11 @@
           {
             "name": "is_blocked",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2675,16 +3512,22 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "edges",
             "type": {
               "element": {
-                "kind": "json-schema",
-                "text": "{}"
+                "jsonSchema": {
+                  "kind": "inline",
+                  "text": "{}"
+                },
+                "kind": "json-type"
               },
               "kind": "array"
             }
@@ -2705,22 +3548,31 @@
           {
             "name": "actor",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "issue_id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "depends_on_id",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2740,8 +3592,11 @@
           {
             "name": "search",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2760,15 +3615,21 @@
           {
             "name": "content",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "key",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2789,8 +3650,11 @@
             "name": "key",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2810,8 +3674,11 @@
             "name": "key",
             "required": true,
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]
@@ -2831,15 +3698,21 @@
           {
             "name": "since",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           },
           {
             "name": "limit",
             "type": {
-              "kind": "json-schema",
-              "text": "{}"
+              "jsonSchema": {
+                "kind": "inline",
+                "text": "{}"
+              },
+              "kind": "json-type"
             }
           }
         ]

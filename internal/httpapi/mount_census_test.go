@@ -83,6 +83,7 @@ var defaultSurfacePaths = []string{
 	"/v-bdp/",
 	"/v-bdp/sys/capabilities",
 	"/v-bdp/sys/changes",
+	"/v-bdp/sys/changes/-/pull",
 	"/v-bdp/v0/getIssue/-/call",
 	// A single-segment resource address.
 	"/bd-1",

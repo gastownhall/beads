@@ -517,8 +517,36 @@ func asbuiltTypeString(t json.RawMessage) string {
 		return "one of " + strings.Join(opts, " | ")
 	case ty.Kind == "ref":
 		return "ref (ID or ID@REV)"
+	case ty.Kind == "json-type":
+		return asbuiltJSONTypeString(t)
+	// The pre-RC4 arm (rc3.1 and older servers), which RC4's json-type replaced.
 	case ty.Kind == "json-schema" && ty.Text != "":
 		return "json-schema " + ty.Text
 	}
 	return ty.Kind
+}
+
+// asbuiltJSONTypeString renders BeadSchema's json-type arm (gastownhall/bdp#653):
+// its id when it names one, else the schema itself, inline text or a URL.
+func asbuiltJSONTypeString(t json.RawMessage) string {
+	var jt struct {
+		ID         string `json:"id"`
+		JSONSchema struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"jsonSchema"`
+	}
+	if json.Unmarshal(t, &jt) != nil {
+		return "json-type"
+	}
+	switch {
+	case jt.ID != "":
+		return "json-type " + jt.ID
+	case jt.JSONSchema.Kind == "inline" && jt.JSONSchema.Text != "":
+		return "json-type " + jt.JSONSchema.Text
+	case jt.JSONSchema.Kind == "url" && jt.JSONSchema.URL != "":
+		return "json-type " + jt.JSONSchema.URL
+	}
+	return "json-type"
 }

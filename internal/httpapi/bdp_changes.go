@@ -28,14 +28,21 @@ import (
 // seq in decimal, which is opaque to callers and is the `since` v0 takes.
 // `from` N starts at ordinal N, so it is since N-1.
 
-// bdpChangesPath is the changefeed channel's well-known id under the scope.
+// bdpChangesPath is the changefeed channel's well-known id under the scope:
+// the channel discovery links as `changes`.
 const bdpChangesPath = "/sys/changes"
+
+// bdpChangesPullPath is where `pull` reads the changefeed's events: the
+// channel behind BDP's action fence (core.lumen#pull, gastownhall/bdp#649).
+// The bare channel path is a `get` of its descriptor, which bd serve does
+// not serve, so it answers Core's unrouted 404.
+const bdpChangesPullPath = bdpChangesPath + "/-/pull"
 
 // bdpIssueType is the subjectType and representation type of a journal
 // record's issue.
 const bdpIssueType = "v0/Issue"
 
-// bdpChanges answers GET /v-bdp/sys/changes: `pull` on the changefeed.
+// bdpChanges answers GET /v-bdp/sys/changes/-/pull: `pull` on the changefeed.
 func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
 	rec := requestInfo(r.Context())
 	q := r.URL.Query()

@@ -138,13 +138,13 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 	path := PathEventsWatch
 	if c.protocol == ProtocolBDP {
 		// Over BDP the journal is the scope's changefeed: `pull` on
-		// {base}/sys/changes with the sse transport, resuming after the
-		// cursor, which is the seq in decimal (bdpChangesPath in
+		// {base}/sys/changes/-/pull with the sse transport, resuming after
+		// the cursor, which is the seq in decimal (bdpChangesPullPath in
 		// internal/httpapi).
 		if c.v0NotOffered {
 			return nil, &V0NotOfferedError{Op: OpWatchEvents, ServerURL: c.base.Redacted()}
 		}
-		path = BDPChangesPath
+		path = BDPChangesPullPath
 		q.Set("after", strconv.FormatInt(since, 10))
 	} else {
 		// FormatInt, not Itoa: since is an int64 and a resume can sit anywhere

@@ -131,7 +131,7 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "GET " + BDPMountPath + "/{$}", handler: discovery, bdpOp: "bdpDiscovery"},
 		{pattern: "GET " + BDPMountPath + "/sys/capabilities", handler: s.bdpRoute("bdpGetCapabilities", s.bdpCapabilities), bdpOp: "bdpGetCapabilities"},
 		{pattern: "POST " + BDPMountPath + "/" + bdpCallPrefix + "{op}/-/call", handler: s.bdpRoute("bdpCall", s.bdpCall), bdpOp: "bdpCall"},
-		{pattern: "GET " + BDPMountPath + bdpChangesPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
+		{pattern: "GET " + BDPMountPath + bdpChangesPullPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
 		// Everything else under the scope: Core's own unrouted answer.
 		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}

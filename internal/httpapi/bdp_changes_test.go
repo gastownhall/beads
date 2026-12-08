@@ -78,7 +78,7 @@ func drain(t *testing.T, c *wire.Client, since int64, n int) []wire.StreamEvent 
 }
 
 // TestBDPChangesStreamIsTheV0Stream: bd's client, following the journal over
-// BDP (`pull` on /sys/changes, sse), hands back exactly the events it hands
+// BDP (`pull` on /sys/changes/-/pull, sse), hands back exactly the events it hands
 // back over v0's watchEvents: the same seqs, the same names, the same record
 // bytes, for every journal op, from the start and from a resume point.
 func TestBDPChangesStreamIsTheV0Stream(t *testing.T) {
@@ -128,7 +128,7 @@ func TestBDPChangesStreamFramesChangeEvents(t *testing.T) {
 	ts := changesServer(t, journal, true)
 	n := commitEveryOp(journal)
 
-	ws := openWatch(t, ts, BDPMountPath+bdpChangesPath, http.Header{"Format": {"sse"}})
+	ws := openWatch(t, ts, BDPMountPath+bdpChangesPullPath, http.Header{"Format": {"sse"}})
 	wantKinds := []string{"created", "updated", "updated", "updated", "updated", "deleted"}
 	got := 0
 	for got < n {
@@ -162,7 +162,7 @@ func TestBDPChangesPage(t *testing.T) {
 
 	read := func(query string) (items []map[string]any, cursor string, head bool) {
 		t.Helper()
-		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+query, "", nil)
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPullPath+query, "", nil)
 		if status != http.StatusOK {
 			t.Fatalf("pull%s = %d %s", query, status, raw)
 		}
@@ -217,7 +217,7 @@ func TestBDPChangesRefusals(t *testing.T) {
 		{"", map[string]string{"format": "jsonl"}, 400, "invalid-parameter"},
 		{"?limit=2", map[string]string{"format": "sse"}, 400, "invalid-parameter"},
 	} {
-		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+tc.query, "", tc.headers)
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPullPath+tc.query, "", tc.headers)
 		var p struct {
 			Code string `json:"code"`
 		}
@@ -231,7 +231,7 @@ func TestBDPChangesRefusals(t *testing.T) {
 	// bd's client reads it back as v0's 410.
 	journal.prune(4)
 	for _, headers := range []map[string]string{nil, {"format": "sse"}} {
-		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPath+"?after=0", "", headers)
+		status, raw := ts.send(t, http.MethodGet, BDPMountPath+bdpChangesPullPath+"?after=0", "", headers)
 		var p struct {
 			Code string `json:"code"`
 			V0   struct {
@@ -251,7 +251,7 @@ func TestBDPChangesRefusals(t *testing.T) {
 
 	// No journal: the channel does not exist here.
 	off := changesServer(t, &liveEventsJournal{}, false)
-	status, raw := off.send(t, http.MethodGet, BDPMountPath+bdpChangesPath, "", nil)
+	status, raw := off.send(t, http.MethodGet, BDPMountPath+bdpChangesPullPath, "", nil)
 	if status != http.StatusNotFound {
 		t.Errorf("pull with the journal off = %d %s, want 404", status, raw)
 	}

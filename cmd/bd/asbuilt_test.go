@@ -187,8 +187,8 @@ func TestAsbuiltHelp(t *testing.T) {
 		"bd asbuilt getIssue <id>",
 		"Calls v0/getIssue",
 		"Effects: safe",
-		"id  json-schema {}, required",
-		"include_comments  json-schema {}",
+		"id  json-type {}, required",
+		"include_comments  json-type {}",
 		"--brief_deps string",
 	} {
 		if !strings.Contains(out, want) {
@@ -228,7 +228,7 @@ func TestAsbuiltTreeEdgeCases(t *testing.T) {
 		}
 		members = append(members, m)
 	}
-	add(b.Authority, `"memberName":"a/b","signature":{"parameters":[{"name":"help","type":{"kind":"json-schema","text":"{}"}}]}`)
+	add(b.Authority, `"memberName":"a/b","signature":{"parameters":[{"name":"help","type":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}]}`)
 	add(b.Authority, `"memberName":"a/b/c"`)
 	add("https://example.test/other", `"memberName":"x"`)
 	add(b.Authority, `"memberName":""`)
@@ -296,5 +296,22 @@ func TestAsbuiltNamesMatchInAnyCase(t *testing.T) {
 	}
 	if cobra.EnableCaseInsensitive {
 		t.Error("executeAsbuiltTree left cobra.EnableCaseInsensitive on")
+	}
+}
+
+// TestAsbuiltTypeStringJSONType pins the help rendering of BeadSchema's
+// json-type arm (gastownhall/bdp#653) beside the pre-RC4 json-schema arm.
+func TestAsbuiltTypeStringJSONType(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}`, "json-type {}"},
+		{`{"kind":"json-type","jsonSchema":{"kind":"url","url":"https://example.test/s.json"}}`, "json-type https://example.test/s.json"},
+		{`{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"},"id":"v0/Issue"}`, "json-type v0/Issue"},
+		{`{"kind":"json-type"}`, "json-type"},
+		{`{"kind":"json-schema","text":"{}"}`, "json-schema {}"},
+		{`{"kind":"array","element":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}`, "array of json-type {}"},
+	} {
+		if got := asbuiltTypeString(json.RawMessage(tc.in)); got != tc.want {
+			t.Errorf("asbuiltTypeString(%s) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

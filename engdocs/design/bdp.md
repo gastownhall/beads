@@ -23,7 +23,7 @@ the Reply's `success`; a 409 whose code the operation declares
 Core code by status, the table bdp-rs's `rust:v0` bridge uses, with the v0
 problem in the Problem's `v0` member.
 
-Change events are the scope's changefeed, `pull` on `/v-bdp/sys/changes`
+Change events are the scope's changefeed, `pull` on `/v-bdp/sys/changes/-/pull`
 (`internal/httpapi/bdp_changes.go`), in place of `watchEvents`. It reads the
 same events journal: the `page` transport runs the `listEvents` row and the
 `sse` transport the `watchEvents` row (`jsonl` is not offered). Each journal

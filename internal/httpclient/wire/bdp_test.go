@@ -407,7 +407,7 @@ func TestBDPDispatcherReadMemo(t *testing.T) {
 }
 
 // TestBDPWatchEventsPullsTheChangefeed: over BDP, WatchEvents is `pull` on
-// {base}/sys/changes with the sse transport, resuming after the seq, and
+// {base}/sys/changes/-/pull with the sse transport, resuming after the seq, and
 // each event's data is the v0 record its ChangeEvent carries.
 func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	record := `{"seq":8,"ts":"2026-01-02T03:04:05Z","op":"create","issue_id":"bd-1","issue":{"id":"bd-1"}}`
@@ -426,7 +426,7 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.URL.Path != "/"+BDPChangesPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
+	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
 		t.Errorf("request = %s %s?%s format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("format"), got.Header.Get("Accept"))
 	}
 	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {

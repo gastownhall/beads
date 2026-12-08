@@ -76,7 +76,7 @@ runs through that operation's own `/v0` checks, `bdp` alone included: the
 answer is a BDP `Reply` whose `success` value is the v0 response body, whose
 `failure` is a 409 the operation declares, and whose `fault` carries any other
 v0 problem in its `v0` member. The events journal is the changefeed,
-`GET /v-bdp/sys/changes` (BDP `pull`): a page of ChangeEvents by default, or
+`GET /v-bdp/sys/changes/-/pull` (BDP `pull`): a page of ChangeEvents by default, or
 the live stream with the `format: sse` header, which holds one of the
 `watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The request
 log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,

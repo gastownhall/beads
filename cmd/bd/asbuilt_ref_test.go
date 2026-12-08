@@ -32,7 +32,7 @@ func refTree(t *testing.T) (*[]asbuiltCall, func(...string) error) {
 	raw := `{"memberName":"pin","packageAuthority":` + string(authority) + `,"signature":{"async":"no","parameters":[
 		{"name":"resource","required":true,"type":{"kind":"ref","to":{"type":"beads/Issue"}}},
 		{"name":"also","required":false,"type":{"kind":"array","element":{"kind":"ref"}}},
-		{"name":"note","required":false,"type":{"kind":"json-schema","text":"{}"}}]}}`
+		{"name":"note","required":false,"type":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}]}}`
 	var m reflectedMember
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatal(err)
