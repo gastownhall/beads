@@ -240,9 +240,9 @@ func (e servedEdgeReader) ReadEdges(_ context.Context, req publicops.EdgeReadReq
 
 type servedCloser struct{ s *remoteStore }
 
-// errServedClaimNextRefused is the served closer's answer to a next claim.
-// httpclient refuses one on every server: the v0 wire's batch close has no
-// member to carry it (ledger row W-CloseBatchRequest.ClaimNext).
+// errServedClaimNextRefused is this fake served closer's answer to a next
+// claim, so a case can tell the decorator passed the request through from it
+// refusing the request itself.
 var errServedClaimNextRefused = &storage.ErrUnsupported{Op: "BatchCloser.CloseBatch", Backend: "http"}
 
 func (c servedCloser) CloseBatch(ctx context.Context, req publicops.CloseBatchRequest) (publicops.CloseBatchResult, error) {
@@ -869,7 +869,7 @@ func TestRemoteBatchCloserRefusesANextClaim(t *testing.T) {
 				if !errors.As(err, &unsupported) || unsupported.Op != "CloseBatchRequest.ClaimNext" {
 					t.Fatalf("CloseBatch with ClaimNext = %v, want the CloseBatchRequest.ClaimNext refusal", err)
 				}
-				if msg := err.Error(); !strings.Contains(msg, "cannot carry a next claim") || !strings.Contains(msg, "nothing was closed") || !strings.Contains(msg, "then run `bd ready --claim`") {
+				if msg := err.Error(); !strings.Contains(msg, "could take externally blocked work") || !strings.Contains(msg, "nothing was closed") || !strings.Contains(msg, "then run `bd ready --claim`") {
 					t.Fatalf("refusal %q does not say why, that nothing closed, and what to run instead", msg)
 				}
 			}

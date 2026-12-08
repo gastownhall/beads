@@ -443,6 +443,16 @@ var conditionalCapabilities = []string{CapExternalDependencies}
 // sending it.
 const CapIssuesCloseAutoCloseMolecule = "issues.close.autoCloseMolecule"
 
+// CapBatchCloseClaimNext is the behavior capability that advertises
+// BatchCloseRequest.claim_next and BatchCloseResponse.claimed_next: claim the
+// next ready issue inside the batch close's own transaction, once at least one
+// item landed (issueops.CloseBatchRequest.ClaimNext). An older server answers
+// the request member with `400 invalid_argument`/`unknown_parameter`; the
+// client checks this token before sending it. The spelling is the one the
+// hosted and bd-enterprise servers already advertise for the same member, so a
+// client reads one token whichever server it meets.
+const CapBatchCloseClaimNext = "issues.batchClose.claimNext"
+
 // customMethodTarget splits the custom method off the segment the router
 // matched, and reports the row that claims it.
 //
@@ -1236,7 +1246,7 @@ var behaviorCapabilities = []string{
 	CapIssuesSweepWispsPlane, CapIssuesSweepLiveDependents, CapIssuesSweepLimit,
 	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
-	CapIssuesCloseAutoCloseMolecule, CapIssuesListSearch,
+	CapIssuesCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapIssuesListSearch,
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapIssuesListFilters,
 	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,

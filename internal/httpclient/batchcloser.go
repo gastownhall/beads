@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient/encode"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	storageops "github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -106,12 +107,14 @@ func (b *httpBatchCloser) CloseBatch(ctx context.Context, req issueops.CloseBatc
 		if err := validateReadySortPolicy(req.ClaimNext.Sort); err != nil {
 			return issueops.CloseBatchResult{}, err
 		}
-		// Past its own validation, ClaimNext still refuses unconditionally: OSS's
-		// apigen.BatchCloseRequest and BatchCloseResponse publish no
-		// claim_next/claimed_next member at all, so there is no shape — valid or
-		// not — for this field to encode into. See ledger row
-		// W-CloseBatchRequest.ClaimNext.
-		return issueops.CloseBatchResult{}, refuse(encode.OpBatchCloseIssues, "W-CloseBatchRequest.ClaimNext")
+		// The wire's claim_next object has no `sort` member: the server claims
+		// in listReadyWork's default order, `priority`. Any other policy (the
+		// empty one included, which is the storage layer's `hybrid`) would claim
+		// a different row than the caller asked for, so it refuses before the
+		// dial rather than being dropped. W-CloseBatchRequest.ClaimNext.
+		if req.ClaimNext.Sort != wireClaimNextSort {
+			return issueops.CloseBatchResult{}, refuse(encode.OpBatchCloseIssues, "W-CloseBatchRequest.ClaimNext")
+		}
 	}
 	// The wire's item cap, enforced before the dial and NEVER by chunking: a
 	// split batch is N transactions where the caller asked for one. L-close-cap.
@@ -164,6 +167,14 @@ func (b *httpBatchCloser) servesBatchClose(ctx context.Context) (bool, error) {
 // per-item outcomes back.
 func (b *httpBatchCloser) serveBatch(ctx context.Context, req issueops.CloseBatchRequest) (issueops.CloseBatchResult, error) {
 	body := batchCloseBody(req)
+	// The claim_next object, behind issues.batchClose.claimNext: gated on the
+	// handshake, then encoded, both before the dial.
+	if err := b.store.requireClaimNext(ctx, req); err != nil {
+		return issueops.CloseBatchResult{}, err
+	}
+	if err := addClaimNext(&body, req); err != nil {
+		return issueops.CloseBatchResult{}, err
+	}
 	resp, err := b.wire.BatchCloseIssues(ctx, body)
 	if err != nil {
 		return issueops.CloseBatchResult{}, err
@@ -208,10 +219,8 @@ func (b *httpBatchCloser) serveComposedSingle(ctx context.Context, req issueops.
 }
 
 // batchCloseBody projects the role request onto the wire body. Reasons ride per
-// item, and session and force are request-wide. ClaimNext has no member to
-// project onto — CloseBatch refuses it unconditionally before this body is
-// ever built (W-CloseBatchRequest.ClaimNext), so req.ClaimNext is always nil
-// here.
+// item, and session and force are request-wide. ClaimNext is added by
+// serveBatch (addClaimNext), because encoding it can refuse.
 func batchCloseBody(req issueops.CloseBatchRequest) apigen.BatchCloseRequest {
 	items := make([]apigen.BatchCloseItem, len(req.Items))
 	for i, item := range req.Items {
@@ -243,11 +252,9 @@ func batchCloseBody(req issueops.CloseBatchRequest) apigen.BatchCloseRequest {
 // disagrees is a broken server, which is the METHOD's failure and carries no
 // outcomes rather than a per-item one the caller might trust.
 //
-// The result's ClaimedNext always stays nil: OSS's apigen.BatchCloseResponse
-// publishes no claimed_next member for this client to decode, and CloseBatch
-// refuses any request that asked for one before a body is ever sent (see
-// ledger row W-CloseBatchRequest.ClaimNext), so there is nothing a server
-// could answer here that this client would read.
+// The result carries the served claimed_next, held to the role contract by
+// checkServedClaim. A server that does not advertise issues.batchClose.claimNext
+// never receives a claim_next, so against it the member is absent.
 func decodeBatchCloseResult(req issueops.CloseBatchRequest, resp *apigen.BatchCloseResponse) (issueops.CloseBatchResult, error) {
 	if len(resp.Outcomes) != len(req.Items) {
 		return issueops.CloseBatchResult{}, fmt.Errorf(
@@ -257,7 +264,10 @@ func decodeBatchCloseResult(req issueops.CloseBatchRequest, resp *apigen.BatchCl
 	for i := range resp.Outcomes {
 		outcomes[i] = decodeBatchCloseOutcome(req.Actor, resp.Outcomes[i])
 	}
-	return issueops.CloseBatchResult{Outcomes: outcomes}, nil
+	if err := checkServedClaim(req, resp.ClaimedNext, outcomes); err != nil {
+		return issueops.CloseBatchResult{}, err
+	}
+	return issueops.CloseBatchResult{Outcomes: outcomes, ClaimedNext: resp.ClaimedNext}, nil
 }
 
 // decodeBatchCloseOutcome reads ONE wire outcome.
@@ -374,11 +384,13 @@ func stripItemControlRunes(s string) string {
 // unsupported". It survives only in that leg: where issues.batchClose is
 // advertised, every shape is served on one wire call and nothing reaches here.
 //
-// ClaimNext is not checked here: CloseBatch refuses it unconditionally, on
-// both legs, before either serving method is called (see ledger row
-// W-CloseBatchRequest.ClaimNext), so req.ClaimNext is always nil by the time
-// a request reaches this leg.
+// ClaimNext refuses here (W-CloseBatchRequest.ClaimNext): closeIssue has no
+// member for a claim, and closing then claiming would split the role's one
+// transaction in two.
 func (s *Store) refuseUnservedCloseShape(req issueops.CloseBatchRequest) error {
+	if req.ClaimNext != nil {
+		return refuse(encode.OpBatchCloseIssues, "W-CloseBatchRequest.ClaimNext")
+	}
 	if len(req.Items) > 1 {
 		return s.unsupported("BatchCloser.CloseBatch(multi-item)")
 	}
@@ -407,4 +419,83 @@ func perItemCloseRefusal(issueID string, err error) (issueops.CloseOutcome, bool
 		return issueops.CloseOutcome{}, false
 	}
 	return issueops.CloseOutcome{IssueID: issueID, Err: err}, true
+}
+
+// wireClaimNextSort is the one ready order the batch close's claim_next
+// expresses: listReadyWork's default, which the server applies because the
+// object has no `sort` member. It is `bd close --claim-next`'s order on every
+// backend (closeClaimNextRequest).
+const wireClaimNextSort = "priority"
+
+// addClaimNext encodes req's ClaimNext onto body's claim_next object, through
+// the shared ready refusal walk, so a filter the wire cannot express (MolType)
+// refuses before the dial; a nil ClaimNext stays absent.
+func addClaimNext(body *apigen.BatchCloseRequest, req issueops.CloseBatchRequest) error {
+	if req.ClaimNext == nil {
+		return nil
+	}
+	claim, err := encode.ClaimNextBody(*req.ClaimNext)
+	if err != nil {
+		return err
+	}
+	body.ClaimNext = &claim
+	return nil
+}
+
+// requireClaimNext gates a ClaimNext on the server advertising
+// issues.batchClose.claimNext: a server without it would answer the member
+// with a 400 the user cannot attribute, so the handshake this store already
+// holds turns that into "upgrade the server" before anything closes. A request
+// with no ClaimNext is never gated.
+func (s *Store) requireClaimNext(ctx context.Context, req issueops.CloseBatchRequest) error {
+	if req.ClaimNext == nil {
+		return nil
+	}
+	served, err := s.servesCapability(ctx, wire.CapBatchCloseClaimNext)
+	if err != nil {
+		return err
+	}
+	if !served {
+		return s.unsupportedCapability("BatchCloser.CloseBatch(ClaimNext)", wire.CapBatchCloseClaimNext)
+	}
+	return nil
+}
+
+// checkServedClaim holds a served `claimed_next` to the role contract: a claim
+// carries a row, answers a request that asked for one, and follows a batch in
+// which at least one item landed. The server holds its own closer to the same
+// rule; this protects THIS client from a server that is not it. A claim that
+// breaks the rule is a broken server — the METHOD's failure, carrying no
+// outcomes — and refusing it denies the hook decorator above this store an
+// on_update for a claim nobody earned.
+//
+// The claimed id is checked against nothing: it names the next READY row,
+// which the caller never enumerated, and a parent whose child closed in the
+// batch is a correct claim.
+func checkServedClaim(req issueops.CloseBatchRequest, claimed *types.IssueWithCounts, outcomes []issueops.CloseOutcome) error {
+	if claimed == nil {
+		return nil
+	}
+	if claimed.Issue == nil {
+		return fmt.Errorf("bd serve returned a batch-close claim carrying no issue")
+	}
+	if req.ClaimNext == nil {
+		return fmt.Errorf("bd serve returned a batch-close claim of %q for a request that asked for none", claimed.ID)
+	}
+	if !closeBatchLanded(outcomes) {
+		return fmt.Errorf("bd serve returned a batch-close claim of %q for a batch that closed nothing", claimed.ID)
+	}
+	return nil
+}
+
+// closeBatchLanded reports whether any item persisted a mutation: an
+// idempotent re-close is a per-item success that wrote nothing, and a refused
+// item wrote nothing either.
+func closeBatchLanded(outcomes []issueops.CloseOutcome) bool {
+	for _, outcome := range outcomes {
+		if outcome.Err == nil && outcome.Changed {
+			return true
+		}
+	}
+	return false
 }

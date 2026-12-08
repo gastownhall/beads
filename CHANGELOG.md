@@ -1650,6 +1650,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that does not resolve is still counted without changing the exit code, as
   before.
 
+- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
+  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
+  wire` before closing anything, because `issues:batchClose` had no member for
+  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
+  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
+  the claimed row as `claimed_next`, behind the new
+  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
+  transaction, in `priority` order. The token, members and semantics are the
+  ones the hosted Beads Cloud and bd-enterprise servers already publish, so the
+  client works against either. Against a server that does not advertise the
+  token the client still refuses before closing anything, now naming the
+  capability to upgrade to.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a

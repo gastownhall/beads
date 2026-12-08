@@ -1575,40 +1575,214 @@ func TestBatchCloseRefusesWhatTheWireCannotCarry(t *testing.T) {
 	})
 }
 
-// TestBatchCloseRefusesClaimNextUnconditionally pins the S3 reconciliation:
-// OSS's apigen.BatchCloseRequest and BatchCloseResponse publish no
-// claim_next/claimed_next member at all (ledger row
-// W-CloseBatchRequest.ClaimNext), so a batch close naming one refuses before
-// any dial -- on BOTH legs, regardless of whether the server advertises
-// issues.batchClose, and regardless of whether the filter it carries would
-// otherwise be valid.
-func TestBatchCloseRefusesClaimNextUnconditionally(t *testing.T) {
-	claim := issueops.ReadyRequest{}
-	req := issueops.CloseBatchRequest{
+// claimNextBatchCloseStore is batchCloseStore plus the
+// issues.batchClose.claimNext token, so the batch leg may carry a ClaimNext.
+func claimNextBatchCloseStore(t *testing.T, w *stubWire) *Store {
+	t.Helper()
+	return New(testTarget(t), w, &apigen.ContextResponse{
+		BdVersion:    "1.2.3",
+		Capabilities: []string{"issues.close", "issues.batchClose", wire.CapBatchCloseClaimNext},
+	})
+}
+
+func claimNextCloseRequest(claim issueops.ReadyRequest) issueops.CloseBatchRequest {
+	return issueops.CloseBatchRequest{
 		Actor: "w", Items: []issueops.BatchCloseItem{{IssueID: "bd-1"}}, ClaimNext: &claim,
 	}
+}
 
-	for name, store := range map[string]func(*testing.T, *stubWire) *Store{
-		"unserved leg": stubStore,
-		"served leg":   batchCloseStore,
-	} {
-		t.Run(name, func(t *testing.T) {
-			w := &stubWire{batchClose: &apigen.BatchCloseResponse{
-				Outcomes: []apigen.CloseOutcome{{IssueId: "bd-1", Issue: &types.Issue{ID: "bd-1"}}},
-			}}
-			closer, err := store(t, w).BatchCloser()
+// TestBatchCloseClaimNextRefusesBeforeDialingWhereTheWireCannotCarryIt pins the
+// two legs that cannot carry a ClaimNext, and that each refuses before any
+// dial, so nothing closes. A server that does not advertise issues.batchClose
+// composes onto closeIssue, which has no claim member: the ledgered refusal. A
+// server that advertises issues.batchClose but not issues.batchClose.claimNext
+// would answer `claim_next` with a 400 naming it unknown: the typed capability
+// refusal, which names the token to upgrade to.
+func TestBatchCloseClaimNextRefusesBeforeDialingWhereTheWireCannotCarryIt(t *testing.T) {
+	req := claimNextCloseRequest(issueops.ReadyRequest{Sort: "priority"})
+
+	t.Run("down-level leg", func(t *testing.T) {
+		w := &stubWire{}
+		closer, err := stubStore(t, w).BatchCloser()
+		if err != nil {
+			t.Fatalf("BatchCloser(): %v", err)
+		}
+		res, err := closer.CloseBatch(t.Context(), req)
+		if !errors.Is(err, encode.ErrRefused) {
+			t.Fatalf("CloseBatch(ClaimNext) = %v, want the ledgered refusal", err)
+		}
+		if len(res.Outcomes) != 0 || len(w.calls) != 0 {
+			t.Errorf("a refused ClaimNext carried outcomes %+v or dialed %v", res.Outcomes, w.calls)
+		}
+	})
+
+	t.Run("batch leg without the token", func(t *testing.T) {
+		w := &stubWire{}
+		closer, err := batchCloseStore(t, w).BatchCloser()
+		if err != nil {
+			t.Fatalf("BatchCloser(): %v", err)
+		}
+		res, err := closer.CloseBatch(t.Context(), req)
+		requireCapabilityRefusal(t, err, wire.CapBatchCloseClaimNext, w)
+		if len(res.Outcomes) != 0 {
+			t.Errorf("a refused ClaimNext carried outcomes: %+v", res.Outcomes)
+		}
+	})
+}
+
+// TestBatchCloseClaimNextRefusesAnOrderTheWireCannotCarry: the claim_next
+// object has no `sort`, and the server claims in `priority` order. Any other
+// policy, the empty one (the storage layer's `hybrid`) included, would claim a
+// different row than the caller asked for, so it refuses before the dial
+// rather than being dropped.
+func TestBatchCloseClaimNextRefusesAnOrderTheWireCannotCarry(t *testing.T) {
+	for _, sort := range []string{"", "hybrid", "oldest"} {
+		t.Run("sort="+sort, func(t *testing.T) {
+			w := &stubWire{}
+			closer, err := claimNextBatchCloseStore(t, w).BatchCloser()
 			if err != nil {
 				t.Fatalf("BatchCloser(): %v", err)
 			}
-			res, err := closer.CloseBatch(t.Context(), req)
+			_, err = closer.CloseBatch(t.Context(), claimNextCloseRequest(issueops.ReadyRequest{Sort: sort}))
 			if !errors.Is(err, encode.ErrRefused) {
-				t.Fatalf("CloseBatch(ClaimNext) = %v, want the ledgered refusal", err)
-			}
-			if len(res.Outcomes) != 0 {
-				t.Errorf("a refused request carried outcomes: %+v", res.Outcomes)
+				t.Fatalf("CloseBatch(ClaimNext.Sort=%q) = %v, want the ledgered refusal", sort, err)
 			}
 			if len(w.calls) != 0 {
-				t.Errorf("a ClaimNext refusal dialed %v; it must never half-serve the close", w.calls)
+				t.Errorf("a refused ClaimNext dialed %v", w.calls)
+			}
+		})
+	}
+}
+
+// TestBatchCloseClaimNextRidesTheMemberWhenAdvertised is the request and the
+// answer, member for member: the filter is encoded onto claim_next with the
+// typed members the server decodes, and the served claimed_next comes back as
+// the result's ClaimedNext.
+func TestBatchCloseClaimNextRidesTheMemberWhenAdvertised(t *testing.T) {
+	priority := 0
+	claimed := &types.IssueWithCounts{Issue: &types.Issue{ID: "bd-next", Status: types.StatusInProgress}, DependencyCount: 2}
+	w := &stubWire{batchClose: &apigen.BatchCloseResponse{
+		Outcomes:    []apigen.CloseOutcome{{IssueId: "bd-1", Issue: &types.Issue{ID: "bd-1"}}},
+		ClaimedNext: claimed,
+	}}
+	closer, err := claimNextBatchCloseStore(t, w).BatchCloser()
+	if err != nil {
+		t.Fatalf("BatchCloser(): %v", err)
+	}
+	res, err := closer.CloseBatch(t.Context(), claimNextCloseRequest(issueops.ReadyRequest{
+		Sort:             "priority",
+		Assignee:         "ada",
+		IssueType:        "task",
+		Labels:           []string{"lane", "urgent"},
+		LabelsAny:        []string{"a"},
+		ExcludeLabels:    []string{"held"},
+		ExcludeTypes:     []string{"gate"},
+		Priority:         &priority,
+		ParentID:         "bd-parent",
+		MetadataFields:   map[string]string{"team": "x", "env": "prod"},
+		HasMetadataKey:   "owner",
+		IncludeEphemeral: true,
+	}))
+	if err != nil {
+		t.Fatalf("CloseBatch: %v", err)
+	}
+	if want := []string{"batchCloseIssues"}; !equalCalls(w.calls, want) {
+		t.Errorf("dialed %v, want %v: one request, the claim inside it", w.calls, want)
+	}
+	if res.ClaimedNext == nil || res.ClaimedNext.ID != "bd-next" || res.ClaimedNext.DependencyCount != 2 {
+		t.Errorf("ClaimedNext = %+v, want the served claimed_next", res.ClaimedNext)
+	}
+
+	got, err := json.Marshal(w.lastBatchClose.ClaimNext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"assignee":"ada","exclude_label":["held"],"exclude_type":["gate"],"has_metadata_key":"owner",` +
+		`"include_ephemeral":true,"label":["lane","urgent"],"label_any":["a"],` +
+		`"metadata_field":["env=prod","team=x"],"parent":"bd-parent","priority":0,"type":"task"}`
+	if string(got) != want {
+		t.Errorf("claim_next = %s\nwant        %s", got, want)
+	}
+}
+
+// TestBatchCloseWithoutClaimNextSendsNoMember: no ClaimNext, no member, and no
+// token needed, so a plain close against a server without the token still
+// dials.
+func TestBatchCloseWithoutClaimNextSendsNoMember(t *testing.T) {
+	w := &stubWire{batchClose: &apigen.BatchCloseResponse{
+		Outcomes: []apigen.CloseOutcome{{IssueId: "bd-1", Issue: &types.Issue{ID: "bd-1"}}},
+	}}
+	closer, err := batchCloseStore(t, w).BatchCloser()
+	if err != nil {
+		t.Fatalf("BatchCloser(): %v", err)
+	}
+	res, err := closer.CloseBatch(t.Context(), issueops.CloseBatchRequest{Actor: "w", Items: []issueops.BatchCloseItem{{IssueID: "bd-1"}}})
+	if err != nil {
+		t.Fatalf("CloseBatch: %v", err)
+	}
+	if w.lastBatchClose.ClaimNext != nil {
+		t.Errorf("claim_next = %+v, want absent", w.lastBatchClose.ClaimNext)
+	}
+	if res.ClaimedNext != nil {
+		t.Errorf("ClaimedNext = %+v, want nil", res.ClaimedNext)
+	}
+}
+
+// TestBatchCloseClaimNextRefusesAnInexpressibleFilter: the claim shares
+// countReadyWork's refusal walk, so a MolType (no wire member) refuses before
+// the dial.
+func TestBatchCloseClaimNextRefusesAnInexpressibleFilter(t *testing.T) {
+	w := &stubWire{}
+	closer, err := claimNextBatchCloseStore(t, w).BatchCloser()
+	if err != nil {
+		t.Fatalf("BatchCloser(): %v", err)
+	}
+	mol := types.MolTypeSwarm
+	_, err = closer.CloseBatch(t.Context(), claimNextCloseRequest(issueops.ReadyRequest{Sort: "priority", MolType: &mol}))
+	if !errors.Is(err, encode.ErrRefused) {
+		t.Fatalf("CloseBatch(ClaimNext.MolType) = %v, want the ledgered refusal", err)
+	}
+	if len(w.calls) != 0 {
+		t.Errorf("a refused ClaimNext dialed %v", w.calls)
+	}
+}
+
+// TestBatchCloseRefusesAServedClaimTheRequestNeverEarned holds a server's
+// claimed_next to the role contract: it carries a row, answers a request that
+// asked for one, and follows a batch in which something landed. Anything else
+// is a broken server: the method's error, with no outcomes.
+func TestBatchCloseRefusesAServedClaimTheRequestNeverEarned(t *testing.T) {
+	landed := []apigen.CloseOutcome{{IssueId: "bd-1", Issue: &types.Issue{ID: "bd-1"}}}
+	already := true
+	reclosed := []apigen.CloseOutcome{{IssueId: "bd-1", Issue: &types.Issue{ID: "bd-1"}, AlreadyClosed: &already}}
+	row := &types.IssueWithCounts{Issue: &types.Issue{ID: "bd-next"}}
+	for _, tc := range []struct {
+		name     string
+		claim    bool
+		outcomes []apigen.CloseOutcome
+		claimed  *types.IssueWithCounts
+		want     string
+	}{
+		{"a claim carrying no row", true, landed, &types.IssueWithCounts{DependencyCount: 1}, "no issue"},
+		{"a claim the request never asked for", false, landed, row, "asked for none"},
+		{"a claim for a batch that closed nothing", true, reclosed, row, "closed nothing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &stubWire{batchClose: &apigen.BatchCloseResponse{Outcomes: tc.outcomes, ClaimedNext: tc.claimed}}
+			closer, err := claimNextBatchCloseStore(t, w).BatchCloser()
+			if err != nil {
+				t.Fatalf("BatchCloser(): %v", err)
+			}
+			req := issueops.CloseBatchRequest{Actor: "w", Items: []issueops.BatchCloseItem{{IssueID: "bd-1"}}}
+			if tc.claim {
+				req.ClaimNext = &issueops.ReadyRequest{Sort: "priority"}
+			}
+			res, err := closer.CloseBatch(t.Context(), req)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("CloseBatch = %v, want an error naming %q", err, tc.want)
+			}
+			if len(res.Outcomes) != 0 || res.ClaimedNext != nil {
+				t.Errorf("a refused claim carried a result: %+v", res)
 			}
 		})
 	}

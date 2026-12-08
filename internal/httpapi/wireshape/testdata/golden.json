@@ -691,6 +691,12 @@
     },
     {
       "schema": "BatchCloseRequest",
+      "member": "claim_next",
+      "type": "",
+      "required": false
+    },
+    {
+      "schema": "BatchCloseRequest",
       "member": "force",
       "type": "boolean",
       "required": false
@@ -706,6 +712,12 @@
       "schema": "BatchCloseRequest",
       "member": "session",
       "type": "string",
+      "required": false
+    },
+    {
+      "schema": "BatchCloseResponse",
+      "member": "claimed_next",
+      "type": "",
       "required": false
     },
     {

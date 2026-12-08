@@ -957,16 +957,19 @@ shapes:
     verify: [[show, --json, e2e-t-mxa], [show, --json, e2e-t-mxb], [show, --json, e2e-t-mxc], [show, --json, e2e-t-mxe], [show, --json, e2e-t-mxd], [show, --json, e2e-t-mxx]]
 
   # ---------------------------------------------------------------- close --claim-next (keep last)
-  # Over bd connect the client refuses CloseBatchRequest.ClaimNext before it
-  # closes anything; the embedded run closes e2e-t-cnx and claims e2e-t-cn,
-  # the P0 its setup makes the top of the ready queue. Until the served run
-  # does the same, the two sides' stores differ after this shape, so it stays
-  # the last shape of the corpus: nothing in its part runs after it
-  # (TestCorpusFileIsWellFormed fails while it is pending and not last).
+  # A current server carries the claim as claim_next on the batch close
+  # (issues.batchClose.claimNext): one request closes e2e-t-cnx and claims
+  # e2e-t-cn, the P0 its setup makes the top of the ready queue, as the
+  # embedded run does. The reference server does not advertise the token, so
+  # against it the client refuses before closing anything. Until the
+  # reference profile is upgraded the two sides' stores differ after this
+  # shape, so it stays the last shape of the corpus: nothing in its part runs
+  # after it (TestCorpusFileIsWellFormed fails while it is pending and not
+  # last).
   - id: gc-close-claim-next
     source: bd close --claim-next (close the finished bead and claim the next ready one)
     setup: [[create, "claim-next candidate", -t, task, --id, e2e-t-cn, --priority, "0", --json], [create, "claim-next target", -t, task, --id, e2e-t-cnx, --json]]
     args: [close, e2e-t-cnx, --claim-next, --json]
     verify: [[show, --json, e2e-t-cnx, e2e-t-cn]]
     requests: 2
-    pending: {slice: "native-fix-B10", reason: "WAITING ON donnabox fixes-b B10 (bd close --claim-next over bd connect closes, then claims) and its ruling: today the http client refuses CloseBatchRequest.ClaimNext before closing anything (ledger row W-CloseBatchRequest.ClaimNext; backend/http TestE2E_BDOverHTTP pins the refusal), so the served run exits 1 where the embedded one closes e2e-t-cnx and claims e2e-t-cn; with B10, regenerate this shape's transcripts, update its requests pin and remove the mark"}
+    pending: {slice: "SRV-1", reason: "bd close --claim-next sends claim_next on batchCloseIssues behind issues.batchClose.claimNext, which the reference server does not advertise, so the client refuses before closing anything (pinned passing against the current server by TestServedCorpusCurrentCapabilityTranscripts and backend/http TestE2E_BDOverHTTP); remove the mark when reference_server.json is upgraded"}
