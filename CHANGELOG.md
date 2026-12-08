@@ -40,6 +40,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
 
+- **Proxied servers bd manages are confined to a private directory, without
+  an edit to their config.** bd launches the proxied server from a private
+  copy of its config (`proxy-child.launch-config.yaml` in the proxied root)
+  and sets `secure_file_priv` in that copy to
+  `~/.beads/secure-file-priv/<id>/files`, where `<id>` is derived from the
+  proxied root's path, whatever the config sets; the config file itself is
+  not changed, and a newly generated config sets none. To keep a config's own
+  value, set `BEADS_DOLT_SECURE_FILE_PRIV=keep` in your shell environment (a
+  `.beads/.env` cannot set it); bd still refuses a config inside the
+  workspace or a git work tree, and a value that is relative, or that
+  resolves to `/`, into your home directory (other than `~/.beads`) or a
+  directory that holds it, or inside the workspace or a git work tree, and
+  warns about one other users can write. bd creates the directory that holds `files`
+  readable and writable by you alone, checks it and every directory above
+  `~/.beads` at every start, and refuses to start the server, saying what to
+  fix, when one of them is a symlink bd cannot trust, not yours, or writable
+  by other users (a directory group-writable only through your own private
+  group counts as yours; bd removes group write from `~/.beads`, its own
+  directories and a workspace's `.beads` when you own them, with a note).
+  `HOME` must be an absolute path. A workspace picks this up at its next
+  proxied server start (`bd dolt stop` stops a running one). bd refuses to
+  open a workspace whose config it cannot set the value in (placeholders that
+  expand to a second spelling, a `system_variables` that is a YAML alias or an
+  anchored flow mapping). See
+  [Server config file](docs/architecture/dolt.md).
+
+- **Server-mode and shared servers are confined to a private directory too.**
+  Their generated config now names `~/.beads/secure-file-priv/<id>/files`
+  in place of `dolt-server-files` beside it, with the same checks at every
+  start. When bd connects to a server it manages that reports no
+  `secure_file_priv` (one an older bd started, including a long-lived proxied
+  server), it warns once per command with the restart to run, and `bd doctor`
+  reports it (server and shared modes).
+
+- **A managed server whose `dolt version` bd cannot read is launched from its
+  generated config.** It used to be launched with command-line flags, without
+  the config's settings; now only the config's `archive_level` is left out.
+
 ### Fixed
 
 - **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
