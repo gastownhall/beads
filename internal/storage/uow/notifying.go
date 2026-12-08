@@ -1259,7 +1259,7 @@ type recordingDepUC struct {
 	snap *snapshotter
 }
 
-// Unwrap exposes the wrapped use case to BaseDependencyUseCase. Recording
+// Unwrap exposes the wrapped use case to StoredColumnDependencyUseCase. Recording
 // changes no read, so a peel through it is only ever for reaching a decorator
 // beneath it.
 func (u *recordingDepUC) Unwrap() domain.DependencyUseCase { return u.DependencyUseCase }

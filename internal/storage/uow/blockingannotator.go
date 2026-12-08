@@ -16,19 +16,26 @@ type BlockingAnnotatorSource interface {
 }
 
 // DependencyUseCaseUnwrapper is implemented by a DependencyUseCase decorator
-// that exposes the use case it wraps, as storage.Unwrapper does for stores.
+// that exposes the use case it wraps, as storage.Unwrapper does for stores,
+// so StoredColumnDependencyUseCase can reach the base beneath it.
 type DependencyUseCaseUnwrapper interface {
 	Unwrap() domain.DependencyUseCase
 }
 
-// BaseDependencyUseCase peels every DependencyUseCaseUnwrapper off d and
-// returns the innermost use case: the one whose IsBlockedBatch answers the
-// stored is_blocked column with no policy term folded in.
-func BaseDependencyUseCase(d domain.DependencyUseCase) domain.DependencyUseCase {
+// StoredColumnDependencyUseCase peels DependencyUseCaseUnwrapper layers off d
+// until it reaches the base use case (domain.StoredBlockedColumnReader), whose
+// IsBlockedBatch is the stored is_blocked column with no policy term. It FAILS
+// CLOSED: a layer that is neither the base nor an unwrapper (one that might
+// overlay the flag without exposing what it wraps) is an error, never an
+// answer that might be that layer's flag spelled as the column.
+func StoredColumnDependencyUseCase(d domain.DependencyUseCase) (domain.DependencyUseCase, error) {
 	for {
+		if _, ok := d.(domain.StoredBlockedColumnReader); ok {
+			return d, nil
+		}
 		u, ok := d.(DependencyUseCaseUnwrapper)
 		if !ok {
-			return d
+			return nil, fmt.Errorf("annotate blocking: cannot read the stored is_blocked column beneath %T", d)
 		}
 		d = u.Unwrap()
 	}
@@ -83,9 +90,12 @@ func (a *blockingAnnotator) AnnotateBlocking(ctx context.Context, request public
 		if request.IncludeIsBlocked {
 			deps := uw.DependencyUseCase()
 			if request.IsBlockedColumn {
-				// The stored column: read beneath every decorator, so the
-				// external-dependency policy's term is not folded in.
-				deps = BaseDependencyUseCase(deps)
+				// The stored column: read from the base use case, beneath
+				// every decorator, so the external-dependency policy's term
+				// is not folded in.
+				if deps, err = StoredColumnDependencyUseCase(deps); err != nil {
+					return publicops.BlockingResult{}, err
+				}
 			}
 			flags, err := deps.IsBlockedBatch(ctx, anchors)
 			if err != nil {

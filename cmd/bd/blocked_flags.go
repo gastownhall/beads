@@ -170,6 +170,10 @@ func rawFlagsNeedTheColumn(ctx context.Context, base storage.DoltStorage) (bool,
 	if !ok {
 		return false, nil
 	}
+	// A live probe, never the cached verdict: a server that began applying
+	// the policy within the cache's lifetime would otherwise have its policy
+	// flag printed as the column.
+	ctx = storage.WithLivePolicyProbe(ctx)
 	enforced, err := prober.ServerEnforcesExternalDependencyPolicy(ctx)
 	if err != nil || !enforced {
 		return false, err
@@ -185,8 +189,8 @@ func rawFlagsNeedTheColumn(ctx context.Context, base storage.DoltStorage) (bool,
 		// hosted /v0 conformance lane as this refusal's signature.
 		return false, fmt.Errorf("bd blocked --flags --raw is not served by this workspace's server: it applies the " +
 			"external-dependency policy (policy.external_dependencies) to the blocked flag it answers, and it does not " +
-			"advertise dependencies.blocking.isBlockedColumn, the v0 parameter that asks it for the stored column; " +
-			"use bd blocked --flags (the policy-aware flag), or upgrade the server")
+			"advertise dependencies.blocking.isBlockedColumn, so it cannot be asked for the stored column " +
+			"(is_blocked_column); use bd blocked --flags (the policy-aware flag), or upgrade the server")
 	}
 	return true, nil
 }

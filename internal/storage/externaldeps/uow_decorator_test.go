@@ -124,6 +124,10 @@ type fakeDependencyUseCase struct {
 	isBlocked map[string]bool
 }
 
+// ReadsStoredBlockedColumn marks the fake as the base use case, as
+// domain's own implementation is: its isBlocked is the stored column.
+func (*fakeDependencyUseCase) ReadsStoredBlockedColumn() {}
+
 func (u *fakeDependencyUseCase) GetBlockingInfo(context.Context, []string) (domain.BlockingInfo, error) {
 	return domain.BlockingInfo{}, nil
 }
@@ -241,7 +245,7 @@ func TestWrapUOWProviderBlockedFlagAgreesWithReadyWork(t *testing.T) {
 
 // TestWrapUOWProviderBlockedColumnPeelsThePolicy: bd serve's unit-of-work
 // arm answers dependencies.blocking.isBlockedColumn by reading the flag from
-// BENEATH the policy's DependencyUseCase (uow.BaseDependencyUseCase), so a
+// BENEATH the policy's DependencyUseCase (uow.StoredColumnDependencyUseCase), so a
 // row whose only blocker is an unsatisfied external ref reads the stored
 // column's false there, while the policy flag reads true.
 func TestWrapUOWProviderBlockedColumnPeelsThePolicy(t *testing.T) {
@@ -263,8 +267,8 @@ func TestWrapUOWProviderBlockedColumnPeelsThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUOW: %v", err)
 	}
-	if base := uow.BaseDependencyUseCase(uw.DependencyUseCase()); base != domain.DependencyUseCase(inner.deps) {
-		t.Fatalf("BaseDependencyUseCase = %T, want the provider's own use case", base)
+	if base, err := uow.StoredColumnDependencyUseCase(uw.DependencyUseCase()); err != nil || base != inner.deps {
+		t.Fatalf("StoredColumnDependencyUseCase = %T, %v; want the provider's own use case", base, err)
 	}
 
 	annotator, err := provider.(uow.BlockingAnnotatorSource).BlockingAnnotator()

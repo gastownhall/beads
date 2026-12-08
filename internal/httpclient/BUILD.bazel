@@ -368,7 +368,7 @@ sh_test(
         "-test.v",
         "-test.count=1",
         "-test.timeout=14m",
-        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames)",
+        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames|TestServedBlockedColumnIsTheStoredFlagUnderThePolicy)",
     ],
     data = [
         ":httpclient_test",

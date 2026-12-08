@@ -69,9 +69,12 @@ type rawFlagsStore struct {
 	storage.DoltStorage
 	enforced, column bool
 	asked            []issueops.BlockingRequest
+	// probes records, per policy probe, whether it was asked live.
+	probes []bool
 }
 
-func (s *rawFlagsStore) ServerEnforcesExternalDependencyPolicy(context.Context) (bool, error) {
+func (s *rawFlagsStore) ServerEnforcesExternalDependencyPolicy(ctx context.Context) (bool, error) {
+	s.probes = append(s.probes, storage.LivePolicyProbe(ctx))
 	return s.enforced, nil
 }
 
@@ -115,6 +118,11 @@ func TestRawBlockedFlagsAsksAPolicyServerForTheColumn(t *testing.T) {
 			}
 			if len(base.asked) != 1 || !base.asked[0].IncludeIsBlocked || base.asked[0].IsBlockedColumn != tc.wantColumnRequests {
 				t.Errorf("asked %+v, want one IncludeIsBlocked request with IsBlockedColumn=%v", base.asked, tc.wantColumnRequests)
+			}
+			// The policy verdict decides whether the column is asked for, so
+			// it is never the cached one.
+			if len(base.probes) != 1 || !base.probes[0] {
+				t.Errorf("policy probes (live?) = %v, want one live probe", base.probes)
 			}
 		})
 	}

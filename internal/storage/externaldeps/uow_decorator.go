@@ -513,7 +513,7 @@ func (u *dependencyUseCase) IsBlockedBatch(ctx context.Context, ids []string) (m
 }
 
 // Unwrap exposes the use case beneath the policy to
-// uow.BaseDependencyUseCase, so a caller that asks for the stored is_blocked
+// uow.StoredColumnDependencyUseCase, so a caller that asks for the stored is_blocked
 // column (BlockingRequest.IsBlockedColumn) reads IsBlockedBatch without the
 // external term above.
 func (u *dependencyUseCase) Unwrap() domain.DependencyUseCase { return u.DependencyUseCase }
