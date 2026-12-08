@@ -1619,23 +1619,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads each member in full on a remote backend (below). Embedded and
   SQL-server workspaces burn as before.
 
-- **`bd mol squash` and `bd mol distill` see a molecule's real steps on a
-  workspace connected to a remote `bd serve`.** The served dependents listing
-  carries each child as a shallow row (id, status, type, priority, title),
-  and the molecule loader took the rows as they came. `bd mol squash
+  One behaviour differs from an embedded burn: the server's delete rewrites
+  references to the deleted wisps in the surviving beads linked to them by a
+  dependency edge, so a description reading `waits on W.1 (see W)` becomes
+  `waits on [deleted:W.1] (see [deleted:W])`. The rewrite is recorded under
+  the caller's actor, in a Dolt commit `bd: delete N issue(s)`. An embedded
+  burn deletes row by row and rewrites nothing. Over HTTP a burn is capped at
+  1000 wisps, and a server that does not advertise `issues.delete` refuses it
+  before anything is sent.
+
+- **`bd mol burn A B ...` reports a failed burn.** When the wisp batch of a
+  multi-id burn failed (on every backend), the command printed `Burned N
+  molecule(s)`, reported `failed_count: 0` and exited 0. It now counts each
+  molecule it failed to burn in `failed_count`, lists why under `errors` in
+  `--json`, prints only the molecules it did burn, and exits 1. A molecule id
+  that does not resolve is still counted without changing the exit code, as
+  before.
+
+- **`bd mol squash`, `bd mol distill` and the `--dry-run` previews of `bd mol
+  pour` and `bd mol wisp` see a molecule's real steps on a workspace
+  connected to a remote `bd serve`.** The served dependents listing carries
+  each child as a shallow row (id, status, type, priority, title, close
+  reason), and the molecule loader took the rows as they came. `bd mol squash
   <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
   0 with every wisp left in place; `bd mol distill` wrote a formula whose
   steps had no description or labels, and a `--var` found only in step text
-  was refused; `bd mol pour` and `bd mol wisp --dry-run` from a stored proto
-  missed variables used only in step text. On a remote backend the loader
-  now reads every member below the root in full (one read per member).
-  `bd mol squash` also no longer needs a client-side transaction there: it
-  creates and closes the digest, deletes the wisps in one forced request,
-  then closes the wisp root and moves it off the wisp plane. These are
-  separate requests, so a remote squash is not atomic, and a server that does
-  not advertise `issues.update.persistence` leaves the closed root a wisp,
-  which bd reports on stderr. Embedded and SQL-server workspaces are
-  unchanged.
+  was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
+  stored proto missed variables used only in step text. On a remote backend
+  the loader now reads every member below the root in full (one read per
+  member). A real `bd mol pour`, `bd mol bond` and `bd mol cook --persist`
+  are still refused over HTTP, because they need a client-side transaction.
+
+  `bd mol squash` also no longer needs a client-side transaction there. It
+  previews the wisp deletion (a dry-run delete, so the 1000-id cap, a server
+  without `issues.delete` or any other refusal is found before anything is
+  written), creates and closes the digest, deletes the wisps in one forced
+  request, then closes the wisp root and moves it off the wisp plane. These
+  are separate requests, so a remote squash is not atomic, but it is
+  retry-safe: a failure while closing the digest or deleting the wisps
+  deletes the digest again, and a later failure says what has already
+  happened. As with a remote burn, the server's delete rewrites references to
+  the deleted wisps in the surviving beads linked to them (the root's
+  description, durable dependents) to `[deleted:<id>]`; an embedded squash
+  keeps the text. A server that does not advertise
+  `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
+  bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
+  cleanup. Embedded and SQL-server workspaces are unchanged.
 
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone

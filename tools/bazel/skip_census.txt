@@ -38,13 +38,13 @@
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-search other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-update-await-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-blocked-parent other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-close-claim-next WAITING ON donnabox fixes-b B10
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-delete-cascade other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-heartbeat-non-holder other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-gate-create-timer other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-list-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/wf-session-cleanup other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-blocked other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-close-claim-next WAITING ON donnabox fixes-b B10
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-heartbeat-closed other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-list-on-boot other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-polecat-title-contains other
