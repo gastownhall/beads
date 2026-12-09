@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
@@ -37,8 +38,8 @@ func TestProvenanceThroughAUnitOfWork(t *testing.T) {
 
 	// The CLI's provider is the hook-notifying one (main.go wires
 	// wireProxiedUOWProvider); the use case must be reached through it.
-	hooks := &notifyRunner{}
-	notifying := NewNotifyingProvider(provider, Sinks{Hook: hooks})
+	sink := &notifyRunner{}
+	notifying := NewNotifyingProvider(provider, Sinks{Hook: sink})
 	if _, ok := notifying.(*notifyingProvider); !ok {
 		t.Fatalf("provider is %T, want the notifying wrapper", notifying)
 	}
@@ -185,6 +186,26 @@ func TestProvenanceThroughAUnitOfWork(t *testing.T) {
 	}
 	if unknown := byRef("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); len(unknown) != 0 {
 		t.Errorf("by-ref of an unknown ref = %+v, want none", unknown)
+	}
+
+	// No hook fired for any provenance operation above: a provenance append
+	// changes no bead, and the notifying wrapper the CLI's provider carries
+	// must stay silent for it, exactly as the store plumbing is. The control
+	// below proves the sink wiring itself is live: a real mutation through
+	// the same provider does fire.
+	if fired := sink.events(); len(fired) != 0 {
+		t.Errorf("provenance operations fired %d hooks (%v), want none", len(fired), fired)
+	}
+	if _, err := RunTxScoped(ctx, notifying, func(ctx context.Context, uw UnitOfWork) (string, []string, string, error) {
+		if err := uw.IssueUseCase().UpdateIssue(ctx, "pv-1", map[string]any{"title": "hook control retitle"}, "tester"); err != nil {
+			return "", nil, "", err
+		}
+		return "", []string{"issues"}, "bd: provenance test hook control", nil
+	}); err != nil {
+		t.Fatalf("hook control mutation: %v", err)
+	}
+	if fired := sink.events(); len(fired) != 1 || fired[0].event != hooks.EventUpdate || fired[0].id != "pv-1" {
+		t.Errorf("hook control fired %v, want exactly one update hook for pv-1", fired)
 	}
 }
 
