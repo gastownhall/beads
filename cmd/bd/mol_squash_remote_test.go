@@ -25,7 +25,9 @@ type squashRemoteStore struct {
 	deleter      *squashRecordingDeleter
 	transactions int
 	// live holds the rows that exist; a create adds one, a delete removes.
-	live    map[string]bool
+	live map[string]bool
+	// closed holds the rows a close went through for.
+	closed  map[string]bool
 	minted  int
 	digests []string
 	// reads records the ids of every read-back; readErr answers it instead
@@ -128,6 +130,10 @@ type squashRecordingLifecycle struct {
 	creates []issueops.CreateRequest
 	closes  []issueops.CloseRequest
 	updates []issueops.UpdateRequest
+	// createErr answers Create before the digest exists; createErrAfter
+	// answers it AFTER: a timeout or reset once the server has committed.
+	createErr      error
+	createErrAfter error
 	// closeErr answers a Close of the named issue.
 	closeErr map[string]error
 	// updateErr answers Update; the HTTP backend answers a plane move to a
@@ -138,11 +144,17 @@ type squashRecordingLifecycle struct {
 func (l *squashRecordingLifecycle) Create(_ context.Context, req issueops.CreateRequest) (issueops.CreateResult, error) {
 	l.calls = append(l.calls, "create")
 	l.creates = append(l.creates, req)
+	if l.createErr != nil {
+		return issueops.CreateResult{}, l.createErr
+	}
 	l.store.minted++
 	created := *req.Issue
 	created.ID = fmt.Sprintf("bd-digest-%d", l.store.minted)
 	l.store.live[created.ID] = true
 	l.store.digests = append(l.store.digests, created.ID)
+	if l.createErrAfter != nil {
+		return issueops.CreateResult{}, l.createErrAfter
+	}
 	return issueops.CreateResult{Issue: &created}, nil
 }
 
@@ -152,6 +164,7 @@ func (l *squashRecordingLifecycle) Close(_ context.Context, req issueops.CloseRe
 	if err := l.closeErr[req.IssueID]; err != nil {
 		return issueops.CloseResult{}, err
 	}
+	l.store.closed[req.IssueID] = true
 	return issueops.CloseResult{Changed: true}, nil
 }
 
@@ -165,7 +178,7 @@ func (l *squashRecordingLifecycle) Update(_ context.Context, req issueops.Update
 }
 
 func newSquashRemoteStore() *squashRemoteStore {
-	s := &squashRemoteStore{live: map[string]bool{"bd-wm": true, "bd-wm.1": true, "bd-wm.2": true}}
+	s := &squashRemoteStore{live: map[string]bool{"bd-wm": true, "bd-wm.1": true, "bd-wm.2": true}, closed: map[string]bool{}}
 	s.lifecycle = &squashRecordingLifecycle{store: s, closeErr: map[string]error{}}
 	s.deleter = &squashRecordingDeleter{store: s}
 	return s
@@ -176,6 +189,18 @@ func (s *squashRemoteStore) liveDigests() []string {
 	var out []string
 	for _, id := range s.digests {
 		if s.live[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// openDigests are the live digests no close went through for: ready work
+// that a squash left behind.
+func (s *squashRemoteStore) openDigests() []string {
+	var out []string
+	for _, id := range s.liveDigests() {
+		if !s.closed[id] {
 			out = append(out, id)
 		}
 	}
@@ -317,6 +342,103 @@ func TestSquashMoleculeRemotePreviewRefusalWritesNothing(t *testing.T) {
 	}
 }
 
+// TestSquashMoleculeRemoteDigestCreateRefusedWritesNothing: bd serve refused
+// the digest create (step 1) with a coded 4xx, or busy, so nothing was written,
+// and the error says so.
+func TestSquashMoleculeRemoteDigestCreateRefusedWritesNothing(t *testing.T) {
+	refusals := map[string]error{
+		"invalid_argument": servedRefusal("createIssue", http.StatusBadRequest, "invalid_argument", issueops.ErrValidation),
+		"busy":             servedRefusal("createIssue", http.StatusServiceUnavailable, "busy", wire.ErrBusy),
+	}
+	for name, refusal := range refusals {
+		t.Run(name, func(t *testing.T) {
+			s := newSquashRemoteStore()
+			s.lifecycle.createErr = refusal
+			root, children := squashFixture()
+			_, err := squashMolecule(context.Background(), s, root, children, false, "", "worker")
+			if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "failed to create digest issue, nothing was written") {
+				t.Fatalf("squash error = %v, want the refusal, saying nothing was written", err)
+			}
+			if want := []string{"create"}; !slices.Equal(s.lifecycle.calls, want) {
+				t.Errorf("lifecycle calls = %v, want only the refused create", s.lifecycle.calls)
+			}
+			if len(s.deleter.requests) != 1 || !s.deleter.requests[0].DryRun {
+				t.Errorf("deletion requests = %+v, want only the preview", s.deleter.requests)
+			}
+			if len(s.digests) != 0 || !s.live["bd-wm.1"] || !s.live["bd-wm.2"] {
+				t.Errorf("after a refused create digests=%v live=%v, want no digest and the wisps kept", s.digests, s.live)
+			}
+		})
+	}
+}
+
+// TestSquashMoleculeRemoteDigestCreateOutcomeUnknown: the digest create went
+// through but its answer was lost (a gateway's 504, a reset, a timeout). The
+// error said only that the create failed, though an open "Digest:" task now
+// sat under the root as ready work, and a squash run again made a second
+// digest beside it. The squash still stops there, with no digest id to go on
+// with, but the error says a digest may exist and how to find and delete it
+// first; doing that and squashing again leaves exactly one digest, closed.
+func TestSquashMoleculeRemoteDigestCreateOutcomeUnknown(t *testing.T) {
+	answers := map[string]error{
+		"gateway 504":          gatewayAnswer(http.StatusGatewayTimeout),
+		"gateway 502":          gatewayAnswer(http.StatusBadGateway),
+		"gateway 503, no code": gatewayAnswer(http.StatusServiceUnavailable),
+		"server fault":         servedRefusal("createIssue", http.StatusInternalServerError, "internal", wire.ErrServerFault),
+		"db unavailable":       servedRefusal("createIssue", http.StatusServiceUnavailable, "db_unavailable", wire.ErrDBUnavailable),
+		"connection reset":     errors.New("read tcp: connection reset by peer"),
+		"client deadline":      context.DeadlineExceeded,
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := newSquashRemoteStore()
+			s.lifecycle.createErrAfter = answer
+			root, children := squashFixture()
+			_, err := squashMolecule(ctx, s, root, children, false, "", "worker")
+			if !errors.Is(err, answer) || !strings.Contains(err.Error(), "creating the digest failed with an unknown outcome") {
+				t.Fatalf("squash error = %v, want the answer and an unknown outcome", err)
+			}
+			for _, want := range []string{
+				"a digest may have been created under bd-wm",
+				"wait a minute, then run bd children bd-wm,",
+				`delete any open "Digest: ..." task it lists (bd delete <digest> --force), and squash again`,
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("squash error = %v, want %q", err, want)
+				}
+			}
+			if want := []string{"create"}; !slices.Equal(s.lifecycle.calls, want) {
+				t.Errorf("lifecycle calls = %v, want the squash to stop at the create", s.lifecycle.calls)
+			}
+			if len(s.deleter.requests) != 1 || !s.deleter.requests[0].DryRun {
+				t.Errorf("deletion requests = %+v, want only the preview", s.deleter.requests)
+			}
+			if !s.live["bd-wm.1"] || !s.live["bd-wm.2"] {
+				t.Errorf("wisps deleted after a create with an unknown outcome: live=%v", s.live)
+			}
+
+			// The user follows the error: deletes the open digest found under
+			// the root and squashes again.
+			orphans := s.openDigests()
+			if !slices.Equal(orphans, []string{"bd-digest-1"}) {
+				t.Fatalf("open digests = %v, want the one the lost create left", orphans)
+			}
+			delete(s.live, orphans[0])
+			s.lifecycle.createErrAfter = nil
+			if _, err := squashMolecule(ctx, s, root, children, false, "", "worker"); err != nil {
+				t.Fatalf("squash after the remedy: %v", err)
+			}
+			if got := s.liveDigests(); !slices.Equal(got, []string{"bd-digest-2"}) {
+				t.Errorf("digests after the remedy = %v, want exactly one", got)
+			}
+			if got := s.openDigests(); len(got) != 0 {
+				t.Errorf("open digests after the remedy = %v, want none", got)
+			}
+		})
+	}
+}
+
 // TestSquashMoleculeRemoteUndoesDigestOnFailure: a failure at step 2 (closing
 // the digest), or a wisp delete (step 3) that bd serve refused, deletes the
 // digest step 1 created, so the molecule is as it was, and says so.
@@ -408,7 +530,7 @@ func TestSquashMoleculeRemoteLateFailureSaysWhatHappened(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			s := newSquashRemoteStore()
 			stepErr := errors.New("server said no")
-			remedy := "do not squash again; finish by hand: bd close bd-wm, then bd promote bd-wm"
+			remedy := "do not squash again; finish by hand: bd close bd-wm --force, then bd promote bd-wm"
 			if step == "close root" {
 				s.lifecycle.closeErr["bd-wm"] = stepErr
 			} else {
@@ -611,7 +733,7 @@ func TestSquashMoleculeRemoteDeleteLandingLateKeepsDigest(t *testing.T) {
 			for _, want := range []string{
 				"bd mol squash bd-wm --dry-run",
 				"bd delete bd-digest-1 --force",
-				"finish the root by hand (bd close bd-wm, then bd promote bd-wm)",
+				"finish the root by hand (bd close bd-wm --force, then bd promote bd-wm)",
 			} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("squash error = %v, want the remedy %q", err, want)
@@ -683,7 +805,7 @@ func TestSquashMoleculeRemoteKeepChildrenRootCloseFailure(t *testing.T) {
 		s.lifecycle.closeErr["bd-wm"] = gatewayAnswer(http.StatusGatewayTimeout)
 		root, children := squashFixture()
 		_, err := squashMolecule(context.Background(), s, root, children, true, "", "worker")
-		if err == nil || !strings.Contains(err.Error(), "digest bd-digest-1 was created, but closing wisp root bd-wm failed (do not squash again; finish by hand: bd close bd-wm, then bd promote bd-wm)") {
+		if err == nil || !strings.Contains(err.Error(), "digest bd-digest-1 was created, but closing wisp root bd-wm failed (do not squash again; finish by hand: bd close bd-wm --force, then bd promote bd-wm)") {
 			t.Fatalf("squash error = %v, want the digest kept and the hand finish", err)
 		}
 		if got := s.liveDigests(); !slices.Equal(got, []string{"bd-digest-1"}) {

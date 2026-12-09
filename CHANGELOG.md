@@ -1669,17 +1669,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without `issues.delete` or any other refusal is found before anything is
   written), creates and closes the digest, deletes the wisps in one forced
   request, then closes the wisp root and moves it off the wisp plane. These
-  are separate requests, so a remote squash is not atomic, but it is
-  retry-safe: a failure while closing the digest or deleting the wisps
-  deletes the digest again, and a later failure says what has already
-  happened. A failed wisp delete is checked by reading a wisp back: if the
-  delete went through anyway (a timeout after the server committed), the
-  squash keeps the digest and goes on; if that cannot be told, it keeps the
-  digest and says the outcome is unknown. A server with deletion turned off
-  refuses before anything is written, and bd points at `--keep-children`. As with a remote burn, the server's delete rewrites references to
-  the deleted wisps in the surviving beads linked to them (the root's
-  description, durable dependents) to `[deleted:<id>]`; an embedded squash
-  keeps the text. A server that does not advertise
+  are separate requests, so a remote squash is not atomic. It is retry-safe
+  where the outcome is known: a failure closing the digest, a wisp delete that
+  bd serve refused (a coded 4xx or `busy`) or, under `--keep-children`, a root
+  close it refused deletes the digest again, so a re-run makes exactly one.
+  When the digest create or the wisp delete fails with an unknown outcome (a
+  transport error, a timeout, a gateway answer with no problem code,
+  `internal`, `db_unavailable`), nothing is undone, because the request may
+  still land. After the create, the error says to wait a minute, list the
+  root's children (`bd children <root>`) and delete any open `Digest:` task
+  before squashing again. After the wisp delete, the squash keeps the digest,
+  reads every wisp back and goes on only when none is left, and otherwise says
+  how to check and finish. Any other failure closing or promoting the root is
+  not undone either: the error says what has already happened and how to
+  finish by hand (`bd close <root> --force`, then `bd promote <root>`). A
+  server with deletion turned off refuses before anything is written, and bd
+  points at `--keep-children`. As with a remote burn, the server's delete
+  rewrites references to the deleted wisps in the surviving beads linked to
+  them (the root's description, durable dependents) to `[deleted:<id>]`; an
+  embedded squash keeps the text. A server that does not advertise
   `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
   bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
   cleanup. Embedded and SQL-server workspaces are unchanged.
