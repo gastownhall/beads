@@ -22,9 +22,9 @@ import (
 // read-back") leaves every reference transcript as it was. These catch it,
 // together with the request paths the native fixes are recorded as changing
 // over bd connect: update --claim (D7), ready and list text (D1, D2),
-// close --claim-next (claim_next on batchCloseIssues) and
-// blocked --flags --raw against a server that applies the
-// external-dependency policy (is_blocked_column).
+// close --claim-next (claim_next on batchCloseIssues), blocked --flags --raw
+// against a server that applies the external-dependency policy
+// (is_blocked_column) and the squashed wisp root's plane move (1.4.1).
 var currentCapabilityShapes = []string{
 	"gc-update-claim",
 	"gc-update-claim-actor",
@@ -38,6 +38,7 @@ var currentCapabilityShapes = []string{
 	"gc-close-claim-next",
 	"mc-update-meta-status-closed",
 	"gc-blocked-flags-raw",
+	"mc-mol-squash-root",
 }
 
 // currentCapabilityChecks are per-shape assertions on top of the transcript,

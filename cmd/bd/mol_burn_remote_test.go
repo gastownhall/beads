@@ -20,13 +20,11 @@ type burnRemoteStore struct {
 	storage.DoltStorage
 	deleter      *burnRecordingDeleter
 	transactions int
-	// rows answers GetIssue with the full row; reads records each id read.
-	rows  map[string]*types.Issue
-	reads []string
+	// rows answers GetIssue and the exact-id search with the full row.
+	rows map[string]*types.Issue
 }
 
 func (s *burnRemoteStore) GetIssue(_ context.Context, id string) (*types.Issue, error) {
-	s.reads = append(s.reads, id)
 	row, ok := s.rows[id]
 	if !ok {
 		return nil, storage.ErrNotFound
@@ -124,53 +122,6 @@ func TestBurnWispsRemoteBackendPropagatesRefusal(t *testing.T) {
 		t.Fatalf("burnWisps error = %v, want the role's refusal", err)
 	}
 }
-
-// TestHydrateRemoteSubgraphEphemeral pins the second half of OSS-2: the served
-// dependents listing projects each child shallowly, without its Ephemeral
-// flag, so a wisp molecule's steps looked durable and the burn deleted its
-// root alone. Members read as non-ephemeral are re-read in full; a durable
-// member stays durable, so it is still kept out of the burn.
-func TestHydrateRemoteSubgraphEphemeral(t *testing.T) {
-	root := &types.Issue{ID: "bd-wm", Ephemeral: true}
-	step := &types.Issue{ID: "bd-wm.1"}       // a wisp, flag lost in the listing
-	durable := &types.Issue{ID: "bd-durable"} // a durable member bonded in
-	flagged := &types.Issue{ID: "bd-wm.2", Ephemeral: true}
-	subgraph := &TemplateSubgraph{Root: root, Issues: []*types.Issue{root, step, durable, flagged}}
-	s := &burnRemoteStore{rows: map[string]*types.Issue{
-		"bd-wm.1":    {ID: "bd-wm.1", Ephemeral: true},
-		"bd-durable": {ID: "bd-durable"},
-	}}
-
-	if err := hydrateRemoteSubgraphEphemeral(context.Background(), s, subgraph); err != nil {
-		t.Fatalf("hydrate: %v", err)
-	}
-	if !step.Ephemeral {
-		t.Error("bd-wm.1 is still non-ephemeral after hydration")
-	}
-	if durable.Ephemeral {
-		t.Error("bd-durable became ephemeral")
-	}
-	if want := []string{"bd-wm.1", "bd-durable"}; !slices.Equal(s.reads, want) {
-		t.Errorf("re-read %v, want only the members read as non-ephemeral %v", s.reads, want)
-	}
-}
-
-func TestHydrateRemoteSubgraphEphemeralLocalIsNoop(t *testing.T) {
-	root := &types.Issue{ID: "bd-wm", Ephemeral: true}
-	durable := &types.Issue{ID: "bd-durable"}
-	subgraph := &TemplateSubgraph{Root: root, Issues: []*types.Issue{root, durable}}
-	local := &burnLocalStore{}
-	if err := hydrateRemoteSubgraphEphemeral(context.Background(), local, subgraph); err != nil {
-		t.Fatalf("hydrate: %v", err)
-	}
-	if durable.Ephemeral {
-		t.Error("a local store's subgraph was rewritten")
-	}
-}
-
-// burnLocalStore is a store that is not a remote backend; any read panics
-// through the nil embedded interface, which is the assertion.
-type burnLocalStore struct{ storage.DoltStorage }
 
 // withBurnGlobals points the command globals burnMultipleMolecules reads at s
 // for one test and restores them afterwards.
