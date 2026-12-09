@@ -32,13 +32,15 @@ func (provenanceRouteProbe) Close(context.Context) error { return nil }
 // against the nil store ("cannot resolve issue ID ...: storage is nil") and
 // by-ref called a method on it and panicked.
 func TestProvenanceProxiedServerRoutesUseTheProvider(t *testing.T) {
-	oldMode, oldStore, oldProvider, oldJSON := proxiedServerMode, store, uowProvider, jsonOutput
+	oldMode, oldStore, oldProvider, oldJSON, oldCtx := proxiedServerMode, store, uowProvider, jsonOutput, rootCtx
 	oldIssue, oldKind, oldSource, oldAt := provIssue, provKind, provSource, provAt
 	t.Cleanup(func() {
-		proxiedServerMode, store, uowProvider, jsonOutput = oldMode, oldStore, oldProvider, oldJSON
+		proxiedServerMode, store, uowProvider, jsonOutput, rootCtx = oldMode, oldStore, oldProvider, oldJSON, oldCtx
 		provIssue, provKind, provSource, provAt = oldIssue, oldKind, oldSource, oldAt
 	})
-	proxiedServerMode, store, uowProvider, jsonOutput = true, nil, provenanceRouteProbe{}, false
+	// The routes run on rootCtx, which the CLI's pre-run always sets; the
+	// retry loop in uow.RunTxResult reads it before asking for a unit of work.
+	proxiedServerMode, store, uowProvider, jsonOutput, rootCtx = true, nil, provenanceRouteProbe{}, false, context.Background()
 	provIssue, provKind, provSource, provAt = "pv-1", "claim", "test", "2026-01-01T00:00:00Z"
 
 	for _, tc := range []struct {
