@@ -192,3 +192,40 @@ func TestJiraSyncJSONFailsWhenAnIssueWasDropped(t *testing.T) {
 		})
 	}
 }
+
+// TestFinishJiraSyncSucceedsWithoutErrors pins that a Jira sync, push or pull
+// that dropped no issue keeps today's success output and exit code.
+func TestFinishJiraSyncSucceedsWithoutErrors(t *testing.T) {
+	clean := func() *tracker.SyncResult {
+		return &tracker.SyncResult{Success: true, Stats: tracker.SyncStats{Pushed: 2}}
+	}
+	for _, tc := range []struct {
+		name   string
+		asJSON bool
+		run    func(*tracker.SyncResult) error
+		want   string
+	}{
+		{"sync", false, func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }, "✓ Pushed 2 issues\n\n✓ Jira sync complete\n"},
+		{"sync/dry-run", false, func(r *tracker.SyncResult) error { return finishJiraSync(r, true) }, "\n✓ Dry run complete (no changes made)\n"},
+		{"push", false, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }, "✓ Pushed 2 issues\n"},
+		{"pull/dry-run", false, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, true) }, "Dry run mode - no changes will be made\n✓ Pushed 2 issues\n\nRun without --dry-run to apply changes\n"},
+		{"sync/json", true, func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }, `"success": true`},
+		{"push/json", true, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }, `"success": true`},
+		{"pull/json", true, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, false) }, `"success": true`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := runJiraFinish(t, tc.asJSON, func() error { return tc.run(clean()) })
+			requireExitCode(t, err, 0)
+			if tc.asJSON {
+				if !strings.Contains(stdout, tc.want) || strings.Contains(stdout, `"error"`) {
+					t.Errorf("stdout = %q, want %s and no error", stdout, tc.want)
+				}
+			} else if stdout != tc.want {
+				t.Errorf("stdout = %q, want %q", stdout, tc.want)
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q, want empty", stderr)
+			}
+		})
+	}
+}
