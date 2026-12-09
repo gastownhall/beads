@@ -303,6 +303,25 @@ func TestRenderMarkdownPreservesQuotedGlobs(t *testing.T) {
 	})
 }
 
+// TestRenderMarkdownLinksURLsWithUnderscores guards against the emphasis
+// neutralization hiding intraword underscores: goldmark's linkify ends a URL at
+// the sentinel, so only the part before the first "_" was linked.
+func TestRenderMarkdownLinksURLsWithUnderscores(t *testing.T) {
+	withMarkdownEnv(t, map[string]string{
+		"NO_COLOR": "", "TERM": "xterm-256color", "CLICOLOR_FORCE": "1",
+		"FORCE_HYPERLINK": "1", "BD_AGENT_MODE": "", "CLAUDE_CODE": "",
+	})
+
+	const url = "https://example.com/foo_bar/x?a_b=1"
+	out := RenderMarkdown("see " + url + " now\n")
+	if !strings.Contains(out, ";"+url+"\a") {
+		t.Fatalf("expected the whole URL as the hyperlink target, got %q", out)
+	}
+	if out := stripSGR(RenderMarkdown("_leading underscore\n")); !strings.Contains(out, "_leading underscore") {
+		t.Fatalf("expected a body starting with an underscore to render, got %q", out)
+	}
+}
+
 // TestRenderMarkdownKnownEmphasisTrades pins the two shapes that neutralizing
 // both-flanking delimiter runs deliberately costs. Neither is a bug to be fixed
 // later: for a stored-plain-text bead body, showing the characters that were
