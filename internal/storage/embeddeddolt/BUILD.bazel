@@ -213,6 +213,7 @@ go_test(
         "migrate_dep_rekey_dedup_test.go",
         "migrate_events_flip_test.go",
         "migrate_events_preflip_restore_test.go",
+        "migrate_fresh_init_midstep_fault_test.go",
         "migrate_frozen_guard_convergence_test.go",
         "migrate_id_tombstones_test.go",
         "migrate_ignored_cursor_untrack_test.go",

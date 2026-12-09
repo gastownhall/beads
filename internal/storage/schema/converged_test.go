@@ -299,10 +299,16 @@ func TestMigrateUpWithLockKeepsLockWithBootstrapHeal(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first reads a clean working set, the guard refuses, and the
+	// backstop re-reads the debris before it authorizes the reset (#8681
+	// ordering; the post-reset clean check follows the reset).
+	expectDoltStatusRows(mock)
 	expectDirtyGuardRefusal(t, mock)
+	expectDoltStatusDirtyEvents(mock)
 	expectFreshBootstrapIdentityMatch(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}))
+	expectDoltStatusRows(mock)
 	expectOnePendingMigration(t, mock)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
 		WithArgs(lockName).

@@ -4,7 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+
+	"github.com/steveyegge/beads/internal/debug"
 )
+
+// freshBootstrapHealMaxResets bounds the destructive resets one logical open
+// may run under fresh-bootstrap heal authority, for the CREATE-winner (#5012)
+// and the observed (#8681) capability alike. It is a budget, not a one-shot:
+// an init under load can lose several attempts in a row, each leaving debris
+// the next attempt must discard again, and a single-use authority would wedge
+// exactly the open it was issued to rescue. Three absorbs a burst without
+// turning a misbehaving server into an unbounded reset loop; the attempts the
+// budget cannot cover still fail with the guard's typed refusal.
+const freshBootstrapHealMaxResets = 3
 
 // ObserveUnclaimedBootstrapHealCapability issues fresh-bootstrap heal
 // authority to an open that did NOT create the database but observes it as an
@@ -143,4 +156,165 @@ func unclaimedBootstrapProbes(ctx context.Context, db DBConn) (bool, error) {
 		return false, err
 	}
 	return remotes == 0, nil
+}
+
+// firstPendingMainMigrationSQL returns the SQL text of the first main
+// migration this binary still owes the database, the step an interrupted pass
+// was in the middle of when it died and the step a retry runs first.
+func firstPendingMainMigrationSQL(ctx context.Context, db DBConn) (string, bool, error) {
+	current, err := mainSource.currentVersion(ctx, db)
+	if err != nil {
+		return "", false, err
+	}
+	for _, mf := range mainSource.list() {
+		if mf.version > current {
+			data, err := mainSource.files.ReadFile(mainSource.dir + "/" + mf.name)
+			if err != nil {
+				return "", false, fmt.Errorf("reading migration %s: %w", mf.name, err)
+			}
+			return string(data), true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// dirtyTablesExplainedByRemainingWork reports whether every table in dirty is
+// named by work this pass would still run: a pending main or ignored
+// migration that touches it, or the aux row-id re-key on a lineage that still
+// owes it. This is condition (d) of the observed capability's reset
+// authorization — debris the remaining work cannot account for is someone
+// else's, and a foreign dirty table refuses the reset (gastownhall/beads#8681
+// AC-5).
+func dirtyTablesExplainedByRemainingWork(ctx context.Context, db DBConn, dirty map[string]dirtyTableState) (bool, error) {
+	if len(dirty) == 0 {
+		return true, nil
+	}
+	named := make(map[string]bool, len(dirty))
+	mainTouched, err := mainSource.pendingMigrationDirtyTables(ctx, db, dirty)
+	if err != nil {
+		return false, err
+	}
+	ignoredTouched, err := ignoredSource.pendingMigrationDirtyTables(ctx, db, dirty)
+	if err != nil {
+		return false, err
+	}
+	for _, table := range mainTouched {
+		named[table] = true
+	}
+	for _, table := range ignoredTouched {
+		named[table] = true
+	}
+	if version, err := mainSource.currentVersion(ctx, db); err == nil {
+		if exempt, err := auxRekeyExemptTables(ctx, db, version); err == nil {
+			for table := range exempt {
+				named[table] = true
+			}
+		}
+	}
+	for table := range dirty {
+		if !named[table] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// healUnclaimedBootstrapDebris is the guard's own fallback for callers that
+// hold no fresh-bootstrap capability at all (gastownhall/beads#8681): bare
+// MigrateUp on an embedded session, or a harness that grants consent
+// directly. It is deliberately narrower than the capability paths, because it
+// has no incarnation to bind to — its whole authority is that the database
+// still proves it is nobody's:
+//
+//   - unclaimedBootstrapProbes holds ((u) and (r)): no identity markers, no
+//     issue or wisp rows, no remote;
+//   - every committable dirty table is touched by the FIRST pending main
+//     migration, re-read fresh (not the guard's exemption-filtered set), so
+//     the debris is exactly the work of the step the interrupted pass was
+//     in the middle of, and the pass this one is about to run repeats that
+//     step first.
+//
+// A database whose debris came from a later step, a foreign write, or a
+// pre-existing dirty table fails the second condition (the first pending
+// migration does not touch it) and keeps today's refusal — the
+// aux-rekey-exempt tables included, which is why the check re-reads the
+// committable set instead of trusting dirtyBefore. A probe error fails closed
+// to the refusal as well.
+//
+// When both conditions hold it discards the debris (DOLT_RESET('--hard'),
+// then DOLT_CLEAN for new-table debris) and reports healed so the pass runs
+// as if the working set had been clean.
+func healUnclaimedBootstrapDebris(ctx context.Context, db DBConn) (healed bool, err error) {
+	unclaimed, probeErr := unclaimedBootstrapProbes(ctx, db)
+	if probeErr != nil || !unclaimed {
+		debug.Logf("schema: interrupted-bootstrap fallback not taken (unclaimed probes: %v, %v)\n", unclaimed, probeErr)
+		return false, nil
+	}
+	sqlText, ok, sqlErr := firstPendingMainMigrationSQL(ctx, db)
+	if sqlErr != nil || !ok {
+		debug.Logf("schema: interrupted-bootstrap fallback not taken (first pending main migration: %v, %v)\n", ok, sqlErr)
+		return false, nil
+	}
+	dirty, dirtyErr := committableDirtyTables(ctx, db)
+	if dirtyErr != nil {
+		debug.Logf("schema: interrupted-bootstrap fallback not taken (working-set read: %v)\n", dirtyErr)
+		return false, nil
+	}
+	if len(dirty) == 0 {
+		return false, nil
+	}
+	for _, table := range sortedDirtyTableNames(dirty) {
+		if !migrationSQLTouchesTable(sqlText, table) {
+			debug.Logf("schema: interrupted-bootstrap fallback not taken (dirty table %s is not the first pending migration's own work)\n", table)
+			return false, nil
+		}
+	}
+
+	fmt.Fprintf(stderr, "Discarding the interrupted first pass's working set (%s) on this unclaimed bootstrap and re-running migrations…\n",
+		strings.Join(sortedDirtyTableNames(dirty), ", "))
+	if resetErr := drainFreshBootstrapReset(ctx, db); resetErr != nil {
+		return false, fmt.Errorf("schema: interrupted-bootstrap reset: %w", resetErr)
+	}
+	if cleanErr := cleanUntrackedBootstrapTables(ctx, db, dirty); cleanErr != nil {
+		return false, cleanErr
+	}
+	return true, nil
+}
+
+// cleanUntrackedBootstrapTables removes new-table debris a DOLT_RESET('--hard')
+// leaves behind, the way `git reset --hard` leaves untracked files: a table
+// the dying step CREATEd but never committed can survive the reset as an
+// untracked working table, and the migration that recreates it would then
+// collide with it. Only tables named in authorized — the set the reset was
+// authorized to discard — are cleaned, each by explicit name, so ignored and
+// foreign tables are never touched. A table that is still dirty afterwards
+// and was NOT in the authorized set means someone wrote to the database
+// between the reset and this read: that fails the heal rather than discarding
+// their rows.
+func cleanUntrackedBootstrapTables(ctx context.Context, db DBConn, authorized map[string]dirtyTableState) error {
+	remaining, err := committableDirtyTables(ctx, db)
+	if err != nil {
+		return fmt.Errorf("schema: reading the working set after the bootstrap reset: %w", err)
+	}
+	var untracked []string
+	for _, table := range sortedDirtyTableNames(remaining) {
+		if _, ok := authorized[table]; !ok {
+			return fmt.Errorf("schema: bootstrap reset left dirty table %q it was not authorized to discard", table)
+		}
+		untracked = append(untracked, table)
+	}
+	for _, table := range untracked {
+		// Names come from dolt_status, not user input; validate anyway so the
+		// CALL can never carry an injection through a forged status row.
+		if !doltStatusTableNameRE.MatchString(table) {
+			return fmt.Errorf("schema: bootstrap clean refused table name %q", table)
+		}
+		if err := DrainCall(ctx, db, "CALL DOLT_CLEAN(?)", table); err != nil {
+			return fmt.Errorf("schema: bootstrap clean %s: %w", table, err)
+		}
+	}
+	if len(untracked) > 0 {
+		debug.Logf("schema: cleaned untracked new-table bootstrap debris: %s\n", strings.Join(untracked, ", "))
+	}
+	return nil
 }
