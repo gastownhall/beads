@@ -410,7 +410,9 @@ func assertMergeConcluded(t *testing.T, ctx context.Context, conn *sql.Conn) {
 // TestMergeAndSettleWithStrategy_KeepsCleanMergedTables (bd-cdo628, GH#7811):
 // a pull whose only conflict is an issues cell the LWW resolver declines,
 // settled with --strategy ours/theirs, must carry the peer's cleanly merged
-// label swap into the merge commit — not just the working set.
+// label swap into the merge commit — not just the working set. The peer also
+// untracks dolt_ignore'd tables the merge base tracks, and the strategy
+// conclusion must commit that drop too (GH#8689).
 func TestMergeAndSettleWithStrategy_KeepsCleanMergedTables(t *testing.T) {
 	for _, strategy := range []string{"ours", "theirs"} {
 		t.Run(strategy, func(t *testing.T) {
@@ -418,7 +420,12 @@ func TestMergeAndSettleWithStrategy_KeepsCleanMergedTables(t *testing.T) {
 			ctx := t.Context()
 			conn := openSettleConn(t, ctx, te)
 
+			trackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
 			peerBranch := seedRetitleWithLabelSwap(t, ctx, conn, "mk-1")
+			mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT(?)", peerBranch)
+			untrackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+			mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-m', 'peer untracks ignored tables')")
+			mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('main')")
 
 			if err := versioncontrolops.MergeAndSettleWithStrategy(ctx, conn, peerBranch, strategy); err != nil {
 				t.Fatalf("MergeAndSettleWithStrategy(%s): %v", strategy, err)
@@ -435,6 +442,11 @@ func TestMergeAndSettleWithStrategy_KeepsCleanMergedTables(t *testing.T) {
 			}
 			if title != strategy {
 				t.Errorf("HEAD title = %q after --strategy %s, want %q", title, strategy, strategy)
+			}
+			for _, table := range gh8689IgnoredTables {
+				if trackedAtHead(t, ctx, conn, table) {
+					t.Errorf("--strategy %s merge commit still tracks %s, which the merged-in side dropped (GH#8689)", strategy, table)
+				}
 			}
 			assertMergeConcluded(t, ctx, conn)
 		})
