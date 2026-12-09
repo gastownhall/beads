@@ -4354,9 +4354,15 @@ func initStoreServerHost(serverHost string) string {
 // initStoreServerPassword is the password bd init's store presents to its
 // Dolt server, resolved as every later command resolves it
 // (resolveDoltServerConnection, dolt.FillServerEndpoint): BEADS_DOLT_PASSWORD,
-// else the credentials-file entry for exactly [host:port].
+// else the credentials-file entry for exactly [host:port]. The port is the one
+// dolt.New dials: cfg's port after the store's own port rule
+// (dolt.ResolveServerPort), which can replace it (the legacy BEADS_DOLT_PORT
+// initStoreServerPort ignores, or the configuration fill of an unresolved 0).
+// The rule runs on a copy, so the port fields New receives are unchanged.
 func initStoreServerPassword(cfg *dolt.Config, host string) string {
-	return configfile.ServerPasswordFor(host, cfg.ServerPort)
+	dialed := *cfg
+	dolt.ResolveServerPort(&dialed)
+	return configfile.ServerPasswordFor(host, dialed.ServerPort)
 }
 
 // initStoreServerPort is the server port, and its source, that bd init puts on

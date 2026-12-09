@@ -483,6 +483,16 @@ func TestInitServerPresentsTheCredentialsFilePassword(t *testing.T) {
 			want: "env-pw",
 		},
 		{
+			// No --server-port: the store's port is named only by the
+			// legacy BEADS_DOLT_PORT, which init's own port rule ignores
+			// and dolt.New's applies, so the entry must be keyed to the
+			// port New dials, not the 0 init's config held.
+			name: "legacy BEADS_DOLT_PORT",
+			args: []string{"--server-user", "beads"},
+			env:  []string{"BEADS_DOLT_PORT=%d"},
+			want: "file",
+		},
+		{
 			name:      "entry for another port only",
 			args:      []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
 			entryPort: 1,
@@ -529,6 +539,69 @@ func TestInitServerPresentsTheCredentialsFilePassword(t *testing.T) {
 					t.Fatalf("bd %s logged in as %q without presenting %q (presented no password: %v), want user %q with it:\n%s",
 						strings.Join(args, " "), login.User, want, fake.PresentsPassword(login, ""), "beads", out)
 				}
+			}
+		})
+	}
+}
+
+// initStorePortFields are the port fields of a store config, which
+// initStoreServerPassword must leave as they are: they decide auto-start's
+// port allocation (GH#2336) and the port's provenance (GH#4052).
+type initStorePortFields struct {
+	port     int
+	source   doltserver.PortSource
+	shared   bool
+	resolved bool
+}
+
+func initStorePortFieldsOf(cfg *dolt.Config) initStorePortFields {
+	return initStorePortFields{cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved}
+}
+
+// TestInitStoreServerPassword: the password bd init's store presents is the
+// one for the port dolt.New dials, the config's port after the store's own
+// port rule (dolt.ResolveServerPort), and resolving it changes none of the
+// config's port fields.
+func TestInitStoreServerPassword(t *testing.T) {
+	const p, q = 13401, 13402
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		cfg  dolt.Config
+		want string
+	}{
+		{
+			name: "port-file port replaced by the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(p)},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: q, ServerPortSource: doltserver.PortSourcePortFile},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+		{
+			name: "caller-explicit port outranks the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(q)},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+		{
+			name: "unset port filled from the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(p)},
+			cfg:  dolt.Config{ServerMode: true},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{"127.0.0.1"}, p, q)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg := tc.cfg
+			cfg.BeadsDir = t.TempDir()
+			before := initStorePortFieldsOf(&cfg)
+			if got := initStoreServerPassword(&cfg, "127.0.0.1"); got != tc.want {
+				t.Errorf("initStoreServerPassword = %q, want %q", got, tc.want)
+			}
+			if after := initStorePortFieldsOf(&cfg); after != before {
+				t.Errorf("port fields changed: %+v, want %+v", after, before)
 			}
 		})
 	}
