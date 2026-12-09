@@ -372,3 +372,39 @@ func TestUOWStorePullCreatePersistsRemoteLabels(t *testing.T) {
 		t.Fatalf("imported bead labels = %v, want [repro-label]", created.Labels)
 	}
 }
+
+// TestUOWStoreCreateIssuePassesNormalizedLabels pins the create path to the
+// same label contract as ApplyIssueUpdate: the domain receives trimmed,
+// de-blanked, deduped, sorted labels (a blank label would make the domain's
+// label insert refuse the whole create), and the caller's issue is untouched.
+func TestUOWStoreCreateIssuePassesNormalizedLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "normalize", labels: []string{" z ", " bug ", "", "bug", "z"}, want: []string{"bug", "z"}},
+		{name: "clean", labels: []string{"repro-label"}, want: []string{"repro-label"}},
+		{name: "nil"},
+		{name: "all_blank", labels: []string{"", "  "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &engineUOWState{issues: map[string]*types.Issue{}, configs: map[string]string{"issue_prefix": "bd"}}
+			st := NewUOWStore(&engineUOWProvider{state: state})
+			callerLabels := append([]string(nil), tc.labels...)
+			issue := &types.Issue{ID: "bd-new", Title: "new", Labels: tc.labels}
+			if err := st.CreateIssue(context.Background(), issue, "test"); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if len(state.createParams) != 1 {
+				t.Fatalf("domain creates = %d, want 1", len(state.createParams))
+			}
+			if got := state.createParams[0].Labels; len(got) != len(tc.want) || (len(tc.want) > 0 && !reflect.DeepEqual(got, tc.want)) {
+				t.Fatalf("CreateIssueParams.Labels = %q, want %q", got, tc.want)
+			}
+			if !reflect.DeepEqual(issue.Labels, callerLabels) {
+				t.Fatalf("caller issue.Labels mutated to %q, want %q", issue.Labels, callerLabels)
+			}
+		})
+	}
+}

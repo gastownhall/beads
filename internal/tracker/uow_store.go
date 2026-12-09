@@ -142,8 +142,10 @@ func (s *uowStore) GetDependenciesWithMetadata(ctx context.Context, id string) (
 func (s *uowStore) CreateIssue(ctx context.Context, issue *types.Issue, actor string) error {
 	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
 		// The domain create writes labels only from params.Labels, never from
-		// issue.Labels (GH#8696).
-		_, err := uw.IssueUseCase().CreateIssue(ctx, domain.CreateIssueParams{Issue: issue, Labels: issue.Labels}, actor)
+		// issue.Labels (GH#8696). Normalize them as ApplyIssueUpdate does: the
+		// domain label insert refuses a blank label, and the copy leaves the
+		// caller's issue untouched.
+		_, err := uw.IssueUseCase().CreateIssue(ctx, domain.CreateIssueParams{Issue: issue, Labels: normalizedStringSlice(issue.Labels)}, actor)
 		return "bd: tracker create", err
 	})
 }
