@@ -1622,6 +1622,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pull by id, a push-only sync or a state-filtered pull no longer moves
+  the incremental fetch window.** Every non-dry-run sync stamped
+  `<tracker>.last_sync`, and the next bulk pull fetched only what changed on
+  the tracker since that stamp, so anything else that changed between two
+  full pulls was silently skipped until it changed again. The fetch now
+  starts from a separate `<tracker>.last_full_pull` cursor that only a pull
+  over the whole tracker advances (no `--issues` ids, `--state` empty or
+  `all`), while `last_sync` keeps moving on every sync for conflict
+  detection. A store written by an older bd seeds the new cursor from its
+  `last_sync`; a store whose first sync is not a full pull fetches the whole
+  tracker on its first full pull. Changes that fell into a gap opened before
+  the upgrade cannot be reconstructed: pull the affected issues by id once
+  (`bd <tracker> pull <id>`) to catch up. (#8699, builds on PR #8701 by
+  beefyhalo)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

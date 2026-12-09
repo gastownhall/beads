@@ -284,6 +284,12 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		// Only an unfiltered pull saw the whole window ("all" filters nothing).
 		if opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all") {
 			fullPull = lastSync
+		} else if fullPull == "" {
+			// Neither cursor exists: this store's first sync was not a full
+			// pull. Falling back to the stamp just written would skip the
+			// tracker's whole pre-existing backlog, so pin the next fetch to
+			// a full refetch instead (#8699).
+			fullPull = lastFullPullNone
 		}
 		if fullPull != "" {
 			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", fullPull); err != nil {
@@ -372,6 +378,12 @@ func (e *Engine) DetectConflicts(ctx context.Context) ([]Conflict, error) {
 	span.SetAttributes(attribute.Int("sync.conflicts", len(conflicts)))
 	return conflicts, nil
 }
+
+// lastFullPullNone marks a last_full_pull written by a store's first sync
+// when that sync was not a full pull: no window has covered the tracker yet,
+// so the next full pull must fetch everything. doPull reads it through the
+// parse-failure path, which leaves Since nil.
+const lastFullPullNone = "none"
 
 // fullPullCursor falls back to last_sync, for a database that predates it.
 func (e *Engine) fullPullCursor(ctx context.Context) string {

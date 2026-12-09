@@ -216,3 +216,60 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 		})
 	}
 }
+
+// TestEnginePullFullFetchWhenNoFullPullYet pins the "none" sentinel: a store
+// whose first-ever sync is not a full pull must not pin the next full pull's
+// window to the stamp that sync wrote, or the tracker's whole pre-existing
+// backlog is never imported (#8699).
+func TestEnginePullFullFetchWhenNoFullPullYet(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		opts SyncOptions
+	}{
+		{name: "push_only", opts: SyncOptions{Push: true}},
+		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
+		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			// A real store: the import this test pins goes through
+			// CreateIssue, which the pure overlap store does not implement.
+			store := newTestStore(t)
+			defer store.Close()
+			mock, since := newFullCursorTracker(TrackerIssue{
+				ID:         "ext-old",
+				Identifier: "EXT-OLD",
+				Title:      "created on the tracker before this store's first sync",
+				State:      types.StatusClosed,
+				Priority:   2,
+				UpdatedAt:  overlapLastSync.Add(-2 * time.Hour),
+			})
+			engine := NewEngine(mock, store, "sync")
+
+			if _, err := engine.Sync(ctx, test.opts); err != nil {
+				t.Fatalf("first Sync: %v", err)
+			}
+			result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+			if err != nil {
+				t.Fatalf("full Sync: %v", err)
+			}
+			if *since != nil {
+				t.Fatalf("full pull fetched since %s, want no Since: nothing has covered the tracker's backlog yet", (*since).Format(time.RFC3339))
+			}
+			if result.PullStats.Created != 1 {
+				t.Fatalf("PullStats = %+v, want the pre-existing tracker issue imported by the full pull", result.PullStats)
+			}
+			got, err := store.GetLocalMetadata(ctx, "test.last_full_pull")
+			if err != nil {
+				t.Fatalf("reading last_full_pull: %v", err)
+			}
+			lastSync, err := store.GetLocalMetadata(ctx, "test.last_sync")
+			if err != nil {
+				t.Fatalf("reading last_sync: %v", err)
+			}
+			if got == "" || got != lastSync {
+				t.Fatalf("last_full_pull = %q, want it advanced to last_sync %q by the full pull", got, lastSync)
+			}
+		})
+	}
+}
