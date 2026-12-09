@@ -61,11 +61,13 @@ const maxStartPortAttempts = 5
 
 // RuntimeConfigFileName is the config Start writes in the root directory when
 // it runs the dolt sql-server on a different port than the operator config
-// names (see SetPortConflictPolicy). It is the operator config with only
-// listener.port changed, it exists only while that server runs, and the
-// operator config itself is never modified. dolt sql-server has no
-// command-line port override: with --config, -P/--port is silently ignored
-// (verified against dolt 2.1.8 and 2.2.0), so the override has to be a file.
+// names (see SetPortConflictPolicy), or relaunches it at log_level info for
+// the ready-line proof (see SetReadyLineFallbackPolicy). It is the operator
+// config with only listener.port and/or log_level changed, it exists only
+// while that server runs, and the operator config itself is never modified.
+// dolt sql-server has no command-line port override: with --config, -P/--port
+// is silently ignored (verified against dolt 2.1.8 and 2.2.0), so the
+// override has to be a file.
 const RuntimeConfigFileName = "proxy-child.runtime-config.yaml"
 
 // LaunchConfigFileName is the private snapshot of the operator config used
@@ -78,6 +80,15 @@ const LaunchConfigFileName = "proxy-child.launch-config.yaml"
 // declines, or after maxStartPortAttempts ports.
 var ErrPortInUse = doltserver.ErrPortInUse
 
+// errReadyLineNeeded is waitReady's verdict on a successful dial at a log
+// level that hides dolt's ready line, when the listener's owner cannot be
+// determined and the ReadyLineFallbackPolicy allows one relaunch at info so
+// dolt's own output can decide (its ready line proves the listener its own,
+// its port-in-use exit refutes it). Like a retryable ErrPortInUse it keeps
+// Start's root lock: the relaunch runs under it. It never leaves Start; the
+// relaunch replaces it with readiness, an ErrPortInUse, or a write failure.
+var errReadyLineNeeded = errors.New("listener owner unknown at a quiet log level: dolt's ready line is needed")
+
 // PortConflictPolicy decides whether Start may run the server on another port
 // when the port configPath names (inUsePort) is held by another process. It
 // returns nil to allow it, or an error saying why the port is pinned and what
@@ -85,6 +96,17 @@ var ErrPortInUse = doltserver.ErrPortInUse
 // Start asks once per Start, on the first conflict; ports it picked itself
 // are its own to move again without asking.
 type PortConflictPolicy func(configPath string, inUsePort int) error
+
+// ReadyLineFallbackPolicy decides whether Start may relaunch the dolt
+// sql-server once at log_level info when the config's own log level hides
+// dolt's ready line (warning) and the listener that answered the dial cannot
+// be attributed to the child (doltserver.OwnershipUnknown: no lsof or ps on
+// PATH, a foreign /proc, a host that lists no sockets). It returns nil to
+// allow the relaunch, or an error saying why the config's level is pinned;
+// Start then keeps today's behavior, where the dial alone decides. Start
+// asks at most once per Start, only on that path. See
+// SetReadyLineFallbackPolicy.
+type ReadyLineFallbackPolicy func(configPath string) error
 
 // ConfigValidator checks the managed server configuration before launch.
 type ConfigValidator func(servercfg.ServerConfig) error
@@ -133,6 +155,16 @@ type DoltServer struct {
 	// portPolicy, when set, lets Start recover from a listener port another
 	// process holds. See SetPortConflictPolicy.
 	portPolicy PortConflictPolicy
+	// readyLinePolicy, when set, lets Start relaunch the dolt sql-server
+	// once at log_level info when the config's own level hides dolt's ready
+	// line and the listener's owner cannot be determined. See
+	// SetReadyLineFallbackPolicy.
+	readyLinePolicy ReadyLineFallbackPolicy
+	// levelOverride is the log level Start raised its launch to for the
+	// ready-line proof; it stays empty until that fallback fires, and the
+	// raised level then persists in every later runtime config of this
+	// Start.
+	levelOverride servercfg.LogLevel
 	// launchConfigPath is the --config the current attempt passes to dolt:
 	// configPath, or the runtime config when Start moved the port.
 	launchConfigPath string
@@ -309,12 +341,36 @@ func (s *DoltServer) doltInitWithRetries(ctx context.Context) error {
 // SetPortConflictPolicy installs fn to recover from a listener port another
 // process holds. When the dolt sql-server Start launched exits because its
 // port is in use and fn allows it, Start picks a free port, writes
-// RuntimeConfigFileName (the config with only listener.port changed), and
-// launches again from that file, up to maxStartPortAttempts ports. The
-// operator config is never modified. Without a policy Start returns
-// ErrPortInUse. Call it before Start.
+// RuntimeConfigFileName (the config with only listener.port, and from an
+// earlier ready-line fallback log_level, changed), and launches again from
+// that file, up to maxStartPortAttempts ports. The operator config is never
+// modified. Without a policy Start returns ErrPortInUse. Call it before
+// Start.
 func (s *DoltServer) SetPortConflictPolicy(fn PortConflictPolicy) {
 	s.portPolicy = fn
+}
+
+// SetReadyLineFallbackPolicy installs fn to recover from a listener whose
+// owner cannot be determined at a log level that hides dolt's ready line.
+// When the dial at that level reaches a listener doltserver.ClassifyListener
+// cannot attribute and fn allows it, Start tears the child down and
+// relaunches it once at log_level info through RuntimeConfigFileName (the
+// config with only log_level changed), on the same port: dolt's ready line
+// then proves the listener is the child's own, and a foreign holder instead
+// makes dolt exit with its port-in-use error, which the PortConflictPolicy
+// judges as usual. The operator config is never modified. Without a policy,
+// or when fn declines it, the dial alone decides readiness — today's
+// behavior, and the escape hatch for a dolt whose output never carries the
+// line. Call it before Start.
+func (s *DoltServer) SetReadyLineFallbackPolicy(fn ReadyLineFallbackPolicy) {
+	s.readyLinePolicy = fn
+}
+
+// ReadyLineFallback returns the installed ReadyLineFallbackPolicy, or nil
+// when none is. Read-only, for wiring tests; configure through
+// SetReadyLineFallbackPolicy.
+func (s *DoltServer) ReadyLineFallback() ReadyLineFallbackPolicy {
+	return s.readyLinePolicy
 }
 
 func (s *DoltServer) runtimeConfigPath() string {
@@ -385,11 +441,30 @@ func (s *DoltServer) Start(ctx context.Context) error {
 func (s *DoltServer) startWithPortRecovery(ctx context.Context, lock *util.Lock) error {
 	// The policy judges the operator config, so it is asked once, about the
 	// port that config names. Later conflicts are on ports Start picked
-	// itself, which are Start's to move again.
+	// itself, which are Start's to move again. The question can come late —
+	// the first conflict may surface only on the ready-line fallback's
+	// relaunch — which is why asked, not the attempt number, guards it.
 	operatorPort := s.config.Port()
+	prepared := false // an attempt has run the dolt config/init preparation
+	asked := false    // the port-conflict policy has been asked
 	for attempt := 1; ; attempt++ {
 		keepLockOnPortConflict := s.portPolicy != nil && attempt < maxStartPortAttempts
-		err := s.startAttempt(ctx, attempt == 1, lock, keepLockOnPortConflict)
+		err := s.startAttempt(ctx, !prepared, lock, keepLockOnPortConflict)
+		prepared = true
+		if errors.Is(err, errReadyLineNeeded) {
+			// One relaunch at info on the same port, so dolt's own output
+			// decides (levelOverride stops a second). On an unknown host
+			// the listener is usually our own dolt, so the operator's port
+			// is kept; a foreign holder makes this dolt exit with its
+			// port-in-use error, and the move below runs.
+			s.levelOverride = servercfg.LogLevel_Info
+			if rerr := s.writeRuntimeConfig(s.config.Port()); rerr != nil {
+				lock.Unlock()
+				return fmt.Errorf("%w; could not relaunch at log_level info for the ready-line proof: %v", err, rerr)
+			}
+			attempt-- // the relaunch is on the same port, not one of the budget
+			continue
+		}
 		if err == nil || !errors.Is(err, ErrPortInUse) {
 			return err
 		}
@@ -400,7 +475,8 @@ func (s *DoltServer) startWithPortRecovery(ctx context.Context, lock *util.Lock)
 		if attempt >= maxStartPortAttempts {
 			return fmt.Errorf("%w (gave up after %d ports, the last %d; something on this host keeps taking them)", err, attempt, inUse)
 		}
-		if attempt == 1 {
+		if !asked {
+			asked = true
 			if perr := s.portPolicy(s.configPath, operatorPort); perr != nil {
 				lock.Unlock()
 				return fmt.Errorf("%w; not moving off port %d: %v", err, inUse, perr)
@@ -418,10 +494,28 @@ func portInUseRemedy(configPath string, port int) string {
 	return fmt.Sprintf("free port %d, or set listener.port in %s to a free port", port, configPath)
 }
 
-// useRuntimePort writes RuntimeConfigFileName: the operator config with
-// listener.port moved to a fresh port (never inUse), and makes it the config
-// the next attempt launches with and the server dials.
+// useRuntimePort writes the runtime config with listener.port moved to a
+// fresh port (never inUse) and makes it the config the next attempt launches
+// with and the server dials.
 func (s *DoltServer) useRuntimePort(inUse int) error {
+	port := inUse
+	var err error
+	for port == inUse {
+		if port, err = pickFreePort(); err != nil {
+			return fmt.Errorf("pick free port: %w", err)
+		}
+	}
+	return s.writeRuntimeConfig(port)
+}
+
+// writeRuntimeConfig writes RuntimeConfigFileName: the operator config with
+// listener.port set to port (useRuntimePort picks a fresh one; the ready-line
+// fallback keeps the operator's) and, when Start raised the log level to make
+// dolt log its ready line (levelOverride, see SetReadyLineFallbackPolicy),
+// log_level set to that level — so a port moved after the fallback keeps it.
+// One header line per change; the file becomes the config the next attempt
+// launches with and the server dials.
+func (s *DoltServer) writeRuntimeConfig(port int) error {
 	// Parse the raw bytes, not YamlConfigFromFile's env-interpolated text:
 	// dolt interpolates the runtime file when it reads it, so placeholders
 	// (and "$$" escapes) must reach it unexpanded, and their values never
@@ -430,16 +524,19 @@ func (s *DoltServer) useRuntimePort(inUse int) error {
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", s.configPath, err)
 	}
-	port := inUse
-	for port == inUse {
-		if port, err = pickFreePort(); err != nil {
-			return fmt.Errorf("pick free port: %w", err)
-		}
-	}
 	rcfg := *yc
 	rcfg.ListenerConfig.PortNumber = &port
-	body := []byte("# Written by Beads: " + s.configPath + " with listener.port moved to a free port for this run\n" +
-		"# because another process held " + strconv.Itoa(inUse) + ". Removed when the server stops; edit the file above, not this one.\n" +
+	changes := ""
+	if port != yc.Port() {
+		changes += "# listener.port set to " + strconv.Itoa(port) + " for this run.\n"
+	}
+	if s.levelOverride != "" {
+		level := string(s.levelOverride)
+		rcfg.LogLevelStr = &level
+		changes += "# log_level set to " + level + " for this run, so dolt logs its ready line.\n"
+	}
+	body := []byte("# Written by Beads: " + s.configPath + "\n" + changes +
+		"# Removed when the server stops; edit the file above, not this one.\n" +
 		rcfg.String())
 	cfg, err := servercfg.NewYamlConfig(body)
 	if err != nil {
@@ -599,9 +696,10 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 	// Until waitReady settles, this attempt owns it, whenever the child
 	// exits: on failure it either releases it or, for a port conflict Start
 	// retries (the child saying its port is taken, or waitReady proving the
-	// listener another process's, which the child never reports), keeps it
-	// for the next attempt. Once the server is ready, the supervising
-	// goroutine owns it and releases it when the child exits.
+	// listener another process's, which the child never reports) or for the
+	// ready-line fallback's relaunch (waitReady needing dolt's ready line),
+	// keeps it for the next attempt. Once the server is ready, the
+	// supervising goroutine owns it and releases it when the child exits.
 	var (
 		lockMu       sync.Mutex
 		handedOff    bool // the server is ready: the goroutine releases the lock
@@ -628,7 +726,10 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 		_ = s.eg.Wait()
 		s.eg, s.egCtx, s.cancel, s.pid = nil, nil, nil, 0
 		_ = pidfile.Remove(s.rootDir, PIDFileName)
-		if !keepLockOnPortConflict || !errors.Is(err, ErrPortInUse) {
+		// errReadyLineNeeded always retries (one relaunch at info), like a
+		// port conflict Start can recover under the same lock; every other
+		// failure releases the lock here.
+		if !errors.Is(err, errReadyLineNeeded) && (!keepLockOnPortConflict || !errors.Is(err, ErrPortInUse)) {
 			lock.Unlock()
 		}
 		return fmt.Errorf("server: DoltServer.Start: %w", err)
@@ -657,12 +758,16 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 // such line, and the dial counts once the listener is shown to belong to the
 // child's process tree (doltserver.ClassifyListener); a listener shown to
 // be another process's (see ownsListener) ends the wait with ErrPortInUse,
-// and where ownership cannot be told the dial alone decides. The quieter
-// level is also the escape hatch for a dolt whose output never carries the
-// line (a wrapper that filters it, a reworded release), which otherwise
-// fails after startReadyTimeout with an error naming the missing line.
-// Either way, a child that exits first is reported, as ErrPortInUse when it
-// said its port was taken.
+// and where ownership cannot be told the dial alone decides — unless a
+// ReadyLineFallbackPolicy is installed, allows it and has not run yet, when
+// the wait instead ends with errReadyLineNeeded and Start relaunches the
+// child once at log_level info, so dolt's ready line (or its port-in-use
+// exit) decides (SetReadyLineFallbackPolicy). The quieter level is also the
+// escape hatch for a dolt whose output never carries the line (a wrapper
+// that filters it, a reworded release), which otherwise fails after
+// startReadyTimeout with an error naming the missing line. Either way, a
+// child that exits first is reported, as ErrPortInUse when it said its port
+// was taken.
 //
 // There is deliberately no "answered for a while, accept anyway" fallback:
 // dolt only reaches its port check after its own startup, which under load
@@ -696,10 +801,21 @@ func (s *DoltServer) waitReady(ctx context.Context, watch *doltserver.StartupWat
 			if s.egCtx.Err() != nil {
 				return s.exitedBeforeReady(watch)
 			}
-			if owned || !known {
+			switch {
+			case owned:
+				return nil
+			case known:
+				return fmt.Errorf("%w: another process (not dolt sql-server pid %d) holds %s", ErrPortInUse, s.pid, remedy.PrintedValue(s.listenAddr()))
+			case s.readyLinePolicy != nil && s.levelOverride == "":
+				if perr := s.readyLinePolicy(s.configPath); perr == nil {
+					return errReadyLineNeeded
+				}
+				return nil
+			default:
+				// No policy, one that declines, or the fallback already
+				// ran: today's documented dial-only escape hatch.
 				return nil
 			}
-			return fmt.Errorf("%w: another process (not dolt sql-server pid %d) holds %s", ErrPortInUse, s.pid, remedy.PrintedValue(s.listenAddr()))
 		case err != nil:
 			lastErr = err
 		default:
@@ -711,6 +827,12 @@ func (s *DoltServer) waitReady(ctx context.Context, watch *doltserver.StartupWat
 				what := "and nothing answered on " + remedy.PrintedValue(s.listenAddr())
 				if answered {
 					what = "although something answered on " + remedy.PrintedValue(s.listenAddr())
+				}
+				if s.levelOverride != "" {
+					return fmt.Errorf("dolt sql-server (pid %d) never logged %q within %s %s: "+
+						"Beads raised this launch's log level to info because the owner of %s could not be determined; "+
+						"a hand edit to %s (any edit) opts out of that",
+						s.pid, doltserver.DoltReadyLine, startReadyTimeout, what, remedy.PrintedValue(s.listenAddr()), s.configPath)
 				}
 				return fmt.Errorf("dolt sql-server (pid %d) never logged %q within %s %s; readiness needs that line on dolt's own output: "+
 					"if a wrapper filters dolt's stdout/stderr or this dolt words it differently, set log_level to warning in %s: readiness then needs the listener to belong to this dolt's process tree, or only the dial where that cannot be determined",

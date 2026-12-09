@@ -238,6 +238,49 @@ func TestDoltServer_Start_QuietLogLevelMovesOffUnlistedListener(t *testing.T) {
 	assert.True(t, s.Running(context.Background()))
 }
 
+// TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener
+// pins GH#8705's residual: at the generated warning level, when the listener
+// on the configured port P is another process's but ownership cannot be told
+// (no lsof or ps on PATH, a foreign /proc, a host that lists no sockets), a
+// bare dial to P must not count as ready. With an allowing ready-line
+// fallback policy Start relaunches once at log_level info on P, so dolt's
+// own output decides: the foreign holder makes this dolt exit with its
+// port-in-use error, the port-conflict policy is asked exactly once about P,
+// and Start comes up on a port of its own whose Dial reaches the child.
+func TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ownership doltserver.Ownership
+	}{
+		{name: "unknown", ownership: doltserver.OwnershipUnknown},
+		{name: "unlisted where no listener is listed", ownership: doltserver.OwnershipUnlisted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			foreign := holdTestPort(t)
+			s, _ := newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+			s.listenerOwner = func(int, int) doltserver.Ownership { return tc.ownership }
+			if tc.ownership == doltserver.OwnershipUnlisted {
+				s.ownerProvable = func() bool { return false }
+			}
+			var asked []int
+			s.SetPortConflictPolicy(func(_ string, inUsePort int) error {
+				asked = append(asked, inUsePort)
+				return nil
+			})
+			s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, []int{foreign}, asked, "the port-conflict policy is asked exactly once, about the operator's port")
+			assert.NotEqual(t, foreign, s.config.Port(), "Start must not serve from the foreign listener's port")
+			assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel(), "the fallback's raised level survives the port move")
+			conn, err := s.Dial(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, conn.Close())
+			assert.True(t, s.Running(context.Background()))
+		})
+	}
+}
+
 // TestDoltServer_Start_FakeReadyLine is the positive control for the fake.
 func TestDoltServer_Start_FakeReadyLine(t *testing.T) {
 	s, _ := newFakeDoltServer(t, "ready", freeTestPort(t))
