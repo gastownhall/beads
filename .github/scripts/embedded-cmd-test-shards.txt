@@ -81,6 +81,7 @@
 
 100 18 TestEmbeddedLabelPropagateRename
 100 18 TestEmbeddedPrune_protectsBeadCitedByCustomStatusBead
+100 18 TestEmbeddedUnrelatedHistoryMergeRefusedOnPull
 
 100 19 TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles
 100 19 TestEmbeddedLabelConcurrent
