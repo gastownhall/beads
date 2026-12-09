@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -141,5 +142,53 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestJiraSyncJSONFailsWhenAnIssueWasDropped pins that under --json the
+// three Jira sync commands print one result with "success": false and exit 1
+// when the engine dropped an issue.
+func TestJiraSyncJSONFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, tc := range []struct {
+		op  string
+		run func(*tracker.SyncResult) error
+	}{
+		{"sync", func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }},
+		{"push", func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }},
+		{"pull", func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, false) }},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			stdout, _, err := runJiraFinish(t, true, func() error {
+				return tc.run(droppedJiraSyncResult())
+			})
+			requireExitCode(t, err, 1)
+			var got struct {
+				Success  bool     `json:"success"`
+				Error    string   `json:"error"`
+				Warnings []string `json:"warnings"`
+				Stats    struct {
+					Errors int `json:"errors"`
+				} `json:"stats"`
+			}
+			dec := json.NewDecoder(strings.NewReader(stdout))
+			if err := dec.Decode(&got); err != nil {
+				t.Fatalf("stdout is not a JSON result: %v\n%s", err, stdout)
+			}
+			if dec.More() {
+				t.Errorf("stdout holds more than one JSON document:\n%s", stdout)
+			}
+			if got.Success {
+				t.Errorf("success = true, want false:\n%s", stdout)
+			}
+			if got.Error == "" {
+				t.Errorf("error is empty:\n%s", stdout)
+			}
+			if got.Stats.Errors != 1 {
+				t.Errorf("stats.errors = %d, want 1", got.Stats.Errors)
+			}
+			if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "wat-k55") {
+				t.Errorf("warnings = %q, want the dropped wat-k55", got.Warnings)
+			}
+		})
 	}
 }

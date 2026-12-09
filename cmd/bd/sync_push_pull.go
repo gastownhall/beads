@@ -436,16 +436,15 @@ func runJiraPull(cmd *cobra.Command, args []string) error {
 // whose engine returned no error and exits 1 when the run dropped any issue;
 // the engine's live Warning lines already name each failed issue.
 func finishJiraTargetedSync(op string, result *tracker.SyncResult, dryRun bool) error {
-	if jsonOutput {
-		outputSyncResult(result, dryRun)
-		return nil
-	}
 	msg, failed := markJiraSyncFailure(op, result)
 	outputSyncResult(result, dryRun)
-	if failed {
-		return HandleError("%s", msg)
+	if !failed {
+		return nil
 	}
-	return nil
+	if jsonOutput {
+		return SilentExit()
+	}
+	return HandleError("%s", msg)
 }
 
 // --- Linear implementations ---

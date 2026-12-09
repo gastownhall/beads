@@ -200,10 +200,16 @@ func markJiraSyncFailure(op string, result *tracker.SyncResult) (string, bool) {
 // returned no error. A run that dropped any issue prints no success line,
 // lists the warnings that name the failed issues, and exits 1.
 func finishJiraSync(result *tracker.SyncResult, dryRun bool) error {
-	if jsonOutput {
-		return outputJSON(result)
-	}
 	msg, failed := markJiraSyncFailure("sync", result)
+	if jsonOutput {
+		if err := outputJSON(result); err != nil {
+			return err
+		}
+		if failed {
+			return SilentExit()
+		}
+		return nil
+	}
 	if dryRun && !failed {
 		fmt.Println("\n✓ Dry run complete (no changes made)")
 		return nil
