@@ -588,6 +588,13 @@ func TestInitStoreServerPassword(t *testing.T) {
 			cfg:  dolt.Config{ServerMode: true},
 			want: fmt.Sprintf("127.0.0.1-%d", p),
 		},
+		{
+			// Embedded init logs in to no server: the credentials file is
+			// not read, even with an entry for the host and port.
+			name: "embedded mode",
+			cfg:  dolt.Config{ServerMode: false, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpointCredentialsEnv(t, []string{"127.0.0.1"}, p, q)

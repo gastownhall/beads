@@ -4359,7 +4359,11 @@ func initStoreServerHost(serverHost string) string {
 // (dolt.ResolveServerPort), which can replace it (the legacy BEADS_DOLT_PORT
 // initStoreServerPort ignores, or the configuration fill of an unresolved 0).
 // The rule runs on a copy, so the port fields New receives are unchanged.
+// "" in embedded mode: no server login, so the credentials file is not read.
 func initStoreServerPassword(cfg *dolt.Config, host string) string {
+	if !cfg.ServerMode {
+		return ""
+	}
 	dialed := *cfg
 	dolt.ResolveServerPort(&dialed)
 	return configfile.ServerPasswordFor(host, dialed.ServerPort)
