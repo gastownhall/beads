@@ -159,6 +159,12 @@ func PullWithStrategy(ctx context.Context, db DBConn, remote, branch, user, stra
 		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
 	}
 	trackingRef := remote + "/" + branch
+	// GH#8733: refuse to merge a history unrelated to this one (a squashed
+	// or re-created remote seen from a stale clone, or the reverse) before
+	// the merge starts, so --strategy never reaches it either.
+	if err := CheckIncoming(ctx, db, trackingRef); err != nil {
+		return err
+	}
 	if err := MergeAndSettleWithStrategy(ctx, db, trackingRef, strategy); err != nil {
 		return fmt.Errorf("merge %s: %w", trackingRef, err)
 	}
