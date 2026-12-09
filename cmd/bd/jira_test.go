@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -64,79 +65,167 @@ func TestJiraSyncResult(t *testing.T) {
 	}
 }
 
-func TestPrintJiraSyncResultFailsWhenAnIssueWasDropped(t *testing.T) {
-	result := &tracker.SyncResult{
-		Success:  true,
-		Stats:    tracker.SyncStats{Pushed: 1, Updated: 1, Errors: 1},
-		Warnings: []string{"Failed to update bd-2 in Jira: jira API returned 400"},
-	}
-
-	out, err := captureStdoutWithError(t, func() error { return printJiraSyncResult(result) })
-	if err == nil {
-		t.Fatal("expected an error when a record failed to sync")
-	}
-	if strings.Contains(out, "Jira sync complete") {
-		t.Errorf("success line printed after a failed record:\n%s", out)
-	}
-	if !strings.Contains(out, "Failed to update bd-2 in Jira") {
-		t.Errorf("failed record not listed:\n%s", out)
-	}
-}
-
-func TestPrintJiraSyncResultSucceedsWithoutErrors(t *testing.T) {
-	result := &tracker.SyncResult{
+// droppedJiraSyncResult is a sync the engine finished without an error but
+// in which Jira refused one issue (#8700): Stats.Errors counts it and a
+// warning names it.
+func droppedJiraSyncResult() *tracker.SyncResult {
+	return &tracker.SyncResult{
 		Success: true,
-		Stats:   tracker.SyncStats{Pushed: 1, Updated: 1},
-	}
-
-	out, err := captureStdoutWithError(t, func() error { return printJiraSyncResult(result) })
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(out, "Jira sync complete") {
-		t.Errorf("success line missing:\n%s", out)
+		Stats:   tracker.SyncStats{Pushed: 2, Errors: 1},
+		Warnings: []string{
+			`Failed to update wat-k55 in Jira: update issue QAA-77: jira API returned 400: {"priority":"The priority selected is invalid."}`,
+		},
 	}
 }
 
-func TestOutputJiraSyncResultJSONFailsWhenAnIssueWasDropped(t *testing.T) {
-	result := &tracker.SyncResult{
-		Success:  true,
-		Stats:    tracker.SyncStats{Skipped: 1, Errors: 1},
-		Warnings: []string{"Failed to create issue for EXT-2: create rejected"},
-	}
+func runJiraFinish(t *testing.T, asJSON bool, fn func() error) (stdout, stderr string, err error) {
+	t.Helper()
+	savedJSON := jsonOutput
+	jsonOutput = asJSON
+	t.Cleanup(func() { jsonOutput = savedJSON })
+	stdout, stderr = captureStdio(t, func() { err = fn() })
+	return stdout, stderr, err
+}
 
-	out, err := captureStdoutWithError(t, func() error { return outputJiraSyncResultJSON(result) })
-	if code, ok := exitCodeFromError(err); !ok || code != 1 {
-		t.Fatalf("expected exit 1 when a record failed to sync, got %v", err)
+func requireExitCode(t *testing.T, err error, want int) {
+	t.Helper()
+	if want == 0 {
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		return
 	}
-	var got struct {
-		Success bool `json:"success"`
-	}
-	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
-		t.Fatalf("invalid JSON: %v\n%s", jerr, out)
-	}
-	if got.Success {
-		t.Errorf("success is true after a failed record:\n%s", out)
+	code, ok := exitCodeFromError(err)
+	if !ok || code != want {
+		t.Fatalf("err = %v, want exit code %d", err, want)
 	}
 }
 
-func TestOutputJiraSyncResultJSONSucceedsWithoutErrors(t *testing.T) {
-	result := &tracker.SyncResult{
-		Success: true,
-		Stats:   tracker.SyncStats{Pushed: 1, Updated: 1},
+// TestFinishJiraSyncFailsWhenAnIssueWasDropped pins that `bd jira sync`
+// does not report success when the engine dropped an issue (#8700).
+func TestFinishJiraSyncFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dryRun=%v", dryRun), func(t *testing.T) {
+			stdout, stderr, err := runJiraFinish(t, false, func() error {
+				return finishJiraSync(droppedJiraSyncResult(), dryRun)
+			})
+			requireExitCode(t, err, 1)
+			for _, banned := range []string{"Jira sync complete", "Dry run complete"} {
+				if strings.Contains(stdout, banned) {
+					t.Errorf("stdout reports success %q:\n%s", banned, stdout)
+				}
+			}
+			if !strings.Contains(stdout, "Warnings:") || !strings.Contains(stdout, "wat-k55") {
+				t.Errorf("stdout does not list the dropped issue:\n%s", stdout)
+			}
+			if !strings.Contains(stderr, "Error: Jira sync failed for 1 issue(s)") {
+				t.Errorf("stderr = %q, want the sync failure", stderr)
+			}
+		})
 	}
+}
 
-	out, err := captureStdoutWithError(t, func() error { return outputJiraSyncResultJSON(result) })
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// TestJiraTargetedSyncFailsWhenAnIssueWasDropped pins the same for
+// `bd jira push` and `bd jira pull`, documented as equivalent to
+// `bd jira sync --push|--pull --issues`.
+func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, op := range []string{"push", "pull"} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dryRun=%v", op, dryRun), func(t *testing.T) {
+				_, stderr, err := runJiraFinish(t, false, func() error {
+					return finishJiraTargetedSync(op, droppedJiraSyncResult(), dryRun)
+				})
+				requireExitCode(t, err, 1)
+				want := fmt.Sprintf("Error: Jira %s failed for 1 issue(s)", op)
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want %q", stderr, want)
+				}
+			})
+		}
 	}
-	var got struct {
-		Success bool `json:"success"`
+}
+
+// TestJiraSyncJSONFailsWhenAnIssueWasDropped pins that under --json the
+// three Jira sync commands print one result with "success": false and exit 1
+// when the engine dropped an issue.
+func TestJiraSyncJSONFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, tc := range []struct {
+		op  string
+		run func(*tracker.SyncResult) error
+	}{
+		{"sync", func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }},
+		{"push", func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }},
+		{"pull", func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, false) }},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			stdout, _, err := runJiraFinish(t, true, func() error {
+				return tc.run(droppedJiraSyncResult())
+			})
+			requireExitCode(t, err, 1)
+			var got struct {
+				Success  bool     `json:"success"`
+				Error    string   `json:"error"`
+				Warnings []string `json:"warnings"`
+				Stats    struct {
+					Errors int `json:"errors"`
+				} `json:"stats"`
+			}
+			dec := json.NewDecoder(strings.NewReader(stdout))
+			if err := dec.Decode(&got); err != nil {
+				t.Fatalf("stdout is not a JSON result: %v\n%s", err, stdout)
+			}
+			if dec.More() {
+				t.Errorf("stdout holds more than one JSON document:\n%s", stdout)
+			}
+			if got.Success {
+				t.Errorf("success = true, want false:\n%s", stdout)
+			}
+			if got.Error == "" {
+				t.Errorf("error is empty:\n%s", stdout)
+			}
+			if got.Stats.Errors != 1 {
+				t.Errorf("stats.errors = %d, want 1", got.Stats.Errors)
+			}
+			if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "wat-k55") {
+				t.Errorf("warnings = %q, want the dropped wat-k55", got.Warnings)
+			}
+		})
 	}
-	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
-		t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+}
+
+// TestFinishJiraSyncSucceedsWithoutErrors pins that a Jira sync, push or pull
+// that dropped no issue keeps today's success output and exit code.
+func TestFinishJiraSyncSucceedsWithoutErrors(t *testing.T) {
+	clean := func() *tracker.SyncResult {
+		return &tracker.SyncResult{Success: true, Stats: tracker.SyncStats{Pushed: 2}}
 	}
-	if !got.Success {
-		t.Errorf("success is false for a clean sync:\n%s", out)
+	for _, tc := range []struct {
+		name   string
+		asJSON bool
+		run    func(*tracker.SyncResult) error
+		want   string
+	}{
+		{"sync", false, func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }, "✓ Pushed 2 issues\n\n✓ Jira sync complete\n"},
+		{"sync/dry-run", false, func(r *tracker.SyncResult) error { return finishJiraSync(r, true) }, "\n✓ Dry run complete (no changes made)\n"},
+		{"push", false, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }, "✓ Pushed 2 issues\n"},
+		{"pull/dry-run", false, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, true) }, "Dry run mode - no changes will be made\n✓ Pushed 2 issues\n\nRun without --dry-run to apply changes\n"},
+		{"sync/json", true, func(r *tracker.SyncResult) error { return finishJiraSync(r, false) }, `"success": true`},
+		{"push/json", true, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("push", r, false) }, `"success": true`},
+		{"pull/json", true, func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, false) }, `"success": true`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := runJiraFinish(t, tc.asJSON, func() error { return tc.run(clean()) })
+			requireExitCode(t, err, 0)
+			if tc.asJSON {
+				if !strings.Contains(stdout, tc.want) || strings.Contains(stdout, `"error"`) {
+					t.Errorf("stdout = %q, want %s and no error", stdout, tc.want)
+				}
+			} else if stdout != tc.want {
+				t.Errorf("stdout = %q, want %q", stdout, tc.want)
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q, want empty", stderr)
+			}
+		})
 	}
 }

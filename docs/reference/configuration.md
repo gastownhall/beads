@@ -5,7 +5,7 @@ description: Complete reference for bd configuration across config.yaml and data
 
 Complete configuration reference for beads.
 
-Last reviewed: 2026-11-23
+Last reviewed: 2026-12-09
 
 Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `internal/configfile/`, and `internal/endpointtrust/`.
 
@@ -576,8 +576,7 @@ bd config set jira.type_map.bug "Bug"
 bd config set jira.type_map.feature "Story"
 bd config set jira.type_map.task "Task"
 
-# Map bd priorities (0-4) to the priority names your Jira project uses
-bd config set jira.priority_map.0 "P1 - Blocker"
+# Map bd priorities (0-4) to Jira priority names on push
 bd config set jira.priority_map.2 "P3 - Medium"
 
 # Set Jira custom fields on pushed issues
@@ -585,7 +584,7 @@ bd config set jira.custom_fields.customfield_10042 '{"value":"AI Platform"}'
 bd config set jira.custom_fields.Story.customfield_10042 '{"value":"AI Platform"}'
 ```
 
-`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. See [bd jira](/cli-reference/jira).
+`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.priority_map.<0-4>` maps a beads priority to the Jira priority name sent on push (defaults: `Highest`, `High`, `Medium`, `Low`, `Lowest`); it does not resolve names against the project's priority scheme. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. `bd jira sync`, `bd jira push` and `bd jira pull` exit 1 — and under `--json` report `"success": false` — when any issue failed to sync. See [bd jira](/cli-reference/jira).
 
 ### Linear
 
