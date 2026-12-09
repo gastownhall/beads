@@ -262,6 +262,40 @@ func TestProxiedServerProvenance(t *testing.T) {
 		}
 	})
 
+	// AC-7
+	t.Run("missing_issue_clean_error_not_storage_nil", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv7")
+		bdProxiedCreate(t, bd, p.dir, "bystander", "--type", "task")
+		const missing = "pv7-nonexistent"
+
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		cases := map[string][]string{
+			"record":      {"provenance", "record", "--issue", missing, "--kind", "claim", "--source", "s", "--at", provTestAt},
+			"record_json": {"provenance", "record", "--issue", missing, "--kind", "claim", "--source", "s", "--at", provTestAt, "--json"},
+			"log":         {"provenance", "log", missing},
+			"log_json":    {"provenance", "log", missing, "--json"},
+		}
+		for name, args := range cases {
+			// --json reports the error as a JSON string, quotes escaped.
+			out := strings.ReplaceAll(provRunFail(t, bd, p.dir, args...), `\"`, `"`)
+			if !strings.Contains(out, `no issue found matching "`+missing+`"`) {
+				t.Errorf("%s: expected the not-found wording, got:\n%s", name, out)
+			}
+			if strings.Contains(out, "storage is nil") {
+				t.Errorf("%s: opaque 'storage is nil' error leaked through:\n%s", name, out)
+			}
+		}
+		if n := provCountAll(t, db); n != 0 {
+			t.Errorf("expected no provenance rows after the refusals, got %d", n)
+		}
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit after the refusals, got %d", n)
+		}
+	})
+
 	t.Run("text_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pv8")
@@ -280,6 +314,48 @@ func TestProxiedServerProvenance(t *testing.T) {
 		out = provRun(t, bd, p.dir, "provenance", "log", x.ID)
 		if !strings.Contains(out, "claim") || !strings.Contains(out, x.ID) || !strings.Contains(out, "(s)") {
 			t.Errorf("expected the claim event in text log output, got %q", out)
+		}
+	})
+
+	t.Run("refusals_write_nothing", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv9")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+		wisp := bdProxiedCreate(t, bd, p.dir, "provenance wisp", "--ephemeral")
+
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		// Flag validation fails before any transaction.
+		out := provRunFail(t, bd, p.dir, "provenance", "record", "--issue", x.ID, "--kind", "bogus", "--source", "s", "--at", provTestAt)
+		if strings.Contains(out, "storage is nil") || strings.Contains(out, "no issue found") {
+			t.Errorf("invalid --kind should fail flag validation, got:\n%s", out)
+		}
+		// --readonly still refuses the write (proxied mode refuses strict
+		// readonly when the store opens, before the verb runs).
+		out = provRunFail(t, bd, p.dir, "--readonly", "provenance", "record", "--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt)
+		if !strings.Contains(out, "readonly") && !strings.Contains(out, "read-only") {
+			t.Errorf("expected the read-only refusal, got:\n%s", out)
+		}
+		// A wisp resolves (as `bd show` resolves it) but cannot carry a
+		// provenance row: the issue FK keeps it out. The shared issueops
+		// INSERT IGNORE turns that FK failure into a non-insert, exactly as on
+		// the direct route, so it writes no row and mints no commit.
+		stdout, stderr, _ := bdProxiedRunBuffers(t, bd, p.dir,
+			"provenance", "record", "--issue", wisp.ID, "--kind", "claim", "--source", "s", "--at", provTestAt)
+		if out := stdout + stderr; strings.Contains(out, "storage is nil") || strings.Contains(out, "no issue found") {
+			t.Errorf("wisp record should resolve the wisp id, got:\n%s", out)
+		}
+		// Reading a wisp's log resolves and lists nothing.
+		if got := strings.TrimSpace(provRun(t, bd, p.dir, "provenance", "log", wisp.ID, "--json")); got != "[]" {
+			t.Errorf("expected [] for a wisp's log, got %q", got)
+		}
+
+		if n := provCountAll(t, db); n != 0 {
+			t.Errorf("expected no provenance rows after the refusals, got %d", n)
+		}
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit after the refusals, got %d", n)
 		}
 	})
 }
