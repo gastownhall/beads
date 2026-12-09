@@ -5494,6 +5494,11 @@ func (s *DoltStore) mergeTrackingRefAfterCLIFetch(ctx context.Context, ref strin
 	if err != nil {
 		return fmt.Errorf("merge %s: begin transaction: %w", ref, err)
 	}
+	// GH#8733: refuse a merge of unrelated histories before it starts.
+	if err := versioncontrolops.CheckIncoming(ctx, tx, ref); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	mergeRow, mergeErr := schema.CallReturningRow(ctx, tx, "CALL DOLT_MERGE(?)", ref)
 	if mergeErr != nil {
 		_ = tx.Rollback()
@@ -6092,8 +6097,9 @@ func sqlFetchCall(user, remote, branch string) (string, []any) {
 // target is tx's current branch, which bd cannot reliably name here (be-5ybd),
 // and Dolt's own message names it accurately.
 //
-// fetchErr is a failed fetch: nothing was merged, and the caller must roll
-// back. mergeErr is the merge statement's own error, for settleMergeInTx;
+// fetchErr is a failed fetch, or the GH#8733 refusal of an unrelated
+// history (versioncontrolops.CheckIncoming): nothing was merged, and the
+// caller must roll back. mergeErr is the merge statement's own error, for settleMergeInTx;
 // "up to date" is not one.
 func (s *DoltStore) fetchAndMergeTrackingRefInTx(ctx context.Context, tx *sql.Tx, remote, user string) (report pullReport, mergeErr, fetchErr error) {
 	query, args := sqlFetchCall(user, remote, s.branch)
@@ -6101,6 +6107,11 @@ func (s *DoltStore) fetchAndMergeTrackingRefInTx(ctx context.Context, tx *sql.Tx
 		return pullReport{}, nil, fmt.Errorf("fetch from %s/%s: %w", remote, s.branch, err)
 	}
 	trackingRef := remote + "/" + s.branch
+	// GH#8733: refuse a merge of unrelated histories before it starts, on the
+	// same session the merge would run on.
+	if err := versioncontrolops.CheckIncoming(ctx, tx, trackingRef); err != nil {
+		return pullReport{}, nil, err
+	}
 	// DOLT_MERGE's row is the engine's only in-band account of what the pull
 	// did: it succeeds whether it merged or was already up to date. Capturing
 	// it is the difference between a caller that knows nothing arrived and one

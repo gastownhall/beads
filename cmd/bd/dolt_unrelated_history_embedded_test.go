@@ -1,0 +1,160 @@
+//go:build cgo
+
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+)
+
+// GH#8733 (bd-f72aet): bd flatten / compact squash onto a commit that
+// predates the beads schema, so a clone still holding the old history and
+// the squashed remote share only a schema-less merge base. Dolt merges the
+// two cleanly; bd must refuse instead, on pull and on push.
+
+func skipUnlessEmbeddedDolt(t *testing.T) {
+	t.Helper()
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded integration tests")
+	}
+}
+
+// bdRunSeparate runs bd <args> in dir and returns stdout, stderr and the
+// exit code (-1 when the process did not exit normally).
+func bdRunSeparate(t *testing.T, bd, dir string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(bd, args...)
+	cmd.Dir = dir
+	cmd.Env = bdEnv(dir)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		code = -1
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+	}
+	return stdout.String(), stderr.String(), code
+}
+
+// doltState is a clone's branch head, commit count and working set.
+type doltState struct {
+	Head    string
+	Commits int
+	Status  string
+}
+
+func openCloneSQL(t *testing.T, dir, prefix string) (*sql.Conn, func()) {
+	t.Helper()
+	db, cleanup, err := embeddeddolt.OpenSQL(t.Context(), filepath.Join(dir, ".beads", "embeddeddolt"), dbNameFromPrefix(prefix), "main")
+	if err != nil {
+		t.Fatalf("OpenSQL %s: %v", dir, err)
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		_ = cleanup()
+		t.Fatalf("conn: %v", err)
+	}
+	return conn, func() { _ = conn.Close(); _ = cleanup() }
+}
+
+func readDoltState(t *testing.T, dir, prefix string) doltState {
+	t.Helper()
+	c, done := openCloneSQL(t, dir, prefix)
+	defer done()
+	var s doltState
+	if err := c.QueryRowContext(t.Context(), "SELECT HASHOF('HEAD'), (SELECT COUNT(*) FROM dolt_log)").Scan(&s.Head, &s.Commits); err != nil {
+		t.Fatalf("read head: %v", err)
+	}
+	rows, err := c.QueryContext(t.Context(), "SELECT table_name, staged, status FROM dolt_status ORDER BY table_name, staged")
+	if err != nil {
+		t.Fatalf("read dolt_status: %v", err)
+	}
+	defer rows.Close()
+	var parts []string
+	for rows.Next() {
+		var name, status string
+		var staged bool
+		if err := rows.Scan(&name, &staged, &status); err != nil {
+			t.Fatalf("scan dolt_status: %v", err)
+		}
+		parts = append(parts, name+"/"+status)
+	}
+	s.Status = strings.Join(parts, ",")
+	return s
+}
+
+// staleCloneFixture is the GH#8733 setup: A with three beads pushed to a
+// git remote, B a byte copy of A, then A flattens and resets the remote's
+// data plane onto its squashed history.
+type staleCloneFixture struct {
+	bd, prefix           string
+	dirA, dirB, remote   string
+	flattenOut, resetOut string
+	dataAfterReset       string
+}
+
+func newStaleCloneFixture(t *testing.T, prefix string) *staleCloneFixture {
+	t.Helper()
+	f := &staleCloneFixture{bd: buildEmbeddedBD(t), prefix: prefix}
+	f.dirA, _, _ = bdInit(t, f.bd, "--prefix", prefix)
+	f.remote = setupBareGitRemote(t)
+	if _, stderr, err := bdDoltSeparate(t, f.bd, f.dirA, "remote", "add", "origin", "git+file://"+f.remote); err != nil {
+		t.Fatalf("bd dolt remote add: %v\n%s", err, stderr)
+	}
+	for _, title := range []string{"one", "two", "three"} {
+		bdCreate(t, f.bd, f.dirA, title, "--type", "task")
+	}
+	if stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirA, "push"); err != nil {
+		t.Fatalf("bd dolt push: %v\n%s\n%s", err, stdout, stderr)
+	}
+	f.dirB = filepath.Join(t.TempDir(), "clone-b")
+	if out, err := exec.Command("cp", "-a", f.dirA, f.dirB).CombinedOutput(); err != nil {
+		t.Fatalf("copy clone: %v\n%s", err, out)
+	}
+	f.flattenOut = bdFlatten(t, f.bd, f.dirA, "--force")
+	stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirA, "remote", "reset-data", "origin", "--yes")
+	if err != nil {
+		t.Fatalf("reset-data: %v\n%s\n%s", err, stdout, stderr)
+	}
+	f.resetOut = stdout
+	f.dataAfterReset = lsRemoteRef(t, f.remote, "refs/dolt/data")
+	return f
+}
+
+func (f *staleCloneFixture) requireRemoteUnchanged(t *testing.T) {
+	t.Helper()
+	if got := lsRemoteRef(t, f.remote, "refs/dolt/data"); got != f.dataAfterReset {
+		t.Fatalf("remote refs/dolt/data moved %s -> %s: the old history was re-published", f.dataAfterReset, got)
+	}
+}
+
+// AC-1: a stale clone's bd dolt pull refuses without merging.
+func TestEmbeddedUnrelatedHistoryStaleClonePullRefused(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhpull")
+
+	before := readDoltState(t, f.dirB, f.prefix)
+	stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "pull")
+	if err == nil {
+		t.Fatalf("stale clone pull exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if !strings.Contains(stderr, "unrelated") {
+		t.Fatalf("pull failed for another reason; want the unrelated-history refusal\nstderr:\n%s", stderr)
+	}
+	if after := readDoltState(t, f.dirB, f.prefix); after != before {
+		t.Fatalf("stale clone changed by a refused pull:\nbefore %+v\nafter  %+v", before, after)
+	}
+	f.requireRemoteUnchanged(t)
+}

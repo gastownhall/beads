@@ -20,6 +20,7 @@ go_library(
         "mergesettle.go",
         "remoterefs.go",
         "remotes.go",
+        "unrelated_history.go",
         "version_control.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/versioncontrolops",
