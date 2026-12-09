@@ -25,14 +25,22 @@ const defaultLockWait = 60 * time.Second
 // lockWaitFromEnv resolves the embedded lock-wait bound from BEADS_LOCK_TIMEOUT
 // on every open, so t.Setenv takes effect. The grammar matches
 // BEADS_GATE_WAIT_TIMEOUT: a Go duration ("90s", "2m") or bare seconds ("90").
-// Unset, empty, malformed and negative values fall back to defaultLockWait.
+// Unset, empty, malformed and negative values fall back to defaultLockWait;
+// "0" asks for one attempt with no wait, for scripts that want the old
+// fail-fast behavior. No value makes the wait unbounded.
 func lockWaitFromEnv() time.Duration {
 	raw := strings.TrimSpace(os.Getenv(lockTimeoutEnv))
 	if raw == "" {
 		return defaultLockWait
 	}
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-		return d
+	if d, err := time.ParseDuration(raw); err == nil {
+		if d > 0 {
+			return d
+		}
+		if d == 0 {
+			return 0
+		}
+		return defaultLockWait
 	}
 	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
 		return time.Duration(secs) * time.Second

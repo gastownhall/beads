@@ -205,6 +205,7 @@ go_test(
         "lifecycle_role_hooks_test.go",
         "lifecycle_update_contract_test.go",
         "lock_wait_cgo_internal_test.go",
+        "lock_wait_test.go",
         "memories_contract_test.go",
         "merge_blockers_test.go",
         "merge_events_flip_test.go",

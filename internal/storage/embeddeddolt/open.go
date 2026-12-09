@@ -105,13 +105,20 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	// The lock wait is bounded (GH#8682): the driver retries a contended
 	// exclusive .dolt/noms/LOCK every <=5s; with MaxElapsedTime=0 it retried
 	// until ctx cancellation, and no bd command context has a deadline — the
-	// 5h42m read-only show. lockWaitFromEnv is positive by construction, so
-	// MaxElapsedTime never means its zero value ("unlimited").
+	// 5h42m read-only show. BEADS_LOCK_TIMEOUT=0 asks for one attempt with
+	// no wait, passed as a StopBackOff: BackOff must stay non-nil (the
+	// driver sets FailOnJournalLockTimeoutParam only when it is, and without
+	// that flag Dolt degrades the open to read-only instead of failing), and
+	// a zero MaxElapsedTime would mean "unlimited", the opposite of the ask.
 	bound := lockWaitFromEnv()
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = bound
-	bo.MaxInterval = 5 * time.Second
-	cfg.BackOff = bo
+	if bound > 0 {
+		bo := backoff.NewExponentialBackOff()
+		bo.MaxElapsedTime = bound
+		bo.MaxInterval = 5 * time.Second
+		cfg.BackOff = bo
+	} else {
+		cfg.BackOff = &backoff.StopBackOff{}
+	}
 
 	connector, err := doltembed.NewConnector(cfg)
 	if err != nil {

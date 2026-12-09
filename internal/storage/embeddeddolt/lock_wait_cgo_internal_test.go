@@ -264,6 +264,39 @@ func TestEmbeddedOpenSQLHandleRegistryNoLeak(t *testing.T) {
 	}
 }
 
+// TestEmbeddedOpenSQLLockZeroMeansNoWait pins BEADS_LOCK_TIMEOUT=0: a
+// single attempt that fails without waiting, for scripts that want the old
+// fail-fast behavior (the BEADS_GATE_WAIT_TIMEOUT=0 precedent).
+func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	dbA, cleanupA, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("holder OpenSQL: %v", err)
+	}
+	defer func() { _ = dbA.Close() }()
+	t.Cleanup(func() { _ = cleanupA() })
+
+	t.Setenv("BEADS_LOCK_TIMEOUT", "0")
+	ctxWait, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, _, err = OpenSQL(ctxWait, dir, "beads", "")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("OpenSQL succeeded while another handle held the lock")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("OpenSQL waited %s with BEADS_LOCK_TIMEOUT=0; want a single attempt with no wait", elapsed.Round(time.Second))
+	}
+	if !errors.Is(err, nbs.ErrDatabaseLocked) {
+		t.Fatalf("OpenSQL error = %v; want one matching nbs.ErrDatabaseLocked", err)
+	}
+}
+
 // lockPathSuffix is the tail of every Dolt database lock path under a data
 // directory, joined below the database directory.
 func lockPathSuffix() string {
