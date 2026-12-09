@@ -224,6 +224,47 @@ func TestProxiedServerProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate_record_is_noop_without_commit", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv5")
+		issue := bdProxiedCreate(t, bd, p.dir, "idempotent subject", "--type", "task")
+		db := openProxiedDB(t, p)
+
+		args := []string{"provenance", "record", "--issue", issue.ID, "--kind", "claim",
+			"--source", "repro", "--at", "2026-03-03T00:00:00Z", "--json"}
+		first := bdProxiedProvenance(t, p.dir, args...)
+		var rec1 map[string]any
+		if err := json.Unmarshal([]byte(first), &rec1); err != nil {
+			t.Fatalf("parse record JSON: %v\n%s", err, first)
+		}
+		if rec1["inserted"] != true {
+			t.Fatalf("first record: expected inserted=true, got %v\n%s", rec1["inserted"], first)
+		}
+		wantID := rec1["id"].(string)
+
+		head := readDoltHead(t, db)
+
+		second := bdProxiedProvenance(t, p.dir, args...)
+		var rec2 map[string]any
+		if err := json.Unmarshal([]byte(second), &rec2); err != nil {
+			t.Fatalf("parse record JSON: %v\n%s", err, second)
+		}
+		if rec2["inserted"] != false {
+			t.Errorf("duplicate record: expected inserted=false, got %v\n%s", rec2["inserted"], second)
+		}
+		if rec2["id"] != wantID {
+			t.Errorf("duplicate record: expected the same id %s, got %v", wantID, rec2["id"])
+		}
+
+		// No new Dolt commit, and the row count is unchanged.
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no new Dolt commit for a duplicate record, got %d", n)
+		}
+		if n := countProvEventRows(t, db, wantID); n != 1 {
+			t.Errorf("expected the duplicate to leave exactly 1 row, got %d", n)
+		}
+	})
+
 	t.Run("text_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pv7")
