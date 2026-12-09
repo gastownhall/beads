@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -249,6 +251,87 @@ func TestClassifyIfRevisionFailureBareVersionMismatchSentinel(t *testing.T) {
 	ee, isExitErr := reported.(*exitError)
 	if !isExitErr || ee.Code != ExitGuardMismatch {
 		t.Fatalf("reported error = %#v, want *exitError{Code: %d}", reported, ExitGuardMismatch)
+	}
+}
+
+// TestClassifyIfRevisionFailureNotFoundSentinel pins mc-zndi7.81: a pre-flight
+// existence check that fails with the bare storage.ErrNotFound sentinel --
+// e.g. cmd/bd/delete.go's resolveAndGetIssueForMutation call, which runs
+// before deleter.Delete() and the per-id lock fence #7244 added, so a
+// same-token --if-revision racer that loses that fence can find the row
+// already gone right there -- must classify exactly like a mid-guard version
+// mismatch: "precondition_failed" / ExitGuardMismatch, falling back to the
+// caller's own --if-revision value for expected_revision and omitting
+// current_revision (the row is gone; there is nothing left to report).
+// Without this, that pre-flight path surfaces an unclassified, uncoded exit 1
+// instead of joining every other --if-revision loser at exit 13.
+func TestClassifyIfRevisionFailureNotFoundSentinel(t *testing.T) {
+	ifRevision := int64(7)
+	code, _, expected, current, ok := classifyIfRevisionFailure(storage.ErrNotFound, &ifRevision)
+	if !ok || code != ifRevisionCodePreconditionFailed {
+		t.Fatalf("classifyIfRevisionFailure(ErrNotFound) = %q, %v, want %q, true", code, ok, ifRevisionCodePreconditionFailed)
+	}
+	if expected == nil || *expected != ifRevision {
+		t.Errorf("expected_revision = %v, want &%d (the caller's --if-revision value)", expected, ifRevision)
+	}
+	if current != nil {
+		t.Errorf("current_revision = %v, want nil (the row is gone; nothing to report)", current)
+	}
+
+	reported, ok := reportIfRevisionFailure("deleting", "bd-6", storage.ErrNotFound, &ifRevision)
+	if !ok {
+		t.Fatalf("reportIfRevisionFailure did not recognize storage.ErrNotFound as a guard outcome")
+	}
+	ee, isExitErr := reported.(*exitError)
+	if !isExitErr || ee.Code != ExitGuardMismatch {
+		t.Fatalf("reported error = %#v, want *exitError{Code: %d}", reported, ExitGuardMismatch)
+	}
+}
+
+// TestReportIfRevisionTargetGone pins ga-vnycm2.10's pre-flight mapping: a
+// verb's resolution failing with not-found (the storage sentinel, or
+// ResolvePartialID's unwrapped "no issue found matching" text), or with a
+// resolver refusal of an id no row carries (an abbreviation under exact
+// resolution, or an ambiguous id), reports as precondition_failed /
+// ExitGuardMismatch only under an active --if-revision guard; with no guard,
+// or for any other resolution failure, it is not a guard outcome and the
+// caller's own handling applies.
+func TestReportIfRevisionTargetGone(t *testing.T) {
+	ifRevision := int64(3)
+	for _, tc := range []struct {
+		name       string
+		err        error
+		ifRevision *int64
+		wantOK     bool
+	}{
+		{"sentinel_guarded", fmt.Errorf("resolving: %w", storage.ErrNotFound), &ifRevision, true},
+		{"partial_id_text_guarded", errors.New(`no issue found matching "bd-x"`), &ifRevision, true},
+		// bd delete's exact resolution: bd-x is gone, its child bd-x.1 is not.
+		{"abbreviation_guarded", &utils.AbbreviatedIDError{Input: "bd-x", Matches: []string{"bd-x.1"}}, &ifRevision, true},
+		{"abbreviation_unguarded", &utils.AbbreviatedIDError{Input: "bd-x", Matches: []string{"bd-x.1"}}, nil, false},
+		// The other verbs' abbreviating resolution: bd-x is gone, and both of
+		// its children survive.
+		{"ambiguous_guarded", fmt.Errorf(`%w: "bd-x" matches 2 issues: [bd-x.1 bd-x.2]`, utils.ErrAmbiguousID), &ifRevision, true},
+		{"ambiguous_unguarded", fmt.Errorf(`%w: "bd-x" matches 2 issues: [bd-x.1 bd-x.2]`, utils.ErrAmbiguousID), nil, false},
+		{"sentinel_unguarded", storage.ErrNotFound, nil, false},
+		{"other_error_guarded", errors.New("connection refused"), &ifRevision, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reported, ok := reportIfRevisionTargetGone("closing", "bd-x", tc.err, tc.ifRevision)
+			if ok != tc.wantOK {
+				t.Fatalf("reportIfRevisionTargetGone ok = %v, want %v", ok, tc.wantOK)
+			}
+			if !ok {
+				if reported != nil {
+					t.Errorf("reported = %v, want nil when not a guard outcome", reported)
+				}
+				return
+			}
+			ee, isExitErr := reported.(*exitError)
+			if !isExitErr || ee.Code != ExitGuardMismatch {
+				t.Fatalf("reported error = %#v, want *exitError{Code: %d}", reported, ExitGuardMismatch)
+			}
+		})
 	}
 }
 

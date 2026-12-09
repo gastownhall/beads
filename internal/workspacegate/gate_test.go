@@ -322,6 +322,184 @@ func TestExclusiveHolderDoesNotDisturbSharedAcquirers(t *testing.T) {
 	<-done
 }
 
+// A ReadOnly shared acquisition on a workspace that has never been gated must
+// succeed and create nothing: an absent gate file means nothing has ever been
+// gated here (the reading ExclusiveHolder already uses), so there is no holder
+// to observe and nothing to hold. This is what lets a strict --readonly
+// command stay mutation-free.
+func TestReadOnlySharedAcquireCreatesNothing(t *testing.T) {
+	g, dir := testGate(t)
+
+	h, err := g.Acquire(context.Background(), Shared, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("ReadOnly shared Acquire on a never-gated workspace: %v, want success (nothing to hold)", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := h.Release(); err != nil {
+			t.Fatalf("Release #%d of the ReadOnly handle: %v", i, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created []string
+	for _, e := range entries {
+		created = append(created, e.Name())
+	}
+	if len(created) != 0 {
+		t.Fatalf("ReadOnly Acquire created %v in %s, want nothing", created, dir)
+	}
+}
+
+// Against a gate file that already exists, a ReadOnly shared acquisition is a
+// real shared hold — it coexists with other shared holders, is refused by a
+// live exclusive holder, and keeps an exclusive acquirer out until released.
+// Dropping the create must not make strict readonly commands invisible to
+// maintenance.
+func TestReadOnlySharedAcquireHoldsExistingGate(t *testing.T) {
+	g, _ := testGate(t)
+	// Materialize the gate file once, as any workspace that has run bd has.
+	h0 := mustAcquire(t, g, Shared, Options{})
+	_ = h0.Release()
+
+	h := mustAcquire(t, g, Shared, Options{ReadOnly: true})
+	other := mustAcquire(t, g, Shared, Options{})
+	_ = other.Release()
+	if _, err := g.Acquire(context.Background(), Exclusive, Options{}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("exclusive under a ReadOnly shared holder: err = %v, want ErrBusy", err)
+	}
+	if err := h.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	hEx := mustAcquire(t, g, Exclusive, Options{Reason: "after the ReadOnly holder left"})
+	defer hEx.Release()
+	if _, err := g.Acquire(context.Background(), Shared, Options{ReadOnly: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("ReadOnly shared under an exclusive holder: err = %v, want ErrBusy", err)
+	}
+}
+
+// The gate file is opened O_RDONLY, not merely without O_CREATE: a strict
+// readonly command in a sandbox whose gate file it cannot write must still be
+// able to hold it (flock does not need a writable descriptor).
+func TestReadOnlySharedAcquireNeedsNoWriteAccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits do not gate opens on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permission bits")
+	}
+	g, _ := testGate(t)
+	h0 := mustAcquire(t, g, Shared, Options{})
+	_ = h0.Release()
+	if err := os.Chmod(g.Path(), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := g.Acquire(context.Background(), Shared, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("ReadOnly shared Acquire on a read-only gate file: %v, want success", err)
+	}
+	_ = h.Release()
+}
+
+// ReadOnly applies to shared acquisition only: an exclusive acquirer has to be
+// able to create the gate file it locks, so the option cannot suppress that.
+func TestReadOnlyOptionIgnoredForExclusive(t *testing.T) {
+	g, _ := testGate(t)
+
+	h, err := g.Acquire(context.Background(), Exclusive, Options{ReadOnly: true, Reason: "readonly is ignored"})
+	if err != nil {
+		t.Fatalf("exclusive Acquire with ReadOnly set: %v", err)
+	}
+	defer h.Release()
+	if _, err := os.Stat(g.Path()); err != nil {
+		t.Fatalf("exclusive Acquire must create the gate file it locks: %v", err)
+	}
+	if _, err := g.Acquire(context.Background(), Shared, Options{}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("shared under that exclusive holder: err = %v, want ErrBusy", err)
+	}
+}
+
+// AcquireAll passes the option to every gate: gates whose file exists are held
+// shared, gates whose file does not are skipped and stay absent — for the
+// workspace gate beside .beads and the physical-root gate inside it alike.
+func TestAcquireAllReadOnlySkipsAbsentGates(t *testing.T) {
+	dir := t.TempDir()
+	beadsDir := filepath.Join(dir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := ForWorkspace(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := ForPhysicalRoot(filepath.Join(beadsDir, "embeddeddolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the workspace gate has ever been used.
+	h0 := mustAcquire(t, ws, Shared, Options{})
+	_ = h0.Release()
+
+	m, err := AcquireAll(context.Background(), Shared, Options{ReadOnly: true}, ws, root)
+	if err != nil {
+		t.Fatalf("AcquireAll with ReadOnly over an existing and an absent gate: %v", err)
+	}
+	if _, err := ws.Acquire(context.Background(), Exclusive, Options{}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("exclusive on the existing workspace gate under AcquireAll: err = %v, want ErrBusy", err)
+	}
+	if err := m.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if _, err := os.Lstat(root.Path()); !os.IsNotExist(err) {
+		t.Fatalf("AcquireAll with ReadOnly created the absent physical-root gate %s (stat err: %v)", root.Path(), err)
+	}
+}
+
+// Empty separates a ReadOnly acquisition that locked nothing from a real
+// hold: callers use it to decide whether there is a hold to tell anyone about.
+// One gate file that exists makes the whole set a real hold.
+func TestEmptyReportsWhetherAnythingIsLocked(t *testing.T) {
+	never, _ := testGate(t) // never gated: its file stays absent
+	used, _ := testGate(t)  // gated once, below
+	readOnly := Options{ReadOnly: true}
+
+	if !(*Handle)(nil).Empty() || !(*MultiHandle)(nil).Empty() {
+		t.Fatal("a nil handle must report Empty")
+	}
+	absent, err := AcquireAll(context.Background(), Shared, readOnly, never, used)
+	if err != nil {
+		t.Fatalf("ReadOnly AcquireAll over two absent gates: %v", err)
+	}
+	if !absent.Empty() {
+		t.Fatal("ReadOnly AcquireAll over two absent gates reported a hold, want Empty")
+	}
+	_ = absent.Release()
+
+	h0 := mustAcquire(t, used, Shared, Options{})
+	if h0.Empty() {
+		t.Fatal("a plain shared acquisition reported Empty")
+	}
+	_ = h0.Release()
+	if h0.Empty() {
+		t.Fatal("Release changed Empty; it reports the acquisition, not the current state")
+	}
+
+	partial, err := AcquireAll(context.Background(), Shared, readOnly, never, used)
+	if err != nil {
+		t.Fatalf("ReadOnly AcquireAll over an absent and an existing gate: %v", err)
+	}
+	defer partial.Release()
+	if partial.Empty() {
+		t.Fatal("ReadOnly AcquireAll holding the existing gate reported Empty")
+	}
+	if _, err := os.Lstat(never.Path()); !os.IsNotExist(err) {
+		t.Fatalf("the absent gate %s must stay absent (stat err: %v)", never.Path(), err)
+	}
+}
+
 // A cancelled context must surface as the context error even in
 // fail-fast mode (Wait == 0), so callers can tell shutdown from
 // contention.
@@ -1210,16 +1388,19 @@ func TestAcquireAllExhaustedBudgetFinalAttemptIgnoresIntent(t *testing.T) {
 		t.Fatal("tryTakeIntent on b failed")
 	}
 	t.Cleanup(func() { b.releaseIntent(intent) })
-	// a is held exclusively past the whole budget's midpoint and released
-	// only after the budget is spent, so b gets no budget at all.
+
+	// a held for the whole call (released only after it returns): the set
+	// fails on a, the gate that is really held, never reaching b.
 	ha := mustAcquire(t, a, Exclusive, Options{})
-	time.AfterFunc(400*time.Millisecond, func() { _ = ha.Release() })
 	_, err := AcquireAll(context.Background(), Shared,
-		Options{Wait: 300 * time.Millisecond, PollInterval: 10 * time.Millisecond}, a, b)
-	if !errors.Is(err, ErrBusy) {
-		t.Fatalf("a held past the budget: %v, want ErrBusy", err)
+		Options{Wait: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond}, a, b)
+	_ = ha.Release()
+	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), a.Path()) {
+		t.Fatalf("a held past the budget: %v, want ErrBusy on %s", err, a.Path())
 	}
-	time.Sleep(200 * time.Millisecond) // a is free now
+
+	// Both gates free, intent queued on b: b defers for the rest of the
+	// budget, then its final attempt gets in.
 	start := time.Now()
 	m, err := AcquireAll(context.Background(), Shared,
 		Options{Wait: 200 * time.Millisecond, PollInterval: 10 * time.Millisecond}, a, b)
@@ -1229,6 +1410,52 @@ func TestAcquireAllExhaustedBudgetFinalAttemptIgnoresIntent(t *testing.T) {
 	_ = m.Release()
 	if waited := time.Since(start); waited < 150*time.Millisecond {
 		t.Errorf("b's queued intent was not honored before the final attempt (took %s)", waited)
+	}
+}
+
+// The race behind a farm flake of the test above: the budget can run out
+// DURING the intent probe (a stalled process), after the iteration already
+// decided the attempt was not final. The acquisition must still make its
+// final, queue-ignoring attempt instead of failing on the queue alone. The
+// hook stalls the acquirer past its deadline at exactly that point, so this
+// is deterministic rather than load-dependent.
+func TestSharedFinalAttemptSurvivesStallDuringIntentProbe(t *testing.T) {
+	g, _ := testGate(t)
+	intent := g.tryTakeIntent("test queued maintenance")
+	if intent == nil {
+		t.Fatal("tryTakeIntent failed")
+	}
+	t.Cleanup(func() { g.releaseIntent(intent) })
+
+	// Generous budget: the first probe must happen well inside it even on a
+	// starved runner, or there is no deferral to stall (asserted below).
+	const wait = time.Second
+	var stalls int
+	testHookAfterIntentDefer = func() {
+		stalls++
+		time.Sleep(wait + 50*time.Millisecond) // budget gone before the deadline check
+	}
+	t.Cleanup(func() { testHookAfterIntentDefer = nil })
+
+	h, err := g.Acquire(context.Background(), Shared, Options{Wait: wait, PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("queued intent failed a shared acquisition whose budget ran out mid-probe: %v", err)
+	}
+	_ = h.Release()
+	if stalls != 1 {
+		t.Fatalf("intent deferrals = %d, want exactly 1 (then the final attempt)", stalls)
+	}
+
+	// Same through AcquireAll, where later gates get the leftover budget.
+	stalls = 0
+	other, _ := ForPhysicalRoot(filepath.Join(filepath.Dir(g.Path()), "zz"))
+	m, err := AcquireAll(context.Background(), Shared, Options{Wait: wait, PollInterval: 10 * time.Millisecond}, g, other)
+	if err != nil {
+		t.Fatalf("AcquireAll: queued intent failed the set after a mid-probe stall: %v", err)
+	}
+	_ = m.Release()
+	if stalls != 1 {
+		t.Fatalf("AcquireAll intent deferrals = %d, want exactly 1 (then the final attempt)", stalls)
 	}
 }
 

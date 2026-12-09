@@ -21,9 +21,11 @@
 //     stays hand-written is the value rendering, which is exactly what the
 //     round-trip gate drives through the server's own decoder.
 //
-// See engdocs/design/http-client-backend.md — D7 (the refusal taxonomy), D8
-// (the role dispositions and the refuse-not-drop enumeration), D9 (the
-// divergence ledger), D11 (id resolution) and D12 (MaxRows).
+// The refusal taxonomy, the role dispositions and refuse-not-drop
+// enumeration, id resolution and MaxRows all trace back to the original
+// (bd-enterprise-internal) design's decision log; the divergence ledger
+// itself (D9 there) is reproduced in-repo at
+// engdocs/design/http-divergence-ledger.md, generated from ledger.go below.
 package encode
 
 import (
@@ -33,8 +35,10 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -218,6 +222,86 @@ func ClaimNextParams(req issueops.ReadyRequest) (url.Values, error) {
 	return b.done()
 }
 
+// ClaimNextBody encodes a ClaimNext ready request onto the batchClose
+// `claim_next` object (behind issues.batchClose.claimNext).
+//
+// It SHARES countReadyWork's refusal walk, and for the same reason that walk
+// exists: a claim carries the ready filter vocabulary and neither a page bound
+// nor an order, exactly as a cardinality does. So it refuses the same three
+// inexpressible members (Limit, Offset and MolType) through the same
+// E-ReadyRequest.* ledger rows and admits none of its own. The `claim_next`
+// object and the GET /ready:count query therefore accept and refuse the
+// identical set, which is the property the server's shared readyFilters decode
+// leans on: the JSON body and the URL query are two front doors onto one
+// vocabulary.
+//
+// The ORDER is not encoded: the object has no `sort` member, and bd serve
+// claims in `priority` order, `bd close --claim-next`'s. The caller refuses
+// any other policy before it gets here (W-CloseBatchRequest.ClaimNext).
+//
+// A refusal is reported under OpBatchCloseIssues, the operation the caller is
+// encoding for, not under the countReadyWork table it borrows: a caller who
+// asked for a batch close must not be told countReadyWork refused it.
+//
+// The value projection is rendered as the TYPED claim_next members rather than
+// through url.Values, because the server decodes `claim_next` as JSON with
+// typed members (`priority` is a number, the toggles are booleans). It follows
+// readyFilters' emission rules member for member: only a non-empty scalar or
+// slice is sent, a boolean is sent only when true, and a priority pointer is
+// sent even at zero.
+func ClaimNextBody(req issueops.ReadyRequest) (apigen.ClaimNextFilter, error) {
+	b := newBuilder(OpCountReadyWork, "")
+	b.refuseInexpressible(req)
+	if _, err := b.done(); err != nil {
+		var refused *RefusedError
+		if errors.As(err, &refused) {
+			rehomed := *refused
+			rehomed.Op = OpBatchCloseIssues
+			return apigen.ClaimNextFilter{}, &rehomed
+		}
+		return apigen.ClaimNextFilter{}, err
+	}
+
+	body := apigen.ClaimNextFilter{}
+	if req.IssueType != "" {
+		body.Type = &req.IssueType
+	}
+	if req.Assignee != "" {
+		body.Assignee = &req.Assignee
+	}
+	if req.Unassigned {
+		body.Unassigned = boolPtr(true)
+	}
+	body.Label = strSlicePtr(req.Labels)
+	body.LabelAny = strSlicePtr(req.LabelsAny)
+	body.ExcludeLabel = strSlicePtr(req.ExcludeLabels)
+	if req.LabelPattern != "" {
+		body.LabelPattern = &req.LabelPattern
+	}
+	if req.LabelRegex != "" {
+		body.LabelRegex = &req.LabelRegex
+	}
+	if req.Priority != nil {
+		p := *req.Priority
+		body.Priority = &p
+	}
+	if req.ParentID != "" {
+		body.Parent = &req.ParentID
+	}
+	body.ExcludeType = strSlicePtr(req.ExcludeTypes)
+	body.MetadataField = strSlicePtr(metadataFieldList(req.MetadataFields))
+	if req.HasMetadataKey != "" {
+		body.HasMetadataKey = &req.HasMetadataKey
+	}
+	if req.IncludeDeferred {
+		body.IncludeDeferred = boolPtr(true)
+	}
+	if req.IncludeEphemeral {
+		body.IncludeEphemeral = boolPtr(true)
+	}
+	return body, nil
+}
+
 // metadataFieldList renders the metadata equality filter as the wire's repeated
 // `key=value` member, in key order — b.metadata's rule, so the object and the
 // query produce the same set.
@@ -287,12 +371,16 @@ func ListParams(req issueops.ListRequest) (url.Values, error) {
 	b.str("status", req.Status)
 	b.str("type", req.IssueType)
 	b.str("assignee", req.Assignee)
+	b.boolean("no_assignee", req.NoAssignee)
 
 	b.list("label", req.Labels)
 	b.list("label_any", req.LabelsAny)
 	b.list("exclude_label", req.ExcludeLabels)
 
 	b.str("parent", req.ParentID)
+	b.str("q", req.Query)
+	b.str("title", req.TitleSearch)
+	b.list("id", splitIDSet(req.IDFilter))
 
 	b.boolean("all", req.AllFlag)
 	b.boolean("include_templates", req.IncludeTemplates)
@@ -308,7 +396,83 @@ func ListParams(req issueops.ListRequest) (url.Values, error) {
 
 	b.boolean("brief", req.Brief)
 	b.intPtr("limit", req.Limit)
+	b.listFilters(req)
 	return b.done()
+}
+
+// listFilters emits the rest of `bd list`'s filter vocabulary, the members
+// listIssues carries behind issues.list.filters, in the document's order. The
+// pre-dial gate (httpclient role_reader.go, listFiltersSet) asks the handshake
+// for that token whenever one of these is set; this emitter assumes it did.
+//
+// The bounds travel as the instants the CLI resolved (relative and date-only
+// values are read on the CLIENT's clock and zone, exactly as locally), and the
+// server compares them at whole seconds as the local store does.
+func (b *builder) listFilters(req issueops.ListRequest) {
+	b.str("title_contains", req.TitleContains)
+	b.str("desc_contains", req.DescContains)
+	b.str("notes_contains", req.NotesContains)
+	b.str("external_contains", req.ExternalContains)
+	b.str("external_ref", req.ExternalRef)
+	b.str("spec", req.SpecPrefix)
+	b.str("label_pattern", req.LabelPattern)
+	b.str("label_regex", req.LabelRegex)
+
+	b.timestamp("updated_after", req.UpdatedAfter)
+	b.timestamp("updated_before", req.UpdatedBefore)
+	b.timestamp("closed_after", req.ClosedAfter)
+	b.timestamp("closed_before", req.ClosedBefore)
+	b.timestamp("defer_after", req.DeferAfter)
+	b.timestamp("defer_before", req.DeferBefore)
+	b.timestamp("due_after", req.DueAfter)
+	b.timestamp("due_before", req.DueBefore)
+
+	b.intPtr("priority", req.Priority)
+	b.intPtr("priority_min", req.PriorityMin)
+	b.intPtr("priority_max", req.PriorityMax)
+
+	b.boolean("empty_description", req.EmptyDesc)
+	b.boolean("no_labels", req.NoLabels)
+	b.boolean("no_parent", req.NoParent)
+	b.list("exclude_type", req.ExcludeTypes)
+	b.list("exclude_status", req.ExcludeStatus)
+
+	b.boolean("pinned", req.PinnedFlag)
+	b.boolean("no_pinned", req.NoPinnedFlag)
+	b.boolean("deferred", req.DeferredFlag)
+	b.boolean("overdue", req.OverdueFlag)
+
+	// A set pointer travels even when it points at "": the role reads that
+	// as a real `= ''` predicate, and the server refuses the empty value by
+	// name rather than reading it as absent — never a silently wider listing.
+	if req.MolType != nil {
+		b.v.Set("mol_type", string(*req.MolType))
+	}
+	if req.WispType != nil {
+		b.v.Set("wisp_type", string(*req.WispType))
+	}
+}
+
+// splitIDSet reads ListRequest.IDFilter's comma-separated set the way the role
+// does (workapi.BuildListFilter: split on commas, trim, drop empties and
+// repeats) and hands back one member per listIssues `id` value, which is the
+// repeatable shape the server takes (issues.list.ids). A set naming no id
+// sends no `id` at all.
+func splitIDSet(set string) []string {
+	if set == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range strings.Split(set, ",") {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // QueryParams encodes a boolean-expression query onto
@@ -415,6 +579,14 @@ func (b *builder) countFilters(req issueops.CountRequest) {
 
 	b.metadata(req.MetadataFields)
 	b.str("has_metadata_key", req.HasMetadataKey)
+
+	// The issues.count.scope members (upstream #7199), in the server's own
+	// countFilters order. Each is emitted only when populated, so a request that
+	// sets none of them stays byte-identical to what a pre-scope server accepts.
+	b.str("parent", req.ParentID)
+	b.boolean("no_parent", req.NoParent)
+	b.list("exclude_type", req.ExcludeTypes)
+	b.list("exclude_status", req.ExcludeStatus)
 }
 
 // GetTarget encodes a detail lookup onto GET /v0/beads/issues/{id}, returning
@@ -710,6 +882,9 @@ func (b *builder) intPtr(param string, value *int) {
 // intPositive emits a plain int only when it bounds something. The legacy
 // filters spell "no bound" as 0, so a zero here is an absent parameter rather
 // than the wire's `limit=0`, which means unlimited and is refused off loopback.
+// An absent `limit` is the SERVER's default, not unlimited, so a caller that
+// means unlimited must not stop here: the ready bridge's pager writes the
+// client-capped bound itself (httpclient/unlimited_read.go).
 func (b *builder) intPositive(param string, value int) {
 	if value > 0 {
 		b.v.Set(param, strconv.Itoa(value))

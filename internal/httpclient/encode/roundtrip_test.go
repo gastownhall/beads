@@ -137,6 +137,8 @@ func roundTripCases() []roundTripCase {
 	// survives the crossing only when the caller already held it in UTC is an
 	// encoder that works by luck.
 	zoned := time.Date(2025, 12, 31, 23, 59, 59, 0, time.FixedZone("KST", 9*3600))
+	molType := issueops.MolType("patrol")
+	wispType := issueops.WispType("gc_report")
 
 	zero, five := 0, 5
 	assignee, parent := "agent-7", "bd-epic1"
@@ -176,12 +178,18 @@ func roundTripCases() []roundTripCase {
 		Status:    "open,in_progress",
 		IssueType: "bug",
 		Assignee:  "agent-7",
+		// Beside Assignee on purpose: the wire carries both as written and the
+		// role decides what the pair means.
+		NoAssignee: true,
 
 		Labels:        []string{"alpha", "beta"},
 		LabelsAny:     []string{"gamma"},
 		ExcludeLabels: []string{"delta", "epsilon"},
 
-		ParentID: "bd-epic1",
+		ParentID:    "bd-epic1",
+		Query:       "login bug",
+		TitleSearch: "Routed open task",
+		IDFilter:    "bd-1,bd-wisp-9,bd-42",
 
 		AllFlag:          true,
 		IncludeTemplates: true,
@@ -197,6 +205,40 @@ func roundTripCases() []roundTripCase {
 
 		Brief: true,
 		Limit: &five,
+
+		// The issues.list.filters vocabulary, every member at once. The pinned
+		// pair and parent/no-parent are contradictions the ROLE refuses; the
+		// wire carries them as written, and that is all this gate asks.
+		TitleContains:    "routed",
+		DescContains:     "repro",
+		NotesContains:    "handoff",
+		ExternalContains: "gh-",
+		ExternalRef:      "gh-42",
+		SpecPrefix:       "docs/",
+		LabelPattern:     "tech-*",
+		LabelRegex:       "tech-(debt|legacy)",
+		UpdatedAfter:     &subSecond,
+		UpdatedBefore:    &zoned,
+		ClosedAfter:      &zoned,
+		ClosedBefore:     &subSecond,
+		DeferAfter:       &subSecond,
+		DeferBefore:      &zoned,
+		DueAfter:         &zoned,
+		DueBefore:        &subSecond,
+		Priority:         &zero,
+		PriorityMin:      &zero,
+		PriorityMax:      &five,
+		EmptyDesc:        true,
+		NoLabels:         true,
+		NoParent:         true,
+		ExcludeTypes:     []string{"epic", "chore,bug"},
+		ExcludeStatus:    []string{"blocked", "deferred,in_progress"},
+		PinnedFlag:       true,
+		NoPinnedFlag:     true,
+		DeferredFlag:     true,
+		OverdueFlag:      true,
+		MolType:          &molType,
+		WispType:         &wispType,
 	}
 
 	workEverything := types.WorkFilter{
@@ -274,6 +316,12 @@ func roundTripCases() []roundTripCase {
 
 		MetadataFields: map[string]string{"team": "core", "wave": "3"},
 		HasMetadataKey: "team",
+
+		// The issues.count.scope members (#7199). NoParent is the one left out:
+		// the role refuses it beside ParentID, so it rides its own case below.
+		ParentID:      "bd-epic1",
+		ExcludeTypes:  []string{"gate", "molecule"},
+		ExcludeStatus: []string{"closed", "deferred"},
 	}
 
 	// Values that have to survive percent-encoding, a `=` inside a metadata
@@ -313,6 +361,20 @@ func roundTripCases() []roundTripCase {
 		// `all` is a status the count takes literally and the server forwards
 		// verbatim; it is not the listing's boolean of the same spelling.
 		{"countIssues/the literal all status", OpCountIssues, "", issueops.CountRequest{Status: "all"}},
+		// The issues.count.scope members (#7199). ParentID and NoParent are
+		// mutually exclusive at the ROLE, so they ride separate cases; the two
+		// exclusion lists carry more than one entry each so a decoder that kept
+		// only the first value would be a mismatch rather than a coincidence.
+		{"countIssues/scope under a parent", OpCountIssues, "", issueops.CountRequest{
+			ParentID:      "bd-epic1",
+			ExcludeTypes:  []string{"gate", "molecule"},
+			ExcludeStatus: []string{"closed", "deferred"},
+		}},
+		{"countIssues/scope at the top level", OpCountIssues, "", issueops.CountRequest{
+			NoParent:      true,
+			ExcludeTypes:  []string{"epic"},
+			ExcludeStatus: []string{"blocked"},
+		}},
 		{"countIssues/byGroup/a dimension over an empty predicate", OpCountIssues, "byGroup", issueops.CountByGroupRequest{GroupBy: issueops.CountGroupStatus}},
 		{"countIssues/byGroup/a dimension over the whole predicate", OpCountIssues, "byGroup", issueops.CountByGroupRequest{Filter: countEverything, GroupBy: issueops.CountGroupLabel}},
 

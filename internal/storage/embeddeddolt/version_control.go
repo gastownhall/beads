@@ -197,6 +197,21 @@ func (s *EmbeddedDoltStore) CommitMergeResolution(ctx context.Context, message s
 	return err
 }
 
+// CommitConfigOnly commits the config table (GH#4078). Embedded mode is
+// single-process, so the '-Am' Commit cannot sweep a concurrent operation's
+// working set — the scoped-staging concern that exists in server mode
+// (GH#2455) does not apply here, and this aliases Commit for the same
+// reason CommitWithConfig does.
+func (s *EmbeddedDoltStore) CommitConfigOnly(ctx context.Context, message string) error {
+	return s.Commit(ctx, message)
+}
+
+// CommitConfigUserKVOnly aliases Commit for the reason CommitConfigOnly does:
+// with no concurrent writer, there is no other writer's config row to screen out.
+func (s *EmbeddedDoltStore) CommitConfigUserKVOnly(ctx context.Context, message string) error {
+	return s.Commit(ctx, message)
+}
+
 func (s *EmbeddedDoltStore) AddRemote(ctx context.Context, name, url string) error {
 	return s.AddRemoteWithRef(ctx, name, url, "")
 }
@@ -277,6 +292,35 @@ func (s *EmbeddedDoltStore) CommitExists(ctx context.Context, commitHash string)
 		return err
 	})
 	return exists, err
+}
+
+var _ storage.StateHasher = (*EmbeddedDoltStore)(nil)
+
+// GetStateHash returns the hash of the working root. Implements
+// storage.StateHasher: under batch or off auto-commit an embedded write stays
+// in the working set and HEAD does not move, so auto-export's change detection
+// needs this hash to see it (GH#6955).
+func (s *EmbeddedDoltStore) GetStateHash(ctx context.Context) (string, error) {
+	var hash string
+	err := s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+		var readErr error
+		hash, readErr = versioncontrolops.StateHash(ctx, db)
+		return readErr
+	})
+	return hash, err
+}
+
+var _ storage.HeadHasher = (*EmbeddedDoltStore)(nil)
+
+// GetHeadHashes returns the HEAD commit hash and the hash of its root value.
+// Implements storage.HeadHasher.
+func (s *EmbeddedDoltStore) GetHeadHashes(ctx context.Context) (commit, root string, err error) {
+	err = s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+		var readErr error
+		commit, root, readErr = versioncontrolops.HeadHashes(ctx, db)
+		return readErr
+	})
+	return commit, root, err
 }
 
 // HistoricalIssueIDs reports which of ids appear in HEAD's committed history
@@ -391,19 +435,27 @@ func (s *EmbeddedDoltStore) RecomputeBlockedAfterMerge(ctx context.Context, from
 // pass and returns the number of rows it corrected. This is the embedded path
 // of the mode-independent repair (bd-6dnrw.37); see DoltStore.RecomputeAllBlocked.
 func (s *EmbeddedDoltStore) RecomputeAllBlocked(ctx context.Context) (int, error) {
-	var changed int64
+	counts, err := s.RecomputeAllBlockedCounts(ctx)
+	return counts.Corrected, err
+}
+
+// RecomputeAllBlockedCounts is RecomputeAllBlocked with the count of rows the
+// repair left as found beside the count it corrected; see
+// DoltStore.RecomputeAllBlockedCounts.
+func (s *EmbeddedDoltStore) RecomputeAllBlockedCounts(ctx context.Context) (storage.BlockedRecomputeCounts, error) {
+	var counts storage.BlockedRecomputeCounts
 	if err := s.withConn(ctx, true, func(tx *sql.Tx) error {
 		// One shared body across every mode: refuse to derive and commit
 		// is_blocked from a dirty graph (see DoltStore.RecomputeAllBlocked),
 		// checked inside the recompute tx so it sees the same working set the
 		// recompute will read (bd-6dnrw.37).
 		var e error
-		changed, e = versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
+		counts, e = versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
 		return e
 	}); err != nil {
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
-	if changed > 0 {
+	if counts.Corrected > 0 {
 		// Stage only issues (wisps are dolt_ignore'd), matching the post-pull
 		// recompute, so an unrelated dirty working set is not swept in.
 		if err := s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
@@ -411,10 +463,10 @@ func (s *EmbeddedDoltStore) RecomputeAllBlocked(ctx context.Context) (int, error
 				versioncontrolops.BlockedRecomputeStagedTables(),
 				versioncontrolops.BlockedRecomputeCommitMsg, commitAuthor)
 		}); err != nil {
-			return int(changed), err
+			return counts, err
 		}
 	}
-	return int(changed), nil
+	return counts, nil
 }
 
 func (s *EmbeddedDoltStore) GetConflicts(ctx context.Context) ([]storage.Conflict, error) {
@@ -780,18 +832,12 @@ func (s *EmbeddedDoltStore) BackupDatabase(ctx context.Context, dir string) erro
 }
 
 // RestoreDatabase restores the database from a Dolt backup at dir.
-// The dir must exist locally and contain a valid Dolt backup.
-// When force is true, an existing database is overwritten.
+// The dir must exist locally and contain a Dolt backup at a path Dolt reads
+// literally; anything else is refused before the engine opens
+// (versioncontrolops.RestoreSourceURL). When force is true, an existing
+// database is overwritten.
 func (s *EmbeddedDoltStore) RestoreDatabase(ctx context.Context, dir string, force bool) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return fmt.Errorf("backup source does not exist: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("backup source is not a directory: %s", dir)
-	}
-
-	backupURL, err := versioncontrolops.DirToFileURL(dir)
+	backupURL, err := versioncontrolops.RestoreSourceURL(dir)
 	if err != nil {
 		return err
 	}

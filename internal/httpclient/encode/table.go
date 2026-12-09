@@ -64,6 +64,12 @@ const (
 	// all four published — so it is built inline beside the three graph reads
 	// that share its collection. Its refusal still has to name an operation.
 	OpCountDependencyEdges Op = "countDependencyEdges"
+
+	// listDependencyCycles carries no encoder table either: the request has
+	// exactly one member (IncludeTracks) and the wire has no parameter for it
+	// at all, so there is nothing to tabulate — the one refusal is built
+	// inline beside the role. See "L-cycles-tracks".
+	OpListDependencyCycles Op = "listDependencyCycles"
 )
 
 // Disposition is what becomes of one request field on its way to the wire.
@@ -108,7 +114,7 @@ const (
 	//
 	// countIssues is why it exists: CountByGroupRequest carries the scalar
 	// predicate BY NAME (`Filter`) plus the dimension, so its table would
-	// otherwise have to restate twenty-three classifications the count table
+	// otherwise have to restate every classification the count table
 	// already makes — two copies of one partition, which is the drift every
 	// other gate here is written to prevent.
 	//
@@ -318,34 +324,56 @@ func listTable() Table {
 		}},
 		Fields: []FieldEntry{
 			param("Status", "status"),
+			// Behind issues.list.filters with the rest of the filter
+			// vocabulary (encode.ListFiltersMembers).
+			paramTo("ExcludeStatus", "exclude_status", "ExcludeStatus"),
 			paramTo("IssueType", "type", "IssueType"),
 			param("Assignee", "assignee"),
-			refused("TitleSearch", "E-ListRequest.TitleSearch"),
-			refused("SpecPrefix", "E-ListRequest.SpecPrefix"),
-			refused("IDFilter", "E-ListRequest.IDFilter"),
+			// TitleSearch, IDFilter and NoAssignee (S15b) are each behind their own
+			// behavior token — issues.list.title, issues.list.ids,
+			// issues.list.noAssignee: httpReader.List refuses a request carrying
+			// one, before dialing, unless the handshake advertises its token
+			// (role_reader.go refuseUnservedListFilters). IDFilter is split the
+			// way the role splits it and sent as the repeatable `id`, one value
+			// per member (bd-enterprise's contract, adopted unchanged).
+			paramTo("TitleSearch", "title", "TitleSearch"),
+			// Every member below mapped as paramTo and named by the
+			// issues.list.filters gate (role_reader.go listFiltersSet) rides
+			// that one behavior token: the rest of `bd list`'s filter
+			// vocabulary, published together.
+			paramTo("SpecPrefix", "spec", "SpecPrefix"),
+			paramTo("IDFilter", "id", "IDFilter"),
+			// Behind issues.list.search: httpReader.List refuses a request
+			// carrying it, before dialing, unless the handshake advertises the
+			// token (role_reader.go refuseUnservedListFilters).
+			param("Query", "q"),
 			param("Labels", "label"),
 			param("LabelsAny", "label_any"),
 			param("ExcludeLabels", "exclude_label"),
-			refused("LabelPattern", "E-ListRequest.LabelPattern"),
-			refused("LabelRegex", "E-ListRequest.LabelRegex"),
-			refused("TitleContains", "E-ListRequest.TitleContains"),
-			refused("DescContains", "E-ListRequest.DescContains"),
-			refused("NotesContains", "E-ListRequest.NotesContains"),
-			refused("ExternalContains", "E-ListRequest.ExternalContains"),
-			refused("ExternalRef", "E-ListRequest.ExternalRef"),
+			paramTo("LabelPattern", "label_pattern", "LabelPattern"),
+			paramTo("LabelRegex", "label_regex", "LabelRegex"),
+			// A TitleContains alone, or equal to TitleSearch up to letter
+			// case, never reaches the encoder: httpReader.List folds it onto
+			// `title` first (FoldTitleContains). What is left is a pair that
+			// differs, sent as both `title` and `title_contains`.
+			paramTo("TitleContains", "title_contains", "TitleContains"),
+			paramTo("DescContains", "desc_contains", "DescContains"),
+			paramTo("NotesContains", "notes_contains", "NotesContains"),
+			paramTo("ExternalContains", "external_contains", "ExternalContains"),
+			paramTo("ExternalRef", "external_ref", "ExternalRef"),
 			paramTo("CreatedBefore", "created_before", "CreatedBefore"),
 			paramTo("CreatedAfter", "created_after", "CreatedAfter"),
-			refused("UpdatedAfter", "E-ListRequest.UpdatedAfter"),
-			refused("UpdatedBefore", "E-ListRequest.UpdatedBefore"),
-			refused("ClosedAfter", "E-ListRequest.ClosedAfter"),
-			refused("ClosedBefore", "E-ListRequest.ClosedBefore"),
-			refused("DeferAfter", "E-ListRequest.DeferAfter"),
-			refused("DeferBefore", "E-ListRequest.DeferBefore"),
-			refused("DueAfter", "E-ListRequest.DueAfter"),
-			refused("DueBefore", "E-ListRequest.DueBefore"),
-			refused("EmptyDesc", "E-ListRequest.EmptyDesc"),
-			refused("NoAssignee", "E-ListRequest.NoAssignee"),
-			refused("NoLabels", "E-ListRequest.NoLabels"),
+			paramTo("UpdatedAfter", "updated_after", "UpdatedAfter"),
+			paramTo("UpdatedBefore", "updated_before", "UpdatedBefore"),
+			paramTo("ClosedAfter", "closed_after", "ClosedAfter"),
+			paramTo("ClosedBefore", "closed_before", "ClosedBefore"),
+			paramTo("DeferAfter", "defer_after", "DeferAfter"),
+			paramTo("DeferBefore", "defer_before", "DeferBefore"),
+			paramTo("DueAfter", "due_after", "DueAfter"),
+			paramTo("DueBefore", "due_before", "DueBefore"),
+			paramTo("EmptyDesc", "empty_description", "EmptyDesc"),
+			paramTo("NoAssignee", "no_assignee", "NoAssignee"),
+			paramTo("NoLabels", "no_labels", "NoLabels"),
 			dropped("SkipLabels", "E-ListRequest.SkipLabels",
 				"the wire hydrates labels either way; dropping the opt-out costs a join and hands the caller more data, never less"),
 			dropped("SkipCounts", "E-ListRequest.SkipCounts",
@@ -353,22 +381,22 @@ func listTable() Table {
 			param("Brief", "brief"),
 			refused("IncludeComments", "E-ListRequest.IncludeComments"),
 			refused("IncludeAllTypes", "E-ListRequest.IncludeAllTypes"),
-			refused("Priority", "E-ListRequest.Priority"),
-			refused("PriorityMin", "E-ListRequest.PriorityMin"),
-			refused("PriorityMax", "E-ListRequest.PriorityMax"),
-			refused("PinnedFlag", "E-ListRequest.PinnedFlag"),
-			refused("NoPinnedFlag", "E-ListRequest.NoPinnedFlag"),
+			paramTo("Priority", "priority", "Priority"),
+			paramTo("PriorityMin", "priority_min", "PriorityMin"),
+			paramTo("PriorityMax", "priority_max", "PriorityMax"),
+			paramTo("PinnedFlag", "pinned", "PinnedFlag"),
+			paramTo("NoPinnedFlag", "no_pinned", "NoPinnedFlag"),
 			param("IncludeTemplates", "include_templates"),
 			param("IncludeGates", "include_gates"),
 			param("IncludeInfra", "include_infra"),
 			param("IncludeEphemeral", "include_ephemeral"),
-			refused("ExcludeTypes", "E-ListRequest.ExcludeTypes"),
+			paramTo("ExcludeTypes", "exclude_type", "ExcludeTypes"),
 			paramTo("ParentID", "parent", "ParentID"),
-			refused("NoParent", "E-ListRequest.NoParent"),
-			refused("MolType", "E-ListRequest.MolType"),
-			refused("WispType", "E-ListRequest.WispType"),
-			refused("DeferredFlag", "E-ListRequest.DeferredFlag"),
-			refused("OverdueFlag", "E-ListRequest.OverdueFlag"),
+			paramTo("NoParent", "no_parent", "NoParent"),
+			paramTo("MolType", "mol_type", "MolType"),
+			paramTo("WispType", "wisp_type", "WispType"),
+			paramTo("DeferredFlag", "deferred", "DeferredFlag"),
+			paramTo("OverdueFlag", "overdue", "OverdueFlag"),
 			paramTo("MetadataFields", "metadata_field", "MetadataFields"),
 			param("HasMetadataKey", "has_metadata_key"),
 			paramTo("AllFlag", "all", "AllFlag"),
@@ -418,8 +446,7 @@ func queryTable() Table {
 // does the most damage: a listing that widened returns rows a caller can look
 // at, and a count that widened returns a NUMBER, which carries no evidence of
 // the set it came from. So the partition here was measured against the
-// document rather than assumed — every one of CountRequest's twenty-three
-// members is published by GET /v0/beads/issues:count, and the count's
+// document rather than assumed — every one of CountRequest's members is published by GET /v0/beads/issues:count, and the count's
 // vocabulary is total.
 //
 // THE COUNT'S PLANE VOCABULARY IS NARROWER THAN THE LISTING'S — `include_infra`
@@ -496,6 +523,20 @@ func countTable() Table {
 			// ListRequest.HasMetadataKey/ReadyRequest.HasMetadataKey. Missing
 			// here for the same reason IncludeEphemeral was: no entry at all.]
 			param("HasMetadataKey", "has_metadata_key"),
+
+			// [Added: the four scope members of upstream #7199 (behavior token
+			// issues.count.scope). The server decodes them in reads.go
+			// countFilters exactly as spelled here — parent and exclude_type as
+			// the listing reads them, no_parent and exclude_status by this
+			// surface's own boolean/list conventions. Against a server that does
+			// not advertise issues.count.scope these parameters answer 400
+			// unknown_parameter (skew.go case 3); the capability pre-flight that
+			// refuses them LOCALLY before the dial belongs to the count role
+			// client, which reads wire.CapCountScope off the handshake snapshot.]
+			paramTo("ParentID", "parent", "ParentID"),
+			paramTo("NoParent", "no_parent", "NoParent"),
+			paramTo("ExcludeTypes", "exclude_type", "ExcludeTypes"),
+			paramTo("ExcludeStatus", "exclude_status", "ExcludeStatus"),
 		},
 	}
 }
@@ -506,7 +547,7 @@ func countTable() Table {
 // It is NOT primary — the count table above owns the operation's parameter set
 // — and it classifies two members, because that is all CountByGroupRequest has.
 // The predicate travels through the count table by delegation (DispNested)
-// rather than by a second enumeration of the same twenty-three fields.
+// rather than by a second enumeration of the same fields.
 func countByGroupTable() Table {
 	return Table{
 		Op: OpCountIssues, Shape: "byGroup",
@@ -609,8 +650,8 @@ func searchExactIDsTable() Table {
 // because this shape is where the two bridges stop agreeing: the walk carries
 // `bd list`'s whole built filter, so six of its members are DERIVED defaults
 // the server re-derives (DispInverted) and eleven more are explicit user filters
-// listIssues publishes parameters for. The exact-ids shape still refuses every
-// one of them, which is why the enumeration cannot be shared.
+// it sends under their listIssues parameters. The exact-ids shape still refuses
+// every one of them, which is why the enumeration cannot be shared.
 func searchParentWalkTable() Table {
 	const inversionWhy = "a derived default of workapi.BuildListFilter, re-derived server-side from the intent parameters the encoder sends in its place (D4 parent-walk inversion)"
 	inverted := func(name, ledger string) FieldEntry {
