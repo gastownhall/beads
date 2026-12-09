@@ -84,11 +84,12 @@ type lockedPreparationRequest struct {
 // bootstrap heal capability to enable the existing guarded recovery path.
 type LockedPreparation func(context.Context, *sql.Conn) (*FreshBootstrapHealCapability, error)
 
-// FreshBootstrapHealCapability is a one-shot authorization to discard an
-// interrupted bootstrap working set. It is bound to the exact endpoint,
-// server, database, and initial Dolt commit observed immediately after a
-// successful bare CREATE DATABASE. Its fields are intentionally private so a
-// caller cannot manufacture authority from a boolean.
+// FreshBootstrapHealCapability is an authorization to discard an interrupted
+// bootstrap working set. It is bound to the exact endpoint, server, database,
+// and initial Dolt commit observed either immediately after a successful bare
+// CREATE DATABASE (#5012) or while observing an unclaimed bootstrap (#8681).
+// Its fields are intentionally private so a caller cannot manufacture
+// authority from a boolean.
 //
 // A capability may be shared by the server-mode migration retry loop. An
 // atomic consumed bit ensures that the whole logical open can attempt at most
@@ -99,7 +100,25 @@ type FreshBootstrapHealCapability struct {
 	serverUUID   string
 	databaseName string
 	initialHead  string
-	consumed     atomic.Bool
+	// observed marks a capability issued by observing an unclaimed bootstrap
+	// (ObserveUnclaimedBootstrapHealCapability) rather than by winning the
+	// bare CREATE DATABASE (CaptureFreshBootstrapHealCapability). The creator
+	// owns everything about the database it made; an observer only proved the
+	// database was nobody's at observation time, so its resets are re-proven
+	// under the lock before they are authorized.
+	observed bool
+	resets   atomic.Int32
+	consumed atomic.Bool
+}
+
+// FreshBootstrapResetCount reports how many destructive resets this
+// capability has authorized. Test-only: production callers must never branch
+// on it.
+func (c *FreshBootstrapHealCapability) FreshBootstrapResetCount() int {
+	if c == nil {
+		return 0
+	}
+	return int(c.resets.Load())
 }
 
 // CaptureFreshBootstrapHealCapability records the identity of a database that
@@ -333,6 +352,7 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 	if o.freshBootstrapHeal != nil {
 		migrate = migrateUpConsented
 	}
+
 	applied, err = migrate(ctx, conn)
 	var dirtyErr *DirtyTablesError
 	if err != nil && o.freshBootstrapHeal != nil && errors.As(err, &dirtyErr) {
@@ -383,7 +403,10 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 // one authorized heal — same locked session, same incarnation, one consumed
 // capability. ctx.Err() is what separates the server aborting us from us being
 // canceled; the latter is not transient and must not spend the attempts left.
-func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
+func drainFreshBootstrapReset(ctx context.Context, db DBConn) error {
+	if freshBootstrapResetObserverForTest != nil {
+		freshBootstrapResetObserverForTest()
+	}
 	var err error
 	for attempt := range freshBootstrapResetAttempts {
 		if attempt > 0 {
@@ -398,7 +421,7 @@ func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
 		// Drained, not Exec'd: the very next thing this path does is re-run the
 		// whole MigrateUp pass on this same pinned connection, so an
 		// undrained proc result set here would poison every statement of it.
-		if err = DrainCall(ctx, conn, "CALL DOLT_RESET('--hard')"); err == nil {
+		if err = DrainCall(ctx, db, "CALL DOLT_RESET('--hard')"); err == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -406,6 +429,22 @@ func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
 		}
 	}
 	return err
+}
+
+// freshBootstrapResetObserverForTest is a test-only seam, the reset-side twin
+// of migrateStepFaultHook: when non-nil it is notified once for every
+// authorized bootstrap reset cycle (one call to drainFreshBootstrapReset, from
+// any of its three call sites), so integration tests above this package can
+// count resets without reaching into the capability. Production leaves it nil.
+var freshBootstrapResetObserverForTest func()
+
+// SetFreshBootstrapResetObserverForTest installs fn as the bootstrap-reset
+// observer and returns a function that restores the previous value.
+// Test-only.
+func SetFreshBootstrapResetObserverForTest(fn func()) func() {
+	prev := freshBootstrapResetObserverForTest
+	freshBootstrapResetObserverForTest = fn
+	return func() { freshBootstrapResetObserverForTest = prev }
 }
 
 // consumeIfCurrentIncarnation validates and atomically consumes c. All probes
@@ -442,6 +481,16 @@ func (c *FreshBootstrapHealCapability) consumeIfCurrentIncarnation(
 	}
 	if ancestorCount != 1 {
 		return false
+	}
+
+	if c.observed {
+		// An observed capability re-proves the database is still nobody's
+		// before its one reset: the conditions it was issued under can have
+		// changed between observation and the locked refusal.
+		unclaimed, err := unclaimedBootstrapProbes(ctx, conn)
+		if err != nil || !unclaimed {
+			return false
+		}
 	}
 
 	return c.consumed.CompareAndSwap(false, true)
