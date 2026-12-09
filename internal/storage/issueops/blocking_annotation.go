@@ -9,11 +9,15 @@ import (
 	publicops "github.com/steveyegge/beads/issueops"
 )
 
-// ValidateBlockingRequest applies the one request rule every BlockingAnnotator
+// ValidateBlockingRequest applies the request rules every BlockingAnnotator
 // implementation shares: an empty id entry is refused rather than answered
-// with a nameless annotation. An empty ID SLICE asks about nothing and gets
-// nothing back rather than being an error.
+// with a nameless annotation, and IsBlockedColumn without IncludeIsBlocked is
+// refused because it qualifies a flag the request did not ask for. An empty ID
+// SLICE asks about nothing and gets nothing back rather than being an error.
 func ValidateBlockingRequest(request publicops.BlockingRequest) error {
+	if request.IsBlockedColumn && !request.IncludeIsBlocked {
+		return fmt.Errorf("%w: annotate blocking: IsBlockedColumn qualifies IncludeIsBlocked, which is not set", storage.ErrValidation)
+	}
 	for i, id := range request.IDs {
 		if id == "" {
 			return fmt.Errorf("%w: annotate blocking id %d is empty", storage.ErrValidation, i)
@@ -85,5 +89,28 @@ func ExecuteBlockingAnnotation(ctx context.Context, tx DBTX, request publicops.B
 	if err != nil {
 		return publicops.BlockingResult{}, err
 	}
-	return FinishBlockingAnnotation(anchors, blockedBy, blocks, parent), nil
+	result := FinishBlockingAnnotation(anchors, blockedBy, blocks, parent)
+	if request.IncludeIsBlocked {
+		flags, err := IsBlockedBatchInTx(ctx, tx, anchors)
+		if err != nil {
+			return publicops.BlockingResult{}, err
+		}
+		ApplyBlockedFlags(&result, flags)
+	}
+	return result, nil
+}
+
+// ApplyBlockedFlags stamps BlockingRequest.IncludeIsBlocked's answer onto a
+// finished annotation: each item whose id has a row in flags gets that row's
+// stored transitive is_blocked flag, and an item with none keeps a nil flag.
+// It is shared by every body that answers the role, so "absent from flags"
+// means "no row" on all of them.
+func ApplyBlockedFlags(result *publicops.BlockingResult, flags map[string]bool) {
+	for i := range result.Items {
+		blocked, ok := flags[result.Items[i].ID]
+		if !ok {
+			continue
+		}
+		result.Items[i].IsBlocked = &blocked
+	}
 }
