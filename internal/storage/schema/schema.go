@@ -1186,9 +1186,29 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return finished, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
 	}
 	if len(touchedDirtyTables) > 0 || len(touchedIgnoredDirtyTables) > 0 {
-		tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
-		sort.Strings(tables)
-		return finished, &DirtyTablesError{Tables: slices.Compact(tables)}
+		// #8681: the pass a bare retry follows (embedded sessions, harnesses
+		// that grant consent directly, any caller without fresh-bootstrap
+		// authority) died in the middle of a step on a database nothing else
+		// has claimed, and this refusal is about to wedge it on the debris of
+		// its own first attempt. When the database still proves it is nobody's
+		// and the debris is exactly the first pending migration's own work,
+		// discard it and let this pass run instead of refusing; any other
+		// shape keeps the refusal below unchanged.
+		healed, healErr := healUnclaimedBootstrapDebris(ctx, db)
+		if healErr != nil {
+			return finished, healErr
+		}
+		if healed {
+			// The reset emptied the working set, so the changed-signature
+			// guard and the rekey plan below see no pre-existing dirty tables
+			// — the state a pass on a clean interrupted bootstrap would have
+			// started from.
+			dirtyBefore = nil
+		} else {
+			tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
+			sort.Strings(tables)
+			return finished, &DirtyTablesError{Tables: slices.Compact(tables)}
+		}
 	}
 	dirtyBeforeSignatures, err := dirtyTableSignatures(ctx, db, dirtyBefore)
 	if err != nil {

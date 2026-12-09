@@ -357,3 +357,230 @@ func TestInitBootstrapHealArmedForPristinePrecreatedDatabase(t *testing.T) {
 	}
 	assertConvergedFreshInit(openCtx, t, store.db)
 }
+
+// TestInitBootstrapHealDiscardsDebrisAcrossTwoFailedAttempts is #8681 AC-2's
+// convergence half: an init under load loses SEVERAL attempts in a row, each
+// leaving its own debris, and the shared budget absorbs every discard — the
+// one-shot #5012 authority would have wedged exactly this open. Attempts die
+// at versions 1 and 2, each once.
+func TestInitBootstrapHealDiscardsDebrisAcrossTwoFailedAttempts(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	failed := map[int]bool{}
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		if failed[version] || (version != 1 && version != 2) {
+			return nil
+		}
+		failed[version] = true
+		if _, err := db.ExecContext(ctx,
+			fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_two_attempt_debris_v%d INT", version),
+		); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+
+	resets := 0
+	restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+	t.Cleanup(restoreResets)
+
+	openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if err != nil {
+		t.Fatalf("New must converge after two mid-pass failures, one reset per retry: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	if len(failed) != 2 {
+		t.Fatalf("fault hook failed at versions %v, want both 1 and 2", failed)
+	}
+	if resets != 2 {
+		t.Fatalf("bootstrap resets = %d, want one per failed attempt (2)", resets)
+	}
+	if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v1"); got != 0 {
+		t.Fatalf("first attempt's debris column survived, count = %d", got)
+	}
+	if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v2"); got != 0 {
+		t.Fatalf("second attempt's debris column survived, count = %d", got)
+	}
+	assertConvergedFreshInit(openCtx, t, store.db)
+}
+
+// TestInitBootstrapHealBudgetCapsResetsWhenEveryAttemptFails is #8681 AC-2's
+// bound half: when every attempt dies at its first step, the open may
+// not reset forever. Exactly freshBootstrapHealMaxResets (3) resets run, the
+// next authorization is refused before it costs a probe, and the open fails
+// with the guard's typed refusal.
+func TestInitBootstrapHealBudgetCapsResetsWhenEveryAttemptFails(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	fires := 0
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		// Fault at each attempt's FIRST step, not a fixed version: the hook
+		// runs after the step's per-step commit, so a fault at a fixed version
+		// leaves that version committed and the next attempt sails past it to
+		// convergence. Advancing the faulted version by one per fire keeps
+		// every attempt dying mid-open until the reset budget is spent and
+		// the guard's refusal ends the open.
+		if version != fires+1 {
+			return nil
+		}
+		fires++
+		if _, err := db.ExecContext(ctx,
+			fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_budget_debris_%d INT", fires),
+		); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+
+	resets := 0
+	restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+	t.Cleanup(restoreResets)
+
+	openCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("New must fail when every attempt dies, not loop forever")
+	}
+	if !strings.Contains(err.Error(), "dirty tables") {
+		t.Fatalf("New error = %v, want the #4566 dirty-table guard refusal once the budget is spent", err)
+	}
+	if fires < 4 {
+		t.Fatalf("fault hook fired %d times, want at least one attempt beyond the budget (4+)", fires)
+	}
+	if resets != 3 {
+		t.Fatalf("bootstrap resets = %d, want exactly the budget (freshBootstrapHealMaxResets = 3)", resets)
+	}
+}
+
+// TestInitBootstrapHealCleansUntrackedNewTableDebris is the new-table edge of
+// the reset, and the brief's decision probe for whether DOLT_CLEAN is needed:
+// a dying step may leave a table it CREATEd uncommitted, which
+// DOLT_RESET('--hard') can leave behind the way `git reset --hard` leaves
+// untracked files. The debris table here carries the NAME of a table the next
+// pending migration creates (0002 dependencies), whose CREATE TABLE IF NOT
+// EXISTS would silently absorb a surviving debris shape instead of colliding
+// with it — so the pin is the recreated table's REAL columns: the heal must
+// DOLT_CLEAN the untracked debris by name, or `dependencies` keeps the debris
+// shape and loses issue_id.
+func TestInitBootstrapHealCleansUntrackedNewTableDebris(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	fired := false
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		if version != 1 || fired {
+			return nil
+		}
+		fired = true
+		// A wrong-shaped stand-in for the table 0002 creates: same name, so
+		// the discard-first authorization sees it as remaining work's own
+		// debris; wrong columns, so survival is observable.
+		if _, err := db.ExecContext(ctx, "CREATE TABLE dependencies (id INT PRIMARY KEY)"); err != nil {
+			return fmt.Errorf("injecting new-table debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+
+	openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if err != nil {
+		t.Fatalf("New must converge past untracked new-table debris: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	if got := countColumn(openCtx, t, store.db, "dependencies", "issue_id"); got != 1 {
+		t.Fatalf("dependencies carries the debris shape (issue_id column count = %d, want 1): untracked new-table debris survived the heal", got)
+	}
+	assertConvergedFreshInit(openCtx, t, store.db)
+}
+
+// TestInitBootstrapHealDiscardsAuxDebrisBeforeTheAmMigrations is the
+// discard-FIRST ordering pin: aux-table debris on a lineage below the rekey
+// exemption boundary (51/61) is invisible to the #4566 guard — the exemption
+// drops it from dirtyBefore — so a guard-only heal would let 0040/0041's
+// internal DOLT_COMMIT('-Am', …) swallow it into history. Discarding before
+// the pass runs is what prevents that; the debris column must be gone, not
+// committed.
+func TestInitBootstrapHealDiscardsAuxDebrisBeforeTheAmMigrations(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	fired := false
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		if version != 39 || fired {
+			return nil
+		}
+		fired = true
+		if _, err := db.ExecContext(ctx, "ALTER TABLE comments ADD COLUMN bd_aux_debris INT"); err != nil {
+			return fmt.Errorf("injecting aux debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+
+	openCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if err != nil {
+		t.Fatalf("New must converge past aux-table debris below the rekey boundary: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	if got := countColumn(openCtx, t, store.db, "comments", "bd_aux_debris"); got != 0 {
+		t.Fatalf("aux debris column survived (committed by an -Am step instead of discarded), count = %d", got)
+	}
+	assertConvergedFreshInit(openCtx, t, store.db)
+}

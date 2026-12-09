@@ -731,7 +731,10 @@ func TestMigrateUpWithLockDirtyGuardStaysFatalWithoutHeal(t *testing.T) {
 // caller created the database within this init), a #4566 guard refusal is
 // healed under the held migration lock — DOLT_RESET('--hard') discards the
 // interrupted bootstrap's working-set debris and the pass re-runs to
-// completion on the same session.
+// completion on the same session. The discard-first read at the top of the
+// locked pass finds a clean working set here (the leading empty dolt_status),
+// so the heal this pins is the guard-triggered backstop; the discard-first
+// unit below covers the other order.
 func TestMigrateUpWithLockFreshBootstrapHealResetsAndRetries(t *testing.T) {
 	failOnSwallowedAdvisory(t)
 	db, mock, err := sqlmock.New()
@@ -751,13 +754,19 @@ func TestMigrateUpWithLockFreshBootstrapHealResetsAndRetries(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first finds the working set clean and does nothing.
+	expectDoltStatusRows(mock)
 	// First MigrateUp: refused by the dirty guard.
 	expectDirtyGuardRefusal(t, mock)
-	// Heal: revalidate the exact database incarnation, atomically consume the
-	// capability, and discard the bootstrap debris on the same locked session.
+	// Heal: re-read the debris fresh, revalidate the exact database
+	// incarnation, spend one unit of the capability's reset budget, and
+	// discard the bootstrap debris on the same locked session; the post-reset
+	// clean check finds no new-table debris.
+	expectDoltStatusDirtyEvents(mock)
 	expectFreshBootstrapIdentityMatch(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}))
+	expectDoltStatusRows(mock)
 	// Second MigrateUp: clean working set, one pending migration applies.
 	expectOnePendingMigration(t, mock)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
@@ -777,11 +786,67 @@ func TestMigrateUpWithLockFreshBootstrapHealResetsAndRetries(t *testing.T) {
 	}
 }
 
+// TestMigrateUpWithLockFreshBootstrapHealDiscardsDebrisBeforePass pins
+// discard-first (#8681, Approach 5): under heal authority the interrupted
+// working set is discarded BEFORE the pass runs, so the #4566 guard never sees
+// the debris at all — no refusal, no backstop, one reset, and the pass that
+// follows starts clean.
+func TestMigrateUpWithLockFreshBootstrapHealDiscardsDebrisBeforePass(t *testing.T) {
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	lockName := MigrationLockName("testdb")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
+		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first: the retry finds the interrupted attempt's debris, and the
+	// CREATE-winner's incarnation proof authorizes discarding it.
+	expectDoltStatusDirtyEvents(mock)
+	expectFreshBootstrapIdentityMatch(mock)
+	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}))
+	// Post-reset clean check: no new-table debris survived.
+	expectDoltStatusRows(mock)
+	// The pass then runs on a clean working set and applies the one pending
+	// migration. It never reads a dirty events row.
+	expectOnePendingMigration(t, mock)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
+		WithArgs(lockName).
+		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
+
+	capability := testFreshBootstrapHealCapability()
+	applied, err := MigrateUpWithLock(ctx, conn, "testdb",
+		WithFreshBootstrapHeal(capability, testBootstrapEndpoint))
+	if err != nil {
+		t.Fatalf("MigrateUpWithLock() error = %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("MigrateUpWithLock() applied = %d, want 1", applied)
+	}
+	if got := capability.FreshBootstrapResetCount(); got != 1 {
+		t.Fatalf("capability reset count = %d, want 1", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
 // TestMigrateUpWithLockFreshBootstrapHealRetriesAbortedReset covers the reset
-// the server aborts rather than refuses. The capability is consumed before the
-// first attempt and cannot be re-armed, so treating that abort as final would
+// the server aborts rather than refuses. Treating that abort as final would
 // strand the interrupted bootstrap on DirtyTablesError for good; the heal has
-// to finish on a later attempt of the same authorized reset.
+// to finish on a later attempt of the same authorized reset (one budget unit
+// no matter how many attempts that reset needs).
 func TestMigrateUpWithLockFreshBootstrapHealRetriesAbortedReset(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -800,7 +865,12 @@ func TestMigrateUpWithLockFreshBootstrapHealRetriesAbortedReset(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first finds the working set clean; the heal this pins is the
+	// guard-triggered backstop.
+	expectDoltStatusRows(mock)
 	expectDirtyGuardRefusal(t, mock)
+	// The backstop re-reads the debris before it authorizes the reset.
+	expectDoltStatusDirtyEvents(mock)
 	expectFreshBootstrapIdentityMatch(mock)
 	// The abort Dolt actually produces: a server-side Error 1105 raised about a
 	// millisecond in, on a session that is fine before and after it.
@@ -808,6 +878,8 @@ func TestMigrateUpWithLockFreshBootstrapHealRetriesAbortedReset(t *testing.T) {
 		WillReturnError(errors.New("Error 1105 (HY000): context canceled"))
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}))
+	// Post-reset clean check, then the pass.
+	expectDoltStatusRows(mock)
 	expectOnePendingMigration(t, mock)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
 		WithArgs(lockName).
@@ -822,8 +894,8 @@ func TestMigrateUpWithLockFreshBootstrapHealRetriesAbortedReset(t *testing.T) {
 	if applied != 1 {
 		t.Fatalf("MigrateUpWithLock() applied = %d, want 1", applied)
 	}
-	if !capability.consumed.Load() {
-		t.Fatal("heal ran without consuming the capability")
+	if got := capability.FreshBootstrapResetCount(); got != 1 {
+		t.Fatalf("capability reset count = %d, want 1", got)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet SQL expectations: %v", err)
@@ -852,7 +924,12 @@ func TestMigrateUpWithLockFreshBootstrapHealResetFailureStaysFatal(t *testing.T)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first finds the working set clean; the heal this pins is the
+	// guard-triggered backstop.
+	expectDoltStatusRows(mock)
 	expectDirtyGuardRefusal(t, mock)
+	// The backstop re-reads the debris before it authorizes the reset.
+	expectDoltStatusDirtyEvents(mock)
 	expectFreshBootstrapIdentityMatch(mock)
 	for range freshBootstrapResetAttempts {
 		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
@@ -991,7 +1068,12 @@ func TestMigrateUpWithLockFreshBootstrapHealProbeFailuresStayFatal(t *testing.T)
 			mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 				WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 				WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+			// Discard-first finds the working set clean, so the probes this
+			// table fails are the backstop's. The backstop re-reads the debris
+			// before it authorizes anything.
+			expectDoltStatusRows(mock)
 			expectDirtyGuardRefusal(t, mock)
+			expectDoltStatusDirtyEvents(mock)
 			if tt.expectProbe != nil {
 				tt.expectProbe(mock)
 			}
@@ -1012,8 +1094,8 @@ func TestMigrateUpWithLockFreshBootstrapHealProbeFailuresStayFatal(t *testing.T)
 			if err != dirtyErr {
 				t.Fatalf("MigrateUpWithLock() wrapped or replaced DirtyTablesError: %T %v", err, err)
 			}
-			if capability.consumed.Load() {
-				t.Fatal("failed identity probe consumed capability")
+			if capability.FreshBootstrapResetCount() != 0 {
+				t.Fatal("failed identity probe spent reset budget")
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("unmet SQL expectations: %v", err)
@@ -1022,7 +1104,15 @@ func TestMigrateUpWithLockFreshBootstrapHealProbeFailuresStayFatal(t *testing.T)
 	}
 }
 
-func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
+// TestMigrateUpWithLockFreshBootstrapHealBudgetCapsResets pins the #8681
+// budget: a capability shared across an outer retry loop may run at most
+// freshBootstrapHealMaxResets destructive resets — an init under load can
+// lose several attempts in a row, and each retry must discard the last one's
+// debris again — but the (max+1)-th authorization is refused before it costs
+// the locked session a single probe, and the caller gets the guard's typed
+// refusal back. Replaces the #5012 one-shot test: the spent-capability half
+// is the fourth call below, the reset-then-transient shape the first three.
+func TestMigrateUpWithLockFreshBootstrapHealBudgetCapsResets(t *testing.T) {
 	failOnSwallowedAdvisory(t)
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -1041,57 +1131,70 @@ func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
 	capability := testFreshBootstrapHealCapability()
 	option := WithFreshBootstrapHeal(capability, testBootstrapEndpoint)
 
-	// First locked pass consumes the capability before reset, then its single
-	// rerun fails transiently. This is the shape that causes an outer retry.
+	// freshBootstrapHealMaxResets outer retries, each: discard the last
+	// attempt's debris (one budget unit), then fail transiently inside the
+	// pass — the shape that causes the next outer retry.
+	expectOneTransientDiscardAttempt := func() {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
+			WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
+			WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+		expectDoltStatusDirtyEvents(mock)
+		expectFreshBootstrapIdentityMatch(mock)
+		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}))
+		expectDoltStatusRows(mock)
+		// The reset returns to the HEAD expectDirtyGuardRefusal's cursor
+		// pins. The rerun repeats main's unconditional ignore-pattern seed and
+		// the #4356 reconcile gate before reaching migrationWorkNeeded, where
+		// the injected transient failure occurs.
+		expectIgnorePatternSeedNoop(mock, eventsFlipVersion-1)
+		expectIgnoredCursorHealNoop(mock)
+		expectCursorProbe(mock, "schema_migrations", true)
+		expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", eventsFlipVersion-1)
+		expectTransactionCommitRead(mock, 0)
+		mock.ExpectQuery("(?s)SELECT s\\.table_name, s\\.staged\\s+FROM dolt_status s").
+			WillReturnError(errors.New("connection reset"))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
+			WithArgs(lockName).
+			WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
+	}
+	for range freshBootstrapHealMaxResets {
+		expectOneTransientDiscardAttempt()
+		if _, err := MigrateUpWithLock(ctx, conn, "testdb", option); err == nil || !strings.Contains(err.Error(), "connection reset") {
+			t.Fatalf("MigrateUpWithLock() error = %v, want transient rerun failure", err)
+		}
+	}
+	if got := capability.FreshBootstrapResetCount(); got != freshBootstrapHealMaxResets {
+		t.Fatalf("capability reset count = %d, want %d", got, freshBootstrapHealMaxResets)
+	}
+
+	// The budget is spent: the next discard-first reads the debris but the
+	// authorization refuses BEFORE any probe, the pass's guard refuses, and
+	// the backstop's re-read meets the same spent budget. The original
+	// *DirtyTablesError comes back unwrapped, with no fourth reset.
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
 		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
 		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	expectDoltStatusDirtyEvents(mock)
 	expectDirtyGuardRefusal(t, mock)
-	expectFreshBootstrapIdentityMatch(mock)
-	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
-		WillReturnRows(sqlmock.NewRows([]string{"status"}))
-	// The reset returns to the v60 HEAD used by expectDirtyGuardRefusal. The
-	// rerun repeats main's unconditional ignore-pattern seed and the #4356
-	// reconcile gate before reaching migrationWorkNeeded, where the injected
-	// transient failure occurs.
-	expectIgnorePatternSeedNoop(mock, LatestVersion()-2)
-	expectIgnoredCursorHealNoop(mock)
-	expectCursorProbe(mock, "schema_migrations", true)
-	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", LatestVersion()-2)
-	expectTransactionCommitRead(mock, 0)
-	mock.ExpectQuery("(?s)SELECT s\\.table_name, s\\.staged\\s+FROM dolt_status s").
-		WillReturnError(errors.New("connection reset"))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
-		WithArgs(lockName).
-		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
-
-	if _, err := MigrateUpWithLock(ctx, conn, "testdb", option); err == nil || !strings.Contains(err.Error(), "connection reset") {
-		t.Fatalf("first MigrateUpWithLock() error = %v, want transient rerun failure", err)
-	}
-	if !capability.consumed.Load() {
-		t.Fatal("successful reset attempt did not consume capability")
-	}
-
-	// A later outer retry may encounter another dirty guard, but the consumed
-	// capability returns that original refusal without a second reset.
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
-		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
-		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
-	expectDirtyGuardRefusal(t, mock)
+	expectDoltStatusDirtyEvents(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
 		WithArgs(lockName).
 		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
 
 	applied, err := MigrateUpWithLock(ctx, conn, "testdb", option)
 	if applied != 0 {
-		t.Fatalf("second MigrateUpWithLock() applied = %d, want 0", applied)
+		t.Fatalf("final MigrateUpWithLock() applied = %d, want 0", applied)
 	}
 	var dirtyErr *DirtyTablesError
 	if !errors.As(err, &dirtyErr) {
-		t.Fatalf("second MigrateUpWithLock() error = %v, want original *DirtyTablesError", err)
+		t.Fatalf("final MigrateUpWithLock() error = %v, want original *DirtyTablesError", err)
 	}
 	if err != dirtyErr {
-		t.Fatalf("second MigrateUpWithLock() wrapped or replaced DirtyTablesError: %T %v", err, err)
+		t.Fatalf("final MigrateUpWithLock() wrapped or replaced DirtyTablesError: %T %v", err, err)
+	}
+	if got := capability.FreshBootstrapResetCount(); got != freshBootstrapHealMaxResets {
+		t.Fatalf("capability reset count after spent budget = %d, want %d", got, freshBootstrapHealMaxResets)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet SQL expectations: %v", err)
@@ -1121,10 +1224,13 @@ func TestMigrateUpWithLockFreshBootstrapHealIsMigrateConsent(t *testing.T) {
 			expectOnePendingMigration(t, mock)
 		},
 		"partially migrated with dirty debris": func(t *testing.T, mock sqlmock.Sqlmock) {
-			expectDirtyGuardRefusal(t, mock)
+			// Discard-first sees the debris before the pass ever reaches the
+			// #4566 guard, discards it, and the consented pass runs clean.
+			expectDoltStatusDirtyEvents(mock)
 			expectFreshBootstrapIdentityMatch(mock)
 			mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
 				WillReturnRows(sqlmock.NewRows([]string{"status"}))
+			expectDoltStatusRows(mock)
 			expectOnePendingMigration(t, mock)
 		},
 	}

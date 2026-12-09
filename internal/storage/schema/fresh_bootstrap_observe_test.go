@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"regexp"
@@ -313,4 +314,221 @@ func TestObserveUnclaimedBootstrapHealCapabilityRequiresNames(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet SQL expectations: %v", err)
 	}
+}
+
+// TestDirtyTablesExplainedByRemainingWork pins condition (d): every committable
+// dirty table must be named by the work this pass would still run. At cursor 48
+// the first pending migration is 0049, whose ALTERs touch issues, wisps, and
+// comments — the exact debris an interrupted first pass leaves — so that debris
+// is explained while any fourth table is not, whoever wrote it.
+func TestDirtyTablesExplainedByRemainingWork(t *testing.T) {
+	tests := []struct {
+		name  string
+		dirty []string
+		want  bool
+	}{
+		{name: "empty working set is trivially explained", dirty: nil, want: true},
+		{name: "0049's own debris is explained", dirty: []string{"comments", "issues"}, want: true},
+		{name: "wisps debris is explained", dirty: []string{"wisps"}, want: true},
+		{name: "a foreign dirty table is not explained", dirty: []string{"issues", "operator_notes"}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("create sql mock: %v", err)
+			}
+			defer db.Close()
+
+			ctx := context.Background()
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatalf("pin mock connection: %v", err)
+			}
+			defer conn.Close()
+
+			dirty := make(map[string]dirtyTableState, len(tt.dirty))
+			for _, table := range tt.dirty {
+				dirty[table] = dirtyTableState{}
+			}
+			if len(dirty) > 0 {
+				// mainSource.pendingMigrationDirtyTables: the cursor read
+				// (48 leaves 0049+ pending), then the SQL scan itself.
+				expectCursorProbe(mock, "schema_migrations", true)
+				expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 48)
+				// ignoredSource.pendingMigrationDirtyTables: no ignored cursor
+				// table, so the series has nothing pending.
+				expectCursorProbe(mock, "ignored_schema_migrations", false)
+				// The aux-rekey exemption half: the main cursor again, then
+				// the ignored pending list, then each pass's rekey state.
+				expectCursorProbe(mock, "schema_migrations", true)
+				expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 48)
+				expectCursorProbe(mock, "ignored_schema_migrations", false)
+				for range auxRekeyPasses {
+					mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+						WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+				}
+			}
+
+			got, err := dirtyTablesExplainedByRemainingWork(ctx, conn, dirty)
+			if err != nil {
+				t.Fatalf("dirtyTablesExplainedByRemainingWork() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("dirtyTablesExplainedByRemainingWork(%v) = %v, want %v", tt.dirty, got, tt.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}
+
+// TestHealUnclaimedBootstrapDebris pins the guard's own fallback for callers
+// without a capability: it discards exactly an unclaimed bootstrap's
+// first-pending-migration debris, and nothing else — a foreign dirty table, a
+// claimed database, or a probe error each keeps today's refusal instead of a
+// destructive reset.
+func TestHealUnclaimedBootstrapDebris(t *testing.T) {
+	t.Run("discards the interrupted first pass's debris", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer db.Close()
+
+		ctx := context.Background()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("pin mock connection: %v", err)
+		}
+		defer conn.Close()
+
+		expectUnclaimedProbesClean(mock)
+		// firstPendingMainMigrationSQL: cursor 48 leaves 0049 first.
+		expectCursorProbe(mock, "schema_migrations", true)
+		expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 48)
+		// The fresh committable read: exactly 0049's tables.
+		expectDoltStatusTables(mock, "comments", "issues")
+		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}))
+		// The post-reset clean check finds nothing left to DOLT_CLEAN.
+		expectDoltStatusRows(mock)
+
+		var out bytes.Buffer
+		orig := stderr
+		stderr = &out
+		t.Cleanup(func() { stderr = orig })
+
+		healed, err := healUnclaimedBootstrapDebris(ctx, conn)
+		if err != nil {
+			t.Fatalf("healUnclaimedBootstrapDebris() error = %v", err)
+		}
+		if !healed {
+			t.Fatal("healUnclaimedBootstrapDebris() healed = false, want the debris discarded")
+		}
+		if msg := out.String(); !strings.Contains(msg, "Discarding the interrupted first pass's working set (comments, issues)") {
+			t.Fatalf("stderr = %q, want the discard notice naming the debris", msg)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
+
+	t.Run("leaves debris the first pending migration cannot explain", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer db.Close()
+
+		ctx := context.Background()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("pin mock connection: %v", err)
+		}
+		defer conn.Close()
+
+		expectUnclaimedProbesClean(mock)
+		expectCursorProbe(mock, "schema_migrations", true)
+		expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 48)
+		// operator_notes is nobody's migration work; refusing it keeps the
+		// operator's rows in the working set for the guard to speak up about.
+		expectDoltStatusTables(mock, "issues", "operator_notes")
+
+		var out bytes.Buffer
+		orig := stderr
+		stderr = &out
+		t.Cleanup(func() { stderr = orig })
+
+		healed, err := healUnclaimedBootstrapDebris(ctx, conn)
+		if err != nil {
+			t.Fatalf("healUnclaimedBootstrapDebris() error = %v", err)
+		}
+		if healed {
+			t.Fatal("healUnclaimedBootstrapDebris() healed = true, want the foreign table to keep the refusal")
+		}
+		if msg := out.String(); strings.Contains(msg, "Discarding") {
+			t.Fatalf("stderr = %q, want no discard notice", msg)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
+
+	t.Run("leaves a claimed database alone", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer db.Close()
+
+		ctx := context.Background()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("pin mock connection: %v", err)
+		}
+		defer conn.Close()
+
+		expectUnclaimedProbesMetadataClaimed(mock)
+
+		healed, err := healUnclaimedBootstrapDebris(ctx, conn)
+		if err != nil {
+			t.Fatalf("healUnclaimedBootstrapDebris() error = %v", err)
+		}
+		if healed {
+			t.Fatal("healUnclaimedBootstrapDebris() healed = true on a claimed database, want the refusal")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
+
+	t.Run("fails closed on a probe error", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("create sql mock: %v", err)
+		}
+		defer db.Close()
+
+		ctx := context.Background()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("pin mock connection: %v", err)
+		}
+		defer conn.Close()
+
+		mock.ExpectQuery("^SHOW TABLES$").WillReturnError(errors.New("catalog read failed"))
+
+		healed, err := healUnclaimedBootstrapDebris(ctx, conn)
+		if err != nil {
+			t.Fatalf("healUnclaimedBootstrapDebris() error = %v, want the probe error swallowed into a refusal", err)
+		}
+		if healed {
+			t.Fatal("healUnclaimedBootstrapDebris() healed = true despite a probe error, want fail-closed refusal")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet SQL expectations: %v", err)
+		}
+	})
 }
