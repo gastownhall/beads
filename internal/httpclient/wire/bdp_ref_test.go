@@ -90,3 +90,18 @@ func TestBDPGetRefPinsTheRevision(t *testing.T) {
 		}
 	}
 }
+
+// If-Match carries the revision as a strong entity-tag, quoted once.
+func TestEntityTag(t *testing.T) {
+	for in, want := range map[string]string{
+		"r3":      `"r3"`,
+		`"r3"`:    `"r3"`,
+		`W/"r3"`:  `W/"r3"`,
+		"*":       "*",
+		"a-b-c-d": `"a-b-c-d"`,
+	} {
+		if got := entityTag(in); got != want {
+			t.Errorf("entityTag(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

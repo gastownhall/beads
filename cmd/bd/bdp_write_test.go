@@ -151,7 +151,7 @@ func TestBDPWritesAgainstAService(t *testing.T) {
 	t.Run("put guards", func(t *testing.T) {
 		_, code := run(t, "put", &bdpPutFlags, bdpWriteFlags{typ: "note", ifRevision: "r3", precondition: `[{"kind":"has","field":["title"]}]`, props: bdpTree{set: []string{"a=1"}}}, "n/a")
 		w := writes()
-		if code != 0 || len(w) != 1 || w[0].method != "PUT" || w[0].ifMatch != "r3" || !strings.HasPrefix(w[0].uri, "/n/a?precondition=") {
+		if code != 0 || len(w) != 1 || w[0].method != "PUT" || w[0].ifMatch != `"r3"` || !strings.HasPrefix(w[0].uri, "/n/a?precondition=") {
 			t.Errorf("exit %d sent %+v", code, w)
 		}
 		_, code = run(t, "put", &bdpPutFlags, bdpWriteFlags{typ: "note", ifAbsent: true}, "taken/x")

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // The BDP write primitives (core.lumen#create, #put, #patch, #delete), as
@@ -111,9 +112,19 @@ func (c *Client) Delete(ctx context.Context, id string, g WriteGuards, o DeleteO
 func (g WriteGuards) header() http.Header {
 	h := http.Header{}
 	if g.IfRevision != "" {
-		h.Set("If-Match", g.IfRevision)
+		h.Set("If-Match", entityTag(g.IfRevision))
 	}
 	return h
+}
+
+// entityTag is a revision as If-Match carries it: a strong entity-tag, the
+// revision in double quotes (core.lumen's HTTP binding, RFC 9110 §8.8.3).
+// A value that is already an entity-tag, or "*", is sent as given.
+func entityTag(rev string) string {
+	if rev == "*" || strings.HasPrefix(rev, `"`) || strings.HasPrefix(rev, `W/"`) {
+		return rev
+	}
+	return `"` + rev + `"`
 }
 
 func (g WriteGuards) query() url.Values {
