@@ -602,3 +602,301 @@ func TestConsoleSpawnAllowlistMatching(t *testing.T) {
 		t.Errorf("entry matched a hit with a different source line")
 	}
 }
+
+// --- Windows creation-flag rule -------------------------------------------------
+//
+// The spawn rule above accepts any function that assigns a SysProcAttr without
+// looking at WHICH flags it assigns, because the long-lived children state
+// theirs through platform-split helpers. That exemption is exactly where a
+// DETACHED_PROCESS regression would hide: the spawn rule passes a root that
+// sets the wrong flag. This rule closes the gap lexically, over every
+// Windows-buildable non-test .go file (the //:repo_go_srcs half of this
+// target's data): on Windows a process-creation SysProcAttr must name
+// CREATE_NO_WINDOW and must not select DETACHED_PROCESS, in a composite
+// literal or in a plain assignment. It has no other hits today: the unix
+// Setsid/Setpgid sites are excluded by their build tags, and the Windows roots
+// all name both flags.
+
+// creationFlagsInScope reports whether rel (repo-relative, slash-separated)
+// is a non-test Go file the flag rule scans.
+func creationFlagsInScope(rel string) bool {
+	return strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go")
+}
+
+// creationFlagsFinding is one violation of the creation-flag rule.
+type creationFlagsFinding struct {
+	line    int
+	kind    string
+	snippet string
+}
+
+// namesCreateNoWindow reports whether e contains a CREATE_NO_WINDOW selector
+// (or bare identifier), however it is combined: `windows.CREATE_NO_WINDOW |
+// windows.CREATE_NEW_PROCESS_GROUP` names it, a numeric literal does not.
+func namesCreateNoWindow(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.Ident:
+			if node.Name == "CREATE_NO_WINDOW" {
+				found = true
+			}
+		case *ast.SelectorExpr:
+			if node.Sel.Name == "CREATE_NO_WINDOW" {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// creationFlagsValue returns the expression a SysProcAttr composite literal
+// assigns its CreationFlags field, or nil when the field is absent.
+func creationFlagsValue(lit *ast.CompositeLit) ast.Expr {
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "CreationFlags" {
+			return kv.Value
+		}
+	}
+	return nil
+}
+
+// findCreationFlagsViolations reports every Windows creation-flag violation in
+// file: a DETACHED_PROCESS selector anywhere; a pkg.SysProcAttr composite
+// literal whose CreationFlags is missing or does not name CREATE_NO_WINDOW;
+// and a plain `.CreationFlags =` assignment that does not name it (`|=` only
+// ever adds flags, so it is accepted).
+func findCreationFlagsViolations(fset *token.FileSet, file *ast.File, lines []string) []creationFlagsFinding {
+	var findings []creationFlagsFinding
+	add := func(pos token.Pos, kind string) {
+		line := fset.Position(pos).Line
+		findings = append(findings, creationFlagsFinding{
+			line:    line,
+			kind:    kind,
+			snippet: snippetAt(lines, line),
+		})
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			if node.Sel.Name == "DETACHED_PROCESS" {
+				add(node.Pos(), "DETACHED_PROCESS selector")
+			}
+		case *ast.CompositeLit:
+			sel, ok := node.Type.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "SysProcAttr" {
+				return true
+			}
+			if v := creationFlagsValue(node); v == nil {
+				add(node.Pos(), "SysProcAttr literal without CreationFlags")
+			} else if !namesCreateNoWindow(v) {
+				add(v.Pos(), "SysProcAttr CreationFlags without CREATE_NO_WINDOW")
+			}
+		case *ast.AssignStmt:
+			if node.Tok != token.ASSIGN {
+				return true // |= only adds flags; = is the one that can drop them
+			}
+			for i, lhs := range node.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "CreationFlags" {
+					continue
+				}
+				var val ast.Expr
+				switch {
+				case len(node.Rhs) == i+1:
+					val = node.Rhs[i]
+				case len(node.Rhs) == 1:
+					val = node.Rhs[0]
+				}
+				if val == nil || !namesCreateNoWindow(val) {
+					add(sel.Pos(), "CreationFlags assignment without CREATE_NO_WINDOW")
+				}
+			}
+		}
+		return true
+	})
+	return findings
+}
+
+// TestWindowsCreationFlagsPolicyScan is the flag rule over the real tree:
+// every Windows-buildable non-test Go file must keep DETACHED_PROCESS out and
+// CREATE_NO_WINDOW in wherever it states process-creation flags. It is the
+// Linux-collectable evidence for the two spawn roots (#6076): a root that
+// regresses to DETACHED_PROCESS, or drops CREATE_NO_WINDOW, fails here even
+// though the spawn rule above still accepts it.
+func TestWindowsCreationFlagsPolicyScan(t *testing.T) {
+	root := sourceRepoRoot(t)
+	relFiles := repoFiles(t, root, 1000)
+
+	scanned := 0
+	scannedFiles := map[string]bool{}
+	for _, rel := range relFiles {
+		if !creationFlagsInScope(rel) {
+			continue
+		}
+		dir, name := filepath.Split(rel)
+		buildsForWindows, err := windowsBuildContext.MatchFile(filepath.Join(root, filepath.FromSlash(dir)), name)
+		if err != nil {
+			t.Fatalf("evaluate build constraints for %s: %v", rel, err)
+		}
+		if !buildsForWindows {
+			continue // cannot build for Windows: no creation flags to state
+		}
+		scanned++
+		scannedFiles[rel] = true
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, data, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		lines := strings.Split(string(data), "\n")
+		for _, finding := range findCreationFlagsViolations(fset, f, lines) {
+			t.Errorf("%s:%d: %s (%q): Windows process creation must name CREATE_NO_WINDOW and must not use "+
+				"DETACHED_PROCESS: a detached child has no console at all, so every console program it starts "+
+				"(dolt runs `uname` on every start) gets a fresh, visible console, and a console-less parent "+
+				"makes Windows allocate one for each child (gastownhall/beads#6076)",
+				rel, finding.line, finding.kind, finding.snippet)
+		}
+	}
+
+	// An empty or mis-filtered walk would pass every scan above. The two
+	// roots this rule exists to guard are Windows-only files the walk must
+	// reach, and the repository has far more Windows-buildable non-test Go
+	// files than this floor.
+	for _, must := range []string{
+		"internal/storage/dbproxy/proxy/endpoint_windows.go",
+		"internal/doltserver/doltserver_windows.go",
+	} {
+		if !scannedFiles[must] {
+			t.Errorf("%s was not scanned: the walk, the non-test filter, or the Windows build filter is broken", must)
+		}
+	}
+	if scanned < 500 {
+		t.Errorf("only %d Windows-buildable non-test Go files were scanned; the walk or the Windows build filter is broken", scanned)
+	}
+}
+
+// TestWindowsCreationFlagsHideConsole pins the flag rule's accept/reject
+// decisions on in-memory fixtures, so a regression in the analysis is caught
+// without touching the real tree.
+func TestWindowsCreationFlagsHideConsole(t *testing.T) {
+	parse := func(t *testing.T, src string) (*token.FileSet, *ast.File, []string) {
+		t.Helper()
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "fixture.go", src, 0)
+		if err != nil {
+			t.Fatalf("parse fixture: %v", err)
+		}
+		return fset, f, strings.Split(src, "\n")
+	}
+	const imp = "package p\n\nimport (\n\t\"syscall\"\n\n\t\"golang.org/x/sys/windows\"\n)\n\n"
+
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		// The DETACHED fixtures expect two findings: the selector itself,
+		// plus the literal's CreationFlags not naming CREATE_NO_WINDOW. A
+		// regression is over- rather than under-reported on purpose.
+		{
+			name: "windows.DETACHED_PROCESS selector is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}\n}\n",
+			want: 2,
+		},
+		{
+			name: "syscall.DETACHED_PROCESS selector is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{CreationFlags: syscall.DETACHED_PROCESS}\n}\n",
+			want: 2,
+		},
+		{
+			name: "CREATE_NEW_PROCESS_GROUP alone is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}\n}\n",
+			want: 1,
+		},
+		{
+			name: "a numeric flag value is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{CreationFlags: 0x08000000}\n}\n",
+			want: 1,
+		},
+		{
+			name: "HideWindow alone is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{HideWindow: true}\n}\n",
+			want: 1,
+		},
+		{
+			name: "a SysProcAttr literal without CreationFlags is rejected",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{}\n}\n",
+			want: 1,
+		},
+		{
+			name: "CREATE_NO_WINDOW alongside CREATE_NEW_PROCESS_GROUP is accepted",
+			src:  imp + "func a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}\n}\n",
+			want: 0,
+		},
+		{
+			name: "a CreationFlags assignment without CREATE_NO_WINDOW is rejected",
+			src:  imp + "func a(cmd *exec.Cmd) {\n\tcmd.SysProcAttr.CreationFlags = windows.CREATE_NEW_PROCESS_GROUP\n}\n",
+			want: 1,
+		},
+		{
+			name: "a CreationFlags assignment naming CREATE_NO_WINDOW is accepted",
+			src:  imp + "func a(cmd *exec.Cmd) {\n\tcmd.SysProcAttr.CreationFlags = windows.CREATE_NO_WINDOW\n}\n",
+			want: 0,
+		},
+		{
+			name: "a |= assignment only adds flags and is accepted",
+			src:  imp + "func a(cmd *exec.Cmd) {\n\tcmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW\n}\n",
+			want: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset, f, lines := parse(t, tc.src)
+			got := findCreationFlagsViolations(fset, f, lines)
+			if len(got) != tc.want {
+				t.Errorf("findings = %d, want %d", len(got), tc.want)
+				for _, g := range got {
+					t.Logf("  line %d %s (%q)", g.line, g.kind, g.snippet)
+				}
+			}
+		})
+	}
+
+	// Scope: a file that cannot build for Windows is out of scope however it
+	// states its flags, decided by go/build against a real file on disk.
+	dir := t.TempDir()
+	other := "fixture_other.go"
+	if err := os.WriteFile(filepath.Join(dir, other),
+		[]byte("//go:build !windows\n\npackage p\n\nimport \"syscall\"\n\nfunc a() *syscall.SysProcAttr {\n\treturn &syscall.SysProcAttr{Setpgid: true}\n}\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	builds, err := windowsBuildContext.MatchFile(dir, other)
+	if err != nil {
+		t.Fatalf("evaluate build constraints for %s: %v", other, err)
+	}
+	if builds {
+		t.Errorf("%s: builds for windows = true, want false", other)
+	}
+	// Scope: a _windows_test.go file is out of scope by name, like every
+	// test file.
+	for _, rel := range []string{"pkg/spawn_windows_test.go", "pkg/spawn_test.go"} {
+		if creationFlagsInScope(rel) {
+			t.Errorf("%s: creationFlagsInScope = true, want false", rel)
+		}
+	}
+	if !creationFlagsInScope("pkg/spawn_windows.go") {
+		t.Errorf("pkg/spawn_windows.go: creationFlagsInScope = false, want true")
+	}
+}
