@@ -105,6 +105,9 @@ function Add-DirToUserPath {
         $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
         if ($null -ne $current) {
             $kind = $key.GetValueKind("Path")
+            if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                throw "HKCU\$SubKey\Path is a $kind value, not a string; leaving it unchanged"
+            }
         }
         if (Test-PathListContainsDir -PathList ([string]$current) -Dir $Dir) { return $false }
         $key.SetValue("Path", (Join-PathListEntry -PathList ([string]$current) -Dir $Dir), $kind)
@@ -152,35 +155,67 @@ function Write-ManualPathInstructions {
 # on this session's PATH, so Verify-Install (and, under `irm | iex`, the
 # user's shell) finds bd right away. With BEADS_INSTALL_NO_MODIFY_PATH=1 it
 # changes neither and prints the command to run instead.
+#
+# It never throws: bd is already installed when it runs, and a throw would
+# turn that into Install-FromRelease's "Failed to install from releases"
+# fallback, or end the script elsewhere. Every failure is a warning.
 function Ensure-DirOnPath {
     param(
         [AllowEmptyString()][string]$Dir,
         [string]$SubKey = "Environment"
     )
 
-    # Two questions, which the old process-only check conflated: is Dir on
-    # the PATH new terminals get (user or machine), and is it on this one's.
-    $persisted = (Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir) -or
-        (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $Dir)
-    $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
+    try {
+        # A ';' would split into several PATH entries and a '"' cannot be
+        # quoted inside one (a multi-entry GOPATH is the realistic source).
+        if (-not $Dir -or $Dir.Contains(';') -or $Dir.Contains('"')) {
+            Write-WarningMsg "Not adding '$Dir' to PATH: a PATH entry cannot be empty or contain ';' or '`"'. Add the directory holding bd.exe to your PATH yourself."
+            return
+        }
 
-    if ($Script:NoModifyPath) {
+        # Two questions, which the old process-only check conflated: is Dir on
+        # the PATH new terminals get (user or machine), and is it on this one's.
+        $persisted = $false
+        try {
+            $persisted = (Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir) -or
+                (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $Dir)
+        } catch {
+            # Unreadable: Add-DirToUserPath below reports the real error.
+            $persisted = $false
+        }
+        $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
+
+        if ($Script:NoModifyPath) {
+            if (-not $persisted) {
+                Write-WarningMsg "$Dir is not on your PATH; leaving PATH unchanged (BEADS_INSTALL_NO_MODIFY_PATH=1)."
+                Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+            } elseif (-not $inSession) {
+                Write-Info "$Dir is on your PATH; open a new terminal to use bd."
+            }
+            return
+        }
+
         if (-not $persisted) {
-            Write-WarningMsg "$Dir is not on your PATH; leaving PATH unchanged (BEADS_INSTALL_NO_MODIFY_PATH=1)."
+            try {
+                if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
+                    Write-Success "Added $Dir to your user PATH; new terminals will find bd."
+                }
+            } catch {
+                Write-WarningMsg "Could not add $Dir to your user PATH: $($_.Exception.Message)"
+                Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+            }
+        }
+        # Even when the registry write failed, so Verify-Install finds bd.
+        if (-not $inSession) {
+            $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
+        }
+    } catch {
+        try {
+            Write-WarningMsg "Could not update PATH for ${Dir}: $($_.Exception.Message)"
             Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
-        } elseif (-not $inSession) {
-            Write-Info "$Dir is on your PATH; open a new terminal to use bd."
+        } catch {
+            # Nothing left to report through; the install itself succeeded.
         }
-        return
-    }
-
-    if (-not $persisted) {
-        if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
-            Write-Success "Added $Dir to your user PATH; new terminals will find bd."
-        }
-    }
-    if (-not $inSession) {
-        $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
     }
 }
 
