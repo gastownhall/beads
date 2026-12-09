@@ -282,9 +282,6 @@ func burnWispMolecule(ctx context.Context, resolvedID string, dryRun, force bool
 	if err != nil {
 		return HandleErrorRespectJSON("loading wisp molecule: %v", err)
 	}
-	if err := hydrateRemoteSubgraphEphemeral(ctx, store, subgraph); err != nil {
-		return HandleErrorRespectJSON("loading wisp molecule: %v", err)
-	}
 
 	var wispIDs []string
 	for _, issue := range subgraph.Issues {
@@ -409,32 +406,6 @@ func burnPersistentMolecule(ctx context.Context, resolvedID string, dryRun, forc
 
 	if err := deleteBatch(nil, issueIDs, true, false, false, jsonOutput, false, nil, "mol burn"); err != nil {
 		return HandleErrorRespectJSON("%v", err)
-	}
-	return nil
-}
-
-// hydrateRemoteSubgraphEphemeral restores the Ephemeral flag on a remote
-// backend's subgraph members. The served dependents listing that
-// loadTemplateSubgraph walks carries a shallow projection of each child
-// (workapi.shallowDep: id, status, type, priority, title and close_reason,
-// beside the dependency type), so every child arrives with Ephemeral=false and a wisp molecule would burn its root alone. A member
-// read as non-ephemeral is re-read in full; the root already was. Off a
-// remote backend the listing carries the full row and this does nothing.
-func hydrateRemoteSubgraphEphemeral(ctx context.Context, s storage.DoltStorage, subgraph *TemplateSubgraph) error {
-	if !storeIsRemoteBackend(s) {
-		return nil
-	}
-	for _, issue := range subgraph.Issues {
-		if issue.Ephemeral || issue.ID == subgraph.Root.ID {
-			continue
-		}
-		full, err := s.GetIssue(ctx, issue.ID)
-		if err != nil {
-			return fmt.Errorf("failed to read %s: %w", issue.ID, err)
-		}
-		if full != nil {
-			issue.Ephemeral = full.Ephemeral
-		}
 	}
 	return nil
 }
