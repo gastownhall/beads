@@ -20,6 +20,9 @@ type Config struct {
 	DryRun       bool
 	AuditEnabled bool
 	Actor        string
+	// Force skips the eligibility check in CompactTier1. The CLI sets it
+	// only for a single issue named with --id and --force.
+	Force bool
 }
 
 // Compactor handles issue compaction using AI summarization.
@@ -90,16 +93,17 @@ func (c *Compactor) CompactTier1(ctx context.Context, issueID string) error {
 		return ctx.Err()
 	}
 
-	// Check eligibility before fetching issue (fail fast)
-	eligible, reason, err := c.store.CheckEligibility(ctx, issueID, 1)
-	if err != nil {
-		return fmt.Errorf("failed to verify eligibility: %w", err)
-	}
-	if !eligible {
-		if reason != "" {
-			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: %s", issueID, reason)
+	if !c.config.Force {
+		eligible, reason, err := c.store.CheckEligibility(ctx, issueID, 1)
+		if err != nil {
+			return fmt.Errorf("failed to verify eligibility: %w", err)
 		}
-		return fmt.Errorf("issue %s is not eligible for Tier 1 compaction", issueID)
+		if !eligible {
+			if reason != "" {
+				return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: %s", issueID, reason)
+			}
+			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction", issueID)
+		}
 	}
 
 	issue, err := c.store.GetIssue(ctx, issueID)

@@ -186,6 +186,7 @@ Examples:
 				APIKey:      apiKey,
 				Concurrency: compactWorkers,
 				DryRun:      compactDryRun,
+				Force:       compactForce && compactID != "",
 			}
 
 			compactor, err := compact.New(store, apiKey, compactCfg)

@@ -220,6 +220,36 @@ func TestCompactTier1_Ineligible(t *testing.T) {
 	}
 }
 
+func TestCompactTier1_ForceSkipsEligibility(t *testing.T) {
+	cleanup := withGitHash(t, "deadbeef\n")
+	t.Cleanup(cleanup)
+
+	eligibilityCalls := 0
+	updateCalled := false
+	store := &stubStore{
+		checkEligibilityFn: func(context.Context, string, int) (bool, string, error) {
+			eligibilityCalls++
+			return false, "closed only 0 days ago (need 30+)", nil
+		},
+		getIssueFn: func(context.Context, string) (*types.Issue, error) { return stubIssue(), nil },
+		updateIssueFn: func(context.Context, string, map[string]interface{}, string) error {
+			updateCalled = true
+			return nil
+		},
+	}
+	c := &Compactor{store: store, summarizer: &stubSummarizer{summary: "short"}, config: &Config{Force: true}}
+
+	if err := c.CompactTier1(context.Background(), "bd-123"); err != nil {
+		t.Fatalf("CompactTier1 with Force unexpected error: %v", err)
+	}
+	if eligibilityCalls != 0 {
+		t.Fatalf("CheckEligibility called %d times with Force set", eligibilityCalls)
+	}
+	if !updateCalled {
+		t.Fatalf("issue was not compacted with Force set")
+	}
+}
+
 func TestCompactTier1_SummaryNotSmaller(t *testing.T) {
 	commentCalled := false
 	store := &stubStore{
