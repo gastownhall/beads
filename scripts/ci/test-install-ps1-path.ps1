@@ -7,10 +7,30 @@
 # this purpose. Plain PowerShell assertions, not Pester (Windows PowerShell
 # 5.1 ships Pester 3.4, PowerShell 7 ships 5.x): 5.1-compatible syntax only,
 # under Set-StrictMode -Version Latest, like install.ps1 itself. Run it under
-# both editions. Any failed case exits non-zero.
+# both editions, and fail it if a run executes zero cases:
+#
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\ci\test-install-ps1-path.ps1 -ExpectEdition Desktop
+#   pwsh -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
+#
+# Any failed case, a zero-case run, or a run under the wrong edition
+# (-ExpectEdition vs $PSVersionTable.PSEdition) exits non-zero.
+
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("Desktop", "Core")]
+    [string]$ExpectEdition
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# === AC-7: the edition guard ================================================
+# The caller names the edition it expects; running under the wrong one exits
+# non-zero before any case executes.
+if ($PSVersionTable.PSEdition -ne $ExpectEdition) {
+    [Console]::Error.WriteLine("FAIL: -ExpectEdition $ExpectEdition, but this PowerShell $($PSVersionTable.PSVersion) is $($PSVersionTable.PSEdition).")
+    exit 1
+}
 
 # === The output capture =====================================================
 # Write-Host/Write-Warning are shadowed by functions (a function binds before
@@ -476,6 +496,12 @@ try {
     $Script:CleanupError = $_.Exception.Message
 }
 
+# A run that executed zero cases is not a pass, and neither is the wrong
+# edition (checked above, before any case ran).
+if ($Script:CasesRun -eq 0) {
+    [Console]::Error.WriteLine("FAIL: no cases ran")
+    exit 1
+}
 if ($null -ne $Script:CleanupError) {
     [Console]::Error.WriteLine("FAIL: cleanup failed: " + $Script:CleanupError)
     exit 1

@@ -104,6 +104,15 @@ func TestInstallPS1RoutesEveryInstallThroughEnsureDirOnPath(t *testing.T) {
 		t.Error("CHANGELOG.md has no ### Fixed entry for #8706 (installer's setx PATH advice replaced by its own PATH step)")
 	}
 
+	// The offline assertion script (AC-7): it must name the edition it
+	// expects, run under Set-StrictMode, and fail a run under the wrong
+	// edition or one that executes no case.
+	pathTest := readAdviceFile(t, "scripts/ci/test-install-ps1-path.ps1")
+	for _, want := range []string{"$ExpectEdition", "PSEdition", "Set-StrictMode"} {
+		if !strings.Contains(pathTest, want) {
+			t.Errorf("scripts/ci/test-install-ps1-path.ps1 does not mention %s", want)
+		}
+	}
 }
 
 func psFunctionBody(t *testing.T, ps1, name string) string {
