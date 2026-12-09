@@ -147,6 +147,44 @@ func TestDoltServer_Start_QuietLogLevelProvesListenerOwnership(t *testing.T) {
 	}
 }
 
+// TestDoltServer_Start_QuietLogLevelDeclinedFallbackKeepsDialOnlyReadiness
+// pins the escape hatch: with no ready-line fallback policy, or one that
+// declines, an unknown ownership verdict keeps today's behaviour — the dial
+// alone decides, one launch, no runtime config. A declining policy is
+// consulted once and honoured; this is also the documented opt-out for a
+// dolt whose output never carries the ready line.
+func TestDoltServer_Start_QuietLogLevelDeclinedFallbackKeepsDialOnlyReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy ReadyLineFallbackPolicy
+	}{
+		{name: "no policy", policy: nil},
+		{name: "declining policy", policy: func(string) error {
+			return errors.New("log_level is pinned by hand")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rootDir := newFakeDoltServerAtLevel(t, "silent", freeTestPort(t), "warning")
+			s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+			asked := 0
+			if tc.policy != nil {
+				s.SetReadyLineFallbackPolicy(func(configPath string) error {
+					asked++
+					return tc.policy(configPath)
+				})
+			}
+
+			require.NoError(t, s.Start(context.Background()))
+			if tc.policy != nil {
+				assert.Equal(t, 1, asked, "a declining policy is consulted once")
+			}
+			assert.True(t, s.Running(context.Background()))
+			assert.Empty(t, s.levelOverride, "no relaunch was armed")
+			assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "one launch, no runtime config")
+		})
+	}
+}
+
 // TestDoltServer_Start_QuietLogLevelRealOwnership runs the real ownership
 // check against the fake child: on platforms that can tell (linux, darwin)
 // the child's own listener is recognized, so Start succeeds on proven
