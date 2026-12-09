@@ -9,7 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // provenanceRouteProbe is a proxied-server provider whose every unit of work is
@@ -72,5 +74,140 @@ func TestProvenanceProxiedServerRoutesUseTheProvider(t *testing.T) {
 				t.Errorf("provenance %s did not reach the proxied-server provider: err=%v stderr=%q", tc.name, err, stderr)
 			}
 		})
+	}
+}
+
+// scriptedProvenanceUC answers Record from a canned sequence, so the CLI's
+// idempotent-output path runs without storage.
+type scriptedProvenanceUC struct {
+	domain.ProvenanceUseCase
+	calls   int
+	results []struct {
+		id       string
+		inserted bool
+	}
+}
+
+func (s *scriptedProvenanceUC) Record(context.Context, types.ProvenanceEvent) (string, bool, error) {
+	r := s.results[min(s.calls, len(s.results)-1)]
+	s.calls++
+	return r.id, r.inserted, nil
+}
+
+// provenanceHitUC answers the exact-id lookup ResolvePartialID makes over
+// uowMolReader for the one issue the scripted records target.
+type provenanceHitUC struct {
+	domain.IssueUseCase
+	id string
+}
+
+func (u provenanceHitUC) SearchIssues(_ context.Context, _ string, f types.IssueFilter) (domain.SearchPage, error) {
+	for _, id := range f.IDs {
+		if id == u.id {
+			return domain.SearchPage{Items: []*types.Issue{{ID: u.id}}}, nil
+		}
+	}
+	return domain.SearchPage{}, nil
+}
+
+func (u provenanceHitUC) SearchIssueIDs(context.Context, string, types.IssueFilter) ([]string, error) {
+	return nil, nil
+}
+
+func (u provenanceHitUC) GetConfig(context.Context, string) (string, error) {
+	return "", nil
+}
+
+// provenanceScriptedUOW serves the issue lookup and the scripted provenance
+// use case; every other accessor is the embedded nil interface, which is the
+// assertion: the record path reaches nothing else.
+type provenanceScriptedUOW struct {
+	uow.UnitOfWork
+	uc domain.ProvenanceUseCase
+}
+
+func (u *provenanceScriptedUOW) Close(context.Context)                {}
+func (u *provenanceScriptedUOW) Commit(context.Context, string) error { return nil }
+func (u *provenanceScriptedUOW) IssueUseCase() domain.IssueUseCase {
+	return provenanceHitUC{id: "pv-1"}
+}
+func (u *provenanceScriptedUOW) ProvenanceUseCase() domain.ProvenanceUseCase { return u.uc }
+
+type provenanceScriptedProvider struct{ uw uow.UnitOfWork }
+
+func (p provenanceScriptedProvider) NewUOW(context.Context) (uow.UnitOfWork, error) {
+	return p.uw, nil
+}
+
+func (p provenanceScriptedProvider) Close(context.Context) error { return nil }
+
+// TestProvenanceRecordProxiedServerIdempotentOutput pins the second half of
+// idempotent record on the proxied route (GH#8694): the event that was
+// already recorded reports the SAME id with inserted=false, exits 0, prints
+// the "already recorded" line (JSON: inserted:false), and does not mark the
+// command as a write.
+func TestProvenanceRecordProxiedServerIdempotentOutput(t *testing.T) {
+	oldMode, oldStore, oldProvider, oldCtx, oldJSON := proxiedServerMode, store, uowProvider, rootCtx, jsonOutput
+	oldIssue, oldKind, oldSource, oldAt, oldWrote := provIssue, provKind, provSource, provAt, commandDidWrite.Load()
+	t.Cleanup(func() {
+		proxiedServerMode, store, uowProvider, rootCtx, jsonOutput = oldMode, oldStore, oldProvider, oldCtx, oldJSON
+		provIssue, provKind, provSource, provAt = oldIssue, oldKind, oldSource, oldAt
+		commandDidWrite.Store(oldWrote)
+	})
+	proxiedServerMode, store, rootCtx = true, nil, context.Background()
+	provIssue, provKind, provSource, provAt = "pv-1", "commit", "test", "2026-01-01T00:00:00Z"
+	uc := &scriptedProvenanceUC{results: []struct {
+		id       string
+		inserted bool
+	}{{id: "pv-ev-1", inserted: true}, {id: "pv-ev-1", inserted: false}}}
+	uowProvider = provenanceScriptedProvider{uw: &provenanceScriptedUOW{uc: uc}}
+
+	run := func() (string, error) {
+		commandDidWrite.Store(false)
+		jsonOutput = true
+		return captureStdoutWithError(t, func() error {
+			return inProxiedRoute(func() error {
+				return provenanceRecordCmd.RunE(provenanceRecordCmd, nil)
+			})
+		})
+	}
+
+	first, err := run()
+	if err != nil {
+		t.Fatalf("first record: %v (stdout %q)", err, first)
+	}
+	if !strings.Contains(first, `"inserted": true`) || !strings.Contains(first, `"id": "pv-ev-1"`) {
+		t.Errorf("first record JSON = %q, want inserted:true with the recorded id", first)
+	}
+	if !commandDidWrite.Load() {
+		t.Error("an inserted event did not mark the command as a write")
+	}
+
+	second, err := run()
+	if err != nil {
+		t.Fatalf("re-record: %v (stdout %q)", err, second)
+	}
+	if !strings.Contains(second, `"inserted": false`) || !strings.Contains(second, `"id": "pv-ev-1"`) {
+		t.Errorf("re-record JSON = %q, want the SAME id with inserted:false", second)
+	}
+	if commandDidWrite.Load() {
+		t.Error("an already-recorded event marked the command as a write")
+	}
+	if uc.calls != 2 {
+		t.Errorf("Record ran %d times, want 2", uc.calls)
+	}
+
+	// The text route prints the "already recorded" line for the same case.
+	jsonOutput = false
+	text, err := captureStdoutWithError(t, func() error {
+		return inProxiedRoute(func() error {
+			return provenanceRecordCmd.RunE(provenanceRecordCmd, nil)
+		})
+	})
+	if err != nil {
+		t.Fatalf("re-record (text): %v (stdout %q)", err, text)
+	}
+	if !strings.Contains(text, "Provenance commit already recorded (id pv-ev-1)") {
+		t.Errorf("re-record text = %q, want the already-recorded line with the same id", text)
 	}
 }

@@ -109,6 +109,29 @@ func TestProvenanceThroughAUnitOfWork(t *testing.T) {
 	if pending != 0 {
 		t.Errorf("provenance_events has %d pending dolt_status rows after its commit, want 0", pending)
 	}
+
+	// The identical record is a no-op: the same id, inserted=false, and
+	// neither the table nor the Dolt log changes.
+	againID, inserted, err := RecordProvenanceEvent(ctx, notifying, commit)
+	if err != nil {
+		t.Fatalf("re-record: %v", err)
+	}
+	if inserted || againID != commitID {
+		t.Errorf("second record of the same event = (%q, %v, nil), want (%q, false, nil)", againID, inserted, commitID)
+	}
+	var rows, logAgain int
+	if err := kit.QueryScalar(ctx, "SELECT COUNT(*) FROM provenance_events WHERE issue_id = ?", []any{"pv-1"}, &rows); err != nil {
+		t.Fatalf("count provenance rows: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("pv-1 holds %d provenance rows after the re-record, want 1", rows)
+	}
+	if err := kit.QueryScalar(ctx, "SELECT COUNT(*) FROM dolt_log WHERE message = ?", []any{msg}, &logAgain); err != nil {
+		t.Fatalf("count %q commits after the re-record: %v", msg, err)
+	}
+	if logAgain != 1 {
+		t.Errorf("dolt_log holds %d %q commits after the re-record, want still exactly 1", logAgain, msg)
+	}
 }
 
 // changedTables names the tables the Dolt commit between two refs changed.
