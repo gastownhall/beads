@@ -148,6 +148,7 @@ go_test(
         "served_batch_apply_test.go",
         "served_batch_close_test.go",
         "served_batch_getter_test.go",
+        "served_blocked_column_test.go",
         "served_blocked_external_test.go",
         "served_blocked_lister_test.go",
         "served_bridge_test.go",
@@ -367,7 +368,7 @@ sh_test(
         "-test.v",
         "-test.count=1",
         "-test.timeout=14m",
-        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames)",
+        "-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames|TestServedBlockedColumnIsTheStoredFlagUnderThePolicy)",
     ],
     data = [
         ":httpclient_test",

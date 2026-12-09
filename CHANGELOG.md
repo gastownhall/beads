@@ -189,6 +189,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd blocked --flags --raw` works against a `bd serve` that applies the
+  external-dependency policy.** Every real `bd serve` advertises
+  `policy.external_dependencies`, so `--raw` over HTTP was refused
+  everywhere: the served `is_blocked` was the policy's flag and the v0 wire
+  had no way to ask for the stored column. `GET /v0/beads/dependencies/blocking`
+  gains the optional `is_blocked_column` query parameter (with
+  `is_blocked=true` only; alone it is a `400 invalid_value`), behind the new
+  behavior token `dependencies.blocking.isBlockedColumn`: each `is_blocked`
+  is then the stored column, while `blocked_by` stays policy-decorated. The
+  client sends it only to a server that advertises the token; against a
+  policy server without it, `--raw` is still refused before the read, and the
+  refusal now names the missing token. Additive: `wire_revision` stays 2,
+  and an older client or server behaves exactly as before.
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same
@@ -1716,6 +1730,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closed` cannot carry the session, the one-line notice on stderr now also
   appears under Claude Code, and it names the variable the session came
   from. (#5450)
+
+- **`bd update -s closed` records the session on an http workspace.**
+  Against a `bd serve` backend the update closed the issue but dropped
+  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
+  patch had no member for it; an embedded or Dolt-server workspace recorded
+  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
+  `patch`, advertised by the new behavior capability
+  `issues.update.closedBySession`, and bd sends it only to a server that
+  advertises that capability. Against an older server (including bd 1.4.0
+  serves) the update still closes and still prints the notice; it never
+  sends the member such a server would refuse. `bd close` already recorded
+  the session over http and is unchanged.
 
 - **`bd show` no longer prints `Lease: expires expired` for a lapsed lease.**
   An in_progress issue keeps its lease row after the lease runs out, until

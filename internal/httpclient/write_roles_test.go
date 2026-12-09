@@ -440,9 +440,14 @@ func TestUpdateRefusesEveryMemberTheWireExcludes(t *testing.T) {
 		"IssuePlaneOnly": {IssuePlaneOnly: true},
 		"Provenance":     {Provenance: "bd: update"},
 
-		"Patch.Owner":           {Patch: issueops.IssuePatch{Owner: set("someone")}},
-		"Patch.ClosedBySession": {Patch: issueops.IssuePatch{ClosedBySession: set("s1")}},
-		"Patch.SpecID":          {Patch: issueops.IssuePatch{SpecID: set("spec")}},
+		"Patch.Owner":  {Patch: issueops.IssuePatch{Owner: set("someone")}},
+		"Patch.SpecID": {Patch: issueops.IssuePatch{SpecID: set("spec")}},
+		// Patch.ClosedBySession WAS here; issues.update.closedBySession
+		// publishes it (OSS-4).
+		// TestUpdateSendsClosedBySessionToAServerThatAdvertisesIt is the
+		// positive assertion and
+		// TestUpdateRefusesClosedBySessionAgainstAServerWithoutTheToken the
+		// pre-dial capability refusal.
 		// Patch.AwaitID and Patch.Waiters WERE here; issues.update.gates
 		// publishes both.
 		// TestUpdateSendsTheGateMembersToAServerThatAdvertisesThem is the
