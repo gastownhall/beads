@@ -370,61 +370,71 @@ func TestInitBootstrapHealArmedForPristinePrecreatedDatabase(t *testing.T) {
 // convergence half: an init under load loses SEVERAL attempts in a row, each
 // leaving its own debris, and the shared budget absorbs every discard — the
 // one-shot #5012 authority would have wedged exactly this open. Attempts die
-// at versions 1 and 2, each once.
+// at versions 1 and 2, each once, on a pre-created database and on one the
+// open creates itself.
 func TestInitBootstrapHealDiscardsDebrisAcrossTwoFailedAttempts(t *testing.T) {
 	skipIfNoDolt(t)
 	acquireTestSlot()
 	t.Cleanup(releaseTestSlot)
 	clearMigrateConsentForTest(t)
 
-	dbName := uniqueTestDBName(t)
-	root := openTestServerRootConn(t)
-	ctx := context.Background()
-	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
-		t.Fatalf("pre-create database: %v", err)
-	}
+	// precreated=true is the observed capability (the operator ran CREATE
+	// DATABASE); precreated=false is the CREATE-winner capability, which the
+	// budget now also lets take more than one reset in a single open.
+	for _, precreate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("precreated=%t", precreate), func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			ctx := context.Background()
+			if precreate {
+				root := openTestServerRootConn(t)
+				if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+					t.Fatalf("pre-create database: %v", err)
+				}
+			}
 
-	failed := map[int]bool{}
-	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
-		if failed[version] || (version != 1 && version != 2) {
-			return nil
-		}
-		failed[version] = true
-		if _, err := db.ExecContext(ctx,
-			fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_two_attempt_debris_v%d INT", version),
-		); err != nil {
-			return fmt.Errorf("injecting mid-step debris: %w", err)
-		}
-		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
-	})
-	t.Cleanup(restore)
+			failed := map[int]bool{}
+			restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+				if failed[version] || (version != 1 && version != 2) {
+					return nil
+				}
+				failed[version] = true
+				if _, err := db.ExecContext(ctx,
+					fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_two_attempt_debris_v%d INT", version),
+				); err != nil {
+					return fmt.Errorf("injecting mid-step debris: %w", err)
+				}
+				return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+			})
+			t.Cleanup(restore)
 
-	resets := 0
-	restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
-	t.Cleanup(restoreResets)
+			resets := 0
+			restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+			t.Cleanup(restoreResets)
 
-	openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
+			openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
 
-	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
-	if err != nil {
-		t.Fatalf("New must converge after two mid-pass failures, one reset per retry: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
+			store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+			if err != nil {
+				t.Fatalf("New must converge after two mid-pass failures, one reset per retry: %v", err)
+			}
+			t.Cleanup(func() { store.Close() })
 
-	if len(failed) != 2 {
-		t.Fatalf("fault hook failed at versions %v, want both 1 and 2", failed)
+			if len(failed) != 2 {
+				t.Fatalf("fault hook failed at versions %v, want both 1 and 2", failed)
+			}
+			if resets != 2 {
+				t.Fatalf("bootstrap resets = %d, want one per failed attempt (2)", resets)
+			}
+			if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v1"); got != 0 {
+				t.Fatalf("first attempt's debris column survived, count = %d", got)
+			}
+			if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v2"); got != 0 {
+				t.Fatalf("second attempt's debris column survived, count = %d", got)
+			}
+			assertConvergedFreshInit(openCtx, t, store.db)
+		})
 	}
-	if resets != 2 {
-		t.Fatalf("bootstrap resets = %d, want one per failed attempt (2)", resets)
-	}
-	if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v1"); got != 0 {
-		t.Fatalf("first attempt's debris column survived, count = %d", got)
-	}
-	if got := countColumn(openCtx, t, store.db, "issues", "bd_two_attempt_debris_v2"); got != 0 {
-		t.Fatalf("second attempt's debris column survived, count = %d", got)
-	}
-	assertConvergedFreshInit(openCtx, t, store.db)
 }
 
 // TestInitBootstrapHealBudgetCapsResetsWhenEveryAttemptFails is #8681 AC-2's
