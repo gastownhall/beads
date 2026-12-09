@@ -141,7 +141,7 @@ bd admin compact
   flag --batch-size type=int default="10" usage="Issues per batch"
   flag --dolt type=bool default="false" usage="Dolt mode: run Dolt garbage collection on the active database"
   flag --dry-run type=bool default="false" usage="Preview without compacting"
-  flag --force type=bool default="false" usage="Force compact (bypass checks, requires --id)"
+  flag --force type=bool default="false" usage="Force compact, requires --id (--auto: skip the age check; --apply: skip eligibility and size checks)"
   flag --id type=string default="" usage="Compact specific issue"
   flag --limit type=int default="0" usage="Limit number of candidates (0 = no limit)"
   flag --stats type=bool default="false" usage="Show compaction statistics"

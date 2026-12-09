@@ -220,7 +220,7 @@ func TestCompactTier1_Ineligible(t *testing.T) {
 	}
 }
 
-func TestCompactTier1_ForceSkipsEligibility(t *testing.T) {
+func TestCompactTier1_ForceSkipsAgeCheck(t *testing.T) {
 	cleanup := withGitHash(t, "deadbeef\n")
 	t.Cleanup(cleanup)
 
@@ -247,6 +247,55 @@ func TestCompactTier1_ForceSkipsEligibility(t *testing.T) {
 	}
 	if !updateCalled {
 		t.Fatalf("issue was not compacted with Force set")
+	}
+}
+
+func TestCompactTier1_ForceStillRefuses(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*types.Issue)
+		wantErr string
+	}{
+		{
+			name:    "open issue",
+			mutate:  func(i *types.Issue) { i.Status = types.StatusOpen },
+			wantErr: "issue is not closed (status: open)",
+		},
+		{
+			name:    "already compacted",
+			mutate:  func(i *types.Issue) { i.CompactionLevel = 1 },
+			wantErr: "already compacted at tier 1 or higher",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshotCalled, updateCalled := false, false
+			store := &stubStore{
+				getIssueFn: func(context.Context, string) (*types.Issue, error) {
+					issue := stubIssue()
+					tt.mutate(issue)
+					return issue, nil
+				},
+				snapshotIssueFn: func(context.Context, string, int) error {
+					snapshotCalled = true
+					return nil
+				},
+				updateIssueFn: func(context.Context, string, map[string]interface{}, string) error {
+					updateCalled = true
+					return nil
+				},
+			}
+			summary := &stubSummarizer{summary: "short"}
+			c := &Compactor{store: store, summarizer: summary, config: &Config{Force: true}}
+
+			err := c.CompactTier1(context.Background(), "bd-123")
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("CompactTier1 with Force error = %v, want %q", err, tt.wantErr)
+			}
+			if summary.getCalls() != 0 || snapshotCalled || updateCalled {
+				t.Fatalf("refused issue was touched: summarize=%d snapshot=%v update=%v", summary.getCalls(), snapshotCalled, updateCalled)
+			}
+		})
 	}
 }
 
