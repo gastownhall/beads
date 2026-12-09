@@ -346,7 +346,7 @@ commands:
         ledger: [F-close]
         args: [close, e2e-tclaimnext, '--claim-next', '--json']
         exit: 1
-        words: 'the served batch close cannot carry a next claim, so nothing was closed'
+        words: 'could take externally blocked work; nothing was closed'
   - command: bd codex-hook
     cases:
       - id: codex-hook-session-start
