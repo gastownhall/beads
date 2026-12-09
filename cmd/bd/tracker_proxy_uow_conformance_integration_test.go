@@ -93,7 +93,7 @@ func seedTrackerConformance(t *testing.T, store tracker.Store) {
 func trackerConformanceSetup(store tracker.Store, createWisp func(context.Context, *types.Issue) error, f *trackerconformance.Fixture) trackerconformance.Setup {
 	ref := "https://tracker.test/EXT-1"
 	f.StoreFactory = &proxyTrackerStoreFactory{store: store}
-	f.HTTP.Enqueue(trackerconformance.Response{Body: `[{"id":"EXT-1","identifier":"EXT-1","url":"https://tracker.test/EXT-1","title":"remote","updated_at":"2026-09-03T01:00:00Z","labels":[" bug ","","bug"]},{"id":"EXT-2","identifier":"EXT-2","url":"https://tracker.test/EXT-2","title":"dependent","updated_at":"2026-09-03T01:00:00Z","labels":["feature"]}]`})
+	f.HTTP.Enqueue(trackerconformance.Response{Body: `[{"id":"EXT-1","identifier":"EXT-1","url":"https://tracker.test/EXT-1","title":"remote","updated_at":"2026-09-03T01:00:00Z","labels":[" bug ","","bug"]},{"id":"EXT-2","identifier":"EXT-2","url":"https://tracker.test/EXT-2","title":"dependent","updated_at":"2026-09-03T01:00:00Z","labels":[" feature ","","feature"]}]`})
 	return trackerconformance.Setup{Engine: tracker.NewEngine(&proxyConformanceTracker{client: f.HTTP.Client()}, store, "conformance"), Store: store,
 		Snapshot: func(ctx context.Context) (trackerconformance.Snapshot, error) {
 			return proxyTrackerSnapshot(ctx, store, "test.last_sync")

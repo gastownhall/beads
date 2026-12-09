@@ -332,7 +332,7 @@ func TestUOWStoreApplyIssueUpdateNormalizesLabels(t *testing.T) {
 // TestUOWStorePullCreatePersistsRemoteLabels is the engine-level repro of
 // gastownhall/beads#8696: a pull that imports a labelled issue with no local
 // match creates the bead through uowStore.CreateIssue, which must persist the
-// remote issue's labels exactly as the direct store does. The fake's issue
+// remote issue's labels as a direct-store pull does. The fake's issue
 // use case honors the domain create's label contract (labels come only from
 // params.Labels), so a dropped pass-through fails here rather than passing
 // through the lenient fake.

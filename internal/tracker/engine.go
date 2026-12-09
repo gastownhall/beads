@@ -638,6 +638,14 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			if raw, ok := marshalTrackerMetadata(extIssue.Metadata); ok {
 				conv.Issue.Metadata = raw
 			}
+			// Normalize the labels here, before any backend's create, as each
+			// store's ApplyIssueUpdate does on the update path (bd-p0n1). The
+			// direct store persists issue.Labels as given, blank and padded
+			// entries included, while the proxied store normalizes them, so
+			// without this the same pull stored a different set on each.
+			if len(conv.Issue.Labels) > 0 {
+				conv.Issue.Labels = normalizedStringSlice(conv.Issue.Labels)
+			}
 			if err := e.Store.CreateIssue(ctx, conv.Issue, e.Actor); err != nil {
 				e.warn("Failed to create issue for %s: %v", extIssue.Identifier, err)
 				continue
@@ -646,9 +654,11 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			if pulledIDs != nil {
 				pulledIDs[conv.Issue.ID] = true
 			}
-			// A new row has no stale entry to clear, so only record.
+			// A new row has no stale entry to clear, so only record. Like the
+			// update path's, the hash fingerprints the remote, which holds
+			// the pulled labels, not the normalized set just stored.
 			if conv.Issue.ID != "" {
-				e.recordPushHash(ctx, conv.Issue, ref)
+				e.recordPushHash(ctx, withLabels(conv.Issue, pulledLabels), ref)
 			}
 		}
 	}

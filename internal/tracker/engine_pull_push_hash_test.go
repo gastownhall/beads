@@ -639,3 +639,54 @@ func TestEnginePullWritesRemoteLabelsUnlessOnlyLocalChanged(t *testing.T) {
 		})
 	}
 }
+
+// TestEnginePullCreateNormalizesLabels pins the engine's create chokepoint
+// (bd-p0n1): a pull that imports a new issue hands the store its labels
+// normalized (trimmed, blank-free, deduplicated, sorted), so a store that
+// persists issue.Labels as given, as the direct store does, keeps the set the
+// proxied store keeps. The push hash recorded after the create still
+// fingerprints the labels the remote holds, as the update path's hash does.
+func TestEnginePullCreateNormalizesLabels(t *testing.T) {
+	const ref = "https://test.test/EXT-2"
+	pulled := []string{" feature ", "", "feature", "bug"}
+	f := newPushHashFixture()
+	f.mock.issues = append(f.mock.issues, TrackerIssue{
+		ID: "EXT-2", Identifier: "EXT-2", URL: ref, Title: "new remote",
+		Labels: pulled, UpdatedAt: f.mock.issues[0].UpdatedAt,
+	})
+	f.mock.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			Title: ti.Title, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+			Labels: append([]string(nil), ti.Labels...),
+		}}
+	}}
+	// Raw and order-sensitive on purpose, so the hash of the pulled labels
+	// differs from the hash of the stored ones.
+	f.engine.PushHooks = &PushHooks{
+		ContentEqual: func(l *types.Issue, r *TrackerIssue) bool { return l.Title == r.Title },
+		ContentHash:  func(l *types.Issue) string { return "h:" + l.Title + ":" + strings.Join(l.Labels, "|") },
+	}
+
+	if pull := runSync(t, f.engine, SyncOptions{Pull: true}); pull.PullStats.Created != 1 {
+		t.Fatalf("PullStats = %+v, want one create", pull.PullStats)
+	}
+	var created *types.Issue
+	for _, issue := range f.store.issues {
+		if issue.ExternalRef != nil && *issue.ExternalRef == ref {
+			created = issue
+		}
+	}
+	if created == nil {
+		t.Fatal("pull created no issue for EXT-2")
+	}
+	if got := strings.Join(created.Labels, "|"); got != "bug|feature" {
+		t.Fatalf("store received labels %q, want [bug feature]", created.Labels)
+	}
+	want := f.engine.pushCacheValue(withLabels(created, pulled), ref)
+	if want == f.engine.pushCacheValue(created, ref) {
+		t.Fatal("fixture hash cannot tell the pulled labels from the stored ones")
+	}
+	if got := f.store.localMetadata[f.engine.pushHashKey(created.ID)]; got != want {
+		t.Fatalf("push hash after the create = %q, want %q (the pulled labels)", got, want)
+	}
+}

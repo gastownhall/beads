@@ -130,10 +130,13 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 		}
 		// The dependent issue is the pull's CREATE: it arrived with no local
 		// match, so its labels certify the create path (gastownhall/beads#8696):
-		// every backend must persist a newly imported issue's labels.
+		// every backend must persist a newly imported issue's labels,
+		// normalized as the update path's are (bd-p0n1). Adopters give EXT-2 a
+		// padded, a blank and a duplicate label, so a backend that stores the
+		// raw set fails here as one that drops it does.
 		created := snapshot.Issues[dependent]
 		if len(created.Labels) != 1 || created.Labels[0] != "feature" {
-			t.Fatalf("pull created %s without the remote issue's labels: %+v", dependent, created)
+			t.Fatalf("pull created %s without the remote issue's normalized labels: %+v", dependent, created)
 		}
 		if result.LastSync == "" || snapshot.LastSync != result.LastSync {
 			t.Fatalf("pull last_sync result=%q snapshot=%q", result.LastSync, snapshot.LastSync)
