@@ -117,6 +117,10 @@ func TestNotifyingUOWWrapsEveryMutatingUseCase(t *testing.T) {
 				"already committed — the delete changes no bead, and the journal itself is written " +
 				"at the issueops seam inside the mutation's own transaction, so everything it " +
 				"records is already covered by the use case that made the change",
+			"ProvenanceUseCase": "provenance appends (bd provenance record) bind an issue to an " +
+				"external artifact without changing any bead, the hook vocabulary has no event " +
+				"for them, and the DoltStorage plumbing fires nothing for RecordProvenanceEvent " +
+				"either; its other two operations only read",
 		})
 }
 
