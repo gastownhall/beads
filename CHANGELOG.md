@@ -1694,6 +1694,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer names the local actor, which is not the actor the server
   compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
 
+- **A pull by id, a push-only sync or a state-filtered pull no longer hides
+  remote changes from the next tracker pull (#8699).** Every non-dry-run sync
+  moved `<tracker>.last_sync`, and the next incremental pull fetched from it,
+  so `bd linear pull <id>`, a push, or `--state open` between two full pulls
+  skipped any remote change to other issues made in that gap until it changed
+  again. The fetch now starts from a new clone-local cursor,
+  `<tracker>.last_full_pull`, which only a pull over the whole scope (no ids,
+  state `all`) advances; `last_sync` still moves on every sync for the
+  conflict guard. A store whose first sync is not a full pull fetches
+  everything on its first full pull, so the tracker's existing backlog is
+  imported. Gaps opened before upgrading cannot be recovered: pull the
+  affected issues by id. Fix from #8701 by @beefyhalo.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
