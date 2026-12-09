@@ -240,6 +240,33 @@ Run-Case "AC-1 an absent value becomes just the dir as REG_EXPAND_SZ" {
     Assert-True ((Get-ScratchPathKind -Name "C3") -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) "the value kind is not ExpandString"
 }
 
+# === AC-2: the session PATH and the broadcast ================================
+Run-Case "AC-2 the session PATH ends with the dir exactly once" {
+    $dir = "C:\Tests\Bd"
+    Set-ScratchPathValue -Name "C4" -Raw "C:\u" -Kind String
+    $Script:NoModifyPath = $false
+    Reset-SessionPath
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C4")
+    $count = 0
+    foreach ($entry in $env:Path -split ';') {
+        if ((ConvertTo-ComparablePath -Value $entry) -ceq (ConvertTo-ComparablePath -Value $dir)) { $count++ }
+    }
+    Assert-True ($count -eq 1) ("the dir appears " + $count + " times in the session PATH")
+    Assert-True ($env:Path.EndsWith($dir)) "the session PATH does not end with the dir"
+    Assert-True ($null -eq [Environment]::GetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', 'User')) "BEADS_INSTALL_PATH_REFRESH was left in the user environment"
+}
+
+Run-Case "AC-2 a session PATH that already has the dir is not extended" {
+    $dir = "C:\Tests\Bd"
+    Set-ScratchPathValue -Name "C5" -Raw "C:\u" -Kind String
+    $Script:NoModifyPath = $false
+    $env:Path = "C:\Windows;c:\tests\bd"
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C5")
+    Assert-True ($env:Path -ceq "C:\Windows;c:\tests\bd") "the session PATH changed though the dir was already on it"
+    Assert-True ((Get-ScratchPathRaw -Name "C5") -ceq ("C:\u;" + $dir)) "the registry value did not gain the dir"
+    Assert-True ($null -eq [Environment]::GetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', 'User')) "BEADS_INSTALL_PATH_REFRESH was left in the user environment"
+}
+
 # === The safety net ==========================================================
 Run-Case "the real HKCU\Environment Path value never changed" {
     Assert-True ((Get-RealUserPathRaw) -ceq $Script:SavedUserPathRaw) "the real user PATH value changed during the run"

@@ -204,8 +204,11 @@ function Ensure-DirOnPath {
             return
         }
 
-        # Whether new terminals will find bd: the raw user PATH value, or
-        # the machine PATH.
+        # Two separate checks: whether new terminals will find bd (the raw
+        # user PATH value, or the machine PATH) and whether this session will
+        # ($env:Path, the merged process PATH that the rest of the install
+        # verifies against).
+        $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
         $persisted = Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable('Path', 'User')) -Dir $Dir
         if (-not $persisted) {
             $persisted = Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable('Path', 'Machine')) -Dir $Dir
@@ -224,6 +227,11 @@ function Ensure-DirOnPath {
             }
         }
 
+        # Even when the registry write failed, the session PATH gets the
+        # directory so Verify-Install finds bd right now.
+        if (-not $inSession) {
+            $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
+        }
     } catch {
         # A PATH problem must never fail an install that already succeeded:
         # report what happened and give the command to run by hand.
