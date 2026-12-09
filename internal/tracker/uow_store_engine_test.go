@@ -373,3 +373,56 @@ func TestUOWStorePullCreatePersistsRemoteLabels(t *testing.T) {
 		t.Fatalf("created issue labels = %v, want [repro-label] (gastownhall/beads#8696)", got.Labels)
 	}
 }
+
+// TestUOWStoreCreateIssuePassesNormalizedLabels pins the create path to the
+// label contract ApplyIssueUpdate already carries: the domain create receives
+// Labels normalized (trim, drop blanks, dedupe, sort), a blank entry cannot
+// fail the create (LabelSQLRepository.Insert refuses ""), and the caller's
+// issue.Labels slice is left untouched.
+func TestUOWStoreCreateIssuePassesNormalizedLabels(t *testing.T) {
+	labelsEqual := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "normalize", labels: []string{" z ", " bug ", "", "bug", "z"}, want: []string{"bug", "z"}},
+		{name: "single", labels: []string{"repro-label"}, want: []string{"repro-label"}},
+		{name: "none", labels: nil, want: nil},
+		{name: "all_blank", labels: []string{"", "  "}, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &engineUOWState{issues: map[string]*types.Issue{}, configs: map[string]string{"issue_prefix": "bd"}}
+			st := NewUOWStore(&engineUOWProvider{state: state})
+			issue := &types.Issue{ID: "bd-new", Title: "new", Labels: tc.labels}
+			before := append([]string(nil), tc.labels...)
+
+			if err := st.CreateIssue(context.Background(), issue, "test"); err != nil {
+				t.Fatalf("create with labels %v: %v", tc.labels, err)
+			}
+			if len(state.createParams) != 1 {
+				t.Fatalf("domain create calls = %d, want 1", len(state.createParams))
+			}
+			if got := state.createParams[0].Labels; !labelsEqual(got, tc.want) {
+				t.Fatalf("params.Labels = %v, want %v", got, tc.want)
+			}
+			stored := state.issues["bd-new"]
+			if stored == nil || !labelsEqual(stored.Labels, tc.want) {
+				t.Fatalf("stored labels = %v, want %v", stored, tc.want)
+			}
+			if !labelsEqual(issue.Labels, before) {
+				t.Fatalf("caller's issue.Labels mutated: got %v, want %v", issue.Labels, before)
+			}
+		})
+	}
+}
