@@ -32,6 +32,7 @@ go_library(
 go_test(
     name = "proxiedopen_test",
     srcs = [
+        "foreign_proxy_port_test.go",
         "open_test.go",
         "paths_test.go",
     ],
@@ -40,7 +41,9 @@ go_test(
         "//internal/configfile",
         "//internal/doltserver",
         "//internal/storage/dbproxy/proxy",
+        "//internal/storage/dbproxy/server",
         "@com_github_dolthub_dolt_go//libraries/doltcore/servercfg",
+        "@com_github_go_sql_driver_mysql//:mysql",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],
