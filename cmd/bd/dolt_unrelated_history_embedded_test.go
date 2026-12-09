@@ -315,3 +315,26 @@ func TestEmbeddedUnrelatedHistoryMergeRefusedOnPush(t *testing.T) {
 		t.Fatalf("push --force left the remote unchanged")
 	}
 }
+
+// AC-6: once such a merge is on the remote, the squasher's pull refuses it.
+func TestEmbeddedUnrelatedHistoryMergeRefusedOnPull(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhremote")
+	merge := mergeUnrelatedLikeAnOlderBd(t, f)
+	if stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "push", "--force"); err != nil {
+		t.Fatalf("push --force: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+
+	before := readDoltState(t, f.dirA, f.prefix)
+	stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirA, "pull")
+	if err == nil {
+		t.Fatalf("squasher pulled a remote holding an unrelated merge\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if !strings.Contains(stderr, merge[:12]) {
+		t.Errorf("pull refusal does not name merge %s\nstderr:\n%s", merge[:12], stderr)
+	}
+	if after := readDoltState(t, f.dirA, f.prefix); after != before {
+		t.Fatalf("refused pull changed the squasher:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
