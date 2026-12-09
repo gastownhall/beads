@@ -282,8 +282,13 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 			e.warn("Failed to update last_sync: %v", err)
 		}
 		// Only an unfiltered pull saw the whole window ("all" filters nothing).
+		// A store whose first sync is not a full pull records noFullPull, so
+		// its first full pull fetches everything instead of starting from
+		// the last_sync this sync just wrote.
 		if opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all") {
 			fullPull = lastSync
+		} else if fullPull == "" {
+			fullPull = noFullPull
 		}
 		if fullPull != "" {
 			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", fullPull); err != nil {
@@ -373,6 +378,10 @@ func (e *Engine) DetectConflicts(ctx context.Context) ([]Conflict, error) {
 	return conflicts, nil
 }
 
+// noFullPull is the last_full_pull value of a store that has synced but never
+// run a full pull: the next pull fetches with no Since.
+const noFullPull = "none"
+
 // fullPullCursor falls back to last_sync, for a database that predates it.
 func (e *Engine) fullPullCursor(ctx context.Context) string {
 	prefix := e.Tracker.ConfigPrefix()
@@ -407,7 +416,7 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			lastSync = &t
 		}
 	}
-	if since := e.fullPullCursor(ctx); since != "" {
+	if since := e.fullPullCursor(ctx); since != "" && since != noFullPull {
 		if t, err := parseSyncTime(since); err == nil {
 			fetchSince := t.Add(-pullFetchOverlap)
 			fetchOpts.Since = &fetchSince

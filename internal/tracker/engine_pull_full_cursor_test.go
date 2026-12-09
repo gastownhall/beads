@@ -244,3 +244,61 @@ func TestEnginePullFetchesSinceLastFullPullAfterAnyNonFullSync(t *testing.T) {
 		})
 	}
 }
+
+// createRecordingStore is an overlapStore that accepts the issues a pull
+// creates outside a transaction.
+type createRecordingStore struct {
+	*overlapStore
+	created []*types.Issue
+}
+
+func (s *createRecordingStore) CreateIssue(_ context.Context, issue *types.Issue, _ string) error {
+	s.created = append(s.created, issue)
+	return nil
+}
+
+// TestEnginePullFullFetchWhenNoFullPullYet pins that a store whose first
+// sync is not a full pull still imports the tracker's existing backlog: the
+// first full pull fetches with no Since, then both cursors match.
+func TestEnginePullFullFetchWhenNoFullPullYet(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		opts SyncOptions
+	}{
+		{name: "push_only", opts: SyncOptions{Push: true}},
+		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
+		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := &createRecordingStore{overlapStore: newOverlapStore(nil)}
+			delete(store.localMetadata, "test.last_sync")
+			mock, since := newOverlapTracker(TrackerIssue{
+				ID:         "ext-old",
+				Identifier: "EXT-OLD",
+				Title:      "in the tracker before bd ever synced",
+				Priority:   2,
+				UpdatedAt:  overlapLastSync,
+			})
+			engine := NewEngine(stateFilteredTracker(mock), store, "sync")
+
+			if _, err := engine.Sync(ctx, test.opts); err != nil {
+				t.Fatalf("first Sync: %v", err)
+			}
+			result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+			if err != nil {
+				t.Fatalf("full Sync: %v", err)
+			}
+			if *since != nil {
+				t.Fatalf("FetchOptions.Since = %s, want nil: no full pull has run yet", (*since).Format(time.RFC3339))
+			}
+			if result.PullStats.Created != 1 || len(store.created) != 1 {
+				t.Fatalf("PullStats = %+v (%d stored), want the pre-existing tracker issue created", result.PullStats, len(store.created))
+			}
+			lastSync := store.localMetadata["test.last_sync"]
+			if got := store.localMetadata["test.last_full_pull"]; got != lastSync {
+				t.Fatalf("last_full_pull = %q after the full pull, want last_sync %q", got, lastSync)
+			}
+		})
+	}
+}
