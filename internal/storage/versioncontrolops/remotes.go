@@ -159,6 +159,12 @@ func PullWithStrategy(ctx context.Context, db DBConn, remote, branch, user, stra
 		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
 	}
 	trackingRef := remote + "/" + branch
+	// GH#8733: refuse before DOLT_MERGE when the two sides share no data
+	// history (a squashed/re-created remote against a stale clone). Runs on
+	// the same single session the merge will; fails open on any query error.
+	if err := CheckIncoming(ctx, db, branch, trackingRef); err != nil {
+		return err
+	}
 	if err := MergeAndSettleWithStrategy(ctx, db, trackingRef, strategy); err != nil {
 		return fmt.Errorf("merge %s: %w", trackingRef, err)
 	}

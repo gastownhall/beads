@@ -5487,6 +5487,12 @@ func (s *DoltStore) mergeTrackingRefAfterCLIFetch(ctx context.Context, ref strin
 	if err := s.pinStoreBranch(ctx, conn); err != nil {
 		return fmt.Errorf("merge %s: %w", ref, err)
 	}
+	// GH#8733: refuse before DOLT_MERGE when the two sides share no data
+	// history (a squashed/re-created remote against a stale clone). Runs on
+	// the pinned session the merge will use; fails open on any query error.
+	if err := versioncontrolops.CheckIncoming(ctx, conn, s.branch, ref); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, "SET @@dolt_force_transaction_commit = 1"); err != nil {
 		return fmt.Errorf("merge %s: set dolt_force_transaction_commit: %w", ref, err)
 	}
@@ -6101,6 +6107,14 @@ func (s *DoltStore) fetchAndMergeTrackingRefInTx(ctx context.Context, tx *sql.Tx
 		return pullReport{}, nil, fmt.Errorf("fetch from %s/%s: %w", remote, s.branch, err)
 	}
 	trackingRef := remote + "/" + s.branch
+	// GH#8733: refuse before DOLT_MERGE when the two sides share no data
+	// history (a squashed/re-created remote against a stale clone). Runs in
+	// the same tx as the merge would; a refusal returns as fetchErr so the
+	// caller rolls the transaction back, nothing merged. Fails open on any
+	// query error.
+	if err := versioncontrolops.CheckIncoming(ctx, tx, s.branch, trackingRef); err != nil {
+		return pullReport{}, nil, err
+	}
 	// DOLT_MERGE's row is the engine's only in-band account of what the pull
 	// did: it succeeds whether it merged or was already up to date. Capturing
 	// it is the difference between a caller that knows nothing arrived and one
