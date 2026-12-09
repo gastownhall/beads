@@ -35,6 +35,38 @@ function Write-Warning {
     $Script:CapturedWarnings.Add($Message)
 }
 
+# Install-FromRelease's network calls, shadowed so the release flow runs
+# offline against local fixture files (the offline AC-5 case).
+$Script:FakeZipPath = $null
+$Script:FakeChecksumsPath = $null
+$Script:FakeAssetName = ""
+
+function Invoke-RestMethod {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [hashtable]$Headers
+    )
+    return [pscustomobject]@{
+        tag_name = "v1.2.3"
+        assets = @(
+            [pscustomobject]@{ name = "checksums.txt"; browser_download_url = "file:///checksums-fixture" }
+            [pscustomobject]@{ name = $Script:FakeAssetName; browser_download_url = "file:///zip-fixture" }
+        )
+    }
+}
+
+function Invoke-WebRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+    if ($Uri -eq "file:///zip-fixture") {
+        [void][System.IO.File]::Copy($Script:FakeZipPath, $OutFile, $true)
+    } else {
+        [void][System.IO.File]::Copy($Script:FakeChecksumsPath, $OutFile, $true)
+    }
+}
+
 # === The case machinery =====================================================
 $Script:CasesRun = 0
 $Script:Failures = New-Object System.Collections.Generic.List[string]
@@ -175,6 +207,7 @@ function Get-RealUserPathKind {
 # scope, where the shadows above see their calls.
 $repoRoot = (Get-Item (Join-Path $PSScriptRoot "..\..")).FullName
 $Script:InstallPs1 = Join-Path $repoRoot "install.ps1"
+$Script:FromReleaseMunged = $false
 
 $Script:SavedPath = $env:Path
 $Script:SavedLocalAppData = $env:LOCALAPPDATA
@@ -195,6 +228,14 @@ if ($null -eq $defs -or $defs.Count -eq 0) {
 }
 foreach ($def in $defs) {
     $text = $def.Extent.Text
+    if ($def.Name -eq "Install-FromRelease") {
+        if (-not $text.Contains('Ensure-DirOnPath -Dir $installDir')) {
+            [Console]::Error.WriteLine("FAIL: Install-FromRelease does not call Ensure-DirOnPath -Dir `$installDir; the scratch redirect cannot be applied")
+            exit 1
+        }
+        $text = $text.Replace('Ensure-DirOnPath -Dir $installDir', 'Ensure-DirOnPath -Dir $installDir -SubKey "' + $Script:ScratchRoot + '\OfflineRelease"')
+        $Script:FromReleaseMunged = $true
+    }
     # Dot-source the definition text so every function lands in this script's
     # scope, where the shadows above see their calls.
     . ([System.Management.Automation.ScriptBlock]::Create($text))
@@ -323,6 +364,96 @@ Run-Case "AC-4 the opt-out changes nothing and prints the command" {
     Invoke-Expression $command
     Assert-True ((Get-ScratchPathRaw -Name "C8run") -ceq ('C:\keep\this;%OTHER%\sys;' + $dir)) ("the scratch copy did not gain the dir as its last entry: " + (Get-ScratchPathRaw -Name "C8run"))
     Assert-True ((Get-ScratchPathKind -Name "C8run") -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) "the scratch copy kind changed"
+}
+
+# === AC-5: a PATH step that cannot succeed never fails the install ==========
+Run-Case "AC-5 a non-string Path value never blocks the install" {
+    $dir = "C:\Tests\Bd"
+    $key = Open-ScratchKey -Name "C9" -Writable $true
+    try {
+        [void]$key.SetValue('Path', 42, [Microsoft.Win32.RegistryValueKind]::DWord)
+    } finally {
+        [void]$key.Close()
+    }
+    $Script:NoModifyPath = $false
+    Reset-SessionPath
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C9")
+    Assert-True ((Get-ScratchPathRaw -Name "C9") -eq 42) "the stored value changed"
+    Assert-True ((Get-ScratchPathKind -Name "C9") -eq [Microsoft.Win32.RegistryValueKind]::DWord) "the stored kind changed"
+    $output = ((@($Script:CapturedLines) + @($Script:CapturedWarnings)) -join "`n")
+    Assert-True ($output.Contains("refusing to overwrite")) ("no reason in the warnings: " + $output)
+    Assert-True ($output.Contains("Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString")) "no manual command was printed"
+    Assert-True ($env:Path.EndsWith(";" + $dir)) "the session PATH did not get the dir"
+}
+
+Run-Case "AC-5 a failing registry write never blocks the install" {
+    $dir = "C:\Tests\Bd"
+    # A key name component beyond the registry's 255-character limit: opening
+    # (and so writing) it throws, which is what the installer sees when the
+    # write cannot happen at all.
+    $badSubKey = $Script:ScratchRoot + "\" + ("X" * 300)
+    $Script:NoModifyPath = $false
+    Reset-SessionPath
+    Ensure-DirOnPath -Dir $dir -SubKey $badSubKey
+    $output = ((@($Script:CapturedLines) + @($Script:CapturedWarnings)) -join "`n")
+    Assert-True ($output.Contains("Could not add $dir to your user PATH")) ("no warning for the failing write: " + $output)
+    Assert-True ($output.Contains("Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString")) "no manual command was printed"
+    Assert-True ($env:Path.EndsWith(";" + $dir)) "the session PATH did not get the dir"
+}
+
+Run-Case "AC-5 a directory with ';' is added nowhere" {
+    $bad = "C:\two;entries"
+    Set-ScratchPathValue -Name "C11" -Raw "C:\u" -Kind String
+    $Script:NoModifyPath = $false
+    Reset-SessionPath
+    $before = $env:Path
+    Ensure-DirOnPath -Dir $bad -SubKey ($Script:ScratchRoot + "\C11")
+    Assert-True ((Get-ScratchPathRaw -Name "C11") -ceq "C:\u") "the registry value changed"
+    Assert-True ($env:Path -ceq $before) "the session PATH gained the ';' directory"
+    $output = ((@($Script:CapturedLines) + @($Script:CapturedWarnings)) -join "`n")
+    Assert-True ($output.Contains("not a single directory")) "no reason in the warnings"
+    Assert-True ($output.Contains("Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString")) "no manual command was printed"
+}
+
+Run-Case "AC-5 a full release install survives a failing PATH write" {
+    $Script:NoModifyPath = $false
+    Assert-True ($Script:FromReleaseMunged) "Install-FromRelease's PATH step was not redirected to the scratch key"
+
+    # The PATH step will refuse to write: a DWORD where Path should be.
+    $key = Open-ScratchKey -Name "OfflineRelease" -Writable $true
+    try {
+        [void]$key.SetValue('Path', 42, [Microsoft.Win32.RegistryValueKind]::DWord)
+    } finally {
+        [void]$key.Close()
+    }
+
+    # The release fixture: a local zip holding a bd.exe, with the checksums
+    # line that names it.
+    $fixtureDir = Join-Path $Script:ScratchDir "zip"
+    New-Item -ItemType Directory -Path $fixtureDir | Out-Null
+    Set-Content -Path (Join-Path $fixtureDir "bd.exe") -Value "offline fixture"
+    $zipPath = Join-Path $Script:ScratchDir "fixture.zip"
+    Compress-Archive -Path (Join-Path $fixtureDir "bd.exe") -DestinationPath $zipPath
+    $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Script:FakeAssetName = "beads_1.2.3_windows_" + (Get-WindowsArch) + ".zip"
+    $checksumsPath = Join-Path $Script:ScratchDir "checksums.txt"
+    Set-Content -Path $checksumsPath -Value ($zipHash + " " + $Script:FakeAssetName)
+    $Script:FakeZipPath = $zipPath
+    $Script:FakeChecksumsPath = $checksumsPath
+
+    $env:LOCALAPPDATA = Join-Path $Script:ScratchDir "localappdata"
+    $installDir = Join-Path $env:LOCALAPPDATA "Programs\bd"
+    Reset-SessionPath
+
+    $result = Install-FromRelease
+    Assert-True ($result) "Install-FromRelease returned false: the PATH step failed the install"
+    Assert-True ((Get-ScratchPathRaw -Name "OfflineRelease") -eq 42) "the scratch Path value changed"
+    Assert-True ((Get-ScratchPathKind -Name "OfflineRelease") -eq [Microsoft.Win32.RegistryValueKind]::DWord) "the scratch Path kind changed"
+    Assert-True (Test-Path (Join-Path $installDir "bd.exe")) "bd.exe was not installed"
+    Assert-True ($env:Path.EndsWith(";" + $installDir)) "the session PATH did not get the install dir"
+    $output = ((@($Script:CapturedLines) + @($Script:CapturedWarnings)) -join "`n")
+    Assert-True ($output.Contains("refusing to overwrite")) "no reason in the warnings"
+    Assert-True ($output.Contains("Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString")) "no manual command was printed"
 }
 
 # === The safety net ==========================================================
