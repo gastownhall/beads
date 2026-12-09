@@ -293,6 +293,38 @@ Run-Case "AC-3 a prefix-only or relative entry does not count as present" {
     Assert-True ($env:Path.EndsWith(";" + $dir)) "the session PATH did not get the dir"
 }
 
+# === AC-4: the opt-out ========================================================
+Run-Case "AC-4 the opt-out changes nothing and prints the command" {
+    $dir = "C:\Tests\Bd'd"
+    $raw = 'C:\keep\this;%OTHER%\sys;'
+    Set-ScratchPathValue -Name "C8" -Raw $raw -Kind ExpandString
+    $Script:NoModifyPath = $true
+    Reset-SessionPath
+    $beforePath = $env:Path
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C8")
+    Assert-True ((Get-ScratchPathRaw -Name "C8") -ceq $raw) "the registry value changed under the opt-out"
+    Assert-True ((Get-ScratchPathKind -Name "C8") -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) "the value kind changed under the opt-out"
+    Assert-True ($env:Path -ceq $beforePath) "the session PATH changed under the opt-out"
+    $output = ((@($Script:CapturedLines) + @($Script:CapturedWarnings)) -join "`n")
+    Assert-True ($output.Contains($dir)) "the output does not name the directory"
+    Assert-True ($output.Contains("Bd''d")) "the directory is not single-quoted with ' doubled"
+    Assert-True ($output.Contains("Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString")) "the output does not print the Set-ItemProperty command"
+    Assert-True (-not ($output -match '(?i)setx\s+PATH')) "the output mentions the setx advice"
+
+    # The printed command, run against a scratch copy of the value, keeps
+    # every existing entry's text (including %VAR%) and adds the dir last.
+    $command = $null
+    foreach ($line in $Script:CapturedLines) {
+        if ($line.TrimStart().StartsWith("Set-ItemProperty -Path HKCU:\Environment")) { $command = $line.Trim() }
+    }
+    Assert-True ($null -ne $command) "no Set-ItemProperty line was captured"
+    Set-ScratchPathValue -Name "C8run" -Raw $raw -Kind ExpandString
+    $command = $command.Replace("HKCU:\Environment", ("HKCU:\" + $Script:ScratchRoot + "\C8run"))
+    Invoke-Expression $command
+    Assert-True ((Get-ScratchPathRaw -Name "C8run") -ceq ('C:\keep\this;%OTHER%\sys;' + $dir)) ("the scratch copy did not gain the dir as its last entry: " + (Get-ScratchPathRaw -Name "C8run"))
+    Assert-True ((Get-ScratchPathKind -Name "C8run") -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) "the scratch copy kind changed"
+}
+
 # === The safety net ==========================================================
 Run-Case "the real HKCU\Environment Path value never changed" {
     Assert-True ((Get-RealUserPathRaw) -ceq $Script:SavedUserPathRaw) "the real user PATH value changed during the run"

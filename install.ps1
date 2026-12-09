@@ -7,6 +7,10 @@ $ErrorActionPreference = "Stop"
 
 $Script:SkipGoInstall = $env:BEADS_INSTALL_SKIP_GOINSTALL -eq "1"
 $Script:SourceOverride = $env:BEADS_INSTALL_SOURCE
+# BEADS_INSTALL_NO_MODIFY_PATH=1 keeps the installer from touching PATH at
+# all: it then only prints the command to run by hand (Ensure-DirOnPath).
+$Script:NoModifyPath = $env:BEADS_INSTALL_NO_MODIFY_PATH -eq "1"
+
 function Write-Info($Message)    { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success($Message) { Write-Host "==> $Message" -ForegroundColor Green }
 function Write-WarningMsg($Message) { Write-Warning $Message }
@@ -212,6 +216,17 @@ function Ensure-DirOnPath {
         $persisted = Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable('Path', 'User')) -Dir $Dir
         if (-not $persisted) {
             $persisted = Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable('Path', 'Machine')) -Dir $Dir
+        }
+
+        if ($Script:NoModifyPath) {
+            # Opted out: change neither the registry nor the session PATH.
+            if (-not $persisted) {
+                Write-WarningMsg "$Dir is not on your PATH yet."
+                Write-ManualPathCommand -Dir $Dir
+            } elseif (-not $inSession) {
+                Write-Info "$Dir is on your PATH for new terminals; open a new terminal to use it in this shell."
+            }
+            return
         }
 
         if (-not $persisted) {
