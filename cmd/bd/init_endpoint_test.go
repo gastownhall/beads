@@ -537,9 +537,12 @@ func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
 // fill bd init's store open makes (GH#8686), at the unit level: the port
 // that keys the credentials-file lookup is the one dolt.New dials after its
 // port rule (dolt.ResolveServerPort), so a port the legacy BEADS_DOLT_PORT
-// replaces must not key it and a caller-explicit port must. Every row also
-// pins the port fields the rule could have disturbed: the fill resolves its
-// port on a copy, so the config New receives is unchanged.
+// replaces must not key it and a caller-explicit port must; embedded init
+// reads no server credentials; a config whose port is still unresolved
+// (auto-start allocates one) presents no password; and BEADS_DOLT_PASSWORD
+// outranks the file. Every row also pins the port fields the rule could have
+// disturbed: the fill resolves its port on a copy, so the config New
+// receives is unchanged.
 func TestInitStoreServerPassword(t *testing.T) {
 	const legacy, explicit = 13307, 14444
 	endpointCredentialsEnv(t, []string{"127.0.0.1"}, legacy, explicit)
@@ -559,6 +562,7 @@ func TestInitStoreServerPassword(t *testing.T) {
 			source: doltserver.PortSourceCallerExplicit, legacyPort: explicit, want: fmt.Sprintf("127.0.0.1-%d", legacy)},
 		{name: "embedded init reads no server credentials", port: legacy,
 			source: doltserver.PortSourceCallerExplicit, want: ""},
+		{name: "no port resolved yet", serverMode: true, resolved: true, want: ""},
 		{name: "env password outranks the file", serverMode: true, port: legacy,
 			source: doltserver.PortSourceCallerExplicit, envPassword: "env-pw", want: "env-pw"},
 	} {
