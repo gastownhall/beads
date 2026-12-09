@@ -565,6 +565,167 @@ func TestInitBootstrapHealRecoversInterruptedInitFromANewProcess(t *testing.T) {
 	assertConvergedFreshInit(run2Ctx, t, store.db)
 }
 
+// TestInitBootstrapHealRefusesClaimedAndForeignDatabases is #8681 AC-5: every
+// way a database stops being a disposable unclaimed bootstrap must keep
+// today's refusal, with the working set and dolt_log head untouched (no
+// DOLT_RESET, no DOLT_CLEAN). Each variant interrupts an init at migration 49
+// — deep enough that the marker tables exist — injects the claim, and re-runs
+// init with authority.
+func TestInitBootstrapHealRefusesClaimedAndForeignDatabases(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	variants := []struct {
+		name  string
+		claim func(t *testing.T, root *sql.DB, dbName string)
+	}{
+		{
+			name: "project identity marker",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, "INSERT INTO metadata (`key`, value) VALUES ('_project_id', 'claimed-project')")
+			},
+		},
+		{
+			name: "issue prefix marker",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, "INSERT INTO config (`key`, value) VALUES ('issue_prefix', 'gh')")
+			},
+		},
+		{
+			name: "an issue row",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) "+
+					"VALUES ('claimed-1', 'someone data', '', '', '', '')")
+			},
+		},
+		{
+			name: "a wisp row",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, "INSERT INTO wisps (id, title) VALUES ('claimed-w1', 'someone data')")
+			},
+		},
+		{
+			name: "a configured remote",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, fmt.Sprintf("CALL DOLT_REMOTE('add', 'origin', '%s')", t.TempDir()))
+			},
+		},
+		{
+			name: "a dirty table no pending migration touches",
+			claim: func(t *testing.T, root *sql.DB, dbName string) {
+				mustExec(t, root, dbName, "CREATE TABLE operator_notes (id INT PRIMARY KEY, note TEXT)")
+				mustExec(t, root, dbName, "INSERT INTO operator_notes VALUES (1, 'not bd work')")
+			},
+		},
+	}
+
+	for _, tt := range variants {
+		t.Run(tt.name, func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			root := openTestServerRootConn(t)
+			ctx := context.Background()
+			if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+				t.Fatalf("pre-create database: %v", err)
+			}
+
+			// Run 1: interrupt an init deep in the series so the marker
+			// tables exist, leaving 0049-era debris on `issues`.
+			interruptCtx, interrupt := context.WithCancel(context.Background())
+			fired := false
+			restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+				if version != 49 || fired {
+					return nil
+				}
+				fired = true
+				if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN bd_claimed_debris INT"); err != nil {
+					return fmt.Errorf("injecting mid-step debris: %w", err)
+				}
+				interrupt()
+				return fmt.Errorf("test-injected process death: lost connection to MySQL server during query")
+			})
+			t.Cleanup(restore)
+
+			run1, err := New(interruptCtx, initAuthorityConfig(t.TempDir(), dbName))
+			if run1 != nil {
+				run1.Close()
+			}
+			if err == nil || !fired {
+				t.Fatalf("the interrupted first init must fail after injecting debris (err=%v, fired=%v)", err, fired)
+			}
+			restore()
+
+			tt.claim(t, root, dbName)
+
+			headBefore := doltLogHead(ctx, t, root, dbName)
+			debrisBefore := dirtyTableNamesOnServer(ctx, t, root, dbName)
+
+			resets := 0
+			restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+			t.Cleanup(restoreResets)
+
+			run2Ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			store, err := New(run2Ctx, initAuthorityConfig(t.TempDir(), dbName))
+			if store != nil {
+				store.Close()
+			}
+			if err == nil {
+				t.Fatal("New must refuse a database that stopped being an unclaimed bootstrap")
+			}
+			if !schema.IsRemoteMigrateGateError(err) && !strings.Contains(err.Error(), "dirty tables") {
+				t.Fatalf("New error = %v, want today's refusal (#5920 gate for claimed databases, #4566 guard for foreign debris)", err)
+			}
+			if resets != 0 {
+				t.Fatalf("bootstrap resets = %d, want none: the working set is not init's to discard", resets)
+			}
+			debrisAfter := dirtyTableNamesOnServer(ctx, t, root, dbName)
+			if len(debrisAfter) == 0 {
+				t.Fatalf("debris %v disappeared; the working set must be untouched", debrisBefore)
+			}
+			foundIssues := false
+			for _, table := range debrisAfter {
+				if table == "issues" {
+					foundIssues = true
+				}
+			}
+			if !foundIssues {
+				t.Fatalf("debris after refusal = %v, want `issues` still dirty", debrisAfter)
+			}
+			if headAfter := doltLogHead(ctx, t, root, dbName); headAfter != headBefore {
+				t.Fatalf("dolt_log head moved %q -> %q; a refused open must not commit", headBefore, headAfter)
+			}
+		})
+	}
+}
+
+// mustExec runs one statement on the named database through the root conn.
+func mustExec(t *testing.T, root *sql.DB, dbName, query string) {
+	t.Helper()
+	if _, err := root.ExecContext(context.Background(), "USE `"+dbName+"`"); err != nil {
+		t.Fatalf("USE %s: %v", dbName, err)
+	}
+	if _, err := root.ExecContext(context.Background(), query); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// doltLogHead returns the current HEAD commit hash of the named database.
+func doltLogHead(ctx context.Context, t *testing.T, root *sql.DB, dbName string) string {
+	t.Helper()
+	if _, err := root.ExecContext(ctx, "USE `"+dbName+"`"); err != nil {
+		t.Fatalf("USE %s: %v", dbName, err)
+	}
+	var head string
+	if err := root.QueryRowContext(ctx,
+		"SELECT commit_hash FROM dolt_log ORDER BY date DESC LIMIT 1",
+	).Scan(&head); err != nil {
+		t.Fatalf("read dolt_log head: %v", err)
+	}
+	return head
+}
+
 // TestInitBootstrapHealCleansUntrackedNewTableDebris is the new-table edge of
 // the reset, and the brief's decision probe for whether DOLT_CLEAN is needed:
 // a dying step may leave a table it CREATEd uncommitted, which
