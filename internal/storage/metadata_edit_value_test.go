@@ -84,3 +84,67 @@ func TestApplyMetadataEditsTypesScalars(t *testing.T) {
 		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
 	}
 }
+
+// TestMetadataEditValueShaShapedNoExponentCorruption is the minimal repro from
+// PR #8716: a git-SHA-shaped token such as "7432e70" scans as a float and is
+// valid JSON exponent syntax, so the number path stores it bare and the
+// float64 round-trip on every read silently rewrites the identifier
+// (7432e70 comes back as 7.432e+73).
+func TestMetadataEditValueShaShapedNoExponentCorruption(t *testing.T) {
+	t.Parallel()
+
+	got := string(MetadataEditValue("7432e70"))
+	var v any
+	if err := json.Unmarshal([]byte(got), &v); err != nil {
+		t.Fatalf("unmarshal %s: %v", got, err)
+	}
+	if _, isFloat := v.(float64); isFloat {
+		t.Errorf("MetadataEditValue(\"7432e70\") = %s decoded to a float64, want a string", got)
+	}
+	if v != "7432e70" {
+		t.Errorf("MetadataEditValue(\"7432e70\") = %s, want the string \"7432e70\"", got)
+	}
+
+	merged, err := ApplyMetadataEdits(nil, []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(merged, &meta); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if meta["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string \"7432e70\"", meta["merged_sha"], merged)
+	}
+
+	// A digits-only SHA fragment keeps the v1.2.2 bare-number typing, so a
+	// future string-always change (GH#4146) has to flip it deliberately.
+	if num := string(MetadataEditValue("9621778")); num != "9621778" {
+		t.Errorf("MetadataEditValue(\"9621778\") = %s, want the bare number 9621778", num)
+	}
+}
+
+// TestApplyMetadataEditsKeepsHexIdentifierString: the merged blob every writer
+// persists must carry a SHA-shaped set value as a string while pre-existing
+// keys survive.
+func TestApplyMetadataEditsKeepsHexIdentifierString(t *testing.T) {
+	t.Parallel()
+	merged, err := ApplyMetadataEdits(
+		json.RawMessage(`{"existing":"yes"}`),
+		[]string{"merged_sha=7432e70"},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if got["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string \"7432e70\"", got["merged_sha"], merged)
+	}
+	if got["existing"] != "yes" {
+		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
+	}
+}

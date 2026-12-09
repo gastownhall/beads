@@ -318,13 +318,20 @@ func ApplyMetadataEdits(existing json.RawMessage, setFlags, unsetFlags []string)
 // emitted as that literal (so 5 -> 5, 1e3 -> 1e3, while 05, +5 and NaN stay
 // strings because they are not valid JSON), and everything else is a string.
 //
-// This is the shipped v1.2.2 CLI contract (v1.2.2's cmd/bd/update.go toJSONValue,
-// copied body-for-body so the parity claim stays checkable). GH#4146 asked for
-// string-always so that map[string]string Go consumers keep numeric-looking ids
-// and versions like "1e3" intact; that briefly landed here and silently changed
-// the CLI contract, so it is served instead by the explicitly typed routes —
-// `--metadata` / `--metadata-json` (MergeMetadataJSON) on the CLI and the typed
-// set map on the HTTP/Go path (issueops.applyTypedMetadataEdits).
+// One deliberate carve-out from that v1.2.2 inference: a hex-only token of at
+// least 7 characters carrying an e/E — the shape of a git object name colliding
+// with JSON exponent syntax, like 7432e70 or 0e12345 — stays a string, because
+// the bare number corrupts through the float64 round-trip on every read
+// (7432e70 comes back as 7.432e+73). See isHexIdentifierSpelling.
+//
+// This is otherwise the shipped v1.2.2 CLI contract (v1.2.2's cmd/bd/update.go
+// toJSONValue, copied body-for-body so the parity claim stays checkable).
+// GH#4146 asked for string-always so that map[string]string Go consumers keep
+// numeric-looking ids and versions like "1e3" intact; that briefly landed here
+// and silently changed the CLI contract, so it is served instead by the
+// explicitly typed routes — `--metadata '{"key":"value"}'` (MergeMetadataJSON)
+// on the CLI and the typed set map on the HTTP/Go path
+// (issueops.applyTypedMetadataEdits).
 func MetadataEditValue(s string) json.RawMessage {
 	if s == "null" {
 		return json.RawMessage("null")
@@ -333,12 +340,40 @@ func MetadataEditValue(s string) json.RawMessage {
 		return json.RawMessage(s)
 	}
 	// Numbers (integer or float), but only when the spelling is also valid JSON
-	// on its own — that rejects NaN, Inf, "+5" and leading-zero forms.
+	// on its own — that rejects NaN, Inf, "+5" and leading-zero forms — and not
+	// a hex identifier spelling, which must stay a recoverable string.
 	if _, err := fmt.Sscanf(s, "%f", new(float64)); err == nil {
-		if json.Valid([]byte(s)) {
+		if json.Valid([]byte(s)) && !isHexIdentifierSpelling(s) {
 			return json.RawMessage(s)
 		}
 	}
 	b, _ := json.Marshal(s)
 	return json.RawMessage(b)
+}
+
+// minHexIdentifierLen is git's default abbreviated object-name length: git
+// does not abbreviate a SHA below 7 characters unless asked.
+const minHexIdentifierLen = 7
+
+// isHexIdentifierSpelling reports whether s is shaped like an abbreviated hex
+// identifier whose spelling also scans as a JSON exponent number: at least
+// minHexIdentifierLen characters, every byte a hex digit, and at least one
+// e/E as the exponent marker. 7432e70 and 0e12345 qualify; 9621778 (no
+// marker), 1e3 and 12e34 (too short), and -7432e70, 7432e-70, 1.5e10 and
+// 1234e+5 (not hex-only) do not.
+func isHexIdentifierSpelling(s string) bool {
+	if len(s) < minHexIdentifierLen {
+		return false
+	}
+	hasMarker := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == 'e' || c == 'E':
+			hasMarker = true
+		case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return hasMarker
 }

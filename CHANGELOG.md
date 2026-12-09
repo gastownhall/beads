@@ -6772,6 +6772,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for it, so upgrade every bd that shares the workspace, or run `bd dolt stop`
   before going back to an older one.
 
+### Fixed
+
+- **SHA-shaped `--set-metadata` values no longer corrupt as JSON exponent
+  numbers.** A hex-only value of 7 or more characters with an `e`/`E` — the
+  shape of a git object name such as `7432e70` — scans as a float and is
+  valid JSON exponent syntax, so every metadata-edit route stored it as the
+  bare number `7432e70`, the float64 round-trip on read silently rewrote it
+  (`7.432e+73`, `0e12345` → `0`), and a versioned-history write of one was
+  refused as an out-of-range integer. Such spellings now stay strings.
+  Numbers keep the shipped v1.2.2 typing (`9621778`, `1e3`, `0.50` are still
+  numbers); `--metadata '{"key":"value"}'` still forces a string; values
+  already stored as numbers are left as-is — re-apply the flag to retype the
+  key. ([#8716](https://github.com/gastownhall/beads/pull/8716))
+
 ## [1.3.4] - 2026-11-04
 
 First stable release of the 1.3.4 patch line. It ships the same code as
