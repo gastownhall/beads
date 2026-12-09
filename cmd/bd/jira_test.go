@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -98,15 +99,39 @@ func TestFinishJiraSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
+		asJSON bool
 	}{
 		{name: "text"},
 		{name: "dry-run text", dryRun: true},
+		{name: "json", asJSON: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stdout, stderr, err := runFinishJiraSync(t, newDroppedJiraSyncResult(), tc.dryRun, false)
+			stdout, stderr, err := runFinishJiraSync(t, newDroppedJiraSyncResult(), tc.dryRun, tc.asJSON)
 
 			if code, exited := exitCodeFromError(err); !exited || code != 1 {
 				t.Fatalf("finishJiraSync err = %v, want exit code 1", err)
+			}
+			if tc.asJSON {
+				var doc tracker.SyncResult
+				if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &doc); err != nil {
+					t.Fatalf("stdout is not one JSON result: %v\n%s", err, stdout)
+				}
+				if doc.Success {
+					t.Errorf("JSON result still reports success: %s", stdout)
+				}
+				if doc.Error == "" {
+					t.Errorf("JSON result carries no error: %s", stdout)
+				}
+				if doc.Stats.Errors != 1 {
+					t.Errorf("JSON stats.errors = %d, want 1", doc.Stats.Errors)
+				}
+				if len(doc.Warnings) != 1 || !strings.Contains(doc.Warnings[0], "wat-k55") {
+					t.Errorf("JSON warnings = %v, want the dropped issue named", doc.Warnings)
+				}
+				if stderr != "" {
+					t.Errorf("stderr = %q, want none: --json prints the result, then exits", stderr)
+				}
+				return
 			}
 			if strings.Contains(stdout, "Jira sync complete") || strings.Contains(stdout, "Dry run complete") {
 				t.Errorf("stdout still reports success: %q", stdout)
@@ -125,6 +150,7 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		op      string
+		asJSON  bool
 		stats   tracker.SyncStats
 		wantErr string // empty: the run must succeed
 		wantOut string
@@ -144,6 +170,20 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 			wantOut: "✓ Pulled 1 issues (1 created, 0 updated)",
 		},
 		{
+			name:    "push json",
+			op:      "push",
+			asJSON:  true,
+			stats:   tracker.SyncStats{Pushed: 1, Errors: 2},
+			wantErr: "Jira push failed for 2 issue(s)",
+		},
+		{
+			name:    "pull json",
+			op:      "pull",
+			asJSON:  true,
+			stats:   tracker.SyncStats{Pulled: 1, Created: 1, Errors: 1},
+			wantErr: "Jira pull failed for 1 issue(s)",
+		},
+		{
 			name:    "push clean",
 			op:      "push",
 			stats:   tracker.SyncStats{Pushed: 1},
@@ -158,7 +198,7 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			savedJSON := jsonOutput
-			jsonOutput = false
+			jsonOutput = tc.asJSON
 			t.Cleanup(func() { jsonOutput = savedJSON })
 
 			result := &tracker.SyncResult{Success: true, Stats: tc.stats}
@@ -167,6 +207,23 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 				err = finishJiraTargetedSync(tc.op, result, false)
 			})
 
+			if tc.asJSON {
+				var doc tracker.SyncResult
+				if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &doc); err != nil {
+					t.Fatalf("stdout is not one JSON result: %v\n%s", err, stdout)
+				}
+				if code, exited := exitCodeFromError(err); !exited || code != 1 {
+					t.Fatalf("finishJiraTargetedSync err = %v, want exit code 1", err)
+				}
+				if doc.Success || doc.Error != tc.wantErr || doc.Stats.Errors != tc.stats.Errors {
+					t.Fatalf("JSON result = %+v, want success:false, error %q, stats.errors %d",
+						doc, tc.wantErr, tc.stats.Errors)
+				}
+				if stderr != "" {
+					t.Errorf("stderr = %q, want none: --json prints the result, then exits", stderr)
+				}
+				return
+			}
 			if !strings.Contains(stdout, tc.wantOut) {
 				t.Errorf("stdout = %q, want %q", stdout, tc.wantOut)
 			}

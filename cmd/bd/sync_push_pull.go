@@ -348,8 +348,11 @@ func runADOPull(cmd *cobra.Command, args []string) error {
 func finishJiraTargetedSync(op string, result *tracker.SyncResult, dryRun bool) error {
 	msg, failed := markJiraSyncFailure(op, result)
 	outputSyncResult(result, dryRun)
-	if !failed || jsonOutput {
+	if !failed {
 		return nil
+	}
+	if jsonOutput {
+		return SilentExit()
 	}
 	return HandleError("%s", msg)
 }

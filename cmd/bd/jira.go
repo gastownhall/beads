@@ -183,12 +183,19 @@ func runJiraSync(cmd *cobra.Command, args []string) error {
 // issues: the engine counts per-record failures in result.Stats.Errors and
 // still returns a successful result, so the command layer decides what that
 // count means for its exit status. It returns the failure message naming the
-// operation and the dropped-issue count.
+// operation and the dropped-issue count, and marks the result failed
+// (success:false plus the error) so a --json consumer sees the same verdict
+// the exit code carries.
 func markJiraSyncFailure(op string, result *tracker.SyncResult) (msg string, failed bool) {
 	if result == nil || result.Stats.Errors == 0 {
 		return "", false
 	}
-	return fmt.Sprintf("Jira %s failed for %d issue(s)", op, result.Stats.Errors), true
+	msg = fmt.Sprintf("Jira %s failed for %d issue(s)", op, result.Stats.Errors)
+	result.Success = false
+	if result.Error == "" {
+		result.Error = msg
+	}
+	return msg, true
 }
 
 // finishJiraSync reports a completed `bd jira sync` run: the tail of
@@ -196,10 +203,19 @@ func markJiraSyncFailure(op string, result *tracker.SyncResult) (msg string, fai
 // store or a tracker. A run that dropped issues (Stats.Errors > 0) no longer
 // reports success (#8700): the count lines that are true stay, the success
 // line is skipped, the warnings still name each dropped issue, and the
-// command exits 1. On a clean run the output is unchanged.
+// command exits 1; with --json the one result document is still printed, now
+// carrying success:false and the error. On a clean run the output is
+// unchanged.
 func finishJiraSync(result *tracker.SyncResult, dryRun bool) error {
 	if jsonOutput {
-		return outputJSON(result)
+		_, failed := markJiraSyncFailure("sync", result)
+		if err := outputJSON(result); err != nil {
+			return err
+		}
+		if failed {
+			return SilentExit()
+		}
+		return nil
 	}
 	msg, failed := markJiraSyncFailure("sync", result)
 	if dryRun {
