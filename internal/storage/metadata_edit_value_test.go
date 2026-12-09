@@ -148,3 +148,39 @@ func TestApplyMetadataEditsKeepsHexIdentifierString(t *testing.T) {
 		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
 	}
 }
+
+// TestMetadataEditValueKeepsHexIdentifiersAsStrings: a would-be number that is
+// at least 7 hex characters with an e/E exponent marker is a git object name
+// colliding with JSON exponent syntax; it must come back as the quoted
+// spelling, never the bare literal.
+func TestMetadataEditValueKeepsHexIdentifiersAsStrings(t *testing.T) {
+	t.Parallel()
+	spellings := []string{
+		"7432e70",
+		"7432E70",
+		"0e12345",
+		"1234e56",
+		"1234567890abcdef1234567890abcdef12345e12", // 40-char abbreviated SHA
+	}
+	for _, in := range spellings {
+		want, err := json.Marshal(in)
+		if err != nil {
+			t.Fatalf("marshal %q: %v", in, err)
+		}
+		got := MetadataEditValue(in)
+		if string(got) != string(want) {
+			t.Errorf("MetadataEditValue(%q) = %s, want %s", in, got, want)
+			continue
+		}
+		if !json.Valid(got) {
+			t.Errorf("MetadataEditValue(%q) = %s, which is not valid JSON", in, got)
+		}
+		var back any
+		if err := json.Unmarshal(got, &back); err != nil {
+			t.Fatalf("unmarshal %s: %v", got, err)
+		}
+		if back != in {
+			t.Errorf("MetadataEditValue(%q) round-trips to %#v, want the string %q", in, back, in)
+		}
+	}
+}
