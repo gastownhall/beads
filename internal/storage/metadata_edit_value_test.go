@@ -123,3 +123,41 @@ func TestApplyMetadataEditsKeepsHexIdentifierString(t *testing.T) {
 		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
 	}
 }
+
+// TestMetadataEditValueKeepsHexIdentifiersAsStrings (AC-2): a spelling that is
+// a valid JSON number but is also a hex identifier of git's abbreviated length
+// or longer (only hex digits, at least one e/E) is typed as a string, so the
+// float64 readback can never re-spell it.
+func TestMetadataEditValueKeepsHexIdentifiersAsStrings(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"7432e70",
+		"7432E70",
+		"0e12345",
+		"1234e56",
+		"1234567890123456789012345678901234567e12", // 40-char full SHA
+	} {
+		in := in
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			if !json.Valid([]byte(in)) {
+				t.Fatalf("fixture %q is not a valid JSON number; it would never reach the guard", in)
+			}
+			want, _ := json.Marshal(in)
+			got := MetadataEditValue(in)
+			if string(got) != string(want) {
+				t.Fatalf("MetadataEditValue(%q) = %s, want %s", in, got, want)
+			}
+			if !json.Valid(got) {
+				t.Fatalf("MetadataEditValue(%q) = %s, which is not valid JSON", in, got)
+			}
+			var decoded any
+			if err := json.Unmarshal(got, &decoded); err != nil {
+				t.Fatalf("unmarshal %s: %v", got, err)
+			}
+			if decoded != in {
+				t.Errorf("MetadataEditValue(%q) decodes to %#v, want the string %q", in, decoded, in)
+			}
+		})
+	}
+}
