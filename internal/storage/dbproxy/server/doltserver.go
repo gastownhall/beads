@@ -807,6 +807,11 @@ func (s *DoltServer) waitReady(ctx context.Context, watch *doltserver.StartupWat
 				if answered {
 					what = "although something answered on " + remedy.PrintedValue(s.listenAddr())
 				}
+				if s.levelOverride != "" {
+					return fmt.Errorf("dolt sql-server (pid %d) never logged %q within %s %s; Beads relaunched it at log_level %s for this run because the owner of %s could not be determined at the log level in %s, so readiness needs that line on dolt's own output: "+
+						"if a wrapper filters dolt's stdout/stderr or this dolt words it differently, edit log_level in %s by hand: a hand-edited config opts out of this relaunch",
+						s.pid, doltserver.DoltReadyLine, startReadyTimeout, what, s.levelOverride, remedy.PrintedValue(s.listenAddr()), s.configPath, s.configPath)
+				}
 				return fmt.Errorf("dolt sql-server (pid %d) never logged %q within %s %s; readiness needs that line on dolt's own output: "+
 					"if a wrapper filters dolt's stdout/stderr or this dolt words it differently, set log_level to warning in %s: readiness then needs the listener to belong to this dolt's process tree, or only the dial where that cannot be determined",
 					s.pid, doltserver.DoltReadyLine, startReadyTimeout, what, s.configPath)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -490,4 +491,82 @@ func TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener(t
 			require.NoError(t, conn.Close())
 		})
 	}
+}
+
+// fakeDoltLaunches points the fake dolt's launch log (see
+// fakeDoltLaunchLogEnv in testmain_test.go) at a fresh file and returns a
+// reader for its "<log_level> <port>" lines.
+func fakeDoltLaunches(t *testing.T) func() []string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "launches")
+	t.Setenv("BEADS_TEST_FAKE_DOLT_LAUNCH_LOG", path)
+	return func() []string {
+		body, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		require.NoError(t, err)
+		return strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+	}
+}
+
+// TestDoltServer_Start_QuietLogLevelUnknownOwnershipWaitsForReadyLine pins
+// the ready-line fallback on a free port: the first child (warning) answers,
+// its listener's owner cannot be told, so Start relaunches once on the same
+// port at info and returns only after that child logs dolt's ready line. No
+// port moved, so the port-conflict policy is not asked, and the operator
+// config is untouched.
+func TestDoltServer_Start_QuietLogLevelUnknownOwnershipWaitsForReadyLine(t *testing.T) {
+	launches := fakeDoltLaunches(t)
+	port := freeTestPort(t)
+	s, rootDir := newFakeDoltServerAtLevel(t, "leveled", port, "warning")
+	before, err := os.ReadFile(s.configPath)
+	require.NoError(t, err)
+	s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+	asked, fallbackAsked := 0, 0
+	s.SetPortConflictPolicy(func(string, int) error { asked++; return nil })
+	s.SetReadyLineFallbackPolicy(func(configPath string) error {
+		fallbackAsked++
+		assert.Equal(t, s.configPath, configPath, "the policy judges the operator config")
+		return nil
+	})
+
+	require.NoError(t, s.Start(context.Background()))
+	logBody, err := os.ReadFile(s.logFile.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(logBody), doltserver.DoltReadyLine, "Start must wait for the relaunched child's ready line")
+	assert.Equal(t, []string{fmt.Sprintf("warning %d", port), fmt.Sprintf("info %d", port)}, launches())
+	assert.Equal(t, 0, asked, "no port moved, so the port-conflict policy is not asked")
+	assert.Equal(t, 1, fallbackAsked)
+	assert.Equal(t, port, s.config.Port())
+	assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel())
+	assert.Equal(t, filepath.Join(rootDir, RuntimeConfigFileName), s.launchConfigPath)
+	after, err := os.ReadFile(s.configPath)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "the operator config must never be modified")
+	assert.True(t, s.Running(context.Background()))
+}
+
+// TestDoltServer_Start_ReadyLineFallbackMissingLineIsDiagnosed: when the
+// relaunched child never logs the ready line, Start fails naming the level
+// Beads raised and how an operator opts out.
+func TestDoltServer_Start_ReadyLineFallbackMissingLineIsDiagnosed(t *testing.T) {
+	old := startReadyTimeout
+	startReadyTimeout = 10 * time.Second
+	t.Cleanup(func() { startReadyTimeout = old })
+
+	launches := fakeDoltLaunches(t)
+	port := freeTestPort(t)
+	s, rootDir := newFakeDoltServerAtLevel(t, "silent", port, "warning")
+	s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+	s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+
+	err := s.Start(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "never logged \"Server ready. Accepting connections.\"")
+	assert.Contains(t, err.Error(), "relaunched it at log_level info")
+	assert.Contains(t, err.Error(), "could not be determined")
+	assert.Contains(t, err.Error(), "opts out")
+	assert.Equal(t, []string{fmt.Sprintf("warning %d", port), fmt.Sprintf("info %d", port)}, launches())
+	assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "a failed Start must not leave a runtime config")
 }
