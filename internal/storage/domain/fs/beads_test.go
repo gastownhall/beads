@@ -38,6 +38,7 @@ func (s *testSuite) TestBeadsDirFSRepository() {
 		s.Run("SkipsAlreadyPresentPatterns", s.writeProjectGitignoreNoDuplicates)
 		s.Run("NoChangeWhenAllPresent", s.writeProjectGitignoreNoOpWhenComplete)
 		s.Run("AddsLeadingNewlineWhenMissing", s.writeProjectGitignoreFixesTrailingNewline)
+		s.Run("PreservesAppendLineEndings", s.writeProjectGitignorePreservesAppendLineEndings)
 	})
 	s.Run("ProjectGitignoreExists", func() {
 		s.Run("MissingReturnsFalse", s.projectGitignoreExistsMissing)
@@ -278,6 +279,50 @@ func (s *testSuite) writeProjectGitignoreFixesTrailingNewline() {
 	s.Contains(body, testTemplates().ProjectGitignoreHeader)
 }
 
+func (s *testSuite) writeProjectGitignorePreservesAppendLineEndings() {
+	tpl := testTemplates()
+	lfSection := tpl.ProjectGitignoreHeader + "\n" + strings.Join(tpl.ProjectGitignorePatterns, "\n") + "\n"
+	crlfSection := tpl.ProjectGitignoreHeader + "\r\n" + strings.Join(tpl.ProjectGitignorePatterns, "\r\n") + "\r\n"
+	partial := tpl.ProjectGitignoreHeader + "\r\n.dolt/\r\n"
+	complete := strings.TrimSuffix(crlfSection, "\r\n")
+	for _, tc := range []struct {
+		name, existing, want string
+		omitHeader           bool
+	}{
+		{"empty", "", lfSection, false},
+		{"delimiter-free", "local", "local\n\n" + lfSection, false},
+		{"LF", "local\n", "local\n\n" + lfSection, false},
+		{"CRLF", "local\r\n", "local\r\n\r\n" + crlfSection, false},
+		{"CRLF unterminated", "local\r\nlast", "local\r\nlast\r\n\r\n" + crlfSection, false},
+		{"CRLF trailing CR", "local\r\nlast\r", "local\r\nlast\r\n\r\n" + crlfSection, false},
+		{"LF trailing CR", "local\nlast\r", "local\nlast\r\n\n" + lfSection, false},
+		{"only trailing CR", "local\r", "local\r\n\n" + lfSection, false},
+		{"mixed majority CRLF", "a\r\nb\r\nc\n", "a\r\nb\r\nc\n\n" + lfSection, false},
+		{"partial with header", partial, partial + "*.db\r\n", false},
+		{"complete unterminated", complete, complete, false},
+		{"complete CRLF", crlfSection, crlfSection, false},
+		{"no header", "local\r\n", "local\r\n.dolt/\r\n*.db\r\n", true},
+	} {
+		s.Run(tc.name, func() {
+			s.T().Setenv("BEADS_DIR", "")
+			dir := s.T().TempDir()
+			templates := testTemplates()
+			if tc.omitHeader {
+				templates.ProjectGitignoreHeader = ""
+			}
+			repo := NewBeadsDirFSRepository(dir, templates)
+			path := filepath.Join(dir, ".gitignore")
+			s.Require().NoError(os.WriteFile(path, []byte(tc.existing), 0600))
+			for call := 1; call <= 2; call++ {
+				s.Require().NoError(repo.WriteProjectGitignore(s.Ctx()), "call %d", call)
+				got, err := os.ReadFile(path)
+				s.Require().NoError(err)
+				s.Equal(tc.want, string(got), "call %d: exact file bytes", call)
+			}
+		})
+	}
+}
+
 func (s *testSuite) projectGitignoreExistsMissing() {
 	_, _, repo := s.newRepo()
 	exists, err := repo.ProjectGitignoreExists(s.Ctx())
@@ -463,3 +508,46 @@ func (s *testSuite) beadsDirIsLocalFalseEnv() {
 
 // statically assert the BeadsDirTemplates type is reachable for downstream callers.
 var _ = domain.BeadsDirTemplates{}
+
+// TestManageOptOutLeavesGitignoresAlone pins gitignore.manage: false
+// (bd-cxm9r) on both init-time writers, against a sibling workspace whose
+// config.yaml leaves the key unset and so still gets them.
+func (s *testSuite) TestManageOptOutLeavesGitignoresAlone() {
+	s.T().Setenv("BD_GITIGNORE_MANAGE", "")
+	s.Require().NoError(os.Unsetenv("BD_GITIGNORE_MANAGE"))
+
+	workDir, beadsDir, _ := s.newRepo()
+	s.Require().NoError(os.MkdirAll(beadsDir, 0700))
+	s.Require().NoError(os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("gitignore:\n  manage: false\n"), 0600))
+	const ownBeads, ownProject = "# ours\nnothing-of-bd\n", "node_modules/\n"
+	s.Require().NoError(os.WriteFile(filepath.Join(beadsDir, ".gitignore"), []byte(ownBeads), 0644))
+	s.Require().NoError(os.WriteFile(filepath.Join(workDir, ".gitignore"), []byte(ownProject), 0644))
+	repo := NewBeadsDirFSRepository(workDir, testTemplates())
+	s.Require().NoError(repo.WriteBeadsGitignore(s.Ctx()))
+	s.Require().NoError(repo.WriteProjectGitignore(s.Ctx()))
+	got, err := os.ReadFile(filepath.Join(beadsDir, ".gitignore"))
+	s.Require().NoError(err)
+	s.Equal(ownBeads, string(got), ".beads/.gitignore changed under gitignore.manage: false")
+	got, err = os.ReadFile(filepath.Join(workDir, ".gitignore"))
+	s.Require().NoError(err)
+	s.Equal(ownProject, string(got), "project .gitignore changed under gitignore.manage: false")
+
+	// A missing .beads/.gitignore is not created either.
+	s.Require().NoError(os.Remove(filepath.Join(beadsDir, ".gitignore")))
+	s.Require().NoError(repo.WriteBeadsGitignore(s.Ctx()))
+	_, err = os.Stat(filepath.Join(beadsDir, ".gitignore"))
+	s.True(os.IsNotExist(err), ".beads/.gitignore created under gitignore.manage: false")
+
+	workDir, beadsDir, _ = s.newRepo()
+	s.Require().NoError(os.MkdirAll(beadsDir, 0700))
+	s.Require().NoError(os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte("issue-prefix: demo\n"), 0600))
+	repo = NewBeadsDirFSRepository(workDir, testTemplates())
+	s.Require().NoError(repo.WriteBeadsGitignore(s.Ctx()))
+	s.Require().NoError(repo.WriteProjectGitignore(s.Ctx()))
+	got, err = os.ReadFile(filepath.Join(beadsDir, ".gitignore"))
+	s.Require().NoError(err)
+	s.Equal(testTemplates().BeadsGitignore, string(got))
+	got, err = os.ReadFile(filepath.Join(workDir, ".gitignore"))
+	s.Require().NoError(err)
+	s.Contains(string(got), testTemplates().ProjectGitignoreHeader)
+}

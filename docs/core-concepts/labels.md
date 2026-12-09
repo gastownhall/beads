@@ -361,6 +361,29 @@ Output:
 ]
 ```
 
+### Renaming Labels
+
+`bd label rename` fixes a label everywhere it appears, in one command, instead
+of a per-issue add-then-remove loop:
+
+```bash
+# Fix a typo or a taxonomy drift across the whole database
+bd label rename Backend backend
+
+# Preview the blast radius first - no writes, just a count and the first issues
+bd label rename Backend backend --dry-run
+```
+
+If an issue already carries the new label, the rename doesn't error - it
+drops the stale old label and reports that issue as a merge:
+
+```
+Renamed label 'Backend' to 'backend': 6 issues (2 already had 'backend')
+```
+
+A label nothing carries renames to a clean no-op (`No issues found with label
+'Backend'`, exit 0). Rename sweeps both planes: durable issues and wisps.
+
 ### Bulk Operations
 
 Add labels in batch during creation:
@@ -807,6 +830,21 @@ The `set-state` command atomically:
 3. Adds the new dimension:value label (cache)
 
 See [bd set-state](/cli-reference/set-state) for full command reference.
+
+### Raw Label Edits Are Literal
+
+`bd label add`, `bd label remove`, and `bd update --add-label`/`--remove-label` add or remove exactly the labels they name. They know nothing about dimensions. Two writers that each move `state:a` to a different value can therefore leave both values, and that is also what running them one after the other produces:
+
+```bash
+# bd-42 starts with state:a
+bd update bd-42 --remove-label state:a --add-label state:b &
+bd update bd-42 --remove-label state:a --add-label state:c &
+wait
+bd label list bd-42
+# state:b, state:c
+```
+
+When a dimension must hold one value, change it with `bd set-state`, which removes the dimension's existing value instead of leaving it to the caller, or replace the whole set with `bd update --set-labels`.
 
 ## Troubleshooting
 

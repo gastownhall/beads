@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/steveyegge/beads/internal/storage/domain"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	publicops "github.com/steveyegge/beads/issueops"
 )
@@ -12,6 +13,32 @@ import (
 // offers for the blocking-decoration role, the sibling of EdgeReaderSource.
 type BlockingAnnotatorSource interface {
 	BlockingAnnotator() (publicops.BlockingAnnotator, error)
+}
+
+// DependencyUseCaseUnwrapper is implemented by a DependencyUseCase decorator
+// that exposes the use case it wraps, as storage.Unwrapper does for stores,
+// so StoredColumnDependencyUseCase can reach the base beneath it.
+type DependencyUseCaseUnwrapper interface {
+	Unwrap() domain.DependencyUseCase
+}
+
+// StoredColumnDependencyUseCase peels DependencyUseCaseUnwrapper layers off d
+// until it reaches the base use case (domain.StoredBlockedColumnReader), whose
+// IsBlockedBatch is the stored is_blocked column with no policy term. It FAILS
+// CLOSED: a layer that is neither the base nor an unwrapper (one that might
+// overlay the flag without exposing what it wraps) is an error, never an
+// answer that might be that layer's flag spelled as the column.
+func StoredColumnDependencyUseCase(d domain.DependencyUseCase) (domain.DependencyUseCase, error) {
+	for {
+		if _, ok := d.(domain.StoredBlockedColumnReader); ok {
+			return d, nil
+		}
+		u, ok := d.(DependencyUseCaseUnwrapper)
+		if !ok {
+			return nil, fmt.Errorf("annotate blocking: cannot read the stored is_blocked column beneath %T", d)
+		}
+		d = u.Unwrap()
+	}
 }
 
 // blockingAnnotator answers blocking annotations through a unit of work.
@@ -59,6 +86,23 @@ func (a *blockingAnnotator) AnnotateBlocking(ctx context.Context, request public
 		if err != nil {
 			return publicops.BlockingResult{}, err
 		}
-		return storageissueops.FinishBlockingAnnotation(anchors, info.BlockedBy, info.Blocks, info.Parent), nil
+		result := storageissueops.FinishBlockingAnnotation(anchors, info.BlockedBy, info.Blocks, info.Parent)
+		if request.IncludeIsBlocked {
+			deps := uw.DependencyUseCase()
+			if request.IsBlockedColumn {
+				// The stored column: read from the base use case, beneath
+				// every decorator, so the external-dependency policy's term
+				// is not folded in.
+				if deps, err = StoredColumnDependencyUseCase(deps); err != nil {
+					return publicops.BlockingResult{}, err
+				}
+			}
+			flags, err := deps.IsBlockedBatch(ctx, anchors)
+			if err != nil {
+				return publicops.BlockingResult{}, err
+			}
+			storageissueops.ApplyBlockedFlags(&result, flags)
+		}
+		return result, nil
 	})
 }

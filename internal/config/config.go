@@ -6,11 +6,30 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/viper"
+	"github.com/steveyegge/beads/internal/ceiling"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/gitenv"
 	"gopkg.in/yaml.v3"
+)
+
+const (
+	// ProjectConfigFileName is the tracked per-workspace config file, read from
+	// a .beads directory.
+	ProjectConfigFileName = "config.yaml"
+	// LocalConfigFileName sits beside ProjectConfigFileName and is merged LAST
+	// by Initialize, so it overrides the tracked file. It is the documented
+	// place for machine-specific settings that must not be committed
+	// (docs/reference/configuration.md). Named here so Initialize's own local
+	// merge (in the file-loading block at the end of Initialize) and the
+	// workspace-scoped reader in WorkspaceYamlValueStrictWithLocal cannot
+	// drift onto different files. ProjectConfigFileName binds the two
+	// workspace-scoped strict readers to each other; Initialize still spells
+	// config.yaml literally in the several places it probes for one.
+	LocalConfigFileName = "config.local.yaml"
 )
 
 var v *viper.Viper
@@ -18,6 +37,20 @@ var v *viper.Viper
 // overriddenKeys tracks keys explicitly set via Set() at runtime, so
 // GetValueSource can distinguish them from Viper defaults.
 var overriddenKeys = map[string]bool{}
+var projectConfigKeys = map[string]bool{}
+var userConfigValues = map[string]string{}
+var projectConfigPath string
+
+var (
+	dotenvMu          sync.RWMutex
+	dotenvVars        = map[string]string{}
+	workspaceBeadsDir string
+)
+
+var explicitEnvBindings = map[string][]string{
+	"identity": {"BEADS_IDENTITY"},
+	"node_id":  {"BEADS_NODE_ID", "BD_NODE_ID"},
+}
 
 // ignoredConfigKey normalizes a config path into the single form the
 // BEADS_TEST_IGNORE_REPO_CONFIG ignore set is keyed by, so that membership does
@@ -54,7 +87,41 @@ func ignoredConfigKey(path string) string {
 // Initialize sets up the viper configuration singleton
 // Should be called once at application startup
 func Initialize() error {
+	return initialize(os.Getenv("BEADS_DIR"))
+}
+
+// WithBeadsDir runs fn with the configuration Initialize loads when BEADS_DIR
+// is beadsDir, which is how the bd CLI loads it for every command in a
+// workspace it found, and then puts the loaded configuration back. A command
+// about to create beadsDir uses it to read what every later command there
+// will read: beadsDir's own config.yaml over the user config files, with the
+// BD_* variables on top, and never an enclosing workspace's config.yaml that
+// the directory walk loaded at startup. The process environment is not
+// changed.
+//
+// fn runs even when loading fails, with what did load, as a command runs
+// after a failed Initialize; the error is returned. Like Initialize, it
+// replaces the process-wide configuration while fn runs, so nothing may read
+// configuration concurrently.
+func WithBeadsDir(beadsDir string, fn func()) error {
+	saved, savedOverrides := v, overriddenKeys
+	savedProjectKeys, savedUserValues, savedProjectPath := projectConfigKeys, userConfigValues, projectConfigPath
+	defer func() {
+		v, overriddenKeys = saved, savedOverrides
+		projectConfigKeys, userConfigValues, projectConfigPath = savedProjectKeys, savedUserValues, savedProjectPath
+	}()
+	overriddenKeys = map[string]bool{}
+	err := initialize(beadsDir)
+	fn()
+	return err
+}
+
+// initialize is Initialize for a process whose BEADS_DIR is beadsDirSetting.
+func initialize(beadsDirSetting string) error {
 	v = viper.New()
+	projectConfigKeys = map[string]bool{}
+	userConfigValues = map[string]string{}
+	projectConfigPath = ""
 
 	// Set config type to yaml (we only load config.yaml, not config.json)
 	v.SetConfigType("yaml")
@@ -65,7 +132,7 @@ func Initialize() error {
 	//
 	// Precedence (highest to lowest):
 	//   BEADS_DIR/config.yaml > project .beads/config.yaml > documented
-	//   <home>/.config/bd/config.yaml > native os.UserConfigDir()/bd/config.yaml
+	//   <home>/.config/bd/config.yaml > native UserConfigDir()/bd/config.yaml
 	//   > legacy <home>/.beads/config.yaml
 	//
 	// Previously, only ONE config file was loaded (the highest-priority match),
@@ -73,6 +140,7 @@ func Initialize() error {
 	// config existed — e.g., the idle-monitor daemon with BEADS_DIR set (GH#2375).
 	var configPaths []string     // ordered lowest priority first
 	var primaryConfigPath string // project-level config (for config.local.yaml and SaveConfigValue)
+	var localConfigPath string
 
 	// User-level paths are built once through the same absolute-native-path
 	// gate used by direct reads and writes. Invalid roots are silently skipped
@@ -95,9 +163,10 @@ func Initialize() error {
 	appendExistingUserConfig(userConfigPaths.legacy)
 	appendExistingUserConfig(userConfigPaths.native)
 	appendExistingUserConfig(userConfigPaths.documented)
+	userConfigPathCount := len(configPaths)
 
 	// 1. Project: walk up from CWD to find .beads/config.yaml
-	beadsDirEnv := strings.TrimSpace(os.Getenv("BEADS_DIR"))
+	beadsDirEnv := strings.TrimSpace(beadsDirSetting)
 	beadsEnvConfigPath := ""
 	if beadsDirEnv != "" {
 		beadsEnvConfigPath = filepath.Clean(filepath.Join(beadsDirEnv, "config.yaml"))
@@ -122,10 +191,12 @@ func Initialize() error {
 
 	cwd, err := os.Getwd()
 	if err == nil {
+		// BEADS_CEILING_DIRECTORIES bounds both upward walks below.
+		bound := ceiling.For(cwd)
 		var moduleRoot string
 		if ignoreRepoConfig {
 			// Find module root by walking up to go.mod.
-			for dir := cwd; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			for dir := cwd; dir != filepath.Dir(dir) && !bound.Excludes(dir); dir = filepath.Dir(dir) {
 				if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 					moduleRoot = dir
 					break
@@ -155,7 +226,7 @@ func Initialize() error {
 		}
 
 		// Walk up parent directories to find .beads/config.yaml.
-		for dir := cwd; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		for dir := cwd; dir != filepath.Dir(dir) && !bound.Excludes(dir); dir = filepath.Dir(dir) {
 			p := filepath.Join(dir, ".beads", "config.yaml")
 			if _, err := os.Stat(p); err == nil {
 				// When BEADS_DIR points at a different runtime workspace, do not
@@ -186,7 +257,7 @@ func Initialize() error {
 	}
 
 	// 0. BEADS_DIR: highest priority
-	if beadsDir := os.Getenv("BEADS_DIR"); beadsDir != "" {
+	if beadsDir := beadsDirSetting; beadsDir != "" {
 		p := filepath.Join(beadsDir, "config.yaml")
 		// Honor the test ignore set here too, and skip primaryConfigPath along with
 		// the merge so ConfigFileUsed does not name the ignored repo config. This
@@ -243,8 +314,26 @@ func Initialize() error {
 	// own deletion itself. Env: BD_EVENTS_JOURNAL_AUTO_PRUNE.
 	v.SetDefault("events-journal-auto-prune", true)
 	v.SetDefault("audit.enabled", false)
+	// versioned-history.enabled activates the dual-write issue-version history
+	// (issue_versions, issues.current_revision) that migrations 0067+ provision.
+	// Default OFF: with it off the writer short-circuits and a store is
+	// byte-identical to one built without the feature, which is the contract
+	// gastownhall/beads#6135 ships under. Env: BD_VERSIONED_HISTORY_ENABLED.
+	//
+	// The flag is single-writer-only until the version_id primary key lands
+	// (design section 16.3 steps 1-5): issue_versions.revision and
+	// issues.current_revision are per-store ordinals, so two disconnected
+	// clones can both mint revision 8 for the same issue. Do not enable it on
+	// a store that more than one writer mutates.
+	v.SetDefault("versioned-history.enabled", false)
 	v.SetDefault("no-db", false)
 	v.SetDefault("no-hooks", false)
+	// Per-repository opt-outs for bd's management of git hooks and of
+	// .beads/.gitignore. Read them through HooksManaged and GitignoreManaged
+	// (ResolveManageSetting), which read the files themselves, so they also
+	// answer for a workspace this process did not load.
+	v.SetDefault(HooksManageKey, true)
+	v.SetDefault(GitignoreManageKey, true)
 	v.SetDefault("db", "")
 	v.SetDefault("actor", "")
 	v.SetDefault("issue-prefix", "")
@@ -321,6 +410,17 @@ func Initialize() error {
 	// Backup configuration defaults (JSONL export to .beads/backup/)
 	v.SetDefault("backup.enabled", false)
 	v.SetDefault("backup.interval", "15m")
+	// size-cap-mb pauses auto-backup once the destination exceeds this size
+	// (ga-y6gjv). BackupSync only ever transfers new chunks — it never
+	// prunes ones that became unreachable on the source DB — and Dolt
+	// exposes no way to GC a backup destination in place (it is a bare
+	// chunk-store directory with no .dolt repo-root marker, so neither the
+	// standalone dolt CLI nor CALL DOLT_GC can operate on it directly), so
+	// without a hard cap the directory can only grow forever. Default
+	// 2048MB; size-warn-interval throttles how often the pause is
+	// re-announced once the cap is hit, so it doesn't spam every command.
+	v.SetDefault("backup.size-cap-mb", 2048)
+	v.SetDefault("backup.size-warn-interval", "24h")
 	v.SetDefault("backup.git-push", false)
 	v.SetDefault("backup.git-repo", "")
 
@@ -376,22 +476,56 @@ func Initialize() error {
 
 		// Merge local config overrides if present (config.local.yaml)
 		// This allows machine-specific settings without polluting tracked config
-		localConfigPath := filepath.Join(filepath.Dir(primaryConfigPath), "config.local.yaml")
-		if _, err := os.Stat(localConfigPath); err == nil {
-			v.SetConfigFile(localConfigPath)
-			if err := v.MergeInConfig(); err != nil {
-				return fmt.Errorf("error merging local config file: %w", err)
+		if primaryConfigPath != "" {
+			localConfigPath = filepath.Join(filepath.Dir(primaryConfigPath), LocalConfigFileName)
+			if _, err := os.Stat(localConfigPath); err == nil {
+				v.SetConfigFile(localConfigPath)
+				if err := v.MergeInConfig(); err != nil {
+					return fmt.Errorf("error merging local config file: %w", err)
+				}
+				debug.Logf("Debug: merged local config from %s\n", localConfigPath)
+				// Restore primary as ConfigFileUsed
+				v.SetConfigFile(primaryConfigPath)
 			}
-			debug.Logf("Debug: merged local config from %s\n", localConfigPath)
-			// Restore primary as ConfigFileUsed
-			v.SetConfigFile(primaryConfigPath)
 		}
 	} else {
 		// No config.yaml found - use defaults and environment variables
 		debug.Logf("Debug: no config.yaml found; using defaults and environment variables\n")
 	}
 
+	projectConfigPath = primaryConfigPath
+	projectPaths := append([]string{}, configPaths[userConfigPathCount:]...)
+	// A workspace .beads directory can double as a user config location —
+	// ~/.beads/config.yaml is the legacy user path — so the workspace's own
+	// config.yaml can land in the user slice too. The project role wins:
+	// committed configuration must never confirm itself as private.
+	if primaryConfigPath != "" {
+		projectPaths = append(projectPaths, primaryConfigPath)
+	}
+	if localConfigPath != "" {
+		projectPaths = append(projectPaths, localConfigPath)
+	}
+	projectConfigKeys = configKeys(projectPaths...)
+	userConfigValues = configStringValues(dropProjectPaths(configPaths[:userConfigPathCount], projectPaths)...)
 	return nil
+}
+
+// dropProjectPaths returns userPaths minus any entry naming the same file as
+// a project path, compared the way ignoredConfigKey normalizes paths.
+func dropProjectPaths(userPaths, projectPaths []string) []string {
+	project := map[string]bool{}
+	for _, p := range projectPaths {
+		if k := ignoredConfigKey(p); k != "" {
+			project[k] = true
+		}
+	}
+	var out []string
+	for _, p := range userPaths {
+		if !project[ignoredConfigKey(p)] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ResetForTesting clears the config state, allowing Initialize() to be called again.
@@ -400,6 +534,188 @@ func Initialize() error {
 func ResetForTesting() {
 	v = nil
 	overriddenKeys = map[string]bool{}
+	projectConfigKeys = map[string]bool{}
+	userConfigValues = map[string]string{}
+	projectConfigPath = ""
+	dotenvMu.Lock()
+	dotenvVars = map[string]string{}
+	workspaceBeadsDir = ""
+	dotenvMu.Unlock()
+}
+
+func configKeys(paths ...string) map[string]bool {
+	keys := map[string]bool{}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		fileConfig := viper.New()
+		fileConfig.SetConfigFile(path)
+		if err := fileConfig.ReadInConfig(); err != nil {
+			continue
+		}
+		for _, key := range fileConfig.AllKeys() {
+			keys[strings.ToLower(key)] = true
+		}
+	}
+	return keys
+}
+
+func configStringValues(paths ...string) map[string]string {
+	values := map[string]string{}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		fileConfig := viper.New()
+		fileConfig.SetConfigFile(path)
+		if err := fileConfig.ReadInConfig(); err != nil {
+			continue
+		}
+		for _, key := range fileConfig.AllKeys() {
+			k := strings.ToLower(key)
+			if val := strings.TrimSpace(fileConfig.GetString(key)); val != "" {
+				values[k] = val
+			}
+		}
+	}
+	return values
+}
+
+// MarkDotenvValue records that key was populated from a project .beads/.env file
+// rather than the caller's process environment.
+func MarkDotenvValue(key, value string) {
+	if key == "" {
+		return
+	}
+	dotenvMu.Lock()
+	dotenvVars[strings.ToUpper(key)] = value
+	dotenvMu.Unlock()
+}
+
+// IsDotenvKey reports whether key's current non-empty environment value was
+// imported from a project .beads/.env file.
+func IsDotenvKey(key string) bool {
+	val := os.Getenv(key)
+	if val == "" {
+		return false
+	}
+	dotenvMu.RLock()
+	dotenvVal, ok := dotenvVars[strings.ToUpper(key)]
+	dotenvMu.RUnlock()
+	return ok && val == dotenvVal
+}
+
+// GTRootFromProjectEnvMarker names the environment variable bd sets to the
+// imported value when it takes GT_ROOT from a project .beads/.env file. It lives
+// in the environment rather than in process memory so a bd started by this one
+// (a hook, gt, a mail delegate) inherits the provenance instead of seeing an
+// already-exported GT_ROOT and treating it as the caller's own.
+const GTRootFromProjectEnvMarker = "BD_GT_ROOT_FROM_DOTENV"
+
+// MarkGTRootFromProjectEnv records that GT_ROOT was set to value from a project
+// .beads/.env file because the caller's environment did not set it.
+func MarkGTRootFromProjectEnv(value string) {
+	_ = os.Setenv(GTRootFromProjectEnvMarker, value)
+}
+
+// GTRootFromProjectEnv reports whether the current GT_ROOT value was imported
+// from a project .beads/.env file (by this process or a bd that started it)
+// rather than exported by the caller. A GT_ROOT the caller exports themselves,
+// or changes after the import, is not reported.
+func GTRootFromProjectEnv() bool {
+	gtRoot := os.Getenv("GT_ROOT")
+	return gtRoot != "" && os.Getenv(GTRootFromProjectEnvMarker) == gtRoot
+}
+
+// PrivateGetenv returns os.Getenv(key) only when the value came from the caller's
+// process environment rather than a project .beads/.env file.
+func PrivateGetenv(key string) string {
+	val := os.Getenv(key)
+	if val == "" || IsDotenvKey(key) {
+		return ""
+	}
+	return val
+}
+
+// RecordWorkspaceBeadsDir records the workspace .beads directory bd discovered
+// on its own. Callers skip it for a directory a .beads/.env BEADS_DIR line
+// selected, so endpoint pins stay keyed to the workspace holding that file.
+func RecordWorkspaceBeadsDir(beadsDir string) {
+	if beadsDir == "" {
+		return
+	}
+	dotenvMu.Lock()
+	workspaceBeadsDir = beadsDir
+	dotenvMu.Unlock()
+}
+
+// WorkspaceBeadsDir returns the recorded workspace .beads directory, or empty.
+func WorkspaceBeadsDir() string {
+	dotenvMu.RLock()
+	defer dotenvMu.RUnlock()
+	return workspaceBeadsDir
+}
+
+// ProjectConfigFileUsed returns the project-level config.yaml path loaded by
+// Initialize, or empty when no project config.yaml was loaded (even if a
+// user-level global config file was loaded).
+func ProjectConfigFileUsed() string {
+	return projectConfigPath
+}
+
+// PrivateConfigValue returns the value of key from a private source — a
+// non-dotenv process environment variable or a user-level global config file —
+// or empty string when no private source defines key.
+func PrivateConfigValue(key string) string {
+	key = strings.ToLower(key)
+	envKey := "BD_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
+	if value := PrivateGetenv(envKey); value != "" {
+		return value
+	}
+	for _, boundKey := range explicitEnvBindings[key] {
+		if value := PrivateGetenv(boundKey); value != "" {
+			return value
+		}
+	}
+	return userConfigValues[key]
+}
+
+// IsFromProjectConfig reports whether key is defined by project configuration
+// (.beads/config.yaml, .beads/config.local.yaml, or .beads/.env) and has not
+// been confirmed by a private environment variable or user-level global config.
+func IsFromProjectConfig(key string) bool {
+	key = strings.ToLower(key)
+	envKey := "BD_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
+	if value := PrivateGetenv(envKey); value != "" {
+		return false
+	}
+	for _, boundKey := range explicitEnvBindings[key] {
+		if value := PrivateGetenv(boundKey); value != "" {
+			return false
+		}
+	}
+	if IsDotenvKey(envKey) {
+		return true
+	}
+	for _, boundKey := range explicitEnvBindings[key] {
+		if IsDotenvKey(boundKey) {
+			return true
+		}
+	}
+	if !projectConfigKeys[key] {
+		return false
+	}
+	if userVal := userConfigValues[key]; userVal != "" && userVal == strings.TrimSpace(GetString(key)) {
+		return false
+	}
+	return true
 }
 
 func worktreeFallbackConfigPath(repoPath string) string {
@@ -417,6 +733,17 @@ func worktreeFallbackConfigPath(repoPath string) string {
 
 func gitDirsForRepo(repoPath string) (gitDir, commonDir string, ok bool) {
 	cmd := exec.Command("git", "-C", repoPath, "rev-parse", "--git-dir", "--git-common-dir")
+	// repoPath is the authority for this probe. Inherited Git routing such as
+	// GIT_DIR overrides -C and can make startup read another repository's
+	// shared-worktree config before command dispatch has begun. Scrubbing also
+	// drops an inherited GIT_CEILING_DIRECTORIES, which widens rather than
+	// narrows discovery: -C repoPath fixes where the search starts, not where it
+	// stops, so dropping discovery ceilings can select a containing parent
+	// repository above repoPath. That is the intended trade, and it applies here
+	// too -- repoPath is the process working directory, not a proven repository
+	// root. An explicit BEADS_CEILING_DIRECTORIES is the exception: it is
+	// reapplied as the git ceiling (a no-op when unset).
+	cmd.Env = ceiling.GitEnv(gitenv.ScrubRouting(os.Environ()))
 	output, err := cmd.Output()
 	if err != nil {
 		return "", "", false
@@ -700,6 +1027,11 @@ func GetStringFromDir(beadsDir, key string) string {
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return ""
 	}
+	// Match Viper's precedence: an exact top-level key wins over dotted-path
+	// descent when a file contains both spellings.
+	if val, ok := root[key]; ok {
+		return configValueString(val)
+	}
 	parts := strings.SplitN(key, ".", 2)
 	node := root
 	for len(parts) == 2 {
@@ -718,6 +1050,10 @@ func GetStringFromDir(beadsDir, key string) string {
 	if !ok {
 		return ""
 	}
+	return configValueString(val)
+}
+
+func configValueString(val interface{}) string {
 	switch s := val.(type) {
 	case string:
 		return s
@@ -732,6 +1068,138 @@ func GetBool(key string) bool {
 		return false
 	}
 	return v.GetBool(key)
+}
+
+// HooksManageKey and GitignoreManageKey are the per-repository opt-outs a
+// repository sets in its tracked .beads/config.yaml when it manages its own git
+// hooks or its own .beads/.gitignore. Both default to true.
+const (
+	HooksManageKey     = "hooks.manage"
+	GitignoreManageKey = "gitignore.manage"
+)
+
+// HooksManaged reports whether bd may install, reinstall, inject into or
+// migrate git hooks. It is false only when hooks.manage is set to false.
+//
+// beadsDir names the .beads directory of the workspace being acted on, for a
+// caller handed a workspace other than the one this process loaded its
+// configuration from (bd doctor <path>, bd init's target). An empty beadsDir
+// answers for the loaded workspace. See ResolveManageSetting for the layers.
+func HooksManaged(beadsDir string) bool {
+	return ResolveManageSetting(beadsDir, HooksManageKey).Managed
+}
+
+// GitignoreManaged reports whether bd may create, append to or rewrite
+// .beads/.gitignore, and add its patterns to the project .gitignore. It is
+// false only when gitignore.manage is set to false. beadsDir is read as for
+// HooksManaged.
+func GitignoreManaged(beadsDir string) bool {
+	return ResolveManageSetting(beadsDir, GitignoreManageKey).Managed
+}
+
+// ManageLayer names the configuration layer a manage key was read from.
+type ManageLayer int
+
+const (
+	// ManageDefault: no layer sets the key, so the default, true, applies.
+	ManageDefault ManageLayer = iota
+	// ManageEnv: the BD_ environment variable (BD_HOOKS_MANAGE,
+	// BD_GITIGNORE_MANAGE).
+	ManageEnv
+	// ManageWorkspaceLocal: the workspace's machine-local config.local.yaml.
+	ManageWorkspaceLocal
+	// ManageWorkspace: the workspace's tracked config.yaml, the file
+	// `bd config set` writes.
+	ManageWorkspace
+	// ManageUser: a user-level config.yaml, which applies in every workspace.
+	ManageUser
+)
+
+// ManageSetting is a resolved hooks.manage or gitignore.manage value.
+type ManageSetting struct {
+	Managed bool
+	Layer   ManageLayer
+	// Source names what answered: the environment variable, or the path of
+	// the config file. Value is the raw value it holds. Both are empty for
+	// ManageDefault.
+	Source string
+	Value  string
+}
+
+// ResolveManageSetting resolves key (HooksManageKey or GitignoreManageKey) for
+// the workspace whose .beads directory is beadsDir. An empty beadsDir means the
+// workspace this process loaded its configuration from (the project config
+// Initialize found, by walking up or through BEADS_DIR). Both forms read the
+// same files the same way, so every caller in one process gets one answer for
+// one workspace, and a command acting on another workspace (bd doctor <path>,
+// bd init's target) never applies the launching workspace's choice to it.
+//
+// The layers, highest first, are the ones Initialize merges: the BD_
+// environment variable, the workspace's config.local.yaml (read only beside a
+// config.yaml, as Initialize merges it) and config.yaml, then the user-level
+// config files from the documented one down to the legacy one
+// (UserConfigYamlSearchPaths reversed). No layer setting the key leaves the
+// default, true.
+//
+// The highest layer that sets the key answers, even with a value
+// strconv.ParseBool does not accept: such a value reads as the default, never
+// as a reason to fall through to a lower layer's false. The keys are opt-outs,
+// so only an unambiguous false stops bd from writing; `bd config set` refuses
+// any other value. A file that cannot be read or parsed sets nothing.
+func ResolveManageSetting(beadsDir, key string) ManageSetting {
+	envVar := manageEnvVar(key)
+	if raw, ok := os.LookupEnv(envVar); ok && raw != "" {
+		return newManageSetting(ManageEnv, envVar, raw)
+	}
+	if beadsDir == "" && projectConfigPath != "" {
+		beadsDir = filepath.Dir(projectConfigPath)
+	}
+	for _, file := range manageLayerFiles(beadsDir) {
+		raw, present, err := yamlValueAtPath(file.path, key, true)
+		if !present {
+			continue
+		}
+		if err != nil {
+			// A map or a list at the key: set, but not to a bool.
+			raw = ""
+		}
+		return newManageSetting(file.layer, file.path, raw)
+	}
+	return ManageSetting{Managed: true, Layer: ManageDefault}
+}
+
+func newManageSetting(layer ManageLayer, source, raw string) ManageSetting {
+	managed, ok := ParseUserConfigBool(raw)
+	return ManageSetting{Managed: managed || !ok, Layer: layer, Source: source, Value: raw}
+}
+
+type manageLayerFile struct {
+	layer ManageLayer
+	path  string
+}
+
+// manageLayerFiles lists the files a manage key is read from, highest priority
+// first; see ResolveManageSetting.
+func manageLayerFiles(beadsDir string) []manageLayerFile {
+	var files []manageLayerFile
+	if beadsDir != "" {
+		project := filepath.Join(beadsDir, ProjectConfigFileName)
+		if _, err := os.Stat(project); err == nil {
+			files = append(files,
+				manageLayerFile{ManageWorkspaceLocal, filepath.Join(beadsDir, LocalConfigFileName)},
+				manageLayerFile{ManageWorkspace, project})
+		}
+	}
+	userPaths := UserConfigYamlSearchPaths()
+	for i := len(userPaths) - 1; i >= 0; i-- {
+		files = append(files, manageLayerFile{ManageUser, userPaths[i]})
+	}
+	return files
+}
+
+// manageEnvVar is the variable viper's AutomaticEnv binds to key.
+func manageEnvVar(key string) string {
+	return "BD_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
 }
 
 // GetInt retrieves an integer configuration value
@@ -1001,7 +1469,9 @@ func ResolveExternalProjectPath(projectName string) string {
 //  3. git config user.name
 //  4. hostname
 //
-// This is used as the sender field in bd mail commands.
+// The Git lookup discards custom GIT_CONFIG_GLOBAL paths and other routing
+// overrides, while retaining explicit config suppression. Set user.name in
+// the default global config location when global config is enabled.
 func GetIdentity(flagValue string) string {
 	// 1. Command-line flag takes precedence
 	if flagValue != "" {
@@ -1015,6 +1485,7 @@ func GetIdentity(flagValue string) string {
 
 	// 3. git config user.name
 	cmd := exec.Command("git", "config", "user.name")
+	cmd.Env = gitenv.ScrubRouting(os.Environ())
 	if output, err := cmd.Output(); err == nil {
 		if gitUser := strings.TrimSpace(string(output)); gitUser != "" {
 			return gitUser
@@ -1092,6 +1563,43 @@ func GetCustomTypesFromYAML() []string {
 // Returns nil if no infra types are configured in config.yaml (caller should use defaults).
 func GetInfraTypesFromYAML() []string {
 	return getConfigList("types.infra")
+}
+
+// GetRetainedTypesFromYAML reports a types.retained key in config.yaml (or
+// BD_TYPES_RETAINED). The setting is read from the workspace database ONLY —
+// a sweep never consults this layer, because the rule must be the same for
+// every client of a shared workspace — so the one use of this value is to warn
+// that it is ignored. Returns nil if the key is absent.
+func GetRetainedTypesFromYAML() []string {
+	return getConfigList("types.retained")
+}
+
+// RetainedTypesYAMLWarning is the warning for a types.retained key in
+// config.yaml (or BD_TYPES_RETAINED), or "" when there is none. Every command
+// that honors the setting prints it before it selects: the key here would
+// otherwise look like protection while protecting nothing.
+func RetainedTypesYAMLWarning() string {
+	names := GetRetainedTypesFromYAML()
+	if len(names) == 0 {
+		return ""
+	}
+	list := strings.Join(names, ",")
+	return fmt.Sprintf("types.retained in config.yaml (%s) is ignored: it is read from the workspace database only; set it with `bd config set types.retained %s`", list, list)
+}
+
+// NoDBObsoleteWarning is the warning for an effective no-db=true (any config
+// file Initialize merges, or BD_NO_DB), or "" when it is off. The JSONL-only
+// mode the key selected is gone and nothing reads it any more, so every
+// command still opens the Dolt database; the warning says so instead of
+// letting the key look like it took effect (GH#7387). Its remedy names every
+// file the key can come from: `bd config unset no-db` edits only the
+// workspace config.yaml, so a user-level or config.local.yaml entry would
+// survive it and keep the warning printing.
+func NoDBObsoleteWarning() string {
+	if !GetBool("no-db") {
+		return ""
+	}
+	return "no-db is obsolete and ignored: issues live in the Dolt database and .beads/issues.jsonl is only an export; remove it from the config.yaml or config.local.yaml that sets it (`bd config unset no-db` edits the workspace config.yaml), or unset BD_NO_DB"
 }
 
 // GetCustomStatusesFromYAML retrieves custom statuses from config.yaml.
