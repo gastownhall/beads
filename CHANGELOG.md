@@ -1622,6 +1622,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Windows installer puts bd's directory on the user PATH itself
+  instead of printing a `setx PATH` line to copy.** The line it printed stored
+  at most 1024 characters, so the appended bd directory was silently dropped
+  on most machines, and it copied the merged machine + user PATH into the user
+  PATH, duplicating every system entry and freezing `%VAR%` references.
+  `install.ps1` now appends the install directory to the raw
+  `HKCU\Environment\Path` value (as `REG_EXPAND_SZ`, keeping every existing
+  entry and `%VAR%` reference), tells Windows a user environment variable
+  changed so new terminals find `bd` without a sign-out, and updates the
+  current session's PATH itself. A PATH step that cannot succeed (an
+  unwritable registry, a non-string Path value) no longer fails the install:
+  the warning explains why and prints the same command to run by hand.
+  `$env:BEADS_INSTALL_NO_MODIFY_PATH = "1"` before running the script keeps
+  PATH untouched and only prints that command. The Windows troubleshooting
+  page's PATH instructions follow the same shape.
+  (#8706, follows PR #8707 by @judeallred)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

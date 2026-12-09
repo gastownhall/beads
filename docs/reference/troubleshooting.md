@@ -907,16 +907,22 @@ If staleness errors persist, `bd doctor --fix` forces a metadata refresh
 # Check if bd.exe is in PATH
 where.exe bd
 
-# Add Go bin to PATH (permanently)
-[Environment]::SetEnvironmentVariable(
-    "Path",
-    $env:Path + ";$env:USERPROFILE\go\bin",
-    [EnvironmentVariableTarget]::User
-)
+# Add Go's bin directory to the user PATH (permanently), keeping every
+# existing entry — including %VAR% references — and the value's kind
+Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString -Value ((Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ';' + "$env:USERPROFILE\go\bin")
 
-# Reload PATH in current session
-$env:Path = [Environment]::GetEnvironmentVariable("Path", "User")
+# Reload PATH in the current session (machine + user, as a new terminal gets it)
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 ```
+
+The installer adds `%LOCALAPPDATA%\Programs\bd` to your PATH the same way,
+so `bd` is found in new terminals right after installing.
+
+Do not use the Windows `setx` tool for PATH, and do not write the merged
+process PATH back with `SetEnvironmentVariable`: both store at most 1024
+characters of the machine-plus-user PATH in the user PATH, which drops the
+directory you appended, duplicates every system entry, and freezes `%VAR%`
+references. The commands above only append, so they corrupt nothing.
 
 ### Windows: Firewall blocking the Dolt server
 

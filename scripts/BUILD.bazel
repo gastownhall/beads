@@ -234,6 +234,25 @@ go_test(
     deps = ["//internal/testutil/bazeltest"],
 )
 
+# The Windows PATH advice that replaced the installer's setx lines (#8706):
+# the PATH-step guards over install.ps1 and the Windows docs (comments in
+# install.ps1 itself are exempt - its header explains what the old advice did
+# wrong), plus the shape of the PATH step itself.
+go_test(
+    name = "windows_path_advice_test",
+    srcs = [
+        "repo_helpers_test.go",
+        "windows_path_advice_test.go",
+    ],
+    data = [
+        "//:CHANGELOG.md",
+        "//:docs/getting-started/installation.md",
+        "//:docs/reference/troubleshooting.md",
+        "//:install.ps1",
+    ],
+    deps = ["//internal/testutil/bazeltest"],
+)
+
 # check-testing-short.sh over every Go file, test and non-test, plus the
 # Go-exec half of the host-go-under-Bazel policy (host_tool_exec_policy_test.go
 # scans //:repo_go_srcs and //:repo_go_test_srcs for a literal go/gofmt exec),

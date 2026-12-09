@@ -79,6 +79,16 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
+# //scripts:windows_path_advice_test: the installer and Windows PATH docs
+# whose setx advice the installer's own PATH step replaced (#8706).
+exports_files(
+    [
+        "install.ps1",
+        "docs/reference/troubleshooting.md",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # //scripts:shell_scripts_test: scripts/test.sh's skip list.
 exports_files(
     [".test-skip"],
