@@ -636,3 +636,172 @@ func TestInitBootstrapHealReRunHealsInterruptedInit(t *testing.T) {
 		})
 	}
 }
+
+// interruptBootstrapInit runs an init that dies right after step `version`
+// with debris column `column` on issues, the way a killed `bd init` leaves a
+// database: partial cursor, uncommitted debris, no _project_id.
+func interruptBootstrapInit(t *testing.T, dbName string, version int, column string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	fired := false
+	restore := schema.SetMigrateStepFaultHookForTest(func(hctx context.Context, db schema.DBConn, v int) error {
+		if v != version || fired {
+			return nil
+		}
+		fired = true
+		if _, err := db.ExecContext(hctx, "ALTER TABLE issues ADD COLUMN "+column+" INT"); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		cancel()
+		return ctx.Err()
+	})
+	defer restore()
+	store, err := New(ctx, &Config{
+		Path:                   t.TempDir(),
+		CommitterName:          "test",
+		CommitterEmail:         "test@example.com",
+		Database:               dbName,
+		MaxOpenConns:           1,
+		CreateIfMissing:        true,
+		OpenedByInit:           true,
+		InitBootstrapAuthority: true,
+	})
+	if store != nil {
+		store.Close()
+	}
+	if err == nil || !fired {
+		t.Fatalf("interrupted init: err = %v, fired = %t; want a failed open after the fault", err, fired)
+	}
+}
+
+// bootstrapTestDatabaseState is what a refused init must leave untouched.
+type bootstrapTestDatabaseState struct {
+	head  string
+	dirty []string
+}
+
+func openBootstrapTestDatabase(t *testing.T, dbName string) *sql.DB {
+	t.Helper()
+	dsn := doltutil.ServerDSN{Host: "127.0.0.1", Port: testServerPort, User: "root", Database: dbName}.String()
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatalf("open %s: %v", dbName, err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func readBootstrapTestDatabaseState(t *testing.T, ctx context.Context, db *sql.DB) bootstrapTestDatabaseState {
+	t.Helper()
+	var st bootstrapTestDatabaseState
+	if err := db.QueryRowContext(ctx, "SELECT DOLT_HASHOF('HEAD')").Scan(&st.head); err != nil {
+		t.Fatalf("read HEAD: %v", err)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT table_name FROM dolt_status ORDER BY table_name")
+	if err != nil {
+		t.Fatalf("read dolt_status: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan dolt_status: %v", err)
+		}
+		st.dirty = append(st.dirty, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate dolt_status: %v", err)
+	}
+	return st
+}
+
+// TestInitBootstrapHealRefusesClaimedOrForeignDatabase is AC-5 of
+// gastownhall/beads#8681: a database left by an interrupted init that has
+// since been claimed (a _project_id, an issue_prefix, an issue or wisp row,
+// a Dolt remote) or holds a dirty table bd's migrations do not own is never
+// reset. Init returns a refusal, and the working set and the commit graph
+// are exactly as they were.
+func TestInitBootstrapHealRefusesClaimedOrForeignDatabase(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	for _, tc := range []struct {
+		name  string
+		claim []string
+	}{
+		{name: "project_id", claim: []string{"INSERT INTO metadata (`key`, value) VALUES ('_project_id', 'proj-8681')"}},
+		{name: "issue_prefix", claim: []string{"INSERT INTO config (`key`, value) VALUES ('issue_prefix', 'op')"}},
+		{name: "issue_row", claim: []string{"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) VALUES ('op-1', 'kept', '', '', '', '')"}},
+		{name: "wisp_row", claim: []string{"INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes) VALUES ('op-wisp-1', 'kept', '', '', '', '')"}},
+		{name: "remote", claim: []string{"CALL DOLT_REMOTE('add', 'origin', 'https://remote.invalid/bd/bd-8681')"}},
+		{name: "foreign_dirty_table", claim: []string{
+			"CREATE TABLE operator_notes (id INT PRIMARY KEY, note TEXT)",
+			"INSERT INTO operator_notes VALUES (1, 'kept')",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			precreateBootstrapTestDatabase(t, dbName)
+			interruptBootstrapInit(t, dbName, 20, "bd_claimed_debris")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			direct := openBootstrapTestDatabase(t, dbName)
+			for _, stmt := range tc.claim {
+				if _, err := direct.ExecContext(ctx, stmt); err != nil {
+					t.Fatalf("claim %q: %v", stmt, err)
+				}
+			}
+			before := readBootstrapTestDatabaseState(t, ctx, direct)
+			if !slices.Contains(before.dirty, "issues") {
+				t.Fatalf("setup: debris on issues not in dolt_status %v", before.dirty)
+			}
+
+			resets := 0
+			t.Cleanup(schema.SetFreshBootstrapResetHookForTest(func() { resets++ }))
+			store, err := New(ctx, &Config{
+				Path:                   t.TempDir(),
+				CommitterName:          "test",
+				CommitterEmail:         "test@example.com",
+				Database:               dbName,
+				MaxOpenConns:           1,
+				CreateIfMissing:        true,
+				OpenedByInit:           true,
+				InitBootstrapAuthority: true,
+			})
+			if store != nil {
+				store.Close()
+			}
+			if err == nil {
+				t.Fatal("init must refuse a claimed or foreign database with debris")
+			}
+			var dirtyErr *schema.DirtyTablesError
+			if !schema.IsRemoteMigrateGateError(err) && !schema.IsMigrateConsentError(err) && !errors.As(err, &dirtyErr) {
+				t.Fatalf("err = %v, want the gate, consent or #4566 refusal", err)
+			}
+			if resets != 0 {
+				t.Fatalf("resets = %d, want 0", resets)
+			}
+			after := readBootstrapTestDatabaseState(t, ctx, direct)
+			if after.head != before.head {
+				t.Fatalf("HEAD moved from %s to %s", before.head, after.head)
+			}
+			if !slices.Equal(after.dirty, before.dirty) {
+				t.Fatalf("working set changed: dolt_status %v, want %v", after.dirty, before.dirty)
+			}
+			var debris int
+			if err := direct.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'issues' AND column_name = 'bd_claimed_debris'",
+			).Scan(&debris); err != nil {
+				t.Fatalf("count debris column: %v", err)
+			}
+			if debris != 1 {
+				t.Fatal("debris column was discarded; a refused init must not reset")
+			}
+		})
+	}
+}
