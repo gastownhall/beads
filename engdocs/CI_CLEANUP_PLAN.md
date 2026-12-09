@@ -22,12 +22,13 @@ inventory.
 > Bazel in 2026-10 (#7316, #7341, #7353, #7354): the Linux Go tiers, nogo lint
 > and the repository guards run as `bazel.yml` lanes called from `pr.yml`, the
 > required checks are `CI Gate / Required` and `PR Risk Gate / Required`
-> (ruleset active since 2026-09-29), and `ci-measurements.yml`,
-> `scripts/ci/pr-policy.sh` and the `build-artifacts` job are gone. The
-> Docusaurus website and its gate were removed in 2026-07 (52aea3f7e). Sections
-> below marked *Superseded* record the 2026-05 to 2026-09 design and are kept
-> as history; the other sections were checked against `main` on 2026-12-03 and
-> describe the current state.
+> (ruleset active since 2026-09-29, merge queue since 2026-10-23), and
+> `ci-measurements.yml`, `scripts/ci/pr-policy.sh` and the `build-artifacts`
+> job are gone. The Docusaurus website and its gate were removed in 2026-07
+> (52aea3f7e). Sections below marked *Superseded* record the 2026-05 to
+> 2026-09 design and are kept as history; the other sections were checked
+> against `main` on 2026-12-03 and summarize the current state. Where they
+> differ, the workflow files, the `Makefile` and the live ruleset win.
 
 ## Goals
 
@@ -52,10 +53,12 @@ inventory.
 
 ## Tier Model
 
-> *Superseded.* None of these tiers exists as a job or check now. The required
-> checks are the aggregates `CI Gate / Required` (`pr.yml`, which calls
-> `bazel.yml`'s lanes) and `PR Risk Gate / Required` (`pr-risk.yml`, the Nix
-> flake check). `.github/scripts/ci-scope.sh` decides what each event runs: a
+> *Superseded.* The PR and measurement tiers are gone: the required checks are
+> the aggregates `CI Gate / Required` (`pr.yml`, which calls `bazel.yml`'s
+> lanes) and `PR Risk Gate / Required` (`pr-risk.yml`, the Nix flake check),
+> and `ci-measurements.yml` was removed in #7354. The main, nightly and release
+> tiers live on in the push runs on `main`, `nightly.yml` and `release.yml`'s
+> package gates. `.github/scripts/ci-scope.sh` decides what each event runs: a
 > PR runs every job, a merge group the fast set, a push to `main` the
 > complement plus `bazel.yml`'s own push run of every lane. Nightly is a fresh
 > `bazel.yml` run (`nightly.yml`). The table below is the 2026-05 plan.
@@ -73,22 +76,31 @@ inventory.
 
 `merge_group` means GitHub Merge Queue. It runs the fast set: the Linux jobs
 and the Bazel lanes except the Dolt tiers, with no Windows, macOS or Nix job;
-the push to `main` that lands the batch runs the rest. The ruleset has no
-`merge_queue` rule yet (`CI_REQUIRED_CHECK_TOPOLOGY.md`, Merge Queue).
+the push to `main` that lands the batch runs the rest. The ruleset's
+`merge_queue` rule (squash, `ALLGREEN`) has been active since 2026-10-23, so
+PRs into `main` land through the queue; only bypass actors can merge around
+it (`CI_REQUIRED_CHECK_TOPOLOGY.md`, Merge Queue).
 
 ## Required PR Checks
 
 Every PR, including docs-only PRs, must pass `CI Gate / Required` and
 `PR Risk Gate / Required`. `pr.yml` has no path filter, and its gate requires
-the Bazel lanes, `fast-checks`, the doc-flag check and the package gates.
+the Bazel lanes, `fast-checks`, the doc-flag check, the package gates and, on
+a pull request, the Windows and macOS jobs `test-windows-liveness`,
+`worktree-remove-windows`, `windows-make-shell`,
+`check-doc-freshness-platforms` and `pr-preflight-platforms`
+(`test-windows-small` runs but does not gate). `PR Risk Gate / Required`
+requires `test-nix`. A merge group excuses the platform jobs and `test-nix`;
+the push to `main` runs them.
 
 ## Wrapper Conventions
 
 > *Superseded as the CI entry point.* CI tiers are Bazel lanes; their local
 > twins are `make test` and the `bazel test --config=<lane>` commands in
-> `TESTING.md`. Of the `scripts/ci/` wrappers, only the package wrappers run in
-> CI (`make ci-package-*`); `pr-core.sh` and `pr-lint.sh` remain as local
-> entry points, and the rules below still hold for them.
+> `TESTING.md`. Of the `scripts/ci/` wrappers, only the package wrappers gate
+> CI (`make ci-package-*`), and `complexity.sh` feeds `pr.yml`'s advisory
+> report; `pr-core.sh` and `pr-lint.sh` remain as local entry points, and the
+> rules below still hold for them.
 
 Repository-owned wrappers under `scripts/ci/` are the supported tier
 entrypoints. Make targets should be aliases for discoverability, not a second
@@ -673,10 +685,11 @@ The wrappers are `scripts/ci/package-mcp.sh` and `scripts/ci/package-npm.sh`
 (`make ci-package-mcp`, `make ci-package-npm`), added in #4211.
 `scripts/ci/detect-package-gates.sh` runs each gate only when its package, gate
 script, workflow or `Makefile` paths change; otherwise the job passes without
-running the package checks. On same-repo PRs the gates use a Bazel-built `bd`
-(`//cmd/bd:bd_for_tests`, packaged by `scripts/ci/package-bazel-bd.sh`) through
-`BEADS_TEST_BD_BINARY`; in other modes they `go build` it. The website gate was
-removed with the website in 2026-07 (52aea3f7e).
+running the package checks. In rbe mode `remote` (same-repo PRs and merge
+groups) the gates use a Bazel-built `bd` (`//cmd/bd:bd_for_tests`, packaged by
+`scripts/ci/package-bazel-bd.sh`) through `BEADS_TEST_BD_BINARY`; in the other
+modes (fork and Dependabot PRs among them) they `go build` it. The website
+gate was removed with the website in 2026-07 (52aea3f7e).
 
 ### MCP Python Package
 
@@ -749,8 +762,9 @@ or environment-gated suites, promotes ADO/Linear round-trip and Dolt autostart
 tests from `cgo`-only to `cgo && integration`, and renames the remaining
 admin embedded tests to `TestEmbedded*` so the embedded shard runner owns them
 explicitly. The allowlist is enforced by `make check-testing-short` (part of
-`make check`) and, in CI, by `//scripts:go_sources_test` and
-`//scripts:shell_scripts_test` under `bazel test //... --config=ci`.
+`make check`) and, in CI, by `//scripts:go_sources_test`'s scan of the tree
+under `bazel test //... --config=ci`; `//scripts:shell_scripts_test` tests the
+checker itself.
 
 ## Release Policy
 
@@ -808,8 +822,9 @@ Status of the 2026-05 plan. Steps 1 to 10 landed on `main` in #4211
 ## Deferred Decisions
 
 - Branch protection: resolved 2026-09-29 (the ruleset requires both aggregate
-  checks). Still open: when to add the `merge_queue` rule; see
-  `CI_REQUIRED_CHECK_TOPOLOGY.md`, Merge Queue.
+  checks), and the ruleset's `merge_queue` rule followed on 2026-10-23. Still
+  open: a ruleset `pull_request` rule that would require a review before a PR
+  is queued (`CI_REQUIRED_CHECK_TOPOLOGY.md`, What runs on a merge group).
 - Whether no-CGO should become a full all-package gate or remain focused (the
   `pure-Go and js/wasm` lane still runs a focused `cmd/bd` subset).
 - Whether to restore coverage collection (none runs in CI since #7316), and
