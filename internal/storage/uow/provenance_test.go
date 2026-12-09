@@ -168,6 +168,24 @@ func TestProvenanceThroughAUnitOfWork(t *testing.T) {
 	if none := readLog(string(types.ProvLand)); len(none) != 0 {
 		t.Errorf("log --kind land = %+v, want none", none)
 	}
+
+	// By-ref: the sha's own view — exactly the events bound to it, and an
+	// unknown ref is an empty list, never an error and never a panic (the
+	// proxied-route defect called the method on the nil store and panicked).
+	byRef := func(ref string) []types.ProvenanceEvent {
+		t.Helper()
+		events, err := GetProvenanceByRef(ctx, notifying, ref)
+		if err != nil {
+			t.Fatalf("by-ref %q: %v", ref, err)
+		}
+		return events
+	}
+	if bound := byRef(sha); len(bound) != 1 || bound[0].ID != commitID || bound[0].Kind != types.ProvCommit {
+		t.Errorf("by-ref %q = %+v, want only the commit event %s", sha, bound, commitID)
+	}
+	if unknown := byRef("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); len(unknown) != 0 {
+		t.Errorf("by-ref of an unknown ref = %+v, want none", unknown)
+	}
 }
 
 // changedTables names the tables the Dolt commit between two refs changed.

@@ -28,3 +28,7 @@ func (r *provenanceRepository) Record(ctx context.Context, ev types.ProvenanceEv
 func (r *provenanceRepository) Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
 	return issueops.GetProvenanceEventsInTx(ctx, r.runner, issueID, kindFilter)
 }
+
+func (r *provenanceRepository) ByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
+	return issueops.GetProvenanceByRefInTx(ctx, r.runner, ref)
+}

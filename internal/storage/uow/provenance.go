@@ -54,3 +54,12 @@ func GetProvenanceEvents(ctx context.Context, p UnitOfWorkProvider, issueID, kin
 		return uw.ProvenanceUseCase().Events(ctx, issueID, kindFilter)
 	})
 }
+
+// GetProvenanceByRef returns every event bound to ref through one read unit
+// of work: the same rows and order the store backends' GetProvenanceByRef
+// returns. An unknown ref is an empty list, never an error and never a panic.
+func GetProvenanceByRef(ctx context.Context, p UnitOfWorkProvider, ref string) ([]types.ProvenanceEvent, error) {
+	return RunTxRead(ctx, p, func(ctx context.Context, uw UnitOfWork) ([]types.ProvenanceEvent, error) {
+		return uw.ProvenanceUseCase().ByRef(ctx, ref)
+	})
+}

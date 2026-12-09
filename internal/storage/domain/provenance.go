@@ -16,6 +16,8 @@ type ProvenanceRepository interface {
 	// Events returns an issue's events ordered by occurred_at (nulls last)
 	// then id; a non-empty kindFilter keeps only that kind.
 	Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error)
+	// ByRef returns every event bound to the opaque ref, ordered like Events.
+	ByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error)
 }
 
 // ProvenanceUseCase serves `bd provenance` on the unit-of-work plumbing. It
@@ -28,6 +30,7 @@ type ProvenanceRepository interface {
 type ProvenanceUseCase interface {
 	Record(ctx context.Context, ev types.ProvenanceEvent) (id string, inserted bool, err error)
 	Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error)
+	ByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error)
 }
 
 func NewProvenanceUseCase(repo ProvenanceRepository) ProvenanceUseCase {
@@ -46,4 +49,8 @@ func (u *provenanceUseCase) Record(ctx context.Context, ev types.ProvenanceEvent
 
 func (u *provenanceUseCase) Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
 	return u.repo.Events(ctx, issueID, kindFilter)
+}
+
+func (u *provenanceUseCase) ByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
+	return u.repo.ByRef(ctx, ref)
 }

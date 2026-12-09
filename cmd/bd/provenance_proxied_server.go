@@ -39,18 +39,41 @@ func resolveProvenanceIssueProxied(ctx context.Context, input string) (string, e
 
 // recordProvenanceProxied appends ev in one write unit of work. Only an
 // inserted event makes a Dolt commit, under the same message the direct route
-// commits (uow.RecordProvenanceEvent).
+// commits (uow.RecordProvenanceEvent). A failed write reports itself, the way
+// the direct route's "%v" line does.
 func recordProvenanceProxied(ctx context.Context, ev types.ProvenanceEvent) (string, bool, error) {
 	if uowProvider == nil {
 		return "", false, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
 	}
-	return uow.RecordProvenanceEvent(ctx, uowProvider, ev)
+	id, inserted, err := uow.RecordProvenanceEvent(ctx, uowProvider, ev)
+	if err != nil {
+		return "", false, HandleErrorRespectJSON("%v", err)
+	}
+	return id, inserted, nil
 }
 
-// provenanceEventsProxied reads the issue's events in one read unit of work.
+// provenanceEventsProxied reads the issue's events in one read unit of work,
+// reporting a failed read itself.
 func provenanceEventsProxied(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
 	if uowProvider == nil {
 		return nil, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
 	}
-	return uow.GetProvenanceEvents(ctx, uowProvider, issueID, kindFilter)
+	events, err := uow.GetProvenanceEvents(ctx, uowProvider, issueID, kindFilter)
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err)
+	}
+	return events, nil
+}
+
+// provenanceByRefProxied reads the ref's events in one read unit of work,
+// reporting a failed read itself.
+func provenanceByRefProxied(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
+	if uowProvider == nil {
+		return nil, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+	events, err := uow.GetProvenanceByRef(ctx, uowProvider, ref)
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err)
+	}
+	return events, nil
 }
