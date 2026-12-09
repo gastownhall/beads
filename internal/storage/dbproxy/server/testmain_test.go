@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
+
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/testutil"
 )
@@ -55,6 +57,18 @@ const fakeDoltEnv = "BEADS_TEST_FAKE_DOLT"
 
 var fakeDoltPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
 
+var fakeDoltLogLevelRe = regexp.MustCompile(`(?m)^log_level:\s*(\S+)`)
+
+// fakeDoltLaunchLogEnv, when set, names a file the fake appends
+// "<log_level> <port>" to for every sql-server launch, so tests can see
+// each launch's level and port.
+const fakeDoltLaunchLogEnv = "BEADS_TEST_FAKE_DOLT_LAUNCH_LOG"
+
+// fakeDoltLeveledReadyDelay is how long the "leveled" fake waits after it
+// listens before it logs the ready line, so a Start that accepted the dial
+// alone would return before the line appears.
+const fakeDoltLeveledReadyDelay = 500 * time.Millisecond
+
 // fakeDoltSlowBindDelay is how long the "slowbind" fake takes to reach its
 // port check: many readiness polls, so a foreign listener on the port
 // answers long before the fake can say the port is taken.
@@ -68,7 +82,10 @@ const fakeDoltSlowBindDelay = 500 * time.Millisecond
 //   - "ready": listens and logs the ready line;
 //   - "slowbind": waits fakeDoltSlowBindDelay, as dolt's own startup does
 //     before its port check, then reports the port in use and exits 1 if
-//     another process holds it, or listens and logs the ready line.
+//     another process holds it, or listens and logs the ready line;
+//   - "leveled": listens and, as dolt does, logs the ready line only when
+//     the config's log_level is info or more verbose, and only
+//     fakeDoltLeveledReadyDelay after it listens.
 func fakeDolt(mode string, args []string) int {
 	if len(args) == 0 {
 		return 2
@@ -100,6 +117,19 @@ func fakeDolt(mode string, args []string) int {
 		return 1
 	}
 	port := string(m[1])
+	level := "info"
+	if lm := fakeDoltLogLevelRe.FindSubmatch(body); lm != nil {
+		level = string(lm[1])
+	}
+	if logPath := os.Getenv(fakeDoltLaunchLogEnv); logPath != "" {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(f, "%s %s\n", level, port)
+		_ = f.Close()
+	}
 	if mode == "inuse" {
 		fmt.Fprintf(os.Stderr, "Port %s already in use.\n", port)
 		return 1
@@ -118,6 +148,12 @@ func fakeDolt(mode string, args []string) int {
 	}
 	if mode == "ready" || mode == "slowbind" {
 		fmt.Fprintln(os.Stderr, `level=info msg="Server ready. Accepting connections."`)
+	}
+	if mode == "leveled" && doltserver.LogLevelEmitsReadyLine(servercfg.LogLevel(level)) {
+		go func() {
+			time.Sleep(fakeDoltLeveledReadyDelay)
+			fmt.Fprintln(os.Stderr, `level=info msg="Server ready. Accepting connections."`)
+		}()
 	}
 	for {
 		c, err := ln.Accept()
