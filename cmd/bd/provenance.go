@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -55,9 +56,9 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 		CheckReadonly("provenance record")
 		ctx := rootCtx
 
-		issueID, err := utils.ResolvePartialID(ctx, store, provIssue)
+		issueID, err := resolveProvenanceIssue(ctx, provIssue)
 		if err != nil {
-			return HandleErrorRespectJSON("resolving %s: %v", provIssue, err)
+			return err
 		}
 
 		ev := types.ProvenanceEvent{
@@ -92,9 +93,9 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 			return HandleErrorRespectJSON("%v", err)
 		}
 
-		id, inserted, err := store.RecordProvenanceEvent(ctx, ev)
+		id, inserted, err := recordProvenance(ctx, ev)
 		if err != nil {
-			return HandleErrorRespectJSON("%v", err)
+			return err
 		}
 		if inserted {
 			commandDidWrite.Store(true)
@@ -151,6 +152,35 @@ var provenanceByRefCmd = &cobra.Command{
 		}
 		return outputProvenanceEvents(events)
 	},
+}
+
+// resolveProvenanceIssue resolves input on the workspace's own route and
+// reports a failed resolution itself, so both routes print the same
+// "resolving <input>: …" refusal. On the proxied route a provider that could
+// not be opened already reported that failure; it comes back unwrapped, never
+// reworded as a resolution failure.
+func resolveProvenanceIssue(ctx context.Context, input string) (string, error) {
+	if usesProxiedServer() {
+		return resolveProvenanceIssueProxied(ctx, input)
+	}
+	issueID, err := utils.ResolvePartialID(ctx, store, input)
+	if err != nil {
+		return "", HandleErrorRespectJSON("resolving %s: %v", input, err)
+	}
+	return issueID, nil
+}
+
+// recordProvenance appends ev on the workspace's own route, reporting a failed
+// write itself (the direct route's "%v" line).
+func recordProvenance(ctx context.Context, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
+	if usesProxiedServer() {
+		return recordProvenanceProxied(ctx, ev)
+	}
+	id, inserted, err = store.RecordProvenanceEvent(ctx, ev)
+	if err != nil {
+		return "", false, HandleErrorRespectJSON("%v", err)
+	}
+	return id, inserted, nil
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {

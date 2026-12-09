@@ -14,6 +14,10 @@ import (
 )
 
 // Provenance event log on types.ProvenanceEvent (migration 0063; see ADR-0003).
+//
+// The …InTx functions take a DBTX, so the two store backends pass their *sql.Tx
+// and the unit-of-work route passes its transaction's runner: one copy of the
+// SQL on every route (GH#8694).
 
 // knownProvKinds is the closed set of structurally-valid provenance kinds.
 var knownProvKinds = map[types.ProvKind]struct{}{
@@ -109,13 +113,26 @@ func ProvenanceEventID(ev types.ProvenanceEvent) string {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", h[0:8], h[8:12], h[12:16], h[16:20], h[20:32])
 }
 
+// ProvenanceTable is the one versioned table an inserted provenance event
+// changes: the table set every route's Dolt commit stages for a provenance
+// insert (the DoltStore funnel's doltAddAndCommit list and the unit-of-work
+// scoped commit both name exactly it).
+const ProvenanceTable = "provenance_events"
+
+// ProvenanceCommitMessage is the Dolt commit message an inserted provenance
+// event commits under, on every route, so the log reads the same whichever
+// plumbing made the commit.
+func ProvenanceCommitMessage(ev types.ProvenanceEvent) string {
+	return fmt.Sprintf("bd: provenance %s %s", ev.Kind, ev.IssueID)
+}
+
 // RecordProvenanceEventInTx validates and appends a provenance event. The id is
 // always derived deterministically (content-addressed) — a caller-supplied
 // ev.ID is ignored so the idempotency invariant cannot be bypassed. A duplicate
 // insert is a no-op: inserted is false when the id already existed. Append-only
 // at the event level — there is no UPDATE or DELETE of an individual event; an
 // event is removed only if its issue is (ON DELETE CASCADE), like the events table.
-func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
+func RecordProvenanceEventInTx(ctx context.Context, tx DBTX, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
 	if err := ValidateProvenanceEvent(ev); err != nil {
 		return "", false, err
 	}
@@ -147,7 +164,7 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 // GetProvenanceEventsInTx returns the provenance events for an issue, ordered by
 // occurred_at (nulls last) then id. When kindFilter is non-empty, only events of
 // that kind are returned.
-func GetProvenanceEventsInTx(ctx context.Context, tx *sql.Tx, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+func GetProvenanceEventsInTx(ctx context.Context, tx DBTX, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
 	query := `
 		SELECT id, issue_id, kind, actor, ref, ref_kind, payload, source, occurred_at, created_at
 		FROM provenance_events
@@ -170,7 +187,7 @@ func GetProvenanceEventsInTx(ctx context.Context, tx *sql.Tx, issueID, kindFilte
 
 // GetProvenanceByRefInTx returns every provenance event bound to the opaque ref,
 // ordered by occurred_at (nulls last) then id.
-func GetProvenanceByRefInTx(ctx context.Context, tx *sql.Tx, ref string) ([]types.ProvenanceEvent, error) {
+func GetProvenanceByRefInTx(ctx context.Context, tx DBTX, ref string) ([]types.ProvenanceEvent, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, issue_id, kind, actor, ref, ref_kind, payload, source, occurred_at, created_at
 		FROM provenance_events

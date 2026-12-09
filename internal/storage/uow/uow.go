@@ -22,6 +22,7 @@ type UnitOfWork interface {
 	CommentUseCase() domain.CommentUseCase
 	RawSQLUseCase() domain.RawSQLUseCase
 	EventsJournalUseCase() domain.EventsJournalUseCase
+	ProvenanceUseCase() domain.ProvenanceUseCase
 }
 
 type UnitOfWorkProvider interface {
@@ -49,6 +50,7 @@ type baseUOW struct {
 	commentUseCase       domain.CommentUseCase
 	rawSQLUseCase        domain.RawSQLUseCase
 	eventsJournalUseCase domain.EventsJournalUseCase
+	provenanceUseCase    domain.ProvenanceUseCase
 }
 
 func (u *baseUOW) Commit(ctx context.Context, message string) error {
@@ -145,4 +147,16 @@ func (u *baseUOW) EventsJournalUseCase() domain.EventsJournalUseCase {
 		u.eventsJournalUseCase = domain.NewEventsJournalUseCase(db.NewEventsJournalSQLRepository(u.tx.Runner()))
 	}
 	return u.eventsJournalUseCase
+}
+
+// ProvenanceUseCase serves `bd provenance` in proxied-server mode: the
+// append-only event log through the pinned transaction, the unit-of-work twin
+// of the two store backends' provenance methods (GH#8694). It records nothing
+// for the hook buffer — provenance fires no hook on any plumbing; the parity
+// reason is in notifying_parity_test.go.
+func (u *baseUOW) ProvenanceUseCase() domain.ProvenanceUseCase {
+	if u.provenanceUseCase == nil {
+		u.provenanceUseCase = domain.NewProvenanceUseCase(db.NewProvenanceRepository(u.tx.Runner()))
+	}
+	return u.provenanceUseCase
 }
