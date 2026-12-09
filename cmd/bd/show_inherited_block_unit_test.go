@@ -227,8 +227,57 @@ func TestInheritedBlockNote(t *testing.T) {
 			status:  types.StatusOpen,
 			deps:    []*types.IssueWithDependencyMetadata{parentEdge("kx-p")},
 			answers: map[string]fakeBlocked{"kx-c": held, "kx-p": {blocked: true, blockers: []string{"kx-c"}}},
+			parents: map[string][]string{"kx-c": {"kx-p"}},
 			asked:   []string{"kx-c", "kx-p"},
-			climbed: []string{"kx-p"},
+			climbed: []string{"kx-p", "kx-c"},
+		},
+		{
+			// bd-eoxqs0: the engine reads a blocker as inside the parent's
+			// subtree only when every parent-child path up from it reaches the
+			// parent. This issue has a second parent outside kx-p's subtree, so
+			// kx-p's gate on it is exogenous, kx-p holds its children, and this
+			// issue is the whole cause.
+			name:    "parent gated on this issue, which has a second parent outside",
+			status:  types.StatusOpen,
+			deps:    []*types.IssueWithDependencyMetadata{parentEdge("kx-p"), parentEdge("kx-q")},
+			answers: map[string]fakeBlocked{"kx-c": held, "kx-p": {blocked: true, blockers: []string{"kx-c"}}},
+			parents: map[string][]string{"kx-c": {"kx-p", "kx-q"}},
+			want:    "note: kx-c is not in bd ready and has no open blocker of its own: its parent kx-p is blocked by kx-c",
+			asked:   []string{"kx-c", "kx-p"},
+			climbed: []string{"kx-p", "kx-c", "kx-q"},
+		},
+		{
+			name:    "a sibling the parent gates, with a second parent outside, holds the issue",
+			status:  types.StatusOpen,
+			deps:    []*types.IssueWithDependencyMetadata{parentEdge("kx-p")},
+			answers: map[string]fakeBlocked{"kx-c": held, "kx-p": {blocked: true, blockers: []string{"kx-s"}}},
+			parents: map[string][]string{"kx-s": {"kx-p", "kx-q"}},
+			want:    "note: kx-c is not in bd ready and has no open blocker of its own: its parent kx-p is blocked by kx-s",
+			asked:   []string{"kx-c", "kx-p"},
+			climbed: []string{"kx-p", "kx-s", "kx-q"},
+		},
+		{
+			name:    "a blocker whose second parent is inside the subtree too is inside",
+			status:  types.StatusOpen,
+			deps:    []*types.IssueWithDependencyMetadata{parentEdge("kx-p")},
+			answers: map[string]fakeBlocked{"kx-c": held, "kx-p": {blocked: true, blockers: []string{"kx-s"}}},
+			parents: map[string][]string{"kx-s": {"kx-p", "kx-m"}, "kx-m": {"kx-p"}},
+			asked:   []string{"kx-c", "kx-p"},
+			climbed: []string{"kx-p", "kx-s", "kx-m"},
+		},
+		{
+			// One path reaches the parent at the horizon and the other is cut
+			// one edge short of it.
+			name:    "a second path cut at the horizon reads as outside",
+			status:  types.StatusOpen,
+			deps:    []*types.IssueWithDependencyMetadata{parentEdge("kx-p")},
+			answers: map[string]fakeBlocked{"kx-c": held, "kx-p": {blocked: true, blockers: []string{"kx-s"}}},
+			parents: map[string][]string{
+				"kx-s": {"kx-p", "kx-d4"}, "kx-d4": {"kx-d3"}, "kx-d3": {"kx-d2"}, "kx-d2": {"kx-d1"}, "kx-d1": {"kx-p"},
+			},
+			want:    "note: kx-c is not in bd ready and has no open blocker of its own: its parent kx-p is blocked by kx-s",
+			asked:   []string{"kx-c", "kx-p"},
+			climbed: []string{"kx-p", "kx-s", "kx-d4", "kx-d3", "kx-d2"},
 		},
 		{
 			name:    "a sibling the parent gates is left out",
@@ -265,12 +314,13 @@ func TestInheritedBlockNote(t *testing.T) {
 			deps:   []*types.IssueWithDependencyMetadata{parentEdge("kx-p1"), parentEdge("kx-p2")},
 			answers: map[string]fakeBlocked{
 				"kx-c":  held,
-				"kx-p1": {blocked: true, blockers: []string{"kx-c"}},
+				"kx-p1": {blocked: true, blockers: []string{"kx-s"}},
 				"kx-p2": {blocked: true, blockers: []string{"kx-913"}},
 			},
+			parents: map[string][]string{"kx-s": {"kx-p1"}},
 			want:    "note: kx-c is not in bd ready and has no open blocker of its own: its parent kx-p2 is blocked by kx-913",
 			asked:   []string{"kx-c", "kx-p1", "kx-p2"},
-			climbed: []string{"kx-p1", "kx-p2", "kx-913"},
+			climbed: []string{"kx-p1", "kx-s", "kx-p2", "kx-913"},
 		},
 		{
 			name:    "only parent-child edges place a blocker inside the subtree",
