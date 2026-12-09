@@ -171,16 +171,20 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 			// The driver returns its last retryable error verbatim; carry it
 			// inside the typed error so the wait's whole story — lock, wait,
 			// knob, holder — travels with the one failure every caller sees.
-			key := handleRegistryKey(dir)
-			selfHandles, selfOldest := liveHandles(key)
+			// It also returns that error even when ctx cancellation ended
+			// the wait, so check ctx here to tell deadline from bound.
+			selfHandles, selfOldest := liveHandles(registryKey)
+			cancelErr := ctx.Err()
 			pingErr = &LockTimeoutError{
-				DataDir:     key,
-				LockPath:    lockPathFor(key, database),
+				DataDir:     registryKey,
+				LockPath:    lockPathFor(registryKey, database),
 				Waited:      time.Since(waitStart),
 				Limit:       bound,
+				Canceled:    cancelErr != nil,
 				SelfHandles: selfHandles,
 				SelfOldest:  selfOldest,
 				Err:         pingErr,
+				cancelErr:   cancelErr,
 			}
 		}
 		return nil, nil, errors.Join(pingErr, closeErr)

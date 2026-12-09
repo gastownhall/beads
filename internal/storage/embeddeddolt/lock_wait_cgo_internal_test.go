@@ -297,6 +297,47 @@ func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
 	}
 }
 
+// TestEmbeddedOpenSQLLockContextDeadlineWins pins AC-6: a caller context
+// deadline shorter than the bound ends the wait — by that deadline plus one
+// attempt — with Canceled set and context.DeadlineExceeded in the chain.
+func TestEmbeddedOpenSQLLockContextDeadlineWins(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	dbA, cleanupA, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("holder OpenSQL: %v", err)
+	}
+	defer func() { _ = dbA.Close() }()
+	t.Cleanup(func() { _ = cleanupA() })
+
+	// The 10s bound is not what ends this wait: the 1s deadline is.
+	t.Setenv("BEADS_LOCK_TIMEOUT", "10s")
+	ctxWait, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, _, err = OpenSQL(ctxWait, dir, "beads", "")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("OpenSQL succeeded while another handle held the lock")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("OpenSQL returned after %s; want by the 1s deadline plus one attempt", elapsed.Round(time.Second))
+	}
+	var lte *LockTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("OpenSQL error = %v; want a *LockTimeoutError", err)
+	}
+	if !lte.Canceled {
+		t.Error("Canceled = false; want true: the caller's 1s deadline ended the wait, not the 10s bound")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("errors.Is(err, context.DeadlineExceeded) = false; err = %v", err)
+	}
+}
+
 // lockPathSuffix is the tail of every Dolt database lock path under a data
 // directory, joined below the database directory.
 func lockPathSuffix() string {
