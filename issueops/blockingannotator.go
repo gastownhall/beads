@@ -40,6 +40,19 @@ type BlockingRequest struct {
 	// conditional-blocks gates, so BlockedBy (two edge types, direct only)
 	// cannot stand in for it. BlockedFlags is the one entry that asks for it.
 	IncludeIsBlocked bool
+
+	// IsBlockedColumn qualifies IncludeIsBlocked: the flag answered is the
+	// stored is_blocked column ITSELF, never the external-dependency policy's
+	// flag. Where that policy applies, the flag otherwise also reads true for
+	// an unsatisfied external: blocker, which the column, knowing nothing of
+	// other projects, never records. BlockedBy is unaffected: it stays the
+	// decoration the role answers either way.
+	//
+	// A body with no policy layer already answers the column and ignores it.
+	// It is meaningless without IncludeIsBlocked, and a request setting it
+	// alone is ErrValidation. `bd blocked --flags --raw` is the one entry that
+	// asks for it.
+	IsBlockedColumn bool
 }
 
 // IssueBlocking is one issue's blocking decoration.
@@ -79,7 +92,8 @@ type IssueBlocking struct {
 	// is set only when the request asked (BlockingRequest.IncludeIsBlocked)
 	// and the id names a row in either plane; it is nil otherwise, and nil
 	// never means "not blocked". An unsatisfied external blocker sets it,
-	// exactly as it does for storage's IsBlockedBatch.
+	// exactly as it does for storage's IsBlockedBatch, unless the request
+	// asked for the stored column (BlockingRequest.IsBlockedColumn).
 	IsBlocked *bool `json:"is_blocked,omitempty"`
 }
 

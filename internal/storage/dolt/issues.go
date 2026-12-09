@@ -38,6 +38,12 @@ func (s *DoltStore) createIssue(ctx context.Context, issue *types.Issue, actor s
 		issue.Ephemeral = true // infra and wisp types get marked ephemeral (legacy behavior)
 	}
 
+	// A create that rolls back must hand the caller's struct back with the
+	// IDs it left empty still empty, so a retry mints afresh instead of
+	// upserting a rolled-back ID a peer may now own (GH#8457). The reset wraps
+	// only the SQL transaction: after it commits, the row exists and the ID
+	// stays even if the Dolt commit below fails.
+	resetMintedIDs := issueops.SnapshotUnsetCreateIDs([]*types.Issue{issue})
 	var result issueops.CreateIssueResult
 	if err := s.withRetryTx(ctx, func(tx *sql.Tx) error {
 		// SkipPrefixValidation matches legacy behavior: single-issue path does
@@ -51,7 +57,7 @@ func (s *DoltStore) createIssue(ctx context.Context, issue *types.Issue, actor s
 		result, err = issueops.CreateIssueInTxWithResult(ctx, tx, bc, issue, actor)
 		return err
 	}); err != nil {
-		return err
+		return issueops.ResetCreateIDsIfRolledBack(err, resetMintedIDs)
 	}
 
 	// Dolt versioning — wisps and no-history issues skip DOLT_COMMIT.
@@ -103,19 +109,31 @@ func (s *DoltStore) createIssuesWithFullOptions(ctx context.Context, issues []*t
 	if len(issues) == 0 {
 		return nil
 	}
+	// As in createIssue: a batch that rolls back empties the ID fields the
+	// caller left empty (GH#8457); one that committed keeps them.
+	resetMintedIDs := issueops.SnapshotUnsetCreateIDs(issues)
 
 	// All-wisps fast path: one SQL transaction, no Dolt versioning.
 	// Covers both ephemeral issues and no-history issues (both skip DOLT_COMMIT).
+	// A create-time edge can still flip a durable row's is_blocked (a waiter
+	// on a wisp's durable spawner), and that row is committed (GH#6647).
 	if issueops.AllWisps(issues) {
 		for _, issue := range issues {
 			if !issue.NoHistory {
 				issue.Ephemeral = true
 			}
 		}
-		return s.withRetryTx(ctx, func(tx *sql.Tx) error {
-			_, err := issueops.CreateIssuesInTxWithResult(ctx, tx, issues, actor, opts)
+		var result issueops.CreateIssuesResult
+		if err := s.withRetryTx(ctx, func(tx *sql.Tx) error {
+			var err error
+			result, err = issueops.CreateIssuesInTxWithResult(ctx, tx, issues, actor, opts)
 			return err
-		})
+		}); err != nil {
+			return issueops.ResetCreateIDsIfRolledBack(err, resetMintedIDs)
+		}
+		s.commitWispDurable(ctx, wispDurable{issues: result.ChangedTables["issues"]},
+			fmt.Sprintf("bd: create %d issue(s)", len(issues)))
+		return nil
 	}
 
 	var result issueops.CreateIssuesResult
@@ -124,7 +142,7 @@ func (s *DoltStore) createIssuesWithFullOptions(ctx context.Context, issues []*t
 		result, err = issueops.CreateIssuesInTxWithResult(ctx, tx, issues, actor, opts)
 		return err
 	}); err != nil {
-		return err
+		return issueops.ResetCreateIDsIfRolledBack(err, resetMintedIDs)
 	}
 
 	// GH#2455: Stage only the tables we modified, then commit without -A.
@@ -683,9 +701,15 @@ func (s *DoltStore) deleteIssue(ctx context.Context, id string) error {
 		return s.deleteWisp(ctx, id)
 	}
 
-	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+	// Wrap in withRetryTx like UpdateIssue and CloseIssue: a delete that loses
+	// Dolt's commit-time merge to a concurrent write on the same row (MySQL
+	// 1213/1205, guaranteed server-side rollback) is replayed against the
+	// winner's state instead of surfacing the conflict. The closure is
+	// self-contained (delete + DOLT_COMMIT); withRetryTx owns BeginTx and the
+	// final Commit, and records an indeterminate commit with the breaker.
+	return s.withRetryTx(ctx, func(tx *sql.Tx) error {
 		// storage.DeleteIssue carries no actor, so the journal rows record none.
-		if err := issueops.DeleteIssueInTx(ctx, tx, id, ""); err != nil {
+		if err := issueops.DeleteIssueInTx(ctx, tx, id, issueops.NoRequestActor); err != nil {
 			return err
 		}
 
@@ -693,19 +717,17 @@ func (s *DoltStore) deleteIssue(ctx context.Context, id string) error {
 		return s.doltAddAndCommitInTx(ctx, tx,
 			[]string{"issues", "dependencies", "labels", "comments", "events", "provenance_events", "child_counters", "issue_snapshots", "compaction_snapshots"},
 			commitMsg)
-	}); err != nil {
-		return s.recordDoltPublicationFailure(ctx, err)
-	}
-	return nil
+	})
 }
 
 // DeleteIssues deletes multiple issues in a single transaction.
-// If cascade is true, recursively deletes dependents.
+// If cascade is true, also deletes their parent-child descendants and orphans
+// every other dependent.
 // If cascade is false but force is true, deletes issues and orphans dependents.
 // If both are false, returns an error if any issue has dependents.
 // If dryRun is true, only computes statistics without deleting.
 // deleteBatchSize controls the maximum number of IDs per IN-clause query.
-// Kept small to avoid large IN-clause queries. See steveyegge/beads#1692.
+// Kept small to avoid large IN-clause queries. See GH#1692.
 const deleteBatchSize = 50
 
 // maxRecursiveResults is the safety limit for the total number of issues discovered
@@ -759,12 +781,18 @@ func (s *DoltStore) deleteIssues(ctx context.Context, ids []string, cascade bool
 		return &types.DeleteIssuesResult{DeletedCount: wispDeleteCount}, nil
 	}
 
+	// Wrap in withRetryTx for the same reason deleteIssue does: a batch that
+	// loses Dolt's commit-time merge is replayed rather than surfaced.
 	var result *types.DeleteIssuesResult
-	if err := s.withWriteTx(ctx, func(tx *sql.Tx) error {
+	if err := s.withRetryTx(ctx, func(tx *sql.Tx) error {
+		// A replayed attempt starts clean, so a rolled-back attempt's result
+		// never leaks into the value returned below (the withRetryTx closure
+		// contract).
+		result = nil
 		// storage.DeleteIssues carries no actor, so the journal rows record none.
 		// The wisps peeled off above stay part of the request for the
 		// dependents guard, in a dry run too, where they are not deleted first.
-		r, err := issueops.DeleteIssuesBesideWispsInTx(ctx, tx, ids, activeWispIDs, cascade, force, dryRun, "")
+		r, err := issueops.DeleteIssuesBesideWispsInTx(ctx, tx, ids, activeWispIDs, cascade, force, dryRun, issueops.NoRequestActor)
 		if err != nil {
 			result = r
 			return err
@@ -783,7 +811,7 @@ func (s *DoltStore) deleteIssues(ctx context.Context, ids []string, cascade bool
 		if result != nil {
 			result.DeletedCount += wispDeleteCount
 		}
-		return result, s.recordDoltPublicationFailure(ctx, err)
+		return result, err
 	}
 	result.DeletedCount += wispDeleteCount
 

@@ -287,7 +287,11 @@ func writeShapes() []writeShape {
 				// body.
 				"ForceAssigneeTransfer": member("force_assignee_transfer"),
 				"ForceClosePolicy":      member("force_close_policy"),
-				"Claim":                 member("claim"),
+				// The claim's own bypass, the local-blocker refusal's force
+				// member (GH#7049): claim-only, gated on
+				// issues.update.forceClaimBlocked before the dial.
+				"ForceClaimBlocked": member("force_claim_blocked"),
+				"Claim":             member("claim"),
 				// The template guard's stand-down (bd label, bd set-state).
 				"AllowTemplate": member("allow_template"),
 			},
@@ -318,7 +322,9 @@ func writeShapes() []writeShape {
 				// and `remove_labels` removes, applied in that order so removal
 				// wins — the role's own algebra, and the same three the batchApply
 				// shape has carried since client wave ga-mijra.
-				"Labels": spread("labels", "add_labels", "remove_labels"),
+				// remove_label_prefixes rides the same field (GH#5657): the
+				// prefix drop applies after the replace and before the add.
+				"Labels": spread("labels", "remove_label_prefixes", "add_labels", "remove_labels"),
 				// The patch half of upstream #5484, carried by client wave
 				// ga-7i6by. They left the pending set below with their W- rows.
 				"Status":   member("status"),
@@ -331,6 +337,12 @@ func writeShapes() []writeShape {
 				// W-IssuePatch.Persistence stays a refusal there — the Owner
 				// row's arrangement, the other way round.
 				"Persistence": member("persistence"),
+				// The closing session, carried since
+				// issues.update.closedBySession (OSS-4, `bd update --status
+				// closed` over http). Only this shape, Persistence's
+				// arrangement: ApplyPatchBody still excludes it, so
+				// W-IssuePatch.ClosedBySession stays a refusal on the batch.
+				"ClosedBySession": member("closed_by_session"),
 				// The gate members, behind issues.update.gates.
 				// They sat in the pending set while the
 				// wire published them under the W-IssuePatch.AwaitID and
@@ -474,12 +486,9 @@ func writeShapes() []writeShape {
 			},
 		},
 		{
-			// ClaimNext has no wire member at all: OSS's apigen.BatchCloseRequest
-			// publishes actor, items, session and force only, with no composed
-			// claim_next object for a *ReadyRequest to encode into. It is absent
-			// from carried below, so the wire->source arm obliges a KindRefuse
-			// ledger row naming CloseBatchRequest.ClaimNext
-			// (W-CloseBatchRequest.ClaimNext) rather than a member.
+			// ClaimNext rides claim_next behind issues.batchClose.claimNext; the
+			// shapes the member cannot carry (the down-level leg, a Sort other
+			// than priority) refuse under W-CloseBatchRequest.ClaimNext.
 			name:   "batchCloseIssues",
 			source: reflect.TypeOf(issueops.CloseBatchRequest{}),
 			body:   reflect.TypeOf(apigen.BatchCloseRequest{}),
@@ -489,6 +498,7 @@ func writeShapes() []writeShape {
 				"Session":           member("session"),
 				"Force":             member("force"),
 				"AutoCloseMolecule": member("auto_close_molecule"),
+				"ClaimNext":         {member: "claim_next", partial: "W-CloseBatchRequest.ClaimNext"},
 			},
 		},
 		{
@@ -625,9 +635,10 @@ func writeShapes() []writeShape {
 			source: reflect.TypeOf(issueops.LabelPatch{}),
 			body:   reflect.TypeOf(apigen.ApplyLabelPatch{}),
 			carried: map[string]carriage{
-				"Replace": member("replace"),
-				"Add":     member("add"),
-				"Remove":  member("remove"),
+				"Replace":        member("replace"),
+				"RemovePrefixes": member("remove_prefixes"),
+				"Add":            member("add"),
+				"Remove":         member("remove"),
 			},
 		},
 		{
@@ -1033,6 +1044,7 @@ func setPatchField(t *testing.T, v reflect.Value) {
 		replace.FieldByName("Value").Set(reflect.ValueOf([]string{"gate-sentinel"}))
 		v.FieldByName("Add").Set(reflect.ValueOf([]string{"gate-added"}))
 		v.FieldByName("Remove").Set(reflect.ValueOf([]string{"gate-removed"}))
+		v.FieldByName("RemovePrefixes").Set(reflect.ValueOf([]string{"gate-prefix:"}))
 		return
 	case reflect.TypeOf(issueops.MetadataPatch{}):
 		// The CLEAR, for the reason the comment below gives about a zero
