@@ -1628,8 +1628,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older releases, #4356) and the pull settled a conflict, the merge commit
   kept this clone's copy, so its next push put the tables back on the
   remote. The settled merge commit now takes the drop, as a pull with no
-  conflict already did. The `--strategy` and foreign-key repair conclusions
-  are fixed too. A remote a clone already re-tracked needs the untrack once
+  conflict already did. The `bd dolt pull --strategy`,
+  `bd vc merge --strategy` and foreign-key repair conclusions are fixed
+  too; a merge concluded with `bd conflicts resolve` still keeps this
+  clone's copy. A remote a clone already re-tracked needs the untrack once
   more: see "Ignored tables come back after a peer untracked them" in
   `docs/recovery/sync-failures.md`.
 
