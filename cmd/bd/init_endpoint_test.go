@@ -591,6 +591,26 @@ func TestInitStoreServerPassword(t *testing.T) {
 		{
 			// Embedded init logs in to no server: the credentials file is
 			// not read, even with an entry for the host and port.
+			// A fresh init whose auto-start allocates the port: none is
+			// resolved yet, so there is no [host:port] entry to read, and
+			// dolt.New still applies BEADS_DOLT_PASSWORD itself.
+			name: "port 0 after the store's port rule",
+			cfg:  dolt.Config{ServerMode: true, ServerPortResolved: true},
+			want: "",
+		},
+		{
+			name: "port 0 after the store's port rule with BEADS_DOLT_PASSWORD",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
+			cfg:  dolt.Config{ServerMode: true, ServerPortResolved: true},
+			want: "",
+		},
+		{
+			name: "BEADS_DOLT_PASSWORD outranks the entry",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: "env",
+		},
+		{
 			name: "embedded mode",
 			cfg:  dolt.Config{ServerMode: false, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
 			want: "",
