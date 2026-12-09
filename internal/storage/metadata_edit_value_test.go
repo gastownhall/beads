@@ -161,3 +161,33 @@ func TestMetadataEditValueKeepsHexIdentifiersAsStrings(t *testing.T) {
 		})
 	}
 }
+
+// TestMetadataEditValueLeavesOtherNumbersAlone (AC-3): the hex-identifier
+// carve-out must not reach any other number spelling. Short exponents, signed
+// or decimal exponents, digits-only integers (the v1.2.2 contract, GH#4146)
+// and the 6-char side of the length boundary all stay bare JSON numbers.
+func TestMetadataEditValueLeavesOtherNumbersAlone(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"9621778",
+		"1234e5", // 6 chars: just under the identifier floor
+		"12e34",
+		"1e100",
+		"1234e+5",
+		"1.5e10",
+		"1e-7",
+		"-7432e70",
+		"7432e-70",
+		"12345678901234567890",
+		// existing TestToJSONValue / TestMetadataEditValuePinsV122Inference numbers
+		"42", "3.14", "0", "-1", "5", "-2", "0.50", "1e3",
+	} {
+		in := in
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			if got := string(MetadataEditValue(in)); got != in {
+				t.Errorf("MetadataEditValue(%q) = %s, want the bare JSON number %s", in, got, in)
+			}
+		})
+	}
+}
