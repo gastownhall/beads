@@ -444,9 +444,19 @@ var doltCommitHashRE = regexp.MustCompile(`^[0-9a-v]{32}$`)
 // unstaged diff-vs-HEAD table while a merge is open is merge output, never
 // pre-existing pending work — and that pending work stays pending in tables
 // the merge did not change (server mode deliberately leaves some config
-// uncommitted, GH#2455). DOLT_ADD without --force applies dolt_ignore
-// patterns, so ignored tables (wisps, ...) that dolt_status hides cannot
-// sneak in.
+// uncommitted, GH#2455). Each table is staged with DOLT_ADD --force: a plain
+// DOLT_ADD silently skips every dolt_ignore-matched name, even one HEAD
+// tracks, so a tracked ignored table the peer dropped or changed (leases,
+// bd_events_journal, ...; the pre-#4356 state) kept HEAD's copy in the merge
+// commit, and the clone's next push re-tracked it on the remote (GH#8689).
+// Forcing exactly this selection cannot publish anything a conflict-free
+// merge would not: dolt_status hides unstaged new ignored tables, so
+// never-tracked ones (wisps, local_metadata, ...) and a source-added ignored
+// table are never selected; a tracked ignored table with local churn the
+// source did not change is absent from the two-commit diff, so it stays
+// pending; and every selected table differs from HEAD only by merge output,
+// by the stomp check above. For a name no pattern matches, --force stages
+// exactly what a plain DOLT_ADD would.
 func stageMergeResult(ctx context.Context, db DBConn) error {
 	var sourceCommit sql.NullString
 	if err := db.QueryRowContext(ctx,
@@ -487,7 +497,7 @@ func stageMergeResult(ctx context.Context, db DBConn) error {
 		return fmt.Errorf("list merged-but-unstaged tables: %w", err)
 	}
 	for _, table := range tables {
-		if err := schema.DrainCall(ctx, db, "CALL DOLT_ADD(?)", table); err != nil {
+		if err := schema.DrainCall(ctx, db, "CALL DOLT_ADD('-f', ?)", table); err != nil {
 			return fmt.Errorf("stage merged %s: %w", table, err)
 		}
 	}
