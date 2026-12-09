@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"strings"
+
+	"github.com/steveyegge/beads/internal/config"
 )
 
 const configKeyToken = "notion.token"
@@ -12,7 +14,18 @@ type AuthSource string
 
 const (
 	AuthSourceConfigToken AuthSource = "config_token"
-	AuthSourceEnv         AuthSource = "env"
+	// AuthSourceDatabaseLegacy marks a token still being read out of the config
+	// table, where a bd from before notion.token was yaml-only put it — and from
+	// where `bd dolt push` replicated it to every remote this workspace pushed
+	// to.
+	//
+	// It is a SEPARATE source rather than another spelling of
+	// AuthSourceConfigToken because it is the only signal that identifies the
+	// population GH#6676 tells to rotate. Collapsing the two reports
+	// `config_token` for the safe workspace and the leaked one alike, so the
+	// users who must act are exactly the ones who cannot tell they must.
+	AuthSourceDatabaseLegacy AuthSource = "database_legacy"
+	AuthSourceEnv            AuthSource = "env"
 )
 
 type ResolvedAuth struct {
@@ -25,13 +38,36 @@ type ConfigReader interface {
 	GetConfig(ctx context.Context, key string) (string, error)
 }
 
-// ResolveAuth resolves a configured Notion token before the environment fallback.
+// ResolveAuth resolves the Notion token: config.yaml first, then a token left
+// in the Dolt database by an older bd, then the NOTION_TOKEN environment
+// variable.
+//
+// notion.token is a yaml-only key, so THE CLI DOOR keeps it out of the
+// database: `bd config set notion.token` consults IsYamlOnlyKey before it
+// reaches the store and writes config.yaml instead, and `bd config unset`
+// clears the file and any row an older bd left behind. That matters because the
+// config table's contents are replicated by `bd dolt push`.
+//
+// THE OTHER DOOR IS CLOSED AT THE ROLE (#7559): PUT
+// /v0/beads/config/notion.token — `bd serve`, and the dashboard behind it —
+// reaches workapi.ValidateSettingWrite, which refuses every yaml-only key, so
+// github.token, jira.api_token, linear.api_key, ado.pat and this one share the
+// rule in one place rather than here. Follow-up to GH#6676.
+//
+// The database read below therefore remains only as the upgrade path for a
+// workspace configured before the key moved, or written by a server that
+// predates the refusal. It reports AuthSourceDatabaseLegacy so `bd notion
+// status` can tell that workspace to rotate.
 func ResolveAuth(ctx context.Context, reader ConfigReader) (*ResolvedAuth, error) {
+	if token := strings.TrimSpace(config.GetString(configKeyToken)); token != "" {
+		return &ResolvedAuth{Token: token, Source: AuthSourceConfigToken}, nil
+	}
+
 	if reader != nil {
 		if token, err := reader.GetConfig(ctx, configKeyToken); err == nil && strings.TrimSpace(token) != "" {
 			return &ResolvedAuth{
 				Token:  strings.TrimSpace(token),
-				Source: AuthSourceConfigToken,
+				Source: AuthSourceDatabaseLegacy,
 			}, nil
 		}
 	}
