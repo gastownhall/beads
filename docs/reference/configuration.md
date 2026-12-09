@@ -405,7 +405,7 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 
 | Namespace | Purpose |
 |---|---|
-| `jira.*` | Jira integration (URL, project(s), status_map, type_map, custom_fields) |
+| `jira.*` | Jira integration (URL, project(s), status_map, type_map, priority_map, custom_fields) |
 | `linear.*` | Linear integration (team_id(s), priority_map, state_map, label_type_map, relation_map) |
 | `github.*` | GitHub integration (org, repo, label_map) |
 | `gitlab.*` | GitLab integration |
@@ -576,12 +576,15 @@ bd config set jira.type_map.bug "Bug"
 bd config set jira.type_map.feature "Story"
 bd config set jira.type_map.task "Task"
 
+# Map bd priorities (0-4) to the Jira priority names sent on push
+bd config set jira.priority_map.2 "P3 - Medium"
+
 # Set Jira custom fields on pushed issues
 bd config set jira.custom_fields.customfield_10042 '{"value":"AI Platform"}'
 bd config set jira.custom_fields.Story.customfield_10042 '{"value":"AI Platform"}'
 ```
 
-`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. See [bd jira](/cli-reference/jira).
+`jira.priority_map.<0-4>` sets the Jira priority name pushed for a bd priority; the name is sent as written, not resolved against the project's priority scheme. `jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. See [bd jira](/cli-reference/jira). `bd jira sync`, `bd jira push` and `bd jira pull` exit 1 when any issue failed to sync, even if the rest of the run succeeded; with `--json` the result then has `"success": false`.
 
 ### Linear
 
