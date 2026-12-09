@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,32 @@ func TestEmbeddedOpenSQLLockWaitIsBounded(t *testing.T) {
 	}
 	if !errors.Is(err, nbs.ErrDatabaseLocked) {
 		t.Fatalf("OpenSQL error = %v; want one matching nbs.ErrDatabaseLocked", err)
+	}
+
+	// AC-2: the failure is a *LockTimeoutError whose message names the lock
+	// path, the time waited and the knob with its effective limit, and keeps
+	// the driver's text for the existing string classifiers.
+	var lte *LockTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("OpenSQL error = %v; want a *LockTimeoutError", err)
+	}
+	if lte.Canceled {
+		t.Error("Canceled = true; want false: the 2s bound ended the wait, not the 20s test deadline")
+	}
+	if lte.Limit != 2*time.Second {
+		t.Errorf("Limit = %s; want 2s", lte.Limit)
+	}
+	if want := filepath.Join(dir, "beads", lockPathSuffix()); lte.LockPath != want {
+		t.Errorf("LockPath = %q; want %q", lte.LockPath, want)
+	}
+	if !filepath.IsAbs(lte.LockPath) {
+		t.Errorf("LockPath = %q; want absolute", lte.LockPath)
+	}
+	msg := lte.Error()
+	for _, want := range []string{lte.LockPath, lockTimeoutEnv, "2s", "locked by another dolt process"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("LockTimeoutError message missing %q:\n%s", want, msg)
+		}
 	}
 }
 

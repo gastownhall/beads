@@ -9,13 +9,27 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	doltembed "github.com/dolthub/driver/v2"
+	"github.com/dolthub/dolt/go/store/nbs"
 )
+
+// handleRegistryKey is the canonical name for a data dir — in the
+// LockTimeoutError's paths and in the handle registry — so two spellings of
+// one directory (a relative and an absolute) describe the same directory. A
+// path that cannot be made absolute (no working directory) degrades to the
+// cleaned spelling rather than failing the open.
+func handleRegistryKey(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(dir)
+}
 
 // validIdentifier matches safe SQL identifiers (letters, digits, underscores).
 // Hyphens are excluded because database names are interpolated into system
@@ -42,8 +56,9 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	// until ctx cancellation, and no bd command context has a deadline — the
 	// 5h42m read-only show. lockWaitFromEnv is positive by construction, so
 	// MaxElapsedTime never means its zero value ("unlimited").
+	bound := lockWaitFromEnv()
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = lockWaitFromEnv()
+	bo.MaxElapsedTime = bound
 	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
@@ -75,8 +90,24 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		return errors.Join(dbErr, connErr)
 	}
 
+	waitStart := time.Now()
 	if err := db.PingContext(ctx); err != nil {
-		return nil, nil, errors.Join(err, cleanup())
+		pingErr := err
+		closeErr := cleanup()
+		if errors.Is(pingErr, nbs.ErrDatabaseLocked) {
+			// The driver returns its last retryable error verbatim; carry it
+			// inside the typed error so the wait's whole story — lock, wait,
+			// knob, holder — travels with the one failure every caller sees.
+			key := handleRegistryKey(dir)
+			pingErr = &LockTimeoutError{
+				DataDir:  key,
+				LockPath: lockPathFor(key, database),
+				Waited:   time.Since(waitStart),
+				Limit:    bound,
+				Err:      pingErr,
+			}
+		}
+		return nil, nil, errors.Join(pingErr, closeErr)
 	}
 
 	if strings.TrimSpace(database) != "" {

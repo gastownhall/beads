@@ -61,10 +61,13 @@ func checkMigrationContentSkewEmbedded(ctx context.Context, beadsDir string) (Do
 	}
 	db, cleanup, err := embeddeddolt.OpenSQL(ctx, dataDir, database, "")
 	if err != nil {
+		// %w keeps a *embeddeddolt.LockTimeoutError's story (lock path,
+		// wait, knob) in the message the doctor reports.
+		openErr := fmt.Errorf("open embedded database: %w", err)
 		return DoctorCheck{
 			Name:     migrationContentSkewCheckName,
 			Status:   StatusWarning,
-			Message:  fmt.Sprintf("Could not check migration content skew (open embedded database): %v", err),
+			Message:  fmt.Sprintf("Could not check migration content skew (%s)", openErr),
 			Detail:   "The skew check failed to run; this does not mean skew exists. Re-run `bd doctor` and report the error if it persists.",
 			Category: CategoryData,
 		}, true
