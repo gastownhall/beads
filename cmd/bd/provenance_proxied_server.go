@@ -46,3 +46,11 @@ func recordProvenanceProxied(ctx context.Context, ev types.ProvenanceEvent) (str
 	}
 	return uow.RecordProvenanceEvent(ctx, uowProvider, ev)
 }
+
+// provenanceEventsProxied reads the issue's events in one read unit of work.
+func provenanceEventsProxied(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	if uowProvider == nil {
+		return nil, HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+	return uow.GetProvenanceEvents(ctx, uowProvider, issueID, kindFilter)
+}

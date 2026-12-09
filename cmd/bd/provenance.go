@@ -126,13 +126,13 @@ var provenanceLogCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
-		issueID, err := utils.ResolvePartialID(ctx, store, args[0])
+		issueID, err := resolveProvenanceIssue(ctx, args[0])
 		if err != nil {
-			return HandleErrorRespectJSON("resolving %s: %v", args[0], err)
+			return err
 		}
-		events, err := store.GetProvenanceEvents(ctx, issueID, provLogKind)
+		events, err := provenanceEvents(ctx, issueID, provLogKind)
 		if err != nil {
-			return HandleErrorRespectJSON("%v", err)
+			return err
 		}
 		return outputProvenanceEvents(events)
 	},
@@ -181,6 +181,19 @@ func recordProvenance(ctx context.Context, ev types.ProvenanceEvent) (id string,
 		return "", false, HandleErrorRespectJSON("%v", err)
 	}
 	return id, inserted, nil
+}
+
+// provenanceEvents reads an issue's events on the workspace's own route,
+// reporting a failed read itself (the direct route's "%v" line).
+func provenanceEvents(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	if usesProxiedServer() {
+		return provenanceEventsProxied(ctx, issueID, kindFilter)
+	}
+	events, err := store.GetProvenanceEvents(ctx, issueID, kindFilter)
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err)
+	}
+	return events, nil
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {

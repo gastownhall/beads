@@ -13,6 +13,9 @@ type ProvenanceRepository interface {
 	// duplicate of an event already recorded inserts nothing and reports
 	// inserted=false with the existing id.
 	Record(ctx context.Context, ev types.ProvenanceEvent) (id string, inserted bool, err error)
+	// Events returns an issue's events ordered by occurred_at (nulls last)
+	// then id; a non-empty kindFilter keeps only that kind.
+	Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error)
 }
 
 // ProvenanceUseCase serves `bd provenance` on the unit-of-work plumbing. It
@@ -24,6 +27,7 @@ type ProvenanceRepository interface {
 // recorded in uow's notifying_parity_test.go).
 type ProvenanceUseCase interface {
 	Record(ctx context.Context, ev types.ProvenanceEvent) (id string, inserted bool, err error)
+	Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error)
 }
 
 func NewProvenanceUseCase(repo ProvenanceRepository) ProvenanceUseCase {
@@ -38,4 +42,8 @@ var _ ProvenanceUseCase = (*provenanceUseCase)(nil)
 
 func (u *provenanceUseCase) Record(ctx context.Context, ev types.ProvenanceEvent) (string, bool, error) {
 	return u.repo.Record(ctx, ev)
+}
+
+func (u *provenanceUseCase) Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	return u.repo.Events(ctx, issueID, kindFilter)
 }

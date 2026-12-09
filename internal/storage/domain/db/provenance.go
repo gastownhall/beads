@@ -24,3 +24,7 @@ var _ domain.ProvenanceRepository = (*provenanceRepository)(nil)
 func (r *provenanceRepository) Record(ctx context.Context, ev types.ProvenanceEvent) (string, bool, error) {
 	return issueops.RecordProvenanceEventInTx(ctx, r.runner, ev)
 }
+
+func (r *provenanceRepository) Events(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	return issueops.GetProvenanceEventsInTx(ctx, r.runner, issueID, kindFilter)
+}

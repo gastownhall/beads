@@ -53,6 +53,7 @@ func TestProvenanceProxiedServerRoutesUseTheProvider(t *testing.T) {
 		args []string
 	}{
 		{"record", provenanceRecordCmd, nil},
+		{"log", provenanceLogCmd, []string{"pv-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error

@@ -45,3 +45,12 @@ func RecordProvenanceEvent(ctx context.Context, p UnitOfWorkProvider, ev types.P
 	}
 	return out.id, out.inserted, nil
 }
+
+// GetProvenanceEvents returns an issue's provenance events through one read
+// unit of work: the same rows, order and kind filter the store backends'
+// GetProvenanceEvents return.
+func GetProvenanceEvents(ctx context.Context, p UnitOfWorkProvider, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	return RunTxRead(ctx, p, func(ctx context.Context, uw UnitOfWork) ([]types.ProvenanceEvent, error) {
+		return uw.ProvenanceUseCase().Events(ctx, issueID, kindFilter)
+	})
+}

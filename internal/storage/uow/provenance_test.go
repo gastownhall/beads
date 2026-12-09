@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
@@ -131,6 +132,41 @@ func TestProvenanceThroughAUnitOfWork(t *testing.T) {
 	}
 	if logAgain != 1 {
 		t.Errorf("dolt_log holds %d %q commits after the re-record, want still exactly 1", logAgain, msg)
+	}
+
+	// A second event of another kind, keyed by --at (ref-less), then the log:
+	// the same rows, order and kind filter the direct route's GetProvenanceEvents
+	// returns — occurred_at ascending, events without one last.
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	claim := types.ProvenanceEvent{IssueID: "pv-1", Kind: types.ProvClaim, Source: "test", OccurredAt: &at}
+	claimID, inserted, err := RecordProvenanceEvent(ctx, notifying, claim)
+	if err != nil || !inserted {
+		t.Fatalf("record of the claim event = (%v, %v), want inserted", inserted, err)
+	}
+
+	readLog := func(kindFilter string) []types.ProvenanceEvent {
+		t.Helper()
+		events, err := GetProvenanceEvents(ctx, notifying, "pv-1", kindFilter)
+		if err != nil {
+			t.Fatalf("log (kind %q): %v", kindFilter, err)
+		}
+		return events
+	}
+	all := readLog("")
+	if len(all) != 2 {
+		t.Fatalf("log = %d events, want 2: %+v", len(all), all)
+	}
+	if all[0].Kind != types.ProvClaim || all[0].ID != claimID || all[0].OccurredAt == nil || !all[0].OccurredAt.Equal(at) {
+		t.Errorf("log[0] = %+v, want the claim event at its --at", all[0])
+	}
+	if all[1].Kind != types.ProvCommit || all[1].ID != commitID || all[1].Ref == nil || *all[1].Ref != sha || all[1].RefKind == nil || *all[1].RefKind != gitSHA || all[1].OccurredAt != nil {
+		t.Errorf("log[1] = %+v, want the ref-bound commit event, occurred_at-less, last", all[1])
+	}
+	if only := readLog(string(types.ProvCommit)); len(only) != 1 || only[0].ID != commitID {
+		t.Errorf("log --kind commit = %+v, want only %s", only, commitID)
+	}
+	if none := readLog(string(types.ProvLand)); len(none) != 0 {
+		t.Errorf("log --kind land = %+v, want none", none)
 	}
 }
 
