@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 )
 
 // TestWispIsAbandoned pins the #7236 fix: --age 0s (ageThreshold <= 0) must
@@ -134,5 +135,83 @@ func TestFindAbandonedWispsAgesAtStoragePrecision(t *testing.T) {
 			t.Errorf("findAbandonedWisps(--age %s) at %s, updated_at 12:00:01: got %d wisps, want %d",
 				tc.threshold, tc.now.Format("15:04:05.000"), len(got), tc.want)
 		}
+	}
+}
+
+// TestFindAbandonedWispsSkipsMRLabelledWisps pins the ga-g2o vector: an
+// old open MR-labelled wisp must never become an abandoned deletion
+// candidate — it is the durable queue record for an open merge request,
+// and deleting it is unrecoverable (wisps are dolt_ignore).
+func TestFindAbandonedWispsSkipsMRLabelledWisps(t *testing.T) {
+	base := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	old := base.Add(-2 * time.Hour)
+	oldNow := wispGCNow
+	wispGCNow = func() time.Time { return base }
+	t.Cleanup(func() { wispGCNow = oldNow })
+
+	mr := &types.Issue{ID: "mr-wisp", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true, UpdatedAt: old, Labels: []string{workapi.MRWispLabel}}
+	plain := &types.Issue{ID: "plain-wisp", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true, UpdatedAt: old}
+
+	got, err := findAbandonedWisps(context.Background(), fixedWispsMolReader{wisps: []*types.Issue{mr, plain}}, false, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	ids := make([]string, len(got))
+	for i, issue := range got {
+		ids[i] = issue.ID
+	}
+	if len(ids) != 1 || ids[0] != "plain-wisp" {
+		t.Errorf("findAbandonedWisps: got %v, want only plain-wisp — the MR-labelled wisp is protected", ids)
+	}
+}
+
+// mrCascadeMolReader extends fixedWispsMolReader with the two reads the
+// cascade expansion makes: the dependent id set and the child issues it
+// hydrates them into.
+type mrCascadeMolReader struct {
+	fixedWispsMolReader
+	dependents map[string]bool
+	children   []*types.Issue
+}
+
+func (r mrCascadeMolReader) FindWispDependentsRecursive(context.Context, []string) (map[string]bool, error) {
+	return r.dependents, nil
+}
+
+func (r mrCascadeMolReader) GetIssuesByIDs(context.Context, []string) ([]*types.Issue, error) {
+	return r.children, nil
+}
+
+// TestFindAbandonedWispsCascadeSkipsMRLabelledChildren pins the cascade
+// leg of the same protection: cascade expansion must never pull an
+// MR-labelled child into the deletion set, even when its parent is
+// abandoned and the child is old enough on its own.
+func TestFindAbandonedWispsCascadeSkipsMRLabelledChildren(t *testing.T) {
+	base := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	old := base.Add(-2 * time.Hour)
+	oldNow := wispGCNow
+	wispGCNow = func() time.Time { return base }
+	t.Cleanup(func() { wispGCNow = oldNow })
+
+	parent := &types.Issue{ID: "parent-wisp", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true, UpdatedAt: old}
+	mrChild := &types.Issue{ID: "mr-child", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true, UpdatedAt: old, Labels: []string{workapi.MRWispLabel}}
+	plainChild := &types.Issue{ID: "plain-child", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true, UpdatedAt: old}
+
+	reader := mrCascadeMolReader{
+		fixedWispsMolReader: fixedWispsMolReader{wisps: []*types.Issue{parent}},
+		dependents:          map[string]bool{"mr-child": true, "plain-child": true},
+		children:            []*types.Issue{mrChild, plainChild},
+	}
+
+	got, err := findAbandonedWisps(context.Background(), reader, false, time.Hour, nil)
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	ids := make(map[string]bool, len(got))
+	for _, issue := range got {
+		ids[issue.ID] = true
+	}
+	if len(ids) != 2 || !ids["parent-wisp"] || !ids["plain-child"] || ids["mr-child"] {
+		t.Errorf("findAbandonedWisps cascade: got %v, want parent-wisp + plain-child — the MR-labelled child is protected", ids)
 	}
 }

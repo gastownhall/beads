@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -890,8 +891,16 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 
 	now := wispGCNow()
 	var abandoned []*types.Issue
+	mrSkipped := 0
 	for _, issue := range issues {
 		if r.IsInfraTypeCtx(ctx, issue.IssueType) {
+			continue
+		}
+		// Never GC merge-request wisps (ga-g2o): MR wisps are the durable
+		// queue record for open merge requests; destroying them is
+		// unrecoverable (wisps are dolt_ignore).
+		if workapi.HasMRWispLabel(issue) {
+			mrSkipped++
 			continue
 		}
 		if issue.Status == types.StatusClosed && !cleanAll {
@@ -938,6 +947,11 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 				if r.IsInfraTypeCtx(ctx, child.IssueType) {
 					continue
 				}
+				// Never cascade to merge-request wisps (ga-g2o)
+				if workapi.HasMRWispLabel(child) {
+					mrSkipped++
+					continue
+				}
 				if isProtectedWisp(child, blockedSet, protectedStatuses) {
 					continue
 				}
@@ -951,6 +965,10 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 			}
 		}
 	}
+	if mrSkipped > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d merge-request wisp(s) (gt:merge-request label - protected from GC, ga-g2o)\n", mrSkipped)
+	}
+
 	return abandoned, cascadeErr
 }
 
@@ -973,6 +991,7 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	// Filter out pinned and infra issues (protected from cleanup)
 	pinnedCount := 0
 	infraCount := 0
+	mrCount := 0
 	filtered := make([]*types.Issue, 0, len(closedIssues))
 	for _, issue := range closedIssues {
 		if issue.Pinned {
@@ -981,6 +1000,12 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 		}
 		if store.IsInfraTypeCtx(ctx, issue.IssueType) {
 			infraCount++
+			continue
+		}
+		// Never delete merge-request wisps (ga-g2o): labels persist past
+		// close, so this also protects closed MR evidence cited by supersede.
+		if workapi.HasMRWispLabel(issue) {
+			mrCount++
 			continue
 		}
 		filtered = append(filtered, issue)
@@ -992,6 +1017,9 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	}
 	if infraCount > 0 && !jsonOutput {
 		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
+	}
+	if mrCount > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d merge-request issue(s) (gt:merge-request label - protected from GC, ga-g2o)\n", mrCount)
 	}
 
 	if len(closedIssues) == 0 {

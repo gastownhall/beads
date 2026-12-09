@@ -114,6 +114,10 @@ Examples:
 			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime)
 			warnClosedDeletionSafetySkips(stats)
 
+			if stats.MergeRequest > 0 && !jsonOutput {
+				fmt.Printf("  Kept %d merge-request bead(s) (gt:merge-request label - protected from cleanup, ga-g2o)\n", stats.MergeRequest)
+			}
+
 			closedIssues, retentionKept = holdBackRetainedTypes(closedIssues, retained)
 			if retentionKept > 0 && !jsonOutput {
 				fmt.Println(retainedTypesKeptLine(retentionKept, "closed issue(s)"))

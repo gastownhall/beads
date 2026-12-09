@@ -130,9 +130,10 @@ func MatchesSweepPattern(pattern, id string) bool {
 	return err == nil && ok
 }
 
-// FilterSweepCandidates applies the pattern and then the two protections that
-// hold a candidate back before any reference scan: the pinned flag, and the
-// closed_at recheck.
+// FilterSweepCandidates applies the pattern and then the protections that
+// hold a candidate back before any reference scan: the pinned flag, the
+// merge-request label (HasMRWispLabel — the durable queue record for open
+// merge requests, held back live AND closed), and the closed_at recheck.
 //
 // THE ORDER IS PART OF THE ANSWER, and issueops.Sweeper.Sweep states it: the
 // pattern narrows first, so a pinned row the pattern excluded is not counted
@@ -158,6 +159,8 @@ func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.T
 		switch {
 		case issue.Pinned:
 			skips.Pinned++
+		case HasMRWispLabel(issue):
+			skips.MergeRequest++
 		case issue.Status != types.StatusClosed:
 			skips.NotClosed++
 		case issue.ClosedAt == nil:

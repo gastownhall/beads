@@ -192,6 +192,30 @@ func TestFilterSweepCandidatesNarrowsByPatternBeforeProtecting(t *testing.T) {
 	}
 }
 
+// TestFilterSweepCandidatesSkipsMRLabelled pins the ga-g2o protection:
+// gt:merge-request-labelled beads are held back by the shared sweep
+// recheck, live AND closed — the closed case is the close-then-purge
+// supersede path that destroyed cited MR evidence.
+func TestFilterSweepCandidatesSkipsMRLabelled(t *testing.T) {
+	cutoff := time.Date(2026, 4, 26, 18, 30, 18, 0, time.UTC)
+	oldClosedAt := cutoff.Add(-time.Second)
+	candidates := []*types.Issue{
+		{ID: "mr-closed", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Labels: []string{MRWispLabel}},
+		{ID: "mr-live", Status: types.StatusOpen, Labels: []string{MRWispLabel}},
+		{ID: "mr-mixed", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Labels: []string{"bug", MRWispLabel}},
+		{ID: "plain-closed", Status: types.StatusClosed, ClosedAt: &oldClosedAt},
+	}
+
+	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff)
+
+	if len(filtered) != 1 || filtered[0].ID != "plain-closed" {
+		t.Fatalf("filtered IDs = %v, want only plain-closed", sweepCandidateIDs(filtered))
+	}
+	if skips.MergeRequest != 3 {
+		t.Fatalf("skips.MergeRequest = %d, want 3 — live and closed MR beads are all protected", skips.MergeRequest)
+	}
+}
+
 func TestMatchesSweepPatternAdmitsEverythingWhenEmpty(t *testing.T) {
 	if !MatchesSweepPattern("", "anything-at-all") {
 		t.Fatal("an empty pattern must admit every id")

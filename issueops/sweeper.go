@@ -260,6 +260,14 @@ type SweepSkips struct {
 	// workspace's own "never sweep this", and no request field overrides it —
 	// a caller that wants a pinned row gone unpins it first.
 	Pinned int
+	// MergeRequest counts candidates carrying the merge-request label
+	// (workapi.MRWispLabel, the durable queue record for open merge
+	// requests). It is a PROTECTION like Pinned: destroying such a row is
+	// unrecoverable (wisps are dolt_ignore), so every sweep door holds it
+	// back, live AND closed — the closed bucket also covers the
+	// close-then-purge supersede path. Callers must hydrate labels for it
+	// to fire.
+	MergeRequest int
 	// Referenced counts candidates skipped by ProtectReferenced. It is always
 	// 0 when that field is false; a caller that reads a 0 without having asked
 	// for the protection has learned nothing about whether rows are cited.
