@@ -107,3 +107,81 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 		})
 	}
 }
+
+// stateFilteredTracker wraps an overlap tracker so a State "open" or
+// "closed" fetch returns nothing: the issues it serves sit outside that
+// filter, as a remote change a state-filtered pull never sees.
+func stateFilteredTracker(mock *mockTracker) *mockTracker {
+	fetch := mock.fetchIssues
+	mock.fetchIssues = func(ctx context.Context, opts FetchOptions) ([]TrackerIssue, error) {
+		if opts.State == "open" || opts.State == "closed" {
+			return nil, nil
+		}
+		return fetch(ctx, opts)
+	}
+	return mock
+}
+
+// TestEnginePullFetchesSinceLastFullPullAfterAnyNonFullSync pins #8699 for
+// every kind of sync that does not cover the whole fetch scope: the next full
+// pull still fetches from last_full_pull minus 5m and imports a remote rename
+// that landed after the last full pull.
+func TestEnginePullFetchesSinceLastFullPullAfterAnyNonFullSync(t *testing.T) {
+	const ref = "https://test.test/EXT-1"
+	for _, test := range []struct {
+		name string
+		opts SyncOptions
+	}{
+		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
+		{name: "push_only", opts: SyncOptions{Push: true}},
+		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
+		{name: "state_closed", opts: SyncOptions{Pull: true, State: "closed"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			linkedRef := ref
+			local := &types.Issue{
+				ID:          "bd-1",
+				Title:       "old title",
+				Description: "body",
+				Status:      types.StatusOpen,
+				Priority:    2,
+				IssueType:   types.TypeTask,
+				ExternalRef: &linkedRef,
+				CreatedAt:   overlapLastSync.Add(-2 * time.Hour),
+				UpdatedAt:   overlapLastSync.Add(-time.Hour),
+			}
+			store := newOverlapStore(local)
+			store.previousRefs[local.ID] = ref
+			// An earlier non-full sync already moved last_sync past the
+			// last full pull.
+			store.localMetadata["test.last_full_pull"] = overlapLastSync.Format(time.RFC3339)
+			store.localMetadata["test.last_sync"] = overlapLastSync.Add(10 * time.Minute).Format(time.RFC3339)
+			mock, since := newOverlapTracker(TrackerIssue{
+				ID:          "EXT-1",
+				Identifier:  "EXT-1",
+				Title:       "renamed remotely",
+				Description: "body",
+				UpdatedAt:   overlapLastSync.Add(time.Minute),
+			})
+			engine := NewEngine(stateFilteredTracker(mock), store, "sync")
+
+			if _, err := engine.Sync(ctx, test.opts); err != nil {
+				t.Fatalf("intervening Sync: %v", err)
+			}
+			if local.Title != "old title" {
+				t.Fatalf("local title after the intervening sync = %q, want it untouched", local.Title)
+			}
+			if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+				t.Fatalf("full Sync: %v", err)
+			}
+			want := overlapLastSync.Add(-pullFetchOverlap)
+			if *since == nil || !(*since).Equal(want) {
+				t.Fatalf("FetchOptions.Since = %v, want %s (last_full_pull minus 5m)", *since, want.Format(time.RFC3339))
+			}
+			if local.Title != "renamed remotely" {
+				t.Fatalf("local title = %q, want %q", local.Title, "renamed remotely")
+			}
+		})
+	}
+}
