@@ -100,10 +100,14 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		if errors.Is(err, nbs.ErrDatabaseLocked) {
 			selfHandles, selfOldest := openHandles.snapshot(dataDir)
 			err = &LockTimeoutError{
-				DataDir:     dataDir,
-				LockPath:    lockPathFor(dataDir, database, err),
-				Waited:      time.Since(start),
-				Limit:       limit,
+				DataDir:  dataDir,
+				LockPath: lockPathFor(dataDir, database, err),
+				Waited:   time.Since(start),
+				Limit:    limit,
+				// The driver returns its last open error even when ctx
+				// ended the wait, so check ctx here.
+				Canceled:    ctx.Err() != nil,
+				ctxErr:      ctx.Err(),
 				Pid:         os.Getpid(),
 				SelfHandles: selfHandles,
 				SelfOldest:  selfOldest,
