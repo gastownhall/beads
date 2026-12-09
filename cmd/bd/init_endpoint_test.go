@@ -559,13 +559,15 @@ func initStorePortFieldsOf(cfg *dolt.Config) initStorePortFields {
 }
 
 // TestInitStoreServerPassword: the password bd init's store presents is the
-// one for the port dolt.New dials, the config's port after the store's own
-// port rule (dolt.ResolveServerPort), and resolving it changes none of the
-// config's port fields.
+// one for the host it dials and the port dolt.New dials, the config's port
+// after the store's own port rule (dolt.ResolveServerPort), and resolving it
+// changes none of the config's port fields.
 func TestInitStoreServerPassword(t *testing.T) {
 	const p, q = 13401, 13402
 	for _, tc := range []struct {
 		name string
+		// host is the host init dials; "" for 127.0.0.1.
+		host string
 		env  map[string]string
 		cfg  dolt.Config
 		want string
@@ -589,11 +591,11 @@ func TestInitStoreServerPassword(t *testing.T) {
 			want: fmt.Sprintf("127.0.0.1-%d", p),
 		},
 		{
-			// Embedded init logs in to no server: the credentials file is
-			// not read, even with an entry for the host and port.
-			// A fresh init whose auto-start allocates the port: none is
-			// resolved yet, so there is no [host:port] entry to read, and
-			// dolt.New still applies BEADS_DOLT_PASSWORD itself.
+			// Init resolved the workspace's port and nothing names one
+			// (initStoreServerPort's arms for a host bd does not run its
+			// server at and for a workspace nested in another), so the
+			// store fills in none: there is no [host:port] entry to read,
+			// and dolt.New still applies BEADS_DOLT_PASSWORD itself.
 			name: "port 0 after the store's port rule",
 			cfg:  dolt.Config{ServerMode: true, ServerPortResolved: true},
 			want: "",
@@ -605,26 +607,61 @@ func TestInitStoreServerPassword(t *testing.T) {
 			want: "",
 		},
 		{
+			// A fresh init whose auto-start allocates the port
+			// (initStoreServerPort's last arm): the store's port rule finds
+			// none in the empty workspace, so there is no [host:port] entry
+			// to read, and dolt.New still applies BEADS_DOLT_PASSWORD itself.
+			name: "fresh init with no port before auto-start",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
+			cfg:  dolt.Config{ServerMode: true},
+			want: "",
+		},
+		{
 			name: "BEADS_DOLT_PASSWORD outranks the entry",
 			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
 			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
 			want: "env",
 		},
 		{
+			// Embedded init logs in to no server: the credentials file is
+			// not read, even with an entry for the host and port.
 			name: "embedded mode",
 			cfg:  dolt.Config{ServerMode: false, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
 			want: "",
 		},
+		{
+			// This row and the next are Sanket Patel's
+			// TestResolveInitStoreServerPassword from PR #8691, moved onto
+			// initStoreServerPassword: a remote server named by
+			// --server-host and --server-port, as in GH#8686, whose
+			// credentials-file entry is keyed by its own host, not
+			// 127.0.0.1.
+			name: "uses the credentials file entry for the init endpoint",
+			host: "db.example.com",
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: fmt.Sprintf("db.example.com-%d", p),
+		},
+		{
+			name: "BEADS_DOLT_PASSWORD still wins",
+			host: "db.example.com",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "from-env"},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: "from-env",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			endpointCredentialsEnv(t, []string{"127.0.0.1"}, p, q)
+			endpointCredentialsEnv(t, []string{"127.0.0.1", "db.example.com"}, p, q)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
+			}
+			host := tc.host
+			if host == "" {
+				host = "127.0.0.1"
 			}
 			cfg := tc.cfg
 			cfg.BeadsDir = t.TempDir()
 			before := initStorePortFieldsOf(&cfg)
-			if got := initStoreServerPassword(&cfg, "127.0.0.1"); got != tc.want {
+			if got := initStoreServerPassword(&cfg, host); got != tc.want {
 				t.Errorf("initStoreServerPassword = %q, want %q", got, tc.want)
 			}
 			if after := initStorePortFieldsOf(&cfg); after != before {
