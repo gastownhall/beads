@@ -175,6 +175,11 @@ func TestOpenWithEnvEndpointFallback_UsesDeclaredEndpoint(t *testing.T) {
 			if store == nil || store.cfg == nil || store.cfg.ServerPort != fbDeclaredPort {
 				t.Fatalf("returned store is not D's: %+v", store)
 			}
+			// bd serve builds its provider from this, not from a second
+			// resolution that would put E first again.
+			if conn, ok := store.DeclaredEndpointConnection(); !ok || conn.Host != tc.wantHost || conn.Port != fbDeclaredPort {
+				t.Errorf("store's declared-endpoint connection = %s:%d (ok=%v), want D %s:%d", conn.Host, conn.Port, ok, tc.wantHost, fbDeclaredPort)
+			}
 			if cfg.ServerHost != tc.wantHost || cfg.ServerPort != fbDeclaredPort {
 				t.Errorf("caller config endpoint = %s:%d, want D %s:%d", cfg.ServerHost, cfg.ServerPort, tc.wantHost, fbDeclaredPort)
 			}
@@ -500,6 +505,9 @@ func TestOpenWithEnvEndpointFallback_OpensOnce(t *testing.T) {
 			if notes.Len() != 0 {
 				t.Errorf("printed %q", notes.String())
 			}
+			if _, ok := store.DeclaredEndpointConnection(); ok {
+				t.Error("a store that did not fall back reports a declared-endpoint connection")
+			}
 		})
 	}
 }
@@ -672,7 +680,8 @@ func TestOpenWithEnvEndpointFallback_DeclaredEndpointCredentials(t *testing.T) {
 			cfg.ServerPassword = "orig-pass"
 			cfg.ServerTLS = true
 
-			if _, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, io.Discard); err != nil {
+			store, err := openWithEnvEndpointFallback(t.Context(), cfg, servers.open, io.Discard)
+			if err != nil {
 				t.Fatalf("open: %v", err)
 			}
 			if len(servers.calls) != 2 {
@@ -690,6 +699,13 @@ func TestOpenWithEnvEndpointFallback_DeclaredEndpointCredentials(t *testing.T) {
 			}
 			if cfg.ServerUser != tc.wantUser || cfg.ServerPassword != tc.wantPass {
 				t.Errorf("caller config credentials = %q/%q, want D's %q/%q", cfg.ServerUser, cfg.ServerPassword, tc.wantUser, tc.wantPass)
+			}
+			// The connection the store reports is the one the retry made:
+			// D's credentials, TLS as configured.
+			conn, ok := store.DeclaredEndpointConnection()
+			if !ok || conn.User != tc.wantUser || conn.Password != tc.wantPass || !conn.TLS {
+				t.Errorf("store's declared-endpoint connection user/password/TLS = %q/%q/%v (ok=%v), want D's %q/%q/true",
+					conn.User, conn.Password, conn.TLS, ok, tc.wantUser, tc.wantPass)
 			}
 		})
 	}

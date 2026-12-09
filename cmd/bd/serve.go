@@ -371,14 +371,17 @@ func runServe() error {
 	if provider == nil {
 		// Server, external-server and shared-server workspaces: PersistentPreRunE
 		// builds a DoltStore for those and no unit-of-work provider, so serve
-		// builds its own from the same connection settings the store used.
+		// builds its own from the same connection settings the store used. The
+		// store is passed in because its open can end on the project's declared
+		// server rather than the endpoint the environment named, and the
+		// provider has to follow it (resolveServerModeUOWTopology).
 		//
 		// On this arm that store stays open for the life of the process and
 		// serve never touches it. It is not free either: its pool holds an idle
 		// connection or two against the very server this process is about to
 		// pool twenty more on. Worth knowing when sizing a shared Dolt server's
 		// max_connections.
-		topology, err := resolveServerModeUOWTopology(rootCtx, info.BeadsDir)
+		topology, err := resolveServerModeUOWTopology(rootCtx, info.BeadsDir, store)
 		if err != nil {
 			return HandleError("bd serve: %v", err)
 		}

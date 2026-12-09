@@ -127,4 +127,9 @@ func TestEnvInheritedServerYieldsToProjectDeclaredEndpoint(t *testing.T) {
 	if got != ownID {
 		t.Fatalf("connected database _project_id = %q, want the project's own %q", got, ownID)
 	}
+	// bd serve builds its own provider from this connection; resolving the
+	// endpoint again would put the env's first and front the foreign database.
+	if conn, ok := store.DeclaredEndpointConnection(); !ok || conn.Port != declaredPort {
+		t.Fatalf("store's declared-endpoint connection = port %d (ok=%v), want the declared %d", conn.Port, ok, declaredPort)
+	}
 }

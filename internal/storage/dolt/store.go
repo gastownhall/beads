@@ -398,6 +398,12 @@ type DoltStore struct {
 	// createdDatabase reports whether this store's open created its database
 	// (serverConnFacts.created); see CreatedDatabase.
 	createdDatabase bool
+
+	// declaredEndpoint is the connection this store was opened on when New
+	// fell back to the project's declared endpoint
+	// (openWithEnvEndpointFallback); nil for every other open. See
+	// DeclaredEndpointConnection.
+	declaredEndpoint *ServerConnection
 }
 
 // Config holds Dolt database configuration

@@ -10,6 +10,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/proxiedopen"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -231,11 +232,43 @@ func errServeGatewayCredential() error {
 // The caller is responsible for reporting topology.Database as the served
 // workspace's database: it is the one place --global is applied, and the
 // handshake must not name a database the provider did not open.
-func resolveServerModeUOWTopology(ctx context.Context, beadsDir string) (sqlServerUOWTopology, error) {
-	return resolveServerModeUOWTopologyWithTransportResolver(ctx, beadsDir, dolt.ResolveSocketTransport)
+//
+// store is the workspace's store, the one the root pre-run opened (nil when
+// there is none). Its open can end on another server than this resolution
+// names: when the endpoint the environment named (BEADS_DOLT_SERVER_PORT)
+// serves another project's database, dolt.New falls back to the server the
+// project declares (dolt.(*DoltStore).DeclaredEndpointConnection). Resolving
+// again would put the environment's endpoint first, and nothing on this path
+// checks the project's identity, so the provider would front the other
+// project's database while the CLI uses this one. The topology takes the
+// connection that open made instead.
+func resolveServerModeUOWTopology(ctx context.Context, beadsDir string, store storage.DoltStorage) (sqlServerUOWTopology, error) {
+	return resolveServerModeUOWTopologyWithTransportResolver(ctx, beadsDir, store, dolt.ResolveSocketTransport)
 }
 
-func resolveServerModeUOWTopologyWithTransportResolver(ctx context.Context, beadsDir string, resolveTransport socketTransportResolver) (sqlServerUOWTopology, error) {
+// declaredEndpointStore is the part of *dolt.DoltStore that
+// resolveServerModeUOWTopology reads.
+type declaredEndpointStore interface {
+	DeclaredEndpointConnection() (dolt.ServerConnection, bool)
+}
+
+var _ declaredEndpointStore = (*dolt.DoltStore)(nil)
+
+// storeDeclaredEndpoint returns the connection store's open made when it fell
+// back to the project's declared endpoint, looking through the decorators the
+// root pre-run wraps the store in. ok is false for every other store.
+func storeDeclaredEndpoint(store storage.DoltStorage) (dolt.ServerConnection, bool) {
+	if store == nil {
+		return dolt.ServerConnection{}, false
+	}
+	s, ok := storage.UnwrapStore(store).(declaredEndpointStore)
+	if !ok {
+		return dolt.ServerConnection{}, false
+	}
+	return s.DeclaredEndpointConnection()
+}
+
+func resolveServerModeUOWTopologyWithTransportResolver(ctx context.Context, beadsDir string, store storage.DoltStorage, resolveTransport socketTransportResolver) (sqlServerUOWTopology, error) {
 	if beadsDir == "" {
 		return sqlServerUOWTopology{}, fmt.Errorf("resolveServerModeUOWTopology: beadsDir must be set")
 	}
@@ -283,6 +316,18 @@ func resolveServerModeUOWTopologyWithTransportResolver(ctx context.Context, bead
 		// fail-closed boundary: if the credential ladder ever grows a second
 		// source, the refusal must not quietly stop applying.
 		return sqlServerUOWTopology{}, errServeGatewayCredential()
+	}
+	if opened, ok := storeDeclaredEndpoint(store); ok {
+		// The store's open fell back to the project's declared endpoint (see
+		// resolveServerModeUOWTopology). That fallback never runs for a
+		// socket, a gateway or the shared server, so its TCP endpoint and the
+		// identity it presented there are the whole connection.
+		conn.ServerSocket = ""
+		conn.ServerHost = opened.Host
+		conn.ServerPort = opened.Port
+		conn.ServerUser = opened.User
+		conn.ServerPassword = opened.Password
+		conn.ServerTLS = opened.TLS
 	}
 
 	external := &configfile.ExternalDoltConfig{User: conn.ServerUser}

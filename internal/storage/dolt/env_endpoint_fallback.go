@@ -27,8 +27,9 @@ import (
 // is deliberate (be-9tju, be-wf9a.1) and stays: the retry runs only after
 // that typed refusal.
 //
-// On a successful retry it reports the switch on notes, one line, and
-// reflects the endpoint it used in cfg. When the retry fails it returns the
+// On a successful retry it reports the switch on notes, one line, reflects
+// the endpoint it used in cfg, and records the connection on the store it
+// returns (DeclaredEndpointConnection). When the retry fails it returns the
 // original refusal, the identical error, and prints nothing.
 func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOpener, notes io.Writer) (*DoltStore, error) {
 	// Snapshot the endpoint as resolved, before open normalizes or clears
@@ -62,12 +63,47 @@ func openWithEnvEndpointFallback(ctx context.Context, cfg *Config, open serverOp
 		return store, err
 	}
 	adoptRetryEndpoint(cfg, retry)
+	if alt != nil {
+		alt.declaredEndpoint = &ServerConnection{
+			Host:     retry.ServerHost,
+			Port:     retry.ServerPort,
+			User:     retry.ServerUser,
+			Password: retry.ServerPassword,
+			TLS:      retry.ServerTLS,
+		}
+	}
 	fmt.Fprintf(notes,
 		"Note: the Dolt server at %s (from the environment) serves another project's database; using this project's declared server at %s (%s)\n",
 		remedy.PrintedValue(doltutil.ServerAddr(first.ServerHost, first.ServerPort)),
 		remedy.PrintedValue(doltutil.ServerAddr(retry.ServerHost, retry.ServerPort)),
 		declared.portFrom)
 	return alt, nil
+}
+
+// ServerConnection is the TCP connection a server-mode open made to its Dolt
+// SQL server: the endpoint, and the user, password and TLS setting it
+// presented there.
+type ServerConnection struct {
+	Host     string
+	Port     int
+	User     string
+	Password string //nolint:gosec // G117: the in-process connection's password, handed to the provider that dials the same server; never serialized
+	TLS      bool
+}
+
+// DeclaredEndpointConnection reports whether New opened s on the project's
+// declared endpoint because the endpoint the environment named served another
+// project's database (openWithEnvEndpointFallback), and returns the
+// connection that open made. Any other connection the process makes to this
+// project's database must use it: resolving the endpoint again puts the
+// environment's first and lands on the other project's database. bd serve's
+// unit-of-work provider, which a server-mode workspace builds apart from its
+// store, is that case.
+func (s *DoltStore) DeclaredEndpointConnection() (ServerConnection, bool) {
+	if s == nil || s.declaredEndpoint == nil {
+		return ServerConnection{}, false
+	}
+	return *s.declaredEndpoint, true
 }
 
 // declaredEndpoint is the server a project's .beads directory declares.
