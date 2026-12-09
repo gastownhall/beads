@@ -165,6 +165,62 @@ Invoke-Case "AC-1 keeps a REG_SZ value REG_SZ" {
     Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "String"
 }
 
+# AC-2: the session PATH gains the directory once; the broadcast variable is
+# gone afterwards.
+
+function Get-PathListCount {
+    param([string]$PathList, [Parameter(Mandatory)][string]$Dir)
+
+    $n = 0
+    foreach ($entry in ([string]$PathList).Split(';')) {
+        if ([string]::Equals($entry, $Dir, [StringComparison]::OrdinalIgnoreCase)) { $n++ }
+    }
+    return $n
+}
+
+function Assert-NoRefreshVariable {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    if ($null -eq $key) { return }
+    try {
+        if ($null -ne $key.GetValue("BEADS_INSTALL_PATH_REFRESH", $null)) {
+            throw "HKCU\Environment\BEADS_INSTALL_PATH_REFRESH was left behind"
+        }
+    } finally {
+        $key.Close()
+    }
+}
+
+Invoke-Case "AC-2 adds the directory to the session PATH once and leaves no broadcast variable" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $before = $env:Path
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH is [$env:Path]; want the old value plus ;$dir" }
+    if (-not $env:Path.EndsWith($dir)) { throw "session PATH does not end with $dir" }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    Assert-NoRefreshVariable
+
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    if ((Get-PathListCount -PathList $env:Path -Dir $dir) -ne 1) { throw "session PATH holds $dir more than once after a second run" }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-2 the session PATH finds a bd.exe in the directory" {
+    param($sub)
+    $dir = New-TestDir
+    [void](New-Item -ItemType Directory -Path $dir -Force)
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot "System32\where.exe") -Destination (Join-Path $dir "bd-path-probe.exe")
+    try {
+        Ensure-DirOnPath -Dir $dir -SubKey $sub
+        $cmd = Get-Command bd-path-probe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $cmd) { throw "bd-path-probe.exe in $dir is not found on the session PATH" }
+        if ([System.IO.Path]::GetDirectoryName($cmd.Path) -ne $dir) { throw "found $($cmd.Path), not the copy in $dir" }
+    } finally {
+        Remove-Item -LiteralPath (Split-Path $dir -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
 Write-Host ("{0} passed, {1} failed" -f $Script:Passed, $Script:Failed)

@@ -69,18 +69,35 @@ function Add-DirToUserPath {
     } finally {
         $key.Close()
     }
+
+    # Tell running programs (Explorer, so new terminals) that the environment
+    # changed: .NET broadcasts WM_SETTINGCHANGE on every User-target write, so
+    # set and delete a throwaway variable. The value is already written, so a
+    # failure here only means new terminals may need a sign-out to see it.
+    try {
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", "1", "User")
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", [NullString]::Value, "User")
+    } catch {
+        Write-Info "If new terminals do not find bd, sign out and back in."
+    }
     return $true
 }
 
-# Ensure-DirOnPath puts a directory bd was installed to on the user PATH.
+# Ensure-DirOnPath puts a directory bd was installed to on the user PATH and
+# on this session's PATH, so Verify-Install (and, under `irm | iex`, the
+# user's shell) finds bd right away.
 function Ensure-DirOnPath {
     param(
         [AllowEmptyString()][string]$Dir,
         [string]$SubKey = "Environment"
     )
 
+    $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
     if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
         Write-Success "Added $Dir to your user PATH; new terminals will find bd."
+    }
+    if (-not $inSession) {
+        $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
     }
 }
 
