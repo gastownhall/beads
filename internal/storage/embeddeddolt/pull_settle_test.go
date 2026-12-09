@@ -830,7 +830,11 @@ func leaseHolders(t *testing.T, ctx context.Context, conn *sql.Conn, asOf string
 // TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables:
 //   - source_rows: the source changed the table's rows instead of dropping
 //     it, and the merge commit holds the source's rows, as a conflict-free
-//     merge commits them.
+//     merge commits them;
+//   - local_churn: local uncommitted rows in a tracked ignored table the
+//     source did not touch, and rows in a never-tracked ignored table
+//     (wisps), stay out of the merge commit while the source's drops of the
+//     other two tables land.
 func TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes(t *testing.T) {
 	t.Run("source_rows", func(t *testing.T) {
 		te := newTestEnv(t, "ignrows")
@@ -863,4 +867,79 @@ func TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes(t *testing.T) {
 		assertMergeConcluded(t, ctx, conn)
 	})
 
+	t.Run("local_churn", func(t *testing.T) {
+		te := newTestEnv(t, "ignchurn")
+		ctx := t.Context()
+		conn := openSettleConn(t, ctx, te)
+
+		dropped := []string{"bd_events_journal", "bd_events_seq"}
+		seedIgnoredPeerMerge(t, ctx, conn, "ign-3", func() {
+			untrackIgnoredTables(t, ctx, conn, dropped...)
+		})
+		before := leaseHolders(t, ctx, conn, "HEAD")
+		// Local churn the merge must not publish: a lease row in the tracked
+		// ignored table the source left alone, and a never-tracked wisp.
+		mustExecOn(t, ctx, conn,
+			"INSERT INTO leases (issue_id, holder, granted_at, lease_expires_at, heartbeat_at) "+
+				"VALUES ('ign-3', 'local', '2026-01-02 00:00:00', '2026-01-03 00:00:00', '2026-01-02 00:00:00')")
+		mustExecOn(t, ctx, conn,
+			"INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) "+
+				"VALUES ('ign-wisp-1', 'w', '', '', '', '', 'open', 2, 'task')")
+		if trackedAtHead(t, ctx, conn, "wisps") {
+			t.Fatal("setup: wisps is tracked at HEAD; the never-tracked case needs it untracked")
+		}
+
+		if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+			t.Fatalf("MergeAndSettle: %v", err)
+		}
+
+		assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-3")
+		if got := leaseHolders(t, ctx, conn, "HEAD"); got != before {
+			t.Errorf("leases at HEAD = %q, want the pre-merge HEAD copy %q: the merge commit published local churn", got, before)
+		}
+		if got := leaseHolders(t, ctx, conn, ""); got != "local" {
+			t.Errorf("working-set leases = %q, want the uncommitted local row %q kept", got, "local")
+		}
+		for _, table := range []string{"wisps", "wisp_events", "local_metadata"} {
+			if trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("never-tracked ignored table %s reached the merge commit", table)
+			}
+		}
+		var wisps int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM wisps WHERE id = 'ign-wisp-1'").Scan(&wisps); err != nil {
+			t.Fatalf("count working-set wisps: %v", err)
+		}
+		if wisps != 1 {
+			t.Errorf("working-set wisp rows = %d, want the local wisp kept", wisps)
+		}
+		for _, table := range dropped {
+			if trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("merge commit still tracks %s, which the merged-in side dropped (GH#8689)", table)
+			}
+		}
+		rows, err := conn.QueryContext(ctx, "SELECT table_name, staged FROM dolt_status ORDER BY table_name")
+		if err != nil {
+			t.Fatalf("read dolt_status: %v", err)
+		}
+		var status []string
+		for rows.Next() {
+			var name string
+			var staged bool
+			if err := rows.Scan(&name, &staged); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan dolt_status: %v", err)
+			}
+			status = append(status, fmt.Sprintf("%s staged=%v", name, staged))
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatalf("iterate dolt_status: %v", err)
+		}
+		if got := strings.Join(status, "; "); got != "leases staged=false" {
+			t.Errorf("dolt_status = [%s], want only the uncommitted local lease change [leases staged=false]", got)
+		}
+		if mergeOpen(t, ctx, conn) {
+			t.Error("merge left open (dolt_merge_status.is_merging = 1) after settlement")
+		}
+	})
 }
