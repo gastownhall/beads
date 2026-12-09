@@ -940,6 +940,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container and the hermetic Bazel Dolt now pin the `dolt` CLI and
   `dolt sql-server` at 2.8.0. The minimum `bd` runs against outside embedded
   mode stays 2.6.0, and the `go` line of `go.mod` stays 1.27.3.
+  The repair that runs before migration 0053 on a store whose `dependencies`
+  table is keyed on columns other than `id` (#4690) now drops `fk_dep_issue`
+  and `fk_dep_issue_target` around its primary-key swap and re-adds them,
+  checked, in the same statement: on 2.8.0 the swap alone can fail at open
+  with `Error 1553 ... can't drop index 'PRIMARY': needed in foreign key
+  constraint fk_dep_issue`. First it deletes the edges the keys refuse, those
+  whose `issue_id` or `depends_on_issue_id` names an issue that does not
+  exist, as the keys' `ON DELETE CASCADE` does when the issue is deleted, and
+  logs how many it deleted. Before, the repair kept such edges.
 
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
@@ -1116,8 +1125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose `dolt version` does not parse runs with the existing once-a-day
   warning (proxied-server mode; `bd dolt start` launches it without one), and
   a server that does not answer `dolt_version()` with a version is used
-  unchecked (logged under `BD_DEBUG`). Embedded mode links the 2.6.0 engine
-  and is unaffected.
+  unchecked (logged under `BD_DEBUG`). Embedded mode links its own Dolt
+  engine and is unaffected.
   Upgrade every `dolt sql-server` `bd` talks to (back it up first, and
   treat the upgrade as one-way), then upgrade `bd`. What a server moving to
   2.6.0 changes:
@@ -1138,7 +1147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `go` line of beads' `go.mod` is now 1.27.3: a program that imports
   `github.com/steveyegge/beads` needs Go 1.27.3 or newer. CI, the test
   container and the hermetic Bazel Dolt now pin the `dolt` CLI and
-  `dolt sql-server` at 2.6.0. When two histories have more than one merge
+  `dolt sql-server` at 2.6.0 (a later change in this release moves the engine
+  and these pins to 2.8.0; see "Embedded mode now runs the Dolt 2.8.0
+  engine"). When two histories have more than one merge
   base (criss-cross merges, e.g. federation peers that pull from each other,
   or branches merged into each other), Dolt 2.6.0 merges against a virtual
   base like git's ORT strategy (dolthub/dolt#12125). Some merges that 2.5.x

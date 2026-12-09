@@ -101,8 +101,9 @@ run against anything older:
 
 The error names what was checked (the binary's path or the server's
 address), the version it reported, the 2.6.0 minimum, and where to get Dolt.
-To fix it, install 2.6.0 with the steps above (or `brew upgrade dolt`, then
-check `dolt version`) and restart any `dolt sql-server` on the new binary:
+To fix it, install 2.6.0 or newer (the steps above install the 2.8.0 pin, or
+`brew upgrade dolt`, then check `dolt version`) and restart any
+`dolt sql-server` on the new binary:
 for a server `bd` manages, `bd dolt stop` and `bd dolt start`; in a managed
 proxied-server workspace, `bd dolt stop` alone, since the proxy starts its
 server again on the next command and refuses `bd dolt start`. There is no

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/storage/depid"
 )
@@ -595,14 +597,125 @@ func ensureDependenciesIDPrimaryKey(ctx context.Context, db DBConn) error {
 		// there must go before id can become it. The uk_dep_* natural-identity
 		// unique keys (0043) enforce the real uniqueness independently of
 		// whatever this was, so dropping it is safe.
-		if _, err := db.ExecContext(ctx, "ALTER TABLE dependencies DROP PRIMARY KEY"); err != nil {
-			return fmt.Errorf("dropping dependencies' existing primary key for migration 0053: %w", err)
-		}
+		return replaceDependenciesPrimaryKeyWithID(ctx, db)
 	}
 	if _, err := db.ExecContext(ctx, "ALTER TABLE dependencies ADD PRIMARY KEY (id)"); err != nil {
 		return fmt.Errorf("keying dependencies.id for migration 0053: %w", err)
 	}
 	return nil
+}
+
+// dependenciesForeignKey is one of the foreign keys dependencies declares.
+type dependenciesForeignKey struct {
+	name       string
+	definition string // as migration 0043 re-adds it
+	column     string // the column it constrains
+	// rejected deletes the rows the key refuses: those whose column names an
+	// issue that does not exist.
+	rejected string
+}
+
+// dependenciesForeignKeys are the foreign keys dependencies declares. The
+// deletes are versioncontrolops.fkCascadeRepairDeletes["dependencies"], one
+// per key.
+var dependenciesForeignKeys = []dependenciesForeignKey{
+	{
+		name:       "fk_dep_issue",
+		definition: "FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+		column:     "issue_id",
+		rejected:   "DELETE FROM dependencies WHERE issue_id NOT IN (SELECT id FROM issues)",
+	},
+	{
+		name:       "fk_dep_issue_target",
+		definition: "FOREIGN KEY (depends_on_issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE",
+		column:     "depends_on_issue_id",
+		rejected:   "DELETE FROM dependencies WHERE depends_on_issue_id IS NOT NULL AND depends_on_issue_id NOT IN (SELECT id FROM issues)",
+	},
+}
+
+// replaceDependenciesPrimaryKeyWithID replaces the primary key dependencies
+// carries with one on id. The foreign keys come off before DROP PRIMARY KEY
+// and go back after ADD PRIMARY KEY (id), as migrations/README.md says ("A
+// foreign key holds its backing index hostage").
+//
+// 0043 re-adds fk_dep_issue and fk_dep_issue_target with FOREIGN_KEY_CHECKS
+// off, so Dolt has recorded no backing index for them, and it refuses DROP
+// PRIMARY KEY on a table that declares a key in that state:
+//
+//	Error 1553 (HY000): can't drop index 'PRIMARY': needed in foreign key
+//	constraint fk_dep_issue
+//
+// A bare drop passed wherever something had recorded the index first. On the
+// 2.6.0 engine any UPDATE of issues or dependencies records it: a store in
+// which a 2.6.0-era bd updated an issue or an edge has it, and
+// backfillDependenciesID's own UPDATE records it whenever the backfill has a
+// row to fill. From 2.8.0 an UPDATE records it only when it changes a column
+// the key names, and the backfill sets only id, so a store whose keys are
+// still as 0043 left them fails.
+//
+// It is one ALTER TABLE so that the repair stays restartable. Dolt applies all
+// of the statement or none of it, also when a clause fails, so a kill or an
+// error leaves the old key with its foreign keys or the id key with them. A
+// foreign key dropped by one statement and re-added by a later one would be
+// lost to a kill in between: the next open could not tell the table from one
+// that never declared the key.
+//
+// Only the foreign keys present are dropped, and exactly those are re-added,
+// with 0043's definitions. FOREIGN_KEY_CHECKS stays on, as in the pre-0058
+// repair, so the re-add checks every row and leaves the keys recorded. A key
+// re-added with checks off would be left as 0043 left it, and the next
+// primary-key swap would meet Error 1553 again.
+//
+// A checked re-add refuses the whole statement over one row the key rejects,
+// so those rows are deleted first: an edge whose issue_id or
+// depends_on_issue_id names an issue that does not exist. That is what the
+// key's ON DELETE CASCADE does when the issue is deleted, and what the pre-0058
+// repair (deleteWispDepRowsRejectedByFinalShape) and the merge settle
+// (versioncontrolops.TryRepairFKCascadeViolations) do. Such edges can be there
+// because a key is checked only while it is in force, and Dolt merges skip a
+// key nothing has recorded. The bare drop kept them: it left the keys in place
+// and checked no row. Only the rows a present key refuses are deleted, and the
+// count is logged.
+func replaceDependenciesPrimaryKeyWithID(ctx context.Context, db DBConn) error {
+	var present []dependenciesForeignKey
+	for _, fk := range dependenciesForeignKeys {
+		exists, err := schemaConstraintExists(ctx, db, "dependencies", fk.name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			present = append(present, fk)
+		}
+	}
+	for _, fk := range present {
+		res, err := db.ExecContext(ctx, fk.rejected)
+		if err != nil {
+			return fmt.Errorf("deleting the dependencies rows %s refuses for migration 0053: %w", fk.name, err)
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			log.Printf("schema: migration 0053: deleted %d dependencies row(s) whose %s names an issue that does not exist, which %s refuses (its ON DELETE CASCADE deletes them with the issue)",
+				n, fk.column, fk.name)
+		}
+	}
+	if _, err := db.ExecContext(ctx, dependenciesRekeySQL(present)); err != nil {
+		return fmt.Errorf("replacing dependencies' existing primary key with id for migration 0053: %w", err)
+	}
+	return nil
+}
+
+// dependenciesRekeySQL is the ALTER TABLE replaceDependenciesPrimaryKeyWithID
+// runs: drop the foreign keys in present and the primary key, add the primary
+// key on id, then re-add those foreign keys.
+func dependenciesRekeySQL(present []dependenciesForeignKey) string {
+	clauses := make([]string, 0, 2*len(present)+2)
+	for _, fk := range present {
+		clauses = append(clauses, "DROP FOREIGN KEY "+fk.name)
+	}
+	clauses = append(clauses, "DROP PRIMARY KEY", "ADD PRIMARY KEY (id)")
+	for _, fk := range present {
+		clauses = append(clauses, "ADD CONSTRAINT "+fk.name+" "+fk.definition)
+	}
+	return "ALTER TABLE dependencies " + strings.Join(clauses, ", ")
 }
 
 // firstNonNullString returns the first valid (non-NULL) value among cols, or
