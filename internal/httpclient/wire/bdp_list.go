@@ -66,15 +66,22 @@ func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	if p.After != "" {
 		query.Set("after", p.After)
 	}
+	return c.readPage(ctx, "list", BDPListPath, query)
+}
+
+// readPage sends one windowed read (list, revisions) and returns the page on
+// a 2xx, otherwise the service's Problem, retrying once after a credential
+// refresh on 401. An error is returned only when no answer was read.
+func (c *Client) readPage(ctx context.Context, op, path string, query url.Values) (*ListResult, error) {
 	var r Request
-	r.Op = "list"
+	r.Op = op
 	r.Method = http.MethodGet
-	r.Path = BDPListPath
+	r.Path = path
 	r.Query = query
 	r.Idempotent = true
-	u, err := c.resolve(BDPListPath, query)
+	u, err := c.resolve(path, query)
 	if err != nil {
-		return nil, fmt.Errorf("list: %w", err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	res, err := c.roundTrip(ctx, r, u, nil)
 	if err != nil {
@@ -83,7 +90,7 @@ func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	if res.status == http.StatusUnauthorized && c.creds != nil {
 		retry, err := c.creds.Refresh(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list: refreshing the credential for the %s at %s: %w", bdpServer, c.base.Redacted(), err)
+			return nil, fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", op, bdpServer, c.base.Redacted(), err)
 		}
 		if retry {
 			if res, err = c.roundTrip(ctx, r, u, nil); err != nil {
@@ -95,7 +102,7 @@ func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	body := bytes.TrimSpace(res.body)
 	if res.status >= 200 && res.status < 300 {
 		if !bytes.HasPrefix(body, []byte("{")) || !json.Valid(body) {
-			return nil, fmt.Errorf("list: the BDP service answered with something that is not a page (status %d)", res.status)
+			return nil, fmt.Errorf("%s: the BDP service answered with something that is not a page (status %d)", op, res.status)
 		}
 		out.Page = json.RawMessage(body)
 		return out, nil

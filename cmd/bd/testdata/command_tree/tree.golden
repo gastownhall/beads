@@ -579,7 +579,7 @@ bd bdp
     | The target is --scope <url> when given, otherwise the BDP service this
     | workspace is connected to (bd connect <url> --protocol bdp).
     |
-    | Reads: get (alias show), list. Writes: create, put, update (alias patch),
+    | Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
     | delete. Operations and channels: call and pull, which bd call and bd pull
     | are the top-level aliases of.
     |
@@ -807,6 +807,40 @@ bd bdp put
   flag --set-metadata type=stringArray default="[]" usage="set one metadata key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
   flag --set-property type=stringArray default="[]" usage="set one body key, K=V (repeatable); V is JSON when it parses as JSON (2, true, \"2\", [..], {..}), otherwise a string"
   flag --type type=string default="" usage="the resource's type path, such as issue/task (required)"
+
+bd bdp revisions
+  use: "revisions <id>"
+  short: "revisions: one resource's history, one page at a time"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | revisions: one resource's history (BDP revisions,
+    | GET /{id}/-/revisions), by its path id, one page at a time. The answer is a
+    | page, {items, cursor, head}, as list answers: items are the revisions, a
+    | deleted resource's last one a tombstone (retired, no body), and cursor, when
+    | present, resumes after this page (--cursor). The id names the resource, not
+    | a revision, so ID@REV is refused; read one revision with bd bdp get ID@REV.
+    |
+    | Only a scope that keeps revisions (revisionModel versioned) offers
+    | revisions; any other refuses it capability-not-supported (exit 3).
+    |
+    | --include, --omit and --expand project each revision (a selector). When the
+    | service advertises a selector on revisions, bd sends it; otherwise bd
+    | applies --include and --omit to the answer itself, and refuses --expand,
+    | which only the service can do.
+    |
+    | Examples:
+    |   bd bdp revisions notes/hi
+    |   bd bdp revisions notes/hi -n 5 --output-mode json
+    |   bd bdp revisions notes/hi --include /body/title
+    |   bd bdp revisions notes/hi --cursor <cursor>
+  flag --cursor type=string default="" usage="resume after this cursor, the one a previous page printed"
+  flag --expand type=stringArray default="[]" usage="inline this named reference (repeatable); needs the service's selector"
+  flag --include type=stringArray default="[]" usage="keep only this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
+  flag --limit -n type=int default="0" usage="cap the page at this many revisions"
+  flag --omit type=stringArray default="[]" usage="drop this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
+  flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
 
 bd bdp update
   use: "update <id> [modifiers]"

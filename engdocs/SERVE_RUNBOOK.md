@@ -87,7 +87,8 @@ floor; with the journal off, it and `pull` are both 404. The request
 log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
 `op=bdpCall:sys/packages/asbuilt/<operationId>`, `op=bdpReflect`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes`,
 `op=bdpUnrouted`, and `op=bdpList`, `op=bdpCreate`, `op=bdpExport`,
-`op=bdpImport`, `op=bdpPut`, `op=bdpPatch` and `op=bdpDelete` for the Core
+`op=bdpImport`, `op=bdpPut`, `op=bdpPatch`, `op=bdpDelete` and
+`op=bdpRevisions` for the Core
 primitives bd serve does not offer, which answer `capability-not-supported`
 (405).
 

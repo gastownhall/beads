@@ -50,10 +50,10 @@ cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
 off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
 
-bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch` or
-`delete`. Their scope-level actions (`/-/list`, `/-/create`, `/-/export`,
-`/-/import`) and a `PUT`, `PATCH` or `DELETE` on any path under the scope
-answer `capability-not-supported` (405), as Core requires of an un-offered
+bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch`,
+`delete` or `revisions`. Their scope-level actions (`/-/list`, `/-/create`,
+`/-/export`, `/-/import`), a `PUT`, `PATCH` or `DELETE` on any path under the
+scope, and a `GET` of any `{id}/-/revisions` answer `capability-not-supported` (405), as Core requires of an un-offered
 primitive, rather than the unrouted 404.
 
 `bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in
@@ -61,8 +61,9 @@ gastownhall/bdp) specifies them: each sends only its primitive, takes the
 primitive's flags, prints the answer in `--output-mode json|raw|text`, and
 exits by that document's table (0 ok, 3 not offered, 4 refused, 5 other). It
 targets `--scope <url>` or else the workspace's BDP connection, so it works
-against any BDP scope. Only `bd bdp list` is here (`cmd/bd/bdp.go`); the
-rest of the primitive table follows. A selector (`--include`, `--omit`,
+against any BDP scope. `get`, `list`, `revisions`, `create`, `put`,
+`update` (patch), `delete`, `call` and `pull` are here (`cmd/bd/bdp*.go`);
+`scope`, `export`, `import`, `push` and `cancel` follow. A selector (`--include`, `--omit`,
 `--expand`, `--select`) is sent as `select` when the scope advertises one on
 `list`; otherwise bd projects `--include` and `--omit` itself and refuses
 `--expand`.

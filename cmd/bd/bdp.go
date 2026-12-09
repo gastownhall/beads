@@ -58,7 +58,7 @@ BDP scope, not only bd serve.
 The target is --scope <url> when given, otherwise the BDP service this
 workspace is connected to (bd connect <url> --protocol bdp).
 
-Reads: get (alias show), list. Writes: create, put, update (alias patch),
+Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
 delete. Operations and channels: call and pull, which bd call and bd pull
 are the top-level aliases of.
 
@@ -354,6 +354,13 @@ var bdpTableColumns = []struct {
 // saying how many items it holds and, when a cursor is present, how to read
 // the next page.
 func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
+	return bdpPrintResourceTable(w, raw, false)
+}
+
+// bdpPrintResourceTable is bdpPrintPageTable, and with history (a page of
+// one resource's revisions) it leads each row with the revision and when it
+// was committed, and marks a tombstone's id "(retired)".
+func bdpPrintResourceTable(w io.Writer, raw json.RawMessage, history bool) error {
 	var generic struct {
 		Items  []json.RawMessage `json:"items"`
 		Cursor string            `json:"cursor"`
@@ -372,9 +379,14 @@ func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
 	var page struct {
 		Items []struct {
 			ID struct {
-				ID string `json:"id"`
+				ID  string `json:"id"`
+				Rev string `json:"rev"`
 			} `json:"id"`
-			Body map[string]any `json:"body"`
+			Body       map[string]any `json:"body"`
+			Retired    bool           `json:"retired"`
+			Provenance struct {
+				CommittedAt string `json:"committedAt"`
+			} `json:"provenance"`
 		} `json:"items"`
 		Cursor string `json:"cursor"`
 	}
@@ -398,6 +410,9 @@ func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	header := []string{"ID"}
+	if history {
+		header = []string{"REV", "COMMITTED", "ID"}
+	}
 	for c, col := range bdpTableColumns {
 		if used[c] {
 			header = append(header, col.header)
@@ -406,12 +421,20 @@ func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
 	fmt.Fprintln(tw, strings.Join(header, "\t"))
 	for i, it := range page.Items {
 		row := []string{it.ID.ID}
+		if history {
+			id := it.ID.ID
+			if it.Retired {
+				id += " (retired)"
+			}
+			row = []string{bdpOrDash(it.ID.Rev), bdpOrDash(it.Provenance.CommittedAt), id}
+		}
 		for c := range bdpTableColumns {
 			if used[c] {
 				v := cells[i][c]
 				if v == "" {
 					v = "-"
 				}
+
 				row = append(row, v)
 			}
 		}
@@ -421,6 +444,14 @@ func bdpPrintPageTable(w io.Writer, raw json.RawMessage) error {
 		return err
 	}
 	return bdpPageFooter(w, len(page.Items), page.Cursor)
+}
+
+// bdpOrDash is v, or "-" when it is empty.
+func bdpOrDash(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return v
 }
 
 // bdpPageFooter says how many items a table showed, and the cursor to the

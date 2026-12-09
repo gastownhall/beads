@@ -265,7 +265,27 @@ func (s *Server) bdpNotOffered(primitive string) http.HandlerFunc {
 }
 
 // bdpUnrouted answers every other path under the scope: an absent resource,
-// including a call on an operation outside sys/packages/asbuilt/.
+// including a call on an operation outside sys/packages/asbuilt/. The one
+// exception is `revisions` (GET /{id}/-/revisions): this scope keeps no
+// revisions, so it is refused capability-not-supported on any id, as the
+// other un-offered primitives are. The id is slash-bearing, so no mux
+// pattern can match it; the action is read off the raw path, right of its
+// last fence (core.lumen#PathString).
 func (s *Server) bdpUnrouted(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && bdpFencedAction(r.URL.EscapedPath()) == "revisions" {
+		requestInfo(r.Context()).op = "bdpRevisions"
+		s.bdpNotOffered("revisions")(w, r)
+		return
+	}
 	s.failBDP(w, r, "resource-not-found", r.Method+" "+strings.TrimPrefix(r.URL.Path, BDPMountPath))
+}
+
+// bdpFencedAction is the action right of a raw path's last action fence
+// (`/-/`), or "" when the path has none.
+func bdpFencedAction(rawPath string) string {
+	i := strings.LastIndex(rawPath, "/-/")
+	if i < 0 {
+		return ""
+	}
+	return rawPath[i+len("/-/"):]
 }

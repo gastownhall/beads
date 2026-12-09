@@ -439,6 +439,21 @@ commands:
           exit: 3
           words: 'capability-not-supported'
           embedded_exit: 5
+  - command: bd bdp revisions
+    cases:
+      - id: bdp-revisions
+        class: refuses
+        note: 'bd bdp revisions sends only the BDP revisions primitive; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, revisions, notes/x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: refuses
+          note: 'over BDP the server''s /v-bdp keeps no revisions, so it refuses revisions on any id as capability-not-supported, which bd bdp exits 3 on'
+          exit: 3
+          words: 'capability-not-supported'
+          embedded_exit: 5
   - command: bd bdp update
     cases:
       - id: bdp-update

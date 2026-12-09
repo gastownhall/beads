@@ -192,6 +192,12 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 		{http.MethodDelete, "/notes/a", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodDelete, "/sys/changes", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodDelete, "/sys/capabilities", http.StatusMethodNotAllowed, "capability-not-supported"},
+		// And revisions, on any id: this scope keeps none.
+		{http.MethodGet, "/notes/a/-/revisions", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodGet, "/sys/capabilities/-/revisions", http.StatusMethodNotAllowed, "capability-not-supported"},
+		// An action that is not one, and a fence forged with %2D, are not.
+		{http.MethodGet, "/notes/a/-/nope", http.StatusNotFound, "resource-not-found"},
+		{http.MethodGet, "/notes/a/%2D/revisions", http.StatusNotFound, "resource-not-found"},
 	} {
 		status, hdr, body := ts.bdpDo(t, tc.method, BDPMountPath+tc.path, "")
 		if status != tc.status || body["code"] != tc.code {
