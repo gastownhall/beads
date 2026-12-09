@@ -1309,6 +1309,7 @@ go_test(
         "show_head_test.go",
         "show_inherited_block_embedded_test.go",
         "show_inherited_block_proxied_integration_test.go",
+        "show_inherited_block_test.go",
         "show_inherited_block_unit_test.go",
         "show_not_found_hint_test.go",
         "show_proxied_integration_test.go",

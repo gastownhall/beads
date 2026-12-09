@@ -940,7 +940,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints one line on stderr that names the parent and the parent's open
   blockers (`note: bd-1.2 is not in bd ready and has no open blocker of its
   own: its parent bd-1 is blocked by bd-9`), on the direct and the proxied
-  route. stdout and `--json` are unchanged, and so is what bd computes.
+  route and in `bd show --watch`. It names only the blockers that hold the
+  parent's children: not one inside the parent's own subtree (a close gate on
+  its children), and not an `external:` reference, which holds the parent
+  alone. It prints nothing for a parent with no other blocker, nothing for a
+  parent with a `waits-for` edge, whose blocker list does not say whether
+  that gate holds, and nothing for an issue with a `waits-for` edge or an
+  edge to another project, whose own blockers it cannot rule out. stdout and
+  `--json` are unchanged, and so is what bd computes.
 
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
