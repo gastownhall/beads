@@ -450,3 +450,44 @@ func TestDoltServer_Start_ImmediateExitRealCapture(t *testing.T) {
 		require.True(t, errors.Is(err, ErrPortInUse), "attempt %d: got %v", i, err)
 	}
 }
+
+// TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener
+// pins GH#8705's residual: a config whose log level hides dolt's ready line
+// (warning, which Beads generates), on a host that cannot tell who holds the
+// listener (no lsof or ps, a foreign /proc, or a host that lists no
+// sockets), must not take another process's listener on its port for the
+// dolt it started. With a ready-line fallback policy installed, Start
+// relaunches at info, so dolt's port-in-use exit reaches the port-conflict
+// policy and Start comes up on a port of its own.
+func TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ownership doltserver.Ownership
+	}{
+		{name: "unknown", ownership: doltserver.OwnershipUnknown},
+		{name: "unlisted where no listener is listed", ownership: doltserver.OwnershipUnlisted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			foreign := holdTestPort(t)
+			s, _ := newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+			s.listenerOwner = func(int, int) doltserver.Ownership { return tc.ownership }
+			s.ownerProvable = func() bool { return false }
+			var asked []int
+			s.SetPortConflictPolicy(func(_ string, inUsePort int) error {
+				asked = append(asked, inUsePort)
+				return nil
+			})
+			s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, []int{foreign}, asked, "the foreign listener's port must reach the policy, once")
+			assert.NotEqual(t, foreign, s.config.Port(), "Start must not serve from the foreign listener's port")
+			assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel(), "the moved port keeps the raised level")
+			assert.True(t, s.Running(context.Background()))
+			conn, err := s.Dial(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, s.config.Port(), conn.RemoteAddr().(*net.TCPAddr).Port)
+			require.NoError(t, conn.Close())
+		})
+	}
+}
