@@ -576,15 +576,19 @@ bd config set jira.type_map.bug "Bug"
 bd config set jira.type_map.feature "Story"
 bd config set jira.type_map.task "Task"
 
-# Map bd priorities (0-4) to Jira priority names on push
+# Map bd priorities (0-4) to the project's Jira priority names (push and pull)
+bd config set jira.priority_map.0 "P1 - Blocker"
+bd config set jira.priority_map.1 "P2 - Critical"
 bd config set jira.priority_map.2 "P3 - Medium"
+bd config set jira.priority_map.3 "P4 - Low"
+bd config set jira.priority_map.4 "P5 - Trivial"
 
 # Set Jira custom fields on pushed issues
 bd config set jira.custom_fields.customfield_10042 '{"value":"AI Platform"}'
 bd config set jira.custom_fields.Story.customfield_10042 '{"value":"AI Platform"}'
 ```
 
-`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.priority_map.<0-4>` maps a beads priority to the Jira priority name sent on push (defaults: `Highest`, `High`, `Medium`, `Low`, `Lowest`); it does not resolve names against the project's priority scheme. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. `bd jira sync`, `bd jira push` and `bd jira pull` exit 1 — and under `--json` report `"success": false` — when any issue failed to sync. See [bd jira](/cli-reference/jira).
+`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.priority_map.<0-4>` applies in both directions: push sends the name set for a bead's priority, and pull maps a Jira priority name back to the priority it is set for. A priority with no key pushes the default name (`Highest`, `High`, `Medium`, `Low`, `Lowest` for 0-4), and a pulled name that is neither set nor a default name becomes priority 2, which a later push sends back as priority 2's name. On a project whose priority scheme lacks the default names, set all five keys, each to a different name from that scheme. Names are not checked against the scheme; a name Jira rejects fails that issue's push. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. `bd jira sync`, `bd jira push` and `bd jira pull` exit 1 — and under `--json` report `"success": false` — when any issue failed to sync. See [bd jira](/cli-reference/jira).
 
 ### Linear
 

@@ -158,10 +158,15 @@ func TestJiraSyncJSONFailsWhenAnIssueWasDropped(t *testing.T) {
 		{"pull", func(r *tracker.SyncResult) error { return finishJiraTargetedSync("pull", r, false) }},
 	} {
 		t.Run(tc.op, func(t *testing.T) {
-			stdout, _, err := runJiraFinish(t, true, func() error {
+			stdout, stderr, err := runJiraFinish(t, true, func() error {
 				return tc.run(droppedJiraSyncResult())
 			})
 			requireExitCode(t, err, 1)
+			// The result document carries the error; a text Error: line
+			// would be a second, unstructured report.
+			if stderr != "" {
+				t.Errorf("stderr = %q, want empty under --json", stderr)
+			}
 			var got struct {
 				Success  bool     `json:"success"`
 				Error    string   `json:"error"`

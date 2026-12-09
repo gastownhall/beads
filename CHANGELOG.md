@@ -953,11 +953,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warnings, and exits 1 with `Error: Jira <sync|push|pull> failed for N
   issue(s)`; under `--json` the single result document is printed as before
   and now carries `"success": false` and a non-empty `"error"`, then the
-  command exits 1. A pull whose local create fails is counted in
-  `stats.errors` too. Scripts that treated exit 0 as a fully successful
-  sync should branch on the exit code. The push-side
-  `jira.priority_map.<0-4>` keys are now documented in the configuration
-  reference. (#8700, builds on PR #8708 by crispyaus)
+  command exits 1. Scripts that treated exit 0 as a fully successful sync
+  should branch on the exit code. A pull whose local create fails now
+  counts in `stats.errors` for every tracker, so the `sync` and `pull`
+  error counts of Linear, GitHub, GitLab, Azure DevOps and Notion include
+  it too; only the Jira commands exit 1 on it. The
+  `jira.priority_map.<0-4>` keys, which map beads priorities to Jira
+  priority names on both push and pull, are now documented in the
+  configuration reference. (#8700, builds on PR #8708 by crispyaus)
 
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
