@@ -5,6 +5,7 @@ package embeddeddolt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/dolthub/dolt/go/store/nbs"
+
+	"github.com/steveyegge/beads/internal/testutil"
 )
 
 // These tests set BEADS_LOCK_TIMEOUT with t.Setenv, so none of them may call
@@ -144,6 +147,83 @@ func TestEmbeddedOpenSQLLockTimeoutErrorIsTyped(t *testing.T) {
 		"locked by another dolt process",
 		lte.Waited.Round(time.Millisecond).String(),
 	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message missing %q:\n%s", want, msg)
+		}
+	}
+}
+
+// TestEmbeddedOpenSQLLockSelfHandleIsNamed pins the self-wait diagnosis: when
+// the holder is another OpenSQL handle in this same process, the error counts
+// it and names this pid and the oldest handle's age, instead of blaming
+// another process.
+func TestEmbeddedOpenSQLLockSelfHandleIsNamed(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	holdOpenSQL(t, dir, "beads")
+
+	t.Setenv(lockWaitEnv, "2s")
+	_, err := openWhileLocked(t, dir)
+	lte := requireLockTimeoutError(t, err)
+	if lte.SelfHandles != 1 {
+		t.Fatalf("SelfHandles = %d, want 1 (the holder is this process's own handle): %v", lte.SelfHandles, err)
+	}
+	if lte.Pid != os.Getpid() {
+		t.Errorf("Pid = %d, want %d", lte.Pid, os.Getpid())
+	}
+	if lte.SelfOldest <= 0 {
+		t.Errorf("SelfOldest = %s, want > 0", lte.SelfOldest)
+	}
+	msg := lte.Error()
+	for _, want := range []string{
+		fmt.Sprintf("pid %d", os.Getpid()),
+		"1 other open handle(s)",
+		lte.SelfOldest.Round(time.Millisecond).String(),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "Another process holds the lock") {
+		t.Errorf("self-wait message blames another process:\n%s", msg)
+	}
+}
+
+// TestEmbeddedOpenSQLLockEmptyDatabaseHandleCounts pins the registry key: a
+// handle opened with database="" loads, and locks, every database under the
+// data directory, so it must count as a self handle for an open of "beads".
+// If a future driver stops locking databases a handle did not select, the
+// open below succeeds and this test fails: re-key the registry per database.
+func TestEmbeddedOpenSQLLockEmptyDatabaseHandleCounts(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	holdOpenSQL(t, dir, "")
+
+	t.Setenv(lockWaitEnv, "2s")
+	_, err := openWhileLocked(t, dir)
+	lte := requireLockTimeoutError(t, err)
+	if lte.SelfHandles != 1 {
+		t.Fatalf("SelfHandles = %d, want 1 (a database=\"\" handle holds every LOCK in the data dir): %v", lte.SelfHandles, err)
+	}
+}
+
+// TestEmbeddedOpenSQLLockOtherHolderNamesHostTools pins the other branch:
+// when no handle of this process holds the data directory, the lock belongs
+// to someone else (here a bare flock, as a process in another container
+// would hold it), and the message points at the host tools that find it.
+func TestEmbeddedOpenSQLLockOtherHolderNamesHostTools(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	testutil.HoldDoltDatabaseLock(t, filepath.Join(dir, "beads"))
+
+	t.Setenv(lockWaitEnv, "2s")
+	_, err := openWhileLocked(t, dir)
+	lte := requireLockTimeoutError(t, err)
+	if lte.SelfHandles != 0 {
+		t.Fatalf("SelfHandles = %d, want 0 (no handle of this process is open): %v", lte.SelfHandles, err)
+	}
+	msg := lte.Error()
+	for _, want := range []string{"Another process holds the lock", "lslocks", "fuser -v " + lte.LockPath, "BEADS_LOCK_TIMEOUT"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error message missing %q:\n%s", want, msg)
 		}

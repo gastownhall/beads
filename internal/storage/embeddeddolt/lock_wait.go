@@ -47,6 +47,15 @@ type LockTimeoutError struct {
 	Waited time.Duration
 	// Limit is the effective BEADS_LOCK_TIMEOUT bound.
 	Limit time.Duration
+	// Pid is this process's pid.
+	Pid int
+	// SelfHandles counts the other OpenSQL handles this process held on
+	// DataDir when the wait ended. Each handle locks every database under the
+	// data directory, so a non-zero count means the process was (at least
+	// possibly) waiting on itself: a nested or leaked open.
+	SelfHandles int
+	// SelfOldest is the age of the oldest of those handles.
+	SelfOldest time.Duration
 	// Err is the driver's lock error.
 	Err error
 }
@@ -61,7 +70,24 @@ func (e *LockTimeoutError) Error() string {
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Gave up waiting for the database lock %s after %s (%s=%s).",
 		e.LockPath, e.Waited.Round(time.Millisecond), lockWaitEnv, e.Limit)
+	b.WriteString("\n")
+	b.WriteString(e.holderLine())
 	return b.String()
+}
+
+// holderLine says who most likely holds the lock: this process, through
+// another handle it opened, or another process.
+func (e *LockTimeoutError) holderLine() string {
+	if e.SelfHandles > 0 {
+		return fmt.Sprintf("This process (pid %d) already holds %d other open handle(s) on this data directory %s "+
+			"(each handle locks every database in it), the oldest open for %s: "+
+			"a nested or leaked open, a bd bug: please report it at https://github.com/gastownhall/beads/issues.",
+			e.Pid, e.SelfHandles, e.DataDir, e.SelfOldest.Round(time.Millisecond))
+	}
+	return fmt.Sprintf("Another process holds the lock (another bd command, a long push or maintenance run, "+
+		"or a process in another container sharing this directory). "+
+		"Find it from the host with `lslocks` or `fuser -v %s`. Set %s to wait longer.",
+		e.LockPath, lockWaitEnv)
 }
 
 func (e *LockTimeoutError) Unwrap() []error {
