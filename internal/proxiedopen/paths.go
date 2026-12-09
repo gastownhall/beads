@@ -431,6 +431,47 @@ func ManagedPortConflictPolicy(configPath string, inUsePort int) error {
 		configPath, strings.TrimSpace(ManagedPortRecordPrefix), remedy)
 }
 
+// ManagedReadyLineFallbackPolicy is the managed-local backend's
+// server.ReadyLineFallbackPolicy. It lets the proxy child relaunch the dolt
+// sql-server once at log_level info (through a runtime config; configPath is
+// never modified) only when configPath is byte-identical to the config Beads
+// generated at proxiedServerLogLevel for the port its record names: that
+// warning level was Beads' own choice, so raising it once for the ready-line
+// proof changes nothing the operator asked for. Byte identity is what
+// separates a Beads-generated file from a hand-edited one, the
+// ManagedPortConflictPolicy legacy precedent. Anything else — an operator's
+// own config, a hand edit of any kind (including log_level itself, the
+// documented opt-out), a config from before the level or the record existed,
+// or one generated at info — is declined with the reason.
+func ManagedReadyLineFallbackPolicy(configPath string) error {
+	body, err := os.ReadFile(configPath) // #nosec G304 -- the proxy child's own --config path
+	if err != nil {
+		return fmt.Errorf("read %s: %w", configPath, err)
+	}
+	remedy := "set log_level to info in " + configPath + " so readiness needs dolt's ready line from the first launch"
+	if !IsManagedConfig(body) {
+		return fmt.Errorf("%s is not a Beads-generated config, so its log_level is pinned; %s", configPath, remedy)
+	}
+	recorded, _, ok := CutManagedPortRecord(body[len(ManagedConfigMarker):])
+	if !ok {
+		return fmt.Errorf("%s has no %q record, so its log_level is pinned; %s",
+			configPath, strings.TrimSpace(ManagedPortRecordPrefix), remedy)
+	}
+	rendered, err := renderConfigAtLevel(recorded, proxiedServerLogLevel)
+	if err != nil {
+		return fmt.Errorf("render the generated config for port %d: %w", recorded, err)
+	}
+	if !bytes.Equal(body, rendered) {
+		if cfg, cerr := servercfg.NewYamlConfig(body); cerr == nil && cfg.LogLevel() != proxiedServerLogLevel {
+			return fmt.Errorf("%s carries log_level %s, not the %s Beads generates, so it is left alone; %s",
+				configPath, cfg.LogLevel(), proxiedServerLogLevel, remedy)
+		}
+		return fmt.Errorf("%s was edited by hand (it no longer matches the config Beads generated for port %d), so its log_level is pinned; %s",
+			configPath, recorded, remedy)
+	}
+	return nil
+}
+
 // CutManagedPortRecord splits the port record line off the front of rest
 // (the managed config after its marker) and returns the recorded port and
 // the remaining YAML. The digits must end at a space or the line end and
