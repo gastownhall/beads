@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -325,4 +326,123 @@ func TestInitBootstrapHealArmedForPristinePrecreatedDatabase(t *testing.T) {
 		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
 	}
 	requireBootstrapConverged(t, ctx, store.db, "bd_initheal_debris")
+}
+
+// installRepeatingDebrisHook fails the pass after each step in versions, once
+// per version, leaving a per-version debris column on issues. A nil versions
+// fails after every step, every time.
+func installRepeatingDebrisHook(t *testing.T, versions []int, errFor func(attempt int) error) *int {
+	t.Helper()
+	fires := new(int)
+	done := map[int]bool{}
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, v int) error {
+		if versions != nil {
+			if done[v] || !slices.Contains(versions, v) {
+				return nil
+			}
+			done[v] = true
+		}
+		*fires++
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_budget_debris_%d INT", v)); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		return errFor(*fires)
+	})
+	t.Cleanup(restore)
+	return fires
+}
+
+func lostConnectionErr(int) error {
+	return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+}
+
+// TestInitBootstrapHealRecoversFromTwoFailedPasses is the AC-2 recovery half
+// of gastownhall/beads#8681: under load a second pass can die the way the
+// first did. Both passes' debris is discarded and the init converges, for a
+// database init created and for one the operator pre-created.
+func TestInitBootstrapHealRecoversFromTwoFailedPasses(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	for _, precreate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("precreated=%t", precreate), func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			if precreate {
+				precreateBootstrapTestDatabase(t, dbName)
+			}
+			resets := 0
+			t.Cleanup(schema.SetFreshBootstrapResetHookForTest(func() { resets++ }))
+			fires := installRepeatingDebrisHook(t, []int{1, 5}, lostConnectionErr)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			store, err := New(ctx, &Config{
+				Path:                   t.TempDir(),
+				CommitterName:          "test",
+				CommitterEmail:         "test@example.com",
+				Database:               dbName,
+				MaxOpenConns:           1,
+				CreateIfMissing:        true,
+				OpenedByInit:           true,
+				InitBootstrapAuthority: true,
+			})
+			if err != nil {
+				t.Fatalf("init must converge after two failed passes: %v", err)
+			}
+			t.Cleanup(func() { store.Close() })
+			if *fires != 2 {
+				t.Fatalf("fault hook fired %d times, want 2", *fires)
+			}
+			if resets != 2 {
+				t.Fatalf("resets = %d, want 2 (one per failed pass)", resets)
+			}
+			requireBootstrapConverged(t, ctx, store.db, "bd_budget_debris_1")
+			requireBootstrapConverged(t, ctx, store.db, "bd_budget_debris_5")
+		})
+	}
+}
+
+// TestInitBootstrapHealResetBudgetBoundsAlwaysFailingOpen is the AC-2 bound:
+// when every pass dies, one open runs at most three resets and then fails.
+func TestInitBootstrapHealResetBudgetBoundsAlwaysFailingOpen(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	precreateBootstrapTestDatabase(t, dbName)
+	resets := 0
+	t.Cleanup(schema.SetFreshBootstrapResetHookForTest(func() { resets++ }))
+	fires := installRepeatingDebrisHook(t, nil, lostConnectionErr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	store, err := New(ctx, &Config{
+		Path:                   t.TempDir(),
+		CommitterName:          "test",
+		CommitterEmail:         "test@example.com",
+		Database:               dbName,
+		MaxOpenConns:           1,
+		CreateIfMissing:        true,
+		OpenedByInit:           true,
+		InitBootstrapAuthority: true,
+	})
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("an open whose every pass dies must fail")
+	}
+	if resets > 3 {
+		t.Fatalf("resets = %d, want at most 3", resets)
+	}
+	if resets != 3 {
+		t.Fatalf("resets = %d, want the whole budget of 3 spent before failing (err: %v)", resets, err)
+	}
+	if *fires < 4 {
+		t.Fatalf("fault hook fired %d times, want at least 4 failed passes", *fires)
+	}
 }

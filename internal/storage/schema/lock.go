@@ -26,6 +26,13 @@ const (
 	// Small on purpose: this is a last-chance recovery, not a general retry
 	// budget, and a reset that is genuinely refused must still fail fast.
 	freshBootstrapResetAttempts = 3
+	// freshBootstrapHealMaxResets bounds the destructive resets one logical
+	// open may run under a fresh-bootstrap heal capability, across every
+	// outer retry. More than one is needed because a busy server can kill a
+	// second pass the same way it killed the first (gastownhall/beads#8681);
+	// a small bound keeps a pass that fails every time from resetting
+	// forever.
+	freshBootstrapHealMaxResets = 3
 	// freshBootstrapResetRetryDelay spaces those attempts. The aborts this
 	// absorbs land within a millisecond, so the delay only has to let the
 	// session settle, not to wait out load.
@@ -85,16 +92,16 @@ type lockedPreparationRequest struct {
 // bootstrap heal capability to enable the existing guarded recovery path.
 type LockedPreparation func(context.Context, *sql.Conn) (*FreshBootstrapHealCapability, error)
 
-// FreshBootstrapHealCapability is a one-shot authorization to discard an
+// FreshBootstrapHealCapability is a bounded authorization to discard an
 // interrupted bootstrap working set. It is bound to the exact endpoint,
 // server, database, and initial Dolt commit observed immediately after a
 // successful bare CREATE DATABASE. Its fields are intentionally private so a
 // caller cannot manufacture authority from a boolean.
 //
 // A capability may be shared by the server-mode migration retry loop. An
-// atomic consumed bit ensures that the whole logical open can attempt at most
-// one destructive reset, even when a later transient error causes an outer
-// retry.
+// atomic reset counter ensures that the whole logical open attempts at most
+// freshBootstrapHealMaxResets destructive resets, however many outer retries
+// a run of transient errors causes.
 //
 // An observed capability (ObserveUnclaimedBootstrapHealCapability) carries the
 // same identity binding but proves less at issue time: only that the database
@@ -108,7 +115,7 @@ type FreshBootstrapHealCapability struct {
 	databaseName string
 	initialHead  string
 	observed     bool
-	consumed     atomic.Bool
+	resets       atomic.Int32
 	// passes counts MigrateUpWithLock passes run under this capability. A
 	// created-database capability's first pass runs on the pristine database
 	// it was captured from, so only its later passes (retries) can find an
@@ -375,7 +382,7 @@ func stillUnclaimedBootstrap(ctx context.Context, conn *sql.Conn, trigger error)
 // captured immediately after this logical open's exact CREATE DATABASE, and
 // endpoint must identify the connection pool used for migration. Before any
 // DOLT_RESET, MigrateUpWithLock revalidates the capability against the pinned,
-// locked session and consumes it atomically.
+// locked session and draws one reset from its budget atomically.
 func WithFreshBootstrapHeal(capability *FreshBootstrapHealCapability, endpoint string) MigrateLockOption {
 	return func(o *migrateLockOptions) {
 		o.freshBootstrapHeal = &freshBootstrapHealRequest{
@@ -575,7 +582,7 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 	if err != nil && o.freshBootstrapHeal != nil && !resetRefused && errors.As(err, &dirtyErr) {
 		// Authorization is checked after the dirty guard fires and while the
 		// database-scoped migration lock is still held. A mismatch, missing
-		// ancestor, probe error, or previously consumed capability returns the
+		// ancestor, probe error, or exhausted reset budget returns the
 		// original DirtyTablesError without attempting a destructive reset.
 		if !o.freshBootstrapHeal.capability.consumeIfCurrentIncarnation(
 			ctx, conn, databaseName, o.freshBootstrapHeal.endpoint, err,
@@ -600,14 +607,12 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 // retrying an attempt that the server refused for a reason that is not the
 // caller's own cancellation.
 //
-// Retrying matters here specifically because the capability is already spent.
-// consumeIfCurrentIncarnation consumes it before the first attempt so that no
-// later pass can re-arm a second destructive reset, which also means whatever
-// this call returns is final for the database: a reset that fails leaves the
-// interrupted bootstrap refusing every future migration with DirtyTablesError,
-// and the only way back is a human running 'bd dolt commit'. Treating a single
-// refusal as final spends that one chance on a failure the next attempt would
-// not have hit.
+// Retrying matters here specifically because this reset is already paid for.
+// consumeIfCurrentIncarnation draws it from the capability's small budget
+// before the first attempt, so no later pass can re-arm it, and a reset that
+// fails leaves the interrupted bootstrap refusing migrations with
+// DirtyTablesError for as long as the budget lasts. Treating a single refusal
+// as final spends that reset on a failure the next attempt would not have hit.
 //
 // Dolt does abort a statement that way. On a healthy pinned session, with no
 // other session on the server and the statements either side of it succeeding,
@@ -617,8 +622,8 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 // TestFreshBootstrapHealIncarnation).
 //
 // Retrying is safe: DOLT_RESET('--hard') is idempotent, and this stays inside
-// one authorized heal — same locked session, same incarnation, one consumed
-// capability. ctx.Err() is what separates the server aborting us from us being
+// one authorized heal — same locked session, same incarnation, one reset
+// drawn from the capability's budget. ctx.Err() is what separates the server aborting us from us being
 // canceled; the latter is not transient and must not spend the attempts left.
 func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
 	var err error
@@ -645,7 +650,8 @@ func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
 	return err
 }
 
-// consumeIfCurrentIncarnation validates and atomically consumes c. All probes
+// consumeIfCurrentIncarnation validates c and atomically draws one reset from
+// its budget. All probes
 // run on the same pinned session while MigrateUpWithLock holds the migration
 // lock. Query errors deliberately collapse to false so callers preserve and
 // return the original DirtyTablesError.
@@ -660,7 +666,7 @@ func (c *FreshBootstrapHealCapability) consumeIfCurrentIncarnation(
 	endpoint string,
 	trigger error,
 ) bool {
-	if c == nil || c.consumed.Load() {
+	if c == nil || c.resets.Load() >= freshBootstrapHealMaxResets {
 		return false
 	}
 	if endpoint == "" || endpoint != c.endpoint || databaseName != c.databaseName {
@@ -689,7 +695,30 @@ func (c *FreshBootstrapHealCapability) consumeIfCurrentIncarnation(
 		return false
 	}
 
-	return c.consumed.CompareAndSwap(false, true)
+	for {
+		used := c.resets.Load()
+		if used >= freshBootstrapHealMaxResets {
+			return false
+		}
+		if c.resets.CompareAndSwap(used, used+1) {
+			if freshBootstrapResetHook != nil {
+				freshBootstrapResetHook()
+			}
+			return true
+		}
+	}
+}
+
+// freshBootstrapResetHook is a test-only seam, called once for every reset a
+// capability authorizes. Production leaves it nil.
+var freshBootstrapResetHook func()
+
+// SetFreshBootstrapResetHookForTest installs fn as the reset-authorization
+// hook and returns a function that restores the previous value. Test-only.
+func SetFreshBootstrapResetHookForTest(fn func()) func() {
+	prev := freshBootstrapResetHook
+	freshBootstrapResetHook = fn
+	return func() { freshBootstrapResetHook = prev }
 }
 
 // inheritsEarlierPass reports whether the pass about to run under c can find

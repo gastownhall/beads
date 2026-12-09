@@ -591,6 +591,9 @@ re-checks that the database:
 
 A database init created itself gets the same treatment.
 
+One `bd init` resets at most three times. If the migrations still fail after
+that, init stops with the error.
+
 **When it still refuses**
 
 On anything else (a claimed project, a database with a remote, a dirty table

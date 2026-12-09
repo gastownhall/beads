@@ -3587,7 +3587,7 @@ func initSchemaOnDB(ctx context.Context, db *sql.DB) (int, error) {
 	return initSchemaOnDBWithBootstrapHeal(ctx, db, nil, "")
 }
 
-// initSchemaOnDBWithBootstrapHeal threads one-shot, incarnation-bound reset
+// initSchemaOnDBWithBootstrapHeal threads bounded, incarnation-bound reset
 // authority into the migration lock. A nil capability always fails closed.
 func initSchemaOnDBWithBootstrapHeal(
 	ctx context.Context,
@@ -3632,7 +3632,8 @@ func initSchemaOnDBWithRetryAndGate(ctx context.Context, db *sql.DB, gate func(c
 }
 
 // initSchemaOnDBWithRetryAndGateBootstrapHeal shares one capability across the
-// outer retry loop. Once consumed, no later retry can issue another reset.
+// outer retry loop. Once its reset budget is spent, no later retry can issue
+// another reset.
 func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 	ctx context.Context,
 	db *sql.DB,
