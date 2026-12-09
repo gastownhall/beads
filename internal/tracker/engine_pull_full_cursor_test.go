@@ -40,6 +40,8 @@ func newFullCursorTracker(remote ...TrackerIssue) (*mockTracker, **time.Time) {
 	return mock, since
 }
 
+func skippedWant(n int) *int { return &n }
+
 func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	stored := overlapLastSync.Format(time.RFC3339)
 	for _, test := range []struct {
@@ -106,6 +108,7 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 		localTitle, remoteTitle     string
 		wantTitle                   string
 		localUpdated, remoteUpdated time.Duration
+		wantSkipped                 *int // full pull's Skipped, when pinned
 	}{
 		{
 			name:        "remote_rename/selective_pull",
@@ -136,6 +139,33 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			localTitle:  "old title", remoteTitle: "renamed remotely", localUpdated: -time.Hour,
 			remoteUpdated: time.Minute,
 			wantTitle:     "renamed remotely",
+		},
+		{
+			name:        "unpushed_local_edit/selective_pull",
+			intervening: selective,
+			localTitle:  "edited locally", remoteTitle: "renamed remotely", localUpdated: 2 * time.Minute,
+			remoteUpdated: time.Minute,
+			wantTitle:     "edited locally",
+			wantSkipped:   skippedWant(1),
+		},
+		{
+			name:        "remote_newer_than_local_edit/selective_pull",
+			intervening: selective,
+			localTitle:  "edited locally", remoteTitle: "renamed remotely", localUpdated: time.Minute,
+			remoteUpdated: 2 * time.Minute,
+			wantTitle:     "renamed remotely",
+			wantSkipped:   skippedWant(0),
+		},
+		{
+			// The row holds what a push of the local issue sends (title and
+			// description; the priority differs, so content is not equal):
+			// the wider window must not let it rewrite the local issue.
+			name:        "pushed_echo/selective_pull",
+			intervening: selective,
+			localTitle:  "pushed echo", remoteTitle: "pushed echo", localUpdated: -30 * time.Minute,
+			remoteUpdated: time.Minute,
+			wantTitle:     "pushed echo",
+			wantSkipped:   skippedWant(1),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -169,7 +199,8 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			if _, err := engine.Sync(ctx, test.intervening); err != nil {
 				t.Fatalf("intervening Sync: %v", err)
 			}
-			if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+			result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+			if err != nil {
 				t.Fatalf("full Sync: %v", err)
 			}
 			if local.Title != test.wantTitle {
@@ -178,6 +209,9 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			want := overlapLastSync.Add(-pullFetchOverlap)
 			if *since == nil || !(*since).Equal(want) {
 				t.Fatalf("FetchOptions.Since = %v, want %s (the last full pull minus 5m)", *since, want.Format(time.RFC3339))
+			}
+			if test.wantSkipped != nil && result.PullStats.Skipped != *test.wantSkipped {
+				t.Fatalf("full pull Skipped = %d, want %d", result.PullStats.Skipped, *test.wantSkipped)
 			}
 		})
 	}
