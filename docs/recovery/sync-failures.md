@@ -478,8 +478,10 @@ with the fix take the drop on both paths.
 tables once more on one clone and push the drop. While no `bd` command is
 running, use the [Dolt CLI](https://docs.dolthub.com/cli-reference/cli) in the
 database directory, `.beads/embeddeddolt/<db>` (embedded mode, the default) or
-`.beads/dolt/<db>` (server mode). First list the tables HEAD still tracks,
-and drop only those of the three it lists:
+`.beads/dolt/<db>` (server mode). First list the tables HEAD still tracks.
+The second command below untracks all three; if HEAD lists only some of
+them, leave each unlisted table out of both the `DROP TABLE` statements and
+the `DOLT_ADD` list:
 
 ```bash
 cd .beads/embeddeddolt/<db>
