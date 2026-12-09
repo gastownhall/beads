@@ -265,10 +265,12 @@ Three CLI-level differences are worth knowing up front:
 - IDs resolve exactly: an abbreviated id is not expanded (the wire has no
   substring search), and a missing id is reported as not found after one
   lookup.
-- `bd update -s closed` does not record `closed_by_session` (from `--session`,
-  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`), because the wire's update
-  cannot carry it; the close itself happens as usual. `bd close` does record
-  the session. `bd reopen`'s history entry carries the server's own label.
+- `bd update -s closed` records `closed_by_session` (from `--session`,
+  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
+  advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
+  today, cannot take it: there bd omits the session with a notice on stderr
+  and the close itself happens as usual. `bd close` records the session
+  everywhere. `bd reopen`'s history entry carries the server's own label.
 - Contributor auto-routing (`routing.*` settings) is read from local
   `config.yaml` / environment only, never from the server's settings: its
   targets are local paths.

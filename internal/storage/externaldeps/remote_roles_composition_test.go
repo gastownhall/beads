@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -904,5 +905,36 @@ func TestRemoteBatchCloserValidatesANextClaimFirst(t *testing.T) {
 				t.Fatalf("CloseBatch with ClaimNext %+v = %v, want ErrValidation", claim, err)
 			}
 		})
+	}
+}
+
+// TestRemoteBlockingAnnotatorColumnSkipsThePolicyFlag: against a server that
+// does not apply the policy, the client arm adds the external blockers and,
+// for the policy flag, calls an externally blocked row blocked; asked for the
+// stored column it leaves the server's flag alone (here, none) and still adds
+// the blockers.
+func TestRemoteBlockingAnnotatorColumnSkipsThePolicyFlag(t *testing.T) {
+	raw := newRemoteStore(issue("be-a"))
+	blockOnPayments(raw, "be-a")
+	annotator, err := testStore(raw, &fakeStore{}, true).BlockingAnnotator()
+	if err != nil {
+		t.Fatalf("BlockingAnnotator: %v", err)
+	}
+	policy, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{"be-a"}, IncludeIsBlocked: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking: %v", err)
+	}
+	if got, want := blockedFlags(policy), map[string]string{"be-a": "true"}; !maps.Equal(got, want) {
+		t.Fatalf("policy is_blocked = %v, want %v", got, want)
+	}
+	column, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: []string{"be-a"}, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	if got, want := blockedFlags(column), map[string]string{"be-a": "absent"}; !maps.Equal(got, want) {
+		t.Errorf("column is_blocked = %v, want %v (the server's own flag, untouched)", got, want)
+	}
+	if len(column.Items) != 1 || !slices.Equal(column.Items[0].BlockedBy, []string{paymentsRef}) {
+		t.Errorf("column answer blocked_by = %+v, want [%s]", column.Items, paymentsRef)
 	}
 }

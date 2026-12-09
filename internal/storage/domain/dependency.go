@@ -668,6 +668,19 @@ func (u *dependencyUseCaseImpl) IsBlockedBatch(ctx context.Context, ids []string
 	return out, nil
 }
 
+// StoredBlockedColumnReader marks the BASE DependencyUseCase, whose
+// IsBlockedBatch answers the stored is_blocked column itself with no policy
+// term folded in. uow.StoredColumnDependencyUseCase peels decorators down to
+// it and refuses when it cannot reach one, so a decorator that overlays the
+// flag without exposing what it wraps fails a column read rather than
+// answering its own flag as the column.
+type StoredBlockedColumnReader interface {
+	ReadsStoredBlockedColumn()
+}
+
+// ReadsStoredBlockedColumn implements StoredBlockedColumnReader.
+func (u *dependencyUseCaseImpl) ReadsStoredBlockedColumn() {}
+
 func (u *dependencyUseCaseImpl) IsBlocked(ctx context.Context, issueID string) (bool, []string, error) {
 	return u.isBlocked(ctx, issueID, false)
 }
