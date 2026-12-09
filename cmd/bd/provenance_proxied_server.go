@@ -107,3 +107,23 @@ func runProvenanceLogProxiedServer(ctx context.Context, raw string) error {
 	}
 	return outputProvenanceEvents(events)
 }
+
+// runProvenanceByRefProxiedServer is the proxied-server route for `bd
+// provenance by-ref <ref>`: the ref is an opaque string with no id to
+// resolve, so the route reads the bound events through the use case and
+// prints them with the command's own output helper — same `[]`/no-events
+// empty case, same lines, because it is the same helper.
+func runProvenanceByRefProxiedServer(ctx context.Context, ref string) error {
+	if uowProvider == nil {
+		return HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+
+	events, err := uow.RunTxRead(ctx, uowProvider,
+		func(ctx context.Context, uw uow.UnitOfWork) ([]types.ProvenanceEvent, error) {
+			return uw.ProvenanceUseCase().GetProvenanceByRef(ctx, ref)
+		})
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	return outputProvenanceEvents(events)
+}

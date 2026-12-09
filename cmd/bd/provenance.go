@@ -110,6 +110,11 @@ var provenanceByRefCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
+
+		if usesProxiedServer() {
+			return runProvenanceByRefProxiedServer(ctx, args[0])
+		}
+
 		events, err := store.GetProvenanceByRef(ctx, args[0])
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)

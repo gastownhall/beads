@@ -164,6 +164,35 @@ func TestProxiedServerProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("by_ref_lists_bound_event", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv3")
+		issue := bdProxiedCreate(t, bd, p.dir, "by-ref subject", "--type", "task")
+
+		sha40 := strings.Repeat("97c1", 10)
+		bdProxiedProvenance(t, p.dir,
+			"provenance", "record", "--issue", issue.ID, "--kind", "commit",
+			"--source", "repro", "--ref", sha40, "--ref-kind", "git-sha", "--json")
+
+		out := bdProxiedProvenance(t, p.dir, "provenance", "by-ref", sha40, "--json")
+		var events []map[string]any
+		if err := json.Unmarshal([]byte(out), &events); err != nil {
+			t.Fatalf("parse by-ref JSON: %v\n%s", err, out)
+		}
+		if len(events) != 1 {
+			t.Fatalf("expected exactly 1 event bound to %s, got %d:\n%s", sha40, len(events), out)
+		}
+		if events[0]["issue_id"] != issue.ID || events[0]["kind"] != "commit" {
+			t.Errorf("by-ref returned the wrong event:\n%s", out)
+		}
+
+		// An unknown ref prints the same empty array log prints.
+		unknown := bdProxiedProvenance(t, p.dir, "provenance", "by-ref", strings.Repeat("00c0", 10), "--json")
+		if strings.TrimSpace(unknown) != "[]" {
+			t.Errorf("expected [] for an unknown ref, got %q", unknown)
+		}
+	})
+
 	t.Run("text_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pv7")
