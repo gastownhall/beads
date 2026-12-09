@@ -3,7 +3,9 @@ package dolt
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
@@ -444,5 +447,115 @@ func TestInitBootstrapHealResetBudgetBoundsAlwaysFailingOpen(t *testing.T) {
 	}
 	if *fires < 4 {
 		t.Fatalf("fault hook fired %d times, want at least 4 failed passes", *fires)
+	}
+}
+
+// bootstrapAttemptError is a distinct error type per failed attempt, so the
+// AC-3 test can check errors.As finds the first and the last one. Its text
+// carries "lost connection" so the open's retry loop retries it.
+type bootstrapAttemptError struct{ attempt int }
+
+func (e *bootstrapAttemptError) Error() string {
+	return fmt.Sprintf("test-injected attempt %d failure: lost connection to MySQL server during query", e.attempt)
+}
+
+type bootstrapFinalAttemptError struct{}
+
+func (e *bootstrapFinalAttemptError) Error() string {
+	return "test-injected final attempt failure (not retryable)"
+}
+
+// captureDebugStderr turns BD_DEBUG output on and returns a func that stops
+// the capture and returns what was written to stderr.
+func captureDebugStderr(t *testing.T) func() string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	debug.SetVerbose(true)
+	out := make(chan string, 1)
+	go func() {
+		var b strings.Builder
+		_, _ = io.Copy(&b, r)
+		out <- b.String()
+	}()
+	stopped := false
+	stop := func() string {
+		if stopped {
+			return ""
+		}
+		stopped = true
+		debug.SetVerbose(false)
+		os.Stderr = orig
+		_ = w.Close()
+		return <-out
+	}
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
+// TestInitBootstrapHealFailedOpenReportsFirstAndLastAttempt is AC-3 of
+// gastownhall/beads#8681: the reporter saw only the #4566 refusal, never the
+// failure that started the wedge. When every attempt fails, each with its own
+// error, the returned error names the first and the last, errors.As finds
+// both, and BD_DEBUG lists every failed attempt.
+func TestInitBootstrapHealFailedOpenReportsFirstAndLastAttempt(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	precreateBootstrapTestDatabase(t, dbName)
+	const attempts = 3
+	installRepeatingDebrisHook(t, []int{1, 3, 5}, func(fire int) error {
+		if fire == attempts {
+			return &bootstrapFinalAttemptError{}
+		}
+		return &bootstrapAttemptError{attempt: fire}
+	})
+
+	stop := captureDebugStderr(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	store, err := New(ctx, &Config{
+		Path:                   t.TempDir(),
+		CommitterName:          "test",
+		CommitterEmail:         "test@example.com",
+		Database:               dbName,
+		MaxOpenConns:           1,
+		CreateIfMissing:        true,
+		OpenedByInit:           true,
+		InitBootstrapAuthority: true,
+	})
+	logged := stop()
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("an open whose every attempt fails must fail")
+	}
+	first := (&bootstrapAttemptError{attempt: 1}).Error()
+	last := (&bootstrapFinalAttemptError{}).Error()
+	for _, want := range []string{first, last} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	var firstErr *bootstrapAttemptError
+	if !errors.As(err, &firstErr) || firstErr.attempt != 1 {
+		t.Errorf("errors.As did not find the first attempt's error in %v (got %+v)", err, firstErr)
+	}
+	var lastErr *bootstrapFinalAttemptError
+	if !errors.As(err, &lastErr) {
+		t.Errorf("errors.As did not find the last attempt's error in %v", err)
+	}
+	for n := 1; n <= attempts; n++ {
+		if !strings.Contains(logged, fmt.Sprintf("schema init attempt %d failed", n)) {
+			t.Errorf("BD_DEBUG output does not list failed attempt %d:\n%s", n, logged)
+		}
 	}
 }

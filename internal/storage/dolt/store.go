@@ -3669,13 +3669,29 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 	// is still retried below.
 	gateSatisfied := bootstrapHeal != nil
 
-	var applied int
+	// Keep the first failure: under load a later attempt usually fails on
+	// what the first one left behind (the #4566 dirty-table refusal), which
+	// hides the failure that started it (gastownhall/beads#8681).
+	var (
+		applied  int
+		attempts int
+		firstErr error
+	)
+	noteFailure := func(err error, retrying bool) {
+		attempts++
+		if firstErr == nil {
+			firstErr = err
+		}
+		debug.Logf("dolt: schema init attempt %d failed (retrying: %t): %v\n", attempts, retrying, err)
+	}
 	err := backoff.Retry(func() error {
 		if gate != nil && !gateSatisfied {
 			if gateErr := gate(ctx, db); gateErr != nil {
 				if !schema.IsRemoteMigrateGateError(gateErr) && isRetryableError(gateErr) {
+					noteFailure(gateErr, true)
 					return gateErr
 				}
+				noteFailure(gateErr, false)
 				return backoff.Permanent(gateErr)
 			}
 			gateSatisfied = true
@@ -3683,13 +3699,18 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 		var schemaErr error
 		applied, schemaErr = initSchemaOnDBWithBootstrapHeal(ctx, db, bootstrapHeal, endpoint)
 		if schemaErr != nil && isRetryableError(schemaErr) {
+			noteFailure(schemaErr, true)
 			return schemaErr
 		}
 		if schemaErr != nil {
+			noteFailure(schemaErr, false)
 			return backoff.Permanent(schemaErr)
 		}
 		return nil
 	}, backoff.WithContext(schemaBO, ctx))
+	if err != nil && attempts > 1 && firstErr != nil && err.Error() != firstErr.Error() {
+		err = fmt.Errorf("%w (first attempt failed: %w)", err, firstErr)
+	}
 	return applied, err
 }
 

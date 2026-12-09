@@ -592,7 +592,9 @@ re-checks that the database:
 A database init created itself gets the same treatment.
 
 One `bd init` resets at most three times. If the migrations still fail after
-that, init stops with the error.
+that, init stops, and its error names both the last failure and the first
+(`first attempt failed: …`), which is usually the one that started it. Run
+with `BD_DEBUG=1` to see every failed attempt.
 
 **When it still refuses**
 
