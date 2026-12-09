@@ -561,21 +561,26 @@ func TestEmbeddedMergeAndSettleAutoResolveKeepsCleanMergedTables(t *testing.T) {
 // stages only issues, so the peer's cleanly merged metadata row never reached
 // the merge commit a push sends. No trailing DOLT_COMMIT('-Am') here: that
 // sweep is what kept TestEmbeddedMergeAndSettleFKCascadeRepair from seeing
-// the drop.
+// the drop. The peer also untracks the dolt_ignore'd tables GH#8689 is
+// about: the FK-repair conclusion must carry that drop like every other.
 func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	te := newTestEnv(t, "fkridealong")
 	ctx := t.Context()
 	conn := openSettleConn(t, ctx, te)
 
+	seedIgnoredTrackedTables(t, ctx, conn, gh8689Tables...)
 	tc := embeddedFKCascadeCases[1] // labels — any synced child table works
 	peerBranch := seedEmbeddedFKCascadeDivergence(t, ctx, conn, tc)
-	// The peer's ride-along: a metadata row the merge integrates cleanly
-	// beside the violating label.
+	// The peer's ride-alongs: the untrack of the ignored tables and a
+	// metadata row the merge integrates cleanly beside the violating label.
+	if _, err := conn.ExecContext(ctx, "CALL DOLT_CHECKOUT(?)", peerBranch); err != nil {
+		t.Fatalf("checkout peer: %v", err)
+	}
+	untrackIgnoredTables(t, ctx, conn, gh8689Tables...)
 	for _, step := range []struct {
 		query string
 		args  []any
 	}{
-		{"CALL DOLT_CHECKOUT(?)", []any{peerBranch}},
 		{"INSERT INTO metadata (`key`, value) VALUES ('fk_ride_along', 'peer')", nil},
 		{"CALL DOLT_COMMIT('-Am', 'peer metadata ride-along')", nil},
 		{"CALL DOLT_CHECKOUT('main')", nil},
@@ -603,6 +608,9 @@ func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	}
 	if orphans != 0 {
 		t.Errorf("repair left %d dangling %s row(s) referencing the deleted issue", orphans, tc.name)
+	}
+	if tracked := headTrackedTables(t, ctx, conn, gh8689Tables...); len(tracked) != 0 {
+		t.Errorf("FK-repair merge commit still tracks %v, which the merged-in side untracked: this clone's next push re-tracks them on the remote (GH#8689)", tracked)
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
