@@ -43,15 +43,24 @@ func newFullCursorTracker(remote ...TrackerIssue) (*mockTracker, **time.Time) {
 func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	stored := overlapLastSync.Format(time.RFC3339)
 	for _, test := range []struct {
-		name  string
-		opts  SyncOptions
-		moved bool
+		name   string
+		opts   SyncOptions
+		moved  bool // last_full_pull advances to the new last_sync stamp
+		dryRun bool // neither cursor is written at all
 	}{
 		{name: "full_pull", opts: SyncOptions{Pull: true}, moved: true},
+		{name: "bidirectional", opts: SyncOptions{}, moved: true},
 		{name: "state_all", opts: SyncOptions{Pull: true, State: "all"}, moved: true},
+		// TypeFilter narrows only the push (shouldPushIssue), never the
+		// fetch, so it must not hold the fetch cursor back either.
+		{name: "type_filter", opts: SyncOptions{Pull: true, TypeFilter: []types.IssueType{types.TypeTask}}, moved: true},
 		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
+		// A padded spelling is not "all": it can only cost a wider next
+		// fetch, never a gap.
+		{name: "state_padded_all", opts: SyncOptions{Pull: true, State: " ALL "}},
 		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
 		{name: "push", opts: SyncOptions{Push: true}},
+		{name: "dry_run", opts: SyncOptions{Pull: true, DryRun: true}, dryRun: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := newOverlapStore(nil)
@@ -60,12 +69,20 @@ func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 				t.Fatalf("Sync: %v", err)
 			}
 			lastSync := store.localMetadata["test.last_sync"]
-			if lastSync == stored {
-				t.Fatalf("last_sync = %q, want it moved", lastSync)
-			}
 			want := stored
-			if test.moved {
-				want = lastSync
+			if test.dryRun {
+				if lastSync != stored {
+					t.Fatalf("last_sync = %q, want it unchanged at %q", lastSync, stored)
+				}
+				// A dry run writes nothing, so last_full_pull stays unset.
+				want = ""
+			} else {
+				if lastSync == stored {
+					t.Fatalf("last_sync = %q, want it moved", lastSync)
+				}
+				if test.moved {
+					want = lastSync
+				}
 			}
 			if got := store.localMetadata["test.last_full_pull"]; got != want {
 				t.Fatalf("last_full_pull = %q, want %q", got, want)
