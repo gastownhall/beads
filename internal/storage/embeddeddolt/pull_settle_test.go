@@ -414,7 +414,9 @@ func TestEmbeddedMergeAndSettleDirtyWorkingSetSurvivesRefusedMerge(t *testing.T)
 // TestEmbeddedMergeAndSettleStrategyKeepsNonConflictedLabels (bd-cdo628,
 // GH#7811): a `--strategy ours` pull that settles a notes-only issues
 // conflict must COMMIT the peer's non-conflicted label change, so the merge
-// commit (what `bd dolt push` sends) and the local working set agree.
+// commit (what `bd dolt push` sends) and the local working set agree. The
+// peer also untracks the dolt_ignore'd tables GH#8689 is about: the
+// --strategy conclusion must carry that drop too.
 func TestEmbeddedMergeAndSettleStrategyKeepsNonConflictedLabels(t *testing.T) {
 	te := newTestEnv(t, "stratlabels")
 	ctx := t.Context()
@@ -429,6 +431,7 @@ func TestEmbeddedMergeAndSettleStrategyKeepsNonConflictedLabels(t *testing.T) {
 	exec("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) VALUES ('sl-1', 'X', '', '', '', '', 'open', 3, 'bug')")
 	exec("INSERT INTO labels (issue_id, label) VALUES ('sl-1', 'needs-triage')")
 	exec("CALL DOLT_COMMIT('-Am', 'seed')")
+	seedIgnoredTrackedTables(t, ctx, conn, gh8689Tables...)
 	exec("CALL DOLT_BRANCH('slpeer', 'HEAD')")
 	// Same updated_at on both sides so the LWW resolver declines the notes
 	// conflict and the strategy escape hatch is what settles it.
@@ -439,6 +442,7 @@ func TestEmbeddedMergeAndSettleStrategyKeepsNonConflictedLabels(t *testing.T) {
 	exec("INSERT INTO labels (issue_id, label) VALUES ('sl-1', 'ready-for-agent')")
 	exec("UPDATE issues SET notes = 'A', updated_at = '2026-01-01 00:00:00' WHERE id = 'sl-1'")
 	exec("CALL DOLT_COMMIT('-Am', 'relabel + notes A (theirs)')")
+	untrackIgnoredTables(t, ctx, conn, gh8689Tables...)
 	exec("CALL DOLT_CHECKOUT('main')")
 
 	if err := versioncontrolops.MergeAndSettleWithStrategy(ctx, conn, "slpeer", "ours"); err != nil {
@@ -479,6 +483,9 @@ func TestEmbeddedMergeAndSettleStrategyKeepsNonConflictedLabels(t *testing.T) {
 	}
 	if notes != "B" {
 		t.Errorf("HEAD notes = %q, want %q (ours)", notes, "B")
+	}
+	if tracked := headTrackedTables(t, ctx, conn, gh8689Tables...); len(tracked) != 0 {
+		t.Errorf("--strategy merge commit still tracks %v, which the merged-in side untracked: this clone's next push re-tracks them on the remote (GH#8689)", tracked)
 	}
 	var dirty int
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM dolt_status").Scan(&dirty); err != nil {
