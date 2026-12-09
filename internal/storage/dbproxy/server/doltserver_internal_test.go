@@ -281,6 +281,39 @@ func TestDoltServer_Start_QuietLogLevelUnknownOwnershipMovesOffForeignListener(t
 	}
 }
 
+// TestDoltServer_Start_QuietLogLevelUnknownOwnershipWaitsForReadyLine pins
+// the fallback's happy path: the configured port is free but ownership is
+// unknown, so Start relaunches dolt once at log_level info on that same port
+// (the config's warning launch first, then the runtime config at info), and
+// returns only after that second child logs dolt's ready line — the port is
+// free, so no port-conflict policy is asked, and config.yaml stays
+// byte-identical because the relaunch runs from the runtime config.
+func TestDoltServer_Start_QuietLogLevelUnknownOwnershipWaitsForReadyLine(t *testing.T) {
+	port := freeTestPort(t)
+	launches := filepath.Join(t.TempDir(), "launches")
+	t.Setenv("BEADS_TEST_FAKE_DOLT_LAUNCH_LOG", launches)
+	s, _ := newFakeDoltServerAtLevel(t, "ready", port, "warning")
+	s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+	asked := 0
+	s.SetPortConflictPolicy(func(string, int) error { asked++; return nil })
+	s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+	before, err := os.ReadFile(s.configPath)
+	require.NoError(t, err)
+
+	require.NoError(t, s.Start(context.Background()))
+	assert.Equal(t, 0, asked, "the configured port is free: no port-conflict policy to ask")
+	after, err := os.ReadFile(s.configPath)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "config.yaml must stay byte-identical; the relaunch uses the runtime config")
+	got, err := os.ReadFile(launches)
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("warning %d\ninfo %d\n", port, port), string(got),
+		"exactly two launches: warning on the operator's port, then info from the runtime config on the same port")
+	assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel(), "readiness is judged on the info-level relaunch")
+	assert.Equal(t, s.runtimeConfigPath(), s.launchConfigPath, "the relaunch launches from the runtime config")
+	assert.True(t, s.Running(context.Background()))
+}
+
 // TestDoltServer_Start_FakeReadyLine is the positive control for the fake.
 func TestDoltServer_Start_FakeReadyLine(t *testing.T) {
 	s, _ := newFakeDoltServer(t, "ready", freeTestPort(t))

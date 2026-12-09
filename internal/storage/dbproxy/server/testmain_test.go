@@ -53,7 +53,15 @@ func TestMain(m *testing.M) {
 // pass os.Args[0] as the dolt binary.
 const fakeDoltEnv = "BEADS_TEST_FAKE_DOLT"
 
-var fakeDoltPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
+// fakeDoltLaunchLogEnv, when set, makes fakeDolt append "<log_level> <port>"
+// for every sql-server launch, so a test can pin the sequence of launches
+// (the config's own level first, a runtime config's after).
+const fakeDoltLaunchLogEnv = "BEADS_TEST_FAKE_DOLT_LAUNCH_LOG"
+
+var (
+	fakeDoltPortRe     = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
+	fakeDoltLogLevelRe = regexp.MustCompile(`(?m)^\s*log_level:\s*(\S+)`)
+)
 
 // fakeDoltSlowBindDelay is how long the "slowbind" fake takes to reach its
 // port check: many readiness polls, so a foreign listener on the port
@@ -100,6 +108,16 @@ func fakeDolt(mode string, args []string) int {
 		return 1
 	}
 	port := string(m[1])
+	if path := os.Getenv(fakeDoltLaunchLogEnv); path != "" {
+		level := "-"
+		if lm := fakeDoltLogLevelRe.FindSubmatch(body); lm != nil {
+			level = string(lm[1])
+		}
+		if f, ferr := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
+			_, _ = f.WriteString(level + " " + port + "\n")
+			_ = f.Close()
+		}
+	}
 	if mode == "inuse" {
 		fmt.Fprintf(os.Stderr, "Port %s already in use.\n", port)
 		return 1
