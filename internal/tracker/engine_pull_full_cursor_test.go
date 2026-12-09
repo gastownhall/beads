@@ -82,6 +82,9 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 	for _, test := range []struct {
 		name, localTitle, wantTitle string
 		localUpdated, remoteUpdated time.Duration // relative to the last full pull
+		hooks                       *PushHooks
+		remoteTitle                 string // "" for "renamed remotely"
+		wantSkipped                 int
 	}{
 		{
 			name:       "remote_rename",
@@ -94,6 +97,23 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			localTitle: "edited locally", localUpdated: 2 * time.Minute,
 			remoteUpdated: time.Minute,
 			wantTitle:     "edited locally",
+			wantSkipped:   1,
+		},
+		{
+			name:       "remote_newer_than_local_edit",
+			localTitle: "edited locally", localUpdated: time.Minute,
+			remoteUpdated: 2 * time.Minute,
+			wantTitle:     "renamed remotely",
+		},
+		{
+			// The remote row holds exactly what the local issue would push,
+			// so it is the echo of an earlier push, not a remote change.
+			name:       "pushed_echo",
+			localTitle: "pushed title", localUpdated: time.Minute,
+			remoteTitle: "pushed title", remoteUpdated: 2 * time.Minute,
+			hooks:       overlapTitleHooks,
+			wantTitle:   "pushed title",
+			wantSkipped: 1,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -112,23 +132,32 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			}
 			store := newOverlapStore(local)
 			store.previousRefs[local.ID] = ref
+			remoteTitle := test.remoteTitle
+			if remoteTitle == "" {
+				remoteTitle = "renamed remotely"
+			}
 			mock, since := newOverlapTracker(TrackerIssue{
 				ID:          "EXT-1",
 				Identifier:  "EXT-1",
-				Title:       "renamed remotely",
+				Title:       remoteTitle,
 				Description: "body",
 				UpdatedAt:   overlapLastSync.Add(test.remoteUpdated),
 			})
 			engine := NewEngine(mock, store, "sync")
+			engine.PushHooks = test.hooks
 
 			if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}); err != nil {
 				t.Fatalf("selective Sync: %v", err)
 			}
-			if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+			result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+			if err != nil {
 				t.Fatalf("Sync: %v", err)
 			}
 			if local.Title != test.wantTitle {
 				t.Fatalf("local title = %q, want %q", local.Title, test.wantTitle)
+			}
+			if result.PullStats.Skipped != test.wantSkipped {
+				t.Fatalf("PullStats = %+v, want Skipped %d", result.PullStats, test.wantSkipped)
 			}
 			want := overlapLastSync.Add(-pullFetchOverlap)
 			if *since == nil || !(*since).Equal(want) {
