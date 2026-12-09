@@ -3,7 +3,9 @@ package dolt
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
@@ -583,4 +586,123 @@ func TestInitBootstrapHealDiscardsAuxDebrisBeforeTheAmMigrations(t *testing.T) {
 		t.Fatalf("aux debris column survived (committed by an -Am step instead of discarded), count = %d", got)
 	}
 	assertConvergedFreshInit(openCtx, t, store.db)
+}
+
+// bootstrapAttemptError is a distinct error type per failed attempt, so the
+// AC-3 test can check errors.As finds the first and the last one. Its text
+// carries "lost connection" so the open's retry loop retries it.
+type bootstrapAttemptError struct{ attempt int }
+
+func (e *bootstrapAttemptError) Error() string {
+	return fmt.Sprintf("test-injected attempt %d failure: lost connection to MySQL server during query", e.attempt)
+}
+
+type bootstrapFinalAttemptError struct{}
+
+func (e *bootstrapFinalAttemptError) Error() string {
+	return "test-injected final attempt failure (not retryable)"
+}
+
+// captureDebugStderr turns BD_DEBUG output on and returns a func that stops
+// the capture and returns what was written to stderr.
+func captureDebugStderr(t *testing.T) func() string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	debug.SetVerbose(true)
+	out := make(chan string, 1)
+	go func() {
+		var b strings.Builder
+		_, _ = io.Copy(&b, r)
+		out <- b.String()
+	}()
+	stopped := false
+	stop := func() string {
+		if stopped {
+			return ""
+		}
+		stopped = true
+		debug.SetVerbose(false)
+		os.Stderr = orig
+		_ = w.Close()
+		return <-out
+	}
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
+// TestInitBootstrapHealFailedOpenReportsFirstAndLastAttempt is AC-3 of
+// gastownhall/beads#8681: the reporter saw only the #4566 refusal, never the
+// failure that started the wedge. When every attempt fails, each with its own
+// error, the returned error names the first and the last, errors.As finds
+// both, and BD_DEBUG lists every failed attempt.
+func TestInitBootstrapHealFailedOpenReportsFirstAndLastAttempt(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	if _, err := root.ExecContext(context.Background(), "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+	const attempts = 3
+	// Each attempt dies once, after a later step than the last, leaving a
+	// debris column; the last fire is not retryable, so the open stops there.
+	fires := 0
+	done := map[int]bool{}
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, v int) error {
+		if done[v] || (v != 1 && v != 3 && v != 5) {
+			return nil
+		}
+		done[v] = true
+		fires++
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_attempt_debris_%d INT", v)); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		if fires == attempts {
+			return &bootstrapFinalAttemptError{}
+		}
+		return &bootstrapAttemptError{attempt: fires}
+	})
+	t.Cleanup(restore)
+
+	stop := captureDebugStderr(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cfg := initAuthorityConfig(t.TempDir(), dbName)
+	cfg.OpenedByInit = true
+	store, err := New(ctx, cfg)
+	logged := stop()
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("an open whose every attempt fails must fail")
+	}
+	first := (&bootstrapAttemptError{attempt: 1}).Error()
+	last := (&bootstrapFinalAttemptError{}).Error()
+	for _, want := range []string{first, last} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	var firstErr *bootstrapAttemptError
+	if !errors.As(err, &firstErr) || firstErr.attempt != 1 {
+		t.Errorf("errors.As did not find the first attempt's error in %v (got %+v)", err, firstErr)
+	}
+	var lastErr *bootstrapFinalAttemptError
+	if !errors.As(err, &lastErr) {
+		t.Errorf("errors.As did not find the last attempt's error in %v", err)
+	}
+	for n := 1; n <= attempts; n++ {
+		if !strings.Contains(logged, fmt.Sprintf("schema init attempt %d failed", n)) {
+			t.Errorf("BD_DEBUG output does not list failed attempt %d:\n%s", n, logged)
+		}
+	}
 }
