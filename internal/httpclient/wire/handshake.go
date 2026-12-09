@@ -208,6 +208,16 @@ const CapListFilters = "issues.list.filters"
 // server that would answer `unknown_parameter`.
 const CapBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapBlockingIsBlockedColumn is the behavior capability announcing that
+// listBlockingAnnotations honors `is_blocked_column`
+// (issueops.BlockingRequest.IsBlockedColumn: each is_blocked is the stored
+// column, not the external-dependency policy's flag), spelled exactly as
+// httpapi's CapDependenciesBlockingIsBlockedColumn. The annotator refuses a
+// request asking for the column LOCALLY, naming this token, when the server
+// does not advertise it: an older server answers `unknown_parameter`, and
+// dropping the member would pass the policy flag off as the column.
+const CapBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapArrivalSeq is the behavior capability announcing `arrival_seq` on every
 // Issue-shaped response (types.Issue.ArrivalSeq), spelled exactly as httpapi's
 // CapIssuesArrivalSeq. It is build-level: whether rows are actually being
@@ -371,6 +381,16 @@ const (
 // against an older server sends the exact labels it read instead.
 const CapIssuesUpdateLabelPrefixes = "issues.update.labelPrefixes"
 
+// CapIssuesUpdateClosedBySession is the behavior capability announcing that
+// updateIssue's patch accepts `closed_by_session` (issueops.IssuePatch.
+// ClosedBySession, OSS-4), spelled exactly as httpapi's constant of the same
+// name. lifecycle.go sends it only to a server advertising it and refuses it
+// before the dial otherwise; `bd update` reads it first
+// (Store.ServesClosedBySessionPatch) and against an older server omits the
+// session with a stderr notice instead. issues:batchApply's patch does not
+// carry it under this token.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
+
 // CapIssuesCreateDefaultPriority is the behavior capability announcing that
 // the server stores the create default priority for an ABSENT `priority`
 // member on issues.create, issues.batchCreate and issues.batchApply create
@@ -533,6 +553,8 @@ var behaviorCapabilities = []string{
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
 	CapArrivalSeq, CapDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
+	CapIssuesUpdateClosedBySession,
+	CapBlockingIsBlockedColumn,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

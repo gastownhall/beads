@@ -3380,6 +3380,12 @@
     },
     {
       "schema": "IssuePatchBody",
+      "member": "closed_by_session",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "IssuePatchBody",
       "member": "defer_until",
       "type": "string",
       "format": "date-time",
@@ -6330,6 +6336,15 @@
     {
       "schema": "param:listBlockingAnnotations",
       "member": "query:is_blocked",
+      "type": "boolean",
+      "required": false,
+      "style": "form",
+      "explode": true,
+      "default": "false"
+    },
+    {
+      "schema": "param:listBlockingAnnotations",
+      "member": "query:is_blocked_column",
       "type": "boolean",
       "required": false,
       "style": "form",

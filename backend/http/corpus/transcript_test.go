@@ -563,7 +563,7 @@ func TestRequestPinRuleFires(t *testing.T) {
 var uncoveredReferenceOperations = map[string]string{
 	"health":                  "no bd command dials it: it is the unauthenticated liveness probe a deployment's load balancer uses (wire.Client.Health has no CLI caller)",
 	"unsetSetting":            "its CLI caller is bd config unset, which no gc or pack shape issues against a work store",
-	"listBlockingAnnotations": "its CLI caller is bd blocked --flags, which needs dependencies.blocking.isBlocked; the reference server does not advertise it, so gc-blocked-flags and gc-blocked-flags-raw refuse before dialing (pending SRV-1)",
+	"listBlockingAnnotations": "its CLI caller is bd blocked --flags, which needs dependencies.blocking.isBlocked (and, for --raw against a policy server, dependencies.blocking.isBlockedColumn); the reference server advertises neither, so gc-blocked-flags and gc-blocked-flags-raw refuse before dialing (pending SRV-1)",
 	"countDependencyEdges":    "no bd command dials it: cmd/bd wires the GraphCounter role it serves only into bd serve",
 	"listEvents":              "its CLI caller is bd events, which no gc or pack shape runs against a served workspace",
 	"watchEvents":             "its CLI caller is bd events, which no gc or pack shape runs against a served workspace",

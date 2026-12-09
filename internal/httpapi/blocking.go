@@ -30,7 +30,18 @@ func (s *Server) handleBlockingAnnotations(w http.ResponseWriter, r *http.Reques
 	// is_blocked rides CapDependenciesBlockingIsBlocked: the role's
 	// IncludeIsBlocked, each item's stored transitive flag.
 	includeIsBlocked := q.boolean("is_blocked")
+	// is_blocked_column rides CapDependenciesBlockingIsBlockedColumn: the
+	// role's IsBlockedColumn, the stored column rather than the
+	// external-dependency policy's flag. It qualifies is_blocked and means
+	// nothing without it, so alone it is refused rather than ignored.
+	isBlockedColumn := q.boolean("is_blocked_column")
 	if !s.acceptQuery(w, r, q) {
+		return
+	}
+	if isBlockedColumn && !includeIsBlocked {
+		requestInfo(r.Context()).refuse("is_blocked_column")
+		s.fail(w, r, InvalidArgument("is_blocked_column", ReasonInvalidValue,
+			"is_blocked_column qualifies is_blocked; send it only with is_blocked=true"))
 		return
 	}
 	// Both bounds are checked here rather than left to the role, for the reason
@@ -54,7 +65,11 @@ func (s *Server) handleBlockingAnnotations(w http.ResponseWriter, r *http.Reques
 		s.failErr(w, r, err)
 		return
 	}
-	result, err := annotator.AnnotateBlocking(r.Context(), issueops.BlockingRequest{IDs: ids, IncludeIsBlocked: includeIsBlocked})
+	result, err := annotator.AnnotateBlocking(r.Context(), issueops.BlockingRequest{
+		IDs:              ids,
+		IncludeIsBlocked: includeIsBlocked,
+		IsBlockedColumn:  isBlockedColumn,
+	})
 	if err != nil {
 		s.failBlockingErr(w, r, err)
 		return
