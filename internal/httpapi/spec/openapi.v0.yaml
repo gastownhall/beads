@@ -5454,16 +5454,17 @@ paths:
         ## What this operation does not publish
 
 
-        NO COMPOSED CLAIM. The role can claim the next ready issue in the same
-        transaction once the closes land, and that member is deliberately not
-        published here — expressing it would require a second, BODY-shaped
-        spelling of the ready-filter vocabulary that
-        `GET /v0/beads/ready` and `POST /v0/beads/issues:claimNext` both express
-        as query parameters, and two spellings of one predicate eventually
-        disagree. A client that wants both sends the two requests; what it loses
-        is the single transaction, which is a real loss and is named here rather
-        than papered over. It is additive later, once there is one shape for a
-        ready filter in a body.
+        A COMPOSED CLAIM, behind `issues.batchClose.claimNext`. The role can
+        claim the next ready issue in the same transaction once the closes
+        land, and `claim_next` carries that request: `listReadyWork`'s filter
+        vocabulary spelled as an object (`ClaimNextFilter`) and decoded by the
+        same function the query string goes through, so the two front doors
+        admit the same filters and refuse the same malformed values. The
+        claimed row comes back on `claimed_next`. It is one member rather than
+        a second request because `bd close <ids> --claim-next` promises one
+        transaction, and two requests cannot keep that promise. A server that
+        does not advertise the token answers `unknown_parameter` for
+        `claim_next`, so a client checks the token first.
 
 
         NO PER-ITEM PRECONDITION. There is no counterpart here to a
@@ -5501,7 +5502,13 @@ paths:
             oversized body, an unknown body or item member, an `actor` refused
             by the rules `ClaimRequest.actor` states, an `items` that is absent,
             empty or longer than 100, an item that is not an object or carries
-            no `id`, or a `reason`/`session` longer than the column holds.
+            no `id`, a `reason`/`session` longer than the column holds, a
+            `claim_next` that is not an object or carries a member or value
+            `ClaimNextFilter` does not admit, or a `claim_next` filter the
+            store refuses: a `metadata_field` or `has_metadata_key` key the
+            query layer cannot spell, or a `label_regex` the database cannot
+            compile (`param` names `claim_next.<member>`; nothing was closed or
+            claimed).
           x-bd-codes: [invalid_argument]
           content:
             application/problem+json:
@@ -9241,7 +9248,10 @@ components:
             `POST /v0/beads/issues:batchClose` accept `auto_close_molecule`
             and answer `auto_closed_molecule` and
             `molecule_auto_close_refusal` rather than a `400` naming the
-            member unknown, `issues.list.search`, which announces that
+            member unknown, `issues.batchClose.claimNext`, which announces
+            that `POST /v0/beads/issues:batchClose` accepts `claim_next` and
+            answers `claimed_next` rather than a `400` naming the member
+            unknown, `issues.list.search`, which announces that
             `GET /v0/beads/issues` accepts `q`, `bd search`'s free text (see
             that parameter), rather than silently answering
             `unknown_parameter`, `issues.list.noAssignee`,
@@ -12538,6 +12548,79 @@ components:
         listing this replaces answers with counts, and a client swapping the
         composed pair for this operation should not lose a field doing it.
 
+    ClaimNextFilter:
+      type: object
+      additionalProperties: false
+      description: >-
+        The filter that chooses `BatchCloseRequest.claim_next`'s issue. Its
+        members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE —
+        every member here has the meaning the `listReadyWork` parameter of the
+        same name documents, and a value this server cannot decode is refused
+        the same way that operation refuses it. It excludes `limit`, the page
+        bound a claim has no use for, and `sort`: this server takes the ready
+        front in `priority` order, the order `bd close --claim-next` claims in
+        on every local backend. An unknown member is a `400`.
+      properties:
+        assignee:
+          type: string
+          description: As `listReadyWork`'s `assignee` parameter.
+        unassigned:
+          type: boolean
+          description: As `listReadyWork`'s `unassigned` parameter.
+        type:
+          type: string
+          description: As `listReadyWork`'s `type` parameter.
+        exclude_type:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `exclude_type` parameter.
+        label:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `label` parameter.
+        label_any:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `label_any` parameter.
+        exclude_label:
+          type: array
+          items:
+            type: string
+          description: As `listReadyWork`'s `exclude_label` parameter.
+        label_pattern:
+          type: string
+          description: As `listReadyWork`'s `label_pattern` parameter.
+        label_regex:
+          type: string
+          description: As `listReadyWork`'s `label_regex` parameter.
+        priority:
+          type: integer
+          description: As `listReadyWork`'s `priority` parameter.
+        parent:
+          type: string
+          description: As `listReadyWork`'s `parent` parameter.
+        metadata_field:
+          type: array
+          items:
+            type: string
+          description: >-
+            As `listReadyWork`'s `metadata_field` parameter: `key=value`
+            equality, split on the first `=`. An invalid key is a `400`.
+        has_metadata_key:
+          type: string
+          description: As `listReadyWork`'s `has_metadata_key` parameter.
+        include_ephemeral:
+          type: boolean
+          default: false
+          description: As `listReadyWork`'s `include_ephemeral` parameter.
+        include_deferred:
+          type: boolean
+          default: false
+          description: As `listReadyWork`'s `include_deferred` parameter.
+
     BatchCloseRequest:
       type: object
       additionalProperties: false
@@ -12581,6 +12664,37 @@ components:
             and it never bypasses existence: an id that names nothing refuses
             whether or not this is set. It is request-wide because the flag
             that spells it is.
+        claim_next:
+          allOf:
+            - $ref: '#/components/schemas/ClaimNextFilter'
+          description: >-
+            When present, claim the next ready issue after the closes land, in
+            the SAME transaction, and ONLY when at least one item actually
+            closed — a batch whose items were all already closed or refused
+            mutated nothing and earns no claim. The claimed row is returned in
+            `claimed_next`. Absent skips it entirely. The claim is made for
+            `actor`, as `POST /v0/beads/issues:claimNext` makes one.
+
+
+            Behind the `issues.batchClose.claimNext` behavior token: a server
+            that does not advertise it answers `unknown_parameter` for this
+            member, and a client checks the token before sending one.
+
+
+            The atomicity is why it is a member of this body: `bd close <ids>
+            --claim-next` has to land the claim inside the closes'
+            transaction, and a second request cannot. The filter is
+            `listReadyWork`'s vocabulary spelled as an object, decoded by the
+            same function the query string goes through, so the two front doors
+            admit the same members and refuse the same malformed values. A
+            malformed `claim_next` is a `400` naming `claim_next.<member>`, and
+            the batch never ran. So is a filter the store refuses: a
+            `metadata_field` or `has_metadata_key` key the query layer cannot
+            spell, or a `label_regex` the database cannot compile. The
+            database compiles `label_regex` only when the claim's scan runs,
+            inside the closes' transaction, which then rolls back. A batch
+            that closes nothing runs no scan, so there a pattern the database
+            cannot compile is not refused.
         auto_close_molecule:
           type: boolean
           default: false
@@ -12633,6 +12747,16 @@ components:
             Exactly one entry per requested item, in REQUEST ORDER — including
             for items that refused, so a client walks this against its own
             argument list without matching ids back up.
+        claimed_next:
+          allOf:
+            - $ref: '#/components/schemas/IssueWithCounts'
+          description: >-
+            Behind the `issues.batchClose.claimNext` behavior token. The row a
+            requested `claim_next` won, hydrated with its counts in the same
+            transaction that committed the closes. Present only when
+            `claim_next` was sent, at least one item actually closed, and a
+            ready issue was eligible; absent otherwise, and the absence is the
+            whole signal — `ClaimNextResponse.claimed`'s rule.
 
     CloseOutcome:
       type: object

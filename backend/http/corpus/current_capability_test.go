@@ -22,8 +22,9 @@ import (
 // read-back") leaves every reference transcript as it was. These catch it,
 // together with the request paths the native fixes are recorded as changing
 // over bd connect: update --claim (D7), ready and list text (D1, D2),
-// close --claim-next (B10) and blocked --flags --raw against a server that
-// applies the external-dependency policy (is_blocked_column).
+// close --claim-next (claim_next on batchCloseIssues) and
+// blocked --flags --raw against a server that applies the
+// external-dependency policy (is_blocked_column).
 var currentCapabilityShapes = []string{
 	"gc-update-claim",
 	"gc-update-claim-actor",
