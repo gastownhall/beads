@@ -804,6 +804,7 @@ go_test(
         "dolt_local_only_embedded_test.go",
         "dolt_local_only_test.go",
         "dolt_metadata_e2e_test.go",
+        "dolt_normal_divergence_embedded_test.go",
         "dolt_proxied_lifecycle_test.go",
         "dolt_push_dangling_test.go",
         "dolt_push_resurrecting_merge_embedded_test.go",
