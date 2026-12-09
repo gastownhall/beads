@@ -129,6 +129,11 @@ func TestFreshBootstrapHealSelfHealsAfterMidPassFailure(t *testing.T) {
 // must not DOLT_RESET the working set — the dirt it sees could be another
 // actor's legitimate uncommitted state, which only the proven creator may
 // discard.
+//
+// It is also the AC-7 regression for gastownhall/beads#8681: this open sets
+// CreateIfMissing without InitBootstrapAuthority (a library or `bd
+// bootstrap` open), so the observation that arms `bd init` on a pre-created
+// database must not arm it.
 func TestFreshBootstrapHealNotArmedWhenDatabasePreexists(t *testing.T) {
 	skipIfNoDolt(t)
 	acquireTestSlot()
@@ -803,5 +808,60 @@ func TestInitBootstrapHealRefusesClaimedOrForeignDatabase(t *testing.T) {
 				t.Fatal("debris column was discarded; a refused init must not reset")
 			}
 		})
+	}
+}
+
+// TestInitBootstrapHealNotArmedWithoutInitAuthority is the AC-7 regression
+// for gastownhall/beads#8681 without migrate consent: an open that is not
+// init's (here CreateIfMissing plus the advice-only OpenedByInit, but no
+// InitBootstrapAuthority) of a pristine pre-created database whose pass dies
+// mid-step gets no capability. It is refused as before and resets nothing.
+func TestInitBootstrapHealNotArmedWithoutInitAuthority(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	precreateBootstrapTestDatabase(t, dbName)
+	fired := installBootstrapDebrisHook(t, 1, "bd_noauthority_debris")
+	resets := 0
+	t.Cleanup(schema.SetFreshBootstrapResetHookForTest(func() { resets++ }))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	store, err := New(ctx, &Config{
+		Path:            t.TempDir(),
+		CommitterName:   "test",
+		CommitterEmail:  "test@example.com",
+		Database:        dbName,
+		MaxOpenConns:    1,
+		CreateIfMissing: true,
+		OpenedByInit:    true,
+	})
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("an open without init authority must not heal a pre-created database")
+	}
+	var dirtyErr *schema.DirtyTablesError
+	if !schema.IsMigrateConsentError(err) && !schema.IsRemoteMigrateGateError(err) && !errors.As(err, &dirtyErr) {
+		t.Fatalf("err = %v, want the consent, gate or #4566 refusal", err)
+	}
+	if !*fired {
+		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
+	}
+	if resets != 0 {
+		t.Fatalf("resets = %d, want 0", resets)
+	}
+	var debris int
+	if err := openBootstrapTestDatabase(t, dbName).QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'issues' AND column_name = 'bd_noauthority_debris'",
+	).Scan(&debris); err != nil {
+		t.Fatalf("count debris column: %v", err)
+	}
+	if debris != 1 {
+		t.Fatal("debris column was discarded by an open without init authority")
 	}
 }
