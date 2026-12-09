@@ -33,12 +33,16 @@ package scripts_test
 //
 // Scope: the non-test .go files of the packages that spawn from a context which
 // may have no console -- internal/doltserver, internal/doltversion,
-// internal/storage/dbproxy (the server tree under bd db-proxy-child), and
-// internal/remotecache, internal/storage/dolt and internal/storage/doltutil
-// (the dolt CLI push/fetch/fsck, remote and clone spawns, which bd running as
-// an MCP server reaches through bd dolt push/pull, sync and remote bootstrap)
-// -- plus two single files of cmd/bd: compact.go (dolt gc) and main.go (the
-// git config identity lookups). Files that cannot build for Windows are out of
+// internal/storage/dbproxy (the server tree under bd db-proxy-child),
+// internal/storage/doltutil (the `dolt remote` spawns), and one single file of
+// cmd/bd: main.go (the git config identity lookups). The networked data-path
+// spawns -- internal/storage/dolt (push/pull/fetch, fsck, clone),
+// internal/remotecache (cache transfers) and cmd/bd/compact.go (dolt gc) --
+// are deliberately NOT covered yet: unconditional CREATE_NO_WINDOW there
+// would give an ssh host-key or passphrase prompt a hidden console to block
+// on and would take the terminal's Ctrl+C away from dolt gc; they need
+// console-aware hiding instead (follow-up to #6076, recorded on the
+// data-path deferral bead). Files that cannot build for Windows are out of
 // scope, decided by go/build rather than by reading tags here: there is no
 // console window to suppress on those platforms, and demanding the Windows
 // helper in them would be noise (`//go:build !windows` in doltserver_unix.go,
@@ -105,13 +109,10 @@ import (
 // trailing slash), or a single file where the rest of its package is not yet
 // in scope. This list IS the policy's scope: see the package comment.
 var consoleSpawnPackages = []string{
-	"cmd/bd/compact.go",
 	"cmd/bd/main.go",
 	"internal/doltserver/",
 	"internal/doltversion/",
-	"internal/remotecache/",
 	"internal/storage/dbproxy/",
-	"internal/storage/dolt/",
 	"internal/storage/doltutil/",
 }
 
@@ -407,11 +408,7 @@ func TestConsoleSpawnScope(t *testing.T) {
 		{"internal/doltversion/probe.go", true},
 		{"internal/storage/dbproxy/server/doltserver.go", true},
 		{"internal/storage/dbproxy/proxy/endpoint.go", true},
-		{"internal/remotecache/cache.go", true},
-		{"internal/storage/dolt/store.go", true},
-		{"internal/storage/dolt/bootstrap.go", true},
 		{"internal/storage/doltutil/remotes.go", true},
-		{"cmd/bd/compact.go", true},
 		{"cmd/bd/main.go", true},
 		// Platform files with no console to suppress.
 		{"internal/doltserver/doltserver_unix.go", false},
@@ -434,14 +431,20 @@ func TestConsoleSpawnScope(t *testing.T) {
 		}
 	}
 
-	// Out-of-scope shapes: test files, the cmd/bd files outside the two named
-	// ones (a single-file prefix must not leak to its siblings), and a package
-	// whose name merely starts like an in-scope one.
+	// Out-of-scope shapes: test files; the cmd/bd files outside the named one
+	// (a single-file prefix must not leak to its siblings); the networked
+	// data-path spawns, which build for Windows but wait for console-aware
+	// hiding (see the package comment); and a package whose name merely
+	// starts like an in-scope one.
 	for _, rel := range []string{
 		"internal/doltserver/doltserver_test.go",
 		"internal/storage/dolt/store_test.go",
 		"cmd/bd/dolt.go",
 		"cmd/bd/compact_gc.go",
+		"cmd/bd/compact.go",
+		"internal/storage/dolt/store.go",
+		"internal/storage/dolt/bootstrap.go",
+		"internal/remotecache/cache.go",
 		"internal/storage/doltfake/x.go",
 	} {
 		if consoleSpawnInScope(rel) {

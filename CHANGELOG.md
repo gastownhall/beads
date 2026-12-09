@@ -1629,12 +1629,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took focus; a short-lived child such as `dolt init` could fail with
   `0x800700E8` before the window attached, and Windows Terminal could replay
   that session later from `C:\Windows\System32`. The managed `dolt
-  sql-server`, `bd db-proxy-child`, the `dolt` CLI push, pull, fetch, fsck,
-  remote and clone spawns, `bd admin compact`'s `dolt gc` and the
+  sql-server` spawns, `bd db-proxy-child` itself, the short `dolt version`,
+  `dolt config`, `dolt init` and `dolt remote` commands, and the
   `git config` actor lookups now start with a hidden console of their own
-  (`CREATE_NO_WINDOW`), which `dolt`'s own `uname` children inherit. A
-  build-time policy test fails on any new unsuppressed spawn in that code.
-  (#6076)
+  (`CREATE_NO_WINDOW`), which `dolt`'s own `uname` children inherit. The
+  networked transfers (`dolt push`, `pull`, `fetch`, `fsck`, `clone`,
+  `dolt gc`) keep their current behavior until they can hide the console
+  only when no ssh prompt or Ctrl+C is at stake. A build-time policy test
+  fails on any new unsuppressed spawn in the covered code. Upgrading does
+  not remove tabs Windows Terminal already persisted from the failing
+  sessions; close those once. (#6076)
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
