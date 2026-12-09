@@ -352,8 +352,8 @@ func TestNotifyingProviderBuildsRolesOnItself(t *testing.T) {
 // passed a use case. A caller that reaches the transaction directly — by
 // peeling the decorator with unwrapUOW, or by asserting the concrete unit of
 // work — writes rows no hook is fired for, and nothing about that is visible in
-// a method set. Today there is exactly one such caller, and it is deliberate;
-// the guard is here so that the SECOND one is a decision rather than an
+// a method set. Every such caller is listed below with the reason it fires no
+// hook; the guard is here so that each new one is a decision rather than an
 // accident.
 func TestUnitOfWorkBypassesAreAccountedFor(t *testing.T) {
 	bypasses := map[string]string{
@@ -362,6 +362,10 @@ func TestUnitOfWorkBypassesAreAccountedFor(t *testing.T) {
 			"Import fires no hooks on the DoltStorage plumbing either — it runs the same engine " +
 			"there — so this is parity, not a gap. A hook per imported issue would be new " +
 			"behavior on both plumbings.",
+		"provenanceStatementRunner": "the provenance log has no use case: provenance.go runs the " +
+			"issueops provenance functions on the transaction's statement runner (GH#8694). " +
+			"RecordProvenanceEvent fires no hook on the two store backends either, so this is " +
+			"parity, not a gap.",
 	}
 
 	found := map[string]bool{}
