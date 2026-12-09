@@ -1748,18 +1748,20 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// one of its own on the endpoint the caller named.
 		initHost := initStoreServerHost(serverHost)
 		initPort, initPortSource, initPortShared, initPortResolved := initStoreServerPort(beadsDir, initHost)
-		doltCfg := initDoltStoreConfig(initDoltStoreConfigInputs{
-			storagePath:      storagePath,
-			beadsDir:         beadsDir,
-			database:         dbName,
-			serverPort:       initPort,
-			portSource:       initPortSource,
-			portSharedServer: initPortShared,
-			portResolved:     initPortResolved,
-			serverMode:       initServerMode,
-			proxiedServer:    initProxiedServer,
-			externalServer:   externalServer,
-		})
+		doltCfg := &dolt.Config{
+			Path:                   storagePath,
+			BeadsDir:               beadsDir,
+			Database:               dbName,
+			ServerPort:             initPort,
+			ServerPortSource:       initPortSource,
+			ServerPortSharedServer: initPortShared,
+			ServerPortResolved:     initPortResolved,
+			ServerMode:             initServerMode,
+			ProxiedServer:          initProxiedServer,
+			AutoStart:              initServerMode && !externalServer && os.Getenv("BEADS_DOLT_AUTO_START") != "0",
+			ServerTLS:              initDoltServerTLSFromEnv(),
+		}
+		applyInitOpenIntent(doltCfg)
 		if serverHost != "" {
 			doltCfg.ServerHost = serverHost
 		}
@@ -4299,50 +4301,6 @@ func initDoltServerTLSFromEnv() bool {
 	return (&configfile.Config{}).GetDoltServerTLS()
 }
 
-// initDoltStoreConfigInputs carries what initDoltStoreConfig needs from
-// runInit's locals; a struct rather than nine positionals so the call site and
-// the pinning unit test cannot transpose the port booleans.
-type initDoltStoreConfigInputs struct {
-	storagePath      string
-	beadsDir         string
-	database         string
-	serverPort       int
-	portSource       doltserver.PortSource
-	portSharedServer bool
-	portResolved     bool
-	serverMode       bool
-	proxiedServer    bool
-	externalServer   bool
-}
-
-// initDoltStoreConfig builds the dolt.Config `bd init` opens its store with.
-// Extracted from runInit's body so a unit test can pin the three fields that
-// identify this open AS init — CreateIfMissing (only init creates databases),
-// OpenedByInit (advice only), and InitBootstrapAuthority (reset authority over
-// an unclaimed bootstrap, gastownhall/beads#8681) — which the flag overrides
-// at the call site adjust but must never remove.
-func initDoltStoreConfig(in initDoltStoreConfigInputs) *dolt.Config {
-	return &dolt.Config{
-		Path:                   in.storagePath,
-		BeadsDir:               in.beadsDir,
-		Database:               in.database,
-		ServerPort:             in.serverPort,
-		ServerPortSource:       in.portSource,
-		ServerPortSharedServer: in.portSharedServer,
-		ServerPortResolved:     in.portResolved,
-		ServerMode:             in.serverMode,
-		ProxiedServer:          in.proxiedServer,
-		CreateIfMissing:        true, // bd init is the only path that should create databases
-		OpenedByInit:           true, // shapes advice only: identity mismatch (GH#5558) and the externally managed endpoint's --server-port
-		// Reset authority, not advice (#8681): an init that finds an unclaimed
-		// interrupted bootstrap on the server may discard its debris and finish
-		// converging it. Library, doctor and bootstrap opens never set this.
-		InitBootstrapAuthority: true,
-		AutoStart:              in.serverMode && !in.externalServer && os.Getenv("BEADS_DOLT_AUTO_START") != "0",
-		ServerTLS:              initDoltServerTLSFromEnv(),
-	}
-}
-
 func initTimeCloneConfig(serverMode bool, serverHost string, serverPort int, serverSocket, serverUser, dbName string) *configfile.Config {
 	cfg := configfile.DefaultConfig()
 	cfg.Backend = configfile.BackendDolt
@@ -4789,4 +4747,18 @@ func initArtifactGitCommand(workDir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = workDir, gitenv.ScrubRouting(os.Environ())
 	return cmd
+}
+
+// applyInitOpenIntent marks a store config as `bd init`'s own open. It is the
+// one place init declares what only init may do, so a unit test can pin it.
+func applyInitOpenIntent(cfg *dolt.Config) {
+	// bd init is the only path that should create databases.
+	cfg.CreateIfMissing = true
+	// Shapes advice only: identity mismatch (GH#5558) and the externally
+	// managed endpoint's --server-port.
+	cfg.OpenedByInit = true
+	// Authority: init may discard its own unfinished bootstrap on a database
+	// that already existed, when that database is still an unclaimed bd
+	// bootstrap (gastownhall/beads#8681).
+	cfg.InitBootstrapAuthority = true
 }

@@ -568,7 +568,7 @@ below.
 
 A first `bd init` against a `dolt sql-server` dies mid-migration — under load,
 a dropped connection, a killed process — leaving half of a migration step in
-the server's working set. Before bd 1.4.1 every retry wedged on that debris
+the server's working set. Before this fix every retry wedged on that debris
 (`pending schema migrations alter pre-existing dirty tables`) or was refused
 by the shared-server consent gate. Now the retry converges on its own and
 prints, on stderr:

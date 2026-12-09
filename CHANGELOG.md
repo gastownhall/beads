@@ -1622,24 +1622,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A retry of `bd init` on an external Dolt server heals its own interrupted
-  first pass instead of wedging on its debris.** When the first attempt died
-  mid-migration — under load, a dropped connection, a kill — the half-applied
-  step's tables sat dirty in the working set and every retry was refused by
-  the dirty-tables guard (`run 'bd dolt commit' …`, #4566) or the
-  shared-server consent gate (#5920); the operator's way out was manual
-  `dolt reset` on a database they had seconds earlier watched bd half-build.
-  The init open now discards that debris itself and finishes converging,
-  printing `Discarding interrupted-bootstrap working set (…) and re-running
-  migrations…`. The discard is bounded: only `bd init` heals (never a
-  library, doctor or bootstrap open), the database must still prove it is
-  unclaimed (no `_project_id`/`issue_prefix` marker, zero issue and wisp
-  rows), has no remotes, and every dirty table is named by the migrations
-  still to run — any other shape keeps today's refusal exactly, and one open
-  resets at most three times before the guard's refusal stands. When the
-  open still fails, the error now names the failure that started the retry
-  chain (`(first attempt failed: …)`), so a load-induced disconnect is not
-  masked by the final guard refusal. (#8681, reported by @sanderPostma)
+- **`bd init` on an external Dolt server recovers from a migration pass that
+  dies under load** (#8681, reported by @sanderPostma). A pass that failed
+  part-way (a lost connection on a busy server) left its half-applied steps in
+  the working set, so the init's own retry and every later `bd init` were
+  refused by the migrate-consent gate, the shared-server gate or the `dirty
+  tables` guard. `bd init` now discards that debris and finishes, within the
+  failing run and on a plain re-run, but only while the database is still an
+  unclaimed bd bootstrap (no `_project_id`, no `issue_prefix`, no issue or
+  wisp rows, no Dolt remote) and every dirty table belongs to the migrations
+  still to run; at most three resets per open. A failed open now also names
+  its first failure (`first attempt failed: …`). See
+  [init-interrupted-bootstrap](docs/recovery/init-safety.md#init-interrupted-bootstrap).
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
