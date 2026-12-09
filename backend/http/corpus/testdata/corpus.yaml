@@ -133,6 +133,29 @@ files:
         {"key": "root", "id": "e2e-wisp-g-root", "title": "wisp graph root", "type": "epic"},
         {"key": "s1", "id": "e2e-wisp-g-s1", "title": "wisp graph step", "type": "task", "parent_key": "root"}
       ]}
+  # Wisp molecules a molecule-lifecycle shape owns (mc-mol-squash,
+  # mc-mol-distill). Each step carries text, a label and an assignee, the
+  # fields the served dependents listing leaves out of its shallow rows.
+  - name: mol-squash.json
+    content: |
+      {"nodes": [
+        {"key": "root", "id": "e2e-t-msq", "title": "Squash molecule", "type": "epic", "ephemeral": true},
+        {"key": "s1", "id": "e2e-t-msq.1", "title": "squash step one", "type": "task", "ephemeral": true, "parent_key": "root", "description": "first step: build the parser", "labels": ["lane:sq"]},
+        {"key": "s2", "id": "e2e-t-msq.2", "title": "squash step two", "type": "task", "ephemeral": true, "parent_key": "root", "description": "second step: ship it", "assignee": "worker"}
+      ]}
+  - name: mol-squash-root.json
+    content: |
+      {"nodes": [
+        {"key": "root", "id": "e2e-t-msr", "title": "Squash root molecule", "type": "epic", "ephemeral": true},
+        {"key": "s1", "id": "e2e-t-msr.1", "title": "root squash step", "type": "task", "ephemeral": true, "parent_key": "root", "description": "the only step"}
+      ]}
+  - name: mol-distill.json
+    content: |
+      {"nodes": [
+        {"key": "root", "id": "e2e-t-mds", "title": "Distill molecule", "type": "epic", "ephemeral": true, "description": "a reusable flow"},
+        {"key": "s1", "id": "e2e-t-mds.1", "title": "distill step one", "type": "task", "ephemeral": true, "parent_key": "root", "description": "fix TICKET-42 in the parser", "labels": ["lane:ds"]},
+        {"key": "s2", "id": "e2e-t-mds.2", "title": "distill step two", "type": "task", "ephemeral": true, "parent_key": "root", "description": "release the fix", "deps": [{"target": "s1"}]}
+      ]}
   - name: delete-list.txt
     content: |
       e2e-t-df1
@@ -862,6 +885,35 @@ shapes:
     args: [mol, burn, e2e-wisp-m, --force]
     compare: exit
     verify: [[show, --json, e2e-wisp-m.1]]
+  # 1.4.1: the served dependents listing is shallow, so a molecule loaded over
+  # http saw no wisp steps (squash reported 0 squashed and kept every wisp)
+  # and no step text or labels (distill wrote empty steps). The digest id is
+  # minted per workspace (served: the root's next child id, as a create with
+  # a parent mints it), so it is ignored wherever it appears (id, digest_id,
+  # the digest's edge issue_id). The served digest records created_by (the
+  # lifecycle create stamps the actor); the embedded transaction leaves it
+  # empty.
+  - id: mc-mol-squash
+    source: mc formula wisp lifecycle (bd mol squash <wisp-molecule>)
+    setup: [[create, --graph, "{file:mol-squash.json}", --json], [close, e2e-t-msq.1, --reason, "parser built"]]
+    args: [mol, squash, e2e-t-msq, --json]
+    ignore_fields: [digest_id, id, issue_id, created_by]
+    verify: [[show, --json, e2e-t-msq.1], [show, --json, e2e-t-msq.2], [list, --parent, e2e-t-msq, --all, --json]]
+  # The squashed wisp root: closed, with a close reason naming the digest,
+  # and off the wisp plane.
+  - id: mc-mol-squash-root
+    source: mc formula wisp lifecycle (bd mol squash <wisp-molecule>, the root)
+    setup: [[create, --graph, "{file:mol-squash-root.json}", --json]]
+    args: [mol, squash, e2e-t-msr, --json]
+    ignore_fields: [digest_id, id, close_reason]
+    verify: [[show, --json, e2e-t-msr]]
+    pending: {slice: "SRV-1", reason: "the reference server does not advertise issues.update.persistence, so the squashed root cannot be moved off the wisp plane and stays ephemeral (bd says so on stderr); remove the mark when reference_server.json is upgraded"}
+  - id: mc-mol-distill
+    source: mc formula authoring (bd mol distill <epic> <name> --var)
+    setup: [[create, --graph, "{file:mol-distill.json}", --json]]
+    args: [mol, distill, e2e-t-mds, corpus-distilled, --var, "ticket=TICKET-42", --json]
+    ignore_fields: [formula_path, source]
+    verify: [[formula, show, corpus-distilled, --json]]
 
   # ---------------------------------------------------------------- deps / comments / labels / config writes
   - id: gc-dep-add
@@ -957,16 +1009,19 @@ shapes:
     verify: [[show, --json, e2e-t-mxa], [show, --json, e2e-t-mxb], [show, --json, e2e-t-mxc], [show, --json, e2e-t-mxe], [show, --json, e2e-t-mxd], [show, --json, e2e-t-mxx]]
 
   # ---------------------------------------------------------------- close --claim-next (keep last)
-  # Over bd connect the client refuses CloseBatchRequest.ClaimNext before it
-  # closes anything; the embedded run closes e2e-t-cnx and claims e2e-t-cn,
-  # the P0 its setup makes the top of the ready queue. Until the served run
-  # does the same, the two sides' stores differ after this shape, so it stays
-  # the last shape of the corpus: nothing in its part runs after it
-  # (TestCorpusFileIsWellFormed fails while it is pending and not last).
+  # A current server carries the claim as claim_next on the batch close
+  # (issues.batchClose.claimNext): one request closes e2e-t-cnx and claims
+  # e2e-t-cn, the P0 its setup makes the top of the ready queue, as the
+  # embedded run does. The reference server does not advertise the token, so
+  # against it the client refuses before closing anything. Until the
+  # reference profile is upgraded the two sides' stores differ after this
+  # shape, so it stays the last shape of the corpus: nothing in its part runs
+  # after it (TestCorpusFileIsWellFormed fails while it is pending and not
+  # last).
   - id: gc-close-claim-next
     source: bd close --claim-next (close the finished bead and claim the next ready one)
     setup: [[create, "claim-next candidate", -t, task, --id, e2e-t-cn, --priority, "0", --json], [create, "claim-next target", -t, task, --id, e2e-t-cnx, --json]]
     args: [close, e2e-t-cnx, --claim-next, --json]
     verify: [[show, --json, e2e-t-cnx, e2e-t-cn]]
     requests: 2
-    pending: {slice: "native-fix-B10", reason: "WAITING ON donnabox fixes-b B10 (bd close --claim-next over bd connect closes, then claims) and its ruling: today the http client refuses CloseBatchRequest.ClaimNext before closing anything (ledger row W-CloseBatchRequest.ClaimNext; backend/http TestE2E_BDOverHTTP pins the refusal), so the served run exits 1 where the embedded one closes e2e-t-cnx and claims e2e-t-cn; with B10, regenerate this shape's transcripts, update its requests pin and remove the mark"}
+    pending: {slice: "SRV-1", reason: "bd close --claim-next sends claim_next on batchCloseIssues behind issues.batchClose.claimNext, which the reference server does not advertise, so the client refuses before closing anything (pinned passing against the current server by TestServedCorpusCurrentCapabilityTranscripts and backend/http TestE2E_BDOverHTTP); remove the mark when reference_server.json is upgraded"}
