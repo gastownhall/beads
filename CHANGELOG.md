@@ -1629,18 +1629,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   took focus; a short-lived child such as `dolt init` could fail with
   `0x800700E8` before the window attached. `bd db-proxy-child` and both
   `dolt sql-server` spawns now start with a hidden console of their own
-  (`CREATE_NO_WINDOW`, no longer `DETACHED_PROCESS`), which every process
-  below them inherits, including `dolt`'s own `send-metrics` child. bd's short
-  `dolt version`, `dolt config`, `git config`, `dolt init`, `dolt remote`,
-  `netstat` and `powershell` calls are hidden too. The `dolt` push, pull,
-  fetch, fsck and clone spawns and `bd admin compact`'s `dolt gc` are
-  unchanged for now, because a hidden console there would hide an ssh prompt
-  and stop Ctrl+C reaching them. A Windows Terminal tab that an earlier
-  version left persisted (it may replay `dolt sql-server` from
+  (`CREATE_NO_WINDOW`; `bd db-proxy-child` used `DETACHED_PROCESS`, which left
+  it no console at all), which every process below them inherits, including
+  `dolt`'s own `send-metrics` child. bd's short `dolt version`, `dolt config`,
+  `git config`, `dolt init`, `dolt remote`, `netstat` and `powershell` calls
+  are hidden too, as are the `git rev-parse` repository discovery every
+  command runs at startup (on Windows it always runs git), the `git` probes of
+  `bd prime` (the SessionStart hook command) and the background
+  `bd send-metrics` upload a command can start as it exits. The server-mode
+  `dolt sql-server` no longer shares the console of the terminal that started
+  it, so closing that terminal no longer stops it (as on Linux and macOS);
+  stop it with `bd dolt stop`. The `dolt` push, pull, fetch, fsck and clone
+  spawns and `bd admin compact`'s `dolt gc` are unchanged for now, because a
+  hidden console there would hide an ssh prompt and stop Ctrl+C reaching them,
+  and so are the `git` calls of commands that do git work of their own, such
+  as `bd init` and `bd dolt remote add`. A Windows Terminal tab that an
+  earlier version left persisted (it may replay `dolt sql-server` from
   `C:\Windows\System32`) is not removed by upgrading: close it once. A
-  build-time policy test now fails on a new unhidden spawn in that code or on
-  `DETACHED_PROCESS`. (#6076, from #6077 by @davidcforbes and #7572 by
-  @Zireael)
+  build-time policy test now fails on `DETACHED_PROCESS`, and on a new spawn
+  in the covered packages that neither hides its console nor sets its own
+  creation flags. (#6076, from #6077 by @davidcforbes and #7572 by @Zireael)
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

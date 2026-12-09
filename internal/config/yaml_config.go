@@ -16,6 +16,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/atomicfile"
 	"github.com/steveyegge/beads/internal/ceiling"
+	"github.com/steveyegge/beads/internal/execwin"
 	"github.com/steveyegge/beads/internal/gitenv"
 	"github.com/steveyegge/beads/internal/remedy"
 	"gopkg.in/yaml.v3"
@@ -271,7 +272,7 @@ func isGitTracked(path string) bool {
 func isGitTrackedWithEnv(path string, env []string, fallbacks ...[]string) bool {
 	dir := filepath.Dir(path)
 	for _, probe := range append([][]string{env}, fallbacks...) {
-		cmd := exec.Command("git", "ls-files", "--error-unmatch", path)
+		cmd := execwin.Hide(exec.Command("git", "ls-files", "--error-unmatch", path))
 		cmd.Dir = dir
 		cmd.Env = probe
 		cmd.Stdout = nil

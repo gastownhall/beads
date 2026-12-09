@@ -34,9 +34,16 @@ package scripts_test
 // Scope: the non-test .go files of the packages whose short, local,
 // captured-output spawns can run from a context with no console --
 // internal/doltserver, internal/doltversion, internal/storage/dbproxy (the
-// server tree under bd db-proxy-child) and internal/storage/doltutil (dolt
-// remote -v/add/remove) -- plus one file of cmd/bd: main.go (the git config
-// identity lookups). The long-running or networked data-path spawns (dolt gc
+// server tree under bd db-proxy-child), internal/storage/doltutil (dolt
+// remote -v/add/remove), internal/metrics (the bd send-metrics upload a
+// command can start as it exits), and internal/git, internal/beads and
+// internal/config (the git rev-parse repository discovery every bd command
+// runs at startup to find its .beads directory, repository root, worktree
+// layout and config; in-process discovery exists only on Linux, so on Windows
+// every command asks git) -- plus two files of cmd/bd: main.go (the git
+// config identity lookups) and prime.go (the git probes of bd prime, the
+// SessionStart hook command; its git remote probe also decides auto-backup
+// for other commands). The long-running or networked data-path spawns (dolt gc
 // in cmd/bd/compact.go, push/pull/fetch/fsck in internal/storage/dolt, dolt
 // clone, internal/remotecache) are deliberately NOT in scope: hiding their
 // console unconditionally would leave an ssh host-key or passphrase prompt
@@ -49,12 +56,11 @@ package scripts_test
 // proxy). The rest of cmd/bd (editors, git hooks, the interactive git
 // helpers) is not scanned yet; the day a new package or file starts spawning
 // from a console-less context, add its prefix to consoleSpawnPackages -- that
-// list is the policy's whole statement of scope.
-// shell-script and Bazel layers are not in scope: this is about Go process
-// creation.
+// list is the policy's whole statement of scope. The shell-script and Bazel
+// layers are not in scope either: this is about Go process creation.
 //
 // That first rule cannot see which flags a long-lived child gets: it accepts a
-// function that assigns SysProcAttr whatever the value. A second, separate rule
+// command given any SysProcAttr but nil. A second, separate rule
 // (TestWindowsCreationFlagsHideConsole, below) therefore checks the flags
 // themselves over every Windows-buildable non-test file in //:repo_go_srcs:
 // no DETACHED_PROCESS anywhere, every SysProcAttr composite literal names
@@ -65,11 +71,18 @@ package scripts_test
 //   - it is lexically wrapped in execwin.Hide(...), the shared helper
 //     (internal/execwin) that ORs in CREATE_NO_WINDOW on Windows and is a
 //     strict no-op elsewhere; or
-//   - its enclosing function assigns SysProcAttr on some command, which is how
-//     the long-lived children state their flags explicitly (CREATE_NO_WINDOW
-//     with CREATE_NEW_PROCESS_GROUP for the proxy child, the managed
-//     sql-server and the shared server; each has a Windows test pinning that
-//     it is not DETACHED_PROCESS); or
+//   - the command it builds is stored in a variable that is then given a
+//     SysProcAttr other than nil (`cmd := exec.Command(...)`, then
+//     `cmd.SysProcAttr = procAttrDetached()`), which is how the long-lived
+//     children state their flags explicitly (CREATE_NO_WINDOW with
+//     CREATE_NEW_PROCESS_GROUP for the proxy child, the managed sql-server and
+//     the shared server; each has a Windows test pinning that it is not
+//     DETACHED_PROCESS). The pin follows the assignment, not the variable or
+//     the function around it: it covers only a command stored earlier in the
+//     same function body with no other assignment to the variable in between
+//     (one in the opposite arm of an if/else does not count), so a configured
+//     server spawn excuses no other spawn beside it, nor another command kept
+//     in the same variable before or after it; or
 //   - it is in consoleSpawnAllowlist below, each entry naming the reason the
 //     two rules above cannot see.
 //
@@ -80,16 +93,33 @@ package scripts_test
 // (`execwin.Hide(exec.Command("git", "config", "user.name")).Output()`); a hit
 // in the splintered form needs an allowlist entry. A file gated on a custom
 // build tag other than GOOS/GOARCH is likewise out of scope, since the go/build
-// context below does not declare those tags.
+// context below does not declare those tags. The pin is lexical too: it does
+// not check that the SysProcAttr is assigned before the command starts, and it
+// models only if/else arms, so a command built in switch cases, stored in a
+// closure, or reassigned around a loop and then configured is reported rather
+// than pinned (the rule errs toward reporting). The first rule also trusts the
+// value a launch site assigns: it rejects only a literal nil, so a Windows
+// helper that returned nil, or flags built where the flag rule does not look,
+// would pass it. The flag rule checks the helpers' literals, and
+// creationFlagRoots keeps each root file naming CREATE_NO_WINDOW, but neither
+// ties a launch site to the helper it calls; the roots' Windows tests
+// (TestProcAttrDetachedSuppressesConsole, TestProcAttrDetachedHidesConsole,
+// TestManagedServerSysProcAttrHidesConsole) check the helpers' return values
+// when they run on Windows.
 //
 // Mutation check: TestConsoleSpawnPolicyScan's fixtures include a bare
 // exec.Command("dolt", "version") with neither wrapper nor SysProcAttr and
 // assert the scan reports it; others pin that execwin.Hide(...) and an explicit
 // SysProcAttr assignment are both accepted, that a dynamic (non-literal) tool
 // name does NOT earn an exemption, that a SysProcAttr assignment in a DIFFERENT
-// function does not excuse a hit, that a spawn inside a func literal is judged
-// against the closure rather than the function around it, and that the
-// allowlist matches by enclosing function plus exact source line.
+// function does not excuse a hit, that a spawn inside a func literal is not
+// excused by the function around it, that a nil SysProcAttr pins nothing, that
+// a configured command excuses neither an unwrapped probe, nor a second
+// command, nor a same-named variable in another block beside it, that a
+// command built in several branches and configured after them is pinned, that
+// a command kept in the same variable before or after the configured one, or
+// built in the opposite if/else arm, or stored inside a closure, is not, and
+// that the allowlist matches by enclosing function plus exact source line.
 // TestConsoleSpawnScope pins that a
 // `//go:build !windows` file and a `_darwin.go` file are out of scope while
 // their Windows-building siblings are in it.
@@ -117,8 +147,13 @@ import (
 // in scope. This list IS the policy's scope: see the package comment.
 var consoleSpawnPackages = []string{
 	"cmd/bd/main.go",
+	"cmd/bd/prime.go",
+	"internal/beads/",
+	"internal/config/",
 	"internal/doltserver/",
 	"internal/doltversion/",
+	"internal/git/",
+	"internal/metrics/",
 	"internal/storage/dbproxy/",
 	"internal/storage/doltutil/",
 }
@@ -133,7 +168,7 @@ type consoleSpawnHit struct {
 	tool     string // the tool-name argument when it is a string literal, else "<dynamic>"
 	call     string // "exec.Command" or "exec.CommandContext"
 	hidden   bool   // lexically wrapped in execwin.Hide(...)
-	pinned   bool   // enclosing function assigns SysProcAttr
+	pinned   bool   // still in its variable when that variable is given a non-nil SysProcAttr
 	funcName string // enclosing top-level func's name, or "" (func literal/none)
 	snippet  string // trimmed source text of the hit's line, for allowlist matching
 }
@@ -149,10 +184,31 @@ type consoleSpawnAllowlistEntry struct {
 }
 
 // consoleSpawnAllowlist is file (repo-relative, slash-separated) -> the entries
-// justifying an unsuppressed spawn there. It is empty on purpose: every spawn
-// in scope today routes through execwin.Hide or sets SysProcAttr, and an entry
-// here is a claim that one does not and is nonetheless safe.
-var consoleSpawnAllowlist = map[string][]consoleSpawnAllowlistEntry{}
+// justifying an unsuppressed spawn there. Every other spawn in scope routes
+// through execwin.Hide or sets SysProcAttr; an entry here is a claim that one
+// does neither and is nonetheless right as it is.
+var consoleSpawnAllowlist = map[string][]consoleSpawnAllowlistEntry{
+	"internal/beads/context.go": {
+		{
+			fn:      "gitCmdWithEnv",
+			snippet: `cmd := exec.CommandContext(ctx, "git", gitArgs...)`,
+			why: "RepoContext.GitCmd's builder runs whatever git subcommand its caller names, and bd dolt " +
+				"remote add/remove commit .beads/config.yaml through it (commitBeadsConfig): a commit can " +
+				"need the console for a signing passphrase, which a hidden console would leave blocking " +
+				"unseen. Role, the read bd context makes through it, hides the command it gets back " +
+				"instead: execwin.Hide(rc.gitCmdWithEnv(...)).",
+		},
+		{
+			fn:      "GitCmdCWD",
+			snippet: `cmd := exec.CommandContext(ctx, "git", args...)`,
+			why: "the working-repository builder runs whatever git subcommand its caller names, and bd " +
+				"init --team switches branches through it (createSyncBranch's git checkout), which runs " +
+				"the repository's post-checkout hook and checkout filters, either of which can prompt on " +
+				"the console. Its other callers read: bd init --team, bd gate discover, and bd version's " +
+				"branch fallback, which a release build never reaches (it stamps main.Branch).",
+		},
+	},
+}
 
 // consoleSpawnInScope reports whether rel (repo-relative, slash-separated) is
 // a non-test Go file in one of consoleSpawnPackages. Whether it can build for
@@ -169,8 +225,8 @@ func consoleSpawnInScope(rel string) bool {
 	return false
 }
 
-// funcBody is one function or func-literal body, for deciding which assignment
-// and which spawn share a scope.
+// funcBody is one function or func-literal body, for naming the function a
+// spawn sits in (the allowlist's key).
 type funcBody struct {
 	start, end token.Pos
 	name       string
@@ -178,7 +234,7 @@ type funcBody struct {
 
 // collectFuncBodies returns every function and func-literal body in file.
 // smallestEnclosingBody picks the innermost one, so a spawn inside a closure
-// is judged against the closure, not the outer function.
+// is attributed to the closure (unnamed), not the outer function.
 func collectFuncBodies(file *ast.File) []funcBody {
 	var bodies []funcBody
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -214,70 +270,72 @@ func smallestEnclosingBody(bodies []funcBody, pos token.Pos) (funcBody, bool) {
 
 // findConsoleSpawns reports every exec.Command / exec.CommandContext call in
 // file, marking for each whether it is wrapped in execwin.Hide(...) and
-// whether its enclosing function assigns SysProcAttr.
+// whether it is pinned: its command is still in the variable it was stored in
+// when that variable is given a SysProcAttr other than nil.
+//
+// The pin follows the assignment (pinReaches), so an explicit SysProcAttr on
+// one command excuses no other spawn in the same function, nor another
+// command kept in the same variable. The variable is the parser's syntactic
+// object for the identifier (deprecated for general use because it cannot
+// resolve every name without type information); it is exact for the local
+// command variables this keys on, and a command kept where it does not
+// resolve (a struct field, a variable declared in another file) is simply not
+// pinned, so the rule errs toward reporting.
 //
 // It reuses literalArg and snippetAt from host_tool_exec_policy_test.go; both
 // files belong to the same //scripts:go_sources_test target.
 func findConsoleSpawns(fset *token.FileSet, file *ast.File, lines []string) []consoleSpawnHit {
 	bodies := collectFuncBodies(file)
 
-	// Positions of call expressions that execwin.Hide wraps, and the bodies
-	// that assign SysProcAttr anywhere inside them.
+	// The exec calls execwin.Hide wraps; every assignment to each variable,
+	// with the exec call it stores, if any; the statements that give a
+	// variable a SysProcAttr other than nil; and each node's parent, which
+	// tells the arms of an if/else apart.
 	hiddenCalls := map[token.Pos]bool{}
-	pinnedBodies := map[token.Pos]bool{}
+	defs := map[*ast.Object][]varDef{}
+	pins := map[*ast.Object][]ast.Node{}
+	parents := map[ast.Node]ast.Node{}
+	var stack []ast.Node
 	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if len(stack) > 0 {
+			parents[n] = stack[len(stack)-1]
+		}
+		stack = append(stack, n)
 		switch node := n.(type) {
 		case *ast.CallExpr:
-			sel, ok := node.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
+			if arg, ok := execwinHideArg(node); ok {
+				hiddenCalls[arg.Pos()] = true
 			}
-			pkg, ok := sel.X.(*ast.Ident)
-			if !ok || pkg.Name != "execwin" || sel.Sel.Name != "Hide" || len(node.Args) == 0 {
-				return true
-			}
-			hiddenCalls[node.Args[0].Pos()] = true
 		case *ast.AssignStmt:
-			for _, lhs := range node.Lhs {
-				sel, ok := lhs.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "SysProcAttr" {
-					continue
-				}
-				if body, ok := smallestEnclosingBody(bodies, node.Pos()); ok {
-					pinnedBodies[body.start] = true
-				}
+			recordVarDefs(node, node.Lhs, node.Rhs, defs)
+			recordSysProcAttrPins(node, pins)
+		case *ast.ValueSpec:
+			names := make([]ast.Expr, len(node.Names))
+			for i, name := range node.Names {
+				names[i] = name
 			}
+			recordVarDefs(node, names, node.Values, defs)
+		case *ast.RangeStmt:
+			recordVarDefs(node, []ast.Expr{node.Key, node.Value}, nil, defs)
 		}
 		return true
 	})
+	pinnedCalls := pinnedExecCalls(defs, pins, parents, bodies)
 
 	var hits []consoleSpawnHit
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
+		call, name, toolArg, ok := execSpawnCall(n)
 		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		pkg, ok := sel.X.(*ast.Ident)
-		if !ok || pkg.Name != "exec" {
-			return true
-		}
-		argIdx := 0
-		switch sel.Sel.Name {
-		case "Command":
-			argIdx = 0
-		case "CommandContext":
-			argIdx = 1
-		default:
 			return true
 		}
 		tool := "<dynamic>"
-		if len(call.Args) > argIdx {
-			if name, ok := literalArg(call.Args[argIdx]); ok {
-				tool = name
+		if len(call.Args) > toolArg {
+			if lit, ok := literalArg(call.Args[toolArg]); ok {
+				tool = lit
 			}
 		}
 		body, _ := smallestEnclosingBody(bodies, call.Pos())
@@ -285,15 +343,174 @@ func findConsoleSpawns(fset *token.FileSet, file *ast.File, lines []string) []co
 		hits = append(hits, consoleSpawnHit{
 			line:     line,
 			tool:     tool,
-			call:     "exec." + sel.Sel.Name,
+			call:     name,
 			hidden:   hiddenCalls[call.Pos()],
-			pinned:   pinnedBodies[body.start],
+			pinned:   pinnedCalls[call.Pos()],
 			funcName: body.name,
 			snippet:  snippetAt(lines, line),
 		})
 		return true
 	})
 	return hits
+}
+
+// execSpawnCall reports whether n is an exec.Command or exec.CommandContext
+// call, returning the call, its name and the index of its tool argument.
+func execSpawnCall(n ast.Node) (*ast.CallExpr, string, int, bool) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok {
+		return nil, "", 0, false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil, "", 0, false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "exec" {
+		return nil, "", 0, false
+	}
+	switch sel.Sel.Name {
+	case "Command":
+		return call, "exec.Command", 0, true
+	case "CommandContext":
+		return call, "exec.CommandContext", 1, true
+	}
+	return nil, "", 0, false
+}
+
+// execwinHideArg returns the argument of an execwin.Hide(...) call.
+func execwinHideArg(call *ast.CallExpr) (ast.Expr, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Hide" || len(call.Args) == 0 {
+		return nil, false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "execwin" {
+		return nil, false
+	}
+	return call.Args[0], true
+}
+
+// varDef is one assignment to a variable: the statement, var spec or range
+// clause that makes it, and the exec call it stores (token.NoPos when the
+// value is anything else).
+type varDef struct {
+	stmt ast.Node
+	call token.Pos
+}
+
+// recordVarDefs notes each variable an assignment, var spec or range clause
+// writes, with the exec call written when the value is one.
+func recordVarDefs(stmt ast.Node, lhs, rhs []ast.Expr, defs map[*ast.Object][]varDef) {
+	for i, target := range lhs {
+		id, ok := target.(*ast.Ident)
+		if !ok || id.Obj == nil {
+			continue
+		}
+		def := varDef{stmt: stmt, call: token.NoPos}
+		if len(rhs) == len(lhs) {
+			if call, _, _, ok := execSpawnCall(rhs[i]); ok {
+				def.call = call.Pos()
+			}
+		}
+		defs[id.Obj] = append(defs[id.Obj], def)
+	}
+}
+
+// recordSysProcAttrPins notes each statement that gives a variable a
+// SysProcAttr other than nil: `cmd.SysProcAttr = procAttrDetached()` pins
+// cmd, `cmd.SysProcAttr = nil` pins nothing.
+func recordSysProcAttrPins(assign *ast.AssignStmt, pins map[*ast.Object][]ast.Node) {
+	for i, lhs := range assign.Lhs {
+		sel, ok := lhs.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "SysProcAttr" {
+			continue
+		}
+		value := assign.Rhs[0]
+		if len(assign.Rhs) == len(assign.Lhs) {
+			value = assign.Rhs[i]
+		}
+		if id, ok := ast.Unparen(value).(*ast.Ident); ok && id.Name == "nil" {
+			continue
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Obj != nil {
+			pins[id.Obj] = append(pins[id.Obj], assign)
+		}
+	}
+}
+
+// pinnedExecCalls returns the exec calls whose command a non-nil SysProcAttr
+// assignment configures: those stored in a variable that a later pin on the
+// same variable still finds holding them (pinReaches).
+func pinnedExecCalls(defs map[*ast.Object][]varDef, pins map[*ast.Object][]ast.Node,
+	parents map[ast.Node]ast.Node, bodies []funcBody) map[token.Pos]bool {
+	pinned := map[token.Pos]bool{}
+	for obj, objPins := range pins {
+		for _, def := range defs[obj] {
+			if def.call == token.NoPos {
+				continue
+			}
+			for _, pin := range objPins {
+				if pinReaches(def, pin, defs[obj], parents, bodies) {
+					pinned[def.call] = true
+					break
+				}
+			}
+		}
+	}
+	return pinned
+}
+
+// pinReaches reports whether the command def stores is still in its variable
+// when pin configures that variable, judged lexically: def comes first, both
+// sit in the same function body (neither in a closure of the other), they are
+// not in opposite arms of an if/else, and no other assignment to the variable
+// comes between them, unless it sits in the arm opposite one of them, which a
+// run that executes both never takes. What this cannot prove (a loop that
+// wraps around, a switch, a goto) leaves the command unpinned, so it is
+// reported.
+func pinReaches(def varDef, pin ast.Node, objDefs []varDef, parents map[ast.Node]ast.Node, bodies []funcBody) bool {
+	if def.stmt.Pos() >= pin.Pos() || exclusiveArms(parents, def.stmt, pin) {
+		return false
+	}
+	defBody, _ := smallestEnclosingBody(bodies, def.stmt.Pos())
+	pinBody, _ := smallestEnclosingBody(bodies, pin.Pos())
+	if defBody != pinBody {
+		return false
+	}
+	for _, other := range objDefs {
+		at := other.stmt.Pos()
+		if other.stmt == def.stmt || at <= def.stmt.Pos() || at >= pin.Pos() {
+			continue
+		}
+		if !exclusiveArms(parents, other.stmt, def.stmt) && !exclusiveArms(parents, other.stmt, pin) {
+			return false // the variable is reassigned before the pin
+		}
+	}
+	return true
+}
+
+// exclusiveArms reports whether a and b sit in opposite arms of one if/else
+// (an else-if chain nests, so any two of its arms count), so that no single
+// run executes both.
+func exclusiveArms(parents map[ast.Node]ast.Node, a, b ast.Node) bool {
+	towardA := map[ast.Node]ast.Node{} // each ancestor of a -> its child on the way to a
+	for child, n := a, parents[a]; n != nil; child, n = n, parents[n] {
+		towardA[n] = child
+	}
+	for child, n := b, parents[b]; n != nil; child, n = n, parents[n] {
+		armA, ok := towardA[n]
+		if !ok {
+			continue
+		}
+		// n is the lowest node above both a and b.
+		ifStmt, isIf := n.(*ast.IfStmt)
+		return isIf && armA != child && isIfArm(ifStmt, armA) && isIfArm(ifStmt, child)
+	}
+	return false
+}
+
+// isIfArm reports whether n is the then or the else branch of s.
+func isIfArm(s *ast.IfStmt, n ast.Node) bool {
+	return n == s.Body || n == s.Else
 }
 
 // matchConsoleAllowlist finds the allowlist entry (if any) matching hit by
@@ -416,12 +633,24 @@ func TestConsoleSpawnScope(t *testing.T) {
 		{"internal/storage/dbproxy/server/doltserver.go", true},
 		{"internal/storage/dbproxy/proxy/endpoint.go", true},
 		{"internal/storage/doltutil/remotes.go", true},
+		{"internal/metrics/spawn.go", true},
 		{"cmd/bd/main.go", true},
+		{"cmd/bd/prime.go", true},
+		// Startup repository discovery: on Windows it always asks git.
+		{"internal/git/gitdir.go", true},
+		{"internal/git/discover_other.go", true},
+		{"internal/beads/beads.go", true},
+		{"internal/beads/context.go", true},
+		{"internal/beads/fingerprint.go", true},
+		{"internal/config/config.go", true},
+		{"internal/config/yaml_config.go", true},
 		// Platform files with no console to suppress.
 		{"internal/doltserver/doltserver_unix.go", false},
 		{"internal/doltserver/sweep_darwin.go", false},
 		{"internal/doltserver/procattr_linux.go", false},
 		{"internal/storage/dbproxy/proxy/endpoint_unix.go", false},
+		{"internal/git/discover_linux.go", false},
+		{"internal/git/gitconfig_linux.go", false},
 	}
 	for _, tc := range cases {
 		if !consoleSpawnInScope(tc.rel) {
@@ -438,19 +667,23 @@ func TestConsoleSpawnScope(t *testing.T) {
 		}
 	}
 
-	// Out-of-scope shapes: test files, the cmd/bd files other than main.go (a
-	// single-file prefix must not leak to its siblings), a package whose name
-	// merely starts like an in-scope one, and the deferred data-path spawns
-	// (see the package comment).
+	// Out-of-scope shapes: test files, the cmd/bd files other than main.go and
+	// prime.go (a single-file prefix must not leak to its siblings), a package
+	// whose name merely starts like an in-scope one, and the deferred data-path
+	// spawns (see the package comment).
 	for _, rel := range []string{
 		"internal/doltserver/doltserver_test.go",
 		"cmd/bd/dolt.go",
 		"cmd/bd/main_test.go",
+		"cmd/bd/prime_test.go",
 		"cmd/bd/compact.go",
 		"internal/storage/dolt/store.go",
 		"internal/storage/dolt/bootstrap.go",
 		"internal/remotecache/cache.go",
 		"internal/storage/doltfake/x.go",
+		"internal/beads/context_test.go",
+		"internal/configfile/configfile.go",
+		"internal/gitenv/routing.go",
 	} {
 		if consoleSpawnInScope(rel) {
 			t.Errorf("%s: consoleSpawnInScope = true, want false", rel)
@@ -507,10 +740,84 @@ func TestConsoleSpawnPolicyScan(t *testing.T) {
 			wantHidden: 1,
 		},
 		{
-			name: "explicit SysProcAttr assignment in the enclosing function is accepted",
+			name: "explicit SysProcAttr on the spawned command is accepted",
 			src: "package p\n\nimport \"os/exec\"\n\n" +
 				"func start() {\n\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n}\n",
 			wantPinned: 1,
+		},
+		{
+			name: "a command declared with var and then configured is accepted",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tvar cmd = exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n}\n",
+			wantPinned: 1,
+		},
+		{
+			name: "a command built in several branches and configured after them is accepted",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start(debug bool) {\n\tvar cmd *exec.Cmd\n\tif debug {\n\t\tcmd = exec.Command(\"dolt\", \"sql-server\", \"--debug\")\n" +
+				"\t} else {\n\t\tcmd = exec.Command(\"dolt\", \"sql-server\")\n\t}\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n}\n",
+			wantPinned: 2,
+		},
+		{
+			name: "a nil SysProcAttr pins nothing",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = nil\n\t_ = cmd.Start()\n}\n",
+			wantUnsupprn: 1,
+		},
+		{
+			name: "a configured server spawn does not excuse an unwrapped probe beside it",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tout, _ := exec.Command(\"dolt\", \"version\").Output()\n\t_ = out\n" +
+				"\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "of two commands only the configured one is pinned",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tserver := exec.Command(\"dolt\", \"sql-server\")\n\tsetup := exec.Command(\"dolt\", \"init\")\n" +
+				"\tserver.SysProcAttr = procAttrDetached()\n\t_ = setup.Run()\n\t_ = server.Start()\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "a configured variable does not excuse a same-named one in another block",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start(fresh bool) {\n\tif fresh {\n\t\tcmd := exec.Command(\"dolt\", \"init\")\n\t\t_ = cmd.Run()\n" +
+				"\t} else {\n\t\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\t\tcmd.SysProcAttr = procAttrDetached()\n\t\t_ = cmd.Start()\n\t}\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "a command stored in the variable before the configured one is not pinned",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tcmd := exec.Command(\"dolt\", \"version\")\n\t_, _ = cmd.Output()\n" +
+				"\tcmd = exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "a command stored in the variable after it was configured is not pinned",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\t_ = cmd.Start()\n" +
+				"\tcmd = exec.Command(\"dolt\", \"version\")\n\t_ = cmd.Run()\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "a configure in one if arm does not pin a command built in the other",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start(fresh bool) {\n\tvar cmd *exec.Cmd\n\tif fresh {\n\t\tcmd = exec.Command(\"dolt\", \"init\")\n\t\t_ = cmd.Run()\n" +
+				"\t} else {\n\t\tcmd = exec.Command(\"dolt\", \"sql-server\")\n\t\tcmd.SysProcAttr = procAttrDetached()\n\t\t_ = cmd.Start()\n\t}\n}\n",
+			wantUnsupprn: 1,
+			wantPinned:   1,
+		},
+		{
+			name: "a command stored inside a closure is not pinned by a configure outside it",
+			src: "package p\n\nimport \"os/exec\"\n\n" +
+				"func start() {\n\tvar cmd *exec.Cmd\n\tprobe := func() {\n\t\tcmd = exec.Command(\"dolt\", \"version\")\n\t\t_ = cmd.Run()\n\t}\n" +
+				"\tprobe()\n\tcmd.SysProcAttr = procAttrDetached()\n}\n",
+			wantUnsupprn: 1,
 		},
 		{
 			name: "a non-literal tool name earns no exemption",
@@ -530,14 +837,13 @@ func TestConsoleSpawnPolicyScan(t *testing.T) {
 			wantPinned: 0,
 		},
 		{
-			name: "a spawn inside a closure is judged against the closure",
+			name: "a spawn inside a closure is not excused by the function around it",
 			src: "package p\n\nimport \"os/exec\"\n\n" +
 				"func outer() {\n\tcmd := exec.Command(\"dolt\", \"sql-server\")\n\tcmd.SysProcAttr = procAttrDetached()\n\tgo func() {\n\t\t_ = exec.Command(\"git\", \"config\", \"user.name\").Run()\n\t}()\n\t_ = cmd.Start()\n}\n",
 			wantUnsupprn: 1,
-			// outer's own spawn is pinned by the assignment above it; the
-			// closure's spawn is judged against the closure, which pins
-			// nothing, so it is the unsuppressed one. Both counts cover
-			// every hit in the file.
+			// outer's own spawn is pinned by the assignment to its variable;
+			// the closure's spawn is stored nowhere, so it is the
+			// unsuppressed one. Both counts cover every hit in the file.
 			wantPinned: 1,
 		},
 	}

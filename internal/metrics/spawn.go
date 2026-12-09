@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/execenv"
+	"github.com/steveyegge/beads/internal/execwin"
 )
 
 const SendMetricsSubcommand = "send-metrics"
@@ -179,7 +180,13 @@ func MaybeSpawnFlusher() {
 	if err != nil {
 		return
 	}
-	cmd := exec.Command(self, SendMetricsSubcommand)
+	// execwin.Hide: this runs at the exit of any command, also in a bd with no
+	// console of its own (an MCP server, a SessionStart hook), and on Windows a
+	// console child of a console-less parent gets a new, visible console
+	// (#6076). Hide is enough although the upload outlives this process: the
+	// hidden console is the child's own, so closing this process's terminal
+	// does not stop it either, and off Windows Hide changes nothing.
+	cmd := execwin.Hide(exec.Command(self, SendMetricsSubcommand))
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil

@@ -554,7 +554,18 @@ reaches:
 - the short local commands: `dolt version`, `dolt config`, `dolt init`,
   `dolt remote` add, list and remove, the netstat and PowerShell helpers, and
   the `git config user.name` and `git config user.email` lookups `bd` uses
-  to name the actor.
+  to name the actor;
+- the `git rev-parse` upstream check and the `git remote` check of
+  `bd prime`, the SessionStart hook command (the `git remote` check also
+  decides auto-backup for other commands), and the background
+  `bd send-metrics` upload a command can start as it exits;
+- the `git rev-parse` repository discovery every command runs at startup to
+  find its `.beads` directory, repository root, worktree layout and config
+  (on Linux `bd` answers the common layouts without git; on Windows every
+  command asks git), and the local git reads beside it: the
+  `core.hooksPath` lookups, the repository fingerprint, the `beads.role`
+  read of `bd context`, and the tracked-file check that keeps secrets out
+  of a committed config file.
 
 The networked data-path spawns — the `dolt` CLI behind `bd dolt push`,
 `bd dolt pull`, `bd sync` and remote bootstrap (push, pull and fetch, the
@@ -563,22 +574,30 @@ pre-push `dolt fsck`, `dolt clone`), the remote-cache transfers, and the
 hiding their console unconditionally would also hide an ssh host-key or
 passphrase prompt behind it, and would take the terminal's Ctrl+C away from
 a running `dolt gc`. They wait for console-aware hiding (follow-up to
-[#6076](https://github.com/gastownhall/beads/issues/6076)). Other `git`
-commands and editor launches run from interactive commands, which have a
-console. A build-time policy test
+[#6076](https://github.com/gastownhall/beads/issues/6076)). The rest of
+`bd`'s `git` commands and its editor launches are not covered yet either.
+They belong to commands that do git work of their own or open an editor,
+such as `bd init`, `bd bootstrap`, `bd hooks install`, `bd dolt remote add`
+(whose `git commit` can need the console for a signing passphrase) and
+`bd edit`, and to the opt-in `export.git-add` staging that auto-export runs
+after a command. A build-time policy test
 ([`scripts/console_spawn_policy_test.go`](https://github.com/gastownhall/beads/blob/main/scripts/console_spawn_policy_test.go))
-fails on any new spawn in the covered code that does not suppress its console.
+fails on any new spawn in the covered code that neither hides its console nor
+sets its own creation flags.
 
 - **Short-lived commands** (`dolt config`, `dolt init`, `dolt version`,
-  `dolt remote`, `git config`) are spawned with `CREATE_NO_WINDOW`. The child
+  `dolt remote`, `git config`, the `bd prime` probes, the startup
+  `git rev-parse` discovery) and the background
+  `bd send-metrics` upload are spawned with `CREATE_NO_WINDOW`. The child
   still receives a console object, so anything querying console state keeps
   working, but it is never displayed.
 - **Long-lived children** — the `dolt sql-server` spawns and
   `bd db-proxy-child` itself — use `CREATE_NO_WINDOW` alongside
   `CREATE_NEW_PROCESS_GROUP`. The console is the child's own, not the parent's,
-  so the child still survives the parent exiting. `CREATE_NEW_PROCESS_GROUP` on
-  its own detaches signal handling but does **not** suppress console
-  allocation.
+  so the child still survives the parent exiting, and closing the terminal
+  that started `bd` does not stop the server-mode `dolt sql-server`: stop it
+  with `bd dolt stop`. `CREATE_NEW_PROCESS_GROUP` on its own detaches signal
+  handling but does **not** suppress console allocation.
 
 **Do not use `DETACHED_PROCESS` for these.** It hides the child's own window
 but leaves the child with no console at all, so every console program the child

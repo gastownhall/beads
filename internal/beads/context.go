@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/steveyegge/beads/internal/execwin"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/gitenv"
 	"github.com/steveyegge/beads/internal/utils"
@@ -408,7 +409,7 @@ func getGitCommonDirForPath(path string) (string, error) {
 	case ok && !isRepo:
 		return "", fmt.Errorf("failed to get git common dir for %s: not a git repository", path)
 	case !ok:
-		cmd := exec.Command("git", "-C", path, "rev-parse", "--git-common-dir")
+		cmd := execwin.Hide(exec.Command("git", "-C", path, "rev-parse", "--git-common-dir"))
 		output, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("failed to get git common dir for %s: %w", path, err)
@@ -482,7 +483,7 @@ func RepoRootFor(dir string) string {
 
 // getRepoRootFromPath returns the git repository root for a given path.
 func getRepoRootFromPath(path string) (string, error) {
-	cmd := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+	cmd := execwin.Hide(exec.Command("git", "-C", path, "rev-parse", "--show-toplevel"))
 	output, err := cmd.Output()
 	if err != nil {
 		err = fmt.Errorf("failed to get git root for %s: %w", path, err)
@@ -864,7 +865,7 @@ func (rc *RepoContext) Role() (UserRole, bool) {
 		return Contributor, true
 	}
 
-	cmd := rc.gitCmdWithEnv(context.Background(), gitenv.ScrubRoutingAndSuppression(os.Environ()), "config", "--get", "beads.role")
+	cmd := execwin.Hide(rc.gitCmdWithEnv(context.Background(), gitenv.ScrubRoutingAndSuppression(os.Environ()), "config", "--get", "beads.role"))
 	output, err := cmd.Output()
 	if err != nil {
 		return "", false // Not configured
