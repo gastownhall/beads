@@ -101,9 +101,12 @@ func shortHash(h string) string {
 // would join unrelated histories, and nil otherwise, including when the
 // tracking ref is already contained in the branch (nothing to merge).
 //
-// A tracking ref this session cannot read is not a finding: the merge that
-// follows fails on its own when there is nothing to merge from, and the
-// check must not turn an unreadable system table into a failed pull.
+// The check fails open: a query error (HEAD that cannot be resolved, a
+// merge-base lookup that fails for any reason other than "no common
+// ancestor", an unreadable AS OF tree or merge scan, as on a shallow clone)
+// returns nil, so the pull goes ahead exactly as before the guard. Only
+// positive evidence refuses, and *UnrelatedHistoryError is the only error
+// this returns.
 func CheckIncoming(ctx context.Context, db DBConn, trackingRef string) error {
 	remoteHead, ok := trackingRefHash(ctx, db, trackingRef)
 	if !ok {
@@ -111,17 +114,17 @@ func CheckIncoming(ctx context.Context, db DBConn, trackingRef string) error {
 	}
 	var localHead string
 	if err := db.QueryRowContext(ctx, "SELECT HASHOF('HEAD')").Scan(&localHead); err != nil {
-		return fmt.Errorf("unrelated-history check: resolve HEAD: %w", err)
+		return nil // fail open
 	}
 	if !isSafeHash(localHead) {
-		return fmt.Errorf("unrelated-history check: unexpected HEAD hash %q", localHead)
+		return nil // fail open
 	}
 	if localHead == remoteHead {
 		return nil
 	}
 	rel, err := relate(ctx, db, localHead, remoteHead)
 	if err != nil {
-		return err
+		return nil // fail open
 	}
 	if rel.mergeBase == remoteHead {
 		// The tracking ref is already in local: nothing to merge.
@@ -136,7 +139,7 @@ func CheckIncoming(ctx context.Context, db DBConn, trackingRef string) error {
 	// it would resurrect the squashed history here too.
 	merge, parents, err := findUnrelatedMerge(ctx, db, localHead, remoteHead)
 	if err != nil {
-		return err
+		return nil // fail open
 	}
 	if merge != nil {
 		return &UnrelatedHistoryError{
@@ -158,6 +161,10 @@ func CheckIncoming(ctx context.Context, db DBConn, trackingRef string) error {
 // own. With no tracking ref (a first push) there is nothing to compare against
 // and the push goes ahead. Force pushes are never checked: that is how a
 // squash is published.
+//
+// Like CheckIncoming it fails open: any query error returns nil and the push
+// goes ahead as before the guard; *UnrelatedHistoryError is the only error
+// this returns.
 func CheckOutgoing(ctx context.Context, db DBConn, branch, trackingRef string) error {
 	remoteHead, ok := trackingRefHash(ctx, db, trackingRef)
 	if !ok {
@@ -165,17 +172,17 @@ func CheckOutgoing(ctx context.Context, db DBConn, branch, trackingRef string) e
 	}
 	var localHead sql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT HASHOF(?)", branch).Scan(&localHead); err != nil {
-		return fmt.Errorf("unrelated-history check: resolve %s: %w", branch, err)
+		return nil // fail open
 	}
 	if !localHead.Valid || !isSafeHash(localHead.String) {
-		return fmt.Errorf("unrelated-history check: unexpected hash for %s: %q", branch, localHead.String)
+		return nil // fail open
 	}
 	if localHead.String == remoteHead {
 		return nil
 	}
 	merge, parents, err := findUnrelatedMerge(ctx, db, remoteHead, localHead.String)
 	if err != nil {
-		return err
+		return nil // fail open
 	}
 	if merge != nil {
 		return &UnrelatedHistoryError{
