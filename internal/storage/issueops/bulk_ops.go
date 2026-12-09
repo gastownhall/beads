@@ -187,6 +187,9 @@ func DeleteIssuesBySourceRepoInTx(ctx context.Context, tx *sql.Tx, sourceRepo st
 		issueIDs = append(issueIDs, id)
 	}
 	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("delete issues by source repo: issue rows: %w", err)
+	}
 
 	if len(issueIDs) == 0 {
 		return 0, nil
@@ -205,9 +208,20 @@ func DeleteIssuesBySourceRepoInTx(ctx context.Context, tx *sql.Tx, sourceRepo st
 	}
 
 	// Edges are journaled before the rows go, while their source snapshots can
-	// still be read.
-	if err := RecordDependencyRemovalsForIssuesInTx(ctx, tx, issueIDs); err != nil {
+	// still be read. The source-repo wipe surface (storage.DeleteIssuesBySourceRepo,
+	// behind `bd repo remove`) carries no actor, so these record none.
+	if err := RecordDependencyRemovalsForIssuesInTx(ctx, tx, issueIDs, ""); err != nil {
 		return 0, fmt.Errorf("journal dependency removals for source-repo delete: %w", err)
+	}
+
+	// GH#4750: a removed child's suffix stays used under a parent that
+	// survives this wipe (one in another source repo).
+	departing := make(map[string]bool, len(issueIDs))
+	for _, id := range issueIDs {
+		departing[id] = true
+	}
+	if _, err := ReserveChildSuffixesInTx(ctx, tx, issueIDs, departing); err != nil {
+		return 0, fmt.Errorf("source-repo delete: reserve child suffixes: %w", err)
 	}
 
 	result, err := tx.ExecContext(ctx, `DELETE FROM issues WHERE source_repo = ?`, sourceRepo)
@@ -222,22 +236,34 @@ func DeleteIssuesBySourceRepoInTx(ctx context.Context, tx *sql.Tx, sourceRepo st
 
 	// Journal each deleted issue in the same transaction. issueIDs is the exact
 	// set removed by the DELETE above (both were scoped to source_repo), so
-	// there are no phantom records here.
+	// there are no phantom records here. The source-repo bulk delete plumbing
+	// carries no actor, so the rows record none.
 	for _, id := range issueIDs {
-		if err := RecordDeleteInTx(ctx, tx, id); err != nil {
+		if err := RecordDeleteInTx(ctx, tx, id, ""); err != nil {
 			return int(rowsAffected), err
 		}
 	}
 
-	if err := RecomputeIsBlockedInTx(ctx, tx, affectedIssues, affectedWisps); err != nil {
+	if err := RecomputeIsBlockedInTx(ctx, tx, affectedIssues, affectedWisps, NoRequestActor); err != nil {
 		return int(rowsAffected), fmt.Errorf("recompute is_blocked after source-repo delete: %w", err)
 	}
+	NoteDeleteBlockedRecheck(tx, issueIDs, "from "+sourceRepo, NoRequestActor, affectedIssues, affectedWisps)
 
 	return int(rowsAffected), nil
 }
 
+// UpdateIssueIDInTx renames the live row oldID to newID, in whichever plane
+// holds it, carrying its edges and lease and journaling the change. A newID a
+// retaining sweep retired is refused with *IdempotencyExpiredError before
+// anything is written: the rename takes newID's create-coordination cell and
+// probes the tombstones first, so it cannot commit a live row beside a
+// tombstone, racing sweep or not.
+//
 //nolint:gosec // G201: table names are hardcoded
 func UpdateIssueIDInTx(ctx context.Context, tx *sql.Tx, oldID, newID string, issue *types.Issue, actor string) error {
+	if err := RefuseRetiredIDInTx(ctx, tx, newID); err != nil {
+		return err
+	}
 	// Capture the edges under the OLD id before the rename rewrites them; they
 	// are what the journal replays as a remove/re-add pair around the identity
 	// change.
@@ -256,22 +282,28 @@ func UpdateIssueIDInTx(ctx context.Context, tx *sql.Tx, oldID, newID string, iss
 	} else if err := updateIssueIDInTx(ctx, tx, oldID, newID, issue, actor); err != nil {
 		return err
 	}
-	return recordRenameInJournal(ctx, tx, oldID, newID, renameEdges)
+	// GH#4750: both ids' suffixes stay reserved under their parents. Renaming
+	// into P.9 raises P's counter to 9; renaming P.5 away keeps 5 used, so the
+	// next generated child of P is never P.5 again.
+	if _, err := ReserveChildSuffixesInTx(ctx, tx, []string{oldID, newID}, nil); err != nil {
+		return fmt.Errorf("rename %s -> %s: reserve child suffixes: %w", oldID, newID, err)
+	}
+	return recordRenameInJournal(ctx, tx, oldID, newID, actor, renameEdges)
 }
 
 // recordRenameInJournal replays a rename as the operations a consumer can apply
 // without understanding identity changes: drop the old edges, delete the old
 // bead, create the new one, re-add the edges under the new id.
-func recordRenameInJournal(ctx context.Context, tx DBTX, oldID, newID string, edges []journalDependencyEdge) error {
+func recordRenameInJournal(ctx context.Context, tx DBTX, oldID, newID, actor string, edges []journalDependencyEdge) error {
 	for _, edge := range edges {
-		if err := RecordDepEventInTx(ctx, tx, EventDepRemove, edge.source, edge.kind, edge.target, edge.metadata); err != nil {
+		if err := RecordDepEventInTx(ctx, tx, EventDepRemove, edge.source, edge.kind, edge.target, edge.metadata, actor); err != nil {
 			return err
 		}
 	}
-	if err := RecordDeleteInTx(ctx, tx, oldID); err != nil {
+	if err := RecordDeleteInTx(ctx, tx, oldID, actor); err != nil {
 		return err
 	}
-	if err := RecordEventInTx(ctx, tx, EventCreate, newID); err != nil {
+	if err := RecordEventInTx(ctx, tx, EventCreate, newID, actor); err != nil {
 		return err
 	}
 	for _, edge := range edges {
@@ -282,7 +314,7 @@ func recordRenameInJournal(ctx context.Context, tx DBTX, oldID, newID string, ed
 		if target == oldID {
 			target = newID
 		}
-		if err := RecordDepEventInTx(ctx, tx, EventDepAdd, source, edge.kind, target, edge.metadata); err != nil {
+		if err := RecordDepEventInTx(ctx, tx, EventDepAdd, source, edge.kind, target, edge.metadata, actor); err != nil {
 			return err
 		}
 	}

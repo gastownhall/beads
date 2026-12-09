@@ -41,8 +41,8 @@ type mockDriver struct {
 	qmu     sync.Mutex // guards queries
 	queries []string   // every query string passed to Prepare (borrow-path assertions)
 
-	// failCheckout makes Prepare of a DOLT_CHECKOUT statement fail, so borrow-path
-	// tests can force beginTxOnConn to error and fall through to the fallback.
+	// failCheckout makes Prepare of a DOLT_CHECKOUT statement fail, modelling a
+	// user who is denied DOLT_CHECKOUT (a least-privilege operator).
 	failCheckout atomic.Bool
 
 	// activeBranch is what a SELECT active_branch() query reports; empty means
@@ -376,5 +376,40 @@ func TestPool_CloseReleasesUnderlyingConnections(t *testing.T) {
 	}
 	if opens, closes := drv.opens.Load(), drv.closes.Load(); opens != closes {
 		t.Errorf("opens=%d closes=%d — Close should release every opened connection", opens, closes)
+	}
+}
+
+// --- post-migration pool rebuild gate --------------------------------------
+
+// TestRebuildPoolAfterMigration_NoopWhenNotMigrated is the be-itm5 Done-when
+// guard: a non-migrating open (applied == 0, the common re-open-of-an-
+// already-migrated-database path) must not pay for a pool rebuild it does
+// not need. applied == 0 must return before ever touching s.db.
+func TestRebuildPoolAfterMigration_NoopWhenNotMigrated(t *testing.T) {
+	t.Parallel()
+
+	db, drv := openMockDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+
+	// Warm up the one connection newServerMode's startup Ping would have
+	// already pinned into s.db before initSchema/rebuildPoolAfterMigration
+	// ever run. Without this, the baseline is 0 opens and the assertion
+	// below can't distinguish "no-op" from "never dialed anything".
+	if err := db.PingContext(context.Background()); err != nil {
+		t.Fatalf("warm-up ping: %v", err)
+	}
+
+	s := &DoltStore{db: db, connStr: "ignored", cfg: &Config{}}
+	before := s.db
+
+	if err := s.rebuildPoolAfterMigration(context.Background(), 0); err != nil {
+		t.Fatalf("rebuildPoolAfterMigration(applied=0): %v", err)
+	}
+
+	if s.db != before {
+		t.Errorf("pool was rebuilt when applied=0; must be a no-op for a non-migrating open")
+	}
+	if opens := drv.opens.Load(); opens != 1 {
+		t.Errorf("driver opens = %d, want 1 (applied=0 must not open a new connection)", opens)
 	}
 }

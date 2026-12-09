@@ -1,14 +1,34 @@
 # CI Cleanup Plan
 
-Last reviewed: 2026-08-10
+Last reviewed: 2026-12-03
 
-Freshness source: `engdocs/CI_TEST_SURFACE_AUDIT.md`, `.github/workflows/*.yml`,
-`.buildflags`, `.golangci.yml`, `scripts/ci/pr-lint.sh`, `Makefile`, package test
+Freshness source: `engdocs/CI_REQUIRED_CHECK_TOPOLOGY.md`,
+`engdocs/CI_TEST_SURFACE_AUDIT.md`, `.github/workflows/*.yml`,
+`.github/scripts/ci-scope.sh`, `.bazelrc`, `.buildflags`, `.golangci.yml`,
+`scripts/ci/pr-lint.sh`, `scripts/pr-lint/`, `Makefile`, package test
 manifests, and maintainer decision review.
 
-This document records the agreed target shape for CI cleanup. It is the policy
-and roadmap layer; the current inventory remains in
-[`CI_TEST_SURFACE_AUDIT.md`](CI_TEST_SURFACE_AUDIT.md).
+This document records the CI cleanup plan agreed in 2026-05 and how it was
+carried out. The current topology is in
+[`CI_REQUIRED_CHECK_TOPOLOGY.md`](CI_REQUIRED_CHECK_TOPOLOGY.md) (Current
+State) and [`TESTING.md`](TESTING.md);
+[`CI_TEST_SURFACE_AUDIT.md`](CI_TEST_SURFACE_AUDIT.md) is the 2026-05 baseline
+inventory.
+
+> **Status (reviewed 2026-12-03).** The plan's first stage landed on `main` in
+> #4211 (2026-05-29): the wrapper scripts, the `pr.yml`/`pr-risk.yml`/`main.yml`
+> split, the aggregate gates, the package gates and the `testing.Short()`
+> cleanup. Its tier and wrapper design was then superseded by the move of CI to
+> Bazel in 2026-10 (#7316, #7341, #7353, #7354): the Linux Go tiers, nogo lint
+> and the repository guards run as `bazel.yml` lanes called from `pr.yml`, the
+> required checks are `CI Gate / Required` and `PR Risk Gate / Required`
+> (ruleset active since 2026-09-29, merge queue since 2026-10-23), and
+> `ci-measurements.yml`, `scripts/ci/pr-policy.sh` and the `build-artifacts`
+> job are gone. The Docusaurus website and its gate were removed in 2026-07
+> (52aea3f7e). Sections below marked *Superseded* record the 2026-05 to
+> 2026-09 design and are kept as history; the other sections were checked
+> against `main` on 2026-12-03 and summarize the current state. Where they
+> differ, the workflow files, the `Makefile` and the live ruleset win.
 
 ## Goals
 
@@ -23,11 +43,25 @@ and roadmap layer; the current inventory remains in
 ## Non-Goals
 
 - Do not make `.test-skip` part of CI. It is a local human optimization file.
-- Do not run macOS or Windows checks on PRs by default.
-- Do not make Codecov/upload success block PRs or `main`.
+- Do not run the full macOS or Windows Go suites on PRs. Targeted Windows jobs
+  (liveness, small packages, worktree remove, make shell) and the macOS/Windows
+  doc-freshness and preflight legs run on every PR, not in a merge group; the
+  full macOS `-race -short` suite runs on push to `main` only.
+- No CI job collects coverage today (the Codecov leg was removed in #7316). If
+  one is added, an upload failure must not block PRs or `main`.
 - Do not broaden `pull_request_target` usage for package validation.
 
 ## Tier Model
+
+> *Superseded.* The PR and measurement tiers are gone: the required checks are
+> the aggregates `CI Gate / Required` (`pr.yml`, which calls `bazel.yml`'s
+> lanes) and `PR Risk Gate / Required` (`pr-risk.yml`, the Nix flake check),
+> and `ci-measurements.yml` was removed in #7354. The main, nightly and release
+> tiers live on in the push runs on `main`, `nightly.yml` and `release.yml`'s
+> package gates. `.github/scripts/ci-scope.sh` decides what each event runs: a
+> PR runs every job, a merge group the fast set, a push to `main` the
+> complement plus `bazel.yml`'s own push run of every lane. Nightly is a fresh
+> `bazel.yml` run (`nightly.yml`). The table below is the 2026-05 plan.
 
 | Tier | Trigger | Required | Platform | Purpose |
 |---|---|---:|---|---|
@@ -40,19 +74,39 @@ and roadmap layer; the current inventory remains in
 | `nightly-*` | Scheduled/manual | No, but failures require triage | Linux unless measured otherwise | Expensive background coverage not ready for every `main` push. |
 | `release-*` | Tags/manual release | Yes before publish | Per artifact | Re-run release-critical checks and publish only after package gates pass. |
 
-`merge_group` means GitHub Merge Queue. Treat it like a PR event: run Linux
-`pr-core`, `pr-policy`, `pr-lint`, and the same risk checks; do not add macOS or
-Windows there.
+`merge_group` means GitHub Merge Queue. It runs the fast set: the Linux jobs
+and the Bazel lanes except the Dolt tiers, with no Windows, macOS or Nix job;
+the push to `main` that lands the batch runs the rest. The ruleset's
+`merge_queue` rule (squash, `ALLGREEN`) has been active since 2026-10-23, so
+PRs into `main` land through the queue; only bypass actors can merge around
+it (`CI_REQUIRED_CHECK_TOPOLOGY.md`, Merge Queue).
 
 ## Required PR Checks
 
-Every PR, including docs-only PRs, should run the required Linux baseline:
-`pr-core`, `pr-policy`, and `pr-lint`.
+Every PR, including docs-only PRs, must pass `CI Gate / Required` and
+`PR Risk Gate / Required`. `pr.yml` has no path filter, and its gate requires
+the Bazel lanes, `fast-checks`, the doc-flag check, the package gates and, on
+a pull request, the Windows and macOS jobs `test-windows-liveness`,
+`worktree-remove-windows`, `windows-make-shell`,
+`check-doc-freshness-platforms` and `pr-preflight-platforms`
+(`test-windows-small` runs but does not gate). `PR Risk Gate / Required`
+requires `test-nix`. A merge group excuses the platform jobs and `test-nix`;
+the push to `main` runs them.
 
 ## Wrapper Conventions
 
-Shell scripts under `scripts/ci/` are the source of truth. Make targets should
-be aliases for discoverability, not a second implementation of command policy.
+> *Superseded as the CI entry point.* CI tiers are Bazel lanes; their local
+> twins are `make test` and the `bazel test --config=<lane>` commands in
+> `TESTING.md`. Of the `scripts/ci/` wrappers, only the package wrappers gate
+> CI (`make ci-package-*`), and `complexity.sh` feeds `pr.yml`'s advisory
+> report; `pr-core.sh` and `pr-lint.sh` remain as local entry points, and the
+> rules below still hold for them.
+
+Repository-owned wrappers under `scripts/ci/` are the supported tier
+entrypoints. Make targets should be aliases for discoverability, not a second
+implementation of command policy. A wrapper may delegate shared policy to one
+repository-owned Go driver when production tooling also needs the same
+shell-free contract.
 
 Wrapper rules:
 
@@ -62,10 +116,17 @@ Wrapper rules:
 - Do not require a clean worktree.
 - Clean up temporary files that the wrapper creates.
 - Use `scripts/ci/lib/timing.sh` for new measured command blocks.
-- Keep CI-specific reporting such as `gotestsum`, JUnit, and artifacts in the
-  workflow layer unless the wrapper needs to own the behavior.
+- Keep CI-specific reporting such as JUnit and artifacts in the workflow layer
+  unless the wrapper needs to own the behavior.
 
 ## Build Artifact Stage
+
+> *Superseded.* The `build-artifacts` job and its consumers were retired in
+> #7353 (2026-10-07). `bazel.yml`'s `test` lane packages `bd-linux-gms-pure`,
+> `SHA256SUMS` and `build-manifest.txt` (`scripts/ci/package-bazel-bd.sh`) as a
+> one-day artifact for debugging; no job depends on it. The package gates build
+> their own `bd`. The static gates are Bazel tests plus `pr.yml`'s
+> `fast-checks`. This section is the 2026-05 design.
 
 Target CI topology should start with a required Linux `build` stage that owns
 static validation and expensive reusable compilation. Test, package, smoke, and
@@ -116,18 +177,19 @@ measured main lanes: Linux no-short integration, embedded, regression, coverage,
 macOS short, and Windows smoke. Main can tolerate more jobs than PRs, but should
 still avoid rebuilding the same Linux candidate binary in each consumer.
 
-Initial implementation on branch `ci/bd-am3.1-wrapper-commands` adds the
-`Build Artifacts` CI job. It runs `make ci-pr-policy`, `make ci-pr-lint`, builds
-`bd-linux-gms-pure`, writes `SHA256SUMS` and `build-manifest.txt`, then uploads
-the run-scoped `ci-build-artifacts` artifact. The first consumers are
+The initial implementation (#4211) added the `Build Artifacts` CI job. It ran `make ci-pr-policy`, `make ci-pr-lint`, builds
+`bd-linux-gms-pure`, wrote `SHA256SUMS` and `build-manifest.txt`, then uploaded
+the run-scoped `ci-build-artifacts` artifact. The first consumers were
 `PR Core (wrapper timing)`, `Test (ubuntu-latest)`, and
-`Test (storage domain + uow)`, all of which verify `SHA256SUMS`; the Linux test
-consumers pass the binary through `BEADS_TEST_BD_BINARY` for subprocess tests.
-The legacy cross-platform `Test` matrix and Windows smoke job are gated to
-push-to-main only, so PR and merge queue events do not run macOS, Windows, or
-coverage collection.
+`Test (storage domain + uow)`, all of which verified `SHA256SUMS`; the Linux test
+consumers passed the binary through `BEADS_TEST_BD_BINARY` for subprocess tests.
 
 ### `pr-core`
+
+> *Superseded.* PR core is now `bazel test //... --config=ci` (`.bazelrc`
+> `test:prcore`): race, `-short`, `-test.skip=^TestEmbedded`,
+> `BEADS_TEST_SKIP=dolt`, with the Dolt and embedded test tags excluded. The
+> rules list below still holds.
 
 Initial wrapper behavior must preserve the current Linux PR command exactly:
 
@@ -136,8 +198,8 @@ source ./.buildflags
 go test -race -short -skip '^TestEmbedded' ./...
 ```
 
-CI may wrap that command with `gotestsum` for logs and JUnit, but the underlying
-test contract must remain identical during the first migration.
+The underlying test contract had to remain identical during the first
+migration.
 
 Additional rules:
 
@@ -149,36 +211,43 @@ Additional rules:
 
 ### `pr-policy`
 
-`pr-policy` should be a separate wrapper from `pr-core`. It should include:
+There is no separate `pr-policy` wrapper since #7354 (`scripts/ci/pr-policy.sh`
+and `make ci-pr-policy` were removed: every check it ran is a Bazel test or a
+`pr.yml` job). The checks now run as:
 
-- Build tag policy: `scripts/check-build-tags.sh`.
-- Unsupported `go install` guidance: `scripts/check-go-install-guidance.sh`.
-- Version consistency: `scripts/check-versions.sh`.
-- CLI flag freshness: `make check-docs` or the underlying doc flag script.
-- PR guard for `.beads/issues.jsonl` changes.
+- Build tag policy: `//scripts/repochecks:build_tags_test`.
+- Unsupported `go install` guidance: `//scripts/repochecks:go_install_guidance_test`.
+- Version consistency: `//internal/versioncheck:versioncheck_test`.
+- CLI flag freshness: `pr.yml`'s `Check doc flags freshness` job
+  (`scripts/check-doc-flags.sh`).
+- PR guard for `.beads/issues.jsonl` changes and the migration delta:
+  `pr.yml`'s `fast-checks` job.
 
 ### `pr-lint`
 
-`pr-lint` is required. It should stay separate from policy so lint failures are
-easy to identify and rerun. It includes:
-
-- `make fmt-check`.
-- A zero-finding golangci-lint pass using `.golangci.yml`, readonly module
-  downloads, a five-minute timeout, and the `gms_pure_go` build tag.
-- A second non-CGO Windows cross-lint pass when the native target does not
-  already cover that build tuple.
-
-Both passes are SCOPED BY LANE. On a PR the wrapper takes
-`BD_LINT_NEW_FROM_MERGE_BASE` and reports only the findings that PR introduces,
-matching the `only-new-issues` setting on the sibling `lint` job; on a push to
-`main`, and for anyone running `make ci-pr-lint` by hand, it is unset and the
-whole tree is swept. The local run is therefore stricter than the PR gate, which
-is deliberate — see `engdocs/LINTING.md`.
+Lint is required. Since #7341 it is nogo under Bazel, not golangci-lint:
+`make ci-pr-lint` (`scripts/ci/pr-lint.sh`, which runs the checkout-local
+`scripts/pr-lint` Go driver) runs nogo (the `go vet` checks plus the linters
+`.golangci.yml` enables) natively and cross-configured for windows/amd64 and
+darwin/arm64 without cgo. Every run covers the whole tree, not a PR's diff. In
+CI the same analysis gates through `bazel.yml`'s `test` lane (native) and
+`release cross-compile` lane (cross). gofmt is `//scripts/repochecks:fmt_test`.
+See `engdocs/LINTING.md`.
 
 Known false positives must be handled in `.golangci.yml` or with targeted
 `//nolint` comments. CI should not use a tolerated failing lint baseline.
 
 ## Risk Checks
+
+> *Superseded.* No `pr-risk-*` job or detector job exists, and no
+> `run-embedded`/`skip-embedded`/`run-regression`/`skip-regression` label is
+> read. The embedded and regression tiers became unconditional, required
+> Bazel lanes (regression is `//tests/regression:regression_test` in
+> `bazel-cmd-dolt`); Bazel's cache makes an unaffected PR a cache hit. The only
+> path-detected checks left are the MCP/npm package gates
+> (`scripts/ci/detect-package-gates.sh`), which pass without running when not
+> applicable. PR Risk now holds only the Nix flake check. This section is the
+> 2026-05 design.
 
 Use separate, descriptive jobs rather than one broad "extra tests" job:
 
@@ -201,34 +270,35 @@ and `skip-regression`, while still running on every `main` push.
 
 ## Main Branch Checks
 
-`main` should run as much as practical after measurement. Direct pushes to
-`main` are allowed in this repository, so after-merge detection matters.
+`main` should run as much as practical. Direct pushes to `main` are possible
+only for the ruleset's bypass actors, so after-merge detection still matters.
 
-Initial main policy:
+Current main policy:
 
-- Re-run Linux `pr-core`.
-- Run Linux coverage collection on `main`, not on PRs or merge queue.
-- Run current macOS Go test shape without coverage upload:
-  `go test -tags gms_pure_go -v -race -short -skip '^TestEmbedded' ./...`.
-- Run Windows smoke only for now: build, `version`, and `help`.
-- Run embedded Dolt every `main` push.
-- Run regression every `main` push.
+- `bazel.yml`'s own push run runs every Bazel lane: PR core, the embedded and
+  Dolt tiers (regression is in `bazel-cmd-dolt`), and no-short integration
+  (the `integration` lane, also on every PR).
+- `pr.yml` and `pr-risk.yml` run the push complement: the Windows, macOS and
+  Nix jobs.
+- `main.yml` runs the full macOS suite:
+  `go test -tags gms_pure_go -v -race -short -timeout=30m -skip '^TestEmbedded' ./...`.
+- `main.yml` runs Windows smoke only: build, `version`, and `help`.
+- A red push run opens a `ci/main-red` issue (`main-ci-alert.yml`).
 
-Candidate promotions for every `main` push must be measured first. The working
-wall-clock target is about 25 minutes total. Suites that exceed that target or
-create too much queue pressure should stay manual/scheduled until sharded.
-
-No-short integration is an intended every-main candidate, not nightly-only by
-policy; promote it after measurement if wall-clock data supports it.
-
-Coverage collection should block on local coverage generation/test failures, not
-on upload service failures. Do not introduce a coverage threshold during the
-first promotion step.
+No CI job collects coverage (see Non-Goals).
 
 The `main` branch may fail after merge as a cost tradeoff, but failures should
 be fixed forward or reverted promptly.
 
 ## Measurement Workflow
+
+> *Superseded.* `.github/workflows/ci-measurements.yml` was added in #4211 and
+> deleted in #7354 (2026-10-07), once the tiers moved to Bazel, where
+> per-target timings come from the critical-path report (`bazel.yml`'s
+> `Critical-path report` step, `tools/bazel/critpath.py`). `nightly.yml` is
+> now named `Nightly` and takes no suite input, and no workflow uses
+> `gotestsum`. This section and the two measurement records below are kept as
+> history: their present-tense statements describe that workflow as it was.
 
 Add a manual-dispatch workflow before changing tier breadth.
 
@@ -598,26 +668,28 @@ Repeat prebuilt-binary hybrid run: 26604010187, commit
 The repeat run passed and remained below the target: about 11m38s from dispatch
 creation to completion, and about 10m41s from first job start to completion.
 The `cmd/bd` tail was 410s, compared to 394s in the first prebuilt sample.
-This prebuilt eight-way hybrid is now the first promoted every-`main` Linux
-no-short integration shape in `.github/workflows/main.yml`: six package shards
-exclude `cmd/bd`, eight `cmd/bd` shards split by top-level test name, and all
-shards consume the `ci-build-artifacts` `bd-linux-gms-pure` binary. Further
-optimization should target precompiling the `cmd/bd` test binary itself or
-reducing the remaining slow test bodies, not adding more count-based shards.
+This prebuilt eight-way hybrid was promoted as the every-`main` Linux no-short
+integration shape in `.github/workflows/main.yml` (#4211): six package shards
+excluded `cmd/bd`, eight `cmd/bd` shards split by top-level test name, and all
+shards consumed the `ci-build-artifacts` `bd-linux-gms-pure` binary. It was
+retired in #7316 (2026-10-06); integration now runs as `bazel.yml`'s
+`integration` lane, where Bazel compiles each test binary once and shards it.
 
 ## Package Gates
 
-Package checks should be reusable from PR risk jobs, measurement jobs, `main`,
-and release workflows.
+Package checks run in two places: the `Package Gate (MCP)` and
+`Package Gate (npm)` jobs inside `pr.yml`'s Bazel call (PRs and merge groups,
+required through `CI Gate / Required`), and `release.yml`'s release-only gates.
 
-Initial package gate implementation on branch `ci/bd-am3.1-wrapper-commands`
-adds `scripts/ci/package-mcp.sh`, `scripts/ci/package-npm.sh`, and
-`scripts/ci/website.sh`, with Make aliases `ci-package-mcp`,
-`ci-package-npm`, and `ci-website`. CI uses `scripts/ci/detect-package-gates.sh`
-to run these jobs only when package, website, release, workflow, or wrapper
-paths are relevant; otherwise each package gate reports success as not
-applicable. MCP and npm gates consume the `Build Artifacts` `bd-linux-gms-pure`
-binary through `BEADS_TEST_BD_BINARY`.
+The wrappers are `scripts/ci/package-mcp.sh` and `scripts/ci/package-npm.sh`
+(`make ci-package-mcp`, `make ci-package-npm`), added in #4211.
+`scripts/ci/detect-package-gates.sh` runs each gate only when its package, gate
+script, workflow or `Makefile` paths change; otherwise the job passes without
+running the package checks. In rbe mode `remote` (same-repo PRs and merge
+groups) the gates use a Bazel-built `bd` (`//cmd/bd:bd_for_tests`, packaged by
+`scripts/ci/package-bazel-bd.sh`) through `BEADS_TEST_BD_BINARY`; in the other
+modes (fork and Dependabot PRs among them) they `go build` it. The website
+gate was removed with the website in 2026-07 (52aea3f7e).
 
 ### MCP Python Package
 
@@ -627,13 +699,13 @@ name, not the `beads` alias.
 Wrapper command sequence:
 
 ```bash
-go build -tags gms_pure_go -o /tmp/bd-mcp-test ./cmd/bd
+go build -o "$tmpdir/bd" ./cmd/bd   # tags from .buildflags; or copy $BEADS_TEST_BD_BINARY
 cd integrations/beads-mcp
 uv sync --all-groups --locked
 uv run ruff check src/beads_mcp tests
 uv run mypy src/beads_mcp
-uv run pytest --durations=50
-uv build
+uv run pytest -n "${BEADS_MCP_PYTEST_WORKERS:-8}" --durations=50
+rm -rf dist && uv build
 ```
 
 ### npm Package
@@ -662,29 +734,17 @@ That keeps the gate focused on the candidate binary copied into
 
 ### Website
 
-Classify `scripts/generate-llms-full.sh` as a docs/website check, not generic
-policy.
-
-Wrapper command sequence:
-
-```bash
-cd website
-npm ci
-npm run typecheck
-cd ..
-./scripts/generate-llms-full.sh
-cd website
-npm run build
-```
-
-Keep the internal link check in Actions through the existing Lychee workflow
-step. External link checking remains non-blocking.
+Removed 2026-07 (52aea3f7e): the Docusaurus site, `scripts/ci/website.sh`,
+`make ci-website` and the website package gates were deleted when the docs
+moved to Mintlify (`docs/`). Docs link checking is `docs-mintlify.yml`'s
+`Mintlify broken-links (baseline-aware)` job, which is not part of
+`CI Gate / Required`.
 
 ## Mandatory `testing.Short()` Cleanup
 
-`-short` currently does double duty: it suppresses true slow tests and also acts
-as an implicit integration/e2e tier boundary. That is mandatory cleanup before
-the tier policy is considered complete.
+Done (#4211). `-short` used to do double duty: it suppressed true slow tests and
+also acted as an implicit integration/e2e tier boundary. Now `testing.Short()`
+only marks runtime, stress and large-fixture skips.
 
 Plan:
 
@@ -692,19 +752,19 @@ Plan:
 2. Keep `testing.Short()` only for runtime, stress, or large-fixture skips.
 3. Move integration, e2e, API, Docker, and external dependency boundaries to
    explicit build tags, environment checks, or named wrappers.
-4. Update `engdocs/TESTING.md` after wrapper commands exist.
+4. Update `engdocs/TESTING.md` (done: its `testing.Short()` policy paragraph).
 
-Initial cleanup on branch `ci/bd-am3.1-wrapper-commands` leaves
-`testing.Short()` only in approved timeout, stress, and large-fixture tests:
-`internal/hooks/hooks_test.go`, `internal/testutil/fixtures/fixtures_test.go`,
-and `internal/storage/dolt/concurrent_test.go`.
+`scripts/check-testing-short.sh` holds the allowlist of approved timeout,
+stress and large-fixture tests, function by function.
 
-The same change removes integration/e2e/API/Docker boundary skips from tagged
+The cleanup also removed integration/e2e/API/Docker boundary skips from tagged
 or environment-gated suites, promotes ADO/Linear round-trip and Dolt autostart
 tests from `cgo`-only to `cgo && integration`, and renames the remaining
 admin embedded tests to `TestEmbedded*` so the embedded shard runner owns them
-explicitly. `scripts/check-testing-short.sh` now enforces the allowlist through
-`make check-testing-short` and `make ci-pr-policy`.
+explicitly. The allowlist is enforced by `make check-testing-short` (part of
+`make check`) and, in CI, by `//scripts:go_sources_test`'s scan of the tree
+under `bazel test //... --config=ci`; `//scripts:shell_scripts_test` tests the
+checker itself.
 
 ## Release Policy
 
@@ -714,14 +774,16 @@ checks pass.
 
 - Reuse `scripts/ci/package-*` wrappers in release jobs.
 - MCP release may upload `dist/*` produced by the same validated `uv build`.
-- npm release should explicitly build/copy the native binary needed for
-  publishing; the validation wrapper should clean temporary binaries by default.
+- npm release publishes the wrapper package only; its `postinstall` downloads
+  the platform archive from the GitHub release, so `publish-npm` waits for both
+  GoReleaser jobs. The validation wrapper removes its temporary binary on exit.
 - Keep privileged automation isolated and audited. Do not broaden normal
   validation to `pull_request_target`.
 
-Initial release hardening on branch `ci/bd-am3.1-wrapper-commands` adds
-release-only MCP, npm, and website package gate jobs to `.github/workflows/release.yml`.
-GoReleaser now waits for all three gates before publishing GitHub release
+Release hardening (#4211) added release-only package gate jobs to
+`.github/workflows/release.yml`: `Release Package Gate (MCP)` and
+`Release Package Gate (npm)` (a website gate was removed with the website in
+52aea3f7e). GoReleaser waits for both gates before publishing GitHub release
 assets. PyPI publishing downloads the validated `beads-mcp` `dist/*` artifact
 from the MCP gate instead of rebuilding it in the publish job. npm publishing
 waits for the npm package gate and both Linux/Windows and macOS GitHub release
@@ -729,50 +791,44 @@ artifacts, so `postinstall` URLs are populated before the package is published.
 
 ## Implementation Order
 
-1. Add `scripts/ci/*` wrappers and `scripts/ci/lib/timing.sh`; add Make aliases.
-   Initial PR wrappers exist on branch `ci/bd-am3.1-wrapper-commands`.
-2. Wire existing workflows to wrappers with no intentional behavior drift.
-   Additive PR timing jobs exist on branch `ci/bd-am3.1-wrapper-commands`; the
-   existing direct jobs remain in place until the wrapper jobs are promoted.
-3. Introduce the Linux `build` stage and route PR/merge queue consumers through
-   its reusable `bd` artifact. Keep behavior equivalent while measuring the
-   artifact handoff overhead. Initial job and first consumers exist on branch
-   `ci/bd-am3.1-wrapper-commands`; current consumers are PR Core, Linux short
-   coverage tests, and storage domain+uow.
-4. Add the manual measurement workflow and pinned `gotestsum`.
-   Initial workflow exists on branch `ci/bd-am3.1-wrapper-commands`; the legacy
-   Linux coverage install has been pinned from `gotestsum@latest` to
-   `gotestsum@v1.13.0`.
-5. Add package wrappers and risk/measurement usage for MCP, npm, and website.
-   Initial wrappers, measurement reuse, website deploy reuse, and path-gated CI
-   package jobs exist on branch `ci/bd-am3.1-wrapper-commands`.
-6. Perform the mandatory `testing.Short()` audit and cleanup.
-   Initial cleanup and policy enforcement exist on branch
-   `ci/bd-am3.1-wrapper-commands`.
-7. Promote measured suites to `main` or scheduled jobs based on wall-clock data.
-   The measured prebuilt Linux no-short integration hybrid is promoted to
-   every-`main` CI on branch `ci/bd-am3.1-wrapper-commands`.
-8. Harden release workflows to reuse package wrappers before publishing.
-   Initial release-only package gates and publish-job dependencies exist on
-   branch `ci/bd-am3.1-wrapper-commands`.
-9. Split workflows by tier/domain once wrappers are stable:
-   `pr.yml`, `pr-risk.yml`, `main.yml`, `release.yml`, and `nightly.yml`.
-   Initial split exists on branch `ci/bd-am3.1-wrapper-commands`: the old
-   monolithic `.github/workflows/ci.yml` has been replaced by
-   `.github/workflows/pr.yml`, `.github/workflows/pr-risk.yml`, and
-   `.github/workflows/main.yml`. Job display names are intentionally preserved
-   where practical so branch-protection migration can be handled separately.
-10. Add stable aggregate required-check candidates after the split.
-    Initial aggregate jobs exist on branch `ci/bd-am3.1-wrapper-commands` as
-    `PR / CI Gate / Required` and `PR Risk / CI Gate / Required`, backed by
-    `.github/scripts/ci-gate.sh`.
+Status of the 2026-05 plan. Steps 1 to 10 landed on `main` in #4211
+(2026-05-29); the 2026-10 Bazel migration later replaced several of them.
+
+1. `scripts/ci/*` wrappers, `scripts/ci/lib/timing.sh` and Make aliases: done.
+   `pr-policy.sh` and `make ci-pr-policy` were removed in #7354; `pr-core.sh`
+   and `pr-lint.sh` remain as local entry points (`ci-pr-lint` now runs nogo).
+2. Wire workflows to wrappers: superseded. The Go tests run in `bazel.yml`
+   lanes; no workflow calls `pr-core.sh`.
+3. Linux `build` stage and artifact consumers: superseded (#7353); see Build
+   Artifact Stage.
+4. Manual measurement workflow and pinned `gotestsum`: done, then removed
+   (#7354); see Measurement Workflow.
+5. Package wrappers: done for MCP and npm; the website parts were removed in
+   52aea3f7e, and the path-gated package jobs moved into `bazel.yml`.
+6. `testing.Short()` audit and cleanup: done; see that section.
+7. Promote measured suites to `main`: done, then superseded. `main`'s Linux
+   tiers run in `bazel.yml` on push.
+8. Release workflows reuse package wrappers before publishing: done, with two
+   gates (MCP and npm).
+9. Split workflows by tier/domain: done. `ci.yml` was replaced by `pr.yml`,
+   `pr-risk.yml` and `main.yml`, alongside `release.yml` and `nightly.yml`;
+   `bazel.yml` now carries the Linux test lanes, called from `pr.yml` and
+   `nightly.yml` and run on its own push to `main`.
+10. Aggregate required checks: done and enforced. `PR / CI Gate / Required` and
+    `PR Risk / PR Risk Gate / Required` (renamed in #6939), backed by
+    `.github/scripts/ci-gate.sh`, are required by the `beads main: required CI
+    gates` ruleset since 2026-09-29.
 
 ## Deferred Decisions
 
-- Exact branch-protection rollout timing after the aggregate check names appear
-  and pass on a live PR/merge queue run.
-- Whether no-CGO should become a full all-package gate or remain focused.
-- Coverage thresholds for promoted main suites.
-- Final sharding strategy for macOS, integration, and embedded jobs.
-- Whether to promote a precompiled `cmd/bd` test binary after measurement.
+- Branch protection: resolved 2026-09-29 (the ruleset requires both aggregate
+  checks), and the ruleset's `merge_queue` rule followed on 2026-10-23. Still
+  open: a ruleset `pull_request` rule that would require a review before a PR
+  is queued (`CI_REQUIRED_CHECK_TOPOLOGY.md`, What runs on a merge group).
+- Whether no-CGO should become a full all-package gate or remain focused (the
+  `pure-Go and js/wasm` lane still runs a focused `cmd/bd` subset).
+- Whether to restore coverage collection (none runs in CI since #7316), and
+  with what thresholds.
+- Sharding strategy for the macOS `main` job (integration and embedded are
+  sharded Bazel lanes).
 - npm lockfile policy for `npm-package`.

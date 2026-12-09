@@ -17,10 +17,11 @@ func CloneCreateBatchRequest(request publicops.CreateBatchRequest) publicops.Cre
 	clone := request
 	clone.Items = make([]publicops.BatchCreateItem, len(request.Items))
 	for i, item := range request.Items {
-		clone.Items[i] = publicops.BatchCreateItem{
-			Issue:        clonePublicIssue(item.Issue),
-			Dependencies: append([]publicops.CreateDependency(nil), item.Dependencies...),
-		}
+		// Start from the item itself so every scalar member (DefaultPriority
+		// today) survives the clone; only the reference members are deepened.
+		clone.Items[i] = item
+		clone.Items[i].Issue = clonePublicIssue(item.Issue)
+		clone.Items[i].Dependencies = append([]publicops.CreateDependency(nil), item.Dependencies...)
 	}
 	return clone
 }
@@ -53,10 +54,11 @@ func ValidateCreateBatchRequest(request publicops.CreateBatchRequest) error {
 // an item through it, so no item restates CreateRequest's field rules.
 func CreateBatchItemRequest(request publicops.CreateBatchRequest, item publicops.BatchCreateItem) publicops.CreateRequest {
 	return publicops.CreateRequest{
-		Actor:         request.Actor,
-		Issue:         item.Issue,
-		Dependencies:  item.Dependencies,
-		ForceIDPrefix: request.ForceIDPrefix,
+		Actor:           request.Actor,
+		Issue:           item.Issue,
+		Dependencies:    item.Dependencies,
+		ForceIDPrefix:   request.ForceIDPrefix,
+		DefaultPriority: item.DefaultPriority,
 	}
 }
 
@@ -133,6 +135,17 @@ func ExecuteCreateBatch(ctx context.Context, tx *sql.Tx, request publicops.Creat
 	}
 	infraTypes := ResolveInfraTypesInTx(ctx, tx)
 
+	// EVERY ID IS ASSIGNED BEFORE ANY ROW IS WRITTEN, so the generator's probe
+	// cannot see an id this batch has already spoken for. claimed is that set:
+	// every explicit id an item names, up front, and each id as it is minted.
+	// Without it two items can be handed one id and the second refused at
+	// insert as ErrAlreadyExists, on a create that named no id.
+	claimed := make(map[string]bool, len(attempt.Items))
+	for _, item := range attempt.Items {
+		if item.Issue.ID != "" {
+			claimed[item.Issue.ID] = true
+		}
+	}
 	issues := make([]*types.Issue, len(attempt.Items))
 	for i, item := range attempt.Items {
 		prepared, err := PreparePublicCreateRequest(CreateBatchItemRequest(attempt, item), createContext)
@@ -146,9 +159,15 @@ func ExecuteCreateBatch(ctx context.Context, tx *sql.Tx, request publicops.Creat
 		if !issue.Ephemeral && !issue.NoHistory && infraTypes[string(issue.IssueType)] {
 			issue.Ephemeral = true
 		}
-		if err := assignCreateIssueIDInTx(ctx, tx, batch, issue, attempt.Actor); err != nil {
+		// A wisp_type is a claim of ephemerality, same as ExecuteCreate: a
+		// typed wisp minted without the flag escapes every TTL/GC/purge tier.
+		if !issue.Ephemeral && !issue.NoHistory && issue.WispType != "" {
+			issue.Ephemeral = true
+		}
+		if err := assignCreateIssueIDInTx(ctx, tx, batch, issue, attempt.Actor, claimed); err != nil {
 			return publicops.CreateBatchResult{}, nil, CreateBatchItemError(i, ClassifyPublicCreateError(err))
 		}
+		claimed[issue.ID] = true
 		issue.Dependencies = storage.CreatePublicCreateDependencies(issue.ID, prepared)
 		issues[i] = issue
 	}
@@ -176,13 +195,14 @@ func ExecuteCreateBatch(ctx context.Context, tx *sql.Tx, request publicops.Creat
 		if err != nil {
 			return publicops.CreateBatchResult{}, nil, err
 		}
+		OverlayCreateTimestamps(hydrated, issue)
 		result.Issues[i] = hydrated
 	}
 	return result, tables, nil
 }
 
 // CrossPlaneBatchEdgeError is the refusal the store-backed body raises from
-// filterCreateIssuesMixedBucketDependencies, spelled here so the unit-of-work
+// validateCreateIssuesMixedBucketDependencies, spelled here so the unit-of-work
 // body can raise the identical one before it starts writing.
 func CrossPlaneBatchEdgeError(sourceID, targetID string) error {
 	return fmt.Errorf("mixed regular/wisp CreateIssues batch cannot include cross-bucket dependency %s -> %s; create the issues first, then add the in-batch dependency after both issues exist%.0w",

@@ -7,12 +7,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/steveyegge/beads/cmd/bd/doctor/fix"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/git"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -21,8 +24,8 @@ import (
 const gitCmdTimeout = 30 * time.Second
 
 const (
-	hooksExamplesURL = "https://github.com/steveyegge/beads/tree/main/examples/git-hooks"
-	hooksUpgradeURL  = "https://github.com/steveyegge/beads/issues/615"
+	hooksDocsURL    = "https://beads.gascity.com/cli-reference/hooks"
+	hooksUpgradeURL = "https://github.com/gastownhall/beads/issues/615"
 )
 
 // bdShimMarker identifies bd shim hooks (GH#946)
@@ -38,6 +41,27 @@ const bdSectionMarkerPrefix = "# --- BEGIN BEADS INTEGRATION"
 
 // bdHooksRunPattern matches hooks that call bd hooks run
 var bdHooksRunPattern = regexp.MustCompile(`\bbd\s+hooks\s+run\b`)
+
+// notManagedCheck is the OK result a check reports, in place of a warning, for
+// a repository that sets key (hooks.manage or gitignore.manage) to false: the
+// warning would only ask for a write bd refuses there, so neither the warning
+// nor its --fix appears, and no doctor.suppress.* key is needed.
+func notManagedCheck(name, key string) DoctorCheck {
+	return DoctorCheck{
+		Name:    name,
+		Status:  StatusOK,
+		Message: fmt.Sprintf("Not managed by bd (%s=false)", key),
+	}
+}
+
+// CheckGitHooksForRepo is CheckGitHooks for the workspace at repoPath. A
+// repository that sets hooks.manage: false gets an OK "not managed" result.
+func CheckGitHooksForRepo(repoPath, cliVersion string) DoctorCheck {
+	if !config.HooksManaged(ResolveBeadsDirForRepo(repoPath)) {
+		return notManagedCheck("Git Hooks", config.HooksManageKey)
+	}
+	return CheckGitHooks(cliVersion)
+}
 
 // CheckGitHooks verifies that recommended git hooks are installed.
 func CheckGitHooks(cliVersion string) DoctorCheck {
@@ -169,7 +193,7 @@ func CheckGitHooks(cliVersion string) DoctorCheck {
 		}
 	}
 
-	hookInstallMsg := "Install hooks with 'bd hooks install'. See " + hooksExamplesURL
+	hookInstallMsg := "Install hooks with 'bd hooks install'. See " + hooksDocsURL
 
 	if len(installedHooks) > 0 {
 		return DoctorCheck{
@@ -212,7 +236,7 @@ func findOutdatedBDHookVersions(
 			// No version comment found. If this is a bd hook (has shim marker,
 			// inline marker, or calls bd hooks run), treat it as outdated since
 			// all current hook templates include a version comment. (GH#1466)
-			if isBdHookContent(contentStr) {
+			if IsBdHookContent(contentStr) {
 				outdated = append(outdated, fmt.Sprintf("%s@unknown", hookName))
 				if oldest == "" {
 					oldest = "0.0.0"
@@ -230,8 +254,11 @@ func findOutdatedBDHookVersions(
 	return outdated, oldest
 }
 
-// isBdHookContent checks if hook content is a bd hook (shim, inline, section-marker, or calls bd hooks run).
-func isBdHookContent(content string) bool {
+// IsBdHookContent checks if hook content is a bd hook (shim, inline, section-marker, or calls bd hooks run).
+// It is exported because cmd/bd's getHookVersion classifies the same files for
+// bd hooks list / bd info / bd config drift; sharing one predicate is what keeps
+// those surfaces from disagreeing with bd doctor about the same hook (GH#6084).
+func IsBdHookContent(content string) bool {
 	return strings.Contains(content, bdShimMarker) ||
 		strings.Contains(content, bdInlineHookMarker) ||
 		strings.Contains(content, bdSectionMarkerPrefix) ||
@@ -445,11 +472,13 @@ func CheckGitUpstream(path string) DoctorCheck {
 	cmd.Dir = path
 	upOut, err := cmd.Output()
 	if err != nil {
+		// The branch goes into the git push command as one shell word.
+		branchArg, note := remedy.CommandArg(runtime.GOOS, branch, "<branch>")
 		return DoctorCheck{
 			Name:    "Git Upstream",
 			Status:  StatusWarning,
-			Message: fmt.Sprintf("No upstream configured for %s", branch),
-			Fix:     fmt.Sprintf("Set upstream then push: git push -u origin %s", branch),
+			Message: fmt.Sprintf("No upstream configured for %s", remedy.PrintedValue(branch)),
+			Fix:     "Set upstream then push: git push -u origin " + branchArg + note,
 		}
 	}
 	upstream := strings.TrimSpace(string(upOut))
@@ -583,9 +612,29 @@ func CheckStaleLegacyHooks() DoctorCheck {
 		Name:    "Stale Legacy Hooks",
 		Status:  StatusWarning,
 		Message: fmt.Sprintf("%d stale .legacy hook(s) calling removed 'bd hook' command", len(staleFiles)),
-		Detail:  fmt.Sprintf("Files: %s", strings.Join(staleFiles, ", ")),
-		Fix:     "Remove or update these files: rm " + strings.Join(staleFilePaths(hooksDir, staleFiles), " "),
+		Detail:  fmt.Sprintf("Files: %s", remedy.PrintedList(staleFiles, ", ")),
+		Fix:     "Remove or update these files: " + staleFilesRemoveCommand(runtime.GOOS, staleFilePaths(hooksDir, staleFiles)),
 	}
+}
+
+// staleFilesRemoveCommand is the rm command for paths, each path one shell
+// word or a numbered placeholder named after the command. The hooks
+// directory can be one the repository commits (core.hooksPath), so both the
+// checkout path and the file names reach the command: bare, a space in
+// either would make rm act on other paths.
+func staleFilesRemoveCommand(goos string, paths []string) string {
+	args := make([]string, len(paths))
+	var notes strings.Builder
+	for i, path := range paths {
+		placeholder := "<file>"
+		if len(paths) > 1 {
+			placeholder = fmt.Sprintf("<file%d>", i+1)
+		}
+		arg, note := remedy.CommandArg(goos, path, placeholder)
+		args[i] = arg
+		notes.WriteString(note)
+	}
+	return "rm " + strings.Join(args, " ") + notes.String()
 }
 
 func staleFilePaths(hooksDir string, names []string) []string {
@@ -639,7 +688,7 @@ func CheckHooksPath() DoctorCheck {
 		}
 	}
 
-	managed := IsBeadsManagedHooksPath(repoRoot, hooksPath)
+	managed := IsBeadsManagedHooksPath(repoRoot, BeadsManagedStorageHooksDir(), hooksPath)
 	var fix string
 	if managed {
 		fix = "Run 'bd doctor --fix' to unset core.hooksPath, or: git config --unset core.hooksPath"
@@ -675,7 +724,7 @@ func FixHooksPath() error {
 		return nil // nothing set
 	}
 
-	if !IsBeadsManagedHooksPath(repoRoot, hooksPath) {
+	if !IsBeadsManagedHooksPath(repoRoot, BeadsManagedStorageHooksDir(), hooksPath) {
 		return nil // never touch a third-party hooksPath
 	}
 
@@ -709,8 +758,12 @@ func getConfiguredHooksPath(repoRoot string) (string, bool) {
 
 // IsBeadsManagedHooksPath reports whether hooksPath is one of the values bd
 // itself writes to core.hooksPath (.beads/hooks or .beads-hooks, relative or
-// absolute under repoRoot). It is the single matcher for that question;
-// resetHooksPathIfBeadsManaged (cmd/bd/hooks.go) calls it too, so the two
+// absolute under repoRoot, or storageHooksDir — the <effective .beads>/hooks
+// directory that `bd hooks install --beads` configures, which BEADS_DIR or a
+// .beads/redirect can place outside repoRoot). Callers pass
+// BeadsManagedStorageHooksDir() for storageHooksDir, or "" when no storage
+// applies. It is the single matcher for that question;
+// resetHooksPathAt (cmd/bd/hooks.go) calls it too, so the two
 // paths cannot drift apart.
 //
 // Absolute values are compared after symlink resolution. repoRoot comes from
@@ -721,7 +774,7 @@ func getConfiguredHooksPath(repoRoot string) (string, bool) {
 // is a symlink to /private/var, including all of t.TempDir()) hits this. The
 // false negative is not cosmetic: CheckHooksPath then reports the dangling
 // path as third-party and FixHooksPath deliberately refuses to unset it.
-func IsBeadsManagedHooksPath(repoRoot, hooksPath string) bool {
+func IsBeadsManagedHooksPath(repoRoot, storageHooksDir, hooksPath string) bool {
 	if hooksPath == ".beads/hooks" || hooksPath == ".beads-hooks" {
 		return true
 	}
@@ -730,8 +783,14 @@ func IsBeadsManagedHooksPath(repoRoot, hooksPath string) bool {
 	}
 	root := resolveExistingPrefix(repoRoot)
 	candidate := resolveExistingPrefix(hooksPath)
-	return candidate == filepath.Join(root, ".beads", "hooks") ||
-		candidate == filepath.Join(root, ".beads-hooks")
+	if candidate == filepath.Join(root, ".beads", "hooks") ||
+		candidate == filepath.Join(root, ".beads-hooks") {
+		return true
+	}
+	// The out-of-repo storage arm is gated on a resolved storage directory, so
+	// it recognizes only the directory bd would itself configure right now —
+	// never an arbitrary absolute hooksPath that happens to be named "hooks".
+	return storageHooksDir != "" && candidate == resolveExistingPrefix(storageHooksDir)
 }
 
 // resolveExistingPrefix returns path with its longest existing ancestor
@@ -769,6 +828,11 @@ func resolveExistingPrefix(path string) string {
 // fail with confusing errors on git pull/commit.
 func CheckGitHooksDoltCompatibility(path string) DoctorCheck {
 	backend, beadsDir := getBackendAndBeadsDir(path)
+
+	// Its fix reinstalls hooks, which bd refuses under hooks.manage: false.
+	if !config.HooksManaged(beadsDir) {
+		return notManagedCheck("Git Hooks Dolt Compatibility", config.HooksManageKey)
+	}
 
 	// Only relevant for Dolt backend
 	if backend != configfile.BackendDolt {
@@ -840,7 +904,6 @@ func CheckGitHooksDoltCompatibility(path string) DoctorCheck {
 	}
 
 	// Hook exists but lacks Dolt check - this will cause errors
-	_ = beadsDir // silence unused warning
 	return DoctorCheck{
 		Name:    "Git Hooks Dolt Compatibility",
 		Status:  StatusError,

@@ -4,12 +4,17 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/audit"
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
+	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
@@ -57,27 +62,31 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		if err := briefModeConflictFromFlags(cmd); err != nil {
 			return err
 		}
+		// --ttl too is decided here, above the dispatch and above the
+		// --gated/--mol/--explain branches, so no route or mode accepts it
+		// without a claim to apply it to. gatherReadyInput reads the
+		// validated value back for the claim on either route.
+		leaseTTL, err := leaseTTLFromFlags(cmd, "--claim", claimReady)
+		if err != nil {
+			return err
+		}
 
 		if usesProxiedServer() {
-			// --claim consumes exactly one row, same reasoning as the
-			// direct-path fix in issueops/claim.go: a rig-wide cap sized
-			// for bulk list/ready reads must not block a single-row claim.
-			// Only the bulk (non-claim) proxied ready listing rejects an
-			// active cap.
-			if !claimReady {
-				if err := rejectMaxRowsUnderProxiedServer(cmd); err != nil {
-					return err
-				}
-			} else {
-				// Still validate --max-rows/BEADS_MAX_ROWS here even though
-				// the resolved cap is ignored below: resolveMaxRows is also
-				// where a malformed value (e.g. --max-rows -1) is rejected
-				// with exit 1, and skipping it entirely for the claim-exempt
-				// branch would silently accept a usage error that every
-				// other command (direct or proxied) rejects.
-				if _, _, err := resolveMaxRows(cmd); err != nil {
-					return err
-				}
+			// The proxied ready role cannot enforce a row cap, including on
+			// --claim. Refuse any positive cap rather than silently dropping
+			// this safety limit; malformed values remain usage errors. The
+			// pre-provider front door refuses the same cap first, so this is
+			// its backstop — both raise proxy.max_rows.unsupported.
+			//
+			// --gated is skipped here as well as at the front door, and it has
+			// to be skipped in both places: this backstop calls
+			// AssertProxyCapability with an empty command, so it always
+			// resolves the mode-wide refusal and cannot honor the
+			// command-specific allow the front door's path-keyed assert reads.
+			// Exempting only the front door would move the split from one
+			// refusal site to the other, not close it.
+			if err := rejectReadyMaxRowsUnderProxiedServer(cmd); err != nil {
+				return err
 			}
 			return runReadyProxiedServer(cmd, rootCtx)
 		}
@@ -101,7 +110,13 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			if claimReady {
 				return HandleErrorRespectJSON("--claim cannot be combined with --mol")
 			}
-			return runMoleculeReady(cmd, molID)
+			if store == nil {
+				return HandleErrorRespectJSON("no database connection")
+			}
+			resolve := func(ctx context.Context, arg string) (string, error) {
+				return utils.ResolvePartialID(ctx, store, arg)
+			}
+			return runMoleculeReady(rootCtx, store, resolve, molID)
 		}
 
 		explain, _ := cmd.Flags().GetBool("explain")
@@ -144,11 +159,14 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			// that feeds --json all share one transaction. The listing below
 			// is not on a role and still builds the filter, for the reasons
 			// issueops.Reader's doc comment gives.
+			if err := leaseTTLRemoteRefusal(activeStore, leaseTTL, "claim-next"); err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
 			claimer, err := activeStore.ReadyClaimer()
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
 			}
-			res, err := claimer.ClaimNext(ctx, claimNextRequest(in))
+			res, err := claimer.ClaimNext(withLeaseTTL(ctx, in.leaseTTL), claimNextRequest(in))
 			if err != nil {
 				// No handleMaxRowsError here, unlike the listing below: the
 				// request carries no cap, so ErrTooManyRows cannot come back.
@@ -163,13 +181,17 @@ This is useful for agents executing molecules to see which steps can run next.`,
 				return nil
 			}
 			claimed := res.Claimed
-			if err := commitPendingIfEmbedded(ctx, activeStore, actor, doltAutoCommitParams{
+			if err := commitPendingIfEmbedded(ctx, activeStore, currentActor(), doltAutoCommitParams{
 				Command:  "ready",
 				IssueIDs: []string{claimed.ID},
 			}); err != nil {
 				return HandleErrorRespectJSON("failed to commit: %v", err)
 			}
+			// The claim returns no pre-image, so the sidecar records the
+			// claimed post-state, not a transition (GH#6146).
+			audit.LogClaimed(claimed.ID, currentActor(), string(claimed.Status), claimed.Assignee)
 			SetLastTouchedID(claimed.ID)
+			warnLeaseTTLNotAppliedToReadyClaim(claimed.Issue, in.leaseTTL)
 			if jsonOutput {
 				return outputJSON([]*types.IssueWithCounts{claimed})
 			}
@@ -177,8 +199,19 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			return nil
 		}
 
+		if jsonOutput && readyJSONPrintsNoTotal(activeStore) {
+			return runReadyJSONWithoutTotal(ctx, activeStore, filter)
+		}
 		if jsonOutput {
-			results, err := activeStore.GetReadyWorkWithCounts(ctx, filter)
+			// The page and the size of the whole ready set come back from ONE
+			// read transaction: the total rides the page's own ID query, so a
+			// capped listing no longer pays for a second counting pass (and a
+			// second defer-wake sweep) just to print "Showing N of M". Against
+			// a remote SQL server each of that pass's statements was a
+			// sequential round trip. The total is the same number the
+			// ReadyCounter role answers (storage.DoltStorage documents the
+			// identity), taken over the listing's own filter.
+			results, total, err := activeStore.GetReadyWorkWithCountsAndTotal(ctx, filter)
 			if err != nil {
 				if capErr := handleMaxRowsError(err); capErr != nil {
 					return capErr
@@ -187,15 +220,9 @@ This is useful for agents executing molecules to see which steps can run next.`,
 			}
 			totalReady := len(results)
 			truncated := false
-			if filter.Limit > 0 && len(results) == filter.Limit {
-				// The page is full, so there may be more ready work. The
-				// ReadyCounter role promises its answer equals
-				// len(Reader.Ready(Limit=0).Items), which is what makes this
-				// total describe the page above it.
-				if n, countErr := readyTotal(ctx, activeStore, in); countErr == nil && n > len(results) {
-					totalReady = n
-					truncated = true
-				}
+			if filter.Limit > 0 && len(results) == filter.Limit && total > len(results) {
+				totalReady = total
+				truncated = true
 			}
 			if results == nil {
 				results = []*types.IssueWithCounts{}
@@ -228,9 +255,10 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		totalReady := len(issues)
 		truncated := false
 		if filter.Limit > 0 && len(issues) == filter.Limit {
-			// The same question the --json branch asks, through the same role,
-			// so the "Showing X of N" a human reads and the total a script
-			// parses are one number.
+			// The same question the --json branch answers in-band, asked here
+			// of the ReadyCounter role, whose answer is the same identity, so
+			// the "Showing X of N" a human reads and the total a script parses
+			// are one number.
 			if n, countErr := readyTotal(ctx, activeStore, in); countErr == nil && n > len(issues) {
 				totalReady = n
 				truncated = true
@@ -239,16 +267,7 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		maybeShowUpgradeNotification()
 
 		if len(issues) == 0 {
-			hasOpenIssues := false
-			if stats, statsErr := activeStore.GetStatistics(ctx); statsErr == nil {
-				hasOpenIssues = stats.OpenIssues > 0 || stats.InProgressIssues > 0
-			}
-			if hasOpenIssues {
-				fmt.Printf("\n%s No ready work found (all issues have blocking dependencies)\n\n",
-					ui.RenderWarn("✨"))
-			} else {
-				fmt.Printf("\n%s No open issues\n\n", ui.RenderPass("✨"))
-			}
+			printReadyEmptyState(ctx, in, activeStore)
 			maybeShowTip(store)
 			return nil
 		}
@@ -282,6 +301,91 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		return nil
 	},
 }
+
+// readyGatedArm reports whether this `bd ready` invocation dispatches to the
+// gate-resume arm — the same scan `bd mol ready --gated` runs, and the reason
+// the row cap does not apply to it. Both proxied refusal sites call this, so
+// the exemption cannot land on one and miss the other.
+//
+// The arm lists molecules whose gate closed, never ready rows: on the direct
+// route --gated reaches runMolReadyGatedCore above any cap resolution, and on
+// the proxied route runReadyProxiedGated discards its readyInput and calls the
+// same findGateReadyMolecules as runMolReadyGatedProxiedServer. `mol ready`,
+// the documented alias, carries a notApplicable() cap row for exactly that
+// reason; keying the refusal on `bd ready` alone split one documented command
+// line across its two spellings.
+//
+// --claim is excluded deliberately. `--claim --gated` is a usage error
+// (gatherReadyInput), not a gated run, so the claim arm keeps the refusal it is
+// owed on every code path and this exemption cannot reopen it.
+func readyGatedArm(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if gated, _ := cmd.Flags().GetBool("gated"); !gated {
+		return false
+	}
+	claim, _ := cmd.Flags().GetBool("claim")
+	return !claim
+}
+
+// rejectReadyMaxRowsUnderProxiedServer is `bd ready`'s in-RunE backstop for the
+// row cap the proxied ready role cannot enforce. It exists as a named function
+// rather than an inline `if` so the exemption is reachable from a unit test:
+// the front door's half runs against the real command tree in
+// TestProxyCapabilityFrontDoorAllowsSupportedCommands, but this half sits
+// behind usesProxiedServer() and would otherwise be pinned only by the
+// env-gated proxied e2e lane.
+//
+// Call it in place of rejectMaxRowsUnderProxiedServer on this command; every
+// other capped command wants the unconditional form.
+func rejectReadyMaxRowsUnderProxiedServer(cmd *cobra.Command) error {
+	if readyGatedArm(cmd) {
+		return nil
+	}
+	return rejectMaxRowsUnderProxiedServer(cmd)
+}
+
+// blockedRequestFromFlags builds the blocked listing's request from
+// blockedCmd's flags. Every route calls it, so the routes cannot drift as
+// filtering flags are added.
+//
+// The labels go to the role as written: the role normalizes them, as every
+// other label filter is normalized (list_input.go, search.go, orphans.go,
+// workapi/ready.go). These clauses match a label EXACTLY, so an untrimmed
+// value would silently under-report: pflag's CSV split leaves the leading
+// space in the everyday `--label 'a, b'` form, and `--label 'a,,b'` would AND
+// in an empty-label clause that matches nothing at all. Normalizing in the
+// role rather than here is what makes a served listing normalize the same way
+// for every client.
+func blockedRequestFromFlags(cmd *cobra.Command) issueops.BlockedRequest {
+	parentID, _ := cmd.Flags().GetString("parent")
+	labels, _ := cmd.Flags().GetStringSlice("label")
+	labelsAny, _ := cmd.Flags().GetStringSlice("label-any")
+	excludeLabels, _ := cmd.Flags().GetStringSlice("exclude-label")
+	return issueops.BlockedRequest{
+		ParentID:      parentID,
+		Labels:        labels,
+		LabelsAny:     labelsAny,
+		ExcludeLabels: excludeLabels,
+	}
+}
+
+// blockedLister is the blocked-listing role for the route this invocation
+// runs: the store's own BlockedLister accessor on the direct routes (dolt,
+// embedded dolt, and a registered HTTP backend, where it dials blocked.list
+// and an older server is refused before the dial naming the token), and the
+// proxied-server provider's on the proxied one.
+func blockedLister() (issueops.BlockedLister, error) {
+	if usesProxiedServer() {
+		return proxiedBlockedLister()
+	}
+	if store == nil {
+		return nil, fmt.Errorf("no storage available")
+	}
+	return store.BlockedLister()
+}
+
 var blockedCmd = &cobra.Command{
 	Use:           "blocked",
 	Short:         "Show blocked issues",
@@ -295,21 +399,24 @@ var blockedCmd = &cobra.Command{
 			}
 		}()
 
-		if usesProxiedServer() {
-			return runBlockedProxiedServer(cmd, rootCtx)
-		}
-		// Use global jsonOutput set by PersistentPreRun (respects config.yaml + env vars)
-		// Use factory to respect backend configuration (bd-m2jr: SQLite fallback fix)
+		// One role on every route (blockedLister). Use global jsonOutput set
+		// by PersistentPreRun (respects config.yaml + env vars).
 		ctx := rootCtx
-		parentID, _ := cmd.Flags().GetString("parent")
-		var blockedFilter types.WorkFilter
-		if parentID != "" {
-			blockedFilter.ParentID = &parentID
+		if flagsMode, _ := cmd.Flags().GetBool("flags"); flagsMode {
+			return runBlockedFlags(cmd, ctx, cmd.InOrStdin())
 		}
-		blocked, err := store.GetBlockedIssues(ctx, blockedFilter)
+		if cmd.Flags().Changed("raw") {
+			return HandleErrorRespectJSON("--raw qualifies --flags (the stored blocked column per id); it has no meaning for the listing")
+		}
+		lister, err := blockedLister()
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+		result, err := lister.ListBlocked(ctx, blockedRequestFromFlags(cmd))
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		blocked := result.Items
 		if jsonOutput {
 			if blocked == nil {
 				blocked = []*types.BlockedIssue{}
@@ -337,13 +444,75 @@ var blockedCmd = &cobra.Command{
 	},
 }
 
+// readyJSONPrintsNoTotal reports whether `bd ready --json` should skip sizing
+// the whole ready set. Without BD_JSON_ENVELOPE the total only decorates the
+// stderr hint. A local store takes it in the page's own transaction, so the
+// hint keeps it there; a remote backend pays a second request
+// (countReadyWork) for it, so the hint goes without.
+func readyJSONPrintsNoTotal(activeStore storage.DoltStorage) bool {
+	return !jsonEnvelopeEnabled() && storeIsRemoteBackend(activeStore)
+}
+
+// runReadyJSONWithoutTotal lists one row past the limit, which says whether
+// the limit hid anything: all the hint needs. A cap at or below the limit
+// would count that extra row against it, so such a listing keeps the counted
+// path and its refusal exactly as before.
+func runReadyJSONWithoutTotal(ctx context.Context, activeStore storage.DoltStorage, filter types.WorkFilter) error {
+	limit := filter.Limit
+	var results []*types.IssueWithCounts
+	var total int
+	var err error
+	if limit > 0 && filter.MaxRows > 0 && filter.MaxRows <= limit {
+		results, total, err = activeStore.GetReadyWorkWithCountsAndTotal(ctx, filter)
+	} else {
+		if limit > 0 {
+			filter.Limit = limit + 1
+		}
+		results, err = activeStore.GetReadyWorkWithCounts(ctx, filter)
+		total = len(results)
+	}
+	if err != nil {
+		if capErr := handleMaxRowsError(err); capErr != nil {
+			return capErr
+		}
+		return HandleErrorRespectJSON("%v", err)
+	}
+	truncated := limit > 0 && len(results) >= limit && total > limit
+	if len(results) > limit && limit > 0 {
+		results = results[:limit]
+	}
+	if results == nil {
+		results = []*types.IssueWithCounts{}
+	}
+	if err := outputJSON(results); err != nil {
+		return err
+	}
+	if truncated {
+		fmt.Fprintf(os.Stderr, "%s Use --limit 0 for all, or --limit N to raise the cap.\n", readyHiddenHint(len(results)))
+	}
+	return nil
+}
+
+// readyHiddenHint is the truncation hint for a page whose total is unknown:
+// how many rows are shown, and that the limit hid more.
+func readyHiddenHint(shown int) string {
+	noun := "issues"
+	if shown == 1 {
+		noun = "issue"
+	}
+	return fmt.Sprintf("Showing %d ready %s; more matched but were hidden by --limit.", shown, noun)
+}
+
 // readyTotal sizes the whole ready set for the request `bd ready` just listed
 // a page of, through the store's own ReadyCounter accessor.
 //
-// BOTH OUTPUT MODES CALL IT and only when the page came back full, which is
+// THE TEXT OUTPUT CALLS IT, and only when the page came back full, which is
 // the one situation where the answer can differ from what is already on
-// screen. The role has no --max-rows field to honor and needs none: the cap
-// bounds a page this machine materializes, and a count materializes no rows.
+// screen. The --json listing does not: it takes its total in-band from
+// GetReadyWorkWithCountsAndTotal, in the page's own transaction.
+//
+// The role has no --max-rows field to honor and needs none: the cap bounds a
+// page this machine materializes, and a count materializes no rows.
 //
 // A failed count is not a failed command — the page is already correct; all
 // that is lost is the "of N" beside it.
@@ -486,19 +655,16 @@ func runReadyExplain(_ *cobra.Command) error {
 		debug.Logf("warning: failed to detect cycles: %v", err)
 	}
 
-	// Collect all blocker IDs to batch-fetch blocker details
-	allBlockerIDs := make(map[string]bool)
-	for _, bi := range blockedIssues {
-		for _, blockerID := range bi.BlockedBy {
-			allBlockerIDs[blockerID] = true
-		}
-	}
-	blockerIDList := make([]string, 0, len(allBlockerIDs))
-	for id := range allBlockerIDs {
-		blockerIDList = append(blockerIDList, id)
-	}
+	// Collect all blocker IDs to batch-fetch blocker details: the blockers
+	// of blocked issues, plus the blocking-dependency targets of the ready
+	// issues, whose status decides whether --explain reports each as
+	// resolved, pinned or open.
+	blockerIDList := explainBlockerIDs(blockedIssues, readyIssues, allDeps)
 
 	// Build ready items with explanations
+	// TODO(batchgetter): unbounded id list; see issueops.BatchGetter's doc and
+	// the importIssueLookup TODO in import_shared.go for why this is not yet
+	// routed through the role.
 	blockerIssues, err := activeStore.GetIssuesByIDs(ctx, blockerIDList)
 	if err != nil {
 		debug.Logf("warning: failed to get blocker issues: %v", err)
@@ -525,9 +691,7 @@ func runReadyExplain(_ *cobra.Command) error {
 				ui.RenderPriority(item.Priority),
 				item.Title)
 			fmt.Printf("    Reason: %s\n", item.Reason)
-			if len(item.ResolvedBlockers) > 0 {
-				fmt.Printf("    Resolved blockers: %s\n", strings.Join(item.ResolvedBlockers, ", "))
-			}
+			printReadyItemDependencies(item)
 			if item.DependentCount > 0 {
 				fmt.Printf("    Unblocks: %d issue(s)\n", item.DependentCount)
 			}
@@ -574,37 +738,32 @@ func runReadyExplain(_ *cobra.Command) error {
 	return nil
 }
 
-func runMoleculeReady(_ *cobra.Command, molIDArg string) error {
-	ctx := rootCtx
-
-	if store == nil {
-		return HandleErrorRespectJSON("no database connection")
-	}
-
-	moleculeID, err := utils.ResolvePartialID(ctx, store, molIDArg)
+// runMoleculeReady is `bd ready --mol` on every route. The molecule's nodes,
+// their readiness, the ready list and parallel groups are the library's one
+// derivation (issueops.ViewMolecule, shared with `mol current`); what is here
+// is presentation.
+func runMoleculeReady(ctx context.Context, s storage.DoltStorage, resolve func(context.Context, string) (string, error), molIDArg string) error {
+	moleculeID, err := resolve(ctx, molIDArg)
 	if err != nil {
-		return HandleErrorRespectJSON("molecule '%s' not found", molIDArg)
+		return moleculeNotResolved(molIDArg, err)
 	}
-
-	subgraph, err := loadTemplateSubgraph(ctx, store, moleculeID)
+	roles, err := currentMoleculeRoles(s)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	view, err := issueops.ViewMolecule(ctx, roles.molecule, moleculeID)
 	if err != nil {
 		return HandleErrorRespectJSON("loading molecule: %v", err)
 	}
-
-	// Get parallel analysis to find ready steps
-	analysis := analyzeMoleculeParallel(subgraph)
-
-	// Collect ready steps
+	subgraph, analysis := view.Graph, view.Analysis
 	var readySteps []*MoleculeReadyStep
-	for _, issue := range subgraph.Issues {
+	for _, issue := range view.Ready {
 		info := analysis.Steps[issue.ID]
-		if info != nil && info.IsReady {
-			readySteps = append(readySteps, &MoleculeReadyStep{
-				Issue:         issue,
-				ParallelInfo:  info,
-				ParallelGroup: info.ParallelGroup,
-			})
-		}
+		readySteps = append(readySteps, &MoleculeReadyStep{
+			Issue:         issue,
+			ParallelInfo:  info,
+			ParallelGroup: info.ParallelGroup,
+		})
 	}
 
 	if jsonOutput {
@@ -710,12 +869,14 @@ func init() {
 	readyCmd.Flags().String("mol-type", "", "Filter by molecule type: swarm, patrol, or work")
 	readyCmd.Flags().Bool("pretty", true, "Display issues in a tree format with status/priority symbols")
 	readyCmd.Flags().Bool("plain", false, "Display issues as a plain numbered list")
+	readyCmd.Flags().Bool("flat", false, "Alias for --plain, spelled the way bd list spells it")
 	readyCmd.Flags().Bool("include-deferred", false, "Include issues with future defer_until timestamps")
 	readyCmd.Flags().Bool("include-ephemeral", false, "Include ephemeral issues (wisps) in results")
 	readyCmd.Flags().Bool("gated", false, "Find molecules ready for gate-resume dispatch")
 	readyCmd.Flags().StringSlice("exclude-type", nil, "Exclude issue types from results (comma-separated or repeatable, e.g., --exclude-type=convoy,epic)")
 	readyCmd.Flags().Bool("explain", false, "Show dependency-aware reasoning for why issues are ready or blocked")
 	readyCmd.Flags().Bool("claim", false, "Atomically claim the first ready issue matching the filters")
+	addLeaseTTLFlag(readyCmd, claimLeaseTTLUsage)
 	// Projection toggle, the same one `bd list --brief` sets. Refused with
 	// --claim, which returns one whole row by contract; see gatherReadyInput.
 	readyCmd.Flags().Bool("brief", false,
@@ -731,5 +892,219 @@ func init() {
 	addMaxRowsFlag(readyCmd)
 	rootCmd.AddCommand(readyCmd)
 	blockedCmd.Flags().String("parent", "", "Filter to descendants of this bead/epic")
+	blockedCmd.Flags().StringSliceP("label", "l", []string{}, "Filter by labels (AND: must have ALL). Can combine with --label-any")
+	blockedCmd.Flags().StringSlice("label-any", []string{}, "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label")
+	blockedCmd.Flags().StringSlice("exclude-label", []string{}, "Exclude issues that have ANY of these labels")
+	blockedCmd.Flags().Bool("raw", false, "With --flags: the stored blocked column itself, without the external-dependency policy (an unsatisfied external: blocker does not set it)")
+	blockedCmd.Flags().Bool("flags", false, "Print the blocked flag for each id read from stdin (one per line) instead of the listing; with --json, [{\"id\",\"is_blocked\"}]")
 	rootCmd.AddCommand(blockedCmd)
+}
+
+// explainBlockerIDs collects, once each, the ids whose status --explain
+// needs: every blocker of a blocked issue, and the target of every blocking
+// dependency (blocks, conditional-blocks, waits-for) of a ready issue. The
+// ready targets matter because the ready query admits an issue whose blocking
+// targets are closed OR pinned, and only the target's status tells the
+// explanation which of the two it saw.
+func explainBlockerIDs(blockedIssues []*types.BlockedIssue, readyIssues []*types.Issue, allDeps map[string][]*types.Dependency) []string {
+	seen := make(map[string]bool)
+	var ids []string
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	for _, bi := range blockedIssues {
+		for _, blockerID := range bi.BlockedBy {
+			add(blockerID)
+		}
+	}
+	for _, issue := range readyIssues {
+		for _, dep := range allDeps[issue.ID] {
+			if dep.Type == types.DepBlocks || dep.Type == types.DepConditionalBlocks || dep.Type == types.DepWaitsFor {
+				add(dep.DependsOnID)
+			}
+		}
+	}
+	return ids
+}
+
+// printReadyItemDependencies prints the three dependency lines of a ready
+// item in --explain's text form, each only when non-empty.
+func printReadyItemDependencies(item types.ReadyItem) {
+	if len(item.ResolvedBlockers) > 0 {
+		fmt.Printf("    Resolved blockers: %s\n", strings.Join(item.ResolvedBlockers, ", "))
+	}
+	if len(item.PinnedDependencies) > 0 {
+		fmt.Printf("    Pinned dependencies (never block): %s\n", strings.Join(item.PinnedDependencies, ", "))
+	}
+	if len(item.OpenDependencies) > 0 {
+		fmt.Printf("    Open dependencies (not blocking): %s\n", strings.Join(item.OpenDependencies, ", "))
+	}
+}
+
+// readyEmptyStateReads are the two reads plain `bd ready`'s empty state makes,
+// from the route's own store: the direct route's storage.DoltStorage and the
+// proxied route's issue use case both provide them.
+type readyEmptyStateReads interface {
+	GetStatistics(ctx context.Context) (*types.Statistics, error)
+	GetBlockedIssues(ctx context.Context, filter types.WorkFilter) ([]*types.BlockedIssue, error)
+}
+
+// printReadyEmptyState prints plain `bd ready`'s empty state for both
+// renderers, so the two texts cannot drift. It claims blocking dependencies
+// only when bd blocked lists an issue this listing would show but for its
+// blockers (readyEmptyStateVerdict): open issues are also missing from ready
+// when they are in progress, deferred or filtered out, or when a stale
+// is_blocked flag hides them (GH#3268). It says nothing is blocked only when
+// that listing proves it, and a read that fails proves nothing either way.
+//
+// A page that --offset starts past the last ready issue (the proxied route;
+// the direct one refuses --offset) is empty whatever the ready set holds: the
+// issues before the offset may be ready work, so it says only that and reads
+// nothing.
+func printReadyEmptyState(ctx context.Context, in readyInput, reads readyEmptyStateReads) {
+	if in.filter.Offset > 0 {
+		fmt.Printf("\n%s No ready work at offset %d\n\n", ui.RenderWarn("✨"), in.filter.Offset)
+		fmt.Println("  The offset is past the last ready issue. Run 'bd ready' without --offset")
+		fmt.Println("  to list from the start.")
+		fmt.Println()
+		return
+	}
+	if stats, err := reads.GetStatistics(ctx); err == nil && stats.OpenIssues == 0 && stats.InProgressIssues == 0 {
+		fmt.Printf("\n%s No open issues\n\n", ui.RenderPass("✨"))
+		return
+	}
+	verdict := readyEmptyUnknown
+	if blocked, err := reads.GetBlockedIssues(ctx, storageissueops.BlockedFilter(readyBlockedRequest(in))); err == nil {
+		verdict = readyEmptyStateVerdict(in.filter, blocked, time.Now())
+	}
+	switch verdict {
+	case readyEmptyBlocked:
+		fmt.Printf("\n%s No ready work found (all issues have blocking dependencies)\n\n",
+			ui.RenderWarn("✨"))
+		return
+	case readyEmptyNoneBlocked:
+		fmt.Printf("\n%s No ready work found\n\n", ui.RenderWarn("✨"))
+		fmt.Println("  Nothing bd ready would list is blocked by an open dependency. Check")
+		fmt.Println("  'bd list' for in-progress, deferred or filtered-out issues, and 'bd doctor'")
+		fmt.Println("  for a stale blocked flag (repair: 'bd recompute-blocked').")
+	default:
+		fmt.Printf("\n%s No ready work found\n\n", ui.RenderWarn("✨"))
+		fmt.Println("  Check 'bd blocked' for blocked issues, 'bd list' for in-progress, deferred")
+		fmt.Println("  or filtered-out issues, and 'bd doctor' for a stale blocked flag (repair:")
+		fmt.Println("  'bd recompute-blocked').")
+	}
+	fmt.Println()
+}
+
+// readyBlockedRequest is bd blocked's request for the plain listing's scope:
+// the parent and the label sets, which are all bd blocked takes, read off the
+// request the way ReadyClaimer and ReadyCounter get them (readyRoleRequest).
+// Like every blocked request it carries no page, which matters here: a page
+// or a row cap could cut the one blocked issue the listing would show.
+func readyBlockedRequest(in readyInput) issueops.BlockedRequest {
+	req := readyRoleRequest(in)
+	return issueops.BlockedRequest{
+		ParentID:      req.ParentID,
+		Labels:        req.Labels,
+		LabelsAny:     req.LabelsAny,
+		ExcludeLabels: req.ExcludeLabels,
+	}
+}
+
+// readyEmptyVerdict is what an empty plain `bd ready` can truthfully say about
+// blocking dependencies.
+type readyEmptyVerdict int
+
+const (
+	// readyEmptyUnknown: nothing, either way.
+	readyEmptyUnknown readyEmptyVerdict = iota
+	// readyEmptyBlocked: bd blocked lists an issue the listing would show
+	// but for its blockers.
+	readyEmptyBlocked
+	// readyEmptyNoneBlocked: bd blocked lists nothing the listing could show.
+	readyEmptyNoneBlocked
+)
+
+// readyEmptyStateVerdict judges blocked, bd blocked's listing for the plain
+// listing's scope (readyBlockedRequest), against the listing's filter f. Only
+// an issue the listing would show but for its blockers counts: a blocked issue
+// that is in progress, deferred, ephemeral, of an excluded type or another
+// assignee's is no reason for this listing to be empty. bd blocked applies the
+// label sets exactly as the listing does, but its --parent is one hop plus the
+// dotted ids under the parent where ready's is transitive, so under --parent an
+// empty answer proves nothing. A blocked child of a deferred parent,
+// which the listing leaves out, still counts: the issue alone cannot tell.
+func readyEmptyStateVerdict(f types.WorkFilter, blocked []*types.BlockedIssue, now time.Time) readyEmptyVerdict {
+	verdict := readyEmptyNoneBlocked
+	if f.ParentID != nil {
+		verdict = readyEmptyUnknown
+	}
+	for _, b := range blocked {
+		switch {
+		case b == nil, readyListingDrops(f, &b.Issue, now):
+		case readyListingUndecided(f, &b.Issue):
+			verdict = readyEmptyUnknown
+		default:
+			return readyEmptyBlocked
+		}
+	}
+	return verdict
+}
+
+// readyListingDrops reports whether the plain listing whose filter is f leaves
+// issue out whatever its blockers, from the issue's own fields: the per-row
+// predicates sqlbuild.BuildReadyWorkWhere renders, less the blocked one. The
+// label sets and --parent are the blocked listing's own scope.
+func readyListingDrops(f types.WorkFilter, issue *types.Issue, now time.Time) bool {
+	return readyStatusDrops(f, issue.Status) || issue.Pinned ||
+		(!f.IncludeEphemeral && issue.Ephemeral) ||
+		(!f.IncludeDeferred && issue.DeferUntil != nil && issue.DeferUntil.After(now)) ||
+		readyTypeDrops(f, issue.IssueType) || readyAssigneeDrops(f, issue.Assignee) ||
+		(f.Priority != nil && issue.Priority != *f.Priority)
+}
+
+// readyStatusDrops is the listing's status predicate. The open pin also admits
+// custom statuses of the active category, which the issue does not carry, so
+// it never drops a custom status (readyListingUndecided).
+func readyStatusDrops(f types.WorkFilter, status types.Status) bool {
+	switch {
+	case f.Status == types.StatusOpen:
+		return status != types.StatusOpen && status.IsValid()
+	case f.Status != "":
+		return status != f.Status
+	case len(f.Statuses) > 0:
+		return !slices.Contains(f.Statuses, status)
+	default:
+		return status != types.StatusOpen && status != types.StatusInProgress
+	}
+}
+
+// readyTypeDrops is the listing's issue-type predicate.
+func readyTypeDrops(f types.WorkFilter, issueType types.IssueType) bool {
+	if f.Type != "" {
+		return string(issueType) != f.Type
+	}
+	return slices.Contains(sqlbuild.ReadyWorkExcludeTypes(f.ExcludeTypes), issueType)
+}
+
+// readyAssigneeDrops is the listing's assignee predicate.
+func readyAssigneeDrops(f types.WorkFilter, assignee string) bool {
+	if f.Unassigned {
+		return assignee != ""
+	}
+	return f.Assignee != nil && assignee != *f.Assignee
+}
+
+// readyListingUndecided reports whether the listing whose filter is f may leave
+// issue out for a reason its own fields do not carry: a label pattern or
+// regex, a metadata or molecule-type filter, or a custom status under the open
+// pin, whose category the issue does not carry.
+func readyListingUndecided(f types.WorkFilter, issue *types.Issue) bool {
+	return f.LabelPattern != "" || f.LabelRegex != "" || f.HasMetadataKey != "" ||
+		len(f.MetadataFields) > 0 || f.MolType != nil ||
+		(f.Status == types.StatusOpen && !issue.Status.IsValid())
 }

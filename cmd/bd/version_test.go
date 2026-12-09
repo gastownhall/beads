@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
 func TestVersionCommand(t *testing.T) {
@@ -51,7 +53,7 @@ func TestVersionCommand(t *testing.T) {
 			t.Fatalf("Failed to create pipe: %v", err)
 		}
 		os.Stdout = w
-		jsonOutput = true
+		pinJSONOutput(t, true)
 
 		// Run version command
 		if err := versionCmd.RunE(versionCmd, []string{}); err != nil {
@@ -81,10 +83,22 @@ func TestVersionCommand(t *testing.T) {
 		if _, ok := result["cgo"]; ok {
 			t.Error("cgo field should no longer be present in version output")
 		}
+		// The binary's own migration numbers, read from the embedded
+		// migration files with no store open.
+		for key, want := range map[string]int{
+			"latest_schema_migration":         schema.LatestVersion(),
+			"latest_ignored_schema_migration": schema.LatestIgnoredVersion(),
+		} {
+			if want <= 0 {
+				t.Fatalf("the schema package reports %d for %s; this binary embeds migrations in both series", want, key)
+			}
+			got, ok := result[key].(float64)
+			if !ok || int(got) != want {
+				t.Errorf("%s = %#v, want the number %d", key, result[key], want)
+			}
+		}
 	})
 
-	// Restore default
-	jsonOutput = false
 }
 
 func TestResolveCommitHash(t *testing.T) {
@@ -158,7 +172,7 @@ func TestVersionOutputWithCommitAndBranch(t *testing.T) {
 			t.Fatalf("Failed to create pipe: %v", err)
 		}
 		os.Stdout = w
-		jsonOutput = false
+		pinJSONOutput(t, false)
 
 		if err := versionCmd.RunE(versionCmd, []string{}); err != nil {
 			t.Fatalf("versionCmd.RunE: %v", err)
@@ -187,7 +201,7 @@ func TestVersionOutputWithCommitAndBranch(t *testing.T) {
 			t.Fatalf("Failed to create pipe: %v", err)
 		}
 		os.Stdout = w
-		jsonOutput = true
+		pinJSONOutput(t, true)
 
 		if err := versionCmd.RunE(versionCmd, []string{}); err != nil {
 			t.Fatalf("versionCmd.RunE: %v", err)

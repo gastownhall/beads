@@ -5,14 +5,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -37,7 +40,7 @@ func addDependencyEdgesDirect(ctx context.Context, st storage.DoltStorage, edges
 		return err
 	}
 	_, err = editor.AddDependencies(ctx, issueops.AddDependenciesRequest{
-		Actor:                 actor,
+		Actor:                 currentActor(),
 		Edges:                 edges,
 		SkipPerEdgeCycleCheck: skipPerEdgeCycleCheck,
 	})
@@ -107,39 +110,148 @@ func resolveIDForMutation(ctx context.Context, localStore storage.DoltStorage, i
 	return result.ResolvedID, s, func() { result.Close() }, nil
 }
 
-// isChildOf returns true if childID is a hierarchical child of parentID.
-// For example, "bd-abc.1" is a child of "bd-abc", and "bd-abc.1.2" is a child of "bd-abc.1".
-func isChildOf(childID, parentID string) bool {
-	_, isAncestor := hierarchicalParentRelation(childID, parentID)
-	return isAncestor
+// refuseMalformedDepTarget refuses a dep add target that contains ":" but is
+// not an "external:" ref. This is the half of the target decision that needs no
+// ID resolution, so it is the half every dep add surface can share — including
+// the proxied-server paths, which deliberately resolve nothing and so cannot
+// call resolveUnresolvedDepTarget. A colon-free target is not this helper's
+// business and returns nil; the caller still owns the resolve/cross-prefix
+// decision. Refusing here rather than per-surface is what keeps `bd dep add`
+// from being mode-dependently correct (be-gmdx5 survived in proxied mode and on
+// --file until every site routed through this). The five sites are: the
+// positional and --file direct routes (both via resolveUnresolvedDepTarget),
+// their two proxied twins, and runDepBlocksProxiedServer — the `bd dep <a>
+// --blocks <b>` alias the dep help documents as equivalent to dep add, which
+// passes the blocker as the target and so inverts the operands.
+//
+// The refused shape is be-gmdx5 itself: a "type:id" positional arg (e.g.
+// "discovered-from:ga-x", the spec syntax `bd create --deps` accepts) was read
+// as a foreign-store ID, because ExtractPrefix stops at the first "-" and so
+// returns "discovered-". The type keyword was silently dropped (the edge
+// defaulted to blocks) and the whole string was stored as a bogus external ref.
+// No bd ID contains ":", and callers take the only legal ":" shape
+// ("external:") first, so anything reaching here is malformed regardless of
+// prefix.
+//
+// Two details in the message:
+//
+//   - The `bd create --deps` diagnosis is only asserted when the token before
+//     the ":" is a type --type would actually accept. Otherwise an unrelated
+//     colon-bearing typo ("https://example.com/x") is told a confidently wrong
+//     cause and handed "--type https", which the next validation rejects.
+//   - The suggested command respects direction. parseDepSpec reverses the
+//     endpoints for the literal "blocks:" spelling only (create_deps.go sets
+//     SwapDirection for rawType == DepBlocks), so `--deps blocks:B` on A stores
+//     "B depends on A" and the equivalent dep add has to name B first. The
+//     "depends-on"/"blocked-by" aliases are compared before
+//     canonicalDependencyType and do not swap, so they keep the natural order.
+//     Getting this backwards would hand the user a reversed bd ready/bd blocked
+//     gate (Type.AffectsReadyWork), not just a cosmetically odd command.
+func refuseMalformedDepTarget(sourceID, dependsOnArg string) error {
+	idx := strings.Index(dependsOnArg, ":")
+	if idx < 0 {
+		return nil
+	}
+
+	// Trim both halves the way parseDepSpec does (create_deps.go), or the
+	// diagnosis this branch exists to give degrades on exactly the specs
+	// `bd create --deps` accepts: "blocks : bd-2" parses there, but read
+	// verbatim here the type is "blocks " — neither types.DepBlocks (so the
+	// direction swap is never considered) nor well-known (so the suggestion is
+	// suppressed), and the user is handed the generic refusal instead of the
+	// translation. The refusal itself is correct either way; only the message
+	// is at stake, and it must name a command that actually runs.
+	depType, target := strings.TrimSpace(dependsOnArg[:idx]), strings.TrimSpace(dependsOnArg[idx+1:])
+	if depType == "" || target == "" ||
+		validateDependencyType(canonicalDependencyType(types.DependencyType(depType))) != nil {
+		return fmt.Errorf("invalid dependency target %q: not a bd ID and not a well-formed external:<project>:<capability> reference", dependsOnArg)
+	}
+
+	first, second := sourceID, target
+	if types.DependencyType(depType) == types.DepBlocks {
+		first, second = target, sourceID
+	}
+	// On the direct route the source is the store's ID a partial argument
+	// resolved to, so each ID goes into the bd dep add command as one shell
+	// word, or as a placeholder named escaped after it (remedy.CommandArg).
+	firstArg, firstNote := remedy.CommandArg(runtime.GOOS, first, "<issue-id>")
+	secondArg, secondNote := remedy.CommandArg(runtime.GOOS, second, "<target-id>")
+	// depType passed validateDependencyType, so it is a well-known type
+	// spelling and prints bare; it goes through the same printer so the
+	// command holds no word that does not.
+	typeArg, typeNote := remedy.CommandArg(runtime.GOOS, depType, "<type>")
+	return fmt.Errorf("invalid dependency target %q: that is `bd create --deps` <type>:<id> syntax, not a target ID; use: bd dep add %s %s --type %s%s%s%s",
+		dependsOnArg, firstArg, secondArg, typeArg, firstNote, secondNote, typeNote)
 }
 
-func hierarchicalParentRelation(childID, targetID string) (immediateParent string, isAncestor bool) {
-	// A child ID has the format "parentID.N" or "parentID.N.M" etc.
-	// Use ParseHierarchicalID to get the actual parent
-	_, actualParentID, depth := types.ParseHierarchicalID(childID)
-	if depth == 0 {
-		return "", false // Not a hierarchical ID
+// resolveUnresolvedDepTarget decides what to do when a dep add target could
+// not be resolved locally or via cross-store routing (resolveIDWithRouting's
+// error). Three outcomes, in order:
+//
+//  1. An "external:" ref is validated and passed through, as before.
+//  2. Anything else containing ":" is refused by name, by
+//     refuseMalformedDepTarget — see there for the be-gmdx5 mechanism and the
+//     message's direction/type rules.
+//  3. A bare, differently-prefixed target is passed through unchanged. This is
+//     NOT malformed: issueops.IsExternalDepTarget defines a target "whose id
+//     prefix names ANOTHER REPOSITORY" as belonging in depends_on_external
+//     alongside "external:" refs, and calls that the single rule every backend
+//     classifies by (db.pickDepTargetColumn restates it). It is the multi-rig
+//     "add now, route later" shape — a gt- bead depending on a bd- bead whose
+//     rig is not in routes.jsonl yet — and dep remove (the ExtractPrefix
+//     fallback further down this file) still addresses such an edge. Refusing
+//     it here would make dep add reject an edge the store holds and dep remove
+//     can still delete. It is accepted unverified: miss is resolveErr, the
+//     lookup that did not find the target, so once the edge is stored the
+//     caller warns (warnUnresolvedDepTarget) rather than letting a typo pass
+//     as silently as a resolved target (GH#6556), and the warning can tell a
+//     target that is missing from one whose lookup failed. A route into a
+//     rig bd cannot open leaves no miss (depTargetLookupMiss).
+//
+// A same-prefix target that resolves nowhere is still an error, unchanged.
+// miss is nil on every outcome but 3.
+//
+// The helper prints nothing: it runs before the write, and a later refusal,
+// write error or --file rollback would leave a warning about an edge that was
+// never stored.
+func resolveUnresolvedDepTarget(sourceID, dependsOnArg string, resolveErr error) (toID string, miss error, err error) {
+	if IsExternalRef(dependsOnArg) {
+		if err := validateExternalRef(dependsOnArg); err != nil {
+			return "", nil, err
+		}
+		return dependsOnArg, nil, nil
 	}
-	// Check if the immediate parent matches
-	if actualParentID == targetID {
-		return actualParentID, true
+
+	if err := refuseMalformedDepTarget(sourceID, dependsOnArg); err != nil {
+		return "", nil, err
 	}
-	// Also check if targetID is an ancestor (e.g., "bd-abc" is an ancestor of "bd-abc.1.2")
-	return actualParentID, strings.HasPrefix(childID, targetID+".")
+
+	srcPrefix := types.ExtractPrefix(sourceID)
+	tgtPrefix := types.ExtractPrefix(dependsOnArg)
+	if srcPrefix != "" && tgtPrefix != "" && srcPrefix != tgtPrefix {
+		return dependsOnArg, depTargetLookupMiss(resolveErr), nil
+	}
+
+	return "", nil, fmt.Errorf("resolving dependency ID %s: %v", dependsOnArg, resolveErr)
 }
 
-// isDisallowedHierarchicalDependency reports whether an explicit dependency
-// conflicts with hierarchy encoded in a dotted issue ID. The one allowed match
-// is a parent-child edge to the immediate dotted-ID parent; blocking and other
-// edge types to any parent/ancestor, plus parent-child edges to higher ancestors,
-// remain rejected.
-func isDisallowedHierarchicalDependency(fromID, toID string, depType types.DependencyType) bool {
-	immediateParent, isAncestor := hierarchicalParentRelation(fromID, toID)
-	if !isAncestor {
-		return false
+// depTargetLookupMiss is the miss both dep add routes keep for a cross-prefix
+// target their lookup did not find: the lookup error itself, which
+// unresolvedDepTargetWarning prints, or nil when bd could not look the target
+// up at all. A route into a rig in proxied-server mode is that case: bd will
+// not open a proxied-server workspace as a direct store
+// (errProxiedStoreUnrouted), and a routed read has no other way into one yet
+// (#5861, docs/workflows/gates.md). The refusal says nothing about the target,
+// and in an all-proxied town it answers for every cross-rig edge, so reporting
+// it would print a typo notice, with a bd dep remove that deletes the edge,
+// for every valid one. A typo into such a rig is stored without a notice, as
+// it was before GH#6556.
+func depTargetLookupMiss(lookupErr error) error {
+	var capErr *ProxyCapabilityError
+	if errors.As(lookupErr, &capErr) && capErr.Code == "proxy.store.unrouted" {
+		return nil
 	}
-	return depType != types.DepParentChild || toID != immediateParent
+	return lookupErr
 }
 
 var depCmd = &cobra.Command{
@@ -206,10 +318,6 @@ Examples:
 			}
 			defer toCleanup()
 
-			if isDisallowedHierarchicalDependency(fromID, toID, types.DepBlocks) {
-				return HandleErrorRespectJSON("cannot add dependency: %s is already a child of %s. Children inherit dependency on parent completion via hierarchy. Adding an explicit dependency would create a deadlock", fromID, toID)
-			}
-
 			opsCtx, err := issueOpsContext(ctx)
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
@@ -224,7 +332,7 @@ Examples:
 				warnIfCyclesExist(fromStore)
 			}
 
-			if err := commitPendingIfEmbedded(ctx, fromStore, actor, doltAutoCommitParams{
+			if err := commitPendingIfEmbedded(ctx, fromStore, currentActor(), doltAutoCommitParams{
 				Command:  "dep add",
 				IssueIDs: []string{fromID, toID},
 			}); err != nil {
@@ -275,12 +383,17 @@ External references are stored as-is and resolved at query time using
 the external_projects config. They block the issue until the capability
 is "shipped" in the target project.
 
+With no -t/--type the edge is created as type=blocks, which excludes the
+dependent from bd ready. When stderr is an interactive terminal, an advisory
+note says so once per command; it is silent for scripted and agent callers
+(non-TTY stderr) and can be turned off with --quiet or BD_NO_DEP_TYPE_WARNING=1.
+
 Examples:
   bd dep add bd-42 bd-41                              # Positional args
   bd dep add bd-42 --blocked-by bd-41                 # Flag syntax (same effect)
   bd dep add bd-42 --depends-on bd-41                 # Alias (same effect)
   bd dep add gt-xyz external:beads:mol-run-assignee   # Cross-project dependency
-  bd dep add bd-42 bd-41 --no-cycle-check             # Skip cycle check (bulk wiring)
+  bd dep add bd-42 bd-41 --no-cycle-check             # Skip the post-add cycle warning
   bd dep add --file deps.jsonl                        # Bulk JSONL: {"from":"bd-42","to":"bd-41"}`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		file, _ := cmd.Flags().GetString("file")
@@ -355,6 +468,7 @@ Examples:
 		ctx := rootCtx
 
 		var fromID, toID string
+		var toMiss error
 
 		isExternalRef := strings.HasPrefix(dependsOnArg, "external:")
 
@@ -377,12 +491,9 @@ Examples:
 			var toCleanup func()
 			toID, _, toCleanup, err = resolveIDWithRouting(ctx, store, dependsOnArg)
 			if err != nil {
-				srcPrefix := types.ExtractPrefix(fromID)
-				tgtPrefix := types.ExtractPrefix(dependsOnArg)
-				if srcPrefix != "" && tgtPrefix != "" && srcPrefix != tgtPrefix {
-					toID = dependsOnArg
-				} else {
-					return HandleErrorRespectJSON("resolving dependency ID %s: %v", dependsOnArg, err)
+				toID, toMiss, err = resolveUnresolvedDepTarget(fromID, dependsOnArg, err)
+				if err != nil {
+					return HandleErrorRespectJSON("%v", err)
 				}
 			} else {
 				defer toCleanup()
@@ -390,9 +501,8 @@ Examples:
 		}
 
 		dt := canonicalDependencyType(types.DependencyType(depType))
-		if isDisallowedHierarchicalDependency(fromID, toID, dt) {
-			return HandleErrorRespectJSON("cannot add dependency: %s is already a child of %s. Children inherit dependency on parent completion via hierarchy. Adding an explicit dependency would create a deadlock", fromID, toID)
-		}
+		// The dotted-id hierarchy refusal is the role's
+		// (issueops.CheckDottedChildDependency), raised by AddDependencies below.
 
 		if err := validateDependencyType(dt); err != nil {
 			return HandleErrorRespectJSON("%v", err)
@@ -401,6 +511,15 @@ Examples:
 		opsCtx, err := issueOpsContext(ctx)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
+		}
+		// The confirmation line names both issues by title. Adding an edge
+		// changes neither title, so read them now, while the resolution's
+		// reads above are still fresh: over http those two lookups are then
+		// answered without a round trip, where after the write they would be
+		// two more (bts-xpw.3.14.6).
+		var fromTitle, toTitle string
+		if !jsonOutput {
+			fromTitle, toTitle = lookupTitle(fromID), lookupTitle(toID)
 		}
 		edge := issueops.DependencyEdge{IssueID: fromID, DependsOnID: toID, Type: dt}
 		if err := addDependencyEdgesDirect(opsCtx, fromStore, []issueops.DependencyEdge{edge}, false); err != nil {
@@ -412,11 +531,17 @@ Examples:
 			warnIfCyclesExist(fromStore)
 		}
 
-		if err := commitPendingIfEmbedded(ctx, fromStore, actor, doltAutoCommitParams{
+		if err := commitPendingIfEmbedded(ctx, fromStore, currentActor(), doltAutoCommitParams{
 			Command:  "dep add",
 			IssueIDs: []string{fromID, toID},
 		}); err != nil {
 			return HandleErrorRespectJSON("failed to commit: %v", err)
+		}
+
+		explicit := cmd.Flags().Changed("type") || cmd.Flags().Changed("blocked-by") || cmd.Flags().Changed("depends-on")
+		warnImplicitBlocksDefault(dt, explicit)
+		if toMiss != nil {
+			warnUnresolvedDepTarget("", fromID, toID, toMiss)
 		}
 
 		if jsonOutput {
@@ -429,9 +554,112 @@ Examples:
 		}
 
 		fmt.Printf("%s Added dependency: %s %s %s (%s)\n",
-			ui.RenderPass("✓"), formatFeedbackIDParen(fromID, lookupTitle(fromID)), depRelationFor(dt).phrase, formatFeedbackIDParen(toID, lookupTitle(toID)), dt)
+			ui.RenderPass("✓"), formatFeedbackIDParen(fromID, fromTitle), depRelationFor(dt).phrase, formatFeedbackIDParen(toID, toTitle), dt)
 		return nil
 	},
+}
+
+// warnImplicitBlocksDefault is the D1 guard: when a dep add edge is created
+// with the implicit type=blocks default it warns on stderr. A silent blocks
+// edge drops the dependent from bd ready, which is not what an operator
+// usually means when wiring a structural parent/child link. An explicit
+// choice never warns: -t (including an explicit -t blocks), and the
+// --blocked-by/--depends-on aliases, whose names already express the
+// blocking relationship. Non-blocks defaults do not warn either.
+//
+// The warning is advisory and fires on the documented-default majority path,
+// so it is scoped to an interactive operator: it is emitted only when stderr
+// is a TTY, and it honors the global --quiet flag and BD_NO_DEP_TYPE_WARNING.
+// Scripted and agent callers — whose stderr is a pipe or a log file — never
+// see it, so it cannot train them to ignore stderr.
+func warnImplicitBlocksDefault(dt types.DependencyType, explicit bool) {
+	if !shouldWarnImplicitBlocksDefault(dt, explicit, quietFlag, os.Getenv("BD_NO_DEP_TYPE_WARNING"), ui.IsStderrTerminal()) {
+		return
+	}
+	emitImplicitBlocksDefaultWarning()
+}
+
+// shouldWarnImplicitBlocksDefault is the testable predicate behind
+// warnImplicitBlocksDefault. It takes the quiet flag, the suppression env
+// value and the stderr TTY result as parameters so tests can cover every
+// combination without a real terminal — the same shape as
+// ui.shouldUseHyperlinks.
+func shouldWarnImplicitBlocksDefault(dt types.DependencyType, explicit, quiet bool, noWarnEnv string, stderrIsTerminal bool) bool {
+	if explicit || dt != types.DepBlocks {
+		return false
+	}
+	// --quiet is documented as "Suppress non-essential output (errors only)",
+	// and the other non-error stderr notices in this package (tips.go,
+	// metrics.go, routing_read.go) respect it the same way.
+	if quiet {
+		return false
+	}
+	// Explicit opt-out for operators who have internalized the default,
+	// following the BD_NO_EMOJI / BD_NO_COLOR precedent.
+	if noWarnEnv != "" {
+		return false
+	}
+	return stderrIsTerminal
+}
+
+// emitImplicitBlocksDefaultWarning writes the D1 warning. Split from the gate
+// so the message text can be asserted under a captured (non-TTY) stderr.
+func emitImplicitBlocksDefaultWarning() {
+	fmt.Fprintf(os.Stderr, "warning: no -t/--type given; edge created as type=blocks — the dependent is excluded from bd ready until the edge resolves. Use -t parent-child for structural parent/child linkage (silence with --quiet or BD_NO_DEP_TYPE_WARNING=1)\n") //nolint:gosec // G705: stderr, not a browser context
+}
+
+// unresolvedDepTargetWarning is the notice for an edge stored with a target
+// nothing found: resolveUnresolvedDepTarget's outcome 3 on the direct route,
+// proxiedDepTargetMiss on the proxied one. where is "" or "line N: " for
+// --file. miss is the lookup error that left the target unverified. A
+// not-found says the target was found neither in this database nor through
+// routing; any other error (a routes.jsonl or rig that cannot be read, an ID
+// ambiguous in the routed rig) is named as the reason the target could not be
+// verified, because reporting it as a miss would misstate the cause, the rule
+// isRoutingFailure keeps. A rig bd cannot open at all, one in proxied-server
+// mode, never gets here: depTargetLookupMiss leaves no miss for it. miss is
+// printed as one line (remedy.PrintedError):
+// it can repeat the typed target or a routed path, and a line break in either
+// must not forge the remedy line under it.
+//
+// The IDs are the stored ones, so the bd dep remove command deletes exactly
+// the stored row (exactDependencyTarget); the target is user-typed, so it is
+// printed as printedIssueID spells it and goes into the command as one shell
+// word, or as a placeholder named escaped after it (remedy.CommandArg).
+func unresolvedDepTargetWarning(where, sourceID, targetID string, miss error) string {
+	srcArg, srcNote := remedy.CommandArg(runtime.GOOS, sourceID, "<issue-id>")
+	tgtArg, tgtNote := remedy.CommandArg(runtime.GOOS, targetID, "<target-id>")
+	outcome := "was not found in this database or through routing"
+	if !isNotFoundErr(miss) {
+		outcome = fmt.Sprintf("could not be verified: %v", remedy.PrintedError(miss))
+	}
+	return fmt.Sprintf("warning: %sdependency target %s %s; the edge was stored unverified as a cross-repo reference\n"+
+		"If %s is a typo, remove the edge with: bd dep remove %s %s%s%s\n",
+		where, printedIssueID(targetID), outcome, printedIssueID(targetID), srcArg, tgtArg, srcNote, tgtNote)
+}
+
+// warnUnresolvedDepTarget writes unresolvedDepTargetWarning to stderr. It is
+// called only after the edge is stored. Unlike the D1 warning it is not
+// TTY-gated: it fires only on the unresolved minority path, and scripted and
+// agent callers are where such a typo most often comes from. It honors
+// --quiet, like the package's other non-error notices.
+func warnUnresolvedDepTarget(where, sourceID, targetID string, miss error) {
+	if quietFlag {
+		return
+	}
+	fmt.Fprint(os.Stderr, unresolvedDepTargetWarning(where, sourceID, targetID, miss)) //nolint:gosec // G705: stderr, not a browser context
+}
+
+// warnUnverifiedBulkDepEdges warns once per edge whose TargetMiss is set, in
+// input order: each notice names its own line and remove command. Both --file
+// routes call it only once their all-or-nothing batch is stored, so every
+// edge it names was written.
+func warnUnverifiedBulkDepEdges(edges []bulkDepEdge) {
+	for _, edge := range edges {
+		if edge.TargetMiss != nil {
+			warnUnresolvedDepTarget(fmt.Sprintf("line %d: ", edge.Line), edge.IssueID, edge.DependsOnID, edge.TargetMiss)
+		}
+	}
 }
 
 type bulkDepInput struct {
@@ -447,9 +675,20 @@ type bulkDepEdge struct {
 	IssueID     string
 	DependsOnID string
 	Type        types.DependencyType
-	Store       storage.DoltStorage
-	StoreKey    string
-	Cleanups    []func()
+	// Defaulted is true when the line carried no "type" and fell back to
+	// the command-line default (D1 guard: the implicit default is what the
+	// stderr warning targets; explicit per-line types are the user's choice).
+	Defaulted bool
+	Store     storage.DoltStorage
+	StoreKey  string
+	Cleanups  []func()
+
+	// TargetMiss is the lookup error behind a target stored without being
+	// found, a bare cross-prefix reference (resolveUnresolvedDepTarget's
+	// outcome 3, or proxiedDepTargetMiss after a proxied write), and nil for
+	// every other edge. warnUnverifiedBulkDepEdges warns about each edge that
+	// has one once the batch is stored.
+	TargetMiss error
 }
 
 func addBulkDependencies(cmd *cobra.Command, file string, defaultType string) error {
@@ -509,6 +748,18 @@ func addBulkDependencies(cmd *cobra.Command, file string, defaultType string) er
 	if !noCycleCheck {
 		warnIfCyclesExist(targetStore)
 	}
+
+	if !cmd.Flags().Changed("type") {
+		for _, edge := range resolved {
+			if edge.Defaulted && edge.Type == types.DepBlocks {
+				warnImplicitBlocksDefault(edge.Type, false)
+				break
+			}
+		}
+	}
+	// The batch is all-or-nothing, so reaching here means every edge was
+	// stored, the unverified ones included.
+	warnUnverifiedBulkDepEdges(resolved)
 
 	if jsonOutput {
 		out := make([]map[string]interface{}, 0, len(resolved))
@@ -572,7 +823,8 @@ func readBulkDepEdges(file string, defaultType string) ([]bulkDepEdge, error) {
 			to = strings.TrimSpace(in.DependsOnID)
 		}
 		depType := strings.TrimSpace(in.Type)
-		if depType == "" {
+		defaulted := depType == ""
+		if defaulted {
 			depType = defaultType
 		}
 
@@ -596,6 +848,7 @@ func readBulkDepEdges(file string, defaultType string) ([]bulkDepEdge, error) {
 			IssueID:     from,
 			DependsOnID: to,
 			Type:        dt,
+			Defaulted:   defaulted,
 		})
 	}
 	if err := scanner.Err(); err != nil {
@@ -636,12 +889,13 @@ func validateBulkDepEdges(ctx context.Context, edges []bulkDepEdge) ([]bulkDepEd
 		} else {
 			toID, _, toCleanup, err := resolveIDWithRouting(ctx, store, edge.DependsOnID)
 			if err != nil {
-				srcPrefix := types.ExtractPrefix(current.IssueID)
-				tgtPrefix := types.ExtractPrefix(edge.DependsOnID)
-				if srcPrefix != "" && tgtPrefix != "" && srcPrefix != tgtPrefix {
-					toID = edge.DependsOnID
-				} else {
-					errs = append(errs, fmt.Sprintf("line %d: resolving dependency ID %s: %v", edge.Line, edge.DependsOnID, err))
+				// Same decision as the single-edge add, through the same helper:
+				// --file used to carry its own copy of the cross-prefix ladder,
+				// which left the be-gmdx5 "type:id" shape accepted and stored
+				// here after the positional path started refusing it.
+				toID, current.TargetMiss, err = resolveUnresolvedDepTarget(current.IssueID, edge.DependsOnID, err)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("line %d: %v", edge.Line, err))
 					resolved = append(resolved, current)
 					continue
 				}
@@ -651,7 +905,9 @@ func validateBulkDepEdges(ctx context.Context, edges []bulkDepEdge) ([]bulkDepEd
 			current.DependsOnID = toID
 		}
 
-		if isDisallowedHierarchicalDependency(current.IssueID, current.DependsOnID, current.Type) {
+		// The role refuses this edge too; asking the library rule here only lets
+		// the bulk report name every offending line before anything is written.
+		if issueops.IsDottedChildDependency(current.IssueID, current.DependsOnID, current.Type) {
 			errs = append(errs, fmt.Sprintf("line %d: cannot add dependency: %s is already a child of %s", edge.Line, current.IssueID, current.DependsOnID))
 			resolved = append(resolved, current)
 			continue
@@ -702,7 +958,11 @@ type depListAnchor struct {
 // split batch is N role calls merged back into one answer, and the caller's
 // argument count picks the shape (see batchMode at the call site). `bd dep list
 // a b c --json` documents an array of dependency records, not of issues.
-func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter string) ([]issueops.AnchorEdges, error) {
+//
+// known carries the anchors readExactLocalDepListEdges already answered. They
+// are not asked again: the answer in hand came from the same role on the same
+// store, and a second read of the same ids would only double the round trips.
+func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter string, known map[string]issueops.AnchorEdges) ([]issueops.AnchorEdges, error) {
 	var depTypes []types.DependencyType
 	if typeFilter != "" {
 		depTypes = []types.DependencyType{types.DependencyType(typeFilter)}
@@ -713,14 +973,18 @@ func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter s
 	// for the other's ids would answer that every one of them is missing.
 	byStore := map[storage.DoltStorage][]string{}
 	var order []storage.DoltStorage
+	answered := make(map[string]issueops.AnchorEdges, len(anchors))
 	for _, anchor := range anchors {
+		if edges, ok := known[anchor.fullID]; ok {
+			answered[anchor.fullID] = edges
+			continue
+		}
 		if _, seen := byStore[anchor.store]; !seen {
 			order = append(order, anchor.store)
 		}
 		byStore[anchor.store] = append(byStore[anchor.store], anchor.fullID)
 	}
 
-	answered := make(map[string]issueops.AnchorEdges, len(anchors))
 	for _, st := range order {
 		reader, err := st.EdgeReader()
 		if err != nil {
@@ -745,6 +1009,99 @@ func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter s
 		out = append(out, answered[anchor.fullID])
 	}
 	return out, nil
+}
+
+// readExactLocalDepListEdges asks the local store about every argument in ONE
+// read and returns the answer for each argument that names a stored issue
+// exactly as typed.
+//
+// It exists because resolving a batch one argument at a time costs a search and
+// a full issue read per id: 5000 ids took 15 to 20 seconds against a Dolt
+// server where the proxied route, which resolves nothing, took under one. An
+// id that is present exactly as typed resolves to itself in the local store
+// (the first thing the per-argument resolver tries), so the role's own anchor
+// probe settles it, and the same read brings its edges back.
+//
+// Every argument it does not return still goes through the per-argument
+// resolver: a partial id, an id routed to another store, and an id that names
+// nothing all come back Missing here. Any failure returns nil for the same
+// reason — the per-argument path then decides and reports, as it did before.
+func readExactLocalDepListEdges(ctx context.Context, local storage.DoltStorage, args []string, typeFilter string) map[string]issueops.AnchorEdges {
+	if local == nil {
+		return nil
+	}
+	// The role rejects an empty id for the whole request, and the per-argument
+	// resolver is the one that refuses it with a message.
+	ids := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg != "" {
+			ids = append(ids, arg)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	reader, err := local.EdgeReader()
+	if err != nil || reader == nil {
+		return nil
+	}
+	request := issueops.EdgeReadRequest{IDs: ids}
+	if typeFilter != "" {
+		request.Types = []types.DependencyType{types.DependencyType(typeFilter)}
+	}
+	result, err := reader.ReadEdges(ctx, request)
+	if err != nil {
+		return nil
+	}
+	known := make(map[string]issueops.AnchorEdges, len(result.Anchors))
+	for _, anchor := range result.Anchors {
+		if !anchor.Missing {
+			known[anchor.ID] = anchor
+		}
+	}
+	return known
+}
+
+// resolveDepListAnchors turns the command's arguments into anchors, in argument
+// order. An argument in known is already settled as an exact local id and costs
+// no store call here; every other argument is resolved on its own, with partial
+// ids and routing.
+//
+// In batch mode an argument that does not resolve is reported on stderr and
+// skipped. Outside it the failure is the command's error.
+func resolveDepListAnchors(ctx context.Context, local storage.DoltStorage, args []string, batchMode bool, known map[string]issueops.AnchorEdges) ([]depListAnchor, error) {
+	var resolved []depListAnchor
+	for _, arg := range args {
+		if _, ok := known[arg]; ok {
+			resolved = append(resolved, depListAnchor{fullID: arg, store: local})
+			continue
+		}
+		routedResult, err := resolveAndGetIssueWithRouting(ctx, local, arg)
+		if err != nil {
+			if batchMode {
+				fmt.Fprintf(os.Stderr, "warning: resolving %s: %s (skipped)\n", arg, remedy.PrintedMessage(err))
+				continue
+			}
+			return resolved, HandleErrorRespectJSON("resolving %s: %v", arg, err)
+		}
+		if routedResult == nil || routedResult.Issue == nil {
+			if batchMode {
+				fmt.Fprintf(os.Stderr, "warning: no issue found: %s (skipped)\n", arg)
+				continue
+			}
+			return resolved, HandleErrorRespectJSON("no issue found: %s", arg)
+		}
+		depStore := local
+		if routedResult.Routed && routedResult.Store != nil {
+			depStore = routedResult.Store
+		}
+		resolved = append(resolved, depListAnchor{
+			fullID: routedResult.ResolvedID,
+			store:  depStore,
+			result: routedResult,
+		})
+	}
+	return resolved, nil
 }
 
 // printDepListEdges renders the role's per-anchor answer, and is shared by both
@@ -781,6 +1138,53 @@ func printDepListEdges(anchors []issueops.AnchorEdges) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+// warnDroppedDepEdges prints a stderr-only notice for every stored "down"
+// dependency edge of anchorID that shown (the Relations role's answer) left
+// out because its target has no row in this database — i.e. a cross-repo or
+// `external:` target (bd-mtla: `bd link` across databases reports success
+// and writes the row, but the single-id `bd dep list <id>` a caller runs
+// right after has no way to tell that from no dependency existing at all).
+//
+// It never writes to stdout, so the documented `bd dep list <id>` and
+// `--json` shapes for the common (fully-local) case are unchanged; a script
+// parsing stdout sees nothing new. A best-effort read: an error here is
+// swallowed rather than surfaced, since the command's actual answer was
+// already produced successfully by the Relations role above.
+func warnDroppedDepEdges(ctx context.Context, reader issueops.EdgeReader, anchorID, typeFilter string, shown []*issueops.RelatedIssue) {
+	var depTypes []types.DependencyType
+	if typeFilter != "" {
+		depTypes = []types.DependencyType{types.DependencyType(typeFilter)}
+	}
+	result, err := reader.ReadEdges(ctx, issueops.EdgeReadRequest{IDs: []string{anchorID}, Types: depTypes})
+	if err != nil || len(result.Anchors) != 1 {
+		return
+	}
+	known := make(map[string]struct{}, len(shown))
+	for _, iss := range shown {
+		known[iss.ID] = struct{}{}
+	}
+	var dropped []*types.Dependency
+	for _, dep := range result.Anchors[0].Edges {
+		if _, ok := known[dep.DependsOnID]; !ok {
+			dropped = append(dropped, dep)
+		}
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	// anchorID is the store's (a partial-id argument resolves to it), and the
+	// edges are the store's rows: each is named as printedIssueID spells it,
+	// so none can redraw the bd dep list command below, which takes anchorID
+	// as one shell word, or as a placeholder named escaped after it
+	// (remedy.CommandArg).
+	fmt.Fprintf(os.Stderr, "warning: %s has %d additional dependency edge(s) whose target has no row in this database (cross-repo/external) and are not shown above:\n", printedIssueID(anchorID), len(dropped))
+	for _, dep := range dropped {
+		fmt.Fprintf(os.Stderr, "  %s via %s\n", printedIssueID(dep.DependsOnID), remedy.PrintedValue(string(dep.Type)))
+	}
+	arg, note := remedy.CommandArg(runtime.GOOS, anchorID, "<issue-id>")
+	fmt.Fprintf(os.Stderr, "For raw edge records, run: bd dep list %s %s%s\n", arg, arg, note)
 }
 
 var depListCmd = &cobra.Command{
@@ -824,33 +1228,26 @@ Examples:
 			direction = "down"
 		}
 
-		var resolved []depListAnchor
 		batchMode := len(args) > 1
-		for _, arg := range args {
-			routedResult, err := resolveAndGetIssueWithRouting(ctx, store, arg)
-			if err != nil {
-				if batchMode {
-					fmt.Fprintf(os.Stderr, "warning: resolving %s: %v (skipped)\n", arg, err)
-					continue
+
+		// The multi-id edge listing settles every exact local id in one read
+		// before anything is resolved one at a time (see
+		// readExactLocalDepListEdges). The neighbor query below does not use
+		// it: that one is a call per anchor whatever the resolution costs.
+		var known map[string]issueops.AnchorEdges
+		if batchMode && direction == "down" {
+			known = readExactLocalDepListEdges(ctx, store, args, typeFilter)
+		}
+		resolved, resolveErr := resolveDepListAnchors(ctx, store, args, batchMode, known)
+		defer func() {
+			for _, r := range resolved {
+				if r.result != nil {
+					r.result.Close()
 				}
-				return HandleErrorRespectJSON("resolving %s: %v", arg, err)
 			}
-			if routedResult == nil || routedResult.Issue == nil {
-				if batchMode {
-					fmt.Fprintf(os.Stderr, "warning: no issue found: %s (skipped)\n", arg)
-					continue
-				}
-				return HandleErrorRespectJSON("no issue found: %s", arg)
-			}
-			depStore := store
-			if routedResult.Routed && routedResult.Store != nil {
-				depStore = routedResult.Store
-			}
-			resolved = append(resolved, depListAnchor{
-				fullID: routedResult.ResolvedID,
-				store:  depStore,
-				result: routedResult,
-			})
+		}()
+		if resolveErr != nil {
+			return resolveErr
 		}
 		if batchMode && len(resolved) == 0 {
 			if jsonOutput {
@@ -859,13 +1256,6 @@ Examples:
 			fmt.Fprintln(os.Stderr, "no resolvable issues in batch")
 			return nil
 		}
-		defer func() {
-			for _, r := range resolved {
-				if r.result != nil {
-					r.result.Close()
-				}
-			}
-		}()
 
 		// The multi-id edge listing is on the EdgeReader role, not Relations:
 		// Relations is anchored on ONE issue, answers with the issues on the far
@@ -882,7 +1272,7 @@ Examples:
 		// ... across all requested issues", so a skipped anchor must not
 		// silently change what a script is parsing.
 		if batchMode && direction == "down" {
-			anchors, err := readDepListEdges(ctx, resolved, typeFilter)
+			anchors, err := readDepListEdges(ctx, resolved, typeFilter, known)
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
 			}
@@ -914,6 +1304,22 @@ Examples:
 				return HandleErrorRespectJSON("%v", err)
 			}
 			allIssues = append(allIssues, issues...)
+		}
+
+		// Relations silently drops "down" edges whose target has no row in
+		// this database (the doc comment above the batch branch says so).
+		// EdgeReader doesn't have that gap, and batchMode&&"down" already
+		// used it above, so this is reached for "down" only when there is
+		// exactly one resolved anchor — warn on stderr (never stdout/--json,
+		// so the documented single-id shape and any script parsing it are
+		// untouched) naming any edge Relations left out, so a `bd link`
+		// across databases doesn't look indistinguishable from no link at
+		// all (bd-mtla). "up" has the same gap but no inbound EdgeReader
+		// role exists to detect it from here — tracked separately.
+		if direction == "down" && len(resolved) == 1 {
+			if reader, err := resolved[0].store.EdgeReader(); err == nil {
+				warnDroppedDepEdges(ctx, reader, resolved[0].fullID, typeFilter, allIssues)
+			}
 		}
 
 		if jsonOutput {
@@ -1028,10 +1434,6 @@ var depRemoveCmd = &cobra.Command{
 		// for a genuine removal, matching bd dep add's edge event and the
 		// proxied bd dep remove path.
 		//
-		// The role's Removed verdict is not printed, for the reason the proxied
-		// route gives: `bd dep remove` has always confirmed the same way whether
-		// or not an edge was there, and reporting the difference now would
-		// change what every existing script reads.
 		editor, err := fromStore.DependencyEditor()
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
@@ -1040,15 +1442,16 @@ var depRemoveCmd = &cobra.Command{
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		if _, err := editor.RemoveDependency(opsCtx, issueops.RemoveDependencyRequest{
-			Actor:       actor,
+		result, err := editor.RemoveDependency(opsCtx, issueops.RemoveDependencyRequest{
+			Actor:       currentActor(),
 			IssueID:     fullFromID,
 			DependsOnID: fullToID,
-		}); err != nil {
+		})
+		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
 
-		if err := commitPendingIfEmbedded(ctx, fromStore, actor, doltAutoCommitParams{
+		if err := commitPendingIfEmbedded(ctx, fromStore, currentActor(), doltAutoCommitParams{
 			Command:  "dep remove",
 			IssueIDs: []string{fullFromID, fullToID},
 		}); err != nil {
@@ -1056,11 +1459,21 @@ var depRemoveCmd = &cobra.Command{
 		}
 
 		if jsonOutput {
+			status := "removed"
+			if !result.Removed {
+				status = "not_found"
+			}
 			return outputJSON(map[string]interface{}{
-				"status":        "removed",
+				"status":        status,
+				"removed":       result.Removed,
 				"issue_id":      fullFromID,
 				"depends_on_id": fullToID,
 			})
+		}
+		if !result.Removed {
+			fmt.Printf("No dependency found: %s → %s\n",
+				formatFeedbackIDParen(fullFromID, lookupTitle(fullFromID)), formatFeedbackIDParen(fullToID, lookupTitle(fullToID)))
+			return nil
 		}
 
 		fmt.Printf("%s Removed dependency: %s → %s\n",
@@ -1085,9 +1498,10 @@ Examples:
   bd dep tree gt-0iqq --status=open      # Only show open issues
   bd dep tree gt-0iqq --depth=3          # Limit to 3 levels deep
 
-A node reached by two paths is shown ONCE, under the first path that got
-there, and a cycle simply ends the descent. --show-all-paths is a deprecated
-no-op; use 'bd dep cycles' to find circular dependencies.
+A node reached by two paths is expanded once, under the first path that got
+there; later paths list it as "(shown above)" (in --json, a row with
+"deduped": true). A cycle simply ends the descent. --show-all-paths is a
+deprecated no-op; use 'bd dep cycles' to find circular dependencies.
 
 --max-rows / BEADS_MAX_ROWS caveat: the tree walk has no query filter to
 thread the cap through, so the full tree is always built first and the
@@ -1125,7 +1539,9 @@ var depCyclesCmd = &cobra.Command{
 
 		// Both routes, one body: the only difference between them is which
 		// accessor answers, and that is inside openCycleDetector.
-		return runDepCycles()
+		includeTracks, _ := cmd.Flags().GetBool("include-tracks")
+		limit, _ := cmd.Flags().GetInt("limit")
+		return runDepCycles(includeTracks, limit)
 	},
 }
 
@@ -1273,7 +1689,7 @@ func (r *treeRenderer) renderNode(node *types.TreeNode, children map[string][]*t
 
 	// Check if we've seen this node before (diamond dependency)
 	if r.seen[node.ID] {
-		fmt.Printf("%s%s (shown above)\n", prefix.String(), ui.RenderMuted(node.ID))
+		fmt.Printf("%s%s (shown above)%s\n", prefix.String(), ui.RenderMuted(node.ID), treeEdgeLabel(node))
 		return
 	}
 	r.seen[node.ID] = true
@@ -1337,10 +1753,7 @@ func formatTreeNode(node *types.TreeNode, isBlocked bool) string {
 	line := fmt.Sprintf("%s: %s [P%d] (%s)",
 		idStr, node.Title, node.Priority, node.Status)
 
-	// Show edge type for non-root nodes (GH#3565)
-	if node.Depth > 0 && node.EdgeFromParent != "" {
-		line += " " + ui.RenderMuted(fmt.Sprintf("[%s]", node.EdgeFromParent))
-	}
+	line += treeEdgeLabel(node)
 
 	// Add READY/BLOCKED indicator for root node
 	if node.Status == types.StatusOpen && node.Depth == 0 {
@@ -1352,6 +1765,15 @@ func formatTreeNode(node *types.TreeNode, isBlocked bool) string {
 	}
 
 	return line
+}
+
+// treeEdgeLabel is the muted " [type]" a non-root node shows for the edge that
+// led to it (GH#3565), on its expanded line and on a "(shown above)" line alike.
+func treeEdgeLabel(node *types.TreeNode) string {
+	if node.Depth > 0 && node.EdgeFromParent != "" {
+		return " " + ui.RenderMuted(fmt.Sprintf("[%s]", node.EdgeFromParent))
+	}
+	return ""
 }
 
 // validateExternalRef validates the format of an external dependency reference.
@@ -1400,20 +1822,21 @@ func ParseExternalRef(ref string) (project, capability string) {
 func init() {
 	// dep command shorthand flag
 	depCmd.Flags().StringP("blocks", "b", "", "Issue ID that this issue blocks (shorthand for: bd dep add <blocked> <blocker>)")
-	depCmd.Flags().Bool("no-cycle-check", false, "Skip per-edge cycle checks for speed (bulk wiring); bulk --file adds still run one final whole-graph check before commit")
+	depCmd.Flags().Bool("no-cycle-check", false, "Skip the post-add cycle warning (the per-edge cycle check still runs)")
 
 	depAddCmd.Flags().StringP("type", "t", "blocks", "Dependency type (blocks|tracks|related|parent-child|discovered-from|until|caused-by|validates|relates-to|supersedes); 'blocked-by' and 'depends-on' are accepted as aliases for 'blocks'")
 	depAddCmd.Flags().String("blocked-by", "", "Issue ID that blocks the first issue (alternative to positional arg)")
 	depAddCmd.Flags().String("depends-on", "", "Issue ID that the first issue depends on (alias for --blocked-by)")
 	depAddCmd.Flags().String("file", "", "Read dependency edges from JSONL file, or '-' for stdin")
-	depAddCmd.Flags().Bool("no-cycle-check", false, "Skip per-edge cycle checks for speed (bulk wiring); bulk --file adds still run one final whole-graph check before commit")
+	depAddCmd.Flags().Bool("no-cycle-check", false, "On bulk --file adds, skip per-edge cycle checks and the post-add cycle warning (one final whole-graph check still runs before commit); on a single-edge add, skip only the post-add cycle warning")
 
 	// DEPRECATED NO-OP, and it always was one: nothing has ever read this flag,
-	// so a diamond has always been rendered under one parent only. The role's
-	// contract states the first-visit rule as a promise
+	// so a diamond's shared subtree is expanded under one parent only, and each
+	// later parent gets a Deduped stub. The role's contract states the
+	// first-visit rule as a promise
 	// (issueops/treewalker.go, TreeResult.Nodes) and this flag stays accepted so
 	// no script breaks. Same story as TreeNode.Truncated.
-	depTreeCmd.Flags().Bool("show-all-paths", false, "Deprecated no-op: accepted and ignored. A node reached by two paths is shown once, under the first.")
+	depTreeCmd.Flags().Bool("show-all-paths", false, "Deprecated no-op: accepted and ignored. A node reached by two paths is expanded once, under the first; later paths list it as (shown above).")
 	depTreeCmd.Flags().IntP("max-depth", "d", 50, "Maximum tree depth to display (safety limit)")
 	depTreeCmd.Flags().Bool("reverse", false, "Show dependent tree (deprecated: use --direction=up)")
 	depTreeCmd.Flags().String("direction", "", "Tree direction: 'down' (dependencies), 'up' (dependents), or 'both'")
@@ -1427,6 +1850,23 @@ func init() {
 
 	depListCmd.Flags().String("direction", "down", "Direction: 'down' (dependencies), 'up' (dependents)")
 	depListCmd.Flags().StringP("type", "t", "", "Filter by dependency type (e.g., tracks, blocks, parent-child)")
+
+	// Widens the report, never narrows it: every cycle the default walk finds is
+	// kept, and cycles that close through tracks edges are added. A loop made
+	// only of tracks edges is still not reported, but that is the only thing
+	// the guard excludes: a tracks loop fuses a component and every scheduling
+	// edge inside it is then reported, so a tracks-dense workspace can print
+	// many cycles here even where the default walk prints none — hence
+	// --limit. See issueops.DetectCyclesRequest.IncludeTracks.
+	depCyclesCmd.Flags().Bool("include-tracks", false, "Also walk 'tracks' edges: reports every cycle the default walk finds plus cycles that close through a tracks edge, never a loop made only of tracks edges (diagnostic for molecule-root deadlocks hidden by tracks-only propagation)")
+	// Caps the RENDERED list only, and on BOTH walks: this does not consult
+	// --include-tracks, so it bounds the default invocation's rendering too.
+	// The widened walk is what makes the cap necessary rather than what scopes
+	// it — bounded by the scheduling-edge count, not by the number of
+	// deadlocks, so a tracks-dense workspace can report more cycles than a
+	// reader can use. The printed total stays the whole report's and --json is
+	// never truncated.
+	depCyclesCmd.Flags().Int("limit", 50, "Maximum cycles to print (0 = no limit); the reported total is always the whole count, and --json is never truncated")
 
 	// Issue ID completions for dep subcommands
 	depAddCmd.ValidArgsFunction = issueIDCompletion

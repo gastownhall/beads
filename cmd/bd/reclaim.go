@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -8,9 +9,11 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/steveyegge/beads/internal/metrics"
-	"github.com/steveyegge/beads/internal/storage/issueops"
+	storeops "github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var reclaimCmd = &cobra.Command{
@@ -31,6 +34,11 @@ least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
 is not robbed of live work. Run it from a supervisor on a timer with a window
 of roughly 2× the claim TTL.
 
+--dry-run lists the leases a sweep would revert and changes nothing: it applies
+the same grace window, scope filters and replica guard to the same snapshot, so
+the list is what a real run with the same flags would revert at that moment.
+Nothing is written, recorded or committed, and no hook fires.
+
 By default reclaim covers every stale lease THIS replica granted. The scope
 filters below narrow it further, using the same label surface claiming is
 scoped by (--label / --label-any / --exclude-label), plus --assignee and --id.
@@ -43,9 +51,13 @@ A lease is only meaningful on the replica that granted it. Every other
 replica's view of the holder's liveness is stale by up to one sync interval,
 so a reaper elsewhere can revert a unit that is very much alive over there.
 reclaim therefore records the granting replica on each lease and SKIPS a lease
-another replica granted, naming it on stderr. Reap it where it was granted; use
---any-replica only when that replica is permanently gone (or when this node was
-renamed and its own old leases now look foreign).
+another replica granted, summarizing what it declined on stderr (one line per
+run; 'bd -v' expands it to the first 20 leases individually). Reap it where it
+was granted; use --any-replica only when that replica is permanently gone (or
+when this node was renamed and its own old leases now look foreign — an
+ordinary heartbeat keeps a lease alive but does not re-home it to the node
+heartbeating it). Prefer the narrow form '--any-replica --id <id>': bare
+--any-replica reverts EVERY foreign stale lease, live peers included.
 
 Two invariants the guard cannot enforce for you:
 
@@ -67,6 +79,7 @@ Examples:
   bd reclaim                       # default grace window (2× the lease TTL)
   bd reclaim --older-than 10m      # reclaim leases expired >10m ago
   bd reclaim --older-than 0s       # reclaim every currently-expired lease
+  bd reclaim --dry-run             # list what a sweep would revert, change nothing
   bd reclaim --label lane-a        # only this machine's claim partition
   bd reclaim --label-any lane-a,lane-b --exclude-label pinned
   bd reclaim --assignee zelda --assignee epona   # only these workers' leases
@@ -93,38 +106,84 @@ Examples:
 			return HandleErrorRespectJSON("%v", err)
 		}
 
-		CheckReadonly("reclaim")
-
-		if usesProxiedServer() {
-			return runReclaimProxiedServer(rootCtx, olderThan, filter)
+		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		// A preview only reads, so it is allowed on a read-only workspace.
+		if !dryRun {
+			CheckReadonly("reclaim")
 		}
 
-		ctx := rootCtx
-		reclaimed, err := store.ReclaimExpiredLeases(ctx, olderThan, filter, actor)
+		reclaimer, err := openLeaseReclaimer()
 		if err != nil {
 			return HandleErrorRespectJSON("reclaim: %v", err)
 		}
-
-		ids := make([]string, 0, len(reclaimed))
-		for _, r := range reclaimed {
-			ids = append(ids, r.ID)
+		// The role mints the sweep's version commit itself, so batch and off
+		// modes have to be said on the CONTEXT, the way `bd prune` says them.
+		// The proxied route applied the policy to rootCtx in the root pre-run
+		// already, and issueOpsContext leaves a context that defers alone.
+		ctx := rootCtx
+		if !usesProxiedServer() {
+			if ctx, err = issueOpsContext(rootCtx); err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
 		}
-		if err := commitPendingIfEmbedded(ctx, store, actor, doltAutoCommitParams{
-			Command:  "reclaim",
-			IssueIDs: ids,
-		}); err != nil {
-			return HandleErrorRespectJSON("failed to commit: %v", err)
+		result, err := reclaimer.Reclaim(ctx, issueops.ReclaimRequest{
+			Actor:     currentActor(),
+			OlderThan: olderThan,
+			Filter:    filter,
+			DryRun:    dryRun,
+		})
+		if err != nil {
+			return HandleErrorRespectJSON("reclaim: %v", err)
+		}
+		// A preview changed nothing, so it never marks the command as a write.
+		if !dryRun && len(result.Reclaimed) > 0 {
+			commandDidWrite.Store(true)
 		}
 
-		return renderReclaim(reclaimed, !filter.IsEmpty())
+		return renderReclaim(result.Reclaimed, !filter.IsEmpty(), dryRun)
 	},
 }
 
-func renderReclaim(reclaimed []types.ReclaimedLease, scoped bool) error {
+// openLeaseReclaimer hands back the stale-lease sweep for whichever route this
+// invocation is on: the store's own accessor (through every decorator the store
+// was wired with, so the workspace's on_update hook fires once per reverted
+// row, and over a registered HTTP backend the wire's reclaimIssues), or the
+// proxied-server provider's.
+func openLeaseReclaimer() (issueops.LeaseReclaimer, error) {
+	if usesProxiedServer() {
+		return proxiedLeaseReclaimer()
+	}
+	if store == nil {
+		if err := ensureStoreActive(); err != nil {
+			return nil, err
+		}
+	}
+	return store.LeaseReclaimer()
+}
+
+// proxiedLeaseReclaimer takes the sweep through the proxied-server provider's
+// OWN capability accessor, proxiedSweeper's two-step and for its reason: the
+// accessor is where each layer (the notifying provider's hooks included) is
+// added.
+func proxiedLeaseReclaimer() (issueops.LeaseReclaimer, error) {
+	if uowProvider == nil {
+		return nil, errors.New("proxied-server UOW provider not initialized")
+	}
+	src, ok := uowProvider.(uow.LeaseReclaimerSource)
+	if !ok {
+		return nil, fmt.Errorf("proxied-server provider %T does not offer the lease-sweep surface", uowProvider)
+	}
+	return src.LeaseReclaimer()
+}
+
+func renderReclaim(reclaimed []types.ReclaimedLease, scoped, dryRun bool) error {
 	if jsonOutput {
 		return outputJSON(map[string]interface{}{
 			"reclaimed": reclaimed,
 			"count":     len(reclaimed),
+			// Whether the rows were reverted or only would be, so a consumer
+			// never mistakes a preview's list for a sweep's.
+			"dry_run": dryRun,
 			// Whether any scope filter was in effect, so a supervisor auditing
 			// its own reclaim log can tell a scoped sweep from a global one.
 			"scoped": scoped,
@@ -138,7 +197,11 @@ func renderReclaim(reclaimed []types.ReclaimedLease, scoped bool) error {
 		fmt.Printf("%s No stale leases to reclaim\n", ui.RenderPass("✓"))
 		return nil
 	}
-	fmt.Printf("%s Reclaimed %d stale-lease issue(s):\n", ui.RenderPass("✓"), len(reclaimed))
+	verb := "Reclaimed"
+	if dryRun {
+		verb = "Would reclaim"
+	}
+	fmt.Printf("%s %s %d stale-lease issue(s):\n", ui.RenderPass("✓"), verb, len(reclaimed))
 	for _, r := range reclaimed {
 		owner := r.PreviousOwner
 		if owner == "" {
@@ -220,8 +283,10 @@ func reclaimFilterFromFlags(cmd *cobra.Command) (types.ReclaimFilter, error) {
 }
 
 func init() {
-	reclaimCmd.Flags().Duration("older-than", 2*issueops.DefaultLeaseTTL,
+	reclaimCmd.Flags().Duration("older-than", 2*storeops.DefaultLeaseTTL,
 		"Only reclaim leases that expired at least this long ago (grace window)")
 	registerReclaimScopeFlags(reclaimCmd.Flags())
+	reclaimCmd.Flags().Bool("dry-run", false,
+		"List the leases a sweep would revert and change nothing")
 	rootCmd.AddCommand(reclaimCmd)
 }

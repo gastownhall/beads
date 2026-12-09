@@ -111,14 +111,19 @@ func reopenIssueInTx(ctx context.Context, tx DBTX, id, reason, actor string, ret
 		}
 	}
 
-	recompute, err := RecomputeIsBlockedInTxWithResult(ctx, tx, affectedIssues, affectedWisps)
+	recompute, err := RecomputeIsBlockedInTxWithResult(ctx, tx, affectedIssues, affectedWisps, actor)
 	if err != nil {
 		return nil, fmt.Errorf("recompute is_blocked after reopen for %s: %w", id, err)
 	}
 
 	// Snapshot only after all derived blocked-state maintenance has completed.
-	// A reopen is a status change, so it journals as an update.
-	if err := RecordEventInTx(ctx, tx, EventUpdate, id); err != nil {
+	// A reopen is a status change, so it journals as an update and mints a
+	// version; the already-open early returns above write nothing and mint
+	// nothing.
+	if err := RecordEventInTx(ctx, tx, EventUpdate, id, actor); err != nil {
+		return nil, err
+	}
+	if err := RecordVersionInTx(ctx, tx, id, actor); err != nil {
 		return nil, err
 	}
 

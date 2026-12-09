@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -34,6 +35,10 @@ type readyInput struct {
 	prettyFormat bool
 	plainFormat  bool
 	jsonOut      bool
+
+	// leaseTTL is --ttl, the lease length a --claim arms; 0 keeps the store's
+	// default. readyCmd's RunE validates it above the route dispatch.
+	leaseTTL time.Duration
 }
 
 // gatherReadyInput parses `bd ready`'s flags and builds the work filter. Both
@@ -57,12 +62,16 @@ func gatherReadyInput(cmd *cobra.Command, resolveCap func(*cobra.Command) (int, 
 	in := readyInput{}
 
 	in.claim, _ = cmd.Flags().GetBool("claim")
+	in.leaseTTL, _ = cmd.Flags().GetDuration(leaseTTLFlagName)
 	in.gated, _ = cmd.Flags().GetBool("gated")
 	in.molID, _ = cmd.Flags().GetString("mol")
 	in.explain, _ = cmd.Flags().GetBool("explain")
 	in.Brief, _ = cmd.Flags().GetBool("brief")
 	in.prettyFormat, _ = cmd.Flags().GetBool("pretty")
 	in.plainFormat, _ = cmd.Flags().GetBool("plain")
+	if flat, _ := cmd.Flags().GetBool("flat"); flat {
+		in.plainFormat = true
+	}
 	in.jsonOut = jsonOutput
 
 	limit, _ := cmd.Flags().GetInt("limit")
@@ -257,7 +266,7 @@ func readyRoleRequest(in readyInput) issueops.ReadyRequest {
 // claimNextRequest is `bd ready --claim`'s request to the ReadyClaimer role:
 // the shared ready question above, plus the claimant.
 func claimNextRequest(in readyInput) issueops.ClaimNextRequest {
-	return issueops.ClaimNextRequest{Actor: actor, Filter: readyRoleRequest(in)}
+	return issueops.ClaimNextRequest{Actor: currentActor(), Filter: readyRoleRequest(in)}
 }
 
 // briefModeConflict reports the usage error for a --brief combination that no

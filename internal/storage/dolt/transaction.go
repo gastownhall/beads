@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -35,11 +37,17 @@ type doltTransaction struct {
 	// role: it deliberately drops wisp_* tables because they are dolt-ignored.
 	wroteRegularDep bool
 	wroteWispDep    bool
-	lifecycle       bool
 	// journalPinned records that ignoredTx IS regularTx because the events
 	// journal collapsed the two planes into one transaction, so the finish path
 	// must not commit or roll it back a second time.
 	journalPinned bool
+	// ignoredDirty records the durable tables a write on a separate ignoredTx
+	// changed: a durable dependent's or child's is_blocked that a wisp write
+	// recomputed (issues), and the durable edges that pointed at a deleted
+	// wisp (dependencies). That session commits after the Dolt commit, so the
+	// rows cannot ride it; finishDoltTransaction publishes them once the
+	// session has committed (GH#6647).
+	ignoredDirty versioncontrolops.DirtyTableTracker
 }
 
 func (t *doltTransaction) txFor(table string) *sql.Tx {
@@ -48,6 +56,27 @@ func (t *doltTransaction) txFor(table string) *sql.Tx {
 		return t.ignoredTx
 	}
 	return t.regularTx
+}
+
+// markChanged records that a write on writeTable's session changed table. On
+// the regular session it stages table for the transaction's Dolt commit. On a
+// separate ignored session it does not: that session commits after the Dolt
+// commit, so staging table there would commit it without this write's rows,
+// and only sweep up whatever else was pending. finishDoltTransaction
+// publishes it instead, once the session has committed. A dolt-ignored table
+// is dropped either way (DirtyTableTracker.MarkDirty).
+func (t *doltTransaction) markChanged(writeTable, table string) {
+	if t.txFor(writeTable) == t.regularTx {
+		t.dirty.MarkDirty(table)
+		return
+	}
+	t.ignoredDirty.MarkDirty(table)
+}
+
+// markIssuesChanged records that a write on writeTable's session changed a
+// durable issues row (an IssueRowsChanged result).
+func (t *doltTransaction) markIssuesChanged(writeTable string) {
+	t.markChanged(writeTable, "issues")
 }
 
 // isActiveWisp checks if an ID exists in the wisps table within the transaction.
@@ -124,7 +153,7 @@ func (s *DoltStore) runInIssueLifecycleTransaction(
 		var callbackErr error
 		err := run(ctx, func(sqlTx *sql.Tx) error {
 			invoked = true
-			tx := &doltTransaction{regularTx: sqlTx, ignoredTx: sqlTx, store: s, lifecycle: true}
+			tx := &doltTransaction{regularTx: sqlTx, ignoredTx: sqlTx, store: s}
 			if callbackErr = fn(tx); callbackErr != nil {
 				return callbackErr
 			}
@@ -156,6 +185,21 @@ func (t *doltTransaction) dirtyTableNames() []string {
 }
 
 func (s *DoltStore) runDoltTransaction(ctx context.Context, commitMsg string, fn func(tx storage.Transaction) error) error {
+	pending, err := s.runDoltTransactionRecording(ctx, commitMsg, fn)
+	// Settled here, after the pinned connection and any borrowed ignored-table
+	// connection have gone back to the pool: the recheck needs one of its own.
+	// pending is non-empty only when the regular SQL commit landed or may have
+	// landed, so this also runs when the Dolt commit after it failed
+	// (ErrCommitIndeterminate): those rows are committed all the same.
+	s.settleBlockedRecheck(ctx, pending)
+	return err
+}
+
+// runDoltTransactionRecording is runDoltTransaction's transaction. Once it has
+// committed it hands back the dependents the callback's unblocking writes
+// recorded on either of its SQL transactions, for the post-commit
+// blocked-state recheck (gastownhall/beads#6716).
+func (s *DoltStore) runDoltTransactionRecording(ctx context.Context, commitMsg string, fn func(tx storage.Transaction) error) (issueops.BlockedRecheck, error) {
 	// Pin a single connection for the entire operation: SQL transaction,
 	// config protection, and DOLT_COMMIT must all run on the same Dolt
 	// session. Each pool connection has an independent working set in Dolt
@@ -182,18 +226,18 @@ func (s *DoltStore) runDoltTransaction(ctx context.Context, commitMsg string, fn
 	}
 
 	if err != nil {
-		return fmt.Errorf("failed to acquire connection: %w", err)
+		return issueops.BlockedRecheck{}, fmt.Errorf("failed to acquire connection: %w", err)
 	}
 	defer conn.Close()
 
 	var currentBranch string
 	if err := conn.QueryRowContext(ctx, "SELECT active_branch()").Scan(&currentBranch); err != nil {
-		return fmt.Errorf("failed to read active branch: %w", err)
+		return issueops.BlockedRecheck{}, fmt.Errorf("failed to read active branch: %w", err)
 	}
 
 	regularTx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("failed to begin regular tx: %w", err)
+		return issueops.BlockedRecheck{}, fmt.Errorf("failed to begin regular tx: %w", err)
 	}
 
 	// The journal counter and rows must commit in the SAME SQL transaction as
@@ -220,12 +264,53 @@ func (s *DoltStore) runDoltTransaction(ctx context.Context, commitMsg string, fn
 		ignoredCleanup, ignoredTx, err = s.beginIgnoredTxOnBranch(ctx, currentBranch)
 		if err != nil {
 			_ = regularTx.Rollback()
-			return err
+			return issueops.BlockedRecheck{}, err
 		}
 		defer ignoredCleanup()
 	}
 	clearJournalScope := issueops.ScopeEventsJournalTransaction(regularTx, journalEnabled)
 	defer clearJournalScope()
+	// Shape counterpart of the activation switch just above (PR A1):
+	// insertEventRow/readEventsRowsInTx reach this store's probed shape only
+	// through a tx-scoped value, never through the store itself, so without
+	// this call every write on this path — CreateIssue, UpdateIssue, comments,
+	// the whole doltTransaction mutator surface reached from
+	// runDoltTransactionRecording — would silently fall back to
+	// canonicalJournalShape and defeat adaptive I/O for this store's main
+	// write path. The switch does not depend on the shape: a nil shape (no
+	// probe result) writes canonically, as scopeEventsJournalTransaction
+	// explains.
+	clearJournalShape := issueops.ScopeEventsJournalShape(regularTx, s.journalShape.Load())
+	defer clearJournalShape()
+	// Versioned history binds to the SAME regular transaction the mutation runs
+	// in, for the same reason the journal does: RecordVersionInTx no-ops unless
+	// this scope is set. Without it every issues-plane mutation routed through
+	// runDoltTransaction — the whole doltTransaction mutator surface, reached
+	// from bd create, batch create/import, bd graph apply, merge_slot and the
+	// CLI transact wrappers — commits durably while minting no version row, so
+	// the bead has no creation version and the first later mutation that does
+	// run scoped is minted as revision 1: the history then asserts that the
+	// update IS the creation. A switch read that fails here fails the operation
+	// before fn runs, for the same reason (VersionedHistorySwitch.ResolveIn).
+	versioned, err := s.versionedHistory.ResolveIn(ctx, regularTx)
+	if err != nil {
+		_ = regularTx.Rollback()
+		if !journalEnabled {
+			_ = ignoredTx.Rollback()
+		}
+		return issueops.BlockedRecheck{}, err
+	}
+	clearVersionScope := issueops.ScopeVersionedHistoryTransaction(regularTx, versioned)
+	defer clearVersionScope()
+	// Unblocking writes record their dependents on whichever transaction they
+	// ran in: the regular one, or the ignored one wisps use when the journal
+	// does not pin both planes together.
+	clearRecheckScope := issueops.ScopeBlockedRecheckTransaction(regularTx)
+	defer clearRecheckScope()
+	if !journalEnabled {
+		clearIgnoredRecheckScope := issueops.ScopeBlockedRecheckTransaction(ignoredTx)
+		defer clearIgnoredRecheckScope()
+	}
 
 	tx := &doltTransaction{regularTx: regularTx, ignoredTx: ignoredTx, store: s, journalPinned: journalEnabled}
 
@@ -244,10 +329,34 @@ func (s *DoltStore) runDoltTransaction(ctx context.Context, commitMsg string, fn
 		if !journalEnabled {
 			_ = ignoredTx.Rollback()
 		}
-		return err
+		return issueops.BlockedRecheck{}, err
 	}
 
-	return s.finishDoltTransaction(ctx, conn, tx, commitMsg)
+	return s.finishDoltTransactionRecording(ctx, conn, tx, commitMsg)
+}
+
+// finishDoltTransactionRecording is finishDoltTransaction that also hands back
+// the dependents the transaction's unblocking writes recorded, on either of its
+// SQL transactions, for the post-commit blocked-state recheck.
+//
+// They are handed back with the error when the commit is indeterminate
+// (ErrCommitIndeterminate): the regular SQL commit may have landed, or did land
+// and only the Dolt commit or the ignored-table commit after it failed. The
+// rows are then committed without a caller being able to replay the write, so
+// the recheck is the only thing that can settle their dependents; being a full
+// recompute of committed state, it is harmless if the commit did not land.
+// Any other failure means the regular SQL commit was refused and rolled back,
+// and nothing is handed back.
+func (s *DoltStore) finishDoltTransactionRecording(ctx context.Context, conn *sql.Conn, tx *doltTransaction, commitMsg string) (issueops.BlockedRecheck, error) {
+	err := s.finishDoltTransaction(ctx, conn, tx, commitMsg)
+	if err != nil && !errors.Is(err, ErrCommitIndeterminate) {
+		return issueops.BlockedRecheck{}, err
+	}
+	pending := issueops.TakeBlockedRecheck(tx.regularTx)
+	if !tx.journalPinned {
+		pending = pending.Merge(issueops.TakeBlockedRecheck(tx.ignoredTx))
+	}
+	return pending, err
 }
 
 // finishDoltTransaction commits the regular SQL transaction, its associated
@@ -268,6 +377,12 @@ func (s *DoltStore) finishDoltTransaction(ctx context.Context, conn *sql.Conn, t
 		return wrapSQLCommitError("sql commit (regular)", err)
 	}
 
+	// The mutations in this transaction ran with versioned history scoped on
+	// regularTx (see runDoltTransaction), so anything they minted has to be
+	// staged with them or the version rows never reach this operation's Dolt
+	// commit. Marked here, once, rather than at each MarkDirty call site.
+	tx.dirty.MarkVersionedHistoryDirty(s.versionedHistory.Enabled())
+
 	if err := versioncontrolops.StageAndCommit(ctx, conn, tx.dirty.DirtyTables(), commitMsg, s.commitAuthorString()); err != nil {
 		rollbackIgnored()
 		return fmt.Errorf("stage and commit after regular SQL commit: %w: %w", err, ErrCommitIndeterminate)
@@ -279,7 +394,21 @@ func (s *DoltStore) finishDoltTransaction(ctx context.Context, conn *sql.Conn, t
 	if err := tx.ignoredTx.Commit(); err != nil {
 		return fmt.Errorf("sql commit (ignored, regular already committed): %w: %w", err, ErrCommitIndeterminate)
 	}
+	s.publishIgnoredDirty(ctx, conn, tx, commitMsg)
 	return nil
+}
+
+// publishIgnoredDirty commits the durable rows tx's ignored session changed
+// (markChanged), now that the session has committed them. It runs on conn,
+// the transaction's own pinned connection, because a MaxOpenConns=1 pool has
+// no other one to give while conn is held. Every row is already durable, so a
+// failure is counted and logged like the other post-commit history commits,
+// never returned: the rows ride the next Dolt commit on the branch.
+func (s *DoltStore) publishIgnoredDirty(ctx context.Context, conn *sql.Conn, tx *doltTransaction, commitMsg string) {
+	if err := versioncontrolops.StageAndCommit(ctx, conn, tx.ignoredDirty.DirtyTables(), commitMsg, s.commitAuthorString()); err != nil {
+		doltMetrics.postTxCommitDropped.Add(ctx, 1)
+		log.Printf("dolt: post-tx dolt commit failed for %q (data already committed; change rides the next dolt commit): %v", commitMsg, err)
+	}
 }
 
 // ignoredTxBorrowTimeout bounds how long a borrow of a second warm connection
@@ -399,14 +528,17 @@ func beginBorrowedTx(ctx context.Context, conn *sql.Conn, branch string) (*sql.T
 	return tx, nil
 }
 
-// beginTxOnConn checks a connection out to branch and begins a transaction on
-// it. Only the fallback path uses it: the fallback owns a dedicated
+// beginTxOnConn puts a connection on branch and begins a transaction on it.
+// Only the fallback path uses it: the fallback owns a dedicated
 // single-connection pool, so checking its session out is safe. Every Dolt SQL
-// session has its own active branch, so the explicit checkout is required on
-// a fresh dial.
+// session has its own active branch, and a fresh dial lands on the database's
+// default branch — usually already the requested one. DOLT_CHECKOUT is issued
+// only when the session is on a different branch: a capped operator user may
+// be granted EXECUTE on dolt_add/dolt_commit alone, and an unconditional no-op
+// checkout would be denied and fail every wisp write on the fallback path.
 func beginTxOnConn(ctx context.Context, conn *sql.Conn, branch string) (*sql.Tx, error) {
-	if _, err := conn.ExecContext(ctx, "CALL DOLT_CHECKOUT(?)", branch); err != nil {
-		return nil, fmt.Errorf("failed to checkout ignored tx branch %s: %w", branch, err)
+	if err := checkoutBranchIfNeeded(ctx, conn, branch); err != nil {
+		return nil, fmt.Errorf("failed to put ignored tx conn on branch %s: %w", branch, err)
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -497,8 +629,14 @@ func (t *doltTransaction) CreateIssues(ctx context.Context, issues []*types.Issu
 	}
 
 	if len(wispIssues) > 0 {
-		if _, err := issueops.CreateIssuesInTxWithContext(ctx, t.ignoredTx, bc, wispIssues, actor); err != nil {
+		result, err := issueops.CreateIssuesInTxWithContext(ctx, t.ignoredTx, bc, wispIssues, actor)
+		if err != nil {
 			return err
+		}
+		// A wisp's create-time edge can flip a durable row's is_blocked: a
+		// waiter on the wisp's durable spawner.
+		if result.ChangedTables["issues"] {
+			t.markIssuesChanged("wisps")
 		}
 	}
 	return nil
@@ -520,6 +658,14 @@ func (t *doltTransaction) GetIssue(ctx context.Context, id string) (*types.Issue
 // regularTx/ignoredTx (see txFor). Not worth re-implementing: partial-ID
 // resolution calls the (fast) store path, never a transaction, so this is cold.
 func (t *doltTransaction) SearchIssueIDs(ctx context.Context, query string, filter types.IssueFilter) ([]string, error) {
+	// The caller wants ids only, so opt out of the bulk label read SearchIssues
+	// would otherwise run and then project away. filter is a value copy, so this
+	// does not touch the caller's filter. SkipLabels gates only hydration: the
+	// label-driven WHERE predicates (LabelPattern, ExcludeLabels, LabelRegex,
+	// Labels/LabelsAny) are built from their own filter fields in
+	// BuildIssueFilterClauses and still select the same rows. Dependency
+	// hydration is already gated on IncludeDependencies, so it costs nothing here.
+	filter.SkipLabels = true
 	issues, err := t.SearchIssues(ctx, query, filter)
 	if err != nil {
 		return nil, err
@@ -532,328 +678,95 @@ func (t *doltTransaction) SearchIssueIDs(ctx context.Context, query string, filt
 }
 
 // SearchIssues searches for issues within the transaction.
-// Supports the same filter fields as DoltStore.SearchIssues (bd-v6v8).
+//
+// The WHERE clause, the ORDER BY, the row bound and the label/dependency
+// hydration all come from the SHARED implementation the store-level searches
+// use (sqlbuild.BuildIssueFilterClauses, sqlbuild.OrderBy,
+// issueops.EffectiveSearchLimit/EnforceMaxRowsCap,
+// issueops.GetLabelsForIssuesFromTableInTx). This used to be a second,
+// hand-rolled filter builder, and that was the whole defect: a field the second
+// builder did not implement was not refused, it was IGNORED, and the caller got
+// plausible wrong rows with no error (ga-v1nuj — Statuses, ExcludeLabels,
+// LabelPattern, LabelRegex, IsBlocked, StartedAfter/StartedBefore,
+// SortBy/SortDesc, MaxRows and the AfterID/AfterCreatedAt keyset cursor were all
+// accepted and dropped; labels were never hydrated at all). A new filter field
+// now reaches this path for free, which is the point of not having a second
+// builder.
+//
+// What still differs from the store-level search, deliberately and visibly:
+//
+//   - NO WISP MERGE. This runs ONE table — issues, or wisps when the filter
+//     routes there — because doltTransaction splits the two tiers across
+//     regularTx/ignoredTx (see txFor) and the shared searchInTx merges them over
+//     a single *sql.Tx. So a default (SkipWisps=false) search here answers what
+//     a SkipWisps=true search answers at the store level. That is a structural
+//     difference in the transaction, not a dropped filter field, and merging the
+//     tiers is its own change with its own blast radius.
+//   - filter.Lite and filter.NoIDShrink are not read. Both describe HOW to
+//     fetch, not WHICH rows: ignoring Lite returns fully populated rows with
+//     IsLitePartial left false, which is exactly what that flag promises a
+//     caller may receive, and this path is always id-shrunk anyway. Neither can
+//     produce a wrong answer, so neither is worth a refusal.
+//   - filter.Offset is not read — nor is it read by issueops, so the store-level
+//     search ignores it too. Refusing it HERE would invent a divergence rather
+//     than remove one.
 func (t *doltTransaction) SearchIssues(ctx context.Context, query string, filter types.IssueFilter) ([]*types.Issue, error) {
-	table := "issues"
+	tables := issueops.IssuesFilterTables
 	if filter.Ephemeral != nil && *filter.Ephemeral {
-		table = "wisps"
+		tables = issueops.WispsFilterTables
 	}
 	// If searching by IDs that are all ephemeral, use wisps table (bd-w2w)
 	if len(filter.IDs) > 0 && allEphemeral(filter.IDs) {
-		table = "wisps"
+		tables = issueops.WispsFilterTables
 	}
 
-	// Derive related table names from the main table
-	depTable := "dependencies"
-	labelTable := "labels"
-	if table == "wisps" {
-		depTable = "wisp_dependencies"
-		labelTable = "wisp_labels"
+	whereClauses, args, err := issueops.BuildIssueFilterClauses(query, filter, tables)
+	if err != nil {
+		return nil, err
 	}
-
-	whereClauses := []string{}
-	args := []interface{}{}
-
-	// Text search — optimized to avoid full-table scans (hq-319).
-	if query != "" {
-		lowerQuery := strings.ToLower(query)
-		if looksLikeIssueID(query) {
-			whereClauses = append(whereClauses, "(id = ? OR id LIKE ? OR LOWER(title) LIKE ?)")
-			args = append(args, lowerQuery, lowerQuery+"%", "%"+lowerQuery+"%")
-		} else {
-			whereClauses = append(whereClauses, "(LOWER(title) LIKE ? OR id LIKE ?)")
-			pattern := "%" + lowerQuery + "%"
-			args = append(args, pattern, pattern)
-		}
-	}
-
-	if filter.TitleSearch != "" {
-		whereClauses = append(whereClauses, "LOWER(title) LIKE ?")
-		args = append(args, "%"+strings.ToLower(filter.TitleSearch)+"%")
-	}
-	if filter.TitleContains != "" {
-		whereClauses = append(whereClauses, "LOWER(title) LIKE ?")
-		args = append(args, "%"+strings.ToLower(filter.TitleContains)+"%")
-	}
-	if filter.DescriptionContains != "" {
-		whereClauses = append(whereClauses, "LOWER(description) LIKE ?")
-		args = append(args, "%"+strings.ToLower(filter.DescriptionContains)+"%")
-	}
-	if filter.NotesContains != "" {
-		whereClauses = append(whereClauses, "LOWER(notes) LIKE ?")
-		args = append(args, "%"+strings.ToLower(filter.NotesContains)+"%")
-	}
-	if filter.ExternalRefContains != "" {
-		whereClauses = append(whereClauses, "LOWER(external_ref) LIKE ?")
-		args = append(args, "%"+strings.ToLower(filter.ExternalRefContains)+"%")
-	}
-	if filter.ExternalRef != nil {
-		whereClauses = append(whereClauses, "external_ref = ?")
-		args = append(args, *filter.ExternalRef)
-	}
-
-	// Status
-	if filter.Status != nil {
-		whereClauses = append(whereClauses, "status = ?")
-		args = append(args, *filter.Status)
-	}
-	if len(filter.ExcludeStatus) > 0 {
-		placeholders := make([]string, len(filter.ExcludeStatus))
-		for i, s := range filter.ExcludeStatus {
-			placeholders[i] = "?"
-			args = append(args, string(s))
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("status NOT IN (%s)", strings.Join(placeholders, ",")))
-	}
-
-	if len(filter.ExcludeTypes) > 0 {
-		placeholders := make([]string, len(filter.ExcludeTypes))
-		for i, tp := range filter.ExcludeTypes {
-			placeholders[i] = "?"
-			args = append(args, string(tp))
-		}
-		//nolint:gosec // G201: table is hardcoded to "issues" or "wisps"
-		whereClauses = append(whereClauses, fmt.Sprintf("id IN (SELECT id FROM %s WHERE issue_type NOT IN (%s))", table, strings.Join(placeholders, ",")))
-	}
-
-	// Priority
-	if filter.Priority != nil {
-		whereClauses = append(whereClauses, "priority = ?")
-		args = append(args, *filter.Priority)
-	}
-	if filter.PriorityMin != nil {
-		whereClauses = append(whereClauses, "priority >= ?")
-		args = append(args, *filter.PriorityMin)
-	}
-	if filter.PriorityMax != nil {
-		whereClauses = append(whereClauses, "priority <= ?")
-		args = append(args, *filter.PriorityMax)
-	}
-
-	if filter.IssueType != nil {
-		//nolint:gosec // G201: table is hardcoded to "issues" or "wisps"
-		whereClauses = append(whereClauses, fmt.Sprintf("id IN (SELECT id FROM %s WHERE issue_type = ?)", table))
-		args = append(args, *filter.IssueType)
-	}
-
-	// Assignee
-	if filter.Assignee != nil {
-		whereClauses = append(whereClauses, "assignee = ?")
-		args = append(args, *filter.Assignee)
-	}
-
-	// Date ranges
-	if filter.CreatedAfter != nil {
-		whereClauses = append(whereClauses, "created_at > ?")
-		args = append(args, filter.CreatedAfter.Format(time.RFC3339))
-	}
-	if filter.CreatedBefore != nil {
-		whereClauses = append(whereClauses, "created_at < ?")
-		args = append(args, filter.CreatedBefore.Format(time.RFC3339))
-	}
-	if filter.UpdatedAfter != nil {
-		whereClauses = append(whereClauses, "updated_at > ?")
-		args = append(args, filter.UpdatedAfter.Format(time.RFC3339))
-	}
-	if filter.UpdatedBefore != nil {
-		whereClauses = append(whereClauses, "updated_at < ?")
-		args = append(args, filter.UpdatedBefore.Format(time.RFC3339))
-	}
-	if filter.ClosedAfter != nil {
-		whereClauses = append(whereClauses, "closed_at > ?")
-		args = append(args, filter.ClosedAfter.Format(time.RFC3339))
-	}
-	if filter.ClosedBefore != nil {
-		whereClauses = append(whereClauses, "closed_at < ?")
-		args = append(args, filter.ClosedBefore.Format(time.RFC3339))
-	}
-	if filter.DeferAfter != nil {
-		whereClauses = append(whereClauses, "defer_until > ?")
-		args = append(args, filter.DeferAfter.Format(time.RFC3339))
-	}
-	if filter.DeferBefore != nil {
-		whereClauses = append(whereClauses, "defer_until < ?")
-		args = append(args, filter.DeferBefore.Format(time.RFC3339))
-	}
-	if filter.DueAfter != nil {
-		whereClauses = append(whereClauses, "due_at > ?")
-		args = append(args, filter.DueAfter.Format(time.RFC3339))
-	}
-	if filter.DueBefore != nil {
-		whereClauses = append(whereClauses, "due_at < ?")
-		args = append(args, filter.DueBefore.Format(time.RFC3339))
-	}
-
-	// Empty/null checks
-	if filter.EmptyDescription {
-		whereClauses = append(whereClauses, "(description IS NULL OR description = '')")
-	}
-	if filter.NoAssignee {
-		whereClauses = append(whereClauses, "(assignee IS NULL OR assignee = '')")
-	}
-	if filter.NoLabels {
-		//nolint:gosec // G201: labelTable is hardcoded to "labels" or "wisp_labels"
-		whereClauses = append(whereClauses, fmt.Sprintf("id NOT IN (SELECT DISTINCT issue_id FROM %s)", labelTable))
-	}
-
-	// Label filtering (AND)
-	if len(filter.Labels) > 0 {
-		for _, label := range filter.Labels {
-			//nolint:gosec // G201: labelTable is hardcoded to "labels" or "wisp_labels"
-			whereClauses = append(whereClauses, fmt.Sprintf("id IN (SELECT issue_id FROM %s WHERE label = ?)", labelTable))
-			args = append(args, label)
-		}
-	}
-
-	// Label filtering (OR)
-	if len(filter.LabelsAny) > 0 {
-		placeholders := make([]string, len(filter.LabelsAny))
-		for i, label := range filter.LabelsAny {
-			placeholders[i] = "?"
-			args = append(args, label)
-		}
-		//nolint:gosec // G201: labelTable is hardcoded to "labels" or "wisp_labels"
-		whereClauses = append(whereClauses, fmt.Sprintf("id IN (SELECT issue_id FROM %s WHERE label IN (%s))", labelTable, strings.Join(placeholders, ", ")))
-	}
-
-	// ID filtering
-	if len(filter.IDs) > 0 {
-		placeholders := make([]string, len(filter.IDs))
-		for i, id := range filter.IDs {
-			placeholders[i] = "?"
-			args = append(args, id)
-		}
-		whereClauses = append(whereClauses, fmt.Sprintf("id IN (%s)", strings.Join(placeholders, ", ")))
-	}
-
-	if filter.IDPrefix != "" {
-		whereClauses = append(whereClauses, "id LIKE ?")
-		args = append(args, filter.IDPrefix+"%")
-	}
-	if filter.SpecIDPrefix != "" {
-		whereClauses = append(whereClauses, "spec_id LIKE ?")
-		args = append(args, filter.SpecIDPrefix+"%")
-	}
-
-	// Source repo
-	if filter.SourceRepo != nil {
-		whereClauses = append(whereClauses, "source_repo = ?")
-		args = append(args, *filter.SourceRepo)
-	}
-
-	// Ephemeral filtering (when querying issues table with explicit ephemeral filter)
-	if filter.Ephemeral != nil {
-		if *filter.Ephemeral {
-			whereClauses = append(whereClauses, "ephemeral = 1")
-		} else {
-			whereClauses = append(whereClauses, "(ephemeral = 0 OR ephemeral IS NULL)")
-		}
-	}
-
-	// Pinned filtering
-	if filter.Pinned != nil {
-		if *filter.Pinned {
-			whereClauses = append(whereClauses, "pinned = 1")
-		} else {
-			whereClauses = append(whereClauses, "(pinned = 0 OR pinned IS NULL)")
-		}
-	}
-
-	// Template filtering
-	if filter.IsTemplate != nil {
-		if *filter.IsTemplate {
-			whereClauses = append(whereClauses, "is_template = 1")
-		} else {
-			whereClauses = append(whereClauses, "(is_template = 0 OR is_template IS NULL)")
-		}
-	}
-
-	// Parent filtering
-	if filter.ParentID != nil {
-		parentID := *filter.ParentID
-		//nolint:gosec // G201: depTable is hardcoded to "dependencies" or "wisp_dependencies"
-		whereClauses = append(whereClauses, fmt.Sprintf("(id IN (SELECT issue_id FROM %s WHERE type = 'parent-child' AND %s = ?) OR (id LIKE CONCAT(?, '.%%') AND id NOT IN (SELECT issue_id FROM %s WHERE type = 'parent-child')))", depTable, issueops.DepTargetExpr, depTable))
-		args = append(args, parentID, parentID)
-	}
-
-	// No-parent filtering
-	if filter.NoParent {
-		//nolint:gosec // G201: depTable is hardcoded to "dependencies" or "wisp_dependencies"
-		whereClauses = append(whereClauses, fmt.Sprintf("id NOT IN (SELECT issue_id FROM %s WHERE type = 'parent-child')", depTable))
-	}
-
-	// Molecule type filtering
-	if filter.MolType != nil {
-		whereClauses = append(whereClauses, "mol_type = ?")
-		args = append(args, string(*filter.MolType))
-	}
-
-	// Wisp type filtering
-	if filter.WispType != nil {
-		whereClauses = append(whereClauses, "wisp_type = ?")
-		args = append(args, string(*filter.WispType))
-	}
-
-	// Time-based scheduling filters
-	if filter.Deferred {
-		whereClauses = append(whereClauses, "(defer_until IS NOT NULL OR status = ?)")
-		args = append(args, types.StatusDeferred)
-	}
-	if filter.Overdue {
-		whereClauses = append(whereClauses, "due_at IS NOT NULL AND due_at < ? AND status != ?")
-		args = append(args, time.Now().UTC().Format(time.RFC3339), types.StatusClosed)
-	}
-
-	// Metadata existence check
-	if filter.HasMetadataKey != "" {
-		if err := storage.ValidateMetadataKey(filter.HasMetadataKey); err != nil {
-			return nil, err
-		}
-		whereClauses = append(whereClauses, "JSON_EXTRACT(metadata, ?) IS NOT NULL")
-		args = append(args, storage.JSONMetadataPath(filter.HasMetadataKey))
-	}
-
-	// Metadata field equality filters
-	if len(filter.MetadataFields) > 0 {
-		metaKeys := make([]string, 0, len(filter.MetadataFields))
-		for k := range filter.MetadataFields {
-			metaKeys = append(metaKeys, k)
-		}
-		sort.Strings(metaKeys)
-		for _, k := range metaKeys {
-			if err := storage.ValidateMetadataKey(k); err != nil {
-				return nil, err
-			}
-			whereClauses = append(whereClauses, "JSON_UNQUOTE(JSON_EXTRACT(metadata, ?)) = ?")
-			args = append(args, storage.JSONMetadataPath(k), filter.MetadataFields[k])
-		}
-	}
-
 	whereSQL := ""
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
+	// A page bound is only pushed under an order the query can express (the rule
+	// issueops.searchTableInTxT states): a Go-side sort key renders no ORDER BY,
+	// and a LIMIT with no ORDER BY does not return the first n rows, it returns n
+	// rows. Under such a key the query scans the whole matching set and the bound
+	// is applied below, after the order exists.
+	goSideSort := sqlbuild.IsGoSideSort(filter.SortBy)
+	eff := issueops.EffectiveSearchLimit(filter.Limit, filter.MaxRows)
 	limitSQL := ""
-	if filter.Limit > 0 {
-		limitSQL = fmt.Sprintf(" LIMIT %d", filter.Limit)
+	if eff > 0 && !goSideSort {
+		limitSQL = fmt.Sprintf(" LIMIT %d", eff)
 	}
 
-	//nolint:gosec // G201: table is hardcoded, whereSQL is parameterized
-	rows, err := t.txFor(table).QueryContext(ctx, fmt.Sprintf(`
-		SELECT id FROM %s %s ORDER BY priority ASC, created_at DESC %s
-	`, table, whereSQL, limitSQL), args...)
+	//nolint:gosec // G201: table name is a fixed constant, whereSQL is parameterized
+	rows, err := t.txFor(tables.Main).QueryContext(ctx, fmt.Sprintf(
+		`SELECT id FROM %s %s %s %s`,
+		tables.Main, whereSQL, sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, ""), limitSQL), args...)
 	if err != nil {
 		return nil, wrapQueryError("search issues in tx", err)
 	}
 
 	var ids []string
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return nil, wrapScanError("search issues in tx", err)
 		}
+		// Structural parity with issueops.searchTableInTxT, which dedups because
+		// it can drive from a joined label table where a row repeats (GH#3567).
+		// This tx query is JOIN-free — only id IN (<correlated subquery>)
+		// predicates from sqlbuild.BuildIssueFilterClauses — so a row cannot
+		// actually repeat on this path; the dedup mirrors the reference rather
+		// than guarding a live duplicate source here.
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
@@ -861,6 +774,13 @@ func (t *doltTransaction) SearchIssues(ctx context.Context, query string, filter
 		return nil, wrapQueryError("search issues in tx: rows iteration", err)
 	}
 	_ = rows.Close()
+
+	if goSideSort {
+		sort.SliceStable(ids, func(i, j int) bool { return sqlbuild.LessID(ids[i], ids[j], filter.SortDesc) })
+		if eff > 0 && len(ids) > eff {
+			ids = ids[:eff]
+		}
+	}
 
 	var issues []*types.Issue
 	for _, id := range ids {
@@ -870,9 +790,82 @@ func (t *doltTransaction) SearchIssues(ctx context.Context, query string, filter
 		}
 		issues = append(issues, issue)
 	}
+	if err := t.hydrateSearchLabels(ctx, tables, filter, issues); err != nil {
+		return nil, err
+	}
+	if err := t.hydrateSearchDependencies(ctx, tables.Dependencies, filter, issues); err != nil {
+		return nil, err
+	}
+
+	// Trim to the caller's page before the cap check, exactly as
+	// issueops.searchInTx does: the cap is a statement about the rows actually
+	// handed back, and eff can exceed filter.Limit when MaxRows sized the bound.
+	if filter.Limit > 0 && len(issues) > filter.Limit {
+		issues = issues[:filter.Limit]
+	}
+	if err := issueops.EnforceMaxRowsCap(len(issues), filter.MaxRows, filter.MaxRowsSource); err != nil {
+		return nil, err
+	}
 	return issues, nil
 }
 
+// hydrateSearchLabels populates Issue.Labels from the tier the search ran
+// against, using the same bulk read issueops.searchInTx uses. SkipLabels is the
+// caller's opt-out; without this the transaction answered every search with
+// unlabeled issues while the store-level search labeled them (ga-v1nuj).
+func (t *doltTransaction) hydrateSearchLabels(ctx context.Context, tables issueops.FilterTables, filter types.IssueFilter, issues []*types.Issue) error {
+	if filter.SkipLabels || len(issues) == 0 {
+		return nil
+	}
+	ids := make([]string, len(issues))
+	for i, issue := range issues {
+		ids[i] = issue.ID
+	}
+	labelsByID, err := issueops.GetLabelsForIssuesFromTableInTx(ctx, t.txFor(tables.Labels), tables.Labels, ids)
+	if err != nil {
+		return fmt.Errorf("search issues in tx: hydrate labels: %w", err)
+	}
+	for _, issue := range issues {
+		if labels, ok := labelsByID[issue.ID]; ok {
+			issue.Labels = labels
+		}
+	}
+	return nil
+}
+
+// hydrateSearchDependencies populates Issue.Dependencies when the filter asked
+// for it, using the same bulk read issueops.SearchIssuesInTx uses so the two
+// backends answer IncludeDependencies from one implementation. Issues with no
+// edges keep a nil slice; the map simply has no entry for them.
+func (t *doltTransaction) hydrateSearchDependencies(ctx context.Context, depTable string, filter types.IssueFilter, issues []*types.Issue) error {
+	if !filter.IncludeDependencies || len(issues) == 0 {
+		return nil
+	}
+	ids := make([]string, len(issues))
+	for i, issue := range issues {
+		ids[i] = issue.ID
+	}
+	depsByID, err := issueops.GetDependencyRecordsForIssuesFromTableInTx(ctx, t.txFor(depTable), depTable, ids)
+	if err != nil {
+		return fmt.Errorf("search issues in tx: hydrate dependencies: %w", err)
+	}
+	for _, issue := range issues {
+		if deps, ok := depsByID[issue.ID]; ok {
+			issue.Dependencies = deps
+		}
+	}
+	return nil
+}
+
+// UpdateIssue applies field updates and records the "updated" history event,
+// which is what the store-level DoltStore.UpdateIssue records for the same
+// change and what embeddedTransaction.UpdateIssue records here. Wrapping an
+// update in a transaction must not change its audit trail: a consumer cannot
+// see which backend or which call shape it got, so a transaction-only silence
+// shows up as a user's own edits missing from the history of their own issue.
+// The eventless variant exists for demotion (ephemeral_routing.go), which
+// copies the historical event stream and appends one demotion event of its
+// own; a generic update is not that case.
 func (t *doltTransaction) UpdateIssue(ctx context.Context, id string, updates map[string]interface{}, actor string) error {
 	table := "issues"
 	if t.isActiveWisp(ctx, id) {
@@ -889,11 +882,7 @@ func (t *doltTransaction) UpdateIssue(ctx context.Context, id string, updates ma
 		}
 	}
 
-	update := issueops.UpdateIssueWithoutEventInTx
-	if t.lifecycle {
-		update = issueops.UpdateIssueInTx
-	}
-	result, err := update(ctx, t.txFor(table), id, updates, actor)
+	result, err := issueops.UpdateIssueInTx(ctx, t.txFor(table), id, updates, actor)
 	if err != nil {
 		return wrapExecError("update issue in tx", err)
 	}
@@ -901,9 +890,11 @@ func (t *doltTransaction) UpdateIssue(ctx context.Context, id string, updates ma
 		return nil
 	}
 	t.dirty.MarkDirty(table)
-	if t.lifecycle {
-		_, _, eventTable, _ := issueops.WispTableRouting(table == "wisps")
-		t.dirty.MarkDirty(eventTable)
+	_, _, eventTable, _ := issueops.WispTableRouting(table == "wisps")
+	t.dirty.MarkDirty(eventTable)
+	// A wisp's status change can recompute a durable dependent.
+	if result.IssueRowsChanged {
+		t.markIssuesChanged(table)
 	}
 	return nil
 }
@@ -926,7 +917,7 @@ func (t *doltTransaction) CloseIssue(ctx context.Context, id string, reason stri
 	t.dirty.MarkDirty(table)
 	t.dirty.MarkDirty(eventTable)
 	if result.IssueRowsChanged {
-		t.dirty.MarkDirty("issues")
+		t.markIssuesChanged(table)
 	}
 	return nil
 }
@@ -946,7 +937,7 @@ func (t *doltTransaction) ReopenIssueWithResult(ctx context.Context, id string, 
 		t.dirty.MarkDirty(table)
 		t.dirty.MarkDirty(eventTable)
 		if result.IssueRowsChanged {
-			t.dirty.MarkDirty("issues")
+			t.markIssuesChanged(table)
 		}
 	}
 	return result.Changed, nil
@@ -958,14 +949,27 @@ func (t *doltTransaction) DeleteIssue(ctx context.Context, id string) error {
 	if isWisp {
 		table = "wisps"
 	}
-	if err := issueops.DeleteIssueInTx(ctx, t.txFor(table), id); err != nil {
+	// storage.Tx.DeleteIssue carries no actor (it is the actorless system
+	// surface), so the journal rows record none — 0066's "system/unknown".
+	result, err := issueops.DeleteIssueInTxWithResult(ctx, t.txFor(table), id, issueops.NoRequestActor)
+	if err != nil {
 		return wrapExecError("delete issue in tx", err)
 	}
 	// Mark every table the ON DELETE CASCADE fans out to, not just the row's
 	// own table: the cascaded deletions are invisible to the SQL we issue, so
-	// staging only `issues` leaves them uncommitted in the working set.
+	// staging only `issues` leaves them uncommitted in the working set. They
+	// are marked on the session that deleted them: a wisp's delete also
+	// removes the durable edges that pointed at it.
 	for _, cascaded := range issueops.DeleteCascadeTables(isWisp) {
-		t.dirty.MarkDirty(cascaded)
+		t.markChanged(table, cascaded)
+	}
+	// Deleting a wisp can unblock a durable dependent.
+	if result.IssueRowsChanged {
+		t.markIssuesChanged(table)
+	}
+	// The suffix reservation's counter (GH#4750), on the session that wrote it.
+	for changed := range result.ChangedTables {
+		t.markChanged(table, changed)
 	}
 	return nil
 }
@@ -1040,11 +1044,11 @@ func (t *doltTransaction) AddDependencyWithOptions(ctx context.Context, dep *typ
 	}
 
 	var addErr error
-	var eventWritten bool
+	var written issueops.DependencyWriteResult
 	if opts.PrecheckedTarget != nil && table == "wisp_dependencies" && kind == issueops.DepTargetIssue {
-		eventWritten, addErr = t.addWispDepSuspendingIssueTargetFK(ctx, dep, actor, opts)
+		written, addErr = t.addWispDepSuspendingIssueTargetFK(ctx, dep, actor, opts)
 	} else {
-		eventWritten, addErr = issueops.AddDependencyInTx(ctx, t.txFor(table), dep, actor, opts)
+		written, addErr = issueops.AddDependencyInTxWithResult(ctx, t.txFor(table), dep, actor, opts)
 	}
 	if addErr != nil {
 		return addErr
@@ -1055,8 +1059,14 @@ func (t *doltTransaction) AddDependencyWithOptions(ctx context.Context, dep *typ
 	// so StageAndCommit commits the event with the edge (a torn write otherwise
 	// leaves the event in the working set, dropped on reset). A structural or
 	// idempotent add writes no event, so leave eventTable unstaged.
-	if eventWritten {
+	if written.EventWritten {
 		t.dirty.MarkDirty(eventTable)
+	}
+	// A blocking edge flips the source's or a descendant's is_blocked; a
+	// durable row it flipped is committed with the edge (GH#6647), and an edge
+	// that flipped none stages no `issues` (GH#2455).
+	if written.Blocked.IssueRowsChanged {
+		t.markIssuesChanged(table)
 	}
 	t.recordDepTierWrite(table)
 	return nil
@@ -1094,15 +1104,15 @@ func (t *doltTransaction) recordDepTierWrite(writeTable string) {
 // target's existence was just validated on the regular tx. The regular tx
 // commits before the ignored tx, so the committed end-state always satisfies
 // the FK; suspend the session's FK checks around this one statement scope.
-func (t *doltTransaction) addWispDepSuspendingIssueTargetFK(ctx context.Context, dep *types.Dependency, actor string, opts issueops.AddDependencyOpts) (bool, error) {
+func (t *doltTransaction) addWispDepSuspendingIssueTargetFK(ctx context.Context, dep *types.Dependency, actor string, opts issueops.AddDependencyOpts) (issueops.DependencyWriteResult, error) {
 	if _, err := t.ignoredTx.ExecContext(ctx, "SET foreign_key_checks = 0"); err != nil {
-		return false, fmt.Errorf("suspend foreign key checks for cross-tier dependency: %w", err)
+		return issueops.DependencyWriteResult{}, fmt.Errorf("suspend foreign key checks for cross-tier dependency: %w", err)
 	}
-	eventWritten, addErr := issueops.AddDependencyInTx(ctx, t.ignoredTx, dep, actor, opts)
+	written, addErr := issueops.AddDependencyInTxWithResult(ctx, t.ignoredTx, dep, actor, opts)
 	if _, err := t.ignoredTx.ExecContext(ctx, "SET foreign_key_checks = 1"); err != nil && addErr == nil {
 		addErr = fmt.Errorf("restore foreign key checks after cross-tier dependency: %w", err)
 	}
-	return eventWritten, addErr
+	return written, addErr
 }
 
 // readDepTargetForPrecheck validates a dependency target on the transaction
@@ -1209,7 +1219,7 @@ func (t *doltTransaction) RemoveDependencyWithOptions(ctx context.Context, issue
 		table = "wisp_dependencies"
 		eventTable = "wisp_events"
 	}
-	eventWritten, err := issueops.RemoveDependencyInTx(ctx, t.txFor(table), issueID, dependsOnID, actor, rmOpts.EmitEvent)
+	written, err := issueops.RemoveDependencyInTxWithResult(ctx, t.txFor(table), issueID, dependsOnID, actor, rmOpts.EmitEvent)
 	if err != nil {
 		return wrapExecError("remove dependency in tx", err)
 	}
@@ -1218,8 +1228,13 @@ func (t *doltTransaction) RemoveDependencyWithOptions(ctx context.Context, issue
 	// event table only for a genuine emit (explicit verb + edge removal); stage
 	// that table so it commits with the edge. A structural or missing-edge remove
 	// writes no event, so leave eventTable unstaged.
-	if eventWritten {
+	if written.EventWritten {
 		t.dirty.MarkDirty(eventTable)
+	}
+	// The removal's recompute can clear the source's or a descendant's
+	// is_blocked; that unblock is committed with the removal (GH#6647).
+	if written.Blocked.IssueRowsChanged {
+		t.markIssuesChanged(table)
 	}
 	return nil
 }

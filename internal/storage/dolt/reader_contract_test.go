@@ -134,6 +134,12 @@ func TestReaderListEmptyPageIsWellFormed(t *testing.T) {
 	conformance.RunReaderListEmptyPageIsWellFormed(t, ctx, fixture)
 }
 
+func TestReaderListQueryMatchesTheTitleOrTheID(t *testing.T) {
+	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
+	defer cleanup()
+	conformance.RunReaderListQueryMatchesTheTitleOrTheID(t, ctx, fixture)
+}
+
 func TestReaderGetResolvesTheExactIDAcrossBothPlanes(t *testing.T) {
 	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
 	defer cleanup()
@@ -224,6 +230,15 @@ func TestReaderListKeysetWalkOverAnOversizedGroupLosesNothingAndRepeatsNothing(t
 	conformance.RunReaderListKeysetWalkOverAnOversizedGroupLosesNothingAndRepeatsNothing(t, ctx, fixture)
 }
 
+// The same probe-row rule under the second served order, where the next
+// position is a triple and the row it is read from is still the last DELIVERED
+// one.
+func TestReaderListPriorityKeysetWalkOverAnOversizedEqualKeyRunLosesNothingAndRepeatsNothing(t *testing.T) {
+	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
+	defer cleanup()
+	conformance.RunReaderListPriorityKeysetWalkOverAnOversizedEqualKeyRunLosesNothingAndRepeatsNothing(t, ctx, fixture)
+}
+
 func TestReaderListKeysetPositionNarrowsWithoutReplacingTheOtherPredicates(t *testing.T) {
 	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
 	defer cleanup()
@@ -244,6 +259,18 @@ func TestReaderListWispTypeNarrowsTheAdmittedPlaneRatherThanAdmittingIt(t *testi
 	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
 	defer cleanup()
 	conformance.RunReaderListWispTypeNarrowsTheAdmittedPlaneRatherThanAdmittingIt(t, ctx, fixture)
+}
+
+func TestReaderListTimeBoundsAreStrictAndWholeSecond(t *testing.T) {
+	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
+	defer cleanup()
+	conformance.RunReaderListTimeBoundsAreStrictAndWholeSecond(t, ctx, fixture)
+}
+
+func TestReaderListFilterFamiliesNarrowToTheirRows(t *testing.T) {
+	fixture, ctx, cleanup := newDoltReaderFixture(t, "rdr")
+	defer cleanup()
+	conformance.RunReaderListFilterFamiliesNarrowToTheirRows(t, ctx, fixture)
 }
 
 func TestReaderListBriefDropsTheFreeFormTextAndNothingElse(t *testing.T) {
@@ -288,6 +315,7 @@ func newDoltReaderFixture(t *testing.T, prefix string) (conformance.ReaderFixtur
 			_, err := store.AddIssueComment(ctx, issueID, author, text)
 			return err
 		},
+		PromoteWisp: store.PromoteFromEphemeral,
 	}
 	return fixture, ctx, func() {
 		cancel()

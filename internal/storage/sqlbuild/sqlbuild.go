@@ -27,6 +27,14 @@ var (
 	WispsFilterTables  = FilterTables{Main: "wisps", Labels: "wisp_labels", Dependencies: "wisp_dependencies", Comments: "wisp_comments"}
 )
 
+// OptionalWispTable reports whether name is a wisp-plane table a database may
+// legitimately not have, which is the set a wisp query may treat as "no wisps"
+// rather than a failure. Both stacks read it so the two cannot disagree about
+// what a missing table means.
+func OptionalWispTable(name string) bool {
+	return strings.EqualFold(name, "wisps") || strings.EqualFold(name, "wisp_dependencies")
+}
+
 // DepTargetExpr resolves a dependency row's target across the three
 // mutually-exclusive target columns.
 const DepTargetExpr = "COALESCE(depends_on_issue_id, depends_on_wisp_id, depends_on_external)"
@@ -44,7 +52,7 @@ const IssueBaseColumns = `id, content_hash, title, description, design, acceptan
 	       mol_type,
 	       event_kind, actor, target, payload,
 	       due_at, defer_until,
-	       work_type, source_system, metadata, row_lock, storage_class`
+	       work_type, source_system, metadata, row_lock, storage_class, arrival_seq`
 
 // IssueBaseColumnsLite is IssueBaseColumns minus the heavy TEXT columns
 // (issueops.HeavyDropList). It lives here rather than beside its scan function
@@ -62,7 +70,7 @@ const IssueBaseColumnsLite = `id, content_hash, title,
 	       mol_type,
 	       event_kind, actor, target,
 	       due_at, defer_until,
-	       work_type, source_system, metadata, row_lock, storage_class`
+	       work_type, source_system, metadata, row_lock, storage_class, arrival_seq`
 
 // LeaseSelectColumns is the lease overlay for full issue hydration. Leases
 // live in the ephemeral leases table (bd-lrgn1), not on the issues row, so
@@ -99,13 +107,24 @@ const QueryBatchSize = 200
 // QualifyColumns prefixes every column in a comma-separated list (e.g.
 // IssueSelectColumns) with the given table qualifier such as "i.".
 func QualifyColumns(columns, prefix string) string {
+	parts := ColumnNames(columns)
+	for i, p := range parts {
+		parts[i] = prefix + p
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ColumnNames splits a comma-separated column list such as IssueBaseColumns
+// into its entries, trimmed of the newlines and indentation the constants are
+// laid out with.
+func ColumnNames(columns string) []string {
 	raw := strings.ReplaceAll(columns, "\n", " ")
 	raw = strings.ReplaceAll(raw, "\t", " ")
 	parts := strings.Split(raw, ",")
 	for i, p := range parts {
-		parts[i] = prefix + strings.TrimSpace(p)
+		parts[i] = strings.TrimSpace(p)
 	}
-	return strings.Join(parts, ", ")
+	return parts
 }
 
 // InPlaceholders renders "?,?,..." and the matching arg slice for an IN clause.

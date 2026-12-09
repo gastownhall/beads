@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/eventsjournal"
 	"github.com/steveyegge/beads/internal/storage"
@@ -93,7 +95,7 @@ var eventsTailCmd = &cobra.Command{
 
 Each line is a JSON record:
   {"seq":N,"ts":"...","op":"create|update|close|delete|dep_add|dep_remove|comment",
-   "issue_id":"...","issue":{...|null},"dep":{"kind":..,"target":..,"metadata":..},"comment":{...}}
+   "issue_id":"...","actor":"...","issue":{...|null},"dep":{"kind":..,"target":..,"metadata":..},"comment":{...}}
 
 Record contract (stable for external consumers):
   seq       int64   counter-assigned inside the mutation's transaction; gapless,
@@ -101,6 +103,20 @@ Record contract (stable for external consumers):
   ts        string  UTC insert time, stamped inside the committing transaction
   op        string  one of the seven ops above
   issue_id  string  the mutated issue's id
+  actor     string  the acting identity that performed the mutation, as resolved
+                    for the audit-events table (on a comment row: the comment's
+                    author). A delete — and the dep_remove rows a cascading
+                    delete produces — carries the identity that REQUESTED it;
+                    a derived is_blocked update carries the actor of the
+                    request that caused it. Empty (omitted) when no actor is
+                    behind the row: no request at all (system maintenance:
+                    pull, recompute-blocked, doctor --fix; system cleanup), a
+                    request that named none (a served delete or sweep sent
+                    without one), a delete through a storage call that takes
+                    no actor (a local mol burn or mol squash, cook's proto
+                    delete) and the rows it causes, a post-commit blocked
+                    recheck settling writes by different actors, and rows
+                    older than the column. Never user attribution when empty.
   issue     object  full issue state AFTER the mutation; null on delete
   dep       object  {"kind","target","metadata"} for dep_add / dep_remove; omitted otherwise
   comment   object  {"id","author","text","created_at","source"} for comment; omitted otherwise
@@ -120,11 +136,20 @@ to continue with a known gap, or rebuild from a full export.`,
 		since, _ := cmd.Flags().GetInt64("since")
 		limit, _ := cmd.Flags().GetInt("limit")
 		follow, _ := cmd.Flags().GetBool("follow")
+		exitOnStdinEOF, _ := cmd.Flags().GetBool("exit-on-stdin-eof")
 		// A negative checkpoint is a caller bug — most likely arithmetic on an
 		// empty cursor. `seq > -5` would quietly serve the whole journal as if
 		// it were a legitimate resume, so say so instead.
 		if since < 0 {
 			return HandleErrorRespectJSON("--since must be zero or a positive sequence number (got %d); use 0 to read from the beginning", since)
+		}
+		if exitOnStdinEOF && !follow {
+			return HandleErrorRespectJSON("--exit-on-stdin-eof requires --follow")
+		}
+		if exitOnStdinEOF {
+			ctx, cancel := contextWithReaderEOF(rootCtx, os.Stdin)
+			defer cancel()
+			return runEventsTail(ctx, since, limit, follow)
 		}
 		return runEventsTail(rootCtx, since, limit, follow)
 	},
@@ -191,6 +216,7 @@ func init() {
 	eventsTailCmd.Flags().Int64("since", 0, "return records with seq greater than this value")
 	eventsTailCmd.Flags().Int("limit", 0, "maximum number of records to return (0 = no limit)")
 	eventsTailCmd.Flags().Bool("follow", false, "keep printing new records as they are committed (Ctrl-C to stop)")
+	eventsTailCmd.Flags().Bool("exit-on-stdin-eof", false, "with --follow, exit when stdin closes (for parent-process lifecycle tracking)")
 	eventsExportCmd.Flags().Int("limit", 0, "maximum number of records to return (0 = no limit)")
 	eventsPruneCmd.Flags().Int64("before", 0, "delete records with seq less than this value")
 
@@ -200,21 +226,40 @@ func init() {
 	rootCmd.AddCommand(eventsCmd)
 }
 
-// reportEventsTruncated renders a pruned-past checkpoint as a machine-readable
-// failure. A consumer must be able to branch on this without parsing prose, so
-// JSON mode carries the code and the window it can still serve; the caller then
-// decides whether to resume from floor-1 and accept the gap or rebuild.
+// contextWithReaderEOF returns a child context that is canceled when r reaches
+// EOF (or otherwise becomes unreadable). Long-lived integrations can pass a
+// pipe as stdin and use its closure as a cross-platform parent-liveness signal;
+// unlike stdout, a quiet follower does not otherwise touch the pipe and cannot
+// notice that its consumer disappeared until the next journal record arrives.
+func contextWithReaderEOF(parent context.Context, r io.Reader) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	go func() {
+		_, _ = io.Copy(io.Discard, r)
+		cancel()
+	}()
+	return ctx, cancel
+}
+
+// reportEventsTruncated renders a failed journal read. A pruned-past checkpoint
+// is a machine-readable failure: a consumer must be able to branch on it
+// without parsing prose, so JSON mode carries the code and the window it can
+// still serve; the caller then decides whether to resume from floor-1 and
+// accept the gap or rebuild. Any other failed read is bd's usual error.
 //
-// streaming says the failure interrupts a JSONL stream that has already emitted
-// records — the --follow poll. There the error must be ONE line of JSON on the
-// same stream, because the consumer on the other end is a line reader: a
-// pretty-printed multi-line object dropped into the middle of its input is not
-// something it can parse, and it would see a stream that simply stops with
-// garbage after the last good record. Same fields, same code, same exit status;
-// only the framing follows the stream it interrupts.
+// streaming says the failure ends a --follow JSONL stream, at either of the
+// follower's reads: its catch-up read answers the same line reader as every
+// poll after it. There the error must be ONE line of JSON on the same stream,
+// because the consumer on the other end is a line reader: a pretty-printed
+// multi-line object dropped into its input is not something it can parse, and
+// it would see a stream that simply stops with garbage after the last good
+// record. Same fields, same code, same exit status; only the framing follows
+// the stream it interrupts.
 func reportEventsTruncated(err error, streaming bool) error {
 	var trunc *storage.EventsJournalTruncatedError
 	if !errors.As(err, &trunc) {
+		if streaming && jsonOutput {
+			return endEventsStream(buildJSONError(fmt.Sprintf("reading events journal: %v", err), ""))
+		}
 		return HandleErrorRespectJSON("reading events journal: %v", err)
 	}
 	if jsonOutput {
@@ -226,10 +271,7 @@ func reportEventsTruncated(err error, streaming bool) error {
 			"head":  trunc.Head,
 		}
 		if streaming {
-			if encErr := json.NewEncoder(os.Stdout).Encode(payload); encErr != nil {
-				return encErr
-			}
-			return &exitError{Code: 1}
+			return endEventsStream(payload)
 		}
 		if encErr := outputJSON(payload); encErr != nil {
 			return encErr
@@ -240,7 +282,57 @@ func reportEventsTruncated(err error, streaming bool) error {
 		fmt.Sprintf("resume with --since %d to continue from the oldest retained record (accepting the gap), or re-import from scratch", trunc.Floor-1))
 }
 
+// endEventsStream writes a follower's failure as the last line of its --json
+// stream, compact like every record before it, and fails the command.
+func endEventsStream(failure any) error {
+	if err := json.NewEncoder(os.Stdout).Encode(failure); err != nil {
+		return err
+	}
+	return &exitError{Code: 1}
+}
+
+// noticeEventsJournalDisabled warns, on stderr, that this workspace is not
+// recording — so an empty or stale read is not mistaken for "caught up".
+//
+// It exists because zero rows is INDISTINGUISHABLE from a journal that has
+// nothing new: a consumer polling a workspace that never enabled the journal
+// sees a successful, empty read forever and concludes it is up to date. The
+// HTTP API refuses that read outright (EventsJournalDisabled, 409); the CLI
+// cannot, because exporting the ledger a now-disabled workspace recorded while
+// it WAS enabled is legitimate. So it serves the rows and says what it is
+// serving.
+//
+// stderr, not stdout, and not the JSON envelope: stdout is a JSONL stream a
+// line reader consumes, and a notice about the reader's own configuration is
+// not a record. Exit status is unchanged.
+func noticeEventsJournalDisabled(beadsDir string) {
+	if eventsjournal.EnabledFor(beadsDir) {
+		return
+	}
+	fmt.Fprintf(os.Stderr,
+		"note: the events journal is disabled for this workspace (enable with 'bd config set %s true'); "+
+			"any records shown were written while it was enabled, and new mutations are not being recorded\n",
+		eventsjournal.ConfigKey)
+}
+
+// stoppedMidRead reports whether a follower's failed read is only its stop
+// (Ctrl-C, or stdin EOF under --exit-on-stdin-eof) landing while the read was
+// in flight: a clean interruption, as a stop between polls is. It keys on ctx
+// rather than on err because the canceled read can surface as a joined
+// "transaction has already been committed or rolled back" or a driver-wrapped
+// error instead of context.Canceled.
+//
+// A truncation is never just the stop. A read that got far enough to find its
+// checkpoint pruned has an answer for the consumer, so it is reported even
+// when the stop landed on the same turn: exiting 0 without it would tell the
+// consumer the stream had no gap.
+func stoppedMidRead(ctx context.Context, err error) bool {
+	var trunc *storage.EventsJournalTruncatedError
+	return ctx.Err() != nil && !errors.As(err, &trunc)
+}
+
 func runEventsTail(ctx context.Context, since int64, limit int, follow bool) error {
+	noticeEventsJournalDisabled(beads.FindBeadsDir())
 	enc := json.NewEncoder(os.Stdout)
 	emit := func(from int64) (int64, error) {
 		rows, err := readJournal(ctx, from, limit)
@@ -260,7 +352,10 @@ func runEventsTail(ctx context.Context, since int64, limit int, follow bool) err
 
 	last, err := emit(since)
 	if err != nil {
-		return reportEventsTruncated(err, false)
+		if follow && stoppedMidRead(ctx, err) {
+			return nil
+		}
+		return reportEventsTruncated(err, follow)
 	}
 	if !follow {
 		return nil
@@ -276,6 +371,9 @@ func runEventsTail(ctx context.Context, since int64, limit int, follow bool) err
 			return nil
 		case <-ticker.C:
 			if last, err = emit(last); err != nil {
+				if stoppedMidRead(ctx, err) {
+					return nil
+				}
 				return reportEventsTruncated(err, true)
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -51,6 +52,12 @@ func newReadyFlagsCommand(t *testing.T, args ...string) *cobra.Command {
 				t.Fatalf("--%s has a non-empty array default %q, which this clone does not reproduce", f.Name, f.DefValue)
 			}
 			cmd.Flags().StringArray(f.Name, nil, f.Usage)
+		case "duration":
+			d, err := time.ParseDuration(f.DefValue)
+			if err != nil {
+				t.Fatalf("--%s has non-duration default %q: %v", f.Name, f.DefValue, err)
+			}
+			cmd.Flags().Duration(f.Name, d, f.Usage)
 		default:
 			t.Fatalf("--%s has unhandled flag type %q", f.Name, f.Value.Type())
 		}
@@ -466,6 +473,33 @@ func TestGatherReadyInputIgnoresNegativeOffset(t *testing.T) {
 	}
 	if got.in.filter.Offset != 0 {
 		t.Errorf("filter.Offset = %d, want 0 (a negative offset must not reach storage)", got.in.filter.Offset)
+	}
+}
+
+// TestGatherReadyInputFlatAliasesPlain pins the flag-name parity with
+// `bd list --flat`. Both spellings have to land on plainFormat, because that
+// one field is where the direct route and the proxied route each build their
+// usePlain choice.
+func TestGatherReadyInputFlatAliasesPlain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "neither", args: nil, want: false},
+		{name: "plain", args: []string{"--plain"}, want: true},
+		{name: "flat", args: []string{"--flat"}, want: true},
+		{name: "both", args: []string{"--plain", "--flat"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runGatherReadyInput(t, newReadyFlagsCommand(t, tc.args...), nil)
+			if got.err != nil {
+				t.Fatalf("gatherReadyInput(%v) = %v, want no error", tc.args, got.err)
+			}
+			if got.in.plainFormat != tc.want {
+				t.Errorf("plainFormat = %v, want %v", got.in.plainFormat, tc.want)
+			}
+		})
 	}
 }
 

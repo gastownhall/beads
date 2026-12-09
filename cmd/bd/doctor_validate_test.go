@@ -63,8 +63,10 @@ func TestValidateCheck_AllClean(t *testing.T) {
 			t.Errorf("%s: status = %q, want %q (message: %s)", cr.check.Name, cr.check.Status, statusOK, cr.check.Message)
 		}
 	}
-	if len(checks) != 4 {
-		t.Errorf("Expected 4 checks, got %d", len(checks))
+	// Cross-table duplicates, duplicate issues, orphaned dependencies,
+	// orphaned child counters, test pollution, git conflicts.
+	if len(checks) != 6 {
+		t.Errorf("Expected 6 checks, got %d", len(checks))
 	}
 }
 

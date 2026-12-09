@@ -5,6 +5,7 @@ package embeddeddolt_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -982,7 +983,12 @@ func TestCreateIssues(t *testing.T) {
 		te.assertRowNotExists(t, ctx, "wisps", wisp.ID)
 	})
 
-	t.Run("skips_mixed_batch_dependency_when_validation_errors_are_tolerated", func(t *testing.T) {
+	// A tolerant mixed batch (the importer's shape, SkipDependencyValidationErrors)
+	// keeps its regular->wisp edge: every row of both planes is written on the
+	// one transaction before the dependency pass, so the edge is writable
+	// (wy-a648lq). Nothing is skip-reported, and the edge lands in
+	// dependencies.depends_on_wisp_id — the regular source's own table.
+	t.Run("wires_mixed_batch_dependency_when_validation_errors_are_tolerated", func(t *testing.T) {
 		te := newTestEnv(t, "sk")
 		ctx := t.Context()
 
@@ -1019,17 +1025,15 @@ func TestCreateIssues(t *testing.T) {
 		}
 		te.assertRowExists(t, ctx, "issues", regular.ID)
 		te.assertRowExists(t, ctx, "wisps", wisp.ID)
-		if len(skipped) != 1 ||
-			!strings.Contains(skipped[0], "sk-regular-source -> sk-wisp-target") ||
-			!strings.Contains(skipped[0], "cross-bucket dependency") {
-			t.Fatalf("skipped = %#v, want cross-bucket dependency detail", skipped)
+		if len(skipped) != 0 {
+			t.Fatalf("skipped = %#v, want the in-batch cross-plane edge wired, not skip-reported", skipped)
 		}
 
 		var regularDeps, wispDeps int
-		te.queryScalar(t, ctx, "SELECT COUNT(*) FROM dependencies WHERE issue_id = ?", []any{regular.ID}, &regularDeps)
+		te.queryScalar(t, ctx, "SELECT COUNT(*) FROM dependencies WHERE issue_id = ? AND depends_on_wisp_id = ? AND depends_on_issue_id IS NULL", []any{regular.ID, wisp.ID}, &regularDeps)
 		te.queryScalar(t, ctx, "SELECT COUNT(*) FROM wisp_dependencies WHERE issue_id = ?", []any{regular.ID}, &wispDeps)
-		if regularDeps != 0 || wispDeps != 0 {
-			t.Fatalf("persisted dependency counts = regular:%d wisp:%d, want none", regularDeps, wispDeps)
+		if regularDeps != 1 || wispDeps != 0 {
+			t.Fatalf("persisted dependency counts = regular(depends_on_wisp_id):%d wisp:%d, want 1 and 0", regularDeps, wispDeps)
 		}
 	})
 
@@ -1387,4 +1391,67 @@ func readHookPayloads(t *testing.T, logPath string) []types.Issue {
 		payloads = append(payloads, issue)
 	}
 	return payloads
+}
+
+// TestFailedAutoMintedCreateRestoresEmptyID pins that a failed create hands an
+// auto-minted struct back with an empty ID. A label over MaxFieldLen fails the
+// create after the ID is minted and the row inserted. The transaction rolls
+// back, so the minted ID names nothing, and a caller retrying the struct must
+// mint again rather than take the explicit-ID upsert path. A caller-supplied
+// ID is the caller's and survives the same failure.
+//
+// Ported from #6831 (bd-wm5ahf, GH#8457).
+func TestFailedAutoMintedCreateRestoresEmptyID(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	te := newTestEnv(t, "fr")
+	ctx := t.Context()
+	tooLong := strings.Repeat("x", types.MaxFieldLen+1)
+
+	auto := &types.Issue{Title: "auto", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Labels: []string{tooLong}}
+	if err := te.store.CreateIssue(ctx, auto, "tester"); !errors.Is(err, types.ErrFieldTooLong) {
+		t.Fatalf("auto-minted CreateIssue with an over-length label: err = %v, want ErrFieldTooLong", err)
+	}
+	if auto.ID != "" {
+		t.Fatalf("failed auto-minted create left ID %q, want it restored to empty", auto.ID)
+	}
+
+	explicit := &types.Issue{ID: "fr-explicit", Title: "explicit", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Labels: []string{tooLong}}
+	if err := te.store.CreateIssue(ctx, explicit, "tester"); !errors.Is(err, types.ErrFieldTooLong) {
+		t.Fatalf("explicit-ID CreateIssue with an over-length label: err = %v, want ErrFieldTooLong", err)
+	}
+	if explicit.ID != "fr-explicit" {
+		t.Fatalf("failed explicit-ID create changed ID to %q, want fr-explicit", explicit.ID)
+	}
+
+	var rows int
+	te.queryScalar(t, ctx, "SELECT COUNT(*) FROM issues", nil, &rows)
+	if rows != 0 {
+		t.Fatalf("issues holds %d rows after two failed creates, want 0", rows)
+	}
+}
+
+// TestFailedAutoMintedCreateIssuesRestoresEmptyIDs is the batch twin: a
+// two-issue CreateIssues whose second issue carries an over-length label rolls
+// back after both IDs were minted, so both structs get their empty IDs back
+// and no row is left behind (bd-wm5ahf, GH#8457).
+func TestFailedAutoMintedCreateIssuesRestoresEmptyIDs(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	te := newTestEnv(t, "fb")
+	ctx := t.Context()
+
+	first := &types.Issue{Title: "first", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
+	second := &types.Issue{Title: "second", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		Labels: []string{strings.Repeat("x", types.MaxFieldLen+1)}}
+	if err := te.store.CreateIssues(ctx, []*types.Issue{first, second}, "tester"); !errors.Is(err, types.ErrFieldTooLong) {
+		t.Fatalf("CreateIssues with an over-length label: err = %v, want ErrFieldTooLong", err)
+	}
+	if first.ID != "" || second.ID != "" {
+		t.Fatalf("failed auto-minted batch left IDs %q, %q, want both restored to empty", first.ID, second.ID)
+	}
+
+	var rows int
+	te.queryScalar(t, ctx, "SELECT COUNT(*) FROM issues", nil, &rows)
+	if rows != 0 {
+		t.Fatalf("issues holds %d rows after a failed batch, want 0", rows)
+	}
 }

@@ -130,7 +130,9 @@ func TestRecordingIssueUseCaseCoversItsSurface(t *testing.T) {
 		"has no name for a deletion and the row is gone (hook_deleter.go, hookTrackingTransaction.DeleteIssue)"
 	leases := "lease and claim bookkeeping the DoltStorage plumbing fires no hook for: " +
 		"HookFiringStore overrides neither UnclaimIssue, UnclaimIssueIfAssignee, HeartbeatIssue nor " +
-		"ReclaimExpiredLeases, so `bd unclaim` and `bd heartbeat` run no script on either plumbing"
+		"ReclaimExpiredLeases, so `bd unclaim` runs no script on either plumbing, and neither does a " +
+		"heartbeat through these doors (`bd heartbeat` takes the Heartbeater role, whose re-arm records " +
+		"an update through RenewLease)"
 
 	assertPartition(t, "IssueUseCase", interfaceMethods(reflect.TypeOf((*domain.IssueUseCase)(nil)).Elem()),
 		reflect.TypeOf((*recordingIssueUC)(nil)), map[string]string{
@@ -145,6 +147,8 @@ func TestRecordingIssueUseCaseCoversItsSurface(t *testing.T) {
 			"GetEpicsEligibleForClosure":   reads,
 			"GetIssue":                     reads,
 			"GetIssuesByIDs":               reads,
+			"RetiredIssueIDs":              reads,
+			"GetMany":                      reads,
 			"GetNewlyUnblockedByClose":     reads,
 			"GetNewlyUnblockedByCloseWisp": reads,
 			"GetReadyWork":                 reads,
@@ -156,9 +160,11 @@ func TestRecordingIssueUseCaseCoversItsSurface(t *testing.T) {
 			"History":                      reads,
 			"IterEvents":                   reads,
 			"PreviewDelete":                reads,
+			"ParticipatingIssueIDs":        reads,
 			"PreviewDeleteWisp":            reads,
 			"SearchIssueIDs":               reads,
 			"SearchIssues":                 reads,
+			"SearchWispsPlane":             reads,
 			"SearchIssuesWithCounts":       reads,
 			"DeleteIssue":                  deletes,
 			"DeleteIssues":                 deletes,
@@ -170,8 +176,9 @@ func TestRecordingIssueUseCaseCoversItsSurface(t *testing.T) {
 			"ReclaimExpiredLeases":         leases,
 			"WakeExpiredDefers": "the deferred-work sweep is a clock crossing rather than a user's " +
 				"mutation, and the DoltStorage plumbing fires nothing for it",
-			"PromoteWisp": "moves a row between planes without changing the bead; the DoltStorage " +
-				"plumbing has no promote hook either",
+			"PromoteWisp": "no route calls it: bd promote moves the row with ApplyUpdate's " +
+				"persistence spec, which records the update, and its DoltStorage twin, " +
+				"PromoteFromEphemeral, fires no hook either",
 		})
 }
 
@@ -189,24 +196,26 @@ func TestRecordingDependencyUseCaseCoversItsSurface(t *testing.T) {
 			// — an ancestry walk and a reachability walk — so there is nothing
 			// for the recorder to notify about; the writes those gates guard are
 			// recorded by AddDependencies, which is declared below.
-			"ValidateBlockingHierarchy": reads,
-			"CycleThroughEdges":         reads,
-			"DetectCycleReport":         reads,
-			"DetectCycles":              reads,
-			"GetBlockingInfo":           reads,
-			"GetDependencyTree":         reads,
-			"GetForIssueIDs":            reads,
-			"GetIssueDependencyRecords": reads,
-			"GetWispDependencyRecords":  reads,
-			"IsBlocked":                 reads,
-			"IsWispBlocked":             reads,
-			"IterWispWithIssueMetadata": reads,
-			"IterWithIssueMetadata":     reads,
-			"ListByIssueIDs":            reads,
-			"ListByWispIDs":             reads,
-			"ListWispWithIssueMetadata": reads,
-			"ListWithIssueMetadata":     reads,
-			"WalkDependencyTree":        reads,
+			"ValidateBlockingHierarchy":            reads,
+			"CycleThroughEdges":                    reads,
+			"DetectCycleReport":                    reads,
+			"DetectCycles":                         reads,
+			"GetBlockingInfo":                      reads,
+			"GetDependencyTree":                    reads,
+			"GetExternalBlockingDependencyRecords": reads,
+			"GetForIssueIDs":                       reads,
+			"GetIssueDependencyRecords":            reads,
+			"GetWispDependencyRecords":             reads,
+			"IsBlocked":                            reads,
+			"IsBlockedBatch":                       reads,
+			"IsWispBlocked":                        reads,
+			"IterWispWithIssueMetadata":            reads,
+			"IterWithIssueMetadata":                reads,
+			"ListByIssueIDs":                       reads,
+			"ListByWispIDs":                        reads,
+			"ListWispWithIssueMetadata":            reads,
+			"ListWithIssueMetadata":                reads,
+			"WalkDependencyTree":                   reads,
 		})
 }
 
@@ -255,11 +264,32 @@ func TestNotifyingProviderAnswersTheWholeProviderSurface(t *testing.T) {
 	if len(surface) < 25 {
 		t.Fatalf("parsed only %d methods off doltSQLProvider — the scan is broken, not the provider", len(surface))
 	}
+	// initSchemaAttempt is the single-attempt body initSchema's backoff loop
+	// calls, and verifyTeamServerSchema and attachPreviewDatabase are the two open
+	// paths it fans out to (dolt_sql_provider.go). Like initSchema above them, each
+	// is an unexported startup helper reached only as p.<method> on the concrete
+	// provider — never through a UnitOfWorkProvider type assertion — so the wrapper
+	// has no capability to answer and no bead write to fire a hook for.
+	initBranch := "an unexported branch of initSchema's startup path, reached only on the concrete " +
+		"provider, not a capability any caller can reach through the wrapper"
 	assertPartition(t, "UnitOfWorkProvider", surface, reflect.TypeOf((*notifyingProvider)(nil)), map[string]string{
 		"BeginTx": "TxProvider hands out a bare transaction with no unit of work around it, so " +
 			"there is nothing to buffer and nothing to drain: the wrapper deliberately does not " +
 			"offer it, and only this package's own NewUOW asks a provider for one",
-		"initSchema": "unexported provider setup, not a capability any caller can reach",
+		"DeferVersionedHistory": "asked of the RAW provider by versionedhistory.ActivateProvider in the " +
+			"factories, before any wrapper exists; a wrapper cannot answer it honestly, because forwarding " +
+			"to an inner provider that can only take SetVersionedHistoryEnabled would drop the activation. " +
+			"A wrapped provider is activated through the forwarded SetVersionedHistoryEnabled instead, " +
+			"by the eager read",
+		"UnderlyingDB": "the raw-SQL escape hatch (SQLDBSource): statements on the pool bypass every " +
+			"unit of work, so there is no write to fire a hook for. Its one caller, uowstore, reaches it " +
+			"through UnwrapProvider, which peels this wrapper first",
+		"pool": "unexported guard over the concrete provider's own pool field (nil after Close), " +
+			"not a capability any caller can reach",
+		"initSchema":             "unexported provider setup, not a capability any caller can reach",
+		"initSchemaAttempt":      initBranch,
+		"verifyTeamServerSchema": initBranch,
+		"attachPreviewDatabase":  initBranch,
 	})
 }
 
@@ -282,11 +312,17 @@ func TestNotifyingProviderBuildsRolesOnItself(t *testing.T) {
 		"RunNonTx":      true,
 		"SetPoolLimits": true,
 		"Unwrap":        true,
-		// Events-journal capability plumbing: activation binds on the inner
-		// provider's transactions, and a retention pass writes no bead. Neither
-		// builds a role, so neither can build one "on itself".
+		// Events-journal and versioned-history capability plumbing: activation
+		// for both binds on the inner provider's transactions, and a retention
+		// pass writes no bead. None of these build a role, so none of them can
+		// build one "on itself".
 		"SetEventsJournalEnabled": true,
-		"RunEventsMaintenanceTx":  true,
+		// EventsJournalActivationError (PR A1) forwards the inner provider's
+		// shape-probe result the same way SetEventsJournalEnabled forwards
+		// activation: a query, not a role constructor.
+		"EventsJournalActivationError": true,
+		"RunEventsMaintenanceTx":       true,
+		"SetVersionedHistoryEnabled":   true,
 	}
 
 	var checked int

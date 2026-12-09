@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/steveyegge/beads/internal/testutil/legacyworkspace"
 )
 
 func TestLegacyUpgradeGuardRefusesBeforeMutatingHistoricalWorkspace(t *testing.T) {
@@ -100,7 +103,17 @@ func TestLegacyUpgradeGuardRefusesBeforeMutatingHistoricalWorkspace(t *testing.T
 					commandCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					cmd := exec.CommandContext(commandCtx, bd, tc.args...)
 					cmd.Dir = repoDir
-					cmd.Env = append(os.Environ(), "BD_DISABLE_METRICS=1", "BEADS_DOLT_AUTO_START=0")
+					// Pin the mode inputs the guard now reads through
+					// IsDoltServerMode: this child inherits os.Environ(), so
+					// without them a developer's shell decides which refusal
+					// text these historical layouts produce.
+					cmd.Env = append(os.Environ(),
+						"BD_DISABLE_METRICS=1",
+						"BEADS_DOLT_AUTO_START=0",
+						"BEADS_DOLT_SERVER_MODE=0",
+						"BEADS_DOLT_SHARED_SERVER=0",
+						"BEADS_DOLT_SERVER_HOST=",
+					)
 					var stdout, stderr bytes.Buffer
 					cmd.Stdout = &stdout
 					cmd.Stderr = &stderr
@@ -352,6 +365,91 @@ func TestBootstrapRefusesLegacyAncestorConfigWithoutMigratingIt(t *testing.T) {
 	}
 }
 
+// TestBootstrapRefusesHistoricalSQLiteAncestorAsAdmissionDoes pins that bd
+// bootstrap, walking up from a workspace with no metadata to an ancestor's,
+// refuses a historical SQLite ancestor with the refusal admission prints there
+// and leaves it byte-identical, rather than as a metadata load failure to "fix
+// or restore". A metadata-less SQLite ancestor names no metadata for the walk
+// to use, so it is passed over, also unchanged.
+func TestBootstrapRefusesHistoricalSQLiteAncestorAsAdmissionDoes(t *testing.T) {
+	bd := buildBDUnderTest(t)
+	for _, layout := range legacyworkspace.HistoricalSQLiteLayouts() {
+		t.Run(layout.Name, func(t *testing.T) {
+			root := t.TempDir()
+			ancestorBeadsDir := filepath.Join(root, ".beads")
+			layout.Write(t, ancestorBeadsDir)
+			selectedBeadsDir := filepath.Join(root, "rig", ".beads")
+			if err := os.MkdirAll(filepath.Join(selectedBeadsDir, "dolt"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			before := legacyworkspace.TreeDigest(t, ancestorBeadsDir)
+			cmd := exec.Command(bd, "bootstrap", "--dry-run", "--yes")
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"BD_DISABLE_METRICS=1",
+				"BEADS_DOLT_AUTO_START=0",
+				"BEADS_DOLT_SHARED_SERVER=1",
+				"BEADS_DIR="+selectedBeadsDir,
+			)
+			output, err := cmd.CombinedOutput()
+			if after := legacyworkspace.TreeDigest(t, ancestorBeadsDir); !maps.Equal(after, before) {
+				t.Fatalf("bd bootstrap changed the ancestor: before %v, after %v\n%s", before, after, output)
+			}
+			if _, metadataLess := layout.Files["vc.db"]; metadataLess {
+				return
+			}
+			canonicalRoot, evalErr := filepath.EvalSymlinks(root)
+			if evalErr != nil {
+				t.Fatal(evalErr)
+			}
+			want := "Error: ancestor workspace " + filepath.Join(canonicalRoot, ".beads") + ": " + legacyworkspace.HistoricalSQLiteRefusal
+			if err == nil || !strings.Contains(string(output), want) ||
+				strings.Contains(string(output), "fix or restore metadata.json") {
+				t.Fatalf("bd bootstrap did not refuse the ancestor as admission does, naming it (err %v), want %q:\n%s", err, want, output)
+			}
+		})
+	}
+}
+
+// TestBootstrapRefusesUndiscoveredHistoricalSQLiteWorkspace pins that bd
+// bootstrap, finding no workspace discovery accepts, refuses a historical
+// SQLite .beads it passed over (v0.9.1's sole vc.db) with the refusal
+// admission prints for it, and leaves it byte-identical, rather than reporting
+// that no workspace was found.
+func TestBootstrapRefusesUndiscoveredHistoricalSQLiteWorkspace(t *testing.T) {
+	bd := buildBDUnderTest(t)
+	for _, layout := range legacyworkspace.HistoricalSQLiteLayouts() {
+		if _, metadataLess := layout.Files["vc.db"]; !metadataLess {
+			continue
+		}
+		t.Run(layout.Name, func(t *testing.T) {
+			root := t.TempDir()
+			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v\n%s", err, out)
+			}
+			beadsDir := filepath.Join(root, ".beads")
+			layout.Write(t, beadsDir)
+			before := legacyworkspace.TreeDigest(t, beadsDir)
+			cmd := exec.Command(bd, "bootstrap", "--dry-run", "--yes")
+			cmd.Dir = root
+			env := []string{}
+			for _, e := range os.Environ() {
+				if !strings.HasPrefix(e, "BEADS_") {
+					env = append(env, e)
+				}
+			}
+			cmd.Env = append(env, "HOME="+t.TempDir(), "BD_DISABLE_METRICS=1", "BEADS_DOLT_AUTO_START=0")
+			output, err := cmd.CombinedOutput()
+			if after := legacyworkspace.TreeDigest(t, beadsDir); !maps.Equal(after, before) {
+				t.Fatalf("bd bootstrap changed the workspace: before %v, after %v\n%s", before, after, output)
+			}
+			if err == nil || !strings.Contains(string(output), "Error: "+legacyworkspace.HistoricalSQLiteRefusal) {
+				t.Fatalf("bd bootstrap did not refuse the undiscovered workspace as admission does (err %v):\n%s", err, output)
+			}
+		})
+	}
+}
+
 func TestInitProxiedServerRefusesHistoricalExternalWorkspaceBeforeMutation(t *testing.T) {
 	bd := buildBDUnderTest(t)
 	repoDir := t.TempDir()
@@ -458,7 +556,7 @@ func TestLegacyGuardUsesSelectedTargetSharedServerConfig(t *testing.T) {
 					"BD_DISABLE_METRICS=1",
 					"BD_DISABLE_EVENT_FLUSH=1",
 					"BEADS_DOLT_AUTO_START=0",
-					"BEADS_DOLT_SERVER_PORT=59999",
+					"BEADS_DOLT_SERVER_PORT="+strconv.Itoa(closedLoopbackPort(t)),
 					"BEADS_DOLT_SHARED_SERVER=0",
 					"HOME="+t.TempDir(),
 				)
@@ -475,6 +573,75 @@ func TestLegacyGuardUsesSelectedTargetSharedServerConfig(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestLegacyGuardAdmitsConfigYamlServerWorkspace runs the real binary against
+// the workspace shape gc provisions — `dolt.mode: server` in
+// .beads/config.yaml, a populated local .beads/dolt root, a metadata.json that names no
+// dolt_mode — and pins that the guard no longer calls it legacy. The in-process
+// guard tests bind the workspace config themselves; only a subprocess proves
+// that PersistentPreRunE's own binding puts the selected workspace's
+// config.yaml in front of the guard.
+//
+// The command still fails: the workspace points at a Dolt server that is not
+// running. That is the point — reaching the connection attempt means admission
+// succeeded and the workspace routed as a server workspace rather than being
+// refused or opened as a phantom embedded database.
+func TestLegacyGuardAdmitsConfigYamlServerWorkspace(t *testing.T) {
+	bd := buildBDUnderTest(t)
+	tests := []struct {
+		name              string
+		version           string
+		wantLegacyRefusal bool
+	}{
+		{name: "current era witness", version: "1.3.0"},
+		{name: "release candidate witness", version: "1.3.0-rc.1"},
+		{name: "historical witness still refuses", version: "0.62.0", wantLegacyRefusal: true},
+		{name: "missing witness still refuses", wantLegacyRefusal: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			initGitRepo(t, repoDir)
+			beadsDir := filepath.Join(repoDir, ".beads")
+			populateLegacyDoltRoot(t, beadsDir)
+			writeFile(t, filepath.Join(beadsDir, "metadata.json"), []byte(`{"backend":"dolt","dolt_database":"hq"}`))
+			writeFile(t, filepath.Join(beadsDir, "config.yaml"), []byte("dolt:\n  mode: server\n  auto-start: false\n"))
+			if tt.version != "" {
+				writeFile(t, filepath.Join(beadsDir, localVersionFile), []byte(tt.version+"\n"))
+			}
+
+			commandCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(commandCtx, bd, "list", "--json", "--limit", "0", "--all")
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(),
+				"BD_DISABLE_METRICS=1",
+				"BD_DISABLE_EVENT_FLUSH=1",
+				"BEADS_DOLT_AUTO_START=0",
+				"BEADS_DOLT_SERVER_PORT="+strconv.Itoa(closedLoopbackPort(t)),
+				"BEADS_DOLT_SHARED_SERVER=0",
+				"HOME="+t.TempDir(),
+			)
+			output, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("bd list unexpectedly succeeded against an unreachable server:\n%s", output)
+			}
+			hasLegacyRefusal := strings.Contains(string(output), "explicit migration is required")
+			if hasLegacyRefusal != tt.wantLegacyRefusal {
+				t.Fatalf("bd list legacy refusal=%v, want %v:\n%s", hasLegacyRefusal, tt.wantLegacyRefusal, output)
+			}
+			if !tt.wantLegacyRefusal && !strings.Contains(string(output), "Dolt server") {
+				t.Fatalf("admitted workspace did not route as a server workspace:\n%s", output)
+			}
+			if !tt.wantLegacyRefusal {
+				if _, err := os.Stat(filepath.Join(beadsDir, "embeddeddolt")); !os.IsNotExist(err) {
+					t.Fatalf("admitted server workspace created a phantom embedded database: %v", err)
+				}
+			}
+		})
 	}
 }
 
