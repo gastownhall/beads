@@ -1622,6 +1622,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On Windows, `bd` no longer opens console windows when it runs without a
+  console of its own** (as an MCP server, from a SessionStart hook, or under
+  an agent harness with redirected stdio). Each `dolt` or `git` child of such
+  a process got a new console, which Windows Terminal showed as a window that
+  took focus; a short-lived child such as `dolt init` could fail with
+  `0x800700E8` before the window attached. `bd db-proxy-child` and both
+  `dolt sql-server` spawns now start with a hidden console of their own
+  (`CREATE_NO_WINDOW`, no longer `DETACHED_PROCESS`), which every process
+  below them inherits, including `dolt`'s own `send-metrics` child. bd's short
+  `dolt version`, `dolt config`, `git config`, `dolt init`, `dolt remote`,
+  `netstat` and `powershell` calls are hidden too. The `dolt` push, pull,
+  fetch, fsck and clone spawns and `bd admin compact`'s `dolt gc` are
+  unchanged for now, because a hidden console there would hide an ssh prompt
+  and stop Ctrl+C reaching them. A Windows Terminal tab that an earlier
+  version left persisted (it may replay `dolt sql-server` from
+  `C:\Windows\System32`) is not removed by upgrading: close it once. A
+  build-time policy test now fails on a new unhidden spawn in that code or on
+  `DETACHED_PROCESS`. (#6076, from #6077 by @davidcforbes and #7572 by
+  @Zireael)
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
