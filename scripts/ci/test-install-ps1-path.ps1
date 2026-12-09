@@ -302,6 +302,69 @@ Invoke-Case "AC-3 a relative '.' entry does not count as present, even from the 
     }
 }
 
+# AC-4: with BEADS_INSTALL_NO_MODIFY_PATH=1 nothing changes, and the printed
+# command appends the directory without touching the other entries.
+
+# Invoke-Captured runs Body and returns every record it wrote (output,
+# warnings, Write-Host) as text, one string per record.
+function Invoke-Captured {
+    param([Parameter(Mandatory)][scriptblock]$Body)
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($record in @(& $Body *>&1)) { $lines.Add([string]$record) }
+    return ,$lines.ToArray()
+}
+
+function Get-PrintedPathCommand {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Lines)
+
+    $commands = @($Lines | Where-Object { $_.TrimStart().StartsWith("Set-ItemProperty ") })
+    if ($commands.Count -ne 1) { throw "want one printed Set-ItemProperty command, got $($commands.Count) in: $($Lines -join ' | ')" }
+    return $commands[0].Trim()
+}
+
+function Test-OptOutPrintsWorkingCommand {
+    param([Parameter(Mandatory)][string]$SubKey, [Parameter(Mandatory)][string]$Dir)
+
+    $old = '%USERPROFILE%\a;%SystemRoot%\b;C:\c'
+    Set-ScratchPath -SubKey $SubKey -Value $old -Kind $ExpandString
+    $session = $env:Path
+    $Script:NoModifyPath = $true
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $Dir -SubKey $SubKey }
+    Assert-ScratchPath -SubKey $SubKey -Value $old -Kind "ExpandString"
+    if ($env:Path -cne $session) { throw "session PATH changed under the opt-out" }
+    $text = $lines -join "`n"
+    if (-not $text.Contains($Dir)) { throw "output does not name ${Dir}: $text" }
+    if ($text -match '(?i)\bsetx\b') { throw "output mentions setx: $text" }
+
+    $command = Get-PrintedPathCommand -Lines $lines
+    if (-not $command.Contains($Dir.Replace("'", "''"))) { throw "printed command does not quote ${Dir} with ' doubled: $command" }
+    Invoke-Expression $command
+    Assert-ScratchPath -SubKey $SubKey -Value "$old;$Dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-4 the opt-out changes nothing and prints a command that appends only the directory" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir)
+}
+
+Invoke-Case "AC-4 the printed command quotes a directory containing a single quote" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir -Leaf "o'bd")
+}
+
+Invoke-Case "AC-4 the opt-out says nothing when the directory is already on the PATH" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind $ExpandString
+    $session = $env:Path
+    $Script:NoModifyPath = $true
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    if ($env:Path -cne $session) { throw "session PATH changed under the opt-out" }
+    if (@($lines | Where-Object { $_.Contains("Set-ItemProperty") }).Count -ne 0) { throw "printed a PATH command for a directory already on the PATH" }
+}
+
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
 Write-Host ("{0} passed, {1} failed" -f $Script:Passed, $Script:Failed)
