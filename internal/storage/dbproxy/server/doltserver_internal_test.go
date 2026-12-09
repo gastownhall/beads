@@ -670,3 +670,60 @@ func TestDoltServer_Start_ReadyLineFallbackRuntimeConfigIsRemoved(t *testing.T) 
 		assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "a failed Start must not leave a runtime config")
 	})
 }
+
+// TestDoltServer_Start_ReadyLineFallbackOnlyForUnknownOwnership pins that
+// an installed ready-line fallback changes nothing where ownership is
+// known: the policy is never asked, an owned listener starts after one
+// launch with no runtime config, and a listener proven another process's
+// (Foreign, or Unlisted on a host that lists its own listeners) moves the
+// port at the config's own level.
+func TestDoltServer_Start_ReadyLineFallbackOnlyForUnknownOwnership(t *testing.T) {
+	t.Run("owned", func(t *testing.T) {
+		launches := fakeDoltLaunches(t)
+		port := freeTestPort(t)
+		s, rootDir := newFakeDoltServerAtLevel(t, "leveled", port, "warning")
+		s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipOwned }
+		s.SetReadyLineFallbackPolicy(func(string) error {
+			t.Error("the ready-line fallback policy was asked about an owned listener")
+			return nil
+		})
+		require.NoError(t, s.Start(context.Background()))
+		assert.Equal(t, []string{fmt.Sprintf("warning %d", port)}, launches())
+		assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName))
+	})
+	for _, tc := range []struct {
+		name      string
+		ownership doltserver.Ownership
+	}{
+		{name: "foreign", ownership: doltserver.OwnershipForeign},
+		{name: "unlisted where own listeners are listed", ownership: doltserver.OwnershipUnlisted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			foreign := holdTestPort(t)
+			s, _ := newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+			s.listenerOwner = func(_, port int) doltserver.Ownership {
+				if port == foreign {
+					return tc.ownership
+				}
+				return doltserver.OwnershipOwned
+			}
+			s.ownerProvable = func() bool { return true }
+			var asked []int
+			s.SetPortConflictPolicy(func(_ string, inUsePort int) error {
+				asked = append(asked, inUsePort)
+				return nil
+			})
+			s.SetReadyLineFallbackPolicy(func(string) error {
+				t.Error("the ready-line fallback policy was asked about a listener of known ownership")
+				return nil
+			})
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, []int{foreign}, asked)
+			assert.NotEqual(t, foreign, s.config.Port())
+			assert.Equal(t, servercfg.LogLevel_Warning, s.config.LogLevel(), "the move keeps the config's own level")
+			body, err := os.ReadFile(s.runtimeConfigPath())
+			require.NoError(t, err)
+			assert.NotContains(t, string(body), "log_level raised")
+		})
+	}
+}
