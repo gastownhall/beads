@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/tracker"
@@ -59,5 +60,131 @@ func TestJiraSyncResult(t *testing.T) {
 	}
 	if len(result.Warnings) != 0 {
 		t.Errorf("expected Warnings to be empty, got %v", result.Warnings)
+	}
+}
+
+// jiraDroppedIssueWarning mirrors what the engine records when Jira rejects
+// one update (#8700): the bead, the Jira issue and Jira's own error.
+const jiraDroppedIssueWarning = `Failed to update wat-k55 in Jira: update issue QAA-77: jira API returned 400: {"priority":"The priority selected is invalid."}`
+
+// newDroppedJiraSyncResult is a finished sync whose engine run returned no
+// error but counted one dropped issue.
+func newDroppedJiraSyncResult() *tracker.SyncResult {
+	return &tracker.SyncResult{
+		Success: true,
+		Stats: tracker.SyncStats{
+			Pushed: 2,
+			Errors: 1,
+		},
+		Warnings: []string{jiraDroppedIssueWarning},
+	}
+}
+
+// runFinishJiraSync runs finishJiraSync under captured stdio with the JSON
+// mode the case asks for, restoring jsonOutput afterwards.
+func runFinishJiraSync(t *testing.T, result *tracker.SyncResult, dryRun, asJSON bool) (stdout, stderr string, err error) {
+	t.Helper()
+	savedJSON := jsonOutput
+	jsonOutput = asJSON
+	t.Cleanup(func() { jsonOutput = savedJSON })
+
+	stdout, stderr = captureStdio(t, func() {
+		err = finishJiraSync(result, dryRun)
+	})
+	return stdout, stderr, err
+}
+
+func TestFinishJiraSyncFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+	}{
+		{name: "text"},
+		{name: "dry-run text", dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := runFinishJiraSync(t, newDroppedJiraSyncResult(), tc.dryRun, false)
+
+			if code, exited := exitCodeFromError(err); !exited || code != 1 {
+				t.Fatalf("finishJiraSync err = %v, want exit code 1", err)
+			}
+			if strings.Contains(stdout, "Jira sync complete") || strings.Contains(stdout, "Dry run complete") {
+				t.Errorf("stdout still reports success: %q", stdout)
+			}
+			if !strings.Contains(stdout, jiraDroppedIssueWarning) {
+				t.Errorf("stdout no longer names the dropped issue: %q", stdout)
+			}
+			if !strings.Contains(stderr, "Jira sync failed for 1 issue(s)") {
+				t.Errorf("stderr = %q, want the dropped-issue failure summary", stderr)
+			}
+		})
+	}
+}
+
+func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		op      string
+		stats   tracker.SyncStats
+		wantErr string // empty: the run must succeed
+		wantOut string
+	}{
+		{
+			name:    "push text",
+			op:      "push",
+			stats:   tracker.SyncStats{Pushed: 1, Errors: 2},
+			wantErr: "Jira push failed for 2 issue(s)",
+			wantOut: "✓ Pushed 1 issues",
+		},
+		{
+			name:    "pull text",
+			op:      "pull",
+			stats:   tracker.SyncStats{Pulled: 1, Created: 1, Errors: 1},
+			wantErr: "Jira pull failed for 1 issue(s)",
+			wantOut: "✓ Pulled 1 issues (1 created, 0 updated)",
+		},
+		{
+			name:    "push clean",
+			op:      "push",
+			stats:   tracker.SyncStats{Pushed: 1},
+			wantOut: "✓ Pushed 1 issues",
+		},
+		{
+			name:    "pull clean",
+			op:      "pull",
+			stats:   tracker.SyncStats{Pulled: 1, Created: 1},
+			wantOut: "✓ Pulled 1 issues (1 created, 0 updated)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			savedJSON := jsonOutput
+			jsonOutput = false
+			t.Cleanup(func() { jsonOutput = savedJSON })
+
+			result := &tracker.SyncResult{Success: true, Stats: tc.stats}
+			var err error
+			stdout, stderr := captureStdio(t, func() {
+				err = finishJiraTargetedSync(tc.op, result, false)
+			})
+
+			if !strings.Contains(stdout, tc.wantOut) {
+				t.Errorf("stdout = %q, want %q", stdout, tc.wantOut)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("clean run err = %v, want nil (exit 0)", err)
+				}
+				if stderr != "" {
+					t.Errorf("clean run stderr = %q, want none", stderr)
+				}
+				return
+			}
+			if code, exited := exitCodeFromError(err); !exited || code != 1 {
+				t.Fatalf("finishJiraTargetedSync err = %v, want exit code 1", err)
+			}
+			if !strings.Contains(stderr, tc.wantErr) {
+				t.Errorf("stderr = %q, want %q", stderr, tc.wantErr)
+			}
+		})
 	}
 }

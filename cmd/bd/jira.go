@@ -176,29 +176,60 @@ func runJiraSync(cmd *cobra.Command, args []string) error {
 		return HandleError("%v", err)
 	}
 
+	return finishJiraSync(result, dryRun)
+}
+
+// markJiraSyncFailure reports whether a completed Jira sync run dropped
+// issues: the engine counts per-record failures in result.Stats.Errors and
+// still returns a successful result, so the command layer decides what that
+// count means for its exit status. It returns the failure message naming the
+// operation and the dropped-issue count.
+func markJiraSyncFailure(op string, result *tracker.SyncResult) (msg string, failed bool) {
+	if result == nil || result.Stats.Errors == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("Jira %s failed for %d issue(s)", op, result.Stats.Errors), true
+}
+
+// finishJiraSync reports a completed `bd jira sync` run: the tail of
+// runJiraSync, extracted so its output contract is unit-testable without a
+// store or a tracker. A run that dropped issues (Stats.Errors > 0) no longer
+// reports success (#8700): the count lines that are true stay, the success
+// line is skipped, the warnings still name each dropped issue, and the
+// command exits 1. On a clean run the output is unchanged.
+func finishJiraSync(result *tracker.SyncResult, dryRun bool) error {
 	if jsonOutput {
 		return outputJSON(result)
 	}
+	msg, failed := markJiraSyncFailure("sync", result)
 	if dryRun {
-		fmt.Println("\n✓ Dry run complete (no changes made)")
-		return nil
+		if !failed {
+			fmt.Println("\n✓ Dry run complete (no changes made)")
+			return nil
+		}
+	} else {
+		if result.Stats.Pulled > 0 {
+			fmt.Printf("✓ Pulled %d issues (%d created, %d updated)\n",
+				result.Stats.Pulled, result.Stats.Created, result.Stats.Updated)
+		}
+		if result.Stats.Pushed > 0 {
+			fmt.Printf("✓ Pushed %d issues\n", result.Stats.Pushed)
+		}
+		if result.Stats.Conflicts > 0 {
+			fmt.Printf("→ Resolved %d conflicts\n", result.Stats.Conflicts)
+		}
+		if !failed {
+			fmt.Println("\n✓ Jira sync complete")
+		}
 	}
-	if result.Stats.Pulled > 0 {
-		fmt.Printf("✓ Pulled %d issues (%d created, %d updated)\n",
-			result.Stats.Pulled, result.Stats.Created, result.Stats.Updated)
-	}
-	if result.Stats.Pushed > 0 {
-		fmt.Printf("✓ Pushed %d issues\n", result.Stats.Pushed)
-	}
-	if result.Stats.Conflicts > 0 {
-		fmt.Printf("→ Resolved %d conflicts\n", result.Stats.Conflicts)
-	}
-	fmt.Println("\n✓ Jira sync complete")
 	if len(result.Warnings) > 0 {
 		fmt.Println("\nWarnings:")
 		for _, w := range result.Warnings {
 			fmt.Printf("  - %s\n", w)
 		}
+	}
+	if failed {
+		return HandleError("%s", msg)
 	}
 	return nil
 }

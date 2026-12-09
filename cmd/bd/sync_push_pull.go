@@ -339,6 +339,21 @@ func runADOPull(cmd *cobra.Command, args []string) error {
 
 // --- Jira implementations ---
 
+// finishJiraTargetedSync reports a completed `bd jira push`/`bd jira pull`
+// run: the shared tail of runJiraPush/runJiraPull, extracted so its output
+// contract is unit-testable. Like finishJiraSync for `bd jira sync`, a run
+// that dropped issues (Stats.Errors > 0) exits 1 instead of reporting
+// success (#8700): the summary lines stay, and each dropped issue was
+// already named by a live Warning line during the sync.
+func finishJiraTargetedSync(op string, result *tracker.SyncResult, dryRun bool) error {
+	msg, failed := markJiraSyncFailure(op, result)
+	outputSyncResult(result, dryRun)
+	if !failed || jsonOutput {
+		return nil
+	}
+	return HandleError("%s", msg)
+}
+
 func runJiraPush(cmd *cobra.Command, args []string) error {
 	evt := metrics.NewCommandEvent("jira-push")
 	defer func() {
@@ -383,8 +398,7 @@ func runJiraPush(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return HandleError("sync failed: %v", err)
 	}
-	outputSyncResult(result, dryRun)
-	return nil
+	return finishJiraTargetedSync("push", result, dryRun)
 }
 
 func runJiraPull(cmd *cobra.Command, args []string) error {
@@ -430,8 +444,7 @@ func runJiraPull(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return HandleError("sync failed: %v", err)
 	}
-	outputSyncResult(result, dryRun)
-	return nil
+	return finishJiraTargetedSync("pull", result, dryRun)
 }
 
 // --- Linear implementations ---
