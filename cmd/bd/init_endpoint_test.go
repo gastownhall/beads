@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -441,6 +442,193 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 				if strings.Contains(out, banned) {
 					t.Errorf("refusal contains %q:\n%s", banned, out)
 				}
+			}
+		})
+	}
+}
+
+// TestInitServerPresentsTheCredentialsFilePassword observes, on the wire,
+// the password bd init --server presents to the server its store dials
+// (bd-28yk9r, GH#8686). A listener speaking the MySQL handshake records every
+// login and refuses it, so init fails; what matters is what it presented.
+// Every later command reads the password from BEADS_DOLT_PASSWORD, else the
+// credentials file's [host:port] entry for the port it dials; init's store
+// open must do the same. On main it presented no password at all.
+func TestInitServerPresentsTheCredentialsFilePassword(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH fixture is a POSIX shell")
+	}
+	bd := buildBDForInitTests(t)
+	for _, tc := range []struct {
+		name string
+		// args and env are what the init runs with; %d is the server's port.
+		args []string
+		env  []string
+		// entryPort is the port the credentials file's only entry names,
+		// relative to the server's: 0 for the server's own port.
+		entryPort int
+		// want is the password every login must present: "file" for the
+		// credentials-file entry's, else the literal password ("" for none).
+		want string
+	}{
+		{
+			name: "flag port",
+			args: []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			want: "file",
+		},
+		{
+			name: "env password wins",
+			args: []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			env:  []string{"BEADS_DOLT_PASSWORD=env-pw"},
+			want: "env-pw",
+		},
+		{
+			// No --server-port: the store's port is named only by the
+			// legacy BEADS_DOLT_PORT, which init's own port rule ignores
+			// and dolt.New's applies, so the entry must be keyed to the
+			// port New dials, not the 0 init's config held.
+			name: "legacy BEADS_DOLT_PORT",
+			args: []string{"--server-user", "beads"},
+			env:  []string{"BEADS_DOLT_PORT=%d"},
+			want: "file",
+		},
+		{
+			name:      "entry for another port only",
+			args:      []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			entryPort: 1,
+			want:      "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeMySQLLogin(t)
+			port := fake.port()
+			filePassword := fmt.Sprintf("pw-%d", port+tc.entryPort)
+			root := t.TempDir()
+			home := t.TempDir()
+			credentials := filepath.Join(home, "credentials")
+			if err := os.WriteFile(credentials, []byte(fmt.Sprintf("[127.0.0.1:%d]\npassword=%s\n", port+tc.entryPort, filePassword)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "file" {
+				want = filePassword
+			}
+			env := append(removedBackendTestEnv(filepath.Join(root, ".beads")),
+				"BD_DISABLE_METRICS=1", "DO_NOT_TRACK=1", "BD_NON_INTERACTIVE=1",
+				"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+				"BEADS_CREDENTIALS_FILE="+credentials,
+				"PATH="+shOnlyPath(t))
+			for _, e := range tc.env {
+				env = append(env, strings.ReplaceAll(e, "%d", strconv.Itoa(port)))
+			}
+			args := []string{"init", "--server", "--external"}
+			for _, a := range tc.args {
+				args = append(args, strings.ReplaceAll(a, "%d", strconv.Itoa(port)))
+			}
+			args = append(args, "--prefix", "x", "--quiet")
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = root
+			cmd.Env = env
+			out, _ := cmd.CombinedOutput()
+			logins := fake.Logins()
+			if len(logins) == 0 {
+				t.Fatalf("bd %s never logged in to the server on port %d:\n%s", strings.Join(args, " "), port, out)
+			}
+			for _, login := range logins {
+				if login.User != "beads" || !fake.PresentsPassword(login, want) {
+					t.Fatalf("bd %s logged in as %q without presenting %q (presented no password: %v), want user %q with it:\n%s",
+						strings.Join(args, " "), login.User, want, fake.PresentsPassword(login, ""), "beads", out)
+				}
+			}
+		})
+	}
+}
+
+// initStorePortFields are the port fields of a store config, which
+// initStoreServerPassword must leave as they are: they decide auto-start's
+// port allocation (GH#2336) and the port's provenance (GH#4052).
+type initStorePortFields struct {
+	port     int
+	source   doltserver.PortSource
+	shared   bool
+	resolved bool
+}
+
+func initStorePortFieldsOf(cfg *dolt.Config) initStorePortFields {
+	return initStorePortFields{cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved}
+}
+
+// TestInitStoreServerPassword: the password bd init's store presents is the
+// one for the port dolt.New dials, the config's port after the store's own
+// port rule (dolt.ResolveServerPort), and resolving it changes none of the
+// config's port fields.
+func TestInitStoreServerPassword(t *testing.T) {
+	const p, q = 13401, 13402
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		cfg  dolt.Config
+		want string
+	}{
+		{
+			name: "port-file port replaced by the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(p)},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: q, ServerPortSource: doltserver.PortSourcePortFile},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+		{
+			name: "caller-explicit port outranks the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(q)},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+		{
+			name: "unset port filled from the legacy env port",
+			env:  map[string]string{"BEADS_DOLT_PORT": strconv.Itoa(p)},
+			cfg:  dolt.Config{ServerMode: true},
+			want: fmt.Sprintf("127.0.0.1-%d", p),
+		},
+		{
+			// Embedded init logs in to no server: the credentials file is
+			// not read, even with an entry for the host and port.
+			// A fresh init whose auto-start allocates the port: none is
+			// resolved yet, so there is no [host:port] entry to read, and
+			// dolt.New still applies BEADS_DOLT_PASSWORD itself.
+			name: "port 0 after the store's port rule",
+			cfg:  dolt.Config{ServerMode: true, ServerPortResolved: true},
+			want: "",
+		},
+		{
+			name: "port 0 after the store's port rule with BEADS_DOLT_PASSWORD",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
+			cfg:  dolt.Config{ServerMode: true, ServerPortResolved: true},
+			want: "",
+		},
+		{
+			name: "BEADS_DOLT_PASSWORD outranks the entry",
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env"},
+			cfg:  dolt.Config{ServerMode: true, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: "env",
+		},
+		{
+			name: "embedded mode",
+			cfg:  dolt.Config{ServerMode: false, ServerPort: p, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{"127.0.0.1"}, p, q)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg := tc.cfg
+			cfg.BeadsDir = t.TempDir()
+			before := initStorePortFieldsOf(&cfg)
+			if got := initStoreServerPassword(&cfg, "127.0.0.1"); got != tc.want {
+				t.Errorf("initStoreServerPassword = %q, want %q", got, tc.want)
+			}
+			if after := initStorePortFieldsOf(&cfg); after != before {
+				t.Errorf("port fields changed: %+v, want %+v", after, before)
 			}
 		})
 	}

@@ -2,13 +2,10 @@ package main
 
 import (
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/steveyegge/beads/internal/storage/dolt"
 )
 
 func newServerFlagsCmd() *cobra.Command {
@@ -355,42 +352,6 @@ func TestPromoteExplicitServerConnFlagsRestoresEnv(t *testing.T) {
 		}
 		if got := os.Getenv("BEADS_DOLT_SERVER_SOCKET"); got != "/tmp/profile.sock" {
 			t.Errorf("BEADS_DOLT_SERVER_SOCKET = %q, want /tmp/profile.sock (first promotion leaked)", got)
-		}
-	})
-}
-
-func TestResolveInitStoreServerPassword(t *testing.T) {
-	writeCredentials := func(t *testing.T, host string, port int, password string) {
-		t.Helper()
-		credentials := filepath.Join(t.TempDir(), "credentials")
-		contents := "[" + host + ":" + strconv.Itoa(port) + "]\npassword=" + password + "\n"
-		if err := os.WriteFile(credentials, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("BEADS_CREDENTIALS_FILE", credentials)
-	}
-
-	t.Run("uses the credentials file entry for the init endpoint", func(t *testing.T) {
-		t.Setenv("BEADS_DOLT_PASSWORD", "")
-		writeCredentials(t, "db.example.com", 13307, "from-file")
-
-		cfg := &dolt.Config{ServerPort: 13307}
-		resolveInitStoreServerPassword(cfg, "db.example.com")
-
-		if cfg.ServerPassword != "from-file" {
-			t.Errorf("ServerPassword = %q, want from-file", cfg.ServerPassword)
-		}
-	})
-
-	t.Run("BEADS_DOLT_PASSWORD still wins", func(t *testing.T) {
-		writeCredentials(t, "db.example.com", 13307, "from-file")
-		t.Setenv("BEADS_DOLT_PASSWORD", "from-env")
-
-		cfg := &dolt.Config{ServerPort: 13307}
-		resolveInitStoreServerPassword(cfg, "db.example.com")
-
-		if cfg.ServerPassword != "from-env" {
-			t.Errorf("ServerPassword = %q, want from-env", cfg.ServerPassword)
 		}
 	})
 }
