@@ -104,6 +104,10 @@ func TestConcurrencyMultiProcess(t *testing.T) {
 				"BEADS_EMBEDDED_DOLT_DIR="+sharedDir,
 				"BEADS_EMBEDDED_DOLT_ITERS="+strconv.Itoa(iters),
 				"BEADS_EMBEDDED_DOLT_PROC_ID="+strconv.Itoa(procN),
+				// The helpers contend for one database on purpose: give
+				// their lock waits this run's whole budget, not the 60 s
+				// default bound (GH#8682).
+				"BEADS_LOCK_TIMEOUT="+timeout.String(),
 				"CGO_ENABLED=1",
 			)
 			out, err := cmd.CombinedOutput()
