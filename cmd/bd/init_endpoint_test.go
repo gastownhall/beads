@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -440,6 +441,87 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 			for _, banned := range []string{"omit --remote", "bd dolt start"} {
 				if strings.Contains(out, banned) {
 					t.Errorf("refusal contains %q:\n%s", banned, out)
+				}
+			}
+		})
+	}
+}
+
+// TestInitServerPresentsTheCredentialsFilePassword observes, on the wire,
+// the password bd init --server presents to the server its store dials
+// (bd-28yk9r, GH#8686). A listener speaking the MySQL handshake records every
+// login and refuses it, so init fails; what matters is what it presented.
+// Every later command reads the password from BEADS_DOLT_PASSWORD, else the
+// credentials file's [host:port] entry for the port it dials; init's store
+// open must do the same. On main it presented no password at all.
+func TestInitServerPresentsTheCredentialsFilePassword(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH fixture is a POSIX shell")
+	}
+	bd := buildBDForInitTests(t)
+	for _, tc := range []struct {
+		name string
+		// args and env are what the init runs with; %d is the server's port.
+		args []string
+		env  []string
+		// entryPort is the port the credentials file's only entry names,
+		// relative to the server's: 0 for the server's own port.
+		entryPort int
+		// want is the password every login must present: "file" for the
+		// credentials-file entry's, else the literal password ("" for none).
+		want string
+	}{
+		{
+			name: "flag port",
+			args: []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			want: "file",
+		},
+		{
+			name:      "entry for another port only",
+			args:      []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			entryPort: 1,
+			want:      "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeMySQLLogin(t)
+			port := fake.port()
+			filePassword := fmt.Sprintf("pw-%d", port+tc.entryPort)
+			root := t.TempDir()
+			home := t.TempDir()
+			credentials := filepath.Join(home, "credentials")
+			if err := os.WriteFile(credentials, []byte(fmt.Sprintf("[127.0.0.1:%d]\npassword=%s\n", port+tc.entryPort, filePassword)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "file" {
+				want = filePassword
+			}
+			env := append(removedBackendTestEnv(filepath.Join(root, ".beads")),
+				"BD_DISABLE_METRICS=1", "DO_NOT_TRACK=1", "BD_NON_INTERACTIVE=1",
+				"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+				"BEADS_CREDENTIALS_FILE="+credentials,
+				"PATH="+shOnlyPath(t))
+			for _, e := range tc.env {
+				env = append(env, strings.ReplaceAll(e, "%d", strconv.Itoa(port)))
+			}
+			args := []string{"init", "--server", "--external"}
+			for _, a := range tc.args {
+				args = append(args, strings.ReplaceAll(a, "%d", strconv.Itoa(port)))
+			}
+			args = append(args, "--prefix", "x", "--quiet")
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = root
+			cmd.Env = env
+			out, _ := cmd.CombinedOutput()
+			logins := fake.Logins()
+			if len(logins) == 0 {
+				t.Fatalf("bd %s never logged in to the server on port %d:\n%s", strings.Join(args, " "), port, out)
+			}
+			for _, login := range logins {
+				if login.User != "beads" || !fake.PresentsPassword(login, want) {
+					t.Fatalf("bd %s logged in as %q without presenting %q (presented no password: %v), want user %q with it:\n%s",
+						strings.Join(args, " "), login.User, want, fake.PresentsPassword(login, ""), "beads", out)
 				}
 			}
 		})

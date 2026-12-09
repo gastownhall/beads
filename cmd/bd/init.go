@@ -1886,6 +1886,16 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 
+		// The store presents the password every later command presents to
+		// this server (GH#8686): dolt.New fills only BEADS_DOLT_PASSWORD, so
+		// the credentials-file half of the lookup is init's, as it is
+		// resolveDoltServerConnection's and dolt.FillServerEndpoint's. Every
+		// input to the dial (--server-port, the gateway credential, the
+		// servers started above) is final here.
+		if doltCfg.ServerPassword == "" {
+			doltCfg.ServerPassword = initStoreServerPassword(doltCfg, initHost)
+		}
+
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
 			// #4259: the remote-migrate gate refused to auto-apply pending
@@ -4339,6 +4349,14 @@ func initStoreServerHost(serverHost string) string {
 		return h
 	}
 	return configfile.DefaultDoltServerHost
+}
+
+// initStoreServerPassword is the password bd init's store presents to its
+// Dolt server, resolved as every later command resolves it
+// (resolveDoltServerConnection, dolt.FillServerEndpoint): BEADS_DOLT_PASSWORD,
+// else the credentials-file entry for exactly [host:port].
+func initStoreServerPassword(cfg *dolt.Config, host string) string {
+	return configfile.ServerPasswordFor(host, cfg.ServerPort)
 }
 
 // initStoreServerPort is the server port, and its source, that bd init puts on
