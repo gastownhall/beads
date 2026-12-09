@@ -10,12 +10,32 @@
 # stands in for HKCU\Environment and is removed afterwards; $env:Path is
 # restored after every case. A plain assertion script, not Pester: Windows
 # PowerShell 5.1 ships Pester 3.4 and PowerShell 7 Pester 5.
+#
+# It prints one PASS/FAIL line per case and exits non-zero on any failure,
+# when no case ran, off Windows, or when -ExpectEdition names another
+# edition than the one running it (so a CI step cannot test the wrong shell).
 param(
+    [ValidateSet("Desktop", "Core")][string]$ExpectEdition,
     [string]$InstallScript
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# PSEdition is absent before 5.1, which only Desktop shipped. Not
+# $IsWindows: 5.1 does not define it, and reading it there fails under
+# StrictMode.
+$edition = "Desktop"
+if ($PSVersionTable.ContainsKey("PSEdition")) { $edition = [string]$PSVersionTable["PSEdition"] }
+Write-Host "PSEdition: $edition, PSVersion: $($PSVersionTable["PSVersion"])"
+if ($ExpectEdition -and $edition -ne $ExpectEdition) {
+    Write-Host "FAIL: expected PSEdition $ExpectEdition, running $edition"
+    exit 1
+}
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    Write-Host "FAIL: install.ps1's PATH handling needs the Windows registry; this is $([Environment]::OSVersion.Platform)"
+    exit 1
+}
 
 if (-not $InstallScript) {
     $InstallScript = Join-Path $PSScriptRoot "..\..\install.ps1"
@@ -459,6 +479,10 @@ Invoke-Case "AC-5 Install-FromRelease succeeds offline when the user PATH cannot
 
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
-Write-Host ("{0} passed, {1} failed" -f $Script:Passed, $Script:Failed)
+Write-Host ("PSEdition {0}: {1} passed, {2} failed" -f $edition, $Script:Passed, $Script:Failed)
+if ($Script:Passed + $Script:Failed -eq 0) {
+    Write-Host "FAIL: no case ran"
+    exit 1
+}
 if ($Script:Failed -gt 0) { exit 1 }
 exit 0
