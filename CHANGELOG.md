@@ -1622,6 +1622,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Windows installer adds bd to your user `PATH` instead of suggesting
+  `setx`** ([#8706](https://github.com/gastownhall/beads/issues/8706), based
+  on [#8707](https://github.com/gastownhall/beads/pull/8707)). When the
+  install directory was missing from `PATH`, `install.ps1` printed
+  `setx PATH "<current PATH>;<install dir>"`. `setx` cuts values at 1024
+  characters, so on most machines it dropped the bd directory appended last,
+  and it copied the merged system and user `PATH` into the user `PATH`. The
+  installer now appends the directory to the user `PATH` in the registry,
+  keeping the other entries and their `%VAR%` references, and to the current
+  session; re-running it adds no duplicate, and a failure to update `PATH`
+  is a warning, not a failed install. Set `BEADS_INSTALL_NO_MODIFY_PATH=1`
+  to leave `PATH` alone; the installer then prints a command that appends
+  the directory. The Windows `PATH` advice in the troubleshooting guide no
+  longer writes the session `PATH` back to the user `PATH`.
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
