@@ -430,6 +430,55 @@ func TestUseRuntimePort_CopiesRawText(t *testing.T) {
 	}
 }
 
+// TestWriteRuntimeConfig_KeepsRaisedLevelOnLaterPortMove pins the runtime
+// config once the ready-line fallback raised the level and a later attempt
+// moved the port: it carries the new listener.port and log_level info,
+// preserves the operator config's raw (uninterpolated) text, and Stop
+// removes it.
+func TestWriteRuntimeConfig_KeepsRaisedLevelOnLaterPortMove(t *testing.T) {
+	t.Setenv("BD_TEST_HOST", "127.0.0.1")
+	rootDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("log_level: warning\ndata_dir: \"a$$b\"\nlistener:\n  host: ${BD_TEST_HOST}\n  port: 40001\n"), 0o600))
+	s, err := NewDoltServer(os.Args[0], rootDir, cfg, "", 0, "")
+	require.NoError(t, err)
+	s.levelOverride = servercfg.LogLevel_Info
+
+	require.NoError(t, s.useRuntimePort(40001))
+
+	body, err := os.ReadFile(filepath.Join(rootDir, RuntimeConfigFileName))
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "${BD_TEST_HOST}", "placeholder must be copied, not expanded")
+	assert.Contains(t, string(body), "a$$b", "a $$ escape must be copied, not unescaped")
+	assert.NotEqual(t, 40001, s.config.Port(), "the port moved")
+	assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel(), "the moved runtime config keeps the raised level")
+	rcfg, err := servercfg.NewYamlConfig(body)
+	require.NoError(t, err)
+	assert.Equal(t, s.config.Port(), rcfg.Port())
+	assert.Equal(t, servercfg.LogLevel_Info, rcfg.LogLevel())
+
+	require.NoError(t, s.Stop(context.Background()))
+	assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "Stop removes the runtime config")
+}
+
+// TestDoltServer_Start_FailedFallbackLeavesNoRuntimeConfig pins the cleanup:
+// when the fallback has raised the level and written a runtime config, a
+// Start that still fails (here: the port-conflict policy declines the move
+// the relaunch's port-in-use exit asks for) leaves no runtime config behind.
+func TestDoltServer_Start_FailedFallbackLeavesNoRuntimeConfig(t *testing.T) {
+	foreign := holdTestPort(t)
+	s, rootDir := newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+	s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+	s.SetPortConflictPolicy(func(string, int) error { return errors.New("port pinned") })
+	s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+
+	err := s.Start(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrPortInUse)
+	assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "a failed Start must not leave a runtime config")
+	assert.NoFileExists(t, filepath.Join(rootDir, LaunchConfigFileName))
+}
+
 // newScriptDoltServer builds a DoltServer whose dolt is a shell script that
 // answers `config`/`init` and runs sqlServer (shell) for `sql-server`, with
 // $port set to the --config file's listener.port. Shell scripts start in
