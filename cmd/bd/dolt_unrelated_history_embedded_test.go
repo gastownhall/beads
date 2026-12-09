@@ -398,3 +398,34 @@ func TestEmbeddedUnrelatedHistoryRelatedClonesStillMerge(t *testing.T) {
 		t.Fatalf("sync after the squash exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }
+
+// AC-8: reset-data and flatten (with a remote) tell the operator what
+// happens to the other clones.
+func TestEmbeddedUnrelatedHistorySquashNotice(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhnote")
+	wants := []string{
+		"Other clones must re-bootstrap",
+		"bd refuses to pull into or push from a clone still holding the old history",
+		"Clones running an older bd are not protected",
+	}
+	for name, out := range map[string]string{"reset-data": f.resetOut, "flatten": f.flattenOut} {
+		for _, want := range wants {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s output lacks %q\n%s", name, want, out)
+			}
+		}
+	}
+	if !strings.Contains(f.flattenOut, "bd dolt push --force") {
+		t.Errorf("flatten output does not name the publish step\n%s", f.flattenOut)
+	}
+
+	// No remote, nobody else to warn.
+	dir, _, _ := bdInit(t, f.bd, "--prefix", "uhlocal")
+	bdCreate(t, f.bd, dir, "one", "--type", "task")
+	bdCreate(t, f.bd, dir, "two", "--type", "task")
+	if out := bdFlatten(t, f.bd, dir, "--force"); strings.Contains(out, "Other clones") {
+		t.Errorf("flatten without a remote warns about other clones\n%s", out)
+	}
+}
