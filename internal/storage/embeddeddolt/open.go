@@ -126,24 +126,34 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 
 	registryKey := handleRegistryKey(dir)
 	registered := false
+	// closeOnce makes cleanup idempotent: the deregistration and the closes
+	// run exactly once no matter how many times a caller invokes the
+	// returned function, so a repeated cleanup can never double-deregister
+	// a handle or re-close a connector whose second Close is only benign by
+	// the driver's accident.
+	var closeOnce sync.Once
+	var cleanupErr error
 	cleanup := func() error {
-		if registered {
-			deregisterOpenHandle(registryKey)
-		}
-		dbErr := db.Close()
-		connErr := connector.Close()
-		// connector.Close → engine.Close → BackgroundThreads.Shutdown
-		// always returns context.Canceled because Shutdown cancels its
-		// own parent context then returns parentCtx.Err().  This is
-		// a spurious error from a clean shutdown; filter it from each
-		// result individually so real close errors are still surfaced.
-		if errors.Is(dbErr, context.Canceled) {
-			dbErr = nil
-		}
-		if errors.Is(connErr, context.Canceled) {
-			connErr = nil
-		}
-		return errors.Join(dbErr, connErr)
+		closeOnce.Do(func() {
+			if registered {
+				deregisterOpenHandle(registryKey)
+			}
+			dbErr := db.Close()
+			connErr := connector.Close()
+			// connector.Close → engine.Close → BackgroundThreads.Shutdown
+			// always returns context.Canceled because Shutdown cancels its
+			// own parent context then returns parentCtx.Err().  This is
+			// a spurious error from a clean shutdown; filter it from each
+			// result individually so real close errors are still surfaced.
+			if errors.Is(dbErr, context.Canceled) {
+				dbErr = nil
+			}
+			if errors.Is(connErr, context.Canceled) {
+				connErr = nil
+			}
+			cleanupErr = errors.Join(dbErr, connErr)
+		})
+		return cleanupErr
 	}
 
 	waitStart := time.Now()

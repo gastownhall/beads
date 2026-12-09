@@ -188,6 +188,82 @@ func TestEmbeddedOpenSQLLockOtherProcessNotCounted(t *testing.T) {
 	}
 }
 
+// TestEmbeddedOpenSQLLockReleasedWithinBound pins AC-4: a holder that
+// releases before the bound lets the waiter's open succeed, and after both
+// cleanups — plus a repeated cleanup call — this process's handle count for
+// the data directory is exactly 0.
+func TestEmbeddedOpenSQLLockReleasedWithinBound(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	dbA, cleanupA, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("holder OpenSQL: %v", err)
+	}
+	defer func() { _ = dbA.Close() }()
+	// Release the lock 500ms in: well before the 10s bound, after the
+	// waiter has already started retrying.
+	time.AfterFunc(500*time.Millisecond, func() { _ = cleanupA() })
+
+	t.Setenv("BEADS_LOCK_TIMEOUT", "10s")
+	ctxWait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dbB, cleanupB, err := OpenSQL(ctxWait, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("OpenSQL did not acquire the released lock within the bound: %v", err)
+	}
+	_ = dbB
+
+	if err := cleanupB(); err != nil {
+		t.Fatalf("cleanup of the waiter's handle: %v", err)
+	}
+	// A repeated cleanup call must be safe and keep the count exact.
+	if err := cleanupB(); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	if err := cleanupA(); err != nil {
+		t.Fatalf("repeated cleanup of the holder's handle: %v", err)
+	}
+	if count, _ := liveHandles(handleRegistryKey(dir)); count != 0 {
+		t.Fatalf("handle count for %s after cleanups = %d; want exactly 0", dir, count)
+	}
+}
+
+// TestEmbeddedOpenSQLHandleRegistryNoLeak pins the registry's lifecycle: a
+// failing USE of a missing database deregisters on its error path, and a
+// double cleanup never disturbs the count.
+func TestEmbeddedOpenSQLHandleRegistryNoLeak(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	_, _, err := OpenSQL(ctx, dir, "missing_db", "")
+	if err == nil {
+		t.Fatal("OpenSQL of a missing database should fail on USE")
+	}
+	if count, _ := liveHandles(handleRegistryKey(dir)); count != 0 {
+		t.Fatalf("handle count after a failing USE = %d; want 0", count)
+	}
+
+	db, cleanup, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("OpenSQL: %v", err)
+	}
+	_ = db
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+	if count, _ := liveHandles(handleRegistryKey(dir)); count != 0 {
+		t.Fatalf("handle count after cleanup and repeated cleanup = %d; want 0", count)
+	}
+}
+
 // lockPathSuffix is the tail of every Dolt database lock path under a data
 // directory, joined below the database directory.
 func lockPathSuffix() string {
