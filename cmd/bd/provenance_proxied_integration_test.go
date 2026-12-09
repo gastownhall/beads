@@ -265,6 +265,46 @@ func TestProxiedServerProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("missing_issue_clean_error_not_storage_nil", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv6")
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		missing := "pv-nonexistent"
+		// Both verbs, with and without --json: the classic wording, and the
+		// opaque nil-store death is gone.
+		for _, args := range [][]string{
+			{"provenance", "record", "--issue", missing, "--kind", "claim", "--source", "repro", "--at", "2026-01-01T00:00:00Z"},
+			{"provenance", "record", "--issue", missing, "--kind", "claim", "--source", "repro", "--at", "2026-01-01T00:00:00Z", "--json"},
+			{"provenance", "log", missing},
+			{"provenance", "log", missing, "--json"},
+		} {
+			out := bdProxiedProvenanceFail(t, p.dir, args...)
+			if !strings.Contains(out, "no issue found matching") || !strings.Contains(out, missing) {
+				t.Errorf("bd %s: expected 'no issue found matching %q', got:\n%s",
+					strings.Join(args, " "), missing, out)
+			}
+			if strings.Contains(out, "storage is nil") {
+				t.Errorf("bd %s: opaque 'storage is nil' error leaked through:\n%s", strings.Join(args, " "), out)
+			}
+		}
+
+		// Nothing was written: no row, no commit.
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit for a missing issue, got %d", n)
+		}
+		var rows int
+		err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM provenance_events").Scan(&rows)
+		if err != nil {
+			t.Fatalf("count provenance_events: %v", err)
+		}
+		if rows != 0 {
+			t.Errorf("expected 0 provenance_events rows, got %d", rows)
+		}
+	})
+
 	t.Run("text_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pv7")
