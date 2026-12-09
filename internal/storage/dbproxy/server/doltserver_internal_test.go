@@ -570,3 +570,35 @@ func TestDoltServer_Start_ReadyLineFallbackMissingLineIsDiagnosed(t *testing.T) 
 	assert.Equal(t, []string{fmt.Sprintf("warning %d", port), fmt.Sprintf("info %d", port)}, launches())
 	assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "a failed Start must not leave a runtime config")
 }
+
+// TestDoltServer_Start_QuietLogLevelUnknownOwnershipWithoutFallback pins
+// today's dial-only rule where no ready-line fallback applies: without a
+// policy, or with one that declines (an operator's own quiet level), Start
+// succeeds on the configured port after a single launch and writes no
+// runtime config.
+func TestDoltServer_Start_QuietLogLevelUnknownOwnershipWithoutFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy ReadyLineFallbackPolicy
+	}{
+		{name: "no policy"},
+		{name: "declining policy", policy: func(string) error { return errors.New("log_level set by hand") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launches := fakeDoltLaunches(t)
+			port := freeTestPort(t)
+			s, rootDir := newFakeDoltServerAtLevel(t, "leveled", port, "warning")
+			s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+			if tc.policy != nil {
+				s.SetReadyLineFallbackPolicy(tc.policy)
+			}
+
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, []string{fmt.Sprintf("warning %d", port)}, launches())
+			assert.Equal(t, port, s.config.Port())
+			assert.Equal(t, servercfg.LogLevel_Warning, s.config.LogLevel())
+			assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName))
+			assert.True(t, s.Running(context.Background()))
+		})
+	}
+}
