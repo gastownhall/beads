@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +227,58 @@ func TestReimportIssuePreservesLabels(t *testing.T) {
 	}
 	if len(local.Labels) != 1 || local.Labels[0] != "keep-local-label" {
 		t.Fatalf("reimport changed local labels: %v", local.Labels)
+	}
+}
+
+// createFailStore is a pullFailureStore whose CreateIssue refuses every
+// issue, so a pull reaches its create branch and fails there.
+type createFailStore struct {
+	*pullFailureStore
+}
+
+func (s *createFailStore) CreateIssue(context.Context, *types.Issue, string) error {
+	return errors.New("store refused create")
+}
+
+// TestEngineSyncCountsFailedPullCreate pins that a pull which cannot create
+// the local issue for a fetched tracker issue counts the drop, so a caller
+// reading Stats.Errors does not report the sync as complete.
+func TestEngineSyncCountsFailedPullCreate(t *testing.T) {
+	ctx := context.Background()
+	store := &createFailStore{pullFailureStore: &pullFailureStore{
+		pureTestStore: newPureTestStore(),
+		tx:            &pullTestTransaction{issue: &types.Issue{}},
+	}}
+	mock := newMockTracker("test")
+	mock.issues = []TrackerIssue{{
+		ID: "EXT-NEW", Identifier: "EXT-NEW", URL: "https://test.test/EXT-NEW",
+		Title: "new remote issue", UpdatedAt: time.Now().UTC(),
+	}}
+	mock.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			Title: ti.Title, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}}
+	}}
+	engine := NewEngine(mock, store, "sync")
+
+	result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if result.PullStats.Errors != 1 || result.Stats.Errors != 1 {
+		t.Errorf("PullStats.Errors = %d, Stats.Errors = %d, want 1 and 1",
+			result.PullStats.Errors, result.Stats.Errors)
+	}
+	if result.PullStats.Created != 0 {
+		t.Errorf("PullStats.Created = %d, want 0", result.PullStats.Created)
+	}
+	named := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "EXT-NEW") {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("warnings = %q, want one naming EXT-NEW", result.Warnings)
 	}
 }
