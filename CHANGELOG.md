@@ -1622,6 +1622,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd provenance record`, `log` and `by-ref` work on a proxied-server
+  workspace.** All three failed there with no route of their own: `record`
+  and `log` died resolving the issue id through the package store that is
+  nil in that mode (`cannot resolve issue ID ...: storage is nil`), and
+  `by-ref` called that store directly and took the whole CLI down with a
+  nil-pointer panic (exit status 2). All three now route through the
+  provenance use case inside a unit of work, the shape every other
+  proxied front door uses. `record` resolves the id the way `bd show`
+  does — an id names an issue or a wisp — validates the flags before
+  the transaction opens, and mints the same `bd: provenance <kind>
+  <issue-id>` Dolt commit the direct route's store mints; a duplicate
+  record returns the same deterministic id, inserts nothing, and mints
+  no second commit. `log` prints the same events through the same
+  output helper (an issue with no events prints `[]` under `--json`),
+  honoring `--kind`. `by-ref` passes the opaque ref straight to the
+  store role, which has no resolution to do. A missing issue id is the
+  same clean `no issue found matching <id>` error either route prints.
+  (#8694)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
