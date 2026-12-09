@@ -188,6 +188,7 @@
 100 38 TestEmbeddedGraphConcurrent
 100 38 TestEmbeddedRoutedCreateJournalsIntoTheTargetWorkspace
 100 38 TestEmbeddedUnclaimIfAssigneeFlagValidation
+100 38 TestEmbeddedUnrelatedHistoryRelatedClonesStillMerge
 
 100 39 TestEmbeddedDoctorExportCheckStaleFileWarns
 100 39 TestEmbeddedIfRevisionRejectsLabelAndParentEdits

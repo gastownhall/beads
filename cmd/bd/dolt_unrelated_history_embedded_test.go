@@ -338,3 +338,63 @@ func TestEmbeddedUnrelatedHistoryMergeRefusedOnPull(t *testing.T) {
 		t.Fatalf("refused pull changed the squasher:\nbefore %+v\nafter  %+v", before, after)
 	}
 }
+
+// AC-7: clones that share a data commit still merge, including clones of a
+// flattened remote and a fast-forward pull.
+func TestEmbeddedUnrelatedHistoryRelatedClonesStillMerge(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	dirA, _, _ := bdInit(t, bd, "--prefix", "uhok")
+	remote := setupBareGitRemote(t)
+	if _, stderr, err := bdDoltSeparate(t, bd, dirA, "remote", "add", "origin", "git+file://"+remote); err != nil {
+		t.Fatalf("remote add: %v\n%s", err, stderr)
+	}
+	bdCreate(t, bd, dirA, "seed", "--type", "task")
+	push := func(dir string, args ...string) {
+		t.Helper()
+		if stdout, stderr, err := bdDoltSeparate(t, bd, dir, append([]string{"push"}, args...)...); err != nil {
+			t.Fatalf("push %s: %v\nstdout:\n%s\nstderr:\n%s", dir, err, stdout, stderr)
+		}
+	}
+	clone := func(name string) string {
+		t.Helper()
+		dst := filepath.Join(t.TempDir(), name)
+		if out, err := exec.Command("cp", "-a", dirA, dst).CombinedOutput(); err != nil {
+			t.Fatalf("copy clone: %v\n%s", err, out)
+		}
+		return dst
+	}
+	push(dirA)
+
+	// Diverged after a common data commit: pull and sync both merge.
+	dirB := clone("b")
+	bdCreate(t, bd, dirA, "from a", "--type", "task")
+	push(dirA)
+	bdCreate(t, bd, dirB, "from b", "--type", "task")
+	if stdout, stderr, code := bdRunSeparate(t, bd, dirB, "sync", "--remote", "origin"); code != 0 {
+		t.Fatalf("diverged clone sync exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if stdout, stderr, err := bdDoltSeparate(t, bd, dirA, "pull"); err != nil {
+		t.Fatalf("diverged clone pull: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+
+	// Clones of a flattened remote share the squash commit, a data commit.
+	bdFlatten(t, bd, dirA, "--force")
+	push(dirA, "--force")
+	dirC := clone("c")
+	dirD := clone("d")
+	bdCreate(t, bd, dirA, "after the squash, from a", "--type", "task")
+	push(dirA)
+	if stdout, stderr, err := bdDoltSeparate(t, bd, dirD, "pull"); err != nil {
+		t.Fatalf("fast-forward pull: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	bdCreate(t, bd, dirC, "after the squash, from c", "--type", "task")
+	if stdout, stderr, err := bdDoltSeparate(t, bd, dirC, "pull"); err != nil {
+		t.Fatalf("diverged pull over a flattened remote: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	push(dirC)
+	if stdout, stderr, code := bdRunSeparate(t, bd, dirA, "sync", "--remote", "origin"); code != 0 {
+		t.Fatalf("sync after the squash exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+}
