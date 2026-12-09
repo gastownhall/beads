@@ -474,6 +474,7 @@ func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
 	}{
 		{name: "credentials file", fileEntry: true, want: "file"},
 		{name: "entry for another port only", want: "none"},
+		{name: "env password wins", fileEntry: true, envPassword: "env-pw", want: "env"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newFakeMySQLLogin(t)
@@ -526,6 +527,53 @@ func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
 					t.Fatalf("bd init --server logged in as %q, want user beads presenting password %q (it presented that password: %v):\n%s",
 						login.User, want, fake.PresentsPassword(login, want), out)
 				}
+			}
+		})
+	}
+}
+
+// TestInitStoreServerPassword covers initStoreServerPassword, the password
+// fill bd init's store open makes (GH#8686), at the unit level. Every row
+// also pins the port fields the store's port rule could have disturbed: the
+// fill resolves its port on a copy, so the config New receives is unchanged.
+func TestInitStoreServerPassword(t *testing.T) {
+	const legacy, explicit = 13307, 14444
+	endpointCredentialsEnv(t, []string{"127.0.0.1"}, legacy, explicit)
+	for _, tc := range []struct {
+		name        string
+		serverMode  bool
+		port        int
+		source      doltserver.PortSource
+		resolved    bool
+		legacyPort  int // BEADS_DOLT_PORT, when set
+		envPassword string
+		want        string
+	}{
+		{name: "env password outranks the file", serverMode: true, port: legacy,
+			source: doltserver.PortSourceCallerExplicit, envPassword: "env-pw", want: "env-pw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.legacyPort != 0 {
+				t.Setenv("BEADS_DOLT_PORT", strconv.Itoa(tc.legacyPort))
+			}
+			if tc.envPassword != "" {
+				t.Setenv("BEADS_DOLT_PASSWORD", tc.envPassword)
+			}
+			cfg := &dolt.Config{
+				BeadsDir:           t.TempDir(),
+				ServerMode:         tc.serverMode,
+				ServerPort:         tc.port,
+				ServerPortSource:   tc.source,
+				ServerPortResolved: tc.resolved,
+			}
+			port, source, shared, resolved := cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved
+			if got := initStoreServerPassword(cfg, "127.0.0.1"); got != tc.want {
+				t.Fatalf("initStoreServerPassword = %q, want %q", got, tc.want)
+			}
+			if cfg.ServerPort != port || cfg.ServerPortSource != source ||
+				cfg.ServerPortSharedServer != shared || cfg.ServerPortResolved != resolved {
+				t.Fatalf("the fill changed the port fields the store receives: port %d->%d, source %v->%v, shared %v->%v, resolved %v->%v",
+					port, cfg.ServerPort, source, cfg.ServerPortSource, shared, cfg.ServerPortSharedServer, resolved, cfg.ServerPortResolved)
 			}
 		})
 	}
