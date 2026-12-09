@@ -49,6 +49,22 @@ kill <pid>                # only once you know it is yours and safe to stop
 bd dolt stop              # server mode: stop the managed server
 ```
 
+An embedded command that cannot take the lock waits at most 60s (set
+`BEADS_LOCK_TIMEOUT` to change that; `0` fails fast) and then fails with an
+error naming the lock file, the time waited and the knob. Read
+[the configuration reference](/reference/configuration#BEADS_LOCK_TIMEOUT)
+for the knob's grammar. The error's second line tells you which kind of
+holder it found:
+
+- *"Another process holds the lock"* — a different process (another bd
+  command, or one in another container sharing the directory through a bind
+  mount, which `ps` inside your container cannot see). Find it from the host
+  with `lslocks` or `fuser -v <LOCK path>`, both of which see across
+  containers.
+- *"This process (pid N) already holds K other open handle(s)"* — the bd
+  command is waiting on a handle its own process left open. That is a bd
+  bug, not contention: please report it.
+
 Never delete files inside `.dolt/` (including `noms/LOCK`) to clear a lock.
 Lock files are part of the engine's on-disk format; deleting engine internals
 is what actually risks corruption, which is why `bd doctor` refuses to touch

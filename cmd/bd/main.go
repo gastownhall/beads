@@ -524,6 +524,18 @@ func renderTypedOpenError(err error) bool {
 	if renderSchemaEncodingDrift(err) {
 		return true
 	}
+	// GH#8682: an embedded open that gave up waiting for Dolt's exclusive
+	// .dolt/noms/LOCK names the lock, the wait, the knob and the holder it
+	// can see, instead of hanging on the lock until killed.
+	var lockErr *embeddeddolt.LockTimeoutError
+	if errors.As(err, &lockErr) {
+		if jsonOutput {
+			handleLockTimeoutJSON(lockErr)
+		} else {
+			fmt.Fprint(os.Stderr, lockErr.Error())
+		}
+		return true
+	}
 	return false
 }
 

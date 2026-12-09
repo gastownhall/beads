@@ -1622,6 +1622,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Embedded-mode bd commands fail after a bounded wait — 60s by default,
+  `BEADS_LOCK_TIMEOUT` to change it — when another process holds the Dolt
+  database lock, instead of waiting forever (GH#8682).** A `bd --readonly
+  show` waited 5h42m for a `.dolt/noms/LOCK` held by a stuck process in
+  another container sharing the directory: the embedded driver retried the
+  lock with no time limit, and no bd command carries a deadline. This is a
+  behavior change: a command that would have hung now exits non-zero when
+  the bound expires, or earlier if its own deadline hits first. The error
+  names the lock path, the time waited and the knob, says plainly when this
+  process's own earlier open holds the lock (a bd bug worth reporting), and
+  points at `lslocks`/`fuser -v` from the host for a holder in another
+  container; with `--json` the error object carries a `database_locked`
+  member with `lock_path`, `data_dir`, `waited_seconds`, `limit_seconds`
+  and `self_handles`. `BEADS_LOCK_TIMEOUT=0` makes the open a single
+  attempt with no wait, for scripts. The bound limits waiters only, never
+  how long a holder may keep the lock.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
