@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -55,9 +56,9 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 		CheckReadonly("provenance record")
 		ctx := rootCtx
 
-		issueID, err := utils.ResolvePartialID(ctx, store, provIssue)
+		issueID, err := resolveProvenanceIssue(ctx, provIssue)
 		if err != nil {
-			return HandleErrorRespectJSON("resolving %s: %v", provIssue, err)
+			return provenanceResolveFailure(provIssue, err)
 		}
 
 		ev := types.ProvenanceEvent{
@@ -92,7 +93,7 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 			return HandleErrorRespectJSON("%v", err)
 		}
 
-		id, inserted, err := store.RecordProvenanceEvent(ctx, ev)
+		id, inserted, err := recordProvenance(ctx, ev)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
@@ -151,6 +152,24 @@ var provenanceByRefCmd = &cobra.Command{
 		}
 		return outputProvenanceEvents(events)
 	},
+}
+
+// resolveProvenanceIssue resolves a partial issue id on the route this
+// workspace uses: the unit of work on a proxied-server workspace (which opens
+// no direct store), else the store.
+func resolveProvenanceIssue(ctx context.Context, arg string) (string, error) {
+	if usesProxiedServer() {
+		return proxiedResolvePartialID(ctx, arg)
+	}
+	return utils.ResolvePartialID(ctx, store, arg)
+}
+
+// recordProvenance appends ev on the route this workspace uses.
+func recordProvenance(ctx context.Context, ev types.ProvenanceEvent) (string, bool, error) {
+	if usesProxiedServer() {
+		return recordProvenanceProxiedServer(ctx, ev)
+	}
+	return store.RecordProvenanceEvent(ctx, ev)
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {
