@@ -228,7 +228,9 @@ further writes, preserve a full copy of the store, and follow
 [Schema-Encoding Drift](/recovery/schema-encoding-drift). If a later run
 reports `pending schema migrations alter pre-existing dirty tables` instead,
 do not run the `bd dolt commit` it suggests: those tables hold the stopped
-migration's partial changes.
+migration's partial changes. (A `bd init` whose own first pass stopped on a
+database it has not yet claimed discards those changes itself: see
+[init-interrupted-bootstrap](/recovery/init-safety#init-interrupted-bootstrap).)
 
 #### Upgrade every client that shares a store, together
 

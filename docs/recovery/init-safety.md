@@ -28,6 +28,7 @@ See also: `bd help init-safety`, and
 - [init-local-exists — `bd init --reinit-local` refused because local data already exists](#init-local-exists)
 - [init-home-refused — `bd init` refused because the working directory is your home directory](#init-home-refused)
 - [init-missing-server-db — `bd init` refused because the configured server-side database is missing](#init-missing-server-db)
+- [init-interrupted-bootstrap — `bd init` discards its own unfinished bootstrap after a failed first pass](#init-interrupted-bootstrap)
 - [pk-fork-refused — `bd dolt pull`/`push` refused because a table has different primary keys in its common ancestor](#pk-fork-refused)
 - [re-clone-gotchas — two gotchas hit during manual re-clone recovery: damaged stores left inside `data_dir`, and a fresh clone missing clone-local tables](#re-clone-gotchas)
 
@@ -550,6 +551,54 @@ rows rarely apply there.
   mode before creating anything, and does not restore over a database the
   server already holds. Elsewhere, including shared-server mode named only
   by `dolt.shared-server` in a config.yaml, it uses the embedded store.
+
+---
+
+## init-interrupted-bootstrap
+
+**What you see**
+
+A `bd init` against a Dolt sql-server prints
+
+```
+Discarding interrupted-bootstrap working set (issues) before re-running migrations…
+```
+
+and then finishes normally.
+
+**What happened**
+
+An earlier migration pass of this init, or of an init that died on the same
+database, stopped part-way (typically a connection lost on a heavily loaded
+server) and left half-applied schema changes uncommitted in the working set.
+Those changes are bd's own and hold no data, so init discards them with
+`DOLT_RESET('--hard')` and runs the migrations again.
+
+**When init does this**
+
+Only `bd init`, and only on a database that is still an unclaimed bd
+bootstrap. Under the migration lock, immediately before each reset, it
+re-checks that the database:
+
+- has no `_project_id` in `metadata` and no `issue_prefix` in `config` (init
+  writes both only after its schema is complete);
+- has no rows in `issues` or `wisps`;
+- has no Dolt remote;
+- still has migrations to run (or the refusal came from this pass itself);
+- holds no dirty table outside the tables bd's migrations create and alter;
+- is the same database, on the same server, whose history still contains the
+  commit init observed when it opened it.
+
+A database init created itself gets the same treatment.
+
+**When it still refuses**
+
+On anything else (a claimed project, a database with a remote, a dirty table
+bd does not own, or any library, `bd bootstrap` or `bd doctor --fix` open) the
+refusal is unchanged. Do not run `bd dolt commit` on schema debris to get past
+it: see [Upgrading](/getting-started/upgrading). If the database was never
+used, you can discard its working set yourself (`CALL DOLT_RESET('--hard')`
+on that database) and run `bd init` again.
 
 ---
 

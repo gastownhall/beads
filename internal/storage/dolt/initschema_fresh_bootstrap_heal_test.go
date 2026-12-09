@@ -195,3 +195,134 @@ func TestFreshBootstrapHealNotArmedWhenDatabasePreexists(t *testing.T) {
 		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
 	}
 }
+
+// precreateBootstrapTestDatabase creates dbName on the test server outside
+// New(), the way an operator pre-creates the database for
+// `bd init --external` (gastownhall/beads#8681).
+func precreateBootstrapTestDatabase(t *testing.T, dbName string) {
+	t.Helper()
+	if testServerPort == 0 {
+		t.Skip("no Dolt test server available")
+	}
+	initDSN := doltutil.ServerDSN{Host: "127.0.0.1", Port: testServerPort, User: "root"}.String()
+	initDB, err := sql.Open("mysql", initDSN)
+	if err != nil {
+		t.Fatalf("open init connection: %v", err)
+	}
+	defer initDB.Close()
+	if _, err := initDB.ExecContext(context.Background(), "CREATE DATABASE `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+}
+
+// clearMigrateConsentForTest removes every migrate consent this process could
+// hold, so the open runs the way a plain `bd init` does: no BD_ALLOW_MIGRATE,
+// no local consent. Not parallel-safe; restored on cleanup.
+func clearMigrateConsentForTest(t *testing.T) {
+	t.Helper()
+	t.Setenv(schema.AllowMigrateEnv, "")
+	t.Setenv(schema.AllowRemoteMigrateEnv, "")
+	schema.SetLocalMigrateConsent(false)
+	// testmain_test.go grants local consent package-wide; give it back.
+	t.Cleanup(func() { schema.SetLocalMigrateConsent(true) })
+}
+
+// installBootstrapDebrisHook makes the migration pass die once right after
+// step `version` commits, leaving a debris column on issues and failing with
+// an error isRetryableError classifies as transient: the shape of a session
+// lost under load between a step's SQL and the next step.
+func installBootstrapDebrisHook(t *testing.T, version int, column string) *bool {
+	t.Helper()
+	fired := new(bool)
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, v int) error {
+		if v != version || *fired {
+			return nil
+		}
+		*fired = true
+		if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN "+column+" INT"); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+	return fired
+}
+
+// requireBootstrapConverged asserts the open left the database at the latest
+// schema with no debris column and a clean working set.
+func requireBootstrapConverged(t *testing.T, ctx context.Context, db *sql.DB, debrisColumn string) {
+	t.Helper()
+	var debrisCols int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'issues' AND column_name = ?",
+		debrisColumn,
+	).Scan(&debrisCols); err != nil {
+		t.Fatalf("count debris column: %v", err)
+	}
+	if debrisCols != 0 {
+		t.Fatalf("bootstrap debris column %s survived, count = %d", debrisColumn, debrisCols)
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != schema.LatestVersion() {
+		t.Fatalf("schema version = %d, want %d (latest)", version, schema.LatestVersion())
+	}
+	var dirty []string
+	rows, err := db.QueryContext(ctx, "SELECT table_name FROM dolt_status")
+	if err != nil {
+		t.Fatalf("read dolt_status: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan dolt_status: %v", err)
+		}
+		dirty = append(dirty, name)
+	}
+	if len(dirty) != 0 {
+		t.Fatalf("working set still dirty after init: %v", dirty)
+	}
+}
+
+// TestInitBootstrapHealArmedForPristinePrecreatedDatabase is
+// gastownhall/beads#8681: the operator pre-creates an empty database and runs
+// `bd init --external` against it with no migrate consent. The first
+// migration pass dies after a step and leaves debris. Init holds
+// InitBootstrapAuthority and the database is an unclaimed bd bootstrap, so
+// the open's own retry discards the debris and converges instead of being
+// refused by the consent gate or the #4566 guard.
+func TestInitBootstrapHealArmedForPristinePrecreatedDatabase(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	precreateBootstrapTestDatabase(t, dbName)
+	fired := installBootstrapDebrisHook(t, 1, "bd_initheal_debris")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	store, err := New(ctx, &Config{
+		Path:                   t.TempDir(),
+		CommitterName:          "test",
+		CommitterEmail:         "test@example.com",
+		Database:               dbName,
+		MaxOpenConns:           1,
+		CreateIfMissing:        true,
+		OpenedByInit:           true,
+		InitBootstrapAuthority: true,
+	})
+	if err != nil {
+		t.Fatalf("init on a pre-created pristine database must converge after a mid-pass failure: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if !*fired {
+		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
+	}
+	requireBootstrapConverged(t, ctx, store.db, "bd_initheal_debris")
+}

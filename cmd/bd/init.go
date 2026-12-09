@@ -1758,11 +1758,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			ServerPortResolved:     initPortResolved,
 			ServerMode:             initServerMode,
 			ProxiedServer:          initProxiedServer,
-			CreateIfMissing:        true, // bd init is the only path that should create databases
-			OpenedByInit:           true, // shapes advice only: identity mismatch (GH#5558) and the externally managed endpoint's --server-port
 			AutoStart:              initServerMode && !externalServer && os.Getenv("BEADS_DOLT_AUTO_START") != "0",
 			ServerTLS:              initDoltServerTLSFromEnv(),
 		}
+		applyInitOpenIntent(doltCfg)
 		if serverHost != "" {
 			doltCfg.ServerHost = serverHost
 		}
@@ -4748,4 +4747,18 @@ func initArtifactGitCommand(workDir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = workDir, gitenv.ScrubRouting(os.Environ())
 	return cmd
+}
+
+// applyInitOpenIntent marks a store config as `bd init`'s own open. It is the
+// one place init declares what only init may do, so a unit test can pin it.
+func applyInitOpenIntent(cfg *dolt.Config) {
+	// bd init is the only path that should create databases.
+	cfg.CreateIfMissing = true
+	// Shapes advice only: identity mismatch (GH#5558) and the externally
+	// managed endpoint's --server-port.
+	cfg.OpenedByInit = true
+	// Authority: init may discard its own unfinished bootstrap on a database
+	// that already existed, when that database is still an unclaimed bd
+	// bootstrap (gastownhall/beads#8681).
+	cfg.InitBootstrapAuthority = true
 }

@@ -1622,6 +1622,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd init` on a fresh external-server database recovers from a pass that
+  dies under load** (#8681, reported by @sanderPostma). When `bd init
+  --server --external` ran against a database the operator had created, and
+  its first migration pass failed part-way (a lost connection on a busy
+  server), the half-applied steps stayed in the working set: the init's own
+  retry, and every later `bd init`, was refused by the migrate-consent gate,
+  the shared-server gate or the `dirty tables` guard. `bd init` now discards
+  its own unfinished bootstrap and finishes, both within the failing run and
+  on a plain re-run, but only while the database is still an unclaimed bd
+  bootstrap: no project identity, no `issue_prefix`, no issue or wisp rows,
+  no Dolt remote, and nothing dirty outside bd's own schema tables. Anything
+  else keeps today's refusal. See
+  [init-interrupted-bootstrap](docs/recovery/init-safety.md#init-interrupted-bootstrap).
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

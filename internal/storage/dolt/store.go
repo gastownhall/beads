@@ -530,6 +530,17 @@ type Config struct {
 	// re-run bd init.
 	OpenedByInit bool
 
+	// InitBootstrapAuthority is authority, not advice: it lets this open
+	// discard an unfinished bd bootstrap it did not itself CREATE
+	// (gastownhall/beads#8681). When the target database already exists and
+	// is an unclaimed bd bootstrap (no project identity, no issue or wisp
+	// rows, no remote, migrations pending), the open captures incarnation-
+	// bound reset authority, re-checked under the migration lock before every
+	// reset (schema.ObserveUnclaimedBootstrapHealCapability). Only `bd init`
+	// sets it: CreateIfMissing alone is also set by the library API,
+	// `bd doctor --fix` and `bd bootstrap`, which must keep today's refusal.
+	InitBootstrapAuthority bool
+
 	// ServerMode indicates this config targets an external dolt sql-server
 	// rather than the embedded Dolt engine. Set by the store factory based
 	// on metadata.json dolt_mode or BEADS_DOLT_SERVER_MODE env var.
@@ -3186,10 +3197,12 @@ type serverConnFacts struct {
 	// ownership arbitration and actually created the database.
 	created bool
 
-	// bootstrapHeal carries one-shot reset authority bound to the exact
-	// endpoint, server UUID, database, and initial HEAD captured after this
-	// call created and successfully connected to a pristine database. A nil
-	// capability always fails closed.
+	// bootstrapHeal carries reset authority bound to the exact endpoint,
+	// server UUID, database, and initial HEAD captured after this call
+	// created and successfully connected to a pristine database, or, for an
+	// InitBootstrapAuthority open, observed on an existing unclaimed bd
+	// bootstrap (gastownhall/beads#8681). A nil capability always fails
+	// closed.
 	bootstrapHeal *schema.FreshBootstrapHealCapability
 
 	// alreadyExisted reports whether the database was proven to exist on the
@@ -3365,7 +3378,10 @@ func openServerConnection(ctx context.Context, cfg *Config) (*sql.DB, string, se
 			return nil, "", serverConnFacts{}, err
 		}
 		connReady = true
-		return db, connStr, serverConnFacts{alreadyExisted: true}, nil
+		return db, connStr, serverConnFacts{
+			alreadyExisted: true,
+			bootstrapHeal:  observeInitBootstrapHeal(ctx, db, cfg),
+		}, nil
 	}
 
 	// Advisory only: the probe-then-create path below is the historical open,
@@ -3487,6 +3503,8 @@ func openServerConnection(ctx context.Context, cfg *Config) (*sql.DB, string, se
 		if err != nil {
 			return nil, "", serverConnFacts{}, fmt.Errorf("capture fresh database identity: %w", err)
 		}
+	} else if dbExists {
+		bootstrapHeal = observeInitBootstrapHeal(ctx, db, cfg)
 	}
 
 	connReady = true
@@ -3495,6 +3513,31 @@ func openServerConnection(ctx context.Context, cfg *Config) (*sql.DB, string, se
 		bootstrapHeal:  bootstrapHeal,
 		alreadyExisted: dbExists,
 	}, nil
+}
+
+// observeInitBootstrapHeal gives `bd init` reset authority over a database it
+// found already existing, when that database is an unclaimed bd bootstrap
+// (gastownhall/beads#8681): pre-created by the operator for --external, or
+// left half-migrated by an init that died. Only an open carrying
+// InitBootstrapAuthority asks, and never a read-only or gateway open. Any
+// probe failure is logged and yields no capability, which is exactly the
+// behavior before this existed.
+func observeInitBootstrapHeal(ctx context.Context, db *sql.DB, cfg *Config) *schema.FreshBootstrapHealCapability {
+	if cfg == nil || !cfg.InitBootstrapAuthority || cfg.ReadOnly || cfg.Gateway {
+		return nil
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		debug.Logf("dolt: init bootstrap authority for %q unavailable: pin connection: %v\n", cfg.Database, err)
+		return nil
+	}
+	defer func() { _ = conn.Close() }()
+	capability, err := schema.ObserveUnclaimedBootstrapHealCapability(ctx, conn, serverEndpointIdentity(cfg), cfg.Database)
+	if err != nil {
+		debug.Logf("dolt: init bootstrap authority for %q unavailable: %v\n", cfg.Database, err)
+		return nil
+	}
+	return capability
 }
 
 // serverEndpointIdentity returns the exact configured transport endpoint. It

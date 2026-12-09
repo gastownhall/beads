@@ -445,3 +445,18 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyInitOpenIntentGrantsBootstrapAuthority pins that bd init's store
+// config, and only it, carries InitBootstrapAuthority: the reset authority
+// that lets a plain re-run of an interrupted init discard its own unfinished
+// bootstrap on a database it did not create (gastownhall/beads#8681).
+func TestApplyInitOpenIntentGrantsBootstrapAuthority(t *testing.T) {
+	cfg := &dolt.Config{}
+	applyInitOpenIntent(cfg)
+	if !cfg.InitBootstrapAuthority {
+		t.Fatal("bd init's store config must carry InitBootstrapAuthority")
+	}
+	if !cfg.CreateIfMissing || !cfg.OpenedByInit {
+		t.Fatalf("bd init's store config lost CreateIfMissing/OpenedByInit: %+v", cfg)
+	}
+}

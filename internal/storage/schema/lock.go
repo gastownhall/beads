@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -94,12 +95,25 @@ type LockedPreparation func(context.Context, *sql.Conn) (*FreshBootstrapHealCapa
 // atomic consumed bit ensures that the whole logical open can attempt at most
 // one destructive reset, even when a later transient error causes an outer
 // retry.
+//
+// An observed capability (ObserveUnclaimedBootstrapHealCapability) carries the
+// same identity binding but proves less at issue time: only that the database
+// was an unclaimed bd bootstrap when `bd init` opened it. Every reset it
+// authorizes therefore re-reads, on the locked session, that the database is
+// still unclaimed, still has no remote, still has migration work left, and
+// holds no dirty table the bd migration series does not own.
 type FreshBootstrapHealCapability struct {
 	endpoint     string
 	serverUUID   string
 	databaseName string
 	initialHead  string
+	observed     bool
 	consumed     atomic.Bool
+	// passes counts MigrateUpWithLock passes run under this capability. A
+	// created-database capability's first pass runs on the pristine database
+	// it was captured from, so only its later passes (retries) can find an
+	// earlier pass's debris to discard before migrating.
+	passes atomic.Int32
 }
 
 // CaptureFreshBootstrapHealCapability records the identity of a database that
@@ -155,6 +169,205 @@ func CaptureFreshBootstrapHealCapability(
 		databaseName: databaseName,
 		initialHead:  initialHead,
 	}, nil
+}
+
+// ObserveUnclaimedBootstrapHealCapability is `bd init`'s counterpart to
+// CaptureFreshBootstrapHealCapability for a database that already existed
+// when init opened it: one the operator pre-created with CREATE DATABASE
+// before `bd init --external`, or one an earlier init created and then died
+// in the middle of bootstrapping (gastownhall/beads#8681).
+//
+// It returns a capability only when the database is an unclaimed bd
+// bootstrap: no _project_id in metadata, no issue_prefix in config, no
+// issue or wisp rows, no Dolt remote, and migration work still pending. Init
+// writes its identity rows only after its open has finished migrating, so a
+// database a completed init has claimed never qualifies, and nothing in an
+// unclaimed one is user data a reset could lose. Anything else returns
+// (nil, nil); a probe error returns it, and callers fail closed on both.
+//
+// The capability is bound to the identity and HEAD observed here, and every
+// reset it authorizes re-checks these conditions under the migration lock.
+func ObserveUnclaimedBootstrapHealCapability(
+	ctx context.Context,
+	conn *sql.Conn,
+	endpoint string,
+	expectedDatabase string,
+) (*FreshBootstrapHealCapability, error) {
+	if endpoint == "" {
+		return nil, errors.New("schema: observe unclaimed bootstrap: empty endpoint")
+	}
+	if expectedDatabase == "" {
+		return nil, errors.New("schema: observe unclaimed bootstrap: empty database name")
+	}
+
+	var databaseName, serverUUID, initialHead string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT DATABASE(), @@server_uuid, DOLT_HASHOF('HEAD')",
+	).Scan(&databaseName, &serverUUID, &initialHead); err != nil {
+		return nil, fmt.Errorf("schema: observe unclaimed bootstrap identity: %w", err)
+	}
+	if databaseName != expectedDatabase {
+		return nil, fmt.Errorf("schema: observe unclaimed bootstrap identity: database is %q, want %q", databaseName, expectedDatabase)
+	}
+	if serverUUID == "" {
+		return nil, errors.New("schema: observe unclaimed bootstrap identity: empty server UUID")
+	}
+	if initialHead == "" {
+		return nil, errors.New("schema: observe unclaimed bootstrap identity: empty HEAD")
+	}
+
+	unclaimed, err := unclaimedBootstrap(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("schema: observe unclaimed bootstrap: %w", err)
+	}
+	if !unclaimed {
+		return nil, nil
+	}
+	workNeeded, err := migrationWorkNeeded(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("schema: observe unclaimed bootstrap: %w", err)
+	}
+	if !workNeeded {
+		return nil, nil
+	}
+
+	return &FreshBootstrapHealCapability{
+		endpoint:     endpoint,
+		serverUUID:   serverUUID,
+		databaseName: databaseName,
+		initialHead:  initialHead,
+		observed:     true,
+	}, nil
+}
+
+// bootstrapClaimProbes are the rows whose presence means a database is no
+// longer an unfinished bd bootstrap: init's project identity (written after
+// its open completes) and any issue or wisp. A missing table counts as no row.
+var bootstrapClaimProbes = []struct {
+	table string
+	query string
+}{
+	{"metadata", "SELECT 1 FROM metadata WHERE `key` = '_project_id' LIMIT 1"},
+	{"config", "SELECT 1 FROM config WHERE `key` = 'issue_prefix' LIMIT 1"},
+	{"issues", "SELECT 1 FROM issues LIMIT 1"},
+	{"wisps", "SELECT 1 FROM wisps LIMIT 1"},
+}
+
+// unclaimedBootstrap reports whether the session's database carries no claim
+// marker (bootstrapClaimProbes) and no Dolt remote. Remotes are checked apart
+// from row counts: an empty database with a remote can still fork the schema
+// from its peers (#4259), so it is never treated as bd's own debris.
+func unclaimedBootstrap(ctx context.Context, db DBConn) (bool, error) {
+	tables, err := currentDatabaseTables(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for _, probe := range bootstrapClaimProbes {
+		if _, ok := tables[probe.table]; !ok {
+			continue
+		}
+		var one int
+		err := db.QueryRowContext(ctx, probe.query).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("probing %s: %w", probe.table, err)
+		default:
+			return false, nil
+		}
+	}
+	var remotes int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dolt_remotes").Scan(&remotes); err != nil {
+		return false, fmt.Errorf("probing dolt_remotes: %w", err)
+	}
+	return remotes == 0, nil
+}
+
+// currentDatabaseTables lists the session database's tables once, so the
+// claim probes never query a table that does not exist yet (a statement
+// error would poison nothing here, but would read as a probe failure).
+func currentDatabaseTables(ctx context.Context, db DBConn) (map[string]struct{}, error) {
+	rows, err := db.QueryContext(ctx, "SHOW TABLES")
+	if err != nil {
+		return nil, fmt.Errorf("listing tables: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("listing tables: %w", err)
+	}
+	tables := make(map[string]struct{})
+	for rows.Next() {
+		dest := make([]any, len(cols))
+		var name string
+		dest[0] = &name
+		for i := 1; i < len(dest); i++ {
+			dest[i] = new(sql.RawBytes)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("listing tables: %w", err)
+		}
+		tables[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing tables: %w", err)
+	}
+	return tables, nil
+}
+
+// bdMigrationsOwnTable reports whether any numbered bd migration, main or
+// ignored series, names table. A dirty table no migration names cannot be
+// debris from bd's own bootstrap (an operator's table, say), so an observed
+// capability never discards a working set that holds one. The whole series
+// is consulted, not only the pending tail: a step that recorded its cursor
+// row but died before its per-step commit leaves its tables dirty with the
+// step no longer pending, and that is still bd's own debris.
+func bdMigrationsOwnTable(table string) (bool, error) {
+	for _, src := range []migrationSource{mainSource, ignoredSource} {
+		for _, mf := range src.list() {
+			data, err := src.files.ReadFile(src.dir + "/" + mf.name)
+			if err != nil {
+				return false, fmt.Errorf("reading migration %s: %w", mf.name, err)
+			}
+			if migrationSQLTouchesTable(string(data), table) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// stillUnclaimedBootstrap re-authorizes an observed capability on the locked
+// session immediately before a reset. trigger is the error that prompted the
+// reset, nil for the discard-before-migrate path. Any probe error is false.
+func stillUnclaimedBootstrap(ctx context.Context, conn *sql.Conn, trigger error) bool {
+	unclaimed, err := unclaimedBootstrap(ctx, conn)
+	if err != nil || !unclaimed {
+		return false
+	}
+	var guardErr *DirtyTablesError
+	ownGuard := errors.As(trigger, &guardErr)
+	if !ownGuard {
+		workNeeded, err := migrationWorkNeeded(ctx, conn)
+		if err != nil || !workNeeded {
+			return false
+		}
+	}
+	dirty, err := committableDirtyTables(ctx, conn)
+	if err != nil {
+		return false
+	}
+	for table := range dirty {
+		if ownGuard && slices.Contains(guardErr.Tables, table) {
+			continue
+		}
+		owned, err := bdMigrationsOwnTable(table)
+		if err != nil || !owned {
+			return false
+		}
+	}
+	return true
 }
 
 // WithFreshBootstrapHeal enables the fresh-bootstrap self-heal for the #4566
@@ -333,15 +546,39 @@ func MigrateUpWithLock(ctx context.Context, conn *sql.Conn, databaseName string,
 	if o.freshBootstrapHeal != nil {
 		migrate = migrateUpConsented
 	}
+
+	// Discard before migrating. A pass that inherits an interrupted pass's
+	// debris (an outer retry of this open, or a re-run of an init that died)
+	// would otherwise migrate on top of it: the #4566 guard below catches
+	// debris on a table a pending step touches, but debris it exempts (the
+	// aux-rekey tables on old lineages) would be swept into a later step's
+	// own commit. A refused authorization here is final for this pass, so
+	// the guard's refusal below is returned without a second attempt.
+	resetRefused := false
+	if heal := o.freshBootstrapHeal; heal != nil && heal.capability.inheritsEarlierPass() {
+		dirty, dirtyErr := committableDirtyTables(ctx, conn)
+		if dirtyErr == nil && len(dirty) > 0 {
+			if !heal.capability.consumeIfCurrentIncarnation(ctx, conn, databaseName, heal.endpoint, nil) {
+				resetRefused = true
+			} else {
+				fmt.Fprintf(stderr, "Discarding interrupted-bootstrap working set (%s) before re-running migrations…\n",
+					strings.Join(sortedDirtyTableNames(dirty), ", "))
+				if resetErr := drainFreshBootstrapReset(ctx, conn); resetErr != nil {
+					return 0, fmt.Errorf("schema: fresh-bootstrap reset: %w", resetErr)
+				}
+			}
+		}
+	}
+
 	applied, err = migrate(ctx, conn)
 	var dirtyErr *DirtyTablesError
-	if err != nil && o.freshBootstrapHeal != nil && errors.As(err, &dirtyErr) {
+	if err != nil && o.freshBootstrapHeal != nil && !resetRefused && errors.As(err, &dirtyErr) {
 		// Authorization is checked after the dirty guard fires and while the
 		// database-scoped migration lock is still held. A mismatch, missing
 		// ancestor, probe error, or previously consumed capability returns the
 		// original DirtyTablesError without attempting a destructive reset.
 		if !o.freshBootstrapHeal.capability.consumeIfCurrentIncarnation(
-			ctx, conn, databaseName, o.freshBootstrapHeal.endpoint,
+			ctx, conn, databaseName, o.freshBootstrapHeal.endpoint, err,
 		) {
 			return applied, err
 		}
@@ -412,11 +649,16 @@ func drainFreshBootstrapReset(ctx context.Context, conn *sql.Conn) error {
 // run on the same pinned session while MigrateUpWithLock holds the migration
 // lock. Query errors deliberately collapse to false so callers preserve and
 // return the original DirtyTablesError.
+//
+// An observed capability is additionally re-authorized here, after the
+// identity checks: see stillUnclaimedBootstrap. trigger is the error that
+// prompted the reset (nil when discarding before a pass).
 func (c *FreshBootstrapHealCapability) consumeIfCurrentIncarnation(
 	ctx context.Context,
 	conn *sql.Conn,
 	databaseName string,
 	endpoint string,
+	trigger error,
 ) bool {
 	if c == nil || c.consumed.Load() {
 		return false
@@ -443,8 +685,23 @@ func (c *FreshBootstrapHealCapability) consumeIfCurrentIncarnation(
 	if ancestorCount != 1 {
 		return false
 	}
+	if c.observed && !stillUnclaimedBootstrap(ctx, conn, trigger) {
+		return false
+	}
 
 	return c.consumed.CompareAndSwap(false, true)
+}
+
+// inheritsEarlierPass reports whether the pass about to run under c can find
+// an earlier pass's debris: always for an observed capability (its database
+// existed, possibly half-bootstrapped, before this open), and for a
+// created-database capability on every pass after its first.
+func (c *FreshBootstrapHealCapability) inheritsEarlierPass() bool {
+	if c == nil {
+		return false
+	}
+	pass := c.passes.Add(1)
+	return c.observed || pass > 1
 }
 
 // AcquireMigrationLock acquires the named schema migration lock on the pinned
