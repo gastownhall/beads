@@ -324,6 +324,7 @@
 100 62 TestEmbeddedGateCheckSkipsTemplateGates
 100 62 TestEmbeddedReadyBlockersAndLabels
 100 62 TestEmbeddedUnclaimIfAssigneeCLI
+100 62 TestEmbeddedUnrelatedHistoryStaleCloneSyncRefused
 
 100 63 TestEmbeddedDepAndLinkBatchAutoCommitDoesNotAdvanceHead
 100 63 TestEmbeddedGateCheckLimitCountsOnlyLiveGates

@@ -158,3 +158,27 @@ func TestEmbeddedUnrelatedHistoryStaleClonePullRefused(t *testing.T) {
 	}
 	f.requireRemoteUnchanged(t)
 }
+
+// AC-2: bd sync stops at the pull with exit 1, without retrying or pushing.
+func TestEmbeddedUnrelatedHistoryStaleCloneSyncRefused(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhsync")
+
+	for _, withBead := range []bool{false, true} {
+		if withBead {
+			bdCreate(t, f.bd, f.dirB, "made after the squash", "--type", "task")
+		}
+		stdout, stderr, code := bdRunSeparate(t, f.bd, f.dirB, "sync", "--remote", "origin")
+		if code != 1 {
+			t.Fatalf("bd sync (new bead: %v) exit %d, want 1\nstdout:\n%s\nstderr:\n%s", withBead, code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "unrelated") {
+			t.Fatalf("bd sync (new bead: %v) failed for another reason\nstderr:\n%s", withBead, stderr)
+		}
+		if strings.Contains(stdout+stderr, "attempt 2/") {
+			t.Fatalf("bd sync retried an unrelated-history refusal\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		f.requireRemoteUnchanged(t)
+	}
+}
