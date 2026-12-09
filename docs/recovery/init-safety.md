@@ -609,7 +609,7 @@ migration touches is a foreign write; three spent discards leave the #4566
 guard's refusal standing. When the open still fails after retrying, the error
 names the failure that *started* the chain — `(first attempt failed: …)` — so
 the load-induced disconnect stays visible instead of being masked by the final
-guard refusal.
+guard refusal. Run with `BD_DEBUG=1` to see every failed attempt.
 
 **What to do then**
 
