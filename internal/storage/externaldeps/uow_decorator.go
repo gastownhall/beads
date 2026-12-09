@@ -172,6 +172,20 @@ func (p *uowProvider) SetEventsJournalEnabled(enabled bool) {
 	}
 }
 
+// EventsJournalActivationError forwards the inner provider's shape-probe
+// result (storage.EventsJournalShapeChecker, PR A1). This wrapper is the
+// OUTERMOST provider on both real chains (see SetVersionedHistoryEnabled), so
+// without this forwarder eventsjournal.Apply's type assertion for the checker
+// would fail here even when the inner provider's own probe found an
+// unsupported table shape — the open would then succeed against a shape it
+// cannot journal, the gci failure mode this interface exists to avoid.
+func (p *uowProvider) EventsJournalActivationError() error {
+	if checker, ok := p.UnitOfWorkProvider.(storage.EventsJournalShapeChecker); ok {
+		return checker.EventsJournalActivationError()
+	}
+	return nil
+}
+
 // SetVersionedHistoryEnabled forwards dual-write issue-version activation
 // inward, for the same reason SetEventsJournalEnabled does.
 //
@@ -200,6 +214,7 @@ func (p *uowProvider) RunEventsMaintenanceTx(ctx context.Context, fn func(contex
 var (
 	_ uow.PoolTuner                      = (*uowProvider)(nil)
 	_ storage.EventsJournalConfigurer    = (*uowProvider)(nil)
+	_ storage.EventsJournalShapeChecker  = (*uowProvider)(nil)
 	_ storage.VersionedHistoryConfigurer = (*uowProvider)(nil)
 	_ issueops.EventsMaintenanceRunner   = (*uowProvider)(nil)
 	_ uow.IssueLifecycleSource           = (*uowProvider)(nil)
@@ -497,6 +512,12 @@ func (u *dependencyUseCase) IsBlockedBatch(ctx context.Context, ids []string) (m
 	return blocked, nil
 }
 
+// Unwrap exposes the use case beneath the policy to
+// uow.StoredColumnDependencyUseCase, so a caller that asks for the stored is_blocked
+// column (BlockingRequest.IsBlockedColumn) reads IsBlockedBatch without the
+// external term above.
+func (u *dependencyUseCase) Unwrap() domain.DependencyUseCase { return u.DependencyUseCase }
+
 func (u *dependencyUseCase) GetDependencyTree(ctx context.Context, rootID string, opts domain.DepTreeOpts) ([]*types.TreeNode, error) {
 	tree, err := u.DependencyUseCase.GetDependencyTree(ctx, rootID, opts)
 	if err != nil || opts.Direction == domain.DepDirectionIn || len(tree) == 0 {
@@ -512,5 +533,5 @@ func (u *dependencyUseCase) GetDependencyTree(ctx context.Context, rootID string
 	if err != nil {
 		return nil, fmt.Errorf("external dependencies: load tree edges: %w", err)
 	}
-	return u.policy.appendTreeExternalReferences(ctx, tree, deps, opts.MaxDepth, opts.ShowAllPaths)
+	return u.policy.appendTreeExternalReferences(ctx, tree, deps, opts.MaxDepth)
 }

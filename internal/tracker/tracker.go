@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"context"
+	"time"
 
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -51,6 +52,13 @@ type IssueTracker interface {
 	IsExternalRef(ref string) bool
 
 	// ExtractIdentifier extracts the human-readable identifier from an external_ref.
+	// It returns "" when the tracker cannot resolve ref to an identifier it
+	// can address; sync then leaves the linked issue alone. A fetched issue
+	// whose own ref yields "" left the configured target (e.g. an issue
+	// transferred to another repository) once the tracker knows its target's
+	// names (TargetNamesReporter): a push or conflict check that fetched it
+	// leaves it alone too. A pull takes such an issue only from the tracker's
+	// issue list (see Engine.unaddressablePull).
 	ExtractIdentifier(ref string) string
 
 	// BuildExternalRef constructs an external_ref string for a tracker issue.
@@ -75,6 +83,17 @@ type PullStatsProvider interface {
 	LastPullStats() (queried int, candidates int)
 }
 
+// SinceGranularityProvider is implemented by trackers whose incremental
+// FetchIssues returns every issue updated at or after FetchOptions.Since
+// truncated (in UTC) to SinceGranularity, not only those updated at or after
+// Since itself: Jira's JQL and Notion's minute-precision page times match to
+// the minute, Azure DevOps' date-only WIQL to the day. The engine uses it to
+// tell the rows a fetch from the stored last_sync already returned from those
+// only its widened overlap window returns.
+type SinceGranularityProvider interface {
+	SinceGranularity() time.Duration
+}
+
 // MatchKeyer is implemented by trackers whose ExtractIdentifier values are
 // not unique across the namespace a single pull can span (e.g. GitLab IIDs
 // are project-scoped). MatchKey returns the fallback-dedup key for an
@@ -95,6 +114,24 @@ type MatchKeyer interface {
 type IdentityKeyer interface {
 	LocalIdentityKey(issue *types.Issue) string
 	RemoteIdentityKey(issue *TrackerIssue) string
+}
+
+// TargetDescriber is implemented by trackers whose ExtractIdentifier
+// addresses refs of one configured target only (GitHub: one repository).
+// DescribeTarget names that target, e.g. "repository acme/repo", for the
+// warnings a sync gives about refs outside it; "" means unknown.
+type TargetDescriber interface {
+	DescribeTarget() string
+}
+
+// TargetNamesReporter is implemented by trackers that learn at Init the names
+// their configured target goes by (GitHub: the repository's current name,
+// which every issue GitHub returns carries). TargetNamesKnown reports whether
+// they did. Until then an issue served under a ref ExtractIdentifier rejects
+// may be the target's own under a name the tracker does not know, so push and
+// conflict detection do not take it for an issue that left the target.
+type TargetNamesReporter interface {
+	TargetNamesKnown() bool
 }
 
 // FieldMapper handles bidirectional conversion of issue fields between
