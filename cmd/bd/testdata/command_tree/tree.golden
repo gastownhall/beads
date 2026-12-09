@@ -2179,9 +2179,12 @@ bd dolt remote reset-data
     |       bd dolt push --force
     |
     | This rewrites the remote's data plane. Every other clone must re-clone from
-    | the reset remote (that is already true after the squash itself). Refuses to
-    | run with uncommitted working-set changes: the rebuilt remote holds exactly
-    | HEAD, and anything uncommitted would not be part of it.
+    | the reset remote (that is already true after the squash itself): bd refuses
+    | to pull or push from a clone that still holds the old history, so the
+    | squashed history cannot come back through them. Clones running an older bd
+    | are not protected — they can still re-publish it. Refuses to run with
+    | uncommitted working-set changes: the rebuilt remote holds exactly HEAD, and
+    | anything uncommitted would not be part of it.
     |
     | Examples:
     |   bd dolt remote reset-data origin          # prompts for confirmation

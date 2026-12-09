@@ -231,6 +231,16 @@ func clearDoltFileStore(dir string) error {
 
 var doltRemoteResetDataYes bool
 
+// printSquashCloneNotice prints the standing warning every published history
+// squash owes the operator (GH#8733): the squash only holds because bd
+// refuses to merge the old history back in — and only on both ends.
+func printSquashCloneNotice() {
+	fmt.Println("  Other clones of this database must re-bootstrap (re-clone) from the remote:")
+	fmt.Println("  bd refuses to pull or push from a clone that still holds the old history, so the")
+	fmt.Println("  squashed history cannot come back through them.")
+	fmt.Println("  Clones running an older bd are not protected — they can still re-publish it.")
+}
+
 var doltRemoteResetDataCmd = &cobra.Command{
 	Use:   "reset-data <name>",
 	Short: "Replace a remote's data plane in place after a history squash",
@@ -267,9 +277,12 @@ only live chunks:
       bd dolt push --force
 
 This rewrites the remote's data plane. Every other clone must re-clone from
-the reset remote (that is already true after the squash itself). Refuses to
-run with uncommitted working-set changes: the rebuilt remote holds exactly
-HEAD, and anything uncommitted would not be part of it.
+the reset remote (that is already true after the squash itself): bd refuses
+to pull or push from a clone that still holds the old history, so the
+squashed history cannot come back through them. Clones running an older bd
+are not protected — they can still re-publish it. Refuses to run with
+uncommitted working-set changes: the rebuilt remote holds exactly HEAD, and
+anything uncommitted would not be part of it.
 
 Examples:
   bd dolt remote reset-data origin          # prompts for confirmation
@@ -641,7 +654,7 @@ func reportResetData(name, url string, deletedRefs []string, clearedStore bool, 
 		if refresh != nil && refresh.warning() != "" && !restartNeeded {
 			fmt.Printf("  Warning: %s.\n", refresh.warning())
 		}
-		fmt.Println("  Other clones of this database must re-clone from the remote.")
+		printSquashCloneNotice()
 	}
 	switch {
 	case !restartNeeded:

@@ -1622,6 +1622,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd dolt pull`, `bd dolt push` and `bd sync` refuse to resurrect squashed
+  history.** After `bd flatten --force` or `bd dolt remote reset-data`, a
+  clone that still held the old history could pull the squashed baseline,
+  cross-merge it into its old chain — both chains share the schema-less root
+  commit, so the merge succeeded — and its next push re-published the entire
+  pre-squash history to the fresh remote, all exiting 0. bd now checks how
+  the local and remote histories relate after every fetch and before every
+  non-force push, and refuses the pull or push when their merge base is
+  missing or holds no `issues` table, or when the range being merged or
+  pushed contains a merge of two unrelated histories. The refusal says which
+  history starts where, how to re-bootstrap the stale clone (or, when the
+  operator made the squash on purpose, to publish it with
+  `bd dolt push --force`), and which beads exist only in the stale clone; a
+  refused `bd sync` stops without retrying or pushing. Legitimate work is
+  unaffected: plain divergence, and clones bootstrapped from the squashed
+  remote, merge as before. `bd dolt remote reset-data` and `bd flatten` now
+  print that other clones must re-bootstrap, that bd refuses to pull or push
+  from a clone still holding the old history, and that clones running an
+  older bd are not protected. Force pushes stay unguarded. (#8733)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

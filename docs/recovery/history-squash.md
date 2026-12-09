@@ -15,7 +15,10 @@ the old history becomes collectable, without touching your live data.
 This procedure rewrites history. Every other clone of the database becomes
 unmergeable and must re-clone, and remotes and backups must be re-pointed.
 Run it in a fenced window: all writers stopped **on every machine that syncs
-this database**, backup verified first.
+this database**, backup verified first. bd now refuses to pull or push from
+a clone that still holds the old history, so a current bd cannot re-publish
+the squashed chain — but clones running an older bd are not protected, and
+the fence below is what covers them.
 </Warning>
 
 ## Symptoms
@@ -52,7 +55,11 @@ systemd) that pushes or pulls this database, on *every machine that syncs
 it*, not just the one you squash on. List the machines and their sync units
 by name and verify each is stopped. One live peer sync undoes the squash on
 its next tick: it pulls the new baseline, cross-merges it into its old
-chain, and pushes the entire old history back to the fresh remote. In
+chain, and pushes the entire old history back to the fresh remote. A current
+bd refuses both halves of that exchange — the pull is rejected as unrelated
+history before it can cross-merge, and so is the push — but a peer running
+an older bd is not protected, which is why every syncing machine is fenced,
+not just the ones on a current release. In
 server mode also stop the server after backing up. The backup is dolt-native
 and keeps the full history, so it remains your rollback.
 
@@ -183,9 +190,24 @@ bd list -n 5
 ```
 
 Every other clone of this database must be re-created from the squashed
-remote. Old clones must not pull: the two chains still share the root, so a
-pull can "succeed" as a cross-merge that re-anchors the entire old history —
-and a later push resurrects the bloat on the squashed remote.
+remote. A current bd enforces this itself: it refuses to pull or push from a
+clone that still holds the old history — the two chains are unrelated — and
+prints how to re-bootstrap. Do not try to merge an old clone forward: the
+cross-merge that used to "succeed" is exactly what re-anchored the entire
+old history. A clone running an older bd is not protected; fence it until
+it is re-created. A clone with work that never reached the remote carries
+that work over instead of losing it:
+
+```bash
+bd export --all -o beads-export.jsonl   # in the old clone
+# move the old store aside (.beads/dolt in server mode); do not delete it:
+mv .beads/embeddeddolt .beads/embeddeddolt.pre-squash
+bd bootstrap                            # re-clone from the squashed remote
+bd import beads-export.jsonl
+```
+
+`bd import` skips rows the remote already has unless yours is newer; beads
+deleted on the remote since the clone's last sync come back with the import.
 
 Treat sync jobs and writers as separate switches. Re-enable each machine's
 sync job only after *that machine* has re-cloned — verified, not assumed —
@@ -198,6 +220,13 @@ sync. If that machine's scheduled sync job enforces a timeout, the capped
 push can die mid-upload on every tick, orphaning partial uploads on the
 remote — run one manual `bd dolt push` (no timeout) right after re-cloning
 and hand back to the schedule once it completes.
+
+If an old clone already re-published the old history — an older bd merged
+it forward and pushed — recover by squashing again: re-run Steps 2 and 3 on
+this machine (the second squash swallows the resurrecting merge into a fresh
+baseline), then Step 4's `bd dolt push --force` followed by
+`bd dolt remote reset-data <name> --yes` to rebuild the remote's data plane.
+A current bd refuses the pull that would resurrect the bloat a third time.
 
 ## Prevention
 

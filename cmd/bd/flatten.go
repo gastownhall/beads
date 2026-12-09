@@ -186,6 +186,12 @@ Examples:
 			fmt.Printf("  Store: %s\n", line)
 		}
 		fmt.Printf("  Time: %v\n", elapsed.Round(time.Millisecond))
+		// GH#8733: once this squash is published (bd dolt push --force, or
+		// bd dolt remote reset-data), every other clone is stale. Say so
+		// here too, while the operator is still looking.
+		if remote, _ := hasConfiguredRemote(ctx, store); remote {
+			printSquashCloneNotice()
+		}
 		return nil
 	},
 }
