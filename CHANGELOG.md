@@ -1622,6 +1622,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`--set-metadata` keeps git-SHA-shaped values as strings.** A hex
+  identifier such as `7432e70` (only hex digits, with an `e`) is also JSON
+  exponent syntax, so `bd update --set-metadata merged_sha=7432e70` stored it
+  as a bare number that every reader re-spelled (`7.432e+73`, or `0` for
+  `0e12345`), and with versioned history on the write was refused as an
+  unrepresentable integer. A value of 7 or more characters that is only hex
+  digits and contains `e`/`E` now stays a string. Other spellings keep the
+  v1.2.2 typing: `9621778`, `1e3` and `0.50` are still numbers; use
+  `--metadata '{"key":"value"}'` to force a string. Values already stored as
+  numbers are left as they are; re-apply the flag to retype a key. (#8716)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

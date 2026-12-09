@@ -84,3 +84,42 @@ func TestApplyMetadataEditsTypesScalars(t *testing.T) {
 		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
 	}
 }
+
+// TestMetadataEditValueShaShapedStaysString: a git-SHA-shaped token such as
+// "7432e70" scans as a float and is valid JSON exponent syntax, but it is an
+// identifier. Storing it as a bare number corrupts it through float64 on read.
+func TestMetadataEditValueShaShapedStaysString(t *testing.T) {
+	t.Parallel()
+	merged, err := ApplyMetadataEdits(nil, []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if got["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string \"7432e70\"", got["merged_sha"], merged)
+	}
+}
+
+// TestApplyMetadataEditsKeepsHexIdentifierString (AC-1): the merged blob every
+// --set-metadata caller writes keeps a SHA-shaped value as the string the user
+// typed, and leaves pre-existing keys alone.
+func TestApplyMetadataEditsKeepsHexIdentifierString(t *testing.T) {
+	t.Parallel()
+	merged, err := ApplyMetadataEdits(json.RawMessage(`{"existing":"yes"}`), []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if got["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string %q", got["merged_sha"], merged, "7432e70")
+	}
+	if got["existing"] != "yes" {
+		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
+	}
+}
