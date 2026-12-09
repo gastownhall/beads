@@ -169,4 +169,20 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected commit event ref %s, got %+v", provTestSHA, commits[0])
 		}
 	})
+
+	// AC-3
+	t.Run("log_without_events_prints_empty_array", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv3")
+		y := bdProxiedCreate(t, bd, p.dir, "no provenance", "--type", "task")
+
+		out := provRun(t, bd, p.dir, "provenance", "log", y.ID, "--json")
+		if strings.TrimSpace(out) != "[]" {
+			t.Errorf("expected [] for an issue with no events, got %q", out)
+		}
+		text := provRun(t, bd, p.dir, "provenance", "log", y.ID)
+		if !strings.Contains(text, "No provenance events") {
+			t.Errorf("expected 'No provenance events' text output, got %q", text)
+		}
+	})
 }
