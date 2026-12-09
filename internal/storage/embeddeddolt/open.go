@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
+	"github.com/dolthub/dolt/go/store/nbs"
 	doltembed "github.com/dolthub/driver/v2"
 )
 
@@ -44,8 +45,9 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	// The driver resets the backoff per open, so the bound applies to each
 	// OpenSQL call; a shorter caller deadline still ends the wait first.
 	// Never set MaxElapsedTime to 0: in this backoff that means "unlimited".
+	limit := lockWaitFromEnv()
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = lockWaitFromEnv()
+	bo.MaxElapsedTime = limit
 	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
@@ -77,7 +79,19 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		return errors.Join(dbErr, connErr)
 	}
 
+	// The driver opens the engine, and so takes the LOCK, on first use.
+	start := time.Now()
 	if err := db.PingContext(ctx); err != nil {
+		if errors.Is(err, nbs.ErrDatabaseLocked) {
+			dataDir := absDataDir(dir)
+			err = &LockTimeoutError{
+				DataDir:  dataDir,
+				LockPath: lockPathFor(dataDir, database, err),
+				Waited:   time.Since(start),
+				Limit:    limit,
+				Err:      err,
+			}
+		}
 		return nil, nil, errors.Join(err, cleanup())
 	}
 
