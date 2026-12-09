@@ -381,6 +381,13 @@ func (r *dependencySQLRepositoryImpl) storedDepTargetKind(ctx context.Context, d
 // hierarchy — so a local target of another prefix is checked like any other.
 // The target is classified only for a blocking edge, the one kind checked;
 // method names the caller in a classification error.
+//
+// An edge already stored external with this type is exempt too, read only
+// once the check refuses: filed while its target was absent, it keeps that
+// column (a re-add does not move it), so it gates nothing and has no
+// hierarchy to conflict with, even once its target is here and an ancestor
+// of the source (GH#8299). Replaying it is the change-free re-add the store
+// bodies accept (issueops.AddDependencyInTx).
 func (r *dependencySQLRepositoryImpl) validateBlockingHierarchy(ctx context.Context, method string, dep *types.Dependency, targetKind func() (issueops.DepTargetKind, error)) error {
 	if dep.Type != types.DepBlocks && dep.Type != types.DepConditionalBlocks {
 		return nil
@@ -392,7 +399,43 @@ func (r *dependencySQLRepositoryImpl) validateBlockingHierarchy(ctx context.Cont
 	if kind == issueops.DepTargetExternal {
 		return nil
 	}
-	return issueops.CheckBlockingHierarchyInTx(ctx, r.runner, dep, nil)
+	err = issueops.CheckBlockingHierarchyInTx(ctx, r.runner, dep, nil)
+	var conflict *domain.DependencyHierarchyConflictError
+	if !errors.As(err, &conflict) {
+		return err
+	}
+	storedExternal, serr := r.storedExternalWithType(ctx, dep)
+	if serr != nil {
+		return fmt.Errorf("db: DependencySQLRepository.%s: %w", method, serr)
+	}
+	if storedExternal {
+		return nil
+	}
+	return err
+}
+
+// storedExternalWithType reports whether dep's edge already has a row of
+// dep's type holding its target in depends_on_external, in the dependency
+// table of the source's plane: the table AddDependencies routes an edge to.
+func (r *dependencySQLRepositoryImpl) storedExternalWithType(ctx context.Context, dep *types.Dependency) (bool, error) {
+	wisps, err := issueops.WispIDSetInTx(ctx, r.runner, []string{dep.IssueID})
+	if err != nil {
+		return false, err
+	}
+	_, sourceIsWisp := wisps[dep.IssueID]
+	var storedType string
+	err = r.runner.QueryRowContext(ctx,
+		//nolint:gosec // G201: the table is one of two hardcoded constants
+		fmt.Sprintf("SELECT type FROM %s WHERE issue_id = ? AND depends_on_external = ?", pickDepTable(sourceIsWisp)),
+		dep.IssueID, dep.DependsOnID,
+	).Scan(&storedType)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the stored edge %s -> %s: %w", dep.IssueID, dep.DependsOnID, err)
+	}
+	return storedType == string(dep.Type), nil
 }
 
 // markDirectBlockedSource mirrors issueops.markDirectBlockingDependencySourceInTx:

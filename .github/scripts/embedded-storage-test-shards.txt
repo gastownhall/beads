@@ -199,6 +199,7 @@
 40 5 TestWithPeerAuth
 
 40 6 TestCreateBatchFastPathsMatchPerRowApplyWaitsFor_Embedded
+40 6 TestEmbeddedCrossPrefixUpsertedBlockerStatusChangeRecomputesDependents
 40 6 TestEmbeddedIgnoredMigration0030RestoresALostTombstoneTable
 40 6 TestEmbeddedMergeAndSettleFKCascadeRepair
 40 6 TestEmbeddedMergeAndSettleSkipsNonMemoryConfigConflict
@@ -223,6 +224,7 @@
 
 40 8 TestArrivalSeq_EmbeddedCreateLeavesTheStampOnTheCallersIssue
 40 8 TestDeleterContract
+40 8 TestEmbeddedCrossPrefixExternalRowReAddOnceItsTargetIsAnAncestor
 40 8 TestEmbeddedDependencyEditorRoutesWispSourcedRemovalToTheWispPlane
 40 8 TestEmbeddedMergeAndSettleDirtyWorkingSetSurvivesRefusedMerge
 40 8 TestEmbeddedMintLeavesUpdatedAtWhereHistoryOffDoes

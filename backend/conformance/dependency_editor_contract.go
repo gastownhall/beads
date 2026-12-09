@@ -908,6 +908,11 @@ func RunDependencyEditorAcceptsAnExternalTarget(t *testing.T, ctx context.Contex
 // depends_on_issue_id (internal/storage/schema/cli_migrations.go:141,155,168)
 // turns into a write failure whenever a backend classifies the target as a
 // local issue.
+//
+// The edge stays where it was filed when its target arrives later, even as an
+// ancestor of the source: it keeps the external column, gates nothing and has
+// no hierarchy to conflict with, so replaying it is still the change-free
+// re-add rather than a hierarchy refusal (GH#8299).
 func RunDependencyEditorAcceptsAForeignRepoTarget(t *testing.T, ctx context.Context, fixture DependencyEditorFixture) {
 	t.Helper()
 	source := fixture.IssuePrefix + "-foreign-source"
@@ -921,6 +926,35 @@ func RunDependencyEditorAcceptsAForeignRepoTarget(t *testing.T, ctx context.Cont
 		t.Fatalf("AddDependencies onto a target in another repository: %v", err)
 	}
 	assertDependencyEdgeTypedCount(t, ctx, fixture, "dependencies", source, target, string(publicops.DepBlocks), 1)
+
+	ancSource := fixture.IssuePrefix + "-foreign-anc-source"
+	ancParent := fixture.IssuePrefix + "-foreign-anc-parent"
+	ancTarget := "x" + fixture.IssuePrefix + "-foreign-anc-target"
+	seedDependencyEditorIssue(t, ctx, fixture, ancSource)
+	blocks := publicops.AddDependenciesRequest{
+		Actor: "writer",
+		Edges: []publicops.DependencyEdge{{IssueID: ancSource, DependsOnID: ancTarget, Type: publicops.DepBlocks}},
+	}
+	if _, err := fixture.Editor.AddDependencies(ctx, blocks); err != nil {
+		t.Fatalf("AddDependencies onto %s while this database holds no row for it: %v", ancTarget, err)
+	}
+	seedDependencyEditorIssue(t, ctx, fixture, ancTarget)
+	seedDependencyEditorIssue(t, ctx, fixture, ancParent)
+	if _, err := fixture.Editor.AddDependencies(ctx, publicops.AddDependenciesRequest{
+		Actor: "writer",
+		Edges: []publicops.DependencyEdge{
+			{IssueID: ancSource, DependsOnID: ancParent, Type: publicops.DepParentChild},
+			{IssueID: ancParent, DependsOnID: ancTarget, Type: publicops.DepParentChild},
+		},
+	}); err != nil {
+		t.Fatalf("make the arrived %s an ancestor of %s: %v", ancTarget, ancSource, err)
+	}
+	if _, err := fixture.Editor.AddDependencies(ctx, blocks); err != nil {
+		t.Fatalf("replaying the edge filed external onto its now-ancestor target: %v, want the change-free re-add", err)
+	}
+	assertDependencyEditorTargetColumn(t, ctx, fixture, "dependencies", ancSource, ancTarget, "depends_on_external",
+		"a re-add leaves the edge in the column it was filed in")
+	assertDependencyEdgeTypedCount(t, ctx, fixture, "dependencies", ancSource, ancTarget, string(publicops.DepBlocks), 1)
 }
 
 // RunDependencyEditorRefusesBlockingEdgeAcrossItsOwnHierarchy pins

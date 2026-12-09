@@ -353,10 +353,6 @@ func addDependencyInTx(ctx context.Context, tx *sql.Tx, dep *types.Dependency, a
 			return false, err
 		}
 	}
-	targetTable := opts.TargetTable
-	if targetTable == "" {
-		targetTable, _, _, _ = WispTableRouting(kind == DepTargetWisp)
-	}
 
 	depTables := opts.DepTables
 	if len(depTables) == 0 {
@@ -378,13 +374,40 @@ func addDependencyInTx(ctx context.Context, tx *sql.Tx, dep *types.Dependency, a
 		return false, fmt.Errorf("failed to check issue existence: %w", err)
 	}
 
+	// Check for existing dependency between the same pair. Use the resolved
+	// target expression defensively so stale/reclassified rows in another typed
+	// target column cannot bypass the idempotency/conflict check. An existing
+	// row keeps the column it was written to (a re-add does not move it), so a
+	// same-type re-add is validated, and reported, as the kind it is stored
+	// as: an edge filed external before its target arrived gates nothing and
+	// has no hierarchy to conflict with, even once that target is here and an
+	// ancestor of the source (GH#8299).
+	var existingType string
+	var existingMetadataNS, existingThreadNS sql.NullString
+	var existingKind DepTargetKind
+	//nolint:gosec // G201: writeTable from WispTableRouting; depTargetEquals has no user input.
+	existingErr := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT type, metadata, thread_id, %s FROM %s WHERE issue_id = ? AND %s`, storedDepTargetKindExpr, writeTable, depTargetEquals("")),
+		dep.IssueID, dep.DependsOnID).Scan(&existingType, &existingMetadataNS, &existingThreadNS, &existingKind)
+	if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
+		return false, fmt.Errorf("failed to check existing dependency: %w", existingErr)
+	}
+	if existingErr == nil && existingType == string(dep.Type) {
+		kind = existingKind
+	}
+	targetTable := opts.TargetTable
+	if targetTable == "" {
+		targetTable, _, _, _ = WispTableRouting(kind == DepTargetWisp)
+	}
+
 	// Validate target issue exists (skip for external targets, and for targets
 	// the caller already read on their own transaction).
 	var targetType string
 	switch {
+	case kind == DepTargetExternal:
+		// No local row to read: it is neither validated nor hierarchy-checked.
 	case opts.PrecheckedTarget != nil:
 		targetType = opts.PrecheckedTarget.IssueType
-	case kind != DepTargetExternal:
+	default:
 		//nolint:gosec // G201: targetTable is from WispTableRouting ("issues" or "wisps")
 		if err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT issue_type FROM %s WHERE id = ?`, targetTable), dep.DependsOnID).Scan(&targetType); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -411,18 +434,7 @@ func addDependencyInTx(ctx context.Context, tx *sql.Tx, dep *types.Dependency, a
 		*targetKind = kind
 	}
 
-	// Check for existing dependency between the same pair. Use the resolved
-	// target expression defensively so stale/reclassified rows in another typed
-	// target column cannot bypass the idempotency/conflict check. An existing
-	// row keeps the column it was written to (a re-add does not move it), so
-	// its stored kind is the one reported.
-	var existingType string
-	var existingMetadataNS, existingThreadNS sql.NullString
-	var existingKind DepTargetKind
-	//nolint:gosec // G201: writeTable from WispTableRouting; depTargetEquals has no user input.
-	err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT type, metadata, thread_id, %s FROM %s WHERE issue_id = ? AND %s`, storedDepTargetKindExpr, writeTable, depTargetEquals("")),
-		dep.IssueID, dep.DependsOnID).Scan(&existingType, &existingMetadataNS, &existingThreadNS, &existingKind)
-	if err == nil {
+	if existingErr == nil {
 		if targetKind != nil {
 			*targetKind = existingKind
 		}
@@ -471,8 +483,6 @@ func addDependencyInTx(ctx context.Context, tx *sql.Tx, dep *types.Dependency, a
 			ExistingType:  existingType,
 			RequestedType: string(dep.Type),
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("failed to check existing dependency: %w", err)
 	}
 
 	// id is derived deterministically from the natural edge key (issue_id,

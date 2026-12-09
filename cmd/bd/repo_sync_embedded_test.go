@@ -109,6 +109,69 @@ func TestEmbeddedRepoSyncSkipsAnEdgeAcrossTwoReposHierarchy(t *testing.T) {
 	}
 }
 
+// TestEmbeddedRepoSyncRecomputesTheDependentsOfABlockerItCloses: an issue
+// here that depends on a hydrated issue of another prefix is blocked by it
+// (GH#8299). When that issue closes in its own repository, the next `bd repo
+// sync` writes it closed and recomputes what depends on it, as `bd close`
+// does, so the dependent is ready again without `bd recompute-blocked`. A
+// reopen there blocks it again on the sync after.
+func TestEmbeddedRepoSyncRecomputesTheDependentsOfABlockerItCloses(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "a")
+
+	const blocker = "c-blk1"
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	exportLine := func(status string, updated time.Time) string {
+		stamp := updated.Format(time.RFC3339)
+		closedAt := ""
+		if status == "closed" {
+			closedAt = `,"closed_at":"` + stamp + `"`
+		}
+		return `{"id":"` + blocker + `","title":"Blocker","status":"` + status + `","priority":2,"issue_type":"task",` +
+			`"created_at":"` + created.Format(time.RFC3339) + `","updated_at":"` + stamp + `"` + closedAt + `}`
+	}
+	repoC := writeRepoSyncExport(t, exportLine("open", created))
+	bdRunSplit(t, bd, dir, "repo", "add", repoC)
+	bdRunSplit(t, bd, dir, "repo", "sync")
+
+	dependent := bdCreate(t, bd, dir, "Dependent", "--type", "task")
+	bdDepAdd(t, bd, dir, dependent.ID, blocker)
+	if issueCol, found := repoSyncDepIssueColumn(t, beadsDir, dependent.ID, blocker); !found || issueCol.String != blocker {
+		t.Fatalf("edge %s -> %s: depends_on_issue_id = %v (found %v), want the hydrated issue filed local", dependent.ID, blocker, issueCol, found)
+	}
+
+	resync := func(step int, status string) {
+		t.Helper()
+		export := filepath.Join(repoC, ".beads", "issues.jsonl")
+		if err := os.WriteFile(export, []byte(exportLine(status, created.Add(time.Duration(step)*time.Hour))+"\n"), 0o600); err != nil {
+			t.Fatalf("rewrite repo c's export: %v", err)
+		}
+		// A distinct mtime, so the sync's mtime cache does not skip it.
+		later := time.Now().Add(time.Duration(step) * time.Hour)
+		if err := os.Chtimes(export, later, later); err != nil {
+			t.Fatalf("touch repo c's export: %v", err)
+		}
+		bdRunSplit(t, bd, dir, "repo", "sync")
+	}
+	assertReady := func(when string, want bool) {
+		t.Helper()
+		readyOut, _ := bdRunSplit(t, bd, dir, "ready", "--json", "--limit", "0")
+		if got := strings.Contains(readyOut, `"`+dependent.ID+`"`); got != want {
+			t.Errorf("%s: bd ready lists %s = %v, want %v\n%s", when, dependent.ID, got, want, readyOut)
+		}
+	}
+
+	assertReady("blocker open", false)
+	resync(1, "closed")
+	assertReady("after the sync brought the blocker in closed", true)
+	resync(2, "open")
+	assertReady("after the sync brought the blocker in reopened", false)
+}
+
 // writeRepoSyncExport returns a new beads repository directory whose
 // .beads/issues.jsonl holds lines, ready for `bd repo add`.
 func writeRepoSyncExport(t *testing.T, lines ...string) string {

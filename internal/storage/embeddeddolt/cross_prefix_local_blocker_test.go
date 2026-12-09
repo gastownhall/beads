@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/depid"
@@ -410,4 +411,85 @@ func TestEmbeddedCrossPrefixCreateRefusesABlockerInItsOwnHierarchy(t *testing.T)
 			t.Errorf("parent-child edge %s -> %s stored %d time(s), want 1", edge[0], edge[1], n)
 		}
 	}
+}
+
+// TestEmbeddedCrossPrefixUpsertedBlockerStatusChangeRecomputesDependents: bd
+// repo sync and bd import rewrite stored rows through the batch upsert. When
+// the upsert moves a blocker between open and closed, what depends on it is
+// recomputed, as bd close and bd reopen recompute it. A blocks edge onto a
+// hydrated issue of another prefix blocks since GH#8299, so without this a
+// blocker closed in its own repository left its dependent out of bd ready
+// until bd recompute-blocked, and one reopened there left it ready. A
+// same-prefix issue and a wisp that an import rewrites had the same gap.
+func TestEmbeddedCrossPrefixUpsertedBlockerStatusChangeRecomputesDependents(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	te := newTestEnv(t, "a")
+	ctx := t.Context()
+
+	pairs := []struct {
+		dependent, blocker string
+		wisp               bool
+	}{
+		{"a-updep1", "b-upblk1", false}, // a hydrated issue of another prefix
+		{"a-updep2", "a-upblk2", false}, // a same-prefix issue an import rewrites
+		{"a-updep3", "a-upblk3", true},  // a wisp an import rewrites
+	}
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	step := 0
+	upsertBlockers := func(status types.Status) {
+		t.Helper()
+		step++
+		at := created.Add(time.Duration(step) * time.Hour)
+		var batch []*types.Issue
+		for _, p := range pairs {
+			blocker := &types.Issue{
+				ID: p.blocker, Title: p.blocker, Status: status, Priority: 2, IssueType: types.TypeTask,
+				Ephemeral: p.wisp, SourceRepo: "../other", CreatedAt: created, UpdatedAt: at,
+			}
+			if status == types.StatusClosed {
+				blocker.ClosedAt = &at
+			}
+			batch = append(batch, blocker)
+		}
+		if err := te.store.CreateIssuesWithFullOptions(ctx, batch, "repo-sync", storage.BatchCreateOptions{
+			SkipPrefixValidation:           true,
+			SkipDependencyValidationErrors: true,
+		}); err != nil {
+			t.Fatalf("upsert the blockers %s: %v", status, err)
+		}
+	}
+	assertDependents := func(when string, wantBlocked bool) {
+		t.Helper()
+		want := 0
+		if wantBlocked {
+			want = 1
+		}
+		for _, p := range pairs {
+			assertCrossPrefixIsBlocked(t, ctx, te, "issues", p.dependent, want)
+			if ready := crossPrefixReady(t, ctx, te, p.dependent); ready == wantBlocked {
+				t.Errorf("%s: %s ready = %v, want %v (blocker %s)", when, p.dependent, ready, !wantBlocked, p.blocker)
+			}
+		}
+	}
+
+	upsertBlockers(types.StatusOpen)
+	for _, p := range pairs {
+		if err := te.store.CreateIssue(ctx, &types.Issue{
+			ID: p.dependent, Title: p.dependent, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}, "tester"); err != nil {
+			t.Fatalf("CreateIssue %s: %v", p.dependent, err)
+		}
+		if err := te.store.AddDependency(ctx, &types.Dependency{IssueID: p.dependent, DependsOnID: p.blocker, Type: types.DepBlocks}, "tester"); err != nil {
+			t.Fatalf("AddDependency %s -> %s: %v", p.dependent, p.blocker, err)
+		}
+	}
+	assertCrossPrefixEdgeColumn(t, ctx, te, "dependencies", "a-updep1", "b-upblk1", "depends_on_issue_id")
+	assertCrossPrefixEdgeColumn(t, ctx, te, "dependencies", "a-updep3", "a-upblk3", "depends_on_wisp_id")
+	assertDependents("blockers open", true)
+
+	upsertBlockers(types.StatusClosed)
+	assertDependents("after the upsert closed the blockers", false)
+
+	upsertBlockers(types.StatusOpen)
+	assertDependents("after the upsert reopened the blockers", true)
 }
