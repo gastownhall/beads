@@ -554,29 +554,25 @@ func TestEmbeddedMergeAndSettleAutoResolveKeepsCleanMergedTables(t *testing.T) {
 // stages only issues, so the peer's cleanly merged metadata row never reached
 // the merge commit a push sends. No trailing DOLT_COMMIT('-Am') here: that
 // sweep is what kept TestEmbeddedMergeAndSettleFKCascadeRepair from seeing
-// the drop.
+// the drop. The peer also untracks dolt_ignore'd tables the base tracks
+// (GH#8689), which the repaired conclusion must commit too.
 func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	te := newTestEnv(t, "fkridealong")
 	ctx := t.Context()
 	conn := openSettleConn(t, ctx, te)
 
+	// GH#8689: the merge base tracks dolt_ignore'd tables the peer untracks
+	// beside its ride-along, and the repaired conclusion must take the drop.
+	trackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
 	tc := embeddedFKCascadeCases[1] // labels — any synced child table works
 	peerBranch := seedEmbeddedFKCascadeDivergence(t, ctx, conn, tc)
 	// The peer's ride-along: a metadata row the merge integrates cleanly
-	// beside the violating label.
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{"CALL DOLT_CHECKOUT(?)", []any{peerBranch}},
-		{"INSERT INTO metadata (`key`, value) VALUES ('fk_ride_along', 'peer')", nil},
-		{"CALL DOLT_COMMIT('-Am', 'peer metadata ride-along')", nil},
-		{"CALL DOLT_CHECKOUT('main')", nil},
-	} {
-		if _, err := conn.ExecContext(ctx, step.query, step.args...); err != nil {
-			t.Fatalf("%s: %v", step.query, err)
-		}
-	}
+	// beside the violating label, plus the untrack of the ignored tables.
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT(?)", peerBranch)
+	mustExecOn(t, ctx, conn, "INSERT INTO metadata (`key`, value) VALUES ('fk_ride_along', 'peer')")
+	untrackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'peer metadata ride-along + untrack ignored tables')")
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('main')")
 
 	if err := versioncontrolops.MergeAndSettle(ctx, conn, peerBranch); err != nil {
 		t.Fatalf("settling FK-violating merge: %v", err)
@@ -596,6 +592,11 @@ func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	}
 	if orphans != 0 {
 		t.Errorf("repair left %d dangling %s row(s) referencing the deleted issue", orphans, tc.name)
+	}
+	for _, table := range gh8689IgnoredTables {
+		if trackedAtHead(t, ctx, conn, table) {
+			t.Errorf("repaired merge commit still tracks %s, which the merged-in side dropped (GH#8689)", table)
+		}
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
