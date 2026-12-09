@@ -126,11 +126,11 @@ var provenanceLogCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
-		issueID, err := utils.ResolvePartialID(ctx, store, args[0])
+		issueID, err := resolveProvenanceIssue(ctx, args[0])
 		if err != nil {
-			return HandleErrorRespectJSON("resolving %s: %v", args[0], err)
+			return provenanceResolveFailure(args[0], err)
 		}
-		events, err := store.GetProvenanceEvents(ctx, issueID, provLogKind)
+		events, err := provenanceEvents(ctx, issueID, provLogKind)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
@@ -170,6 +170,14 @@ func recordProvenance(ctx context.Context, ev types.ProvenanceEvent) (string, bo
 		return recordProvenanceProxiedServer(ctx, ev)
 	}
 	return store.RecordProvenanceEvent(ctx, ev)
+}
+
+// provenanceEvents reads an issue's events on the route this workspace uses.
+func provenanceEvents(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	if usesProxiedServer() {
+		return provenanceEventsProxiedServer(ctx, issueID, kindFilter)
+	}
+	return store.GetProvenanceEvents(ctx, issueID, kindFilter)
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {
