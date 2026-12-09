@@ -5,9 +5,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
@@ -325,4 +329,68 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("refused records moved Dolt HEAD: %q", readDoltLogMessagesSince(t, db, head))
 		}
 	})
+	// AC-6: recording fires no hook, as on the direct route. Hooks fire
+	// fire-and-forget after a command exits, so an update after the record is
+	// the control: once its on_update line lands, the record had its chance.
+	t.Run("record_fires_no_hooks", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("hook script form is POSIX shell")
+		}
+		marker := filepath.Join(t.TempDir(), "hook_marker")
+		hook := func(name string) string {
+			return "#!/bin/sh\nprintf '" + name + " %s\\n' \"$1\" >> " + shellQuote(marker) + "\n"
+		}
+		p := newSharedProxiedProjectWithHooks(t, bd, "pvh", map[string]string{
+			"on_create": hook("on_create"),
+			"on_update": hook("on_update"),
+			"on_close":  hook("on_close"),
+		})
+		issue := bdProxiedCreate(t, bd, p.dir, "Provenance hooks", "--type", "task")
+		provWaitForMarkerLines(t, marker, 1)
+
+		out, err := bdProxiedRun(t, bd, p.dir, provRecordArgs(issue.ID, "--json")...)
+		if err != nil {
+			t.Fatalf("bd provenance record: %v\n%s", err, out)
+		}
+		var recorded map[string]any
+		if err := json.Unmarshal(out, &recorded); err != nil || recorded["inserted"] != true {
+			t.Fatalf("record inserted nothing (%v): %s", err, out)
+		}
+		if out, err := bdProxiedRun(t, bd, p.dir, "update", issue.ID, "--notes", "hook control"); err != nil {
+			t.Fatalf("bd update: %v\n%s", err, out)
+		}
+		lines := provWaitForMarkerLines(t, marker, 2)
+		for _, line := range lines {
+			if !strings.HasPrefix(line, "on_create ") && !strings.HasPrefix(line, "on_update ") {
+				t.Errorf("unexpected hook line %q", line)
+			}
+		}
+		if len(lines) != 2 {
+			t.Errorf("hooks fired = %q, want only the create's and the control update's", lines)
+		}
+	})
+}
+
+// provWaitForMarkerLines polls a hook marker until it holds at least n lines
+// (hooks fire after the command exits), then returns every line in it.
+func provWaitForMarkerLines(t *testing.T, marker string, n int) []string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, _ := os.ReadFile(marker)
+		var lines []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if line != "" {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) >= n {
+			return lines
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hook marker %s has %d lines after 10s, want %d: %q", marker, len(lines), n, data)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
