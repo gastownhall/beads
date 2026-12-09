@@ -245,3 +245,54 @@ func TestJiraTargetedSyncFailsWhenAnIssueWasDropped(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishJiraSyncSucceedsWithoutErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+		asJSON bool
+	}{
+		{name: "text"},
+		{name: "dry-run text", dryRun: true},
+		{name: "json", asJSON: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := &tracker.SyncResult{
+				Success: true,
+				Stats:   tracker.SyncStats{Pulled: 2, Created: 1, Updated: 1, Pushed: 3},
+			}
+			stdout, stderr, err := runFinishJiraSync(t, result, tc.dryRun, tc.asJSON)
+			if err != nil {
+				t.Fatalf("err = %v, want nil (exit 0)", err)
+			}
+			if stderr != "" {
+				t.Errorf("stderr = %q, want none", stderr)
+			}
+			if tc.asJSON {
+				var doc tracker.SyncResult
+				if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &doc); err != nil {
+					t.Fatalf("stdout is not one JSON result: %v\n%s", err, stdout)
+				}
+				if !doc.Success || doc.Error != "" || doc.Stats.Errors != 0 {
+					t.Fatalf("JSON result = %+v, want a clean success", doc)
+				}
+				return
+			}
+			if tc.dryRun {
+				if strings.TrimSpace(stdout) != "✓ Dry run complete (no changes made)" {
+					t.Errorf("dry-run stdout = %q, want only the dry-run line", stdout)
+				}
+				return
+			}
+			for _, want := range []string{
+				"✓ Pulled 2 issues (1 created, 1 updated)",
+				"✓ Pushed 3 issues",
+				"✓ Jira sync complete",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("stdout = %q, want %q", stdout, want)
+				}
+			}
+		})
+	}
+}
