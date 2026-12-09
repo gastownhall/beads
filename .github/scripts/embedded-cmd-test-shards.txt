@@ -181,6 +181,7 @@
 100 37 TestEmbeddedDoltRemoteResetData_CloudRemoteRefused
 100 37 TestEmbeddedMaxRowsDepTreeAndDuplicates
 100 37 TestEmbeddedSpawnMolecule_SubstitutesTemplatedStepFields
+100 37 TestEmbeddedUnrelatedHistorySquasherPullRefused
 
 100 38 TestEmbeddedGraphConcurrent
 100 38 TestEmbeddedRoutedCreateJournalsIntoTheTargetWorkspace

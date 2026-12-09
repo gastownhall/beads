@@ -211,3 +211,50 @@ func TestEmbeddedUnrelatedHistoryRefusalGuidance(t *testing.T) {
 		}
 	}
 }
+
+// AC-4: the squasher pulling before it force-pushed keeps its squash and is
+// told how to publish it.
+func TestEmbeddedUnrelatedHistorySquasherPullRefused(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	const prefix = "uhsquash"
+	dir, _, _ := bdInit(t, bd, "--prefix", prefix)
+	remote := setupBareGitRemote(t)
+	if _, stderr, err := bdDoltSeparate(t, bd, dir, "remote", "add", "origin", "git+file://"+remote); err != nil {
+		t.Fatalf("remote add: %v\n%s", err, stderr)
+	}
+	for _, title := range []string{"one", "two"} {
+		bdCreate(t, bd, dir, title, "--type", "task")
+	}
+	if stdout, stderr, err := bdDoltSeparate(t, bd, dir, "push"); err != nil {
+		t.Fatalf("push: %v\n%s\n%s", err, stdout, stderr)
+	}
+	bdFlatten(t, bd, dir, "--force")
+	before := readDoltState(t, dir, prefix)
+	data := lsRemoteRef(t, remote, "refs/dolt/data")
+
+	_, pullErr, err := bdDoltSeparate(t, bd, dir, "pull")
+	if err == nil {
+		t.Fatalf("squasher pull exited 0; want a refusal\nstderr:\n%s", pullErr)
+	}
+	for _, want := range []string{"unrelated", "bd dolt push --force", "bd bootstrap"} {
+		if !strings.Contains(pullErr, want) {
+			t.Errorf("pull guidance lacks %q\nstderr:\n%s", want, pullErr)
+		}
+	}
+	if after := readDoltState(t, dir, prefix); after != before {
+		t.Fatalf("refused pull changed the flattened history:\nbefore %+v\nafter  %+v", before, after)
+	}
+
+	stdout, stderr, code := bdRunSeparate(t, bd, dir, "sync", "--remote", "origin")
+	if code != 1 || !strings.Contains(stderr, "bd dolt push --force") {
+		t.Fatalf("bd sync exit %d, want 1 with publish guidance\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if after := readDoltState(t, dir, prefix); after != before {
+		t.Fatalf("refused sync changed the flattened history:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if got := lsRemoteRef(t, remote, "refs/dolt/data"); got != data {
+		t.Fatalf("remote moved %s -> %s", data, got)
+	}
+}
