@@ -817,6 +817,7 @@ go_test(
         "dolt_remote_reset_data_embedded_test.go",
         "dolt_remote_reset_data_server_test.go",
         "dolt_remote_reset_data_test.go",
+        "dolt_squasher_pull_resurrecting_remote_embedded_test.go",
         "dolt_squasher_refusal_embedded_test.go",
         "dolt_stale_clone_after_reset_data_embedded_test.go",
         "dolt_stale_clone_guidance_embedded_test.go",
