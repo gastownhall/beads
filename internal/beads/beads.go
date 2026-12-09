@@ -1546,12 +1546,15 @@ func FindBeadsDir() string {
 				// Lenient acceptance only when there is no shared .beads with
 				// a real database to fall back to, and never for a store that
 				// just yielded: 3c returns the shared workspace it yielded to.
+				// A shared or external server may have no local database
+				// directory, so server metadata counts as a database here, as
+				// it does in FindDatabasePath.
 				fallback := GetWorktreeFallbackBeadsDir()
 				fallbackHasDB := false
 				if fallback != "" {
 					if fbInfo, err := os.Stat(fallback); err == nil && fbInfo.IsDir() {
 						resolved := FollowRedirect(fallback)
-						fallbackHasDB = hasBeadsDatabase(resolved)
+						fallbackHasDB = hasBeadsDatabase(resolved) || findDatabaseInBeadsDir(resolved, true) != ""
 					}
 				}
 				if !yielded && !fallbackHasDB && hasBeadsProjectFiles(worktreeBeadsDir) {
