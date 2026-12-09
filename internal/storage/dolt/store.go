@@ -5584,6 +5584,17 @@ func (s *DoltStore) pushToRemote(ctx context.Context, remote string, force bool)
 	)
 	defer func() { endSpan(span, retErr) }()
 	creds := s.credentialsForRemote(remote)
+	// GH#8733: refuse a non-force push whose local history contains a merge
+	// of two unrelated histories the remote lacks — a clone that cross-merged
+	// before the pull guard existed or under an older bd. Checked before the
+	// route dispatch so every route (CLI and SQL) is covered; force pushes
+	// are the squash publish path and stay unguarded. Fails open on any
+	// query error.
+	if !force {
+		if err := versioncontrolops.CheckOutgoing(ctx, s.db, s.branch, remote+"/"+s.branch); err != nil {
+			return err
+		}
+	}
 	// Git-protocol remotes: use CLI to avoid MySQL connection timeout during transfer.
 	// Must check before remoteUser — Hosted Dolt SSH remotes have remoteUser set
 	// but still need CLI to avoid SQL connection timeout.

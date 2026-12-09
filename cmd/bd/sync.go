@@ -491,6 +491,13 @@ func isPushRaceErr(err error) bool {
 	if err == nil {
 		return false
 	}
+	// GH#8733: an unrelated-history refusal is a hard stop, not a race. It
+	// reaches the push leg when the clone already carries a resurrecting
+	// merge; retrying would burn the whole attempt budget every tick on an
+	// operation that can never converge.
+	if isUnrelatedHistoryErr(err) {
+		return false
+	}
 	if isDivergedHistoryErr(err) || isAncestorPKMismatchErr(err) {
 		return false
 	}
