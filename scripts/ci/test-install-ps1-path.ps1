@@ -267,6 +267,32 @@ Run-Case "AC-2 a session PATH that already has the dir is not extended" {
     Assert-True ($null -eq [Environment]::GetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', 'User')) "BEADS_INSTALL_PATH_REFRESH was left in the user environment"
 }
 
+# === AC-3: an entry that names the dir counts; anything else does not ========
+Run-Case "AC-3 an already-present dir leaves the value byte-identical" {
+    $dir = "C:\Tests\Bd"
+    $raw = 'C:\tests\bd\;' + '%TESTDIR%\bd' + '"C:\TESTS\BD";C:\other'
+    Set-ScratchPathValue -Name "C6" -Raw $raw -Kind ExpandString
+    $Script:NoModifyPath = $false
+    $env:Path = "C:\Windows;C:\tests\bd"
+    $env:TESTDIR = "C:\Tests"
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C6")
+    Assert-True ((Get-ScratchPathRaw -Name "C6") -ceq $raw) "the raw registry value changed"
+    Assert-True ((Get-ScratchPathKind -Name "C6") -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) "the value kind changed"
+    Assert-True ($env:Path -ceq "C:\Windows;C:\tests\bd") "the session PATH changed though the dir was already on it"
+    Remove-Item Env:TESTDIR
+}
+
+Run-Case "AC-3 a prefix-only or relative entry does not count as present" {
+    $dir = "C:\Tests\Bd"
+    $raw = 'C:\Tests\bdx;.'
+    Set-ScratchPathValue -Name "C7" -Raw $raw -Kind String
+    $Script:NoModifyPath = $false
+    Reset-SessionPath
+    Ensure-DirOnPath -Dir $dir -SubKey ($Script:ScratchRoot + "\C7")
+    Assert-True ((Get-ScratchPathRaw -Name "C7") -ceq ($raw + ";" + $dir)) ("the dir was not appended; the entries counted as present: " + (Get-ScratchPathRaw -Name "C7"))
+    Assert-True ($env:Path.EndsWith(";" + $dir)) "the session PATH did not get the dir"
+}
+
 # === The safety net ==========================================================
 Run-Case "the real HKCU\Environment Path value never changed" {
     Assert-True ((Get-RealUserPathRaw) -ceq $Script:SavedUserPathRaw) "the real user PATH value changed during the run"
