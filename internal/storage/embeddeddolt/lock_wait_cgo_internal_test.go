@@ -4,9 +4,14 @@ package embeddeddolt
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/dolthub/dolt/go/store/nbs"
 )
 
 // These tests set BEADS_LOCK_TIMEOUT with t.Setenv, so none of them may call
@@ -83,5 +88,64 @@ func TestEmbeddedOpenSQLLockWaitIsBounded(t *testing.T) {
 	elapsed, err := openWhileLocked(t, dir)
 	if elapsed >= 10*time.Second {
 		t.Fatalf("OpenSQL waited %s for a held lock with %s=2s; want < 10s (err: %v)", elapsed, lockWaitEnv, err)
+	}
+}
+
+// requireLockTimeoutError asserts err is a *LockTimeoutError that still
+// unwraps to the driver's nbs.ErrDatabaseLocked, and returns it.
+func requireLockTimeoutError(t *testing.T, err error) *LockTimeoutError {
+	t.Helper()
+	var lte *LockTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("OpenSQL error is %T, want *LockTimeoutError in its chain: %v", err, err)
+	}
+	if !errors.Is(err, nbs.ErrDatabaseLocked) {
+		t.Fatalf("errors.Is(err, nbs.ErrDatabaseLocked) = false for %v", err)
+	}
+	return lte
+}
+
+// TestEmbeddedOpenSQLLockTimeoutErrorIsTyped pins the error a bounded wait
+// ends in: typed, still the driver's lock error underneath, and naming the
+// absolute LOCK path, the time waited and the knob with its effective value.
+func TestEmbeddedOpenSQLLockTimeoutErrorIsTyped(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	holdOpenSQL(t, dir, "beads")
+
+	t.Setenv(lockWaitEnv, "2s")
+	_, err := openWhileLocked(t, dir)
+	lte := requireLockTimeoutError(t, err)
+
+	absDir, absErr := filepath.Abs(dir)
+	if absErr != nil {
+		t.Fatalf("abs: %v", absErr)
+	}
+	wantLock := filepath.Join(absDir, "beads", ".dolt", "noms", "LOCK")
+	if lte.LockPath != wantLock {
+		t.Errorf("LockPath = %q, want %q", lte.LockPath, wantLock)
+	}
+	if !filepath.IsAbs(lte.LockPath) {
+		t.Errorf("LockPath %q is not absolute", lte.LockPath)
+	}
+	if lte.DataDir != absDir {
+		t.Errorf("DataDir = %q, want %q", lte.DataDir, absDir)
+	}
+	if lte.Limit != 2*time.Second {
+		t.Errorf("Limit = %s, want 2s", lte.Limit)
+	}
+	if lte.Waited <= 0 || lte.Waited >= 10*time.Second {
+		t.Errorf("Waited = %s, want within (0, 10s)", lte.Waited)
+	}
+	msg := lte.Error()
+	for _, want := range []string{
+		wantLock,
+		"BEADS_LOCK_TIMEOUT=2s",
+		"locked by another dolt process",
+		lte.Waited.Round(time.Millisecond).String(),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message missing %q:\n%s", want, msg)
+		}
 	}
 }
