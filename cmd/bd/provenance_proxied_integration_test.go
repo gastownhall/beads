@@ -213,4 +213,24 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected [] for an unknown ref, got %q", out)
 		}
 	})
+
+	// AC-5
+	t.Run("insert_mints_one_commit", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv5")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		provRecordJSON(t, bd, p.dir, "--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt)
+
+		if n := readDoltLogCountSince(t, db, head); n != 1 {
+			t.Errorf("expected exactly 1 Dolt commit for a new provenance event, got %d", n)
+		}
+		want := "bd: provenance claim " + x.ID
+		if msg := readDoltLogTopMessage(t, db); msg != want {
+			t.Errorf("expected commit message %q, got %q", want, msg)
+		}
+	})
 }
