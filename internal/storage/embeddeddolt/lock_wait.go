@@ -60,6 +60,9 @@ type LockTimeoutError struct {
 	Waited time.Duration
 	// Limit is the effective BEADS_LOCK_TIMEOUT bound.
 	Limit time.Duration
+	// Canceled reports that the caller's context, not the bound, ended the
+	// wait; errors.Is then also matches the context's error.
+	Canceled bool
 	// Pid is this process's pid.
 	Pid int
 	// SelfHandles counts the other OpenSQL handles this process held on
@@ -71,6 +74,8 @@ type LockTimeoutError struct {
 	SelfOldest time.Duration
 	// Err is the driver's lock error.
 	Err error
+	// ctxErr is the caller context's error when Canceled.
+	ctxErr error
 }
 
 func (e *LockTimeoutError) Error() string {
@@ -81,8 +86,17 @@ func (e *LockTimeoutError) Error() string {
 		b.WriteString("the database is locked by another dolt process")
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "Gave up waiting for the database lock %s after %s (%s=%s).",
-		e.LockPath, e.Waited.Round(time.Millisecond), lockWaitEnv, e.Limit)
+	if e.Canceled {
+		cause := "the command's context ended"
+		if e.ctxErr != nil {
+			cause += " (" + e.ctxErr.Error() + ")"
+		}
+		fmt.Fprintf(&b, "Stopped waiting for the database lock %s after %s: %s before the %s=%s bound.",
+			e.LockPath, e.Waited.Round(time.Millisecond), cause, lockWaitEnv, e.Limit)
+	} else {
+		fmt.Fprintf(&b, "Gave up waiting for the database lock %s after %s (%s=%s).",
+			e.LockPath, e.Waited.Round(time.Millisecond), lockWaitEnv, e.Limit)
+	}
 	b.WriteString("\n")
 	b.WriteString(e.holderLine())
 	return b.String()
@@ -104,10 +118,14 @@ func (e *LockTimeoutError) holderLine() string {
 }
 
 func (e *LockTimeoutError) Unwrap() []error {
-	if e.Err == nil {
-		return nil
+	var errs []error
+	if e.Err != nil {
+		errs = append(errs, e.Err)
 	}
-	return []error{e.Err}
+	if e.Canceled && e.ctxErr != nil {
+		errs = append(errs, e.ctxErr)
+	}
+	return errs
 }
 
 // failedToLoadDatabase extracts the database name from the engine's

@@ -339,3 +339,42 @@ func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
 		t.Fatalf("OpenSQL with %s=0 took %s; want a single attempt (< 5s)", lockWaitEnv, elapsed)
 	}
 }
+
+// TestEmbeddedOpenSQLLockContextDeadlineWins pins that a caller deadline
+// shorter than BEADS_LOCK_TIMEOUT still ends the wait first, and that the
+// error says so: Canceled is set and errors.Is matches the deadline, while
+// the error stays a typed lock error.
+func TestEmbeddedOpenSQLLockContextDeadlineWins(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	holdOpenSQL(t, dir, "beads")
+
+	t.Setenv(lockWaitEnv, "60s")
+	const deadline = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	defer cancel()
+	start := time.Now()
+	_, cleanup, err := OpenSQL(ctx, dir, "beads", "")
+	elapsed := time.Since(start)
+	if err == nil {
+		_ = cleanup()
+		t.Fatalf("OpenSQL succeeded while another handle held the database lock")
+	}
+	// The deadline plus one open attempt; far below the 60 s bound.
+	if elapsed >= deadline+5*time.Second {
+		t.Fatalf("OpenSQL returned after %s with a %s deadline; want by the deadline plus one attempt", elapsed, deadline)
+	}
+	lte := requireLockTimeoutError(t, err)
+	if !lte.Canceled {
+		t.Errorf("Canceled = false, want true when the caller's deadline ended the wait")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("errors.Is(err, context.DeadlineExceeded) = false for %v", err)
+	}
+	if lte.Limit != 60*time.Second {
+		t.Errorf("Limit = %s, want 60s", lte.Limit)
+	}
+	if msg := lte.Error(); !strings.Contains(msg, "context deadline exceeded") || !strings.Contains(msg, "BEADS_LOCK_TIMEOUT=1m0s") {
+		t.Errorf("error message does not say the deadline ended the wait before the bound:\n%s", msg)
+	}
+}
