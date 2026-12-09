@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -30,6 +31,12 @@ const (
 
 // OpenSQL opens an embedded Dolt database at dir. The returned cleanup
 // function closes both the *sql.DB and the underlying connector.
+//
+// The open waits for the database lock (.dolt/noms/LOCK) at most
+// BEADS_LOCK_TIMEOUT (default 60s) and then fails with a *LockTimeoutError.
+// Each handle locks every database under dir, whatever database it selects,
+// so a second handle on dir in the same process waits for the first one's
+// cleanup.
 func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
 	dsn := buildDSN(dir, database)
 
@@ -81,18 +88,32 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 
 	// The driver opens the engine, and so takes the LOCK, on first use.
 	start := time.Now()
+	dataDir := absDataDir(dir)
 	if err := db.PingContext(ctx); err != nil {
 		if errors.Is(err, nbs.ErrDatabaseLocked) {
-			dataDir := absDataDir(dir)
+			selfHandles, selfOldest := openHandles.snapshot(dataDir)
 			err = &LockTimeoutError{
-				DataDir:  dataDir,
-				LockPath: lockPathFor(dataDir, database, err),
-				Waited:   time.Since(start),
-				Limit:    limit,
-				Err:      err,
+				DataDir:     dataDir,
+				LockPath:    lockPathFor(dataDir, database, err),
+				Waited:      time.Since(start),
+				Limit:       limit,
+				Pid:         os.Getpid(),
+				SelfHandles: selfHandles,
+				SelfOldest:  selfOldest,
+				Err:         err,
 			}
 		}
 		return nil, nil, errors.Join(err, cleanup())
+	}
+
+	// The handle now holds the LOCK of every database under dataDir. Count it
+	// until its cleanup runs (once, however often cleanup is called), so a
+	// later open in this process that times out can say it waited on itself.
+	release := openHandles.register(dataDir)
+	closeHandle := cleanup
+	cleanup = func() error {
+		release()
+		return closeHandle()
 	}
 
 	if strings.TrimSpace(database) != "" {
@@ -114,6 +135,60 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	}
 
 	return db, cleanup, nil
+}
+
+// handleRegistry counts the OpenSQL handles this process holds, per data
+// directory, with each handle's open time. It is bd's own bookkeeping of
+// handles bd opened: it takes no lock and reads no file or engine state, and
+// it is read only to explain a LockTimeoutError.
+type handleRegistry struct {
+	mu     sync.Mutex
+	nextID uint64
+	byDir  map[string]map[uint64]time.Time
+}
+
+var openHandles = &handleRegistry{byDir: map[string]map[uint64]time.Time{}}
+
+// register records a live handle on dataDir and returns its release, which
+// removes it exactly once.
+func (r *handleRegistry) register(dataDir string) func() {
+	r.mu.Lock()
+	r.nextID++
+	id := r.nextID
+	handles := r.byDir[dataDir]
+	if handles == nil {
+		handles = map[uint64]time.Time{}
+		r.byDir[dataDir] = handles
+	}
+	handles[id] = time.Now()
+	r.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			delete(r.byDir[dataDir], id)
+			if len(r.byDir[dataDir]) == 0 {
+				delete(r.byDir, dataDir)
+			}
+		})
+	}
+}
+
+// snapshot returns how many live handles this process holds on dataDir and
+// the age of the oldest.
+func (r *handleRegistry) snapshot(dataDir string) (count int, oldest time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for _, opened := range r.byDir[dataDir] {
+		count++
+		if age := now.Sub(opened); age > oldest {
+			oldest = age
+		}
+	}
+	return count, oldest
 }
 
 func buildDSN(dir, database string) string {
