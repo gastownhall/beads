@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/git"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/utils"
 )
 
@@ -404,6 +408,126 @@ func TestWhereCommand_UsesConfigPrefixFromSelectedDB(t *testing.T) {
 	if result.Prefix != "yamlprefix" {
 		t.Fatalf("Prefix = %q, want %q", result.Prefix, "yamlprefix")
 	}
+}
+
+type wherePrefixConfigUC struct {
+	domain.ConfigUseCase
+	prefix string
+}
+
+func (c wherePrefixConfigUC) GetConfig(_ context.Context, key string) (string, error) {
+	if key != "issue_prefix" {
+		return "", fmt.Errorf("unexpected config key %q", key)
+	}
+	return c.prefix, nil
+}
+
+// GH#8695: a proxied-server workspace keeps issue_prefix only in the database,
+// and `bd where` skipped the read there, so --json had no "prefix" key.
+func TestWhereCommand_ReadsPrefixThroughProxiedPlane(t *testing.T) {
+	saveAndRestoreGlobals(t)
+	ensureCleanGlobalState(t)
+	initConfigForTest(t)
+
+	originalCmdCtx := cmdCtx
+	originalJSONOutput := jsonOutput
+	originalRootCtx := rootCtx
+	originalOpen := whereProxiedProviderOpen
+	defer func() {
+		cmdCtx = originalCmdCtx
+		jsonOutput = originalJSONOutput
+		rootCtx = originalRootCtx
+		whereProxiedProviderOpen = originalOpen
+	}()
+
+	resetCommandContext()
+
+	repoDir := t.TempDir()
+	beadsDir := filepath.Join(repoDir, ".beads")
+	dbDir := filepath.Join(beadsDir, "dolt")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatalf("mkdir db dir: %v", err)
+	}
+	cfg := &configfile.Config{
+		Database: "dolt",
+		Backend:  configfile.BackendDolt,
+		DoltMode: configfile.DoltModeProxiedServer,
+	}
+	if err := cfg.Save(beadsDir); err != nil {
+		t.Fatalf("save metadata: %v", err)
+	}
+
+	t.Setenv("BEADS_DOLT_SERVER_MODE", "")
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+	t.Setenv("BEADS_DIR", "")
+	t.Setenv("BEADS_DB", dbDir)
+	t.Setenv("BD_DB", "")
+
+	dbFlag := rootCmd.PersistentFlags().Lookup("db")
+	originalFlagValue := dbFlag.Value.String()
+	originalFlagChanged := dbFlag.Changed
+	if err := dbFlag.Value.Set(""); err != nil {
+		t.Fatalf("reset db flag: %v", err)
+	}
+	dbFlag.Changed = false
+	t.Cleanup(func() {
+		_ = dbFlag.Value.Set(originalFlagValue)
+		dbFlag.Changed = originalFlagChanged
+	})
+
+	rootCtx = context.Background()
+
+	run := func(t *testing.T, asJSON bool) string {
+		t.Helper()
+		jsonOutput = asJSON
+		return captureStdout(t, func() error {
+			return whereCmd.RunE(whereCmd, nil)
+		})
+	}
+
+	t.Run("json", func(t *testing.T) {
+		var openedFor string
+		whereProxiedProviderOpen = func(_ context.Context, dir string) (uow.UnitOfWorkProvider, error) {
+			openedFor = dir
+			return configOnlyProvider{cfg: wherePrefixConfigUC{prefix: "proxpfx"}}, nil
+		}
+
+		var result map[string]any
+		output := run(t, true)
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", output, err)
+		}
+		if got, ok := result["prefix"]; !ok || got != "proxpfx" {
+			t.Fatalf("prefix = %v (present=%v), want %q\n%s", got, ok, "proxpfx", output)
+		}
+		if !utils.PathsEqual(openedFor, beadsDir) {
+			t.Fatalf("proxied plane opened for %q, want %q", openedFor, beadsDir)
+		}
+	})
+
+	t.Run("text", func(t *testing.T) {
+		whereProxiedProviderOpen = func(context.Context, string) (uow.UnitOfWorkProvider, error) {
+			return configOnlyProvider{cfg: wherePrefixConfigUC{prefix: "proxpfx"}}, nil
+		}
+		if output := run(t, false); !strings.Contains(output, "  prefix: proxpfx\n") {
+			t.Fatalf("text output missing prefix line:\n%s", output)
+		}
+	})
+
+	t.Run("unreachable plane still reports paths", func(t *testing.T) {
+		whereProxiedProviderOpen = func(context.Context, string) (uow.UnitOfWorkProvider, error) {
+			return nil, errors.New("proxy unavailable")
+		}
+
+		var result WhereResult
+		output := run(t, true)
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", output, err)
+		}
+		if !utils.PathsEqual(result.Path, beadsDir) || result.Prefix != "" {
+			t.Fatalf("Path = %q, Prefix = %q; want %q and no prefix", result.Path, result.Prefix, beadsDir)
+		}
+	})
 }
 
 // TestFindOriginalBeadsDir_BeadsDirEnvWithoutRedirectFallsThrough guards

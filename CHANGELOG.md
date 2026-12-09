@@ -1622,6 +1622,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd where` reports the issue prefix on a proxied-server workspace.**
+  `bd where --json` had no `prefix` key there, and the text output no
+  `prefix:` line, while an embedded workspace reported both: the prefix is
+  stored only in the database, and `bd where` skipped that read in
+  proxied-server mode. It now reads `issue_prefix` through the proxy, which
+  starts the proxy if it is not running, as any other proxied command does.
+  The read creates and migrates nothing and gives up after 10 seconds; if it
+  fails, `bd where` still prints the paths and omits the prefix as before.
+  Direct server mode (`dolt_mode: server`) is unchanged and still omits the
+  prefix unless `config.yaml` sets `issue-prefix`. (#8695)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

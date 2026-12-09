@@ -102,6 +102,8 @@ Examples:
 				}
 				return nil
 			})
+		} else if whereWorkspaceIsProxied(beadsDir) {
+			result.Prefix = whereProxiedPrefix(getRootContext(), beadsDir)
 		}
 
 		if jsonOutput {
@@ -143,9 +145,9 @@ func shouldReadWherePrefixFromStore(beadsDir string) bool {
 		return true
 	}
 
-	// `bd where` should be able to report selected metadata without requiring
-	// a live Dolt server (or spawning the proxied-server daemon) just to
-	// recover issue_prefix.
+	// `bd where` should be able to report selected server-mode metadata without
+	// requiring a live Dolt server just to recover issue_prefix. A proxied
+	// workspace is never opened directly; whereProxiedPrefix reads it instead.
 	return !cfg.IsDoltServerMode() && !cfg.IsDoltProxiedServerMode()
 }
 
