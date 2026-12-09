@@ -280,3 +280,13 @@ func renderUnrelatedMerge(w io.Writer, e *versioncontrolops.UnrelatedHistoryErro
 	fmt.Fprintf(w, "  bd dolt remote reset-data %s --yes   # reclaim the remote's space\n", remote)
 	fmt.Fprintf(w, "  then re-bootstrap the clone that made commit %s (bd bootstrap).\n", unrelatedShort(m.Hash))
 }
+
+// printSquashedHistoryCloneNotice tells the operator who just replaced a
+// remote's history (bd dolt remote reset-data, or bd flatten on a store with
+// a remote) what happens to the other clones (GH#8733).
+func printSquashedHistoryCloneNotice(w io.Writer) {
+	fmt.Fprintln(w, "  Other clones must re-bootstrap (bd bootstrap) before they sync again.")
+	fmt.Fprintln(w, "  bd refuses to pull into or push from a clone still holding the old history.")
+	fmt.Fprintln(w, "  Clones running an older bd are not protected: their next sync merges the")
+	fmt.Fprintln(w, "  old history back and pushes it. Upgrade or re-bootstrap them first.")
+}

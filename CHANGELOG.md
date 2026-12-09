@@ -1622,6 +1622,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A clone left behind by a history squash no longer pushes the old history
+  back (GH#8733).** `bd flatten`, `bd compact` and the manual squash keep the
+  root commit, which predates the beads schema, so a clone that was not
+  re-created after the squash shared only that commit with the squashed
+  remote. `bd dolt pull` and `bd sync` merged the two histories without a
+  conflict, and the next push re-published the whole old history, undoing the
+  squash and any `bd dolt remote reset-data`. A pull now refuses to merge a
+  remote history unrelated to the clone's (no shared commit, or only one
+  older than the beads schema), and a push refuses to publish a merge of two
+  such histories, which an older bd may already have made. Nothing is merged
+  or pushed; the clone is unchanged and `bd sync` exits 1 without retrying.
+  The message says where each history starts and which side is newer. A
+  stale clone is told how to re-bootstrap and carry its beads over
+  (`bd export`, `bd bootstrap`, `bd import`) and which of its beads the
+  remote lacks; a squasher that has not published yet is pointed at
+  `bd dolt push --force`. A force push is not checked. `bd dolt remote
+  reset-data`, and `bd flatten` on a store with a remote, now say that
+  other clones must re-bootstrap and that clones running an older bd are not
+  protected, so the fenced window in the squash runbook is still required
+  while any machine runs one.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

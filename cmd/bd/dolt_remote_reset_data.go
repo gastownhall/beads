@@ -641,7 +641,7 @@ func reportResetData(name, url string, deletedRefs []string, clearedStore bool, 
 		if refresh != nil && refresh.warning() != "" && !restartNeeded {
 			fmt.Printf("  Warning: %s.\n", refresh.warning())
 		}
-		fmt.Println("  Other clones of this database must re-clone from the remote.")
+		printSquashedHistoryCloneNotice(os.Stdout)
 	}
 	switch {
 	case !restartNeeded:
