@@ -5,11 +5,28 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
 func issueWithMetadata(meta string) types.Issue {
 	return types.Issue{ID: "be-1", Title: "t", Metadata: json.RawMessage(meta)}
+}
+
+// --set-metadata merged_sha=7432e70 used to reach the durable state as the
+// bare JSON number 7432e70, which the admission gate refuses as an integer
+// past 2^53 (ErrIntegerNotRepresentable), so a versioned-history write of a
+// SHA-shaped identifier failed. With the storage-layer carve-out the merged
+// blob holds the string "7432e70" and the same write is versionable.
+func TestSetMetadataHexIdentifierIsVersionable(t *testing.T) {
+	merged, err := storage.ApplyMetadataEdits(nil, []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	issue := issueWithMetadata(string(merged))
+	if err := CheckIssueVersionable(&issue); err != nil {
+		t.Fatalf("CheckIssueVersionable(%s) = %v, want nil", merged, err)
+	}
 }
 
 // A metadata integer past 2^53 used to be ROUNDED by jcs.Transform, which
