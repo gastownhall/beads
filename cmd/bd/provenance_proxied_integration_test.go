@@ -135,4 +135,38 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected exactly 1 matching provenance row, got %d", n)
 		}
 	})
+
+	// AC-2
+	t.Run("record_then_log_roundtrip", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv2")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+
+		provRecordJSON(t, bd, p.dir, "--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt)
+		provRecordJSON(t, bd, p.dir, "--issue", x.ID, "--kind", "commit", "--source", "git-hook",
+			"--ref", provTestSHA, "--ref-kind", "git-sha")
+
+		all := provEventsJSON(t, bd, p.dir, "provenance", "log", x.ID)
+		if len(all) != 2 {
+			t.Fatalf("expected 2 provenance events for %s, got %d: %+v", x.ID, len(all), all)
+		}
+		kinds := map[types.ProvKind]bool{}
+		for _, ev := range all {
+			if ev.IssueID != x.ID {
+				t.Errorf("event %s bound to %s, want %s", ev.ID, ev.IssueID, x.ID)
+			}
+			kinds[ev.Kind] = true
+		}
+		if !kinds["claim"] || !kinds["commit"] {
+			t.Errorf("expected claim and commit events, got %+v", all)
+		}
+
+		commits := provEventsJSON(t, bd, p.dir, "provenance", "log", x.ID, "--kind", "commit")
+		if len(commits) != 1 || commits[0].Kind != "commit" {
+			t.Fatalf("expected only the commit event with --kind commit, got %+v", commits)
+		}
+		if commits[0].Ref == nil || *commits[0].Ref != provTestSHA {
+			t.Errorf("expected commit event ref %s, got %+v", provTestSHA, commits[0])
+		}
+	})
 }
