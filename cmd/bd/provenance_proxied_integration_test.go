@@ -123,4 +123,43 @@ func TestProxiedServerProvenance(t *testing.T) {
 			}
 		}
 	})
+	// AC-2: the identical record again is a no-op with the same id: no row,
+	// no Dolt commit.
+	t.Run("re_record_is_idempotent", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pvi")
+		issue := bdProxiedCreate(t, bd, p.dir, "Provenance idempotence", "--type", "task")
+		db := openProxiedDB(t, p)
+		if out, err := bdProxiedRun(t, bd, p.dir, provRecordArgs(issue.ID)...); err != nil {
+			t.Fatalf("first record: %v\n%s", err, out)
+		}
+		head := proxiedDoltHead(t, db)
+		id := provCommitID(issue.ID)
+
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, provRecordArgs(issue.ID)...)
+		if err != nil {
+			t.Fatalf("repeat record: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if want := "Provenance commit already recorded (id " + id + ")"; !strings.Contains(stdout, want) || !strings.Contains(stdout, "•") {
+			t.Errorf("repeat record output = %q, want • %s", stdout, want)
+		}
+		out, err := bdProxiedRun(t, bd, p.dir, provRecordArgs(issue.ID, "--json")...)
+		if err != nil {
+			t.Fatalf("repeat record --json: %v\n%s", err, out)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("record --json is not JSON: %v\n%s", err, out)
+		}
+		if got["id"] != id || got["inserted"] != false {
+			t.Errorf("repeat record --json = %v, want id %s and inserted false", got, id)
+		}
+
+		if after := proxiedDoltHead(t, db); after != head {
+			t.Errorf("a repeat record moved Dolt HEAD (%s -> %s): %q", head, after, readDoltLogMessagesSince(t, db, head))
+		}
+		if n := countRows(t, db, "SELECT COUNT(*) FROM provenance_events WHERE issue_id = ?", issue.ID); n != 1 {
+			t.Errorf("provenance rows after a repeat = %d, want 1", n)
+		}
+	})
 }
