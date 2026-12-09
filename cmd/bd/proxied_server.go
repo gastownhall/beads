@@ -70,6 +70,10 @@ func managedPortConflictPolicy(configPath string, inUsePort int) error {
 	return proxiedopen.ManagedPortConflictPolicy(configPath, inUsePort)
 }
 
+func managedReadyLineFallbackPolicy(configPath string) error {
+	return proxiedopen.ManagedReadyLineFallbackPolicy(configPath)
+}
+
 func cutManagedPortRecord(rest []byte) (port int, yamlBody []byte, ok bool) {
 	return proxiedopen.CutManagedPortRecord(rest)
 }
