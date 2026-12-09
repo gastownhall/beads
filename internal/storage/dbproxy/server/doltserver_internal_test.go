@@ -602,3 +602,71 @@ func TestDoltServer_Start_QuietLogLevelUnknownOwnershipWithoutFallback(t *testin
 		})
 	}
 }
+
+// TestWriteRuntimeConfig_RaisedLevelSurvivesPortMove pins the runtime config
+// once the ready-line fallback raised the level and a later attempt moved
+// the port: it carries both changes, one header line each, and the operator
+// config's raw text (placeholders and "$$" escapes unexpanded).
+func TestWriteRuntimeConfig_RaisedLevelSurvivesPortMove(t *testing.T) {
+	t.Setenv("BD_TEST_HOST", "127.0.0.1")
+	rootDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("log_level: warning\ndata_dir: \"a$$b\"\nlistener:\n  host: ${BD_TEST_HOST}\n  port: 40001\n"), 0o600))
+	s, err := NewDoltServer(os.Args[0], rootDir, cfg, "", 0, "")
+	require.NoError(t, err)
+
+	s.levelOverride = servercfg.LogLevel_Info
+	require.NoError(t, s.writeRuntimeConfig(s.config.Port()))
+	body, err := os.ReadFile(filepath.Join(rootDir, RuntimeConfigFileName))
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "log_level raised to info")
+	assert.NotContains(t, string(body), "listener.port moved", "the level-only relaunch keeps the operator's port")
+	assert.Equal(t, 40001, s.config.Port())
+	assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel())
+
+	require.NoError(t, s.useRuntimePort(40001))
+	body, err = os.ReadFile(filepath.Join(rootDir, RuntimeConfigFileName))
+	require.NoError(t, err)
+	rcfg, err := servercfg.NewYamlConfig(body)
+	require.NoError(t, err)
+	assert.Equal(t, servercfg.LogLevel_Info, rcfg.LogLevel(), "a port move must keep the raised level")
+	assert.NotEqual(t, 40001, rcfg.Port())
+	assert.Equal(t, rcfg.Port(), s.config.Port())
+	assert.Equal(t, servercfg.LogLevel_Info, s.config.LogLevel())
+	assert.Contains(t, string(body), "log_level raised to info")
+	assert.Contains(t, string(body), "listener.port moved to a free port because another process held 40001")
+	assert.Contains(t, string(body), "${BD_TEST_HOST}", "placeholder must be copied, not expanded")
+	assert.Contains(t, string(body), "a$$b", "a $$ escape must be copied, not unescaped")
+	assert.Equal(t, "127.0.0.1", s.config.Host(), "the server dials the interpolated host")
+	assert.Equal(t, filepath.Join(rootDir, RuntimeConfigFileName), s.launchConfigPath)
+}
+
+// TestDoltServer_Start_ReadyLineFallbackRuntimeConfigIsRemoved: the runtime
+// config the fallback writes is removed by Stop and by a failed Start (here
+// the relaunch at info finds the port held and the port policy declines).
+func TestDoltServer_Start_ReadyLineFallbackRuntimeConfigIsRemoved(t *testing.T) {
+	t.Run("stop", func(t *testing.T) {
+		s, rootDir := newFakeDoltServerAtLevel(t, "leveled", freeTestPort(t), "warning")
+		s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+		s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+		require.NoError(t, s.Start(context.Background()))
+		require.FileExists(t, filepath.Join(rootDir, RuntimeConfigFileName))
+		require.NoError(t, s.Stop(context.Background()))
+		assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName))
+	})
+	t.Run("failed start", func(t *testing.T) {
+		launches := fakeDoltLaunches(t)
+		foreign := holdTestPort(t)
+		s, rootDir := newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+		s.listenerOwner = func(int, int) doltserver.Ownership { return doltserver.OwnershipUnknown }
+		s.SetReadyLineFallbackPolicy(func(string) error { return nil })
+		s.SetPortConflictPolicy(func(string, int) error { return errors.New("pinned by hand") })
+		err := s.Start(context.Background())
+		require.ErrorIs(t, err, ErrPortInUse)
+		assert.Contains(t, err.Error(), "pinned by hand")
+		// The foreign listener answers at once, so the warning child can be
+		// torn down before it logs its launch; the relaunch always does.
+		assert.Contains(t, launches(), fmt.Sprintf("info %d", foreign), "the runtime config was launched before Start failed")
+		assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "a failed Start must not leave a runtime config")
+	})
+}
