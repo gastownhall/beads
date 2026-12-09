@@ -1692,6 +1692,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
   cleanup. Embedded and SQL-server workspaces are unchanged.
 
+- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
+  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
+  wire` before closing anything, because `issues:batchClose` had no member for
+  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
+  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
+  the claimed row as `claimed_next`, behind the new
+  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
+  transaction, in `priority` order, as local `bd close --claim-next` does. A
+  `claim_next` filter the store refuses (a `metadata_field` or
+  `has_metadata_key` key the query layer cannot spell, or a `label_regex` the
+  database cannot compile) is a `400` on `claim_next.<member>`, and nothing is
+  closed or claimed; `POST /v0/beads/issues:claimNext` now answers a bad
+  metadata key with the same `400` rather than a `500`. The token and members
+  are the ones the hosted Beads Cloud and bd-enterprise servers publish, but
+  the token does not fix the claim order: bd-enterprise builds without their
+  claim-order fix, the hosted Beads Cloud among them until its next upgrade,
+  claim in `hybrid` order, so against them the client can claim a different
+  issue than local bd would (an hour-old P3 ahead of a week-old P0) and cannot
+  tell. Against a server that does not advertise the token the client still
+  refuses before closing anything. Where the server serves `issues:batchClose`
+  and applies the external-dependency policy (`policy.external_dependencies`),
+  the refusal names the capability to upgrade to; where it does not apply that
+  policy, the external-dependency refusal comes first.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a

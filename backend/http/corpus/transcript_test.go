@@ -558,7 +558,7 @@ var uncoveredReferenceOperations = map[string]string{
 	"compareAndSetMetadata":   "no bd command dials it: cmd/bd wires the MetadataCAS role only into bd serve, and gc's conditional metadata write reaches bd as update --if-revision, an updateIssue (gc-update-if-revision)",
 	"releaseIssue":            "no bd command dials it: cmd/bd wires the Releaser role only into bd serve, and gc's release reaches bd as a guarded update, an updateIssue (gc-update-release-if-current)",
 	"batchCreateIssues":       "its CLI caller is bd create --file, which no gc or pack shape issues; gc's graph plans go through applyBatch (gc-create-graph)",
-	"claimNextIssue":          "its CLI caller is bd ready --claim, which no gc or pack shape issues; bd close --claim-next refuses before dialing (gc-close-claim-next, pending B10)",
+	"claimNextIssue":          "its CLI caller is bd ready --claim, which no gc or pack shape issues; bd close --claim-next carries its claim on batchCloseIssues (claim_next) and the reference server does not advertise it (gc-close-claim-next, pending SRV-1)",
 	"sweepIssues":             "its CLI caller is bd purge, which needs sweep tokens the reference server does not advertise (gc-purge-dry-run, pending SRV-1)",
 	"rememberMemory":          "its CLI caller is bd remember, which no gc or pack shape issues (mc-prime and gc-export-all cover listMemories)",
 	"forgetMemory":            "its CLI caller is bd forget, which no gc or pack shape issues (mc-prime and gc-export-all cover listMemories)",
