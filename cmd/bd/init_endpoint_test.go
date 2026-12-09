@@ -477,6 +477,12 @@ func TestInitServerPresentsTheCredentialsFilePassword(t *testing.T) {
 			want: "file",
 		},
 		{
+			name: "env password wins",
+			args: []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
+			env:  []string{"BEADS_DOLT_PASSWORD=env-pw"},
+			want: "env-pw",
+		},
+		{
 			name:      "entry for another port only",
 			args:      []string{"--server-host", "127.0.0.1", "--server-port", "%d", "--server-user", "beads"},
 			entryPort: 1,
