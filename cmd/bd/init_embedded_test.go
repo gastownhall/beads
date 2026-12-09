@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,10 +108,21 @@ func buildEmbeddedBD(t *testing.T) string {
 	return embeddedBD
 }
 
+// bdEnv builds a hermetic subprocess environment for the embedded bd binary.
+//
+// BOTH prefixes are stripped, not just BEADS_: an inherited BD_* var (say
+// BD_JSON_ENVELOPE=1, which nests the payload under `data`) reshapes output
+// the tests then assert on, so a developer's shell could turn a green suite
+// red — or, worse, green for the wrong reason. The two BD_ vars this suite
+// actually wants are re-added below with fixed values, and they are also the
+// only two CI sets, so the strip is a no-op there and a leak guard locally.
 func bdEnv(dir string) []string {
 	var env []string
 	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "BEADS_") {
+		// Viper reads BD_<KEY> above config.yaml, and agent hosts export
+		// BD_ROUTING_MODE, which overrides the routing.mode a test's
+		// workspace holds.
+		if strings.HasPrefix(e, "BEADS_") || strings.HasPrefix(e, "BD_") {
 			continue
 		}
 		env = append(env, e)
@@ -150,14 +162,6 @@ func isEmbeddedLockOutput(out string) bool {
 		strings.Contains(out, "database is locked") ||
 		strings.Contains(out, "locked by another dolt process") ||
 		strings.Contains(out, "workspace gate busy")
-}
-
-func runCommandBuffers(t *testing.T, cmd *exec.Cmd) (stdout, stderr bytes.Buffer, err error) {
-	t.Helper()
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	return stdout, stderr, err
 }
 
 // bdRunWithFlockRetry runs a bd command with retry on flock contention.
@@ -479,6 +483,39 @@ func TestEmbeddedInitABasic(t *testing.T) {
 			t.Errorf("issue_prefix: got %q, want %q", val, "alpha")
 		}
 	})
+
+	// The project's .claude/settings.json still carries the bare `bd prime`
+	// SessionStart and PreCompact hooks an older bd registered. init's Claude
+	// install migrates them, and --quiet drops the migration's "Removed
+	// <event> hook" lines like the rest of the installers' progress.
+	t.Run("quiet_legacy_claude_hooks", func(t *testing.T) {
+		dir := t.TempDir()
+		initGitRepoAt(t, dir)
+		settingsPath := filepath.Join(dir, ".claude", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+			t.Fatalf("mkdir .claude: %v", err)
+		}
+		legacyHook := `[{"matcher": "", "hooks": [{"type": "command", "command": "bd prime"}]}]`
+		legacy := `{"hooks": {"SessionStart": ` + legacyHook + `, "PreCompact": ` + legacyHook + `}}`
+		if err := os.WriteFile(settingsPath, []byte(legacy), 0o644); err != nil {
+			t.Fatalf("seed settings.json: %v", err)
+		}
+		args := []string{"--prefix", "legacyhooks"}
+		if database, seeded := seededInitDatabase(args); seeded {
+			seedEmbeddedSchema(t, dir, database)
+		}
+
+		if out := runBDInit(t, bd, dir, args...); out != "" {
+			t.Errorf("bd init --quiet should print nothing, got:\n%s", out)
+		}
+		data, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatalf("read settings.json: %v", err)
+		}
+		if got := string(data); !strings.Contains(got, `"bd prime --hook-json"`) || strings.Contains(got, `"bd prime"`) || strings.Contains(got, "PreCompact") {
+			t.Errorf("legacy hooks not migrated to the SessionStart --hook-json hook:\n%s", got)
+		}
+	})
 }
 
 func TestEmbeddedInitAForkAutoContributor(t *testing.T) {
@@ -534,8 +571,8 @@ func TestEmbeddedInitAForkAutoContributor(t *testing.T) {
 		}
 
 		// Regression: autoConfigureForkContributor must initialize the planning
-		// Dolt schema, not just create the .beads directory. An uninitialized
-		// store causes "Dolt server unreachable" on first use (e.g. bd migrate-personal).
+		// Dolt schema, not just create the .beads directory. (bd migrate-personal
+		// adopts this database as the planning repo's own.)
 		planningEmbeddedDir := filepath.Join(planningDir, ".beads", "embeddeddolt")
 		if _, err := os.Stat(planningEmbeddedDir); err != nil {
 			t.Errorf("planning embeddeddolt dir missing (planning store not pre-initialized): %v", err)
@@ -963,6 +1000,53 @@ func TestEmbeddedInitBStealthAndForceReinit(t *testing.T) {
 	t.Parallel()
 
 	bd := buildEmbeddedBD(t)
+
+	// Regression (#7938): with no project config at startup, viper's ConfigFileUsed() is the
+	// user config, so persisting no-git-ops through it leaked stealth into every repository.
+	t.Run("stealth_no_git_ops_stays_out_of_user_config", func(t *testing.T) {
+		// bdEnv hard-codes HOME=dir, so this subtest drives exec.Command itself.
+		// A separate home keeps the legacy <home>/.beads/config.yaml candidate
+		// away from the project, XDG_CONFIG_HOME under it keeps the native user
+		// config out of directories shared with other tests, and the ceiling
+		// keeps the subprocess config walk inside the sandbox (bdEnv strips
+		// every BEADS_* variable, including the ceiling the test env exports).
+		home := t.TempDir()
+		userConfig := filepath.Join(home, ".config", "bd", "config.yaml")
+		if err := os.MkdirAll(filepath.Dir(userConfig), 0o755); err != nil {
+			t.Fatalf("mkdir user config dir: %v", err)
+		}
+		const seeded = "# user config\nactor: someone\n"
+		if err := os.WriteFile(userConfig, []byte(seeded), 0o644); err != nil {
+			t.Fatalf("seed user config: %v", err)
+		}
+
+		dir := t.TempDir()
+		initGitRepoAt(t, dir)
+		cmd := exec.Command(bd, "init", "--quiet", "--prefix", "sug", "--stealth")
+		cmd.Dir = dir
+		cmd.Env = append(envWithout(envWithout(bdEnv(dir), "HOME"), "XDG_CONFIG_HOME"),
+			"HOME="+home,
+			"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+			"BEADS_CEILING_DIRECTORIES="+filepath.Dir(dir))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bd init --stealth failed: %v\n%s", err, out)
+		}
+
+		got, err := os.ReadFile(userConfig)
+		if err != nil {
+			t.Fatalf("read user config: %v", err)
+		}
+		if string(got) != seeded {
+			t.Errorf("stealth init modified the user config:\ngot:  %q\nwant: %q", got, seeded)
+		}
+		// The flag must land in the project config, read back the way
+		// isStealthRepo / bd doctor do (GH#2159).
+		beadsDir := filepath.Join(dir, ".beads")
+		projectConfig, _ := os.ReadFile(filepath.Join(beadsDir, "config.yaml"))
+		if config.GetStringFromDir(beadsDir, "no-git-ops") != "true" {
+			t.Errorf("stealth init did not persist no-git-ops in the project config; config.yaml:\n%s", projectConfig)
+		}
+	})
 
 	// Regression: bd init --stealth must not touch any git-visible files. Previously it
 	// created/modified the tracked project-root .gitignore via doctor.EnsureProjectGitignore, which
@@ -1904,4 +1988,199 @@ func testEmbeddedInitGitBootstrapRouting(t *testing.T, names ...string) {
 			}
 		})
 	}
+}
+
+// TestEmbeddedInitGitOriginAdoptionRequiresConsent is the GH#6099 repro: a
+// fork-less clone whose git origin already carries another project's
+// refs/dolt/data. A non-interactive `bd init` with no --yes must not silently
+// adopt that issue history; #5068 already makes the outbound direction (bd
+// dolt push to a git-origin-derived remote) fail closed without consent.
+// Unlike a clone failure, the consent refusal exits 1 before .beads exists.
+func TestEmbeddedInitGitOriginAdoptionRequiresConsent(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt init tests")
+	}
+
+	bd := buildEmbeddedBD(t)
+	cloneDir, remoteURL := embeddedUpstreamWithIssueHistory(t, bd)
+
+	cmd := exec.Command(bd, "init", "--prefix", "mine", "--skip-hooks", "--skip-agents")
+	cmd.Dir = cloneDir
+	cmd.Env = bdEnv(cloneDir)
+	initOut, initErr := cmd.CombinedOutput()
+	if initErr == nil {
+		list := exec.Command(bd, "list", "--all")
+		list.Dir = cloneDir
+		list.Env = bdEnv(cloneDir)
+		listOut, _ := list.CombinedOutput()
+		t.Fatalf("non-interactive bd init without --yes succeeded; want a consent refusal (#6099)\ninit output:\n%s\nbd list --all:\n%s", initOut, listOut)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(initErr, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("init error = %v, want exit 1\n%s", initErr, initOut)
+	}
+	for _, want := range []string{remoteURL, "will not adopt it without consent", "--yes", "--no-adopt"} {
+		if !strings.Contains(string(initOut), want) {
+			t.Errorf("refusal does not mention %q:\n%s", want, initOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cloneDir, ".beads")); !os.IsNotExist(err) {
+		t.Errorf("refusal created .beads (stat err=%v)", err)
+	}
+}
+
+// embeddedUpstreamWithIssueHistory publishes a real upstream issue
+// ("Upstream issue history", prefix "up") to refs/dolt/data on a bare git
+// remote, and returns a fresh fork-less clone whose origin IS that remote,
+// plus the remote URL.
+func embeddedUpstreamWithIssueHistory(t *testing.T, bd string) (cloneDir, remoteURL string) {
+	t.Helper()
+	bareDir := filepath.Join(t.TempDir(), "upstream.git")
+	runGitForBootstrapTest(t, "", "init", "--bare", "-b", "main", bareDir)
+	remoteURL = "file://" + bareDir
+
+	upstreamDir := t.TempDir()
+	initGitRepoAt(t, upstreamDir)
+	runGitForBootstrapTest(t, upstreamDir, "branch", "-M", "main")
+	runGitForBootstrapTest(t, upstreamDir, "commit", "--allow-empty", "-m", "init")
+	runBDInit(t, bd, upstreamDir, "--prefix", "up", "--skip-hooks", "--skip-agents")
+	bdCreate(t, bd, upstreamDir, "Upstream issue history", "--type", "task")
+	runGitForBootstrapTest(t, upstreamDir, "remote", "add", "origin", remoteURL)
+	runGitForBootstrapTest(t, upstreamDir, "push", "-u", "origin", "main")
+	bdDolt(t, bd, upstreamDir, "push", "--yes")
+	if lsOut, err := gitCommand("ls-remote", remoteURL, "refs/dolt/data").CombinedOutput(); err != nil || !strings.Contains(string(lsOut), "refs/dolt/data") {
+		t.Fatalf("fixture: upstream did not publish refs/dolt/data: %v\n%s", err, lsOut)
+	}
+
+	cloneDir = t.TempDir()
+	initGitRepoAt(t, cloneDir)
+	runGitForBootstrapTest(t, cloneDir, "remote", "add", "origin", remoteURL)
+	return cloneDir, remoteURL
+}
+
+// TestEmbeddedInitGitOriginAdoptionWithConsent is AC-2 of GH#6099: with
+// --yes, or an affirmative answer to the one early prompt, init adopts the
+// derived origin's issues and identity and wires/persists the remote, naming
+// the URL before it clones.
+func TestEmbeddedInitGitOriginAdoptionWithConsent(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt init tests")
+	}
+
+	bd := buildEmbeddedBD(t)
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		env   []string
+		stdin string
+	}{
+		{name: "yes", args: []string{"--yes"}},
+		{name: "yes-short-json", args: []string{"-y", "--json"}},
+		// BD_NON_INTERACTIVE=0 forces init's interactive mode on piped stdin;
+		// --quiet must not suppress a required prompt.
+		{name: "prompt-accepted", args: []string{"--quiet"}, env: []string{"BD_NON_INTERACTIVE=0"}, stdin: "yes\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloneDir, remoteURL := embeddedUpstreamWithIssueHistory(t, bd)
+
+			args := append([]string{"init", "--prefix", "mine", "--skip-hooks", "--skip-agents", "--role", "maintainer"}, tc.args...)
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = cloneDir
+			cmd.Env = append(envWithout(bdEnv(cloneDir), "BD_NON_INTERACTIVE"), tc.env...)
+			cmd.Stdin = strings.NewReader(tc.stdin)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("init with adoption consent failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+			}
+			errText := stderr.String()
+			if !strings.Contains(errText, remoteURL) {
+				t.Errorf("stderr does not disclose the adopted origin %q:\n%s", remoteURL, errText)
+			}
+			prompts := strings.Count(errText, "Adopt this remote's issue history?")
+			if tc.stdin != "" && prompts != 1 {
+				t.Errorf("prompt shown %d times, want exactly once:\n%s", prompts, errText)
+			}
+			if tc.stdin == "" && prompts != 0 {
+				t.Errorf("--yes still prompted %d times:\n%s", prompts, errText)
+			}
+			if tc.stdin == "" && !strings.Contains(errText, "Adopting Dolt issue history from git origin: "+remoteURL) {
+				t.Errorf("--yes did not announce the origin before cloning:\n%s", errText)
+			}
+			// That the disclosure precedes the clone is pinned on one stream
+			// by TestInitDerivedOriginYesAnnouncesBeforeCloning: the
+			// bootstrap line goes to stdout, and two separately drained
+			// pipes do not keep the order init wrote them in.
+			if tc.name == "yes" && !strings.Contains(stdout.String(), "Bootstrapped from remote") {
+				t.Errorf("plain --yes init printed no bootstrap line:\n%s", stdout.String())
+			}
+
+			list := exec.Command(bd, "list", "--all", "--json")
+			list.Dir = cloneDir
+			list.Env = bdEnv(cloneDir)
+			listOut, err := list.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bd list after adoption: %v\n%s", err, listOut)
+			}
+			if !strings.Contains(string(listOut), "Upstream issue history") || !strings.Contains(string(listOut), `"up-`) {
+				t.Errorf("adopted workspace lacks the upstream issue and identity:\n%s", listOut)
+			}
+			// Adoption takes upstream's identity; it does not mint the
+			// requested local prefix.
+			if strings.Contains(string(listOut), `"mine-`) {
+				t.Errorf("adoption minted the requested \"mine\" prefix:\n%s", listOut)
+			}
+
+			cfg, err := os.ReadFile(filepath.Join(cloneDir, ".beads", "config.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(cfg), strings.TrimPrefix(remoteURL, "file://")) {
+				t.Errorf("config.yaml does not persist the adopted remote as sync.remote:\n%s", cfg)
+			}
+			remotes := exec.Command(bd, "dolt", "remote", "list")
+			remotes.Dir = cloneDir
+			remotes.Env = bdEnv(cloneDir)
+			remotesOut, _ := remotes.CombinedOutput()
+			if !strings.Contains(string(remotesOut), "origin") || !strings.Contains(string(remotesOut), strings.TrimPrefix(remoteURL, "file://")) {
+				t.Errorf("Dolt remote origin not wired to %s:\n%s", remoteURL, remotesOut)
+			}
+		})
+	}
+}
+
+// TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles runs bd init with
+// gitignore.manage: false in the user config, which reaches a brand-new
+// repository that has no ignore rules at all. bd writes no .beads/.gitignore
+// there, so its bootstrap commit holds bd's own .beads files by name, and the
+// embedded database and the machine-local files stay out of git.
+func TestEmbeddedInitGitignoreManageFalseCommitsOnlyBdFiles(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt init tests")
+	}
+	bd := buildEmbeddedBD(t)
+	dir := t.TempDir()
+	initGitRepoAt(t, dir)
+	home := t.TempDir()
+	userConfig := filepath.Join(home, ".config", "bd", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(userConfig), 0o700))
+	require.NoError(t, os.WriteFile(userConfig, []byte("gitignore:\n  manage: false\n"), 0o600))
+
+	cmd := exec.Command(bd, "init", "--prefix", "optout", "--non-interactive", "--skip-agents", "--skip-hooks")
+	cmd.Dir, cmd.Env = dir, append(bdEnv(home), "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "bd init: %s", out)
+
+	_, err = os.Stat(filepath.Join(dir, ".beads", "embeddeddolt"))
+	require.NoError(t, err, "fixture: bd init created no embedded database")
+	_, err = os.Stat(filepath.Join(dir, ".beads", ".gitignore"))
+	require.ErrorIs(t, err, os.ErrNotExist, "bd wrote .beads/.gitignore under gitignore.manage: false")
+
+	show := gitCommand("show", "--name-only", "--format=", "HEAD")
+	show.Dir = dir
+	committed, err := show.CombinedOutput()
+	require.NoError(t, err, "%s", committed)
+	require.Equal(t, []string{".beads/README.md", ".beads/config.yaml", ".beads/metadata.json"}, strings.Fields(string(committed)),
+		"the bootstrap commit must hold bd's own files only, never .beads/embeddeddolt/ or a machine-local file")
 }

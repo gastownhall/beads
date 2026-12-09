@@ -228,21 +228,22 @@ type updateBody struct {
 	Actor string         `json:"actor"`
 	Patch map[string]any `json:"patch"`
 	UpdateGuards
-	// The five UpdateFlags, each sent only when true (setItemBool's
+	// The six UpdateFlags, each sent only when true (setItemBool's
 	// convention: an explicit false is the default said twice). Absent is
 	// what an older server that predates a member reads correctly, which is
 	// what lets a request that sets none of them reach a server that knows
 	// none of them.
 	Claim                 *bool `json:"claim,omitempty"`
 	ForceAssigneeTransfer *bool `json:"force_assignee_transfer,omitempty"`
+	ForceClaimBlocked     *bool `json:"force_claim_blocked,omitempty"`
 	ForceClosePolicy      *bool `json:"force_close_policy,omitempty"`
 	ForceNotesOverwrite   *bool `json:"force_notes_overwrite,omitempty"`
 	AllowTemplate         *bool `json:"allow_template,omitempty"`
 }
 
-// UpdateFlags are updateIssue's five top-level booleans: the claim, the three
+// UpdateFlags are updateIssue's six top-level booleans: the claim, the four
 // force overrides and the template stand-down. UpdateIssueRequest publishes all
-// five (internal/httpapi/apigen's generated type) and none is a GUARD — none
+// six (internal/httpapi/apigen's generated type) and none is a GUARD — none
 // carries a comparison value, unlike every member UpdateGuards holds — so they
 // travel as their own struct rather than joining that one.
 //
@@ -253,14 +254,19 @@ type UpdateFlags struct {
 	// Claim claims the issue for the actor in the SAME transaction as the
 	// patch (upstream #6890): `bd update <id> --claim`, served by the same
 	// role. With it set the patch may be empty — the claim is then the whole
-	// write. A server that predates the member refuses it as an unknown
-	// parameter before any database work, which is what makes that refusal
-	// safe for a caller to read as skew.
+	// write. The client sets it only for a server advertising
+	// CapIssuesUpdateClaim, read from the handshake before the dial; a server
+	// that predates the member would refuse it as an unknown parameter.
 	Claim bool
 	// ForceAssigneeTransfer bypasses ONLY the anti-steal fence on a genuine
 	// transfer away from a live foreign in-progress owner. The server
 	// requires patch.assignee beside it.
 	ForceAssigneeTransfer bool
+	// ForceClaimBlocked bypasses ONLY the live local-blocker refusal on a
+	// claim. The server requires Claim beside it, and the client sends it
+	// only for a server advertising CapIssuesUpdateForceClaimBlocked, read
+	// from the handshake before the dial.
+	ForceClaimBlocked bool
 	// ForceClosePolicy bypasses ONLY close policy — the open-children and
 	// live-blocker refusals — on a patch.status crossing into the done
 	// category.
@@ -293,6 +299,7 @@ func (c *Client) UpdateIssue(ctx context.Context, id, actor string, patch map[st
 		Actor: actor, Patch: patch, UpdateGuards: guards,
 		Claim:                 trueOrAbsent(flags.Claim),
 		ForceAssigneeTransfer: trueOrAbsent(flags.ForceAssigneeTransfer),
+		ForceClaimBlocked:     trueOrAbsent(flags.ForceClaimBlocked),
 		ForceClosePolicy:      trueOrAbsent(flags.ForceClosePolicy),
 		ForceNotesOverwrite:   trueOrAbsent(flags.ForceNotesOverwrite),
 		AllowTemplate:         trueOrAbsent(flags.AllowTemplate),
@@ -539,7 +546,11 @@ func (c *Client) ApplyBatch(ctx context.Context, body ApplyBatchRequest) (*apige
 	}
 
 	var out apigen.ApplyBatchResponse
-	r := Request{Op: OpApplyBatch, Method: http.MethodPost, Path: PathIssuesBatchApply, Body: body, Actor: body.Actor}
+	// A plan over the server's large-apply threshold runs under the server's
+	// extended budget, so it is dialed under the matching client ceiling
+	// rather than DefaultTimeout.
+	r := Request{Op: OpApplyBatch, Method: http.MethodPost, Path: PathIssuesBatchApply, Body: body, Actor: body.Actor,
+		Timeout: largeApplyTimeout(len(body.Items))}
 	if err := c.dispatch(ctx, r, &out); err != nil {
 		return nil, err
 	}
@@ -558,10 +569,10 @@ func (c *Client) RememberMemory(ctx context.Context, body apigen.RememberRequest
 	return &out, nil
 }
 
-// RecallMemory reads one memory. A miss — including a row stored as the empty
-// string — is a 404, which the problem mapper turns into issueops.ErrNotFound;
-// the memory role converts that to its own Found-false result, because
-// memoryops has deliberately no ErrNotFound.
+// RecallMemory reads one memory. A miss is a 404, which the problem mapper
+// turns into issueops.ErrNotFound; the memory role converts that to its own
+// Found-false result, because memoryops has deliberately no ErrNotFound. A row
+// stored as the empty string is not a miss: it is a 200 with an empty value.
 func (c *Client) RecallMemory(ctx context.Context, key string) (*apigen.Memory, error) {
 	path, err := MemoryPath(key)
 	if err != nil {

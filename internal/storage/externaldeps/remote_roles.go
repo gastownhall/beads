@@ -253,6 +253,7 @@ type remoteClaimer struct {
 // a server that applies the policy, externalBlockersFor reads nothing and the
 // claim goes through untouched.
 func (c *remoteClaimer) Claim(ctx context.Context, req issueops.ClaimRequest) (issueops.ClaimResult, error) {
+	ctx = storage.WithLivePolicyProbe(ctx)
 	blockers, err := c.policy.externalBlockersFor(ctx, []string{req.IssueID})
 	if err != nil {
 		return issueops.ClaimResult{}, err
@@ -286,6 +287,7 @@ type remoteReadyClaimer struct {
 // set, so the second pass reads the candidates behind them. Only a claim that
 // tried candidates and won none is an error.
 func (c *remoteReadyClaimer) ClaimNext(ctx context.Context, req issueops.ClaimNextRequest) (issueops.ClaimNextResult, error) {
+	ctx = storage.WithLivePolicyProbe(ctx)
 	// externallyBlockedIDs is empty against a server that applies the policy
 	// (loadBlockingState's probe), so that server's atomic claim answers.
 	blocked, err := c.policy.externallyBlockedIDs(ctx)
@@ -433,8 +435,35 @@ func (a *remoteBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issu
 		for _, ref := range blockers[result.Items[i].ID] {
 			result.Items[i].BlockedBy = appendUnique(result.Items[i].BlockedBy, ref)
 		}
+		// A request for the stored column (IsBlockedColumn) keeps the
+		// server's flag: the external term is the policy's, not the column's.
+		if req.IncludeIsBlocked && !req.IsBlockedColumn && len(blockers[result.Items[i].ID]) > 0 {
+			result.Items[i].IsBlocked = boolPtr(true)
+		}
 	}
 	return result, nil
+}
+
+// remoteExternalBlocked adds the external-dependency invariant to a remote
+// store's IsBlockedBatch answer: an id with an unsatisfied external blocker
+// is blocked. A server that enforces the policy already folded it in.
+func (s *Store) remoteExternalBlocked(ctx context.Context, ids []string, blocked map[string]bool) (map[string]bool, error) {
+	if enforced, err := s.serverEnforcesPolicy(ctx); err != nil || enforced {
+		if err != nil {
+			return nil, err
+		}
+		return blocked, nil
+	}
+	external, err := s.externalBlockersFor(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, refs := range external {
+		if len(refs) > 0 {
+			blocked[id] = true
+		}
+	}
+	return blocked, nil
 }
 
 // ── TreeWalker ──────────────────────────────────────────────────────
@@ -449,7 +478,7 @@ type remoteTreeWalker struct {
 // enforces the external-dependency policy, whose own walker already does.
 //
 // The probe only spares the edge reads: a leaf is display, not enforcement,
-// and appendTreeExternalReferences skips an id the tree already holds. So a
+// and appendTreeExternalReferences skips an edge the tree already holds. So a
 // probe that fails renders the leaves here rather than failing a walk the
 // server has already answered.
 func (t *remoteTreeWalker) WalkTree(ctx context.Context, req issueops.WalkTreeRequest) (issueops.TreeResult, error) {
@@ -473,7 +502,7 @@ func (t *remoteTreeWalker) WalkTree(ctx context.Context, req issueops.WalkTreeRe
 	if err != nil {
 		return issueops.TreeResult{}, fmt.Errorf("external dependencies: load tree edges: %w", err)
 	}
-	nodes, err := t.policy.appendTreeExternalReferences(ctx, result.Nodes, deps, req.MaxDepth, false)
+	nodes, err := t.policy.appendTreeExternalReferences(ctx, result.Nodes, deps, req.MaxDepth)
 	if err != nil {
 		return issueops.TreeResult{}, err
 	}
@@ -502,6 +531,7 @@ type remoteBatchCloser struct {
 // externalBlockersFor reads nothing and the whole request goes through
 // untouched.
 func (c *remoteBatchCloser) CloseBatch(ctx context.Context, request issueops.CloseBatchRequest) (issueops.CloseBatchResult, error) {
+	ctx = storage.WithLivePolicyProbe(ctx)
 	if request.ClaimNext != nil {
 		return c.closeAndClaimNext(ctx, request)
 	}
@@ -584,10 +614,12 @@ var (
 // closeAndClaimNext answers a batch with a next claim. A request that is
 // invalid on every backend is still ErrValidation. Against a server that does
 // not apply the policy the batch is refused whole, before anything is read or
-// closed: a served close cannot keep externally blocked work out of its claim,
-// and the v0 wire's batch close cannot carry a next claim at all (ledger row
-// W-CloseBatchRequest.ClaimNext). A server that applies the policy gets the
-// request as it came; over the v0 wire its closer refuses the claim too.
+// closed: the claim runs inside the server's close transaction, where this
+// decorator cannot keep externally blocked work out of it. A server that
+// applies the policy gets the request as it came; the http client carries the
+// claim as `claim_next` where the server advertises
+// issues.batchClose.claimNext, and refuses it before the dial where it does
+// not (ledger rows F-close, W-CloseBatchRequest.ClaimNext).
 func (c *remoteBatchCloser) closeAndClaimNext(ctx context.Context, request issueops.CloseBatchRequest) (issueops.CloseBatchResult, error) {
 	if err := storageissueops.ValidateCloseBatchRequest(request); err != nil {
 		return issueops.CloseBatchResult{}, err
@@ -601,7 +633,7 @@ func (c *remoteBatchCloser) closeAndClaimNext(ctx context.Context, request issue
 	}
 	if !enforced {
 		return issueops.CloseBatchResult{}, fmt.Errorf(
-			"close with a next claim: the served batch close cannot carry a next claim, so nothing was closed; close without --claim-next, then run `bd ready --claim` (%w)",
+			"close with a next claim: the server does not apply the external-dependency policy, so its claim could take externally blocked work; nothing was closed; close without --claim-next, then run `bd ready --claim` (%w)",
 			&storage.ErrUnsupported{Op: "CloseBatchRequest.ClaimNext", Backend: fmt.Sprintf("%T", storage.UnwrapStore(c.policy.inner))})
 	}
 	return c.inner.CloseBatch(ctx, request)

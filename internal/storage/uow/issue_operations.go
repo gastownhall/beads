@@ -313,6 +313,9 @@ func updateSpec(request publicops.UpdateRequest) (domain.UpdateSpec, error) {
 	setField(fields, "acceptance_criteria", patch.AcceptanceCriteria)
 	setField(fields, "spec_id", patch.SpecID)
 	setField(fields, "await_id", patch.AwaitID)
+	if patch.Waiters.Set {
+		fields["waiters"] = storageissueops.PatchWaiters(patch.Waiters)
+	}
 	setField(fields, "status", patch.Status)
 	setField(fields, "priority", patch.Priority)
 	if patch.IssueType.Set {
@@ -368,16 +371,18 @@ func updateSpec(request publicops.UpdateRequest) (domain.UpdateSpec, error) {
 		setLabels = &labels
 	}
 	return domain.UpdateSpec{
-		Fields:           fields,
-		Claim:            request.Claim,
-		ExpectedVersion:  request.ExpectedVersion,
-		ExpectedAssignee: request.ExpectedAssignee,
-		ExpectedStatus:   statusPointer(request.ExpectedStatus),
-		Persistence:      persistence,
-		AddLabels:        append([]string(nil), patch.Labels.Add...),
-		RemoveLabels:     append([]string(nil), patch.Labels.Remove...),
-		SetLabels:        setLabels,
-		Reparent:         fieldStringPointer(patch.ParentID),
+		Fields:              fields,
+		Claim:               request.Claim,
+		ForceClaimBlocked:   request.ForceClaimBlocked,
+		ExpectedVersion:     request.ExpectedVersion,
+		ExpectedAssignee:    request.ExpectedAssignee,
+		ExpectedStatus:      statusPointer(request.ExpectedStatus),
+		Persistence:         persistence,
+		AddLabels:           append([]string(nil), patch.Labels.Add...),
+		RemoveLabels:        append([]string(nil), patch.Labels.Remove...),
+		RemoveLabelPrefixes: append([]string(nil), patch.Labels.RemovePrefixes...),
+		SetLabels:           setLabels,
+		Reparent:            fieldStringPointer(patch.ParentID),
 	}, nil
 }
 
@@ -440,8 +445,15 @@ func (o *issueOperations) Close(ctx context.Context, request publicops.CloseRequ
 		if err != nil {
 			return publicops.CloseResult{}, "", err
 		}
-		return publicops.CloseResult{Issue: hydrated, Changed: !semanticIssueEqual(before, hydrated), OpenChildren: closed.OpenChildren},
-			"close issue", nil
+		result := publicops.CloseResult{Issue: hydrated, Changed: !semanticIssueEqual(before, hydrated), OpenChildren: closed.OpenChildren}
+		if attempt.AutoCloseMolecule {
+			auto, err := CloseCompletedMoleculeInUOW(ctx, uw, attempt.IssueID, attempt.Actor, attempt.Session)
+			if err != nil {
+				return publicops.CloseResult{}, "", err
+			}
+			result.AutoClosedMolecule, result.MoleculeAutoCloseRefusal = auto.Root, auto.Refusal
+		}
+		return result, "close issue", nil
 	})
 }
 

@@ -160,22 +160,33 @@ func newHTTPFixture(t *testing.T, bin, addr string) *remoteRolesFixture {
 }
 
 // requestCounter is a loopback reverse proxy in front of the in-process
-// server that counts the requests a command makes, by path.
+// server that counts the requests a command makes, by path. uris records the
+// same requests with their query, for a test that tells a bare read from one
+// that asks for more of the row.
 type requestCounter struct {
 	mu    sync.Mutex
 	paths []string
+	uris  []string
 }
 
 func (c *requestCounter) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.paths = nil
+	c.uris = nil
 }
 
 func (c *requestCounter) snapshot() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.paths...)
+}
+
+// uriSnapshot is snapshot with each request's query: "GET /path?query".
+func (c *requestCounter) uriSnapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.uris...)
 }
 
 func startCountingProxy(t *testing.T, upstream string) (string, *requestCounter) {
@@ -252,6 +263,7 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		counter.mu.Lock()
 		counter.paths = append(counter.paths, r.Method+" "+r.URL.Path)
+		counter.uris = append(counter.uris, r.Method+" "+r.URL.RequestURI())
 		counter.mu.Unlock()
 		proxy.ServeHTTP(w, r)
 	})}
@@ -446,12 +458,15 @@ func TestE2E_ExternalDependencyBlockingStillEnforced(t *testing.T) {
 	}
 }
 
-// TestE2E_CloseAndReopenUnderClaudeSession is S6d: under Claude Code every bd
-// process carries CLAUDE_SESSION_ID, and over http `bd update -s closed`
-// refused (closed_by_session has no wire member) while `bd reopen` always
-// refused (its fixed Provenance label has none either). Both must work, the
-// dropped session must be named on stderr (typed or ambient, never silent),
-// and `bd close` must still record the session its wire operation does carry.
+// TestE2E_CloseAndReopenUnderClaudeSession is S6d, and OSS-4 since: under
+// Claude Code every bd process carries CLAUDE_SESSION_ID (or
+// CLAUDE_CODE_SESSION_ID), and over http `bd update -s closed` used to drop
+// the session with a stderr notice because updateIssue's patch had no
+// closed_by_session member, while `bd reopen` refused outright (its fixed
+// Provenance label has none either). Against a server that advertises
+// issues.update.closedBySession the update records the session exactly as
+// embedded does, typed or ambient, with no notice; `bd reopen` works; and
+// `bd close` still records the session its own wire operation carries.
 func TestE2E_CloseAndReopenUnderClaudeSession(t *testing.T) {
 	skipUnlessEmbeddedDolt(t)
 	bin := buildBD(t)
@@ -467,14 +482,18 @@ func TestE2E_CloseAndReopenUnderClaudeSession(t *testing.T) {
 		}
 		return rows[0]
 	}
+	noNotice := func(what string, r bdResult) {
+		t.Helper()
+		if strings.Contains(r.stderr, "is not recorded") {
+			t.Errorf("%s: the session was recorded but stderr still says it was not: %s", what, r.stderr)
+		}
+	}
 
 	// The MC hot shape: metadata and status in one update, session ambient.
 	ambient := f.mustRun(session, "update", id, "--set-metadata", "phase=done", "--status", "closed", "--json")
-	if !strings.Contains(ambient.stderr, "CLAUDE_SESSION_ID is not recorded") {
-		t.Errorf("the ambient session was dropped without a notice: stderr=%s", ambient.stderr)
-	}
-	if row := status(); row["status"] != "closed" {
-		t.Fatalf("after update -s closed under CLAUDE_SESSION_ID: %v", row)
+	noNotice("update -s closed under CLAUDE_SESSION_ID", ambient)
+	if row := status(); row["status"] != "closed" || row["closed_by_session"] != "sess-s6d" {
+		t.Fatalf("after update -s closed under CLAUDE_SESSION_ID: status=%v closed_by_session=%v; want closed/sess-s6d", row["status"], row["closed_by_session"])
 	}
 	reopen := f.mustRun(session, "reopen", id, "--json")
 	if !strings.Contains(reopen.stdout, id) {
@@ -484,13 +503,11 @@ func TestE2E_CloseAndReopenUnderClaudeSession(t *testing.T) {
 		t.Fatalf("after reopen: %v", row)
 	}
 
-	// An explicit --session is honored too, and says it was not recorded.
+	// An explicit --session is recorded too.
 	explicit := f.mustRun(nil, "update", id, "-s", "closed", "--session", "typed-session", "--json")
-	if !strings.Contains(explicit.stderr, "--session is not recorded") {
-		t.Errorf("explicit --session over http gave no notice: stderr=%s", explicit.stderr)
-	}
-	if row := status(); row["status"] != "closed" {
-		t.Fatalf("after update -s closed --session: %v", row)
+	noNotice("update -s closed --session", explicit)
+	if row := status(); row["status"] != "closed" || row["closed_by_session"] != "typed-session" {
+		t.Fatalf("after update -s closed --session: status=%v closed_by_session=%v; want closed/typed-session", row["status"], row["closed_by_session"])
 	}
 	f.mustRun(nil, "reopen", id, "--reason", "again", "--json")
 
@@ -503,6 +520,112 @@ func TestE2E_CloseAndReopenUnderClaudeSession(t *testing.T) {
 	f.mustRun(session, "reopen", id, "--json")
 	if row := status(); row["status"] != "open" {
 		t.Errorf("after the second reopen: %v", row)
+	}
+
+	// The same two paths under the variable Claude Code itself exports
+	// (beads#5450): both record it.
+	harness := []string{"CLAUDE_CODE_SESSION_ID=sess-harness"}
+	ambient = f.mustRun(harness, "update", id, "--status", "closed", "--json")
+	noNotice("update -s closed under CLAUDE_CODE_SESSION_ID", ambient)
+	if row := status(); row["status"] != "closed" || row["closed_by_session"] != "sess-harness" {
+		t.Fatalf("after update -s closed under CLAUDE_CODE_SESSION_ID: status=%v closed_by_session=%v; want closed/sess-harness", row["status"], row["closed_by_session"])
+	}
+	f.mustRun(harness, "reopen", id, "--json")
+	f.mustRun(harness, "close", id, "--json")
+	if row := status(); row["status"] != "closed" || row["closed_by_session"] != "sess-harness" {
+		t.Errorf("after bd close under CLAUDE_CODE_SESSION_ID: status=%v closed_by_session=%v; want closed/sess-harness", row["status"], row["closed_by_session"])
+	}
+
+	// A session the wire's bounds refuse (a control character, C1 and U+2028
+	// included, or more than the column's 255 characters) is usually ambient,
+	// an input the caller never typed, so it must not fail the close: the CLI
+	// omits it with the notice, exactly as against a server without the
+	// token, rather than sending a member the server answers with a 400.
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		args   []string
+		notice string
+	}{
+		{"explicit control character", nil, []string{"--session", "x\x07y"}, "--session is not recorded"},
+		{"ambient C1 control", []string{"CLAUDE_SESSION_ID=x\u0085y"}, nil, "CLAUDE_SESSION_ID is not recorded"},
+		{"ambient U+2028", []string{"CLAUDE_CODE_SESSION_ID=x\u2028y"}, nil, "CLAUDE_CODE_SESSION_ID is not recorded"},
+		{"over the column", nil, []string{"--session", strings.Repeat("x", 256)}, "--session is not recorded"},
+	} {
+		f.mustRun(nil, "reopen", id, "--json")
+		r := f.run(tc.env, append([]string{"update", id, "--status", "closed", "--json"}, tc.args...)...)
+		if r.code != 0 {
+			t.Errorf("%s: update -s closed exited %d, want 0 (the session is attribution only): stderr=%s", tc.name, r.code, r.stderr)
+		}
+		if !strings.Contains(r.stderr, tc.notice) {
+			t.Errorf("%s: the omitted session gave no notice naming %q: stderr=%s", tc.name, tc.notice, r.stderr)
+		}
+		row := status()
+		if row["status"] != "closed" {
+			t.Errorf("%s: status = %v, want closed", tc.name, row["status"])
+		}
+		if got, ok := row["closed_by_session"]; ok && got != "" {
+			t.Errorf("%s: closed_by_session = %q, want absent", tc.name, got)
+		}
+	}
+
+	t.Run("server without issues.update.closedBySession", func(t *testing.T) {
+		updateCloseSessionAgainstAServerWithoutTheToken(t, bin)
+	})
+}
+
+// updateCloseSessionAgainstAServerWithoutTheToken is OSS-4's skew case, run
+// as a subtest of TestE2E_CloseAndReopenUnderClaudeSession (which owns the
+// pinned shard slot): a server that predates issues.update.closedBySession (OSS 1.4.0, or a
+// gateway that has not ported the member) answers an unknown patch member
+// with a 400, so the new client must not send it. The update still closes,
+// exits 0 and names the dropped session on stderr — today's behavior, never
+// a silent loss and never a failed close. The upstream behind the mask is
+// THIS tree's server, which would store the member if it arrived, so an
+// absent closed_by_session on the row proves the member was not sent.
+func updateCloseSessionAgainstAServerWithoutTheToken(t *testing.T, bin string) {
+	addr := startE2EServer(t)
+	proxyAddr, _ := startMaskingProxy(t, addr, func(body map[string]any) {
+		caps, _ := body["capabilities"].([]any)
+		kept := caps[:0]
+		for _, c := range caps {
+			if c != "issues.update.closedBySession" {
+				kept = append(kept, c)
+			}
+		}
+		body["capabilities"] = kept
+	})
+	f := newHTTPFixture(t, bin, proxyAddr)
+	id := f.create("closable", "-t", "task")
+
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		args   []string
+		notice string
+	}{
+		{"ambient", []string{"CLAUDE_SESSION_ID=sess-old"}, nil, "CLAUDE_SESSION_ID is not recorded"},
+		{"harness", []string{"CLAUDE_CODE_SESSION_ID=sess-old"}, nil, "CLAUDE_CODE_SESSION_ID is not recorded"},
+		{"explicit", nil, []string{"--session", "typed-old"}, "--session is not recorded"},
+	} {
+		// One fixture, so no subtests: mustRun fails the fixture's own t.
+		args := append([]string{"update", id, "--set-metadata", "phase=done", "--status", "closed", "--json"}, tc.args...)
+		r := f.mustRun(tc.env, args...)
+		if !strings.Contains(r.stderr, tc.notice) {
+			t.Errorf("%s: the dropped session gave no notice naming %q: stderr=%s", tc.name, tc.notice, r.stderr)
+		}
+		shown := f.mustRun(nil, "show", id, "--json")
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(shown.stdout)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("%s: parse bd show: %v\n%s", tc.name, err, shown.stdout)
+		}
+		if rows[0]["status"] != "closed" {
+			t.Errorf("%s: status = %v, want closed: the close must still happen", tc.name, rows[0]["status"])
+		}
+		if got, ok := rows[0]["closed_by_session"]; ok && got != "" {
+			t.Errorf("%s: closed_by_session = %v, want absent: the member reached a server that does not advertise it", tc.name, got)
+		}
+		f.mustRun(nil, "reopen", id, "--json")
 	}
 }
 
@@ -676,10 +799,13 @@ func TestE2E_AdvertisedExternalPolicyIsPassedThrough(t *testing.T) {
 	f.mustRun(nil, "show", id, "--json")
 	f.mustRun(nil, "update", other, "--claim", "--json")
 	// claim-next is the server's ONE atomic operation, not a client-side
-	// read-then-claim loop.
+	// read-then-claim loop. Only its own requests count: the MC handshake
+	// lacks issues.update.claim, so the claim of other above went to
+	// claimIssue by design.
+	readyClaimFrom := len(counter.snapshot())
 	f.mustRun(nil, "ready", "--claim", "--json")
 	var claimNexts, byID int
-	for _, p := range counter.snapshot() {
+	for _, p := range counter.snapshot()[readyClaimFrom:] {
 		switch {
 		case p == "POST /v0/beads/issues:claimNext":
 			claimNexts++
@@ -691,9 +817,18 @@ func TestE2E_AdvertisedExternalPolicyIsPassedThrough(t *testing.T) {
 		t.Errorf("claimNext requests = %d, by-id claims = %d; want one atomic claim-next and no by-id claim: %v", claimNexts, byID, counter.snapshot())
 	}
 	f.mustRun(nil, "close", other, "--json")
-	for _, p := range counter.snapshot() {
+	// The close policy check is the client-side policy's last chance: it runs
+	// before the close request, so only the reads up to that request count
+	// here. The molecule auto-close is not a client read any more; it rides on
+	// the close request itself (auto_close_molecule) and the server performs
+	// it inside the close.
+	paths := counter.snapshot()
+	for _, p := range paths {
+		if strings.HasPrefix(p, "POST /v0/beads/issues:batchClose") {
+			break
+		}
 		if strings.HasPrefix(p, "GET /v0/beads/dependencies") {
-			t.Errorf("client-side policy ran against a server advertising policy.external_dependencies: %s in %v", p, counter.snapshot())
+			t.Errorf("client-side policy ran against a server advertising policy.external_dependencies: %s in %v", p, paths)
 			break
 		}
 	}

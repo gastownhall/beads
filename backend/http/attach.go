@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/gitignore"
 	"github.com/steveyegge/beads/internal/httpclient"
@@ -36,7 +37,8 @@ import (
 // as SaveTarget's own precondition. It DOES ensure both of this backend's
 // per-user filenames are covered by beadsDir's .gitignore
 // (gitignore.EnsurePatternIgnored): the sidecar, and
-// httpclient.LocalMetadataFileName, which the store writes on first use. That
+// httpclient.LocalMetadataFileName, which the store writes on first use, unless
+// the workspace sets gitignore.manage: false and so owns that file. That
 // is the same guarantee `bd connect` makes via doctor.EnsureGitignoreForBeadsDir
 // — but through a small, independent implementation here rather than
 // importing cmd/bd/doctor, whose package as a whole pulls in dolt and
@@ -49,7 +51,15 @@ import (
 // is the store's own), so a caller that used to hand-assemble the pair
 // (`bd connect`'s own connectCmd.RunE, test/embedder's linkage proof) can call
 // this instead and stay correct across a future change to either file's shape.
+//
+// Attach refuses a historical SQLite workspace with *LegacyWorkspaceError,
+// the refusal every open and `bd connect` give it, and writes nothing. It
+// checks before its metadata read, which migrates a legacy config.json.
 func Attach(beadsDir string, target Target) error {
+	// Before Load, which migrates a legacy config.json into metadata.json.
+	if err := configfile.CheckDiscoveredForOpen(beadsDir); err != nil {
+		return err
+	}
 	cfg, err := configfile.Load(beadsDir)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", configfile.ConfigFileName, err)
@@ -78,15 +88,20 @@ func Attach(beadsDir string, target Target) error {
 			target.PreviousBackend = cfg.GetBackend()
 		}
 	}
-	if err := SaveTarget(beadsDir, target); err != nil {
+	// The encoder itself: the workspace is checked above.
+	if err := httpclient.SaveTarget(beadsDir, target); err != nil {
 		return fmt.Errorf("writing %s: %w", httpclient.TargetFileName, err)
 	}
 	// Both of this backend's per-user files: the sidecar just written, and
 	// the local metadata file the store itself writes on first use, which
 	// never passes through here and so must be covered in advance.
-	for _, name := range []string{httpclient.TargetFileName, httpclient.LocalMetadataFileName} {
-		if err := gitignore.EnsurePatternIgnored(beadsDir, name); err != nil {
-			return fmt.Errorf("ensuring %s is gitignored: %w", name, err)
+	// A workspace that sets gitignore.manage: false owns its .gitignore, and
+	// covering these files is then its job.
+	if config.GitignoreManaged(beadsDir) {
+		for _, name := range []string{httpclient.TargetFileName, httpclient.LocalMetadataFileName} {
+			if err := gitignore.EnsurePatternIgnored(beadsDir, name); err != nil {
+				return fmt.Errorf("ensuring %s is gitignored: %w", name, err)
+			}
 		}
 	}
 	// Only the backend SELECTION changes here. cfg.Database/cfg.ProjectID (if
@@ -118,7 +133,14 @@ func Attach(beadsDir string, target Target) error {
 // already-attached workspace, or refusing to switch a workspace from a
 // different backend — those stay the command's own job; Connect's contract
 // is exactly "handshake, then attach".
+//
+// A workspace Attach would refuse as a historical SQLite workspace is refused
+// before the handshake, as `bd connect` refuses it, so Connect dials nothing
+// for it.
 func Connect(ctx context.Context, beadsDir string, target Target, opts Options) (*ServerSnapshot, error) {
+	if err := configfile.CheckDiscoveredForOpen(beadsDir); err != nil {
+		return nil, err
+	}
 	snapshot, err := Handshake(ctx, target, opts)
 	if err != nil {
 		return nil, err

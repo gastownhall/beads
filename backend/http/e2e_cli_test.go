@@ -228,9 +228,11 @@ func TestE2E_BDOverHTTP(t *testing.T) {
 	if got := firstJSONField(t, claim.stdout, "id"); got != depID {
 		t.Errorf("bd ready --claim claimed %q, want %s (%s is externally blocked): %s", got, depID, extID, claim.stdout)
 	}
-	// --claim-next refuses whole over http, before anything closes, and names
-	// the commands that do the same work. It is asked again once extID is
-	// closed, because a closed holder of an external ref changes nothing.
+	// --claim-next refuses whole against this server, before anything closes,
+	// and names the commands that do the same work: the server does not apply
+	// the external-dependency policy, so its in-transaction claim could take
+	// externally blocked work. It is asked again once extID is closed, because
+	// a closed holder of an external ref changes nothing.
 	refuseClaimNext := func(when string) {
 		t.Helper()
 		r := runBD(t, bin, workspace, nil, "close", depID, "--claim-next")
@@ -734,6 +736,15 @@ func startE2EServer(t *testing.T) string {
 // rather than silently replaced.
 func startE2EServerWithIdentity(t *testing.T, projectID, database string) string {
 	t.Helper()
+	addr, _ := startE2EServerWithStore(t, projectID, database)
+	return addr
+}
+
+// startE2EServerWithStore is startE2EServerWithIdentity that also hands back
+// the reference store the server serves, for a test that must plant or age
+// state no wire verb can reach (an aged lease row).
+func startE2EServerWithStore(t *testing.T, projectID, database string) (string, *embeddeddolt.EmbeddedDoltStore) {
+	t.Helper()
 	beadsDir := t.TempDir()
 	ctx := context.Background()
 	reference, err := embeddeddolt.Open(ctx, beadsDir, database, "main")
@@ -761,7 +772,7 @@ func startE2EServerWithIdentity(t *testing.T, projectID, database string) string
 			t.Error("the in-process server did not shut down")
 		}
 	})
-	return srv.Addr()
+	return srv.Addr(), reference
 }
 
 func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database string) httpapi.Config {
@@ -803,6 +814,10 @@ func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database str
 	fail("BatchGetter")
 	cfg.LeaseReclaimer, err = s.LeaseReclaimer()
 	fail("LeaseReclaimer")
+	cfg.Heartbeater, err = s.Heartbeater()
+	fail("Heartbeater")
+	cfg.BlockedLister, err = s.BlockedLister()
+	fail("BlockedLister")
 	cfg.Relations, err = s.IssueRelations()
 	fail("IssueRelations")
 	cfg.Commenter, err = s.Commenter()

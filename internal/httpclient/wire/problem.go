@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -160,6 +161,14 @@ type ProblemError struct {
 	BlockerID         *string
 	BlockerIsAncestor *bool
 
+	// Blockers carries the problem's `blockers` member, already projected onto
+	// the typed list a reconstructed *issueops.BlockedError holds. PRESENCE is
+	// the discriminator inside `not_claimable` — the local-blocker claim
+	// refusal carries it, the status's own not_claimable does not — the
+	// open_children precedent, so it is a pointer (an empty but present list
+	// still reads as present) and never a bare slice a zero value could fake.
+	Blockers *[]issueops.Blocker
+
 	// The compare-and-set guard's two sides, with `precondition_failed`. `param`
 	// says WHICH guard missed and these say what the request asked for and what
 	// the row was found holding, split BY TYPE rather than carried as one
@@ -240,6 +249,11 @@ type ProblemError struct {
 	Floor *int64
 	Head  *int64
 
+	// ClosedAt is the tombstone's closed_at, with `idempotency_expired`: when
+	// the bead a retaining sweep retired had closed. Carried onto the typed
+	// *issueops.IdempotencyExpiredError the code maps to.
+	ClosedAt *time.Time
+
 	// Err is the canonical sentinel this code maps to. It is what Unwrap
 	// returns, so errors.Is and errors.As reach it.
 	Err error
@@ -298,6 +312,11 @@ const ReasonProjectMismatch = "project_mismatch"
 // it rides the generic invalid_argument code, so reason is the only thing that
 // tells this refusal apart from an ordinary malformed argument.
 const ReasonWireRevisionUnsupported = "wire_revision_unsupported"
+
+// ReasonEphemeral is the Problem `reason` that qualifies a lease_not_held: the
+// id names a wisp, which is never leased. Spelled exactly as the server's
+// httpapi.ReasonEphemeral (held to it by the vocabulary test).
+const ReasonEphemeral = "ephemeral"
 
 // ErrWireRevisionUnsupported reports that bd serve refused this client's
 // declared Bd-Wire-Revision header as older than the revision it now
@@ -403,9 +422,11 @@ func mapProblem(t target, status int, header http.Header, body []byte, maxRetryA
 		IssueID:           stripControlRunesPtr(p.IssueId),
 		BlockerID:         stripControlRunesPtr(p.BlockerId),
 		BlockerIsAncestor: p.BlockerIsAncestor,
+		Blockers:          decodeBlockers(p.Blockers),
 		Since:             p.Since,
 		Floor:             p.Floor,
 		Head:              p.Head,
+		ClosedAt:          p.ClosedAt,
 		// The guard pair. All six are strings on the wire — the two versions
 		// are decimal revision tokens (types.RevisionToken) and are carried as
 		// the strings the server spelled, see the field comment — and all six
@@ -559,9 +580,20 @@ var codeSentinel = map[string]func(*ProblemError, target) error{
 	"unauthenticated":  func(*ProblemError, target) error { return ErrUnauthenticated },
 	"not_found":        func(*ProblemError, target) error { return issueops.ErrNotFound },
 	"already_exists":   func(*ProblemError, target) error { return issueops.ErrAlreadyExists },
-	"busy":             func(*ProblemError, target) error { return ErrBusy },
-	"db_unavailable":   func(*ProblemError, target) error { return ErrDBUnavailable },
-	"internal":         func(*ProblemError, target) error { return ErrServerFault },
+	// The typed refusal, rebuilt from the members the server sends: the id from
+	// the item (or the request target), and `closed_at` when present. A create
+	// whose request named the id gets it filled back in by the role, the way
+	// already_exists does (lifecycle.go).
+	"idempotency_expired": func(e *ProblemError, t target) error {
+		expired := &issueops.IdempotencyExpiredError{ID: refusedIssueID(e, t)}
+		if e.ClosedAt != nil {
+			expired.ClosedAt = e.ClosedAt.UTC()
+		}
+		return expired
+	},
+	"busy":           func(*ProblemError, target) error { return ErrBusy },
+	"db_unavailable": func(*ProblemError, target) error { return ErrDBUnavailable },
+	"internal":       func(*ProblemError, target) error { return ErrServerFault },
 
 	// The journal codes, on the table for the reason stated beside their
 	// sentinels: set-equality with the document, not with what this client
@@ -599,7 +631,20 @@ var codeSentinel = map[string]func(*ProblemError, target) error{
 	"already_claimed": func(e *ProblemError, t target) error {
 		return claimConflict(e, t, issueops.ErrAlreadyClaimed)
 	},
+	// Member PRESENCE is the discriminator here as on not_closable: the
+	// local-blocker refusal carries `blockers` and is rebuilt as the typed
+	// BlockedError wrapping ErrClaimBlocked — the same typed error the
+	// embedded store's claim returns, force hint and all — where the
+	// status's own not_claimable carries `issue_status` and stays the
+	// ClaimConflictError below.
 	"not_claimable": func(e *ProblemError, t target) error {
+		if e.Blockers != nil {
+			return &issueops.BlockedError{
+				IssueID:  refusedIssueID(e, t),
+				Blockers: *e.Blockers,
+				Err:      issueops.ErrClaimBlocked,
+			}
+		}
 		return claimConflict(e, t, issueops.ErrNotClaimable)
 	},
 
@@ -632,6 +677,31 @@ var codeSentinel = map[string]func(*ProblemError, target) error{
 	// them apart, so this maps to the STATUS sentinel — the wider of the two,
 	// and the one whose message does not assert a fact the wire never sent.
 	"not_releasable": func(*ProblemError, target) error { return issueops.ErrNotReleasable },
+
+	// lease_not_held is the HEARTBEAT's refusal: the actor holds no live claim
+	// (open, closed, released, reclaimed, moved off in_progress, or a wisp).
+	// httpclient's Heartbeater reaches it (heartbeater.go). The typed error is
+	// rebuilt whole from `issue_status` and `reason: ephemeral` (a wisp), and
+	// it wraps ErrLeaseNotHeld, which also matches ErrNotClaimable, in the
+	// native heartbeat's own words ("<id> status <status>", "<id> is
+	// ephemeral").
+	"lease_not_held": func(e *ProblemError, t target) error {
+		id := refusedIssueID(e, t)
+		status := deref(e.IssueStatus)
+		conflict := &issueops.LeaseConflictError{
+			IssueID:   id,
+			Status:    issueops.Status(status),
+			Ephemeral: e.Reason == ReasonEphemeral,
+			Err:       issueops.ErrLeaseNotHeld,
+		}
+		switch {
+		case conflict.Ephemeral:
+			conflict.Err = fmt.Errorf("%w: %s is ephemeral", issueops.ErrLeaseNotHeld, id)
+		case status != "":
+			conflict.Err = fmt.Errorf("%w: %s status %s", issueops.ErrLeaseNotHeld, id, status)
+		}
+		return conflict
+	},
 
 	// [Added: OSS publishes notes_overwrite_refused (internal/httpapi/problem.go
 	// CodeNotesOverwrite, status 409) for an update whose Patch.Notes would
@@ -729,6 +799,30 @@ func sentinelFor(e *ProblemError, t target) error {
 		// unreachable arm — it fails as a server fault rather than as success.
 		return ErrServerFault
 	}
+}
+
+// decodeBlockers projects the problem's `blockers` member onto the typed list
+// a reconstructed *issueops.BlockedError carries, so a caller reads the same
+// typed error off a served refusal that the embedded store returns locally.
+// The ids and types are server-controlled strings like every other member
+// here, so both are stripped at the decode boundary; the TYPE member is
+// optional on the wire (an external blocker reports none) and absence stays an
+// empty DependencyType, which is the typed form's own "not reported". Nil
+// stays nil: the member's PRESENCE is what tells the two not_claimable
+// refusals apart, so an absent one must not become an empty list.
+func decodeBlockers(wire *[]apigen.Blocker) *[]issueops.Blocker {
+	if wire == nil {
+		return nil
+	}
+	out := make([]issueops.Blocker, 0, len(*wire))
+	for _, blocker := range *wire {
+		typed := issueops.Blocker{ID: stripControlRunes(blocker.Id)}
+		if blocker.Type != nil {
+			typed.Type = types.DependencyType(stripControlRunes(*blocker.Type))
+		}
+		out = append(out, typed)
+	}
+	return &out
 }
 
 // claimConflict rebuilds *issueops.ClaimConflictError from the two extension
