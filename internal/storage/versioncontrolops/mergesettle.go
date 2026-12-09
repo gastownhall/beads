@@ -444,9 +444,15 @@ var doltCommitHashRE = regexp.MustCompile(`^[0-9a-v]{32}$`)
 // unstaged diff-vs-HEAD table while a merge is open is merge output, never
 // pre-existing pending work — and that pending work stays pending in tables
 // the merge did not change (server mode deliberately leaves some config
-// uncommitted, GH#2455). DOLT_ADD without --force applies dolt_ignore
-// patterns, so ignored tables (wisps, ...) that dolt_status hides cannot
-// sneak in.
+// uncommitted, GH#2455). The staging DOLT_ADD needs --force: a plain
+// DOLT_ADD silently skips every ignore-matched name even when HEAD tracks
+// it, so the conclusion would record HEAD's copy of a table the merge
+// source dropped and this clone's next push would re-track it on the
+// remote (GH#8689). Never-tracked ignored tables (wisps, wisp_*,
+// local_metadata, __temp__*) still cannot sneak in: dolt_status hides
+// unstaged new tables that match an ignore pattern, so the join never
+// returns them, and -f on a name that matches no pattern stages exactly
+// what a plain add stages.
 func stageMergeResult(ctx context.Context, db DBConn) error {
 	var sourceCommit sql.NullString
 	if err := db.QueryRowContext(ctx,
@@ -487,7 +493,7 @@ func stageMergeResult(ctx context.Context, db DBConn) error {
 		return fmt.Errorf("list merged-but-unstaged tables: %w", err)
 	}
 	for _, table := range tables {
-		if err := schema.DrainCall(ctx, db, "CALL DOLT_ADD(?)", table); err != nil {
+		if err := schema.DrainCall(ctx, db, "CALL DOLT_ADD('-f', ?)", table); err != nil {
 			return fmt.Errorf("stage merged %s: %w", table, err)
 		}
 	}

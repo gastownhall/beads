@@ -459,6 +459,25 @@ which also covers server mode. The clone's own commit history and `events`
 rows stay in the moved-aside directory; keep it until you have checked the
 result.
 
+### A pull undid the untrack (GH#8689)
+
+**Symptom:** a clone untracked its `dolt_ignore`'d tables (the recipe above:
+drop, `dolt_add('-f', …)`, commit) and pushed, but the tables reappear on
+the remote days later. Each `auto-resolve merge conflicts: …` commit on a
+clone that pulled a conflict while still tracking them re-added every
+dropped table, and that clone's next push published them again.
+
+**What it means:** bd releases with the bug commit the merge's result with a
+plain `dolt_add`, which silently skips any table matching a `dolt_ignore`
+pattern even when HEAD tracks it. Fixed releases stage the merged result
+with `--force` and keep the drop.
+
+**Recovery:** apply the untrack once more on one clone that still tracks
+the tables (drop, `dolt_add('-f', …)`, commit) and push it. Clones running
+a fixed release keep the drop through every later pull; a clone still on an
+older release re-adds the tables at its next conflicted pull, so upgrade it
+before it pulls.
+
 ## Credentials in a remote URL and merge commits
 
 A remote URL can carry credentials, for example

@@ -686,3 +686,151 @@ func TestEmbeddedMergeAndSettleCommitsPeerTableChanges(t *testing.T) {
 		})
 	}
 }
+
+// gh8689Tables are the dolt_ignore'd tables the reporter of GH#8689 still
+// tracked (the state older releases left behind, #4356): a peer's untrack of
+// them must survive every conclusion path of a conflicted pull, or this
+// clone's next push puts them back on the shared remote. The report's own
+// names (leases, bd_events_journal, bd_events_seq) all exist in a fresh
+// store — leases as a synced table, the events tables untracked by ignored
+// migration 0022 — so the repro stands in scratch names with the exact
+// tracked-and-ignored shape the legacy state had.
+var gh8689Tables = []string{"repro_leases", "repro_bd_events_journal", "repro_bd_events_seq"}
+
+// seedIgnoredTrackedTables creates tables, stages each with DOLT_ADD('-f', …)
+// — a plain add of an ignore-matched name is a silent no-op, which is the
+// whole premise of GH#8689 — and commits them tracked at HEAD, then commits
+// dolt_ignore patterns matching them. Each table ends with the one row
+// (id=1, v='a'). The caller is left on its starting branch with a clean
+// working set.
+func seedIgnoredTrackedTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf(
+			"CREATE TABLE %s (id INT PRIMARY KEY, v VARCHAR(64))", table)); err != nil {
+			t.Fatalf("create %s: %v", table, err)
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s VALUES (1, 'a')", table)); err != nil {
+			t.Fatalf("seed %s row: %v", table, err)
+		}
+		if _, err := conn.ExecContext(ctx, "CALL DOLT_ADD('-f', ?)", table); err != nil {
+			t.Fatalf("force-stage %s: %v", table, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "CALL DOLT_COMMIT('-m', 'seed ignored-but-tracked tables')"); err != nil {
+		t.Fatalf("commit tracked ignored tables: %v", err)
+	}
+	for _, table := range tables {
+		if _, err := conn.ExecContext(ctx, "INSERT INTO dolt_ignore VALUES (?, true)", table); err != nil {
+			t.Fatalf("ignore %s: %v", table, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "CALL DOLT_COMMIT('-Am', 'ignore the tracked tables')"); err != nil {
+		t.Fatalf("commit ignore patterns: %v", err)
+	}
+	if tracked := headTrackedTables(t, ctx, conn, tables...); len(tracked) != len(tables) {
+		t.Fatalf("setup: HEAD tracks %v of %v after the seed commits", tracked, tables)
+	}
+}
+
+// untrackIgnoredTables drops tables on the checked-out branch and commits the
+// drop with a forced stage — the reporter's remedy (GH#8689 step 1), and what
+// a peer clone does before this clone's pull must carry the drop.
+func untrackIgnoredTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s", table)); err != nil {
+			t.Fatalf("drop %s: %v", table, err)
+		}
+		if _, err := conn.ExecContext(ctx, "CALL DOLT_ADD('-f', ?)", table); err != nil {
+			t.Fatalf("force-stage the %s drop: %v", table, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "CALL DOLT_COMMIT('-m', 'untrack ignored tables')"); err != nil {
+		t.Fatalf("commit the untrack: %v", err)
+	}
+}
+
+// headTrackedTables returns the subset of tables tracked at HEAD. SHOW TABLES
+// takes no bind argument for its LIKE pattern, and the names are the
+// constants above.
+func headTrackedTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) []string {
+	t.Helper()
+	var tracked []string
+	for _, table := range tables {
+		rows, err := conn.QueryContext(ctx, fmt.Sprintf("SHOW TABLES AS OF 'HEAD' LIKE '%s'", table))
+		if err != nil {
+			t.Fatalf("list HEAD tables like %s: %v", table, err)
+		}
+		if rows.Next() {
+			tracked = append(tracked, table)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatalf("read HEAD tables like %s: %v", table, err)
+		}
+	}
+	return tracked
+}
+
+// TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables (GH#8689): a
+// peer's untrack of dolt_ignore'd tables reaches a clone that still tracks
+// them beside an auto-resolvable conflict, the reporter's exact shape. The
+// conflict routes the pull through CommitResolvedConflicts, whose
+// stageMergeResult staged its selection with a plain DOLT_ADD: a silent
+// no-op on an ignore-matched name, so the auto-resolve merge commit kept
+// HEAD's copy of every dropped table and this clone's next push re-tracked
+// them on the remote. The conclusion must carry the drop: HEAD tracks none
+// of the three tables, issue X carries both sides' edits, and nothing is
+// left uncommitted.
+func TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables(t *testing.T) {
+	te := newTestEnv(t, "iguntrack")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	exec := func(q string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) VALUES ('igu-1', 'X', '', '', '', '', 'open', 2, 'task')")
+	exec("CALL DOLT_COMMIT('-Am', 'seed issue')")
+	seedIgnoredTrackedTables(t, ctx, conn, gh8689Tables...)
+	exec("CALL DOLT_BRANCH('igupeer', 'HEAD')")
+	// main (clone B) edits one field of X with the later updated_at.
+	exec("UPDATE issues SET priority = 3, updated_at = '2026-01-02 00:00:00' WHERE id = 'igu-1'")
+	exec("CALL DOLT_COMMIT('-Am', 'main raises priority')")
+	exec("CALL DOLT_CHECKOUT('igupeer')")
+	// The peer (clone A) edits a different field of X with the earlier
+	// updated_at and untracks the ignored tables.
+	exec("UPDATE issues SET design = 'peer design', updated_at = '2026-01-01 00:00:00' WHERE id = 'igu-1'")
+	exec("CALL DOLT_ADD('issues')")
+	untrackIgnoredTables(t, ctx, conn, gh8689Tables...)
+	exec("CALL DOLT_CHECKOUT('main')")
+
+	if err := versioncontrolops.MergeAndSettle(ctx, conn, "igupeer"); err != nil {
+		t.Fatalf("MergeAndSettle: %v", err)
+	}
+
+	var msg string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT message FROM dolt_log ORDER BY date DESC LIMIT 1").Scan(&msg); err != nil {
+		t.Fatalf("read HEAD message: %v", err)
+	}
+	if !strings.HasPrefix(msg, "auto-resolve merge conflicts") {
+		t.Fatalf("HEAD message = %q, want the auto-resolve conclusion: the conflicted path did not run", msg)
+	}
+	if tracked := headTrackedTables(t, ctx, conn, gh8689Tables...); len(tracked) != 0 {
+		t.Errorf("auto-resolve merge commit still tracks %v, which the merged-in side untracked: this clone's next push re-tracks them on the remote (GH#8689)", tracked)
+	}
+	var priority int
+	var design string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT priority, design FROM issues AS OF 'HEAD' WHERE id = 'igu-1'").Scan(&priority, &design); err != nil {
+		t.Fatalf("read merged issue: %v", err)
+	}
+	if priority != 3 || design != "peer design" {
+		t.Errorf("merged issue = (priority %d, design %q), want (3, %q): the field-level merge lost a side's edit", priority, design, "peer design")
+	}
+	assertMergeConcluded(t, ctx, conn)
+}
