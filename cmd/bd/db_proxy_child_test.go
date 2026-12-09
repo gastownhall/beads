@@ -1,8 +1,10 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/configfile"
@@ -12,6 +14,34 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestNewDatabaseServer_BackendLocalServerInstallsReadyLineFallback pins the
+// managed-local backend's wiring: the DoltServer carries the managed
+// ready-line fallback policy, which allows the config Beads generates at
+// warning and declines the same config after a hand edit.
+func TestNewDatabaseServer_BackendLocalServerInstallsReadyLineFallback(t *testing.T) {
+	withListenerOwnershipProvable(t, true)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	cfgPath := filepath.Join(dir, "config.yaml")
+	body, err := renderProxiedServerConfig(40001)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfgPath, body, 0o600))
+
+	srv, err := newDatabaseServer(proxy.BackendLocalServer, root, cfgPath, filepath.Join(dir, "server.log"), os.Args[0], "", configfile.ExternalDoltConfig{})
+	require.NoError(t, err)
+	s, ok := srv.(*server.DoltServer)
+	require.True(t, ok, "expected *server.DoltServer, got %T", srv)
+	policy := s.ReadyLineFallback()
+	require.NotNil(t, policy, "newDatabaseServer must install the ready-line fallback policy")
+	require.NoError(t, policy(cfgPath), "a freshly generated warning-level config is allowed")
+
+	hand := strings.Replace(string(body), "log_level: warning", "log_level: debug", 1)
+	require.NotEqual(t, string(body), hand)
+	require.NoError(t, os.WriteFile(cfgPath, []byte(hand), 0o600))
+	require.Error(t, policy(cfgPath), "a hand edit must decline the fallback")
+}
 
 func TestNewDatabaseServer_BackendExternal(t *testing.T) {
 	t.Run("valid tcp config builds an ExternalDoltServer", func(t *testing.T) {

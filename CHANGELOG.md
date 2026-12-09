@@ -1622,6 +1622,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A managed proxied server whose listener owner cannot be determined no
+  longer accepts a bare dial as ready.** On a host where the process holding
+  a listener cannot be identified (no `lsof` or `ps` on `PATH`, a foreign
+  `/proc`, a host that lists no sockets), the generated `log_level: warning`
+  hid dolt's ready line, so whatever answered on the configured port counted
+  as the server's own listener. The proxy child now relaunches the dolt
+  sql-server once at `log_level: info` (through its runtime config; the
+  generated config is never modified), so dolt's ready line proves the port
+  is its own or its port-in-use exit moves the server to a free port as
+  before. The chain reported in #8705 — one workspace's proxy handed another
+  workspace's idle server port, ending in a foreign empty database — has
+  been fixed since v1.4.0-rc.1 by the BDPROXY1 data-port handshake (#7885)
+  and listener-ownership proof (#7184, #8037); 1.3.x reporters should
+  upgrade. (#8705)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
