@@ -1731,6 +1731,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **`bd update --set-metadata` no longer corrupts SHA-shaped values that also
+  spell as JSON exponent numbers.** A metadata value like `7432e70` — hex
+  characters with an `e` in the middle — scanned as a float and passed `bd`'s
+  valid-JSON check, so it was stored as the bare number `7432e70`. Reading the
+  blob back ran it through a float64 round-trip and expanded it to
+  `7432000...0`, silently rewriting the identifier. `MetadataEditValue` (and
+  every path that funnels through it: `--set-metadata` on the embedded and
+  proxied CLI, and the update executor) now keeps such tokens — at least 7 hex
+  characters carrying an `e`/`E` exponent marker — as JSON strings. Pure-numeric
+  spellings (`9621778`), short exponents (`1e3`) and decimals (`0.50`) keep the
+  shipped v1.2.2 number typing unchanged. Values that are not hex-shaped at all
+  (for example `7432e70abcd`) were already stored as strings. The opt-in
+  `validation.metadata` config guard remains available for stores that want a
+  hard type contract per key.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a

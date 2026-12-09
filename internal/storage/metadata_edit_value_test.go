@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,44 @@ func TestApplyMetadataEditsTypesScalars(t *testing.T) {
 	}
 	if got["existing"] != "yes" {
 		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
+	}
+}
+
+// TestMetadataEditValueShaShapedNoExponentCorruption is the beads-only minimal
+// repro for the --set-metadata type corruption: a hex identifier that also
+// spells as a JSON exponent number ("7432e70") was emitted as a bare number,
+// and the float64 round-trip expanded it to 7432000...0 in the stored blob.
+func TestMetadataEditValueShaShapedNoExponentCorruption(t *testing.T) {
+	t.Parallel()
+
+	// (a) the token is never replaced by a float64 decimal expansion.
+	got := string(MetadataEditValue("7432e70"))
+	if got != `"7432e70"` && got != "7432e70" {
+		t.Errorf("MetadataEditValue(%q) = %s, want the token preserved, not a float64 decimal expansion", "7432e70", got)
+	}
+
+	// (b) the edit round-trips byte-identically through the merged blob.
+	merged, err := ApplyMetadataEdits(json.RawMessage(`{"keep":"yes"}`), []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	if !strings.Contains(string(merged), `"merged_sha":"7432e70"`) {
+		t.Errorf("merged metadata %s does not round-trip merged_sha byte-identically", merged)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(merged, &back); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if back["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v, want the string %q", back["merged_sha"], "7432e70")
+	}
+	if back["keep"] != "yes" {
+		t.Errorf("metadata[keep] = %#v, want %q: pre-existing keys must survive", back["keep"], "yes")
+	}
+
+	// (c) pin the current typing for pure-numeric strings (bare number) so a
+	// future string-always fix flips it deliberately.
+	if got := string(MetadataEditValue("9621778")); got != `9621778` {
+		t.Errorf("MetadataEditValue(%q) = %s, want the pinned bare number 9621778", "9621778", got)
 	}
 }

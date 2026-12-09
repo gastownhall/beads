@@ -317,6 +317,11 @@ func ApplyMetadataEdits(existing json.RawMessage, setFlags, unsetFlags []string)
 // are booleans, anything that scans as a float AND is valid JSON on its own is
 // emitted as that literal (so 5 -> 5, 1e3 -> 1e3, while 05, +5 and NaN stay
 // strings because they are not valid JSON), and everything else is a string.
+// The exception is a git-SHA-shaped token: at least 7 hex characters carrying
+// an e/E exponent marker (e.g. 7432e70) also spells as a valid JSON number, but
+// the float64 round-trip through the stored blob corrupts it (7432e70 ->
+// 7432000...0), so such tokens stay strings. Pure-numeric spellings (9621778)
+// and short exponents (1e3) keep their number typing.
 //
 // This is the shipped v1.2.2 CLI contract (v1.2.2's cmd/bd/update.go toJSONValue,
 // copied body-for-body so the parity claim stays checkable). GH#4146 asked for
@@ -335,10 +340,27 @@ func MetadataEditValue(s string) json.RawMessage {
 	// Numbers (integer or float), but only when the spelling is also valid JSON
 	// on its own — that rejects NaN, Inf, "+5" and leading-zero forms.
 	if _, err := fmt.Sscanf(s, "%f", new(float64)); err == nil {
-		if json.Valid([]byte(s)) {
+		if json.Valid([]byte(s)) && !hexShaExponentSpelling(s) {
 			return json.RawMessage(s)
 		}
 	}
 	b, _ := json.Marshal(s)
 	return json.RawMessage(b)
+}
+
+// hexShaExponentSpelling reports whether s is a hex-only token of at least 7
+// characters containing an e/E exponent marker — the shape of a git SHA that
+// collides with JSON exponent-number syntax ("7432e70"). Short spellings like
+// "1e3" and pure digits like "9621778" keep their number typing.
+func hexShaExponentSpelling(s string) bool {
+	if len(s) < 7 || (!strings.Contains(s, "e") && !strings.Contains(s, "E")) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
