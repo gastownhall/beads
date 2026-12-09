@@ -37,3 +37,10 @@ func provenanceResolveFailure(arg string, err error) error {
 	}
 	return HandleErrorRespectJSON("resolving %s: %v", arg, err)
 }
+
+func provenanceEventsProxiedServer(ctx context.Context, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	if uowProvider == nil {
+		return nil, errProvenanceNoProvider
+	}
+	return uow.GetProvenanceEvents(ctx, uowProvider, issueID, kindFilter)
+}

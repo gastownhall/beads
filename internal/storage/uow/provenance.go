@@ -37,3 +37,11 @@ func RecordProvenanceEvent(ctx context.Context, p UnitOfWorkProvider, ev types.P
 	}
 	return r.id, r.inserted, nil
 }
+
+// GetProvenanceEvents reads an issue's provenance events (a non-empty
+// kindFilter keeps one kind), ordered as the DoltStore orders them.
+func GetProvenanceEvents(ctx context.Context, p UnitOfWorkProvider, issueID, kindFilter string) ([]types.ProvenanceEvent, error) {
+	return RunTxRead(ctx, p, func(ctx context.Context, uw UnitOfWork) ([]types.ProvenanceEvent, error) {
+		return uw.ProvenanceUseCase().Events(ctx, issueID, kindFilter)
+	})
+}

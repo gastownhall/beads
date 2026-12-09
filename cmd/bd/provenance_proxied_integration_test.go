@@ -162,4 +162,68 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("provenance rows after a repeat = %d, want 1", n)
 		}
 	})
+	// AC-3: log lists an issue's events by occurred_at (a ref-bound event
+	// with none sorts last), in the direct route's text and JSON shapes, and
+	// --kind keeps only that kind.
+	t.Run("log_lists_in_order_and_filters_by_kind", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pvl")
+		issue := bdProxiedCreate(t, bd, p.dir, "Provenance log", "--type", "task")
+		for _, args := range [][]string{
+			provRecordArgs(issue.ID),
+			{"provenance", "record", "--issue", issue.ID, "--kind", "claim", "--source", "orchestrator",
+				"--actor", "agent-7", "--at", "2026-06-19T12:00:00Z"},
+			{"provenance", "record", "--issue", issue.ID, "--kind", "cut", "--source", "orchestrator",
+				"--at", "2026-06-19T10:00:00Z"},
+		} {
+			if out, err := bdProxiedRun(t, bd, p.dir, args...); err != nil {
+				t.Fatalf("bd %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "provenance", "log", bareHash(issue.ID))
+		if err != nil {
+			t.Fatalf("bd provenance log: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		want := []string{
+			"2026-06-19T10:00:00Z  cut       " + issue.ID + "  (orchestrator)",
+			"2026-06-19T12:00:00Z  claim     " + issue.ID + "  by agent-7  (orchestrator)",
+			"—  commit    " + issue.ID + "  git-sha:" + provTestSHA + "  (git-hook)",
+		}
+		if got := strings.Split(strings.TrimRight(stdout, "\n"), "\n"); !slices.Equal(got, want) {
+			t.Errorf("log =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+
+		out, err := bdProxiedRun(t, bd, p.dir, "provenance", "log", issue.ID, "--json")
+		if err != nil {
+			t.Fatalf("bd provenance log --json: %v\n%s", err, out)
+		}
+		var events []types.ProvenanceEvent
+		if err := json.Unmarshal(out, &events); err != nil {
+			t.Fatalf("log --json is not an event list: %v\n%s", err, out)
+		}
+		var kinds []types.ProvKind
+		for _, ev := range events {
+			kinds = append(kinds, ev.Kind)
+		}
+		if want := []types.ProvKind{types.ProvCut, types.ProvClaim, types.ProvCommit}; !slices.Equal(kinds, want) {
+			t.Errorf("log --json kinds = %v, want %v", kinds, want)
+		}
+		if len(events) == 3 && (events[2].ID != provCommitID(issue.ID) || events[2].OccurredAt != nil ||
+			events[1].Actor == nil || *events[1].Actor != "agent-7") {
+			t.Errorf("log --json events = %+v", events)
+		}
+
+		out, err = bdProxiedRun(t, bd, p.dir, "provenance", "log", issue.ID, "--kind", "claim", "--json")
+		if err != nil {
+			t.Fatalf("bd provenance log --kind claim: %v\n%s", err, out)
+		}
+		events = nil
+		if err := json.Unmarshal(out, &events); err != nil {
+			t.Fatalf("log --kind --json is not an event list: %v\n%s", err, out)
+		}
+		if len(events) != 1 || events[0].Kind != types.ProvClaim {
+			t.Errorf("log --kind claim = %+v, want the one claim", events)
+		}
+	})
 }
