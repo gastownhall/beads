@@ -315,6 +315,7 @@ func TestToJSONValue(t *testing.T) {
 		{"hello world", `"hello world"`},
 		{"0", `0`},
 		{"-1", `-1`},
+		{"7432e70", `"7432e70"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
