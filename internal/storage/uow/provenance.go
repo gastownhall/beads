@@ -45,3 +45,11 @@ func GetProvenanceEvents(ctx context.Context, p UnitOfWorkProvider, issueID, kin
 		return uw.ProvenanceUseCase().Events(ctx, issueID, kindFilter)
 	})
 }
+
+// GetProvenanceByRef reads every provenance event bound to the opaque ref,
+// ordered as the DoltStore orders them.
+func GetProvenanceByRef(ctx context.Context, p UnitOfWorkProvider, ref string) ([]types.ProvenanceEvent, error) {
+	return RunTxRead(ctx, p, func(ctx context.Context, uw UnitOfWork) ([]types.ProvenanceEvent, error) {
+		return uw.ProvenanceUseCase().ByRef(ctx, ref)
+	})
+}

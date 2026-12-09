@@ -226,4 +226,60 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("log --kind claim = %+v, want the one claim", events)
 		}
 	})
+	// AC-4: by-ref lists the events bound to a ref across issues, and an
+	// unknown ref is the empty list, never a panic.
+	t.Run("by_ref_lists_bound_events", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pvb")
+		first := bdProxiedCreate(t, bd, p.dir, "Provenance by-ref one", "--type", "task")
+		second := bdProxiedCreate(t, bd, p.dir, "Provenance by-ref two", "--type", "task")
+		for _, id := range []string{first.ID, second.ID} {
+			if out, err := bdProxiedRun(t, bd, p.dir, provRecordArgs(id)...); err != nil {
+				t.Fatalf("record on %s: %v\n%s", id, err, out)
+			}
+		}
+
+		out, err := bdProxiedRun(t, bd, p.dir, "provenance", "by-ref", provTestSHA, "--json")
+		if err != nil {
+			t.Fatalf("bd provenance by-ref --json: %v\n%s", err, out)
+		}
+		var events []types.ProvenanceEvent
+		if err := json.Unmarshal(out, &events); err != nil {
+			t.Fatalf("by-ref --json is not an event list: %v\n%s", err, out)
+		}
+		var ids []string
+		for _, ev := range events {
+			ids = append(ids, ev.IssueID)
+		}
+		slices.Sort(ids)
+		wantIDs := []string{first.ID, second.ID}
+		slices.Sort(wantIDs)
+		if !slices.Equal(ids, wantIDs) {
+			t.Errorf("by-ref issues = %v, want %v", ids, wantIDs)
+		}
+
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "provenance", "by-ref", provTestSHA)
+		if err != nil {
+			t.Fatalf("bd provenance by-ref: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if n := strings.Count(stdout, "git-sha:"+provTestSHA); n != 2 {
+			t.Errorf("by-ref text lists %d events, want 2:\n%s", n, stdout)
+		}
+
+		const unknown = "https://example.invalid/pr/404"
+		out, err = bdProxiedRun(t, bd, p.dir, "provenance", "by-ref", unknown, "--json")
+		if err != nil {
+			t.Fatalf("by-ref of an unknown ref --json: %v\n%s", err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != "[]" {
+			t.Errorf("by-ref of an unknown ref --json = %q, want []", got)
+		}
+		stdout, stderr, err = bdProxiedRunBuffers(t, bd, p.dir, "provenance", "by-ref", unknown)
+		if err != nil {
+			t.Fatalf("by-ref of an unknown ref: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if strings.TrimSpace(stdout) != "No provenance events" {
+			t.Errorf("by-ref of an unknown ref = %q, want \"No provenance events\"", stdout)
+		}
+	})
 }

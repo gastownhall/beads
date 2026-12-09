@@ -43,6 +43,7 @@ func TestProvenanceProxiedServerRoutesReachTheProvider(t *testing.T) {
 			return provenanceRecordCmd.RunE(provenanceRecordCmd, nil)
 		}},
 		{"log", func() error { return provenanceLogCmd.RunE(provenanceLogCmd, []string{"bd-abc"}) }},
+		{"by-ref", func() error { return provenanceByRefCmd.RunE(provenanceByRefCmd, []string{"gh:1"}) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
