@@ -135,6 +135,7 @@ func (u *engineUOW) LabelUseCase() domain.LabelUseCase                 { return 
 func (u *engineUOW) CommentUseCase() domain.CommentUseCase             { return nil }
 func (u *engineUOW) RawSQLUseCase() domain.RawSQLUseCase               { return nil }
 func (u *engineUOW) EventsJournalUseCase() domain.EventsJournalUseCase { return nil }
+func (u *engineUOW) ProvenanceUseCase() domain.ProvenanceUseCase { return nil }
 
 type engineUOWProvider struct{ state *engineUOWState }
 

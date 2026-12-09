@@ -55,65 +55,25 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 		CheckReadonly("provenance record")
 		ctx := rootCtx
 
+		if usesProxiedServer() {
+			return runProvenanceRecordProxiedServer(ctx)
+		}
+
 		issueID, err := utils.ResolvePartialID(ctx, store, provIssue)
 		if err != nil {
 			return HandleErrorRespectJSON("resolving %s: %v", provIssue, err)
 		}
 
-		ev := types.ProvenanceEvent{
-			IssueID: issueID,
-			Kind:    types.ProvKind(provKind),
-			Source:  provSource,
-		}
-		if provActor != "" {
-			ev.Actor = &provActor
-		}
-		if provRef != "" {
-			ev.Ref = &provRef
-		}
-		if provRefKind != "" {
-			ev.RefKind = &provRefKind
-		}
-		if provPayload != "" {
-			ev.Payload = &provPayload
-		}
-		if provAt != "" {
-			at, err := time.Parse(time.RFC3339, provAt)
-			if err != nil {
-				return HandleErrorRespectJSON("--at must be an RFC3339 timestamp (e.g. 2026-06-19T12:00:00Z): %v", err)
-			}
-			atUTC := at.UTC()
-			ev.OccurredAt = &atUTC
-		}
-
-		// Fail early with the same structural rules the store enforces, so the CLI
-		// gives friendly feedback before opening a transaction.
-		if err := issueops.ValidateProvenanceEvent(ev); err != nil {
-			return HandleErrorRespectJSON("%v", err)
+		ev, err := provenanceEventFromFlags(issueID)
+		if err != nil {
+			return err
 		}
 
 		id, inserted, err := store.RecordProvenanceEvent(ctx, ev)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		if inserted {
-			commandDidWrite.Store(true)
-		}
-
-		if jsonOutput {
-			return outputJSON(map[string]interface{}{
-				"id":       id,
-				"inserted": inserted,
-				"issue_id": issueID,
-				"kind":     provKind,
-			})
-		}
-		if inserted {
-			fmt.Printf("%s Recorded %s provenance %s on %s\n", ui.RenderPass("✓"), provKind, id, issueID)
-		} else {
-			fmt.Printf("%s Provenance %s already recorded (id %s)\n", ui.RenderAccent("•"), provKind, id)
-		}
-		return nil
+		return printProvenanceRecordResult(id, inserted, issueID)
 	},
 }
 
@@ -151,6 +111,71 @@ var provenanceByRefCmd = &cobra.Command{
 		}
 		return outputProvenanceEvents(events)
 	},
+}
+
+// provenanceEventFromFlags builds the record event from the flag package
+// vars and fails early with the same structural rules the store enforces,
+// before any transaction opens. It serves the direct route and the
+// proxied-server route both, which is why the issue id arrives as a
+// parameter rather than being resolved here.
+func provenanceEventFromFlags(issueID string) (types.ProvenanceEvent, error) {
+	ev := types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvKind(provKind),
+		Source:  provSource,
+	}
+	if provActor != "" {
+		ev.Actor = &provActor
+	}
+	if provRef != "" {
+		ev.Ref = &provRef
+	}
+	if provRefKind != "" {
+		ev.RefKind = &provRefKind
+	}
+	if provPayload != "" {
+		ev.Payload = &provPayload
+	}
+	if provAt != "" {
+		at, err := time.Parse(time.RFC3339, provAt)
+		if err != nil {
+			return types.ProvenanceEvent{}, HandleErrorRespectJSON("--at must be an RFC3339 timestamp (e.g. 2026-06-19T12:00:00Z): %v", err)
+		}
+		atUTC := at.UTC()
+		ev.OccurredAt = &atUTC
+	}
+
+	// Fail early with the same structural rules the store enforces, so the CLI
+	// gives friendly feedback before opening a transaction.
+	if err := issueops.ValidateProvenanceEvent(ev); err != nil {
+		return types.ProvenanceEvent{}, HandleErrorRespectJSON("%v", err)
+	}
+	return ev, nil
+}
+
+// printProvenanceRecordResult prints what a record run did: the ✓ line
+// for an insert or the • no-op line for a duplicate — or, under --json,
+// the same map either route's agent callers read. It is the tail the direct
+// route and the proxied-server route share.
+func printProvenanceRecordResult(id string, inserted bool, issueID string) error {
+	if inserted {
+		commandDidWrite.Store(true)
+	}
+
+	if jsonOutput {
+		return outputJSON(map[string]interface{}{
+			"id":       id,
+			"inserted": inserted,
+			"issue_id": issueID,
+			"kind":     provKind,
+		})
+	}
+	if inserted {
+		fmt.Printf("%s Recorded %s provenance %s on %s\n", ui.RenderPass("✓"), provKind, id, issueID)
+	} else {
+		fmt.Printf("%s Provenance %s already recorded (id %s)\n", ui.RenderAccent("•"), provKind, id)
+	}
+	return nil
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {

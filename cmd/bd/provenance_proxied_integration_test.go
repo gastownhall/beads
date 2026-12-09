@@ -1,0 +1,204 @@
+//go:build cgo
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/types"
+)
+
+// TestProxiedServerProvenance covers the port of `bd provenance record`,
+// `log` and `by-ref` to proxied-server mode (GH#8694): before it, `record`
+// and `log` died during issue-ID resolution with the opaque
+// "cannot resolve issue ID ...: storage is nil" (id_parser.go) because
+// provenance.go had no usesProxiedServer() branch — the same direct-store
+// seam #5361 closed for relate/human — and `by-ref` called its read on the
+// same nil store. Record mints the same `bd: provenance <kind> <issue-id>`
+// Dolt commit the direct route's store mints, and a duplicate insert
+// commits nothing.
+func TestProxiedServerProvenance(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+
+	// countProvEventRows counts the provenance_events rows for one event id.
+	countProvEventRows := func(t *testing.T, db *sql.DB, id string) int {
+		t.Helper()
+		var n int
+		err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM provenance_events WHERE id = ?", id).Scan(&n)
+		if err != nil {
+			t.Fatalf("count provenance_events rows for %s: %v", id, err)
+		}
+		return n
+	}
+
+	// bdProxiedProvenance runs a provenance verb in a proxied-server project
+	// and fails the test unless it exited 0; it returns stdout.
+	bdProxiedProvenance := func(t *testing.T, dir string, args ...string) string {
+		t.Helper()
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, dir, args...)
+		if err != nil {
+			t.Fatalf("bd %s failed in proxied mode: %v\nstdout:\n%s\nstderr:\n%s",
+				strings.Join(args, " "), err, stdout, stderr)
+		}
+		return stdout
+	}
+
+	// bdProxiedProvenanceFail is bdProxiedProvenance for a verb that must
+	// exit non-zero; it returns stdout and stderr combined, the surface the
+	// wording assertions read.
+	bdProxiedProvenanceFail := func(t *testing.T, dir string, args ...string) string {
+		t.Helper()
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, dir, args...)
+		if err == nil {
+			t.Fatalf("bd %s should have failed in proxied mode; got:\nstdout:\n%s\nstderr:\n%s",
+				strings.Join(args, " "), stdout, stderr)
+		}
+		return stdout + stderr
+	}
+
+	t.Run("record_then_log_roundtrip", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv1")
+		issue := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+		// The report's baseline: `bd show` resolved this id fine while the
+		// provenance verbs died on the nil store.
+		bdProxiedShow(t, bd, p.dir, issue.ID)
+
+		// AC-1: a ref-less claim keyed by --at records, and the JSON names
+		// the deterministic id the store minted.
+		out := bdProxiedProvenance(t, p.dir,
+			"provenance", "record", "--issue", issue.ID, "--kind", "claim",
+			"--source", "repro", "--at", "2026-01-01T00:00:00Z", "--json")
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(out), &rec); err != nil {
+			t.Fatalf("parse record JSON: %v\n%s", err, out)
+		}
+		if rec["inserted"] != true {
+			t.Errorf("record: expected inserted=true, got %v\n%s", rec["inserted"], out)
+		}
+		if rec["issue_id"] != issue.ID {
+			t.Errorf("record: expected issue_id=%s, got %v", issue.ID, rec["issue_id"])
+		}
+		if rec["kind"] != "claim" {
+			t.Errorf("record: expected kind=claim, got %v", rec["kind"])
+		}
+		at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		wantID := issueops.ProvenanceEventID(types.ProvenanceEvent{
+			IssueID: issue.ID, Kind: types.ProvClaim, Source: "repro", OccurredAt: &at})
+		if rec["id"] != wantID {
+			t.Errorf("record: expected deterministic id %s, got %v", wantID, rec["id"])
+		}
+
+		// Exactly one matching row exists.
+		db := openProxiedDB(t, p)
+		if n := countProvEventRows(t, db, wantID); n != 1 {
+			t.Errorf("expected exactly 1 provenance_events row for %s, got %d", wantID, n)
+		}
+
+	})
+
+	t.Run("text_output", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv7")
+		issue := bdProxiedCreate(t, bd, p.dir, "text output subject", "--type", "task")
+
+		args := []string{"provenance", "record", "--issue", issue.ID, "--kind", "claim",
+			"--source", "repro", "--at", "2026-04-04T00:00:00Z"}
+		out := bdProxiedProvenance(t, p.dir, args...)
+		if !strings.Contains(out, "Recorded claim provenance") {
+			t.Errorf("expected the 'Recorded claim provenance' line, got:\n%s", out)
+		}
+		// A re-run is the idempotent no-op: the • line, not a second ✓ line.
+		out = bdProxiedProvenance(t, p.dir, args...)
+		if !strings.Contains(out, "Provenance claim already recorded") {
+			t.Errorf("expected the 'Provenance claim already recorded' line, got:\n%s", out)
+		}
+	})
+
+	t.Run("invalid_kind_fails_before_any_transaction", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv8")
+		issue := bdProxiedCreate(t, bd, p.dir, "invalid kind subject", "--type", "task")
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		out := bdProxiedProvenanceFail(t, p.dir,
+			"provenance", "record", "--issue", issue.ID, "--kind", "bogus",
+			"--source", "repro", "--at", "2026-01-01T00:00:00Z")
+		if !strings.Contains(out, "unknown kind") {
+			t.Errorf("expected the unknown-kind refusal, got:\n%s", out)
+		}
+		if strings.Contains(out, "storage is nil") {
+			t.Errorf("opaque 'storage is nil' error leaked through:\n%s", out)
+		}
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit for a refused record, got %d", n)
+		}
+	})
+
+	t.Run("readonly_record_still_refuses", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv9")
+		issue := bdProxiedCreate(t, bd, p.dir, "readonly subject", "--type", "task")
+
+		// --readonly refuses before any provenance write. On a proxied-server
+		// workspace the store itself refuses to open under strict readonly,
+		// so the refusal fires even earlier than the command's own
+		// CheckReadonly.
+		out := bdProxiedProvenanceFail(t, p.dir,
+			"--readonly", "provenance", "record", "--issue", issue.ID,
+			"--kind", "claim", "--source", "repro", "--at", "2026-01-01T00:00:00Z")
+		if !strings.Contains(strings.ToLower(out), "readonly") {
+			t.Errorf("expected the read-only refusal, got:\n%s", out)
+		}
+	})
+
+	t.Run("record_on_wisp_id_resolves_like_direct", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv10")
+		// The direct route's resolver resolves wisps too (id_parser:
+		// "issues and wisps alike"), so the proxied lookup must resolve
+		// this id rather than refuse it. But the provenance_events FK
+		// references issues(id), and INSERT IGNORE swallows the
+		// violation, so recording on a wisp is the silent no-op both
+		// routes produce: the • already-recorded line, no row, no
+		// commit.
+		wisp := bdProxiedCreate(t, bd, p.dir, "provenance wisp", "--ephemeral")
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		out := bdProxiedProvenance(t, p.dir,
+			"provenance", "record", "--issue", wisp.ID, "--kind", "claim",
+			"--source", "repro", "--at", "2026-01-01T00:00:00Z")
+		if strings.Contains(out, "storage is nil") {
+			t.Errorf("opaque 'storage is nil' error leaked through:\n%s", out)
+		}
+		if strings.Contains(out, "no issue found matching") {
+			t.Errorf("the wisp id resolved on the direct route must resolve here too (GetIssueOrWisp), got:\n%s", out)
+		}
+		if !strings.Contains(out, "already recorded") {
+			t.Errorf("expected the silent already-recorded no-op on a wisp id, got:\n%s", out)
+		}
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit for a record on a wisp id, got %d", n)
+		}
+		var rows int
+		err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM provenance_events").Scan(&rows)
+		if err != nil {
+			t.Fatalf("count provenance_events: %v", err)
+		}
+		if rows != 0 {
+			t.Errorf("expected 0 provenance_events rows, got %d", rows)
+		}
+	})
+}

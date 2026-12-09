@@ -61,6 +61,8 @@ func (m *mockUnitOfWork) EventsJournalUseCase() domain.EventsJournalUseCase {
 	return nil
 }
 
+func (m *mockUnitOfWork) ProvenanceUseCase() domain.ProvenanceUseCase { return nil }
+
 // mockUnitOfWorkProvider implements UnitOfWorkProvider for testing
 type mockUnitOfWorkProvider struct {
 	uows        []*mockUnitOfWork
