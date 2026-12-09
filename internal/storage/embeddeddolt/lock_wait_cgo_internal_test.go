@@ -229,3 +229,94 @@ func TestEmbeddedOpenSQLLockOtherHolderNamesHostTools(t *testing.T) {
 		}
 	}
 }
+
+// TestEmbeddedOpenSQLLockReleasedWithinBound pins that the bound only limits
+// waiters: an open that is waiting when the holder releases the LOCK inside
+// the bound succeeds, and once every handle is cleaned up (cleanup called
+// twice, too) this process counts no handle on the data directory.
+func TestEmbeddedOpenSQLLockReleasedWithinBound(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	dataDir := absDataDir(dir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, cleanupA, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("open holder: %v", err)
+	}
+	if n, _ := openHandles.snapshot(dataDir); n != 1 {
+		t.Fatalf("handle count with the holder open = %d, want 1", n)
+	}
+
+	t.Setenv(lockWaitEnv, "30s")
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		released <- cleanupA()
+	}()
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer waitCancel()
+	dbB, cleanupB, err := OpenSQL(waitCtx, dir, "beads", "")
+	if relErr := <-released; relErr != nil {
+		t.Fatalf("holder cleanup: %v", relErr)
+	}
+	if err != nil {
+		t.Fatalf("OpenSQL after the holder released within the bound: %v", err)
+	}
+	if err := dbB.PingContext(waitCtx); err != nil {
+		t.Fatalf("ping the second handle: %v", err)
+	}
+	if n, _ := openHandles.snapshot(dataDir); n != 1 {
+		t.Fatalf("handle count with only the second handle open = %d, want 1", n)
+	}
+
+	if err := cleanupB(); err != nil {
+		t.Fatalf("second handle cleanup: %v", err)
+	}
+	_ = cleanupB()
+	_ = cleanupA()
+	if n, _ := openHandles.snapshot(dataDir); n != 0 {
+		t.Fatalf("handle count after every cleanup (some twice) = %d, want 0", n)
+	}
+}
+
+// TestEmbeddedOpenSQLHandleRegistryNoLeak pins the registry's failure paths:
+// an open that fails after the engine opened (USE of a missing database)
+// leaves no handle counted, and repeated cleanups never drive the count
+// below zero or remove another live handle.
+func TestEmbeddedOpenSQLHandleRegistryNoLeak(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	dataDir := absDataDir(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	if _, cleanup, err := OpenSQL(ctx, dir, "missing_db", ""); err == nil {
+		_ = cleanup()
+		t.Fatalf("OpenSQL of a missing database succeeded")
+	}
+	if n, _ := openHandles.snapshot(dataDir); n != 0 {
+		t.Fatalf("handle count after a failed open = %d, want 0", n)
+	}
+
+	_, cleanup1, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = cleanup1()
+	_ = cleanup1()
+	_, cleanup2, err := OpenSQL(ctx, dir, "beads", "")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	_ = cleanup1() // a stale cleanup must not release the live handle
+	if n, _ := openHandles.snapshot(dataDir); n != 1 {
+		t.Fatalf("handle count with one live handle after stale cleanups = %d, want 1", n)
+	}
+	_ = cleanup2()
+	if n, _ := openHandles.snapshot(dataDir); n != 0 {
+		t.Fatalf("handle count after every cleanup = %d, want 0", n)
+	}
+}
