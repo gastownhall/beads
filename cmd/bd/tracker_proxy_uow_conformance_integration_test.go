@@ -77,21 +77,14 @@ func TestManagedLocalProxiedTrackerUOWConformance(t *testing.T) {
 	})
 }
 
-// seedTrackerConformance plants the shared pre-pull state for both legs.
-//
-// It deliberately seeds NO labels. Store.CreateIssue is not label-faithful
-// across the two backends: the direct store persists issue.Labels through
-// PersistLabels, while the UOW store creates through
-// domain.CreateIssueParams{Issue: issue} with Labels unset and the domain
-// create writes labels only from params.Labels — so a seeded label would
-// survive on the direct leg and vanish on the proxied one. Running the two
-// legs on divergent state would let this suite report parity it never
-// checked. Create-path parity is tracked in bd-p0n1; once the UOW store
-// passes labels through, the seed can carry them again.
+// seedTrackerConformance plants the shared pre-pull state for both legs. The
+// seeded label matches the oracle fixture's bd-1 and lets the suite's
+// single-label assertion on the updated issue prove the pull REPLACES labels
+// instead of merging them, on both the direct and the proxied leg.
 func seedTrackerConformance(t *testing.T, store tracker.Store) {
 	t.Helper()
 	ref := "https://tracker.test/EXT-1"
-	seed := &types.Issue{ID: "trkpx-1", Title: "local", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2, ExternalRef: &ref, UpdatedAt: time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)}
+	seed := &types.Issue{ID: "trkpx-1", Title: "local", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2, Labels: []string{"old"}, ExternalRef: &ref, UpdatedAt: time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)}
 	if err := store.CreateIssue(context.Background(), seed, "conformance"); err != nil {
 		t.Fatalf("seed tracker issue: %v", err)
 	}
@@ -100,7 +93,7 @@ func seedTrackerConformance(t *testing.T, store tracker.Store) {
 func trackerConformanceSetup(store tracker.Store, createWisp func(context.Context, *types.Issue) error, f *trackerconformance.Fixture) trackerconformance.Setup {
 	ref := "https://tracker.test/EXT-1"
 	f.StoreFactory = &proxyTrackerStoreFactory{store: store}
-	f.HTTP.Enqueue(trackerconformance.Response{Body: `[{"id":"EXT-1","identifier":"EXT-1","url":"https://tracker.test/EXT-1","title":"remote","updated_at":"2026-09-03T01:00:00Z","labels":[" bug ","","bug"]},{"id":"EXT-2","identifier":"EXT-2","url":"https://tracker.test/EXT-2","title":"dependent","updated_at":"2026-09-03T01:00:00Z"}]`})
+	f.HTTP.Enqueue(trackerconformance.Response{Body: `[{"id":"EXT-1","identifier":"EXT-1","url":"https://tracker.test/EXT-1","title":"remote","updated_at":"2026-09-03T01:00:00Z","labels":[" bug ","","bug"]},{"id":"EXT-2","identifier":"EXT-2","url":"https://tracker.test/EXT-2","title":"dependent","updated_at":"2026-09-03T01:00:00Z","labels":["feature"]}]`})
 	return trackerconformance.Setup{Engine: tracker.NewEngine(&proxyConformanceTracker{client: f.HTTP.Client()}, store, "conformance"), Store: store,
 		Snapshot: func(ctx context.Context) (trackerconformance.Snapshot, error) {
 			return proxyTrackerSnapshot(ctx, store, "test.last_sync")
