@@ -514,70 +514,79 @@ func TestInitBootstrapHealRecoversInterruptedInitFromANewProcess(t *testing.T) {
 	t.Cleanup(releaseTestSlot)
 	clearMigrateConsentForTest(t)
 
-	dbName := uniqueTestDBName(t)
-	root := openTestServerRootConn(t)
-	ctx := context.Background()
-	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
-		t.Fatalf("pre-create database: %v", err)
-	}
+	// precreated=true is the reporter's operator-created database;
+	// precreated=false is a database run 1 CREATEd itself, whose CREATE-winner
+	// capability died with run 1, so run 2 holds only what it observes.
+	for _, precreate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("precreated=%t", precreate), func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			ctx := context.Background()
+			if precreate {
+				root := openTestServerRootConn(t)
+				if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+					t.Fatalf("pre-create database: %v", err)
+				}
+			}
 
-	// Run 1: an init whose process dies mid-step. The cancellation makes the
-	// failure final (no in-process retry), which is what leaves the debris
-	// behind for run 2.
-	interruptCtx, interrupt := context.WithCancel(context.Background())
-	fired := false
-	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
-		if version != 1 || fired {
-			return nil
-		}
-		fired = true
-		if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN bd_interrupted_debris INT"); err != nil {
-			return fmt.Errorf("injecting mid-step debris: %w", err)
-		}
-		interrupt()
-		return fmt.Errorf("test-injected process death: lost connection to MySQL server during query")
-	})
-	t.Cleanup(restore)
+			// Run 1: an init whose process dies mid-step. The cancellation makes the
+			// failure final (no in-process retry), which is what leaves the debris
+			// behind for run 2.
+			interruptCtx, interrupt := context.WithCancel(context.Background())
+			fired := false
+			restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+				if version != 1 || fired {
+					return nil
+				}
+				fired = true
+				if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN bd_interrupted_debris INT"); err != nil {
+					return fmt.Errorf("injecting mid-step debris: %w", err)
+				}
+				interrupt()
+				return fmt.Errorf("test-injected process death: lost connection to MySQL server during query")
+			})
+			t.Cleanup(restore)
 
-	run1, err := New(interruptCtx, initAuthorityConfig(t.TempDir(), dbName))
-	if run1 != nil {
-		run1.Close()
-	}
-	if err == nil {
-		t.Fatal("the interrupted first init must fail, not converge")
-	}
-	if !fired {
-		t.Fatal("fault hook never fired; run 1 did not exercise the interruption")
-	}
-	restore()
+			run1, err := New(interruptCtx, initAuthorityConfig(t.TempDir(), dbName))
+			if run1 != nil {
+				run1.Close()
+			}
+			if err == nil {
+				t.Fatal("the interrupted first init must fail, not converge")
+			}
+			if !fired {
+				t.Fatal("fault hook never fired; run 1 did not exercise the interruption")
+			}
+			restore()
 
-	// Run 2: a new process's plain `bd init` — fresh context, no fault, no
-	// env consent (cleared for the whole test), shared database topology.
-	resets := 0
-	restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
-	t.Cleanup(restoreResets)
+			// Run 2: a new process's plain `bd init` — fresh context, no fault, no
+			// env consent (cleared for the whole test), shared database topology.
+			resets := 0
+			restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+			t.Cleanup(restoreResets)
 
-	cfg2 := initAuthorityConfig(t.TempDir(), dbName)
-	if !sharedServerDatabase(cfg2) {
-		t.Fatal("test config must present the shared topology the #5920 gate exists for (no BeadsDir)")
-	}
+			cfg2 := initAuthorityConfig(t.TempDir(), dbName)
+			if !sharedServerDatabase(cfg2) {
+				t.Fatal("test config must present the shared topology the #5920 gate exists for (no BeadsDir)")
+			}
 
-	run2Ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	store, err := New(run2Ctx, cfg2)
-	if err != nil {
-		t.Fatalf("a plain re-run of init must discard the interrupted bootstrap's debris and "+
-			"converge instead of being refused by the #5920 gate, consent, or the #4566 guard: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
+			run2Ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			store, err := New(run2Ctx, cfg2)
+			if err != nil {
+				t.Fatalf("a plain re-run of init must discard the interrupted bootstrap's debris and "+
+					"converge instead of being refused by the #5920 gate, consent, or the #4566 guard: %v", err)
+			}
+			t.Cleanup(func() { store.Close() })
 
-	if resets == 0 {
-		t.Fatal("no bootstrap reset ran in run 2; the debris was not discarded")
+			if resets == 0 {
+				t.Fatal("no bootstrap reset ran in run 2; the debris was not discarded")
+			}
+			if got := countColumn(run2Ctx, t, store.db, "issues", "bd_interrupted_debris"); got != 0 {
+				t.Fatalf("interrupted init's debris column survived run 2, count = %d", got)
+			}
+			assertConvergedFreshInit(run2Ctx, t, store.db)
+		})
 	}
-	if got := countColumn(run2Ctx, t, store.db, "issues", "bd_interrupted_debris"); got != 0 {
-		t.Fatalf("interrupted init's debris column survived run 2, count = %d", got)
-	}
-	assertConvergedFreshInit(run2Ctx, t, store.db)
 }
 
 // TestInitBootstrapHealRefusesClaimedAndForeignDatabases is #8681 AC-5: every
