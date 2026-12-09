@@ -96,3 +96,23 @@ func runProvenanceRecordProxiedServer(ctx context.Context) error {
 	}
 	return printProvenanceRecordResult(out.id, out.inserted, out.issueID)
 }
+
+// runProvenanceLogProxiedServer is the proxied-server twin of
+// `bd provenance log`: a read-only unit of work resolves the issue and lists
+// its events (optionally filtered by --kind).
+func runProvenanceLogProxiedServer(ctx context.Context, raw string) error {
+	if uowProvider == nil {
+		return HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+	events, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) ([]types.ProvenanceEvent, error) {
+		issue, err := proxiedResolveProvenanceIssue(ctx, uw, raw)
+		if err != nil {
+			return nil, err
+		}
+		return uw.ProvenanceUseCase().GetProvenanceEvents(ctx, issue.ID, provLogKind)
+	})
+	if err != nil {
+		return reportProvenanceProxiedError(err)
+	}
+	return outputProvenanceEvents(events)
+}
