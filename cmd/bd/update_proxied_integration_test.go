@@ -183,6 +183,112 @@ func TestProxiedServerUpdate(t *testing.T) {
 		}
 	})
 
+	// A claim of a locally blocked issue is a per-id failure on the proxied
+	// route too: the blocked id names its blocker and the --force override and
+	// stays untouched, the unblocked id in the same batch is still claimed, and
+	// the batch exits 1.
+	t.Run("claim_blocked_delegated_guard", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ucbg")
+		blocker := bdProxiedCreate(t, bd, p.dir, "Claim blocker", "--type", "task")
+		blocked := bdProxiedCreate(t, bd, p.dir, "Blocked claim", "--type", "task")
+		free := bdProxiedCreate(t, bd, p.dir, "Unblocked claim", "--type", "task")
+		bdProxiedDep(t, bd, p.dir, "add", blocked.ID, blocker.ID)
+		revision := bdProxiedShowRevision(t, bd, p.dir, blocked.ID)
+
+		out, code := bdProxiedUpdateFailCode(t, bd, p.dir, blocked.ID, free.ID, "--claim", "--actor", "blocked-worker")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1\n%s", code, out)
+		}
+		want := "cannot claim blocked issue: " + blocked.ID + " is blocked by [" + blocker.ID + "] (use --force to override)"
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q, got: %s", want, out)
+		}
+		if strings.Contains(out, free.ID+" is blocked") {
+			t.Errorf("unblocked %s reported blocked: %s", free.ID, out)
+		}
+
+		got := bdProxiedShow(t, bd, p.dir, blocked.ID)
+		if got.Status != types.StatusOpen || got.Assignee != "" {
+			t.Errorf("refused claim changed issue: status=%q assignee=%q", got.Status, got.Assignee)
+		}
+		if after := bdProxiedShowRevision(t, bd, p.dir, blocked.ID); after != revision {
+			t.Errorf("refused claim moved %s's revision %d -> %d", blocked.ID, revision, after)
+		}
+		gotFree := bdProxiedShow(t, bd, p.dir, free.ID)
+		if gotFree.Status != types.StatusInProgress || gotFree.Assignee != "blocked-worker" {
+			t.Errorf("unblocked claim in the same batch did not land: status=%q assignee=%q", gotFree.Status, gotFree.Assignee)
+		}
+	})
+
+	// A refused claim on the proxied route writes none of a claim's
+	// bookkeeping either: no lease, event, journal or version row for the
+	// issue and no Dolt commit, for a bare claim, a claim with a patch and a
+	// wisp claim.
+	t.Run("claim_blocked_writes_no_bookkeeping", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ucbk")
+		blocker := bdProxiedCreate(t, bd, p.dir, "Claim blocker", "--type", "task")
+		blocked := bdProxiedCreate(t, bd, p.dir, "Blocked claim", "--type", "task")
+		blockedWisp := bdProxiedCreate(t, bd, p.dir, "Blocked wisp claim", "--type", "task", "--ephemeral")
+		bdProxiedDep(t, bd, p.dir, "add", blocked.ID, blocker.ID)
+		bdProxiedDep(t, bd, p.dir, "add", blockedWisp.ID, blocker.ID)
+		db := openProxiedDB(t, p)
+
+		for _, tc := range []struct {
+			name string
+			id   string
+			args []string
+		}{
+			{name: "bare claim", id: blocked.ID},
+			{name: "claim with a patch", id: blocked.ID, args: []string{"--title", "Patched by a refused claim", "--notes", "refused notes"}},
+			{name: "wisp claim", id: blockedWisp.ID},
+		} {
+			before := bdProxiedShow(t, bd, p.dir, tc.id)
+			books := readClaimBookkeeping(t, db, tc.id)
+			args := append([]string{tc.id, "--claim", "--actor", "blocked-worker"}, tc.args...)
+			out, code := bdProxiedUpdateFailCode(t, bd, p.dir, args...)
+			if code != 1 {
+				t.Errorf("%s: exit code = %d, want 1\n%s", tc.name, code, out)
+			}
+			if !strings.Contains(out, "cannot claim blocked issue") {
+				t.Errorf("%s: refusal missing the blocked-claim text:\n%s", tc.name, out)
+			}
+			got := bdProxiedShow(t, bd, p.dir, tc.id)
+			if got.Status != types.StatusOpen || got.Assignee != "" || got.Title != before.Title || got.Notes != before.Notes {
+				t.Errorf("%s: refused claim changed %s: status=%q assignee=%q title=%q notes=%q",
+					tc.name, tc.id, got.Status, got.Assignee, got.Title, got.Notes)
+			}
+			if after := readClaimBookkeeping(t, db, tc.id); after != books {
+				t.Errorf("%s: refused claim wrote claim bookkeeping for %s: %+v -> %+v", tc.name, tc.id, books, after)
+			}
+		}
+	})
+
+	t.Run("claim_blocked_force_overrides", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ucbf")
+		blocker := bdProxiedCreate(t, bd, p.dir, "Forced claim blocker", "--type", "task")
+		blocked := bdProxiedCreate(t, bd, p.dir, "Forced blocked claim", "--type", "task")
+		bdProxiedDep(t, bd, p.dir, "add", blocked.ID, blocker.ID)
+
+		bdProxiedUpdateOne(t, bd, p.dir, blocked.ID, "--claim", "--actor", "forced-worker", "--force")
+		got := bdProxiedShow(t, bd, p.dir, blocked.ID)
+		if got.Status != types.StatusInProgress || got.Assignee != "forced-worker" {
+			t.Errorf("forced claim did not land: status=%q assignee=%q", got.Status, got.Assignee)
+		}
+		if gotBlocker := bdProxiedShow(t, bd, p.dir, blocker.ID); gotBlocker.Status != types.StatusOpen {
+			t.Errorf("forced claim moved blocker %s to %q, want open", blocker.ID, gotBlocker.Status)
+		}
+		if deps := bdProxiedDep(t, bd, p.dir, "list", blocked.ID); !strings.Contains(deps, blocker.ID) {
+			t.Errorf("forced claim dropped %s's edge to %s:\n%s", blocked.ID, blocker.ID, deps)
+		}
+		// The override claims; it does not clear the block.
+		if !readIsBlocked(t, openProxiedDB(t, p), blocked.ID) {
+			t.Errorf("forced claim cleared %s's is_blocked flag, want the block left standing", blocked.ID)
+		}
+	})
+
 	// Parity with the non-proxied update_claim_batch_partial_loss_exits_nonzero:
 	// a batch where one claim is lost and another is won must exit non-zero so
 	// the lost claim is not hidden from exit-code automation (beads audit
@@ -213,6 +319,14 @@ func TestProxiedServerUpdate(t *testing.T) {
 			t.Errorf("lost issue %s assignee = %q, want alice (unchanged)", lost.ID, gotLost.Assignee)
 		}
 	})
+}
+
+// TestProxiedServerUpdateB holds more of TestProxiedServerUpdate's cases, split
+// off so the bd_proxied_test shard manifest can place them on another shard.
+func TestProxiedServerUpdateB(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
 
 	// Parity with the non-proxied TestMultiIDUpdatePartialFailureExitsNonzero:
 	// a generic per-ID failure (a bogus ID) between two good IDs must exit
@@ -288,6 +402,54 @@ func TestProxiedServerUpdate(t *testing.T) {
 		}
 		if len(report.Failed) != 1 || report.Failed[0].ID != bogus {
 			t.Errorf("JSON failure report failed list = %+v, want exactly one entry for %s", report.Failed, bogus)
+		}
+	})
+
+	// A refused --claim under --json on the proxied path: the batch report is
+	// the only JSON document the command prints, and its failed entry names the
+	// already-claimed class and the holder — the direct route's contract,
+	// pinned by protocol.TestProtocol_ErrorClass_ClaimFailures_StructuredJSON
+	// (wy-kxgf4).
+	t.Run("claim_conflict_json_reports_holder_in_failed_entry", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "uccj")
+		issue := bdProxiedCreate(t, bd, p.dir, "Contested JSON")
+		bdProxiedUpdateOne(t, bd, p.dir, issue.ID, "--claim", "--actor", "alice")
+
+		stdout, stderr, err := bdProxiedUpdateRaw(t, bd, p.dir, "--json", issue.ID, "--claim", "--actor", "bob")
+		if err == nil {
+			t.Fatalf("proxied --json claim of an issue alice holds exited 0, want non-zero\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+
+		// A JSON document starts at column 0, whether compact or indented, so
+		// count those lines across both streams: one, not one per refusal.
+		docs := 0
+		for _, line := range strings.Split(stdout+"\n"+stderr, "\n") {
+			if strings.HasPrefix(line, "{") {
+				docs++
+			}
+		}
+		if docs != 1 {
+			t.Errorf("output carries %d JSON documents, want exactly 1 (the batch report)\nstdout:\n%s\nstderr:\n%s", docs, stdout, stderr)
+		}
+
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		last := lines[len(lines)-1]
+		var report struct {
+			Error  string `json:"error"`
+			Failed []struct {
+				ID    string `json:"id"`
+				Error string `json:"error"`
+			} `json:"failed"`
+		}
+		if uerr := json.Unmarshal([]byte(last), &report); uerr != nil {
+			t.Fatalf("last stderr line is not a JSON failure report: %v\nstderr:\n%s", uerr, stderr)
+		}
+		if len(report.Failed) != 1 || report.Failed[0].ID != issue.ID {
+			t.Fatalf("JSON failure report failed list = %+v, want exactly one entry for %s", report.Failed, issue.ID)
+		}
+		if msg := report.Failed[0].Error; !strings.Contains(msg, "already claimed") || !strings.Contains(msg, "alice") {
+			t.Errorf("failed entry error = %q, want the already-claimed class naming the holder alice", msg)
 		}
 	})
 
@@ -379,6 +541,14 @@ func TestProxiedServerUpdate(t *testing.T) {
 			t.Errorf("dependent should be unblocked after blocker closes")
 		}
 	})
+}
+
+// TestProxiedServerUpdateC holds more of TestProxiedServerUpdate's cases, split
+// off so the bd_proxied_test shard manifest can place them on another shard.
+func TestProxiedServerUpdateC(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
 
 	t.Run("invalid_status_rejected", func(t *testing.T) {
 		t.Parallel()
@@ -512,7 +682,6 @@ func TestProxiedServerUpdate(t *testing.T) {
 				before, after)
 		}
 	})
-
 }
 
 func TestProxiedServerUpdate2(t *testing.T) {
@@ -568,6 +737,29 @@ func TestProxiedServerUpdate2(t *testing.T) {
 		if !got.Valid || got.String != "sess-env" {
 			t.Errorf("closed_by_session: got %q (valid=%v), want %q (from CLAUDE_SESSION_ID)",
 				got.String, got.Valid, "sess-env")
+		}
+	})
+
+	// Claude Code exports CLAUDE_CODE_SESSION_ID, not CLAUDE_SESSION_ID
+	// (beads#5450); the update reads it when bd's own variable is absent.
+	t.Run("close_with_session_claude_code_env", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ucwc")
+		issue := bdProxiedCreate(t, bd, p.dir, "Close-with-session harness env test")
+
+		if _, stderr, err := bdProxiedRunEnv(t, bd, p.dir, []string{"CLAUDE_CODE_SESSION_ID=sess-harness"}, "update", issue.ID, "-s", "closed"); err != nil {
+			t.Fatalf("update failed: %v\n%s", err, stderr)
+		}
+
+		db := openProxiedDB(t, p)
+		var got sql.NullString
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT closed_by_session FROM issues WHERE id = ?", issue.ID).Scan(&got); err != nil {
+			t.Fatalf("read closed_by_session: %v", err)
+		}
+		if !got.Valid || got.String != "sess-harness" {
+			t.Errorf("closed_by_session: got %q (valid=%v), want %q (from CLAUDE_CODE_SESSION_ID)",
+				got.String, got.Valid, "sess-harness")
 		}
 	})
 
@@ -637,6 +829,14 @@ func TestProxiedServerUpdate2(t *testing.T) {
 			t.Errorf("ephemeral: got %d, want 0 after --persistent", ephemeral)
 		}
 	})
+}
+
+// TestProxiedServerUpdate2B holds more of TestProxiedServerUpdate2's cases, split
+// off so the bd_proxied_test shard manifest can place them on another shard.
+func TestProxiedServerUpdate2B(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
 
 	t.Run("update_ephemeral", func(t *testing.T) {
 		t.Parallel()
@@ -761,6 +961,14 @@ func TestProxiedServerUpdate2(t *testing.T) {
 			t.Errorf("metadata[keep]: got %v, want %q", got["keep"], "yes")
 		}
 	})
+}
+
+// TestProxiedServerUpdate2C holds more of TestProxiedServerUpdate2's cases, split
+// off so the bd_proxied_test shard manifest can place them on another shard.
+func TestProxiedServerUpdate2C(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
 
 	t.Run("update_set_metadata", func(t *testing.T) {
 		t.Parallel()
@@ -885,7 +1093,6 @@ func TestProxiedServerUpdate2(t *testing.T) {
 			t.Errorf("defer_until: got nil, want non-nil (defer still applied)")
 		}
 	})
-
 }
 
 func TestProxiedServerUpdate3(t *testing.T) {

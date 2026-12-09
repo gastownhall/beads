@@ -172,7 +172,16 @@ func (q *query) boundedLimit(fallback, ceiling int) int {
 	return *v
 }
 
-// timestamp reads an optional RFC 3339 instant.
+// timestamp reads an optional RFC 3339 instant, normalized to UTC.
+//
+// The normalization is a guard, not tidiness. The columns hold UTC wall clock,
+// and a database whose timestamp column has no zone reads a literal's wall
+// clock and IGNORES its offset, so a bound reaching it spelled `...+02:00`
+// would select two hours off the instant the caller named. sqlbuild guards the
+// sink (it binds every range bound as the UTC RFC 3339 spelling of its
+// instant, at whole seconds); this is the route's own guard in front of it, so
+// the value handed to storage is already the UTC instant and an offset-bearing
+// bound selects exactly the rows its `Z` twin does.
 func (q *query) timestamp(name string) *time.Time {
 	raw := q.str(name)
 	if raw == "" {
@@ -183,21 +192,36 @@ func (q *query) timestamp(name string) *time.Time {
 		q.invalid(name, fmt.Sprintf("%q is not an RFC 3339 timestamp", raw))
 		return nil
 	}
+	t = t.UTC()
 	return &t
 }
 
 // metadataFields reads the repeatable `key=value` equality filter, split on the
 // FIRST `=` so a value may contain one.
+//
+// The split itself is splitMetadataFields, shared with the batch-close
+// claim_next decode so the query string and the JSON object refuse a malformed
+// entry the same way.
 func (q *query) metadataFields(name string) map[string]string {
-	raw := q.list(name)
-	if len(raw) == 0 {
+	return splitMetadataFields(q.list(name), func(bad string) {
+		q.invalid(name, fmt.Sprintf("%q is not key=value", bad))
+	})
+}
+
+// splitMetadataFields parses the `key=value` metadata equality entries, split on
+// the FIRST `=` so a value may contain one. An entry with no `=` or an empty key
+// is reported through onBad and collapses the whole filter to nil, so a
+// malformed entry never reaches storage as a half-parsed map. An empty input is
+// nil, not an empty map — the caller asked for no metadata filter.
+func splitMetadataFields(entries []string, onBad func(bad string)) map[string]string {
+	if len(entries) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(raw))
-	for _, entry := range raw {
+	out := make(map[string]string, len(entries))
+	for _, entry := range entries {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok || k == "" {
-			q.invalid(name, fmt.Sprintf("%q is not key=value", entry))
+			onBad(entry)
 			return nil
 		}
 		out[k] = v

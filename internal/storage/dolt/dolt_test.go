@@ -239,7 +239,22 @@ func setupTestStore(t *testing.T) (*DoltStore, func()) {
 
 	// Create an isolated branch for this test
 	_, branchCleanup := testutil.StartTestBranch(t, store.db, testSharedDB)
-	if _, err := initSchemaOnDB(ctx, store.db); err != nil {
+	// This second, branch-local schema init contends with every other
+	// parallel subtest's own branch-local init for the SAME GET_LOCK name:
+	// MigrateUpWithLock's named lock is scoped to the database
+	// (schema.MigrationLockName(databaseName)), not to the branch, and all of
+	// setupTestStore's callers share one database (testSharedDB). That
+	// collision is exactly what production handles by retrying a contended
+	// migration-lock wait instead of failing the one unlucky caller (see
+	// initSchemaOnDBWithRetry and isRetryableError's schema.IsMigrationLockError
+	// case) — New() above already goes through that retrying path for the
+	// store's initial schema init. Calling the bare, non-retrying
+	// initSchemaOnDB here for the branch-local pass skipped that resilience
+	// and let transient GET_LOCK timeouts (5s budget, see
+	// migrationLockAcquireTimeoutSeconds) fail the test outright under
+	// parallel load. Use the same retrying helper production uses so a
+	// contended lock wait is retried (30s budget) instead of failing fast.
+	if _, err := initSchemaOnDBWithRetry(ctx, store.db); err != nil {
 		branchCleanup()
 		store.Close()
 		os.RemoveAll(tmpDir)
@@ -253,6 +268,20 @@ func setupTestStore(t *testing.T) (*DoltStore, func()) {
 	}
 
 	return store, cleanup
+}
+
+// rerunSchemaInitOnTestStore re-runs schema initialization on a
+// setupTestStore store, for tests that set up a schema state and then assert
+// what one more migration pass does to it. Every setupTestStore caller shares
+// testSharedDB, so this pass's GET_LOCK contends with every parallel test's
+// own setup-time init for the same database-scoped lock name, exactly like the
+// branch-local init in setupTestStore. The bare initSchemaOnDB gives up after
+// one 5s wait (migrationLockAcquireTimeoutSeconds) and failed such tests with
+// "schema migration lock unavailable: timeout" on loaded CI runners; the
+// retrying helper retries only a contended lock or a transient connection
+// error, never a migration result, so the outcome under test is unchanged.
+func rerunSchemaInitOnTestStore(ctx context.Context, store *DoltStore) (int, error) {
+	return initSchemaOnDBWithRetry(ctx, store.db)
 }
 
 // setupConcurrentTestStore creates a test store with its own database for
@@ -1226,7 +1255,7 @@ func TestDoltStoreDeleteIssue(t *testing.T) {
 
 // TestDeleteIssuesBatchPerformance verifies that batch deletion works correctly
 // with a large number of issues and chain dependencies. This exercises the batched
-// IN-clause query paths that prevent N+1 hangs on embedded Dolt (steveyegge/beads#1692).
+// IN-clause query paths that prevent N+1 hangs on embedded Dolt (GH#1692).
 func TestDeleteIssuesBatchPerformance(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -1252,7 +1281,7 @@ func TestDeleteIssuesBatchPerformance(t *testing.T) {
 			dep := &types.Dependency{
 				IssueID:     fmt.Sprintf("batch-del-%d", i),
 				DependsOnID: fmt.Sprintf("batch-del-%d", i-1),
-				Type:        types.DepBlocks,
+				Type:        types.DepParentChild,
 			}
 			if err := store.AddDependency(ctx, dep, "tester"); err != nil {
 				t.Fatalf("failed to add dependency %d: %v", i, err)
@@ -1372,7 +1401,7 @@ func TestDeleteIssuesDryRun(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
 
-	// Create 3 issues with chain deps and a label
+	// Create 3 issues with parent-child chain deps and a label
 	for i := 1; i <= 3; i++ {
 		iss := &types.Issue{
 			ID: fmt.Sprintf("dry-%d", i), Title: fmt.Sprintf("Dry %d", i),
@@ -1384,7 +1413,7 @@ func TestDeleteIssuesDryRun(t *testing.T) {
 		if i > 1 {
 			dep := &types.Dependency{
 				IssueID: fmt.Sprintf("dry-%d", i), DependsOnID: fmt.Sprintf("dry-%d", i-1),
-				Type: types.DepBlocks,
+				Type: types.DepParentChild,
 			}
 			if err := store.AddDependency(ctx, dep, "tester"); err != nil {
 				t.Fatalf("failed to add dep: %v", err)
@@ -1510,7 +1539,7 @@ func TestDeleteIssuesBatchBoundary(t *testing.T) {
 				}
 				if i > 0 {
 					dep := &types.Dependency{
-						IssueID: id, DependsOnID: ids[i-1], Type: types.DepBlocks,
+						IssueID: id, DependsOnID: ids[i-1], Type: types.DepParentChild,
 					}
 					if err := store.AddDependency(ctx, dep, "tester"); err != nil {
 						t.Fatalf("failed to add dep: %v", err)
@@ -1566,7 +1595,7 @@ func TestDeleteIssuesCircularDeps(t *testing.T) {
 		{"circ-c", "circ-b"},
 	} {
 		dep := &types.Dependency{
-			IssueID: d.from, DependsOnID: d.to, Type: types.DepBlocks,
+			IssueID: d.from, DependsOnID: d.to, Type: types.DepParentChild,
 		}
 		if err := store.AddDependency(ctx, dep, "tester"); err != nil {
 			t.Fatalf("failed to add dep %s->%s: %v", d.from, d.to, err)
@@ -1577,7 +1606,7 @@ func TestDeleteIssuesCircularDeps(t *testing.T) {
 	// ability to handle cycles that may exist in the database, not AddDependency.
 	if _, err := store.execContext(ctx, `
 		INSERT INTO dependencies (id, issue_id, depends_on_issue_id, type, created_at, created_by, metadata)
-		VALUES (UUID(), ?, ?, 'blocks', NOW(), 'tester', '{}')
+		VALUES (UUID(), ?, ?, 'parent-child', NOW(), 'tester', '{}')
 	`, "circ-a", "circ-c"); err != nil {
 		t.Fatalf("failed to insert cycle-completing dep circ-a->circ-c: %v", err)
 	}
@@ -1627,7 +1656,7 @@ func TestDeleteIssuesDiamondDeps(t *testing.T) {
 	}
 	for _, d := range deps {
 		dep := &types.Dependency{
-			IssueID: d.from, DependsOnID: d.to, Type: types.DepBlocks,
+			IssueID: d.from, DependsOnID: d.to, Type: types.DepParentChild,
 		}
 		if err := store.AddDependency(ctx, dep, "tester"); err != nil {
 			t.Fatalf("failed to add dep: %v", err)

@@ -25,9 +25,30 @@
 # cert path) and outside BAZEL_CI_CACHE_DIR (the runner cache must never store
 # credentials). The endpoint is masked in the job log.
 #
-# BAZEL_FORK_CACHE=true (bazel.yml mode "cache": fork PRs and rbe=cache
-# dispatches) appends --config=fork-cache: .bazelrc's credential-free,
-# read-only rbe-west cache. It is mutually exclusive with the RBE secrets.
+# BAZEL_FORK_CACHE=true (bazel.yml mode "cache": rbe=cache dispatches, whose
+# lanes run on Blacksmith; rbe-cache refuses GitHub-hosted runners, so fork
+# and Dependabot runs while rbe-fork is closed are mode local) appends
+# --config=fork-cache:
+# .bazelrc's credential-free, read-only rbe-west cache. Its zstd transfers
+# (--remote_cache_compression) are .bazelrc's own fork-cache line, so
+# contributors get them too; this rc adds none. No other mode ever asks,
+# because only the anonymous cache advertises zstd, and Bazel refuses a
+# remote that does not. cache-zstd-probe.sh checks that rbe-cache still
+# advertises it: if not, a warning says the job builds locally, and it gets
+# no remote repo contents cache lines. With BAZEL_RRC_READ=true too
+# (bazel.yml's remote repo contents cache readers alone: the jobs whose
+# configs rrc-lane-commands.txt seeds), and while rbe-cache answers
+# (cache-rrc-probe.sh, which also holds the committed kill switch), it reads
+# Bazel's remote repo contents cache, as those jobs' trusted readers do: the
+# trees rrc-seed wrote on main pushes, through rbe-cache's anonymous AC and
+# CAS reads. The job's step summary says whether it reads, and why.
+#
+# RBE_FORK_CERT_FILE + RBE_FORK_KEY_FILE + RBE_FORK_ENDPOINT + RBE_FORK_INSTANCE
+# (bazel.yml modes fork-ro/fork-rw: fork-credential.sh's outputs, a
+# short-lived rbe-fork-mint certificate) enable --config=remote-exec against
+# rbe-fork: instance oss-fork (the fork pool, nothing cached) or oss
+# (allowlisted authors: the OSS pool, results cached by the workers). The
+# three modes are mutually exclusive.
 #
 # Outputs (to $GITHUB_OUTPUT when set, else stdout): rc=<path>,
 # remote=true|false, cache=true|false.
@@ -82,10 +103,33 @@ key="${RBE_TLS_KEY:-}"
 ca="${RBE_TLS_CA:-}"
 instance="${RBE_INSTANCE:-}"
 fork_cache="${BAZEL_FORK_CACHE:-}"
+rrc_reader="${BAZEL_RRC_READ:-}"
+fork_cert="${RBE_FORK_CERT_FILE:-}"
+fork_key="${RBE_FORK_KEY_FILE:-}"
+fork_endpoint="${RBE_FORK_ENDPOINT:-}"
+fork_instance="${RBE_FORK_INSTANCE:-}"
+fork_fields=0
+for v in "$fork_cert" "$fork_key" "$fork_endpoint" "$fork_instance"; do
+	[[ -n "$v" ]] && fork_fields=$((fork_fields + 1))
+done
+case "$fork_fields/$fork_instance" in
+0/ | 4/oss | 4/oss-fork) ;;
+*)
+	echo "setup-bazel: RBE_FORK_CERT_FILE, RBE_FORK_KEY_FILE, RBE_FORK_ENDPOINT and RBE_FORK_INSTANCE (oss or oss-fork) go together" >&2
+	exit 1
+	;;
+esac
 case "$fork_cache" in
 "" | true) ;;
 *)
 	echo "setup-bazel: BAZEL_FORK_CACHE must be \"true\" or empty, got \"$fork_cache\"" >&2
+	exit 1
+	;;
+esac
+case "$rrc_reader" in
+"" | true) ;;
+*)
+	echo "setup-bazel: BAZEL_RRC_READ must be \"true\" or empty, got \"$rrc_reader\"" >&2
 	exit 1
 	;;
 esac
@@ -110,6 +154,11 @@ umask 077
 	# Bazel's own downloader (the Go SDK, http_archive) already retries;
 	# give slow TLS handshakes and reads twice the default timeouts.
 	echo "common --http_timeout_scaling=2.0"
+	# The client's JVM heap. Bazel's default caps it at 25% of RAM, about
+	# 2 GB on the 8 GB 2 vCPU runners every remote lane uses; //... analysis
+	# fits today, with little headroom. A startup option: key neutral, it only
+	# restarts the server. Each lane reports peak-heap-size to size this.
+	echo "startup --host_jvm_args=-Xmx4g"
 } >"$rc"
 
 # write_pem DEST VALUE: decode base64 (or accept raw PEM) and check it is PEM.
@@ -142,7 +191,25 @@ done
 
 remote=false
 cache=false
-if [[ "$set_fields" -eq 3 ]]; then
+if [[ "$fork_fields" -eq 4 ]]; then
+	if [[ "$set_fields" -ne 0 || "$fork_cache" == true ]]; then
+		echo "setup-bazel: the rbe-fork certificate, the remote execution secrets and BAZEL_FORK_CACHE are mutually exclusive" >&2
+		exit 1
+	fi
+	{
+		echo "build:remote-exec --remote_executor=$fork_endpoint"
+		echo "build:remote-exec --tls_client_certificate=$fork_cert"
+		echo "build:remote-exec --tls_client_key=$fork_key"
+		echo "build:remote-exec --remote_instance_name=$fork_instance"
+		echo "build:remote-exec --noremote_upload_local_results"
+		# The farm admits 128 connections per source IP (Blacksmith runners
+		# share addresses). Key-neutral, like everything in this rc.
+		echo "build:remote-exec --remote_max_connections=8"
+		echo "build --config=remote-exec"
+	} >>"$rc"
+	remote=true
+	echo "setup-bazel: remote execution on rbe-fork (instance $fork_instance, short-lived certificate)"
+elif [[ "$set_fields" -eq 3 ]]; then
 	if [[ "$fork_cache" == true ]]; then
 		echo "setup-bazel: BAZEL_FORK_CACHE and the remote execution secrets are mutually exclusive" >&2
 		exit 1
@@ -177,7 +244,46 @@ elif [[ "$set_fields" -ne 0 ]]; then
 	echo "setup-bazel: remote execution is partially configured; BAZEL_REMOTE_EXECUTOR, RBE_TLS_CERT and RBE_TLS_KEY must be set together (or none, for local execution)" >&2
 	exit 1
 elif [[ "$fork_cache" == true ]]; then
-	echo "build --config=fork-cache" >>"$rc"
+	# The remote repo contents cache, read-only, for the jobs that opt in
+	# (BAZEL_RRC_READ: only their configs are seeded), while rbe-cache
+	# answers and the probe's kill switch (fork_rrc_read) is on. With the
+	# startup flag set and the cache unreachable, every repository first
+	# fails a lookup (gascity engdocs/design/bazel-remote-repo-contents-cache.md,
+	# R6), so a closed or down rbe-cache gets no lines, and a notice says
+	# why. That holds at probe time only: after loading, Bazel fetches the
+	# files lazily, and losing rbe-cache then fails the command (R4). Both
+	# lines are key neutral, as for the trusted readers; fork-cache uploads
+	# nothing, and rbe-cache refuses every write. First, a diagnostic:
+	# .bazelrc's fork-cache asks for zstd, so if rbe-cache stops advertising
+	# it Bazel refuses the remote and builds locally (the fallback flags);
+	# then the remote repo contents cache would only cost lookups too.
+	rrc_read=false
+	zstd=true
+	if ! zstd_why=$(bash "$(dirname "${BASH_SOURCE[0]}")/cache-zstd-probe.sh" 2>&1); then
+		zstd=false
+		echo "::warning title=rbe-cache without zstd::$zstd_why (.bazelrc's fork-cache asks for zstd, so Bazel refuses rbe-cache)"
+	else
+		echo "$zstd_why"
+	fi
+	if [[ "$rrc_reader" != true ]]; then
+		why="not a remote repo contents cache reader (no BAZEL_RRC_READ)"
+	elif [[ "$zstd" != true ]]; then
+		why=$zstd_why
+	elif why=$(bash "$(dirname "${BASH_SOURCE[0]}")/cache-rrc-probe.sh" 2>&1); then
+		rrc_read=true
+		echo "$why"
+	else
+		echo "::notice title=No remote repo contents cache::$why"
+	fi
+	echo "Fork cache remote repo contents cache read: **$([[ "$rrc_read" == true ]] && echo on || echo off)** (${why#rbe-cache rrc probe: })" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+	# The probes never fail this script; they only decide the lines.
+	{
+		echo "build --config=fork-cache"
+		if [[ "$rrc_read" == true ]]; then
+			echo "startup --experimental_remote_repo_contents_cache"
+			echo "common --loading_phase_threads=64"
+		fi
+	} >>"$rc"
 	cache=true
 	echo "setup-bazel: read-only remote cache (rbe-cache); executing locally"
 else
