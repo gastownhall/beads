@@ -7,11 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dolthub/dolt/go/store/nbs"
+	"github.com/steveyegge/beads/internal/testutil"
 )
 
 // embeddedEngineGate skips unless the embedded lane opted in, the way the
@@ -99,6 +101,89 @@ func TestEmbeddedOpenSQLLockWaitIsBounded(t *testing.T) {
 	for _, want := range []string{lte.LockPath, lockTimeoutEnv, "2s", "locked by another dolt process"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("LockTimeoutError message missing %q:\n%s", want, msg)
+		}
+	}
+
+	// AC-3: the holder is this process's own live handle, so the error says
+	// so: the handle count, this pid, and the oldest handle's age.
+	if lte.SelfHandles != 1 {
+		t.Errorf("SelfHandles = %d; want 1 (this process's holder handle)", lte.SelfHandles)
+	}
+	if !strings.Contains(msg, strconv.Itoa(os.Getpid())) {
+		t.Errorf("message does not name this pid %d:\n%s", os.Getpid(), msg)
+	}
+	if !strings.Contains(msg, "oldest open for") {
+		t.Errorf("message does not name the oldest handle's age:\n%s", msg)
+	}
+}
+
+// TestEmbeddedOpenSQLLockEmptyDatabaseHandleCounts pins the registry's key:
+// the data directory, not the database. A database="" handle (initSchema,
+// clone) holds the LOCK of every database under the dir, so a waiter on
+// database "beads" must see it as its own holder. If a future driver stops
+// locking unselected databases, the open below succeeds instead and this
+// test fails — the signal to re-key the registry per database.
+func TestEmbeddedOpenSQLLockEmptyDatabaseHandleCounts(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	// Handle A selects no database, the way initSchema and clone open.
+	dbA, cleanupA, err := OpenSQL(ctx, dir, "", "")
+	if err != nil {
+		t.Fatalf("holder OpenSQL: %v", err)
+	}
+	defer func() { _ = dbA.Close() }()
+	t.Cleanup(func() { _ = cleanupA() })
+
+	t.Setenv("BEADS_LOCK_TIMEOUT", "2s")
+	ctxWait, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, _, err = OpenSQL(ctxWait, dir, "beads", "")
+	if err == nil {
+		t.Fatal("OpenSQL succeeded while a database=\"\" handle held the lock; the registry's data-dir key is stale")
+	}
+	var lte *LockTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("OpenSQL error = %v; want a *LockTimeoutError", err)
+	}
+	if lte.SelfHandles != 1 {
+		t.Errorf("SelfHandles = %d; want 1: the database=\"\" handle on the same data dir is this process's holder", lte.SelfHandles)
+	}
+}
+
+// TestEmbeddedOpenSQLLockOtherProcessNotCounted is the negative control for
+// the registry: a lock held through a plain flock — the test's own, standing
+// in for a bd process in another container — is not one of this process's
+// OpenSQL handles, so the error must not blame this process and must point
+// at the host tools that can find the real holder.
+func TestEmbeddedOpenSQLLockOtherProcessNotCounted(t *testing.T) {
+	embeddedEngineGate(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	createTestDatabase(t, ctx, dir)
+
+	testutil.HoldDoltDatabaseLock(t, filepath.Join(dir, "beads"))
+
+	t.Setenv("BEADS_LOCK_TIMEOUT", "2s")
+	ctxWait, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, _, err := OpenSQL(ctxWait, dir, "beads", "")
+	if err == nil {
+		t.Fatal("OpenSQL succeeded while another flock held the lock")
+	}
+	var lte *LockTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("OpenSQL error = %v; want a *LockTimeoutError", err)
+	}
+	if lte.SelfHandles != 0 {
+		t.Errorf("SelfHandles = %d; want 0: a foreign flock is not this process's handle", lte.SelfHandles)
+	}
+	msg := lte.Error()
+	for _, want := range []string{"lslocks", "fuser"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message missing the %q host tool:\n%s", want, msg)
 		}
 	}
 }

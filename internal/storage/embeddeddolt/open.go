@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -29,6 +30,56 @@ func handleRegistryKey(dir string) string {
 		return filepath.Clean(abs)
 	}
 	return filepath.Clean(dir)
+}
+
+// handleRegistry records when each live OpenSQL handle this process holds
+// was opened, keyed by handleRegistryKey(dir). The data dir is the key — not
+// the database — because it is the lock domain: every handle, whatever its
+// database argument (including ""), loads and locks every database under the
+// dir (the driver builds the engine over the whole directory), so a
+// per-database key would miss a live database="" handle that really does
+// hold the LOCK and would then blame another process for a self-wait.
+//
+// This is beads' bookkeeping of handles beads opened: no lock, no file, no
+// engine read. It is consulted only when building a LockTimeoutError, to say
+// whether this process is waiting on itself — a nested or leaked handle its
+// own process can never out-wait, because the driver disables the singleton
+// cache and every OpenSQL flocks the LOCK again.
+var (
+	handleMu    sync.Mutex
+	handleOpens = make(map[string][]time.Time)
+)
+
+// registerOpenHandle records a live handle on dataDir.
+func registerOpenHandle(dataDir string) {
+	handleMu.Lock()
+	defer handleMu.Unlock()
+	handleOpens[dataDir] = append(handleOpens[dataDir], time.Now())
+}
+
+// deregisterOpenHandle forgets the oldest live handle on dataDir — handles
+// serialize on the LOCK, so the one being closed is the oldest; with the
+// empty (or missing) entry the key goes away entirely.
+func deregisterOpenHandle(dataDir string) {
+	handleMu.Lock()
+	defer handleMu.Unlock()
+	if handles := handleOpens[dataDir]; len(handles) > 1 {
+		handleOpens[dataDir] = handles[1:]
+	} else {
+		delete(handleOpens, dataDir)
+	}
+}
+
+// liveHandles reports how many live OpenSQL handles this process holds on
+// dataDir, and for how long the oldest has been open.
+func liveHandles(dataDir string) (count int, oldest time.Duration) {
+	handleMu.Lock()
+	defer handleMu.Unlock()
+	handles := handleOpens[dataDir]
+	if len(handles) == 0 {
+		return 0, 0
+	}
+	return len(handles), time.Since(handles[0])
 }
 
 // validIdentifier matches safe SQL identifiers (letters, digits, underscores).
@@ -73,7 +124,12 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
 
+	registryKey := handleRegistryKey(dir)
+	registered := false
 	cleanup := func() error {
+		if registered {
+			deregisterOpenHandle(registryKey)
+		}
 		dbErr := db.Close()
 		connErr := connector.Close()
 		// connector.Close → engine.Close → BackgroundThreads.Shutdown
@@ -99,16 +155,25 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 			// inside the typed error so the wait's whole story — lock, wait,
 			// knob, holder — travels with the one failure every caller sees.
 			key := handleRegistryKey(dir)
+			selfHandles, selfOldest := liveHandles(key)
 			pingErr = &LockTimeoutError{
-				DataDir:  key,
-				LockPath: lockPathFor(key, database),
-				Waited:   time.Since(waitStart),
-				Limit:    bound,
-				Err:      pingErr,
+				DataDir:     key,
+				LockPath:    lockPathFor(key, database),
+				Waited:      time.Since(waitStart),
+				Limit:       bound,
+				SelfHandles: selfHandles,
+				SelfOldest:  selfOldest,
+				Err:         pingErr,
 			}
 		}
 		return nil, nil, errors.Join(pingErr, closeErr)
 	}
+	// Only a handle that actually opened holds the lock; register after the
+	// ping so a waiter still trying never counts itself as its own holder.
+	// cleanup deregisters it — including on the post-ping USE/head-ref
+	// failure paths below.
+	registerOpenHandle(registryKey)
+	registered = true
 
 	if strings.TrimSpace(database) != "" {
 		if !validIdentifier.MatchString(database) {

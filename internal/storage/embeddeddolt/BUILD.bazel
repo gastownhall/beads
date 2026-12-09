@@ -309,6 +309,7 @@ go_test(
         "//internal/storage/sqlcount",
         "//internal/storage/storagecontract",
         "//internal/storage/versioncontrolops",
+        "//internal/testutil",
         "//internal/testutil/bazeltest",
         "//internal/types",
         "//internal/versionedhistory",
