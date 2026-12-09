@@ -82,6 +82,17 @@ func ValidateProvenanceEvent(ev types.ProvenanceEvent) error {
 	return nil
 }
 
+// ProvenanceTable is the one versioned table a recorded provenance event
+// changes: the Dolt commit for an inserted event stages it alone.
+const ProvenanceTable = "provenance_events"
+
+// ProvenanceCommitMessage is the Dolt commit message for an inserted
+// provenance event. Every plumbing that records one (the DoltStore and the
+// unit of work behind a proxied-server workspace) commits with it.
+func ProvenanceCommitMessage(ev types.ProvenanceEvent) string {
+	return fmt.Sprintf("bd: provenance %s %s", ev.Kind, ev.IssueID)
+}
+
 // ProvenanceEventID computes the deterministic, idempotent id for a provenance
 // event from source:issue:kind:(ref or occurred_at). A producer firing twice
 // with the same facts yields the same id, so the INSERT IGNORE in
