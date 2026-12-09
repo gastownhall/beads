@@ -1430,3 +1430,76 @@ func TestMigrateUpIgnoredReadFailureKeepsTheMainRefusal(t *testing.T) {
 		t.Fatalf("unmet SQL expectations: %v", err)
 	}
 }
+
+// expectClaimedAtLockedRecheck mocks stillUnclaimedBootstrap finding the
+// database claimed: its tables are listed and the _project_id probe hits.
+func expectClaimedAtLockedRecheck(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES")).
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_testdb"}).
+			AddRow("issues").AddRow("metadata").AddRow("config").AddRow("events"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM metadata WHERE `key` = '_project_id' LIMIT 1")).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+}
+
+// TestMigrateUpWithLockObservedHealRefusedWhenClaimedBeforeReset is AC-6 of
+// gastownhall/beads#8681: init observed an unclaimed bootstrap, but by the
+// time the reset would run, under the migration lock, a _project_id row has
+// appeared (another init or the operator claimed it). Both reset points
+// re-check and refuse: no DOLT_RESET runs (sqlmock fails on any unexpected
+// statement), no reset is drawn from the budget, and the guard's original
+// DirtyTablesError is returned unwrapped.
+func TestMigrateUpWithLockObservedHealRefusedWhenClaimedBeforeReset(t *testing.T) {
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	authorized := 0
+	t.Cleanup(SetFreshBootstrapResetHookForTest(func() { authorized++ }))
+	capability := testFreshBootstrapHealCapability()
+	capability.observed = true
+
+	// The guard-triggered reset point.
+	expectFreshBootstrapIdentityMatch(mock)
+	expectClaimedAtLockedRecheck(mock)
+	if capability.consumeIfCurrentIncarnation(ctx, conn, "testdb", testBootstrapEndpoint, &DirtyTablesError{Tables: []string{"events"}}) {
+		t.Fatal("reset authorized on a database claimed after observation")
+	}
+
+	// The discard-before-migrate point, through a whole locked pass.
+	lockName := MigrationLockName("testdb")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
+		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	expectDoltStatusDirtyEvents(mock)
+	expectFreshBootstrapIdentityMatch(mock)
+	expectClaimedAtLockedRecheck(mock)
+	expectDirtyGuardRefusal(t, mock)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
+		WithArgs(lockName).
+		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
+
+	applied, err := MigrateUpWithLock(ctx, conn, "testdb", WithFreshBootstrapHeal(capability, testBootstrapEndpoint))
+	if applied != 0 {
+		t.Fatalf("MigrateUpWithLock() applied = %d, want 0", applied)
+	}
+	var dirtyErr *DirtyTablesError
+	if !errors.As(err, &dirtyErr) || err != dirtyErr {
+		t.Fatalf("MigrateUpWithLock() error = %T %v, want the original *DirtyTablesError", err, err)
+	}
+	if authorized != 0 || capability.resets.Load() != 0 {
+		t.Fatalf("resets drawn = %d (hook %d), want 0", capability.resets.Load(), authorized)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
