@@ -121,23 +121,18 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 	// leave a truncated or interleaved JSONL file.
 	var w io.Writer
 	var aw *atomicfile.Writer
-	published := false
 	if exportOutput != "" {
-		removeCreatedDirs, err := makeExportParentDirs(exportOutput)
-		if err != nil {
+		if err := os.MkdirAll(filepath.Dir(exportOutput), 0o755); err != nil {
 			return HandleErrorRespectJSON("failed to create output directory: %v", err)
 		}
+		var err error
 		aw, err = atomicfile.Create(exportOutput, 0o644)
 		if err != nil {
-			removeCreatedDirs()
 			return HandleErrorRespectJSON("failed to create output file: %v", err)
 		}
 		defer func() {
 			// Abort is a no-op if Close was already called.
 			_ = aw.Abort()
-			if !published {
-				removeCreatedDirs()
-			}
 		}()
 		w = aw
 	} else {
@@ -282,7 +277,6 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 		if err := aw.Close(); err != nil {
 			return HandleErrorRespectJSON("failed to finalize export file: %v", err)
 		}
-		published = true
 	}
 
 	// Print summary to stderr (not stdout, to avoid mixing with JSONL)
@@ -448,36 +442,4 @@ func filterOutOwners(issues []*types.Issue, exclude map[string]struct{}) []*type
 		}
 	}
 	return keep
-}
-
-// makeExportParentDirs creates the missing parent directories of path, so
-// `bd export -o .beads/backup/x.jsonl` works before .beads/backup exists. The
-// returned func removes the directories it created, deepest first, for an
-// export that fails before publishing its file.
-func makeExportParentDirs(path string) (func(), error) {
-	var missing []string
-	for dir := filepath.Dir(path); ; {
-		if _, err := os.Stat(dir); err == nil {
-			break
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-		missing = append(missing, dir)
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	if len(missing) == 0 {
-		return func() {}, nil
-	}
-	if err := os.MkdirAll(missing[0], 0o755); err != nil {
-		return nil, err
-	}
-	return func() {
-		for _, dir := range missing {
-			_ = os.Remove(dir)
-		}
-	}, nil
 }

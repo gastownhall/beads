@@ -33,64 +33,67 @@ func TestRunExportCreatesMissingOutputDirs(t *testing.T) {
 	}
 }
 
-// TestRunExportFailureRemovesCreatedOutputDirs keeps a failed export from
-// leaving behind the directories it created for its output file.
-func TestRunExportFailureRemovesCreatedOutputDirs(t *testing.T) {
-	useClassicExportStore(t, &failingExportRelationStore{fail: "labels"})
+func TestRunExportRefusesAFileInTheOutputPath(t *testing.T) {
+	useClassicExportStore(t, &failingExportRelationStore{fail: "none"})
 	root := t.TempDir()
-	exportOutput = filepath.Join(root, "a", "b", "issues.jsonl")
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exportOutput = filepath.Join(file, "sub", "out.jsonl")
 	t.Cleanup(func() { exportOutput = "" })
 
 	var err error
-	_ = captureStderr(t, func() { err = runExport(exportCmd, nil) })
-	if err == nil {
-		t.Fatal("runExport err = nil, want failure")
+	stderr := captureStderr(t, func() { err = runExport(exportCmd, nil) })
+	if err == nil || !strings.Contains(stderr, "failed to create output directory") {
+		t.Fatalf("runExport err = %v, stderr = %q, want an output directory failure", err, stderr)
 	}
-	entries, readErr := os.ReadDir(root)
-	if readErr != nil || len(entries) != 0 {
-		t.Fatalf("root entries = %v (err %v), want the created dirs removed", entries, readErr)
-	}
-}
-
-func TestMakeExportParentDirsKeepsExistingDirs(t *testing.T) {
-	root := t.TempDir()
-	existing := filepath.Join(root, "existing")
-	if err := os.Mkdir(existing, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	remove, err := makeExportParentDirs(filepath.Join(existing, "new", "deeper", "out.jsonl"))
-	if err != nil {
-		t.Fatalf("makeExportParentDirs: %v", err)
-	}
-	if info, statErr := os.Stat(filepath.Join(existing, "new", "deeper")); statErr != nil || !info.IsDir() {
-		t.Fatalf("parent dirs not created: %v", statErr)
-	}
-	remove()
-	if _, statErr := os.Stat(filepath.Join(existing, "new")); !os.IsNotExist(statErr) {
-		t.Fatalf("created dir not removed: stat err = %v", statErr)
-	}
-	if info, statErr := os.Stat(existing); statErr != nil || !info.IsDir() {
-		t.Fatalf("pre-existing dir removed: %v", statErr)
-	}
-
-	remove, err = makeExportParentDirs(filepath.Join(existing, "out.jsonl"))
-	if err != nil {
-		t.Fatalf("makeExportParentDirs with existing parent: %v", err)
-	}
-	remove()
-	if _, statErr := os.Stat(existing); statErr != nil {
-		t.Fatalf("existing parent removed by a no-op cleanup: %v", statErr)
+	if data, readErr := os.ReadFile(file); readErr != nil || string(data) != "keep" {
+		t.Fatalf("file in the path = %q (err %v), want it untouched", data, readErr)
 	}
 }
 
-func TestMakeExportParentDirsRefusesAFileInThePath(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
+func TestRunExportKeepsExistingOutputDir(t *testing.T) {
+	useClassicExportStore(t, &failingExportRelationStore{fail: "none"})
+	dir := filepath.Join(t.TempDir(), "backup")
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := makeExportParentDirs(filepath.Join(file, "sub", "out.jsonl")); err == nil {
-		t.Fatal("makeExportParentDirs under a regular file: err = nil, want failure")
+	sibling := filepath.Join(dir, "older.jsonl")
+	if err := os.WriteFile(sibling, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exportOutput = filepath.Join(dir, "out.jsonl")
+	t.Cleanup(func() { exportOutput = "" })
+
+	var err error
+	stderr := captureStderr(t, func() { err = runExport(exportCmd, nil) })
+	if err != nil {
+		t.Fatalf("runExport: %v; stderr:\n%s", err, stderr)
+	}
+	if info, statErr := os.Stat(dir); statErr != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("existing dir changed: info %v, err %v", info, statErr)
+	}
+	if data, readErr := os.ReadFile(sibling); readErr != nil || string(data) != "keep" {
+		t.Fatalf("sibling = %q (err %v), want it untouched", data, readErr)
+	}
+	if _, statErr := os.Stat(exportOutput); statErr != nil {
+		t.Fatalf("export file not written: %v", statErr)
+	}
+}
+
+func TestRunExportOutputWithoutDirectory(t *testing.T) {
+	useClassicExportStore(t, &failingExportRelationStore{fail: "none"})
+	t.Chdir(t.TempDir())
+	exportOutput = "out.jsonl"
+	t.Cleanup(func() { exportOutput = "" })
+
+	var err error
+	stderr := captureStderr(t, func() { err = runExport(exportCmd, nil) })
+	if err != nil {
+		t.Fatalf("runExport: %v; stderr:\n%s", err, stderr)
+	}
+	if _, statErr := os.Stat("out.jsonl"); statErr != nil {
+		t.Fatalf("export file not written: %v", statErr)
 	}
 }

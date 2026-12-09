@@ -1622,6 +1622,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd export -o <path>` creates the missing parent directories of
+  `<path>`.** The upgrade checklist backs up with
+  `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`, and
+  `.beads/backup` does not exist in a workspace whose git repository has no
+  remote, so the export exited 1 with `atomicfile: create temp: ... no such
+  file or directory` and wrote no backup. The directories are created with
+  mode 0755, as `bd setup -o` and `bd mol distill --output` create theirs; a
+  regular file in the path still fails the export. The checklist is run with
+  the binary being replaced, which this fix cannot reach, so the upgrade
+  guides (`docs/getting-started/upgrading.md`, `installation.md`) and the
+  1.3.0 `bd info --whats-new` entry now run `mkdir -p .beads/backup` before
+  each such export. (#8709)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
