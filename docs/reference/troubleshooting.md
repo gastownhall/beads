@@ -907,16 +907,20 @@ If staleness errors persist, `bd doctor --fix` forces a metadata refresh
 # Check if bd.exe is in PATH
 where.exe bd
 
-# Add Go bin to PATH (permanently)
-[Environment]::SetEnvironmentVariable(
-    "Path",
-    $env:Path + ";$env:USERPROFILE\go\bin",
-    [EnvironmentVariableTarget]::User
-)
+# Add Go bin to your user PATH (permanently). For the install script's
+# directory, use %LOCALAPPDATA%\Programs\bd instead of $env:USERPROFILE\go\bin.
+Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString -Value ((Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ";$env:USERPROFILE\go\bin")
 
-# Reload PATH in current session
-$env:Path = [Environment]::GetEnvironmentVariable("Path", "User")
+# Reload PATH in current session (machine entries first, as Windows does)
+$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
 ```
+
+The command above appends one entry to the user `PATH` as stored in the
+registry, so other entries and their `%VAR%` references stay as they are.
+Do not use `setx` to change `PATH`: it cuts the value at 1024 characters and
+silently drops whatever is appended last. Do not write the session's
+`$env:Path` back to the user `PATH` either: it is the merged system and user
+`PATH` with every `%VAR%` already expanded.
 
 ### Windows: Firewall blocking the Dolt server
 
