@@ -352,6 +352,69 @@ func TestDoltServer_Start_QuietLogLevelUnknownOwnershipWaitsForReadyLine(t *test
 	assert.True(t, s.Running(context.Background()))
 }
 
+// TestDoltServer_Start_ReadyLineFallbackNotConsultedWhenOwnershipDecidable
+// pins the fallback's scope: an allowing policy is never called when the
+// quiet-level branch can decide on its own — an owned listener starts with
+// one launch and no runtime config, and a known foreign or
+// unlisted-on-a-provable-host listener is an ErrPortInUse move at the
+// config's own level (the runtime config carries no raised log_level).
+func TestDoltServer_Start_ReadyLineFallbackNotConsultedWhenOwnershipDecidable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ownership doltserver.Ownership
+		move      bool
+	}{
+		{name: "owned", ownership: doltserver.OwnershipOwned},
+		{name: "foreign", ownership: doltserver.OwnershipForeign, move: true},
+		{name: "unlisted on a provable host", ownership: doltserver.OwnershipUnlisted, move: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The owned case binds a free port of its own; the move cases
+			// start on a foreign-held port and must come up elsewhere.
+			var s *DoltServer
+			var rootDir string
+			foreign := 0
+			if tc.move {
+				foreign = holdTestPort(t)
+				s, rootDir = newFakeDoltServerAtLevel(t, "slowbind", foreign, "warning")
+			} else {
+				s, rootDir = newFakeDoltServerAtLevel(t, "silent", freeTestPort(t), "warning")
+			}
+			var asked []int
+			s.SetPortConflictPolicy(func(_ string, inUsePort int) error {
+				asked = append(asked, inUsePort)
+				return nil
+			})
+			fallbacks := 0
+			s.SetReadyLineFallbackPolicy(func(string) error {
+				fallbacks++
+				return nil
+			})
+			s.listenerOwner = func(_, port int) doltserver.Ownership {
+				if tc.move && port == foreign {
+					return tc.ownership
+				}
+				return doltserver.OwnershipOwned
+			}
+			if tc.ownership == doltserver.OwnershipUnlisted {
+				s.ownerProvable = func() bool { return true }
+			}
+
+			require.NoError(t, s.Start(context.Background()))
+			assert.Equal(t, 0, fallbacks, "ownership was decidable: the ready-line policy must not be consulted")
+			if tc.move {
+				assert.Equal(t, []int{foreign}, asked, "the ErrPortInUse move asks the port-conflict policy once, about the operator's port")
+				assert.NotEqual(t, foreign, s.config.Port(), "Start must not serve from the foreign listener's port")
+				assert.Equal(t, servercfg.LogLevel_Warning, s.config.LogLevel(), "the move stays at the config's own level")
+			} else {
+				assert.Empty(t, asked, "nothing was in the way: no port-conflict question")
+				assert.NoFileExists(t, filepath.Join(rootDir, RuntimeConfigFileName), "owned: one launch, no runtime config")
+			}
+			assert.True(t, s.Running(context.Background()))
+		})
+	}
+}
+
 // TestDoltServer_Start_FakeReadyLine is the positive control for the fake.
 func TestDoltServer_Start_FakeReadyLine(t *testing.T) {
 	s, _ := newFakeDoltServer(t, "ready", freeTestPort(t))
