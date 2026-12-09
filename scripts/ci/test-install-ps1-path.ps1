@@ -1,0 +1,172 @@
+# Behavior tests for install.ps1's PATH handling (#8706): Ensure-DirOnPath
+# and its helpers. Windows only. Run it under both editions:
+#
+#   powershell.exe -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Desktop
+#   pwsh -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
+#
+# It loads only install.ps1's top-level function definitions, so the
+# installer never runs and nothing is downloaded or installed. Each case gets
+# its own scratch key, HKCU\Software\beads-install-ps1-test\<guid>, which
+# stands in for HKCU\Environment and is removed afterwards; $env:Path is
+# restored after every case. A plain assertion script, not Pester: Windows
+# PowerShell 5.1 ships Pester 3.4 and PowerShell 7 Pester 5.
+param(
+    [string]$InstallScript
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+if (-not $InstallScript) {
+    $InstallScript = Join-Path $PSScriptRoot "..\..\install.ps1"
+}
+$InstallScript = (Resolve-Path -LiteralPath $InstallScript).ProviderPath
+
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($InstallScript, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors -and $parseErrors.Count -gt 0) {
+    foreach ($e in $parseErrors) {
+        Write-Host "FAIL: parse ${InstallScript}:$($e.Extent.StartLineNumber): $($e.Message)"
+    }
+    exit 1
+}
+
+# Define install.ps1's functions here, in the script scope, so their
+# $Script: variables are this script's.
+$Script:NoModifyPath = $false
+foreach ($statement in $ast.EndBlock.Statements) {
+    if ($statement -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($statement.Extent.Text))
+    }
+}
+
+$Script:Passed = 0
+$Script:Failed = 0
+$ScratchRoot = "Software\beads-install-ps1-test"
+
+function Invoke-Case {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][scriptblock]$Body
+    )
+
+    $savedPath = $env:Path
+    $savedNoModify = $Script:NoModifyPath
+    $sub = $ScratchRoot + "\" + [guid]::NewGuid().ToString("N")
+    try {
+        [void](& $Body $sub)
+        $Script:Passed++
+        Write-Host "PASS: $Name"
+    } catch {
+        $Script:Failed++
+        Write-Host "FAIL: ${Name}: $_"
+    } finally {
+        $env:Path = $savedPath
+        $Script:NoModifyPath = $savedNoModify
+        try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($sub, $false) } catch { }
+    }
+}
+
+function New-TestDir {
+    param([string]$Leaf = "bd")
+    return Join-Path ([System.IO.Path]::GetTempPath()) ("beads-path-test-" + [guid]::NewGuid().ToString("N") + "\" + $Leaf)
+}
+
+function Set-ScratchPath {
+    param(
+        [Parameter(Mandatory)][string]$SubKey,
+        [Parameter(Mandatory)]$Value,
+        [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind
+    )
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+    try { $key.SetValue("Path", $Value, $Kind) } finally { $key.Close() }
+}
+
+# Get-ScratchPath returns the raw Path value and its kind, or $null when the
+# key or the value is absent.
+function Get-ScratchPath {
+    param([Parameter(Mandatory)][string]$SubKey)
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($SubKey)
+    if ($null -eq $key) { return $null }
+    try {
+        $value = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value) { return $null }
+        return [pscustomobject]@{ Value = $value; Kind = [string]$key.GetValueKind("Path") }
+    } finally {
+        $key.Close()
+    }
+}
+
+function Assert-ScratchPath {
+    param(
+        [Parameter(Mandatory)][string]$SubKey,
+        [Parameter(Mandatory)][string]$Value,
+        [Parameter(Mandatory)][string]$Kind
+    )
+
+    $got = Get-ScratchPath -SubKey $SubKey
+    if ($null -eq $got) { throw "Path value is absent; want [$Value] ($Kind)" }
+    if (-not ($got.Value -is [string]) -or $got.Value -cne $Value) { throw "Path value is [$($got.Value)]; want [$Value]" }
+    if ($got.Kind -ne $Kind) { throw "Path kind is $($got.Kind); want $Kind" }
+}
+
+$ExpandString = [Microsoft.Win32.RegistryValueKind]::ExpandString
+$RegString = [Microsoft.Win32.RegistryValueKind]::String
+
+# AC-1: the stored value is the old raw value plus ;<dir>, nothing else.
+
+Invoke-Case "AC-1 appends to a REG_EXPAND_SZ value and keeps %VAR% and the kind" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a;C:\b' -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "%USERPROFILE%\a;C:\b;$dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-1 keeps a 4,000-character value whole" {
+    param($sub)
+    $dir = New-TestDir
+    $entries = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    while (($entries -join ';').Length -lt 4000) {
+        $entries.Add(('C:\beads-long-entry-{0:D4}' -f $i))
+        $i++
+    }
+    $old = $entries -join ';'
+    Set-ScratchPath -SubKey $sub -Value $old -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "$old;$dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-1 does not write ';;' after a trailing ';'" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b;' -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-1 creates an absent value as REG_EXPAND_SZ holding only the directory" {
+    param($sub)
+    $dir = New-TestDir
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($sub).Close()
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value $dir -Kind "ExpandString"
+}
+
+Invoke-Case "AC-1 keeps a REG_SZ value REG_SZ" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $RegString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "String"
+}
+
+try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
+
+Write-Host ("{0} passed, {1} failed" -f $Script:Passed, $Script:Failed)
+if ($Script:Failed -gt 0) { exit 1 }
+exit 0
