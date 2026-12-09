@@ -85,6 +85,11 @@ var provenanceLogCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
+
+		if usesProxiedServer() {
+			return runProvenanceLogProxiedServer(ctx, args[0])
+		}
+
 		issueID, err := utils.ResolvePartialID(ctx, store, args[0])
 		if err != nil {
 			return HandleErrorRespectJSON("resolving %s: %v", args[0], err)

@@ -104,6 +104,53 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected exactly 1 provenance_events row for %s, got %d", wantID, n)
 		}
 
+		// AC-2: a commit event bound to a git-sha ref records too, then log
+		// lists both events, and --kind narrows to the one kind.
+		sha40 := strings.Repeat("4f2a", 10)
+		out2 := bdProxiedProvenance(t, p.dir,
+			"provenance", "record", "--issue", issue.ID, "--kind", "commit",
+			"--source", "repro", "--ref", sha40, "--ref-kind", "git-sha", "--json")
+		var rec2 map[string]any
+		if err := json.Unmarshal([]byte(out2), &rec2); err != nil {
+			t.Fatalf("parse record JSON: %v\n%s", err, out2)
+		}
+		if rec2["inserted"] != true {
+			t.Errorf("record commit: expected inserted=true, got %v\n%s", rec2["inserted"], out2)
+		}
+
+		logOut := bdProxiedProvenance(t, p.dir, "provenance", "log", issue.ID, "--json")
+		var events []map[string]any
+		if err := json.Unmarshal([]byte(logOut), &events); err != nil {
+			t.Fatalf("parse log JSON: %v\n%s", err, logOut)
+		}
+		if len(events) != 2 {
+			t.Fatalf("expected 2 provenance events for %s, got %d:\n%s", issue.ID, len(events), logOut)
+		}
+		kinds := map[string]bool{}
+		for _, ev := range events {
+			kinds[ev["kind"].(string)] = true
+			if ev["issue_id"] != issue.ID {
+				t.Errorf("event issue_id=%v, want %s", ev["issue_id"], issue.ID)
+			}
+		}
+		if !kinds["claim"] || !kinds["commit"] {
+			t.Errorf("expected a claim and a commit event, got kinds %v\n%s", kinds, logOut)
+		}
+
+		commitOut := bdProxiedProvenance(t, p.dir, "provenance", "log", issue.ID, "--kind", "commit", "--json")
+		var filtered []map[string]any
+		if err := json.Unmarshal([]byte(commitOut), &filtered); err != nil {
+			t.Fatalf("parse filtered log JSON: %v\n%s", err, commitOut)
+		}
+		if len(filtered) != 1 || filtered[0]["kind"] != "commit" {
+			t.Errorf("expected only the commit event with --kind commit, got:\n%s", commitOut)
+		}
+		if filtered[0]["ref"] != sha40 {
+			t.Errorf("expected ref %s on the commit event, got %v", sha40, filtered[0]["ref"])
+		}
+		if filtered[0]["ref_kind"] != "git-sha" {
+			t.Errorf("expected ref_kind git-sha, got %v", filtered[0]["ref_kind"])
+		}
 	})
 
 	t.Run("text_output", func(t *testing.T) {
