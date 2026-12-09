@@ -557,6 +557,8 @@ func TestInitStoreServerPassword(t *testing.T) {
 			source: doltserver.PortSourcePortFile, legacyPort: legacy, want: fmt.Sprintf("127.0.0.1-%d", legacy)},
 		{name: "caller explicit port over the legacy env", serverMode: true, port: legacy,
 			source: doltserver.PortSourceCallerExplicit, legacyPort: explicit, want: fmt.Sprintf("127.0.0.1-%d", legacy)},
+		{name: "embedded init reads no server credentials", port: legacy,
+			source: doltserver.PortSourceCallerExplicit, want: ""},
 		{name: "env password outranks the file", serverMode: true, port: legacy,
 			source: doltserver.PortSourceCallerExplicit, envPassword: "env-pw", want: "env-pw"},
 	} {
