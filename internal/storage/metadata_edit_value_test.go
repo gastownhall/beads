@@ -184,3 +184,38 @@ func TestMetadataEditValueKeepsHexIdentifiersAsStrings(t *testing.T) {
 		}
 	}
 }
+
+// TestMetadataEditValueLeavesOtherNumbersAlone guards the carve-out against
+// over-reach: every spelling here keeps the v1.2.2 bare-number typing, byte
+// for byte, before and after the hex-identifier fix. The 6-character side of
+// the boundary is here (1234e5 is common numeric shorthand); the 7-character
+// side (1234e56) lives in TestMetadataEditValueKeepsHexIdentifiersAsStrings.
+// Together with TestMetadataEditValuePinsV122Inference this pins AC-3's list.
+func TestMetadataEditValueLeavesOtherNumbersAlone(t *testing.T) {
+	t.Parallel()
+	numbers := []string{
+		"9621778",              // digits-only SHA fragment: v1.2.2 contract
+		"1234e5",               // 6 chars: below the identifier floor
+		"12e34",                // 5 chars: below the identifier floor
+		"1e100",                // 5 chars: below the identifier floor
+		"1234e+5",              // sign in exponent: not hex-only
+		"1.5e10",               // decimal point: not hex-only
+		"1e-7",                 // negative exponent: not hex-only
+		"-7432e70",             // leading sign: not hex-only
+		"7432e-70",             // negative exponent: not hex-only
+		"12345678901234567890", // digits-only past 2^53: out of scope (GH#4146)
+	}
+	for _, in := range numbers {
+		got := string(MetadataEditValue(in))
+		if got != in {
+			t.Errorf("MetadataEditValue(%q) = %s, want the bare number %s", in, got, in)
+		}
+		var v any
+		if err := json.Unmarshal([]byte(got), &v); err != nil {
+			t.Fatalf("unmarshal %s: %v", got, err)
+		}
+		if _, isNumber := v.(float64); !isNumber {
+			t.Errorf("MetadataEditValue(%q) = %s decoded to %#v, want a JSON number", in, got, v)
+		}
+	}
+}
