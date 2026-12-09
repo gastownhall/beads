@@ -808,3 +808,59 @@ func TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables(t *testing.T) {
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
+
+// leaseHolders lists the lease holders of the given ref ('HEAD', or ""
+// for the working set), ordered, so two snapshots compare as strings.
+func leaseHolders(t *testing.T, ctx context.Context, conn *sql.Conn, asOf string) string {
+	t.Helper()
+	q := "SELECT COALESCE(GROUP_CONCAT(holder ORDER BY issue_id SEPARATOR ','), '') FROM leases"
+	if asOf != "" {
+		q = "SELECT COALESCE(GROUP_CONCAT(holder ORDER BY issue_id SEPARATOR ','), '') FROM leases AS OF '" + asOf + "'"
+	}
+	var holders string
+	if err := conn.QueryRowContext(ctx, q).Scan(&holders); err != nil {
+		t.Fatalf("read lease holders (as of %q): %v", asOf, err)
+	}
+	return holders
+}
+
+// TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes (GH#8689) pins what the
+// force-staged conclusion commits for a dolt_ignore'd table HEAD tracks,
+// beside the auto-resolved issues conflict of
+// TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables:
+//   - source_rows: the source changed the table's rows instead of dropping
+//     it, and the merge commit holds the source's rows, as a conflict-free
+//     merge commits them.
+func TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes(t *testing.T) {
+	t.Run("source_rows", func(t *testing.T) {
+		te := newTestEnv(t, "ignrows")
+		ctx := t.Context()
+		conn := openSettleConn(t, ctx, te)
+
+		seedIgnoredPeerMerge(t, ctx, conn, "ign-2", func() {
+			mustExecOn(t, ctx, conn,
+				"INSERT INTO leases (issue_id, holder, granted_at, lease_expires_at, heartbeat_at) "+
+					"VALUES ('ign-2', 'peer', '2026-01-02 00:00:00', '2026-01-03 00:00:00', '2026-01-02 00:00:00')")
+			mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', 'leases')")
+		})
+		if got := leaseHolders(t, ctx, conn, "ignpeer"); got != "peer" {
+			t.Fatalf("setup: source leases = %q, want %q committed on the peer branch", got, "peer")
+		}
+
+		if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+			t.Fatalf("MergeAndSettle: %v", err)
+		}
+
+		assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-2")
+		if got := leaseHolders(t, ctx, conn, "HEAD"); got != "peer" {
+			t.Errorf("leases at HEAD = %q, want the source's rows %q: the merge commit kept HEAD's copy of a tracked ignored table (GH#8689)", got, "peer")
+		}
+		for _, table := range gh8689IgnoredTables {
+			if !trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("%s is no longer tracked at HEAD, but neither side dropped it", table)
+			}
+		}
+		assertMergeConcluded(t, ctx, conn)
+	})
+
+}
