@@ -138,6 +138,7 @@ go_library(
         "dolt_remote_guard.go",
         "dolt_remote_proxied_server.go",
         "dolt_remote_reset_data.go",
+        "dolt_unrelated_history.go",
         "duplicate.go",
         "duplicates.go",
         "duplicates_proxied_server.go",
