@@ -22,10 +22,26 @@ const portConflictHint = "netstat -aon | findstr :%d"
 // Used in error messages when too many dolt servers are running.
 const processListHint = `tasklist /FI "IMAGENAME eq dolt.exe"`
 
-// procAttrDetached returns SysProcAttr to detach a child process so it survives
-// parent exit. On Windows, CREATE_NEW_PROCESS_GROUP is the analog of Unix Setpgid.
+// procAttrDetached returns the SysProcAttr for the server-mode dolt sql-server,
+// a child that must survive bd exiting.
+//
+// CREATE_NEW_PROCESS_GROUP keeps a Ctrl+C aimed at bd's process group from
+// reaching the server; it is the nearest analog of Unix Setpgid. It does not
+// control the console, though: started from a bd that has no console of its own
+// (an MCP server, bd db-proxy-child), dolt would get a brand-new console, which
+// Windows Terminal shows as a window when it is the default terminal app.
+//
+// CREATE_NO_WINDOW gives dolt its own console that is never displayed. Because
+// that console is not bd's, closing bd's terminal does not end the server, and
+// dolt's own console children (send-metrics after every command, uname) inherit
+// the hidden console instead of each opening a window. DETACHED_PROCESS is not a
+// substitute: it leaves dolt with no console, so each of those children would
+// get a visible one (gastownhall/beads#6076). This matches
+// internal/storage/dbproxy/proxy/endpoint_windows.go.
 func procAttrDetached() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	return &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP,
+	}
 }
 
 // findPIDOnPort returns the PID of the process listening on a TCP port.
