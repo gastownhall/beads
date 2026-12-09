@@ -911,12 +911,19 @@ where.exe bd
 # directory, use %LOCALAPPDATA%\Programs\bd instead of $env:USERPROFILE\go\bin.
 Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString -Value ((Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ";$env:USERPROFILE\go\bin")
 
+# Tell Explorer, so terminals opened from Start or the taskbar see the change
+[Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', '1', 'User')
+[Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', [NullString]::Value, 'User')
+
 # Reload PATH in current session (machine entries first, as Windows does)
 $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
 ```
 
-The command above appends one entry to the user `PATH` as stored in the
-registry, so other entries and their `%VAR%` references stay as they are.
+The `Set-ItemProperty` command appends one entry to the user `PATH` as
+stored in the registry, so other entries and their `%VAR%` references stay
+as they are. It does not notify running programs, so the next two lines set
+and remove a throwaway user variable, which does; without them, terminals
+started from Explorer find `bd` only after you sign out and back in.
 Do not use `setx` to change `PATH`: it cuts the value at 1024 characters and
 silently drops whatever is appended last. Do not write the session's
 `$env:Path` back to the user `PATH` either: it is the merged system and user

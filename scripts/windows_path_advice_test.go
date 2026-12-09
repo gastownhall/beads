@@ -14,8 +14,9 @@ import (
 // with SetEnvironmentVariable does the same without the cap, and freezes every
 // %VAR% entry. install.ps1 now appends to the raw user PATH itself
 // (Ensure-DirOnPath); scripts/ci/test-install-ps1-path.ps1 proves its
-// behavior on a Windows host. These tests pin the advice out of the installer
-// and the docs.
+// behavior on a Windows host, and pr.yml's pr-preflight-platforms Windows leg
+// runs it under both PowerShell editions. These tests pin the advice out of
+// the installer and the docs.
 
 var windowsPathAdviceFiles = []string{
 	"install.ps1",

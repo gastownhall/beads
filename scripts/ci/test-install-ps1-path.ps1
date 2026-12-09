@@ -4,6 +4,11 @@
 #   powershell.exe -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Desktop
 #   pwsh -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
 #
+# CI runs both (adding -NonInteractive) in pr.yml's pr-preflight-platforms
+# Windows leg, pinned by TestPRPreflightPlatformsExercisesInstallPS1PathOnWindows.
+# The broadcast cases set and delete BEADS_INSTALL_PATH_REFRESH in the real
+# HKCU\Environment and notify running programs, as the installer does.
+#
 # It loads only install.ps1's top-level function definitions, so the
 # installer never runs and nothing is downloaded or installed. Each case gets
 # its own scratch key, HKCU\Software\beads-install-ps1-test\<guid>, which
@@ -358,9 +363,12 @@ function Test-OptOutPrintsWorkingCommand {
     if ($text -match '(?i)\bsetx\b') { throw "output mentions setx: $text" }
 
     $command = Get-PrintedPathCommand -Lines $lines
-    if (-not $command.Contains($Dir.Replace("'", "''"))) { throw "printed command does not quote ${Dir} with ' doubled: $command" }
+    $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
+    if (-not $command.Contains("';$quoted')")) { throw "printed command does not quote ${Dir} with every single quote doubled: $command" }
+    if (-not $command.Contains("SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH'")) { throw "printed command does not broadcast the change: $command" }
     Invoke-Expression $command
     Assert-ScratchPath -SubKey $SubKey -Value "$old;$Dir" -Kind "ExpandString"
+    Assert-NoRefreshVariable
 }
 
 Invoke-Case "AC-4 the opt-out changes nothing and prints a command that appends only the directory" {
@@ -371,6 +379,14 @@ Invoke-Case "AC-4 the opt-out changes nothing and prints a command that appends 
 Invoke-Case "AC-4 the printed command quotes a directory containing a single quote" {
     param($sub)
     Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir -Leaf "o'bd")
+}
+
+# PowerShell also reads U+2018-U+201B as single quotes (C:\Users\O<U+2019>Brien).
+# Built from char codes: Windows PowerShell 5.1 reads this BOM-less file in
+# the ANSI code page, so the script stays ASCII.
+Invoke-Case "AC-4 the printed command quotes a directory containing a typographic single quote" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir -Leaf ("o" + [char]0x2019 + "b" + [char]0x2018 + "d"))
 }
 
 Invoke-Case "AC-4 the opt-out says nothing when the directory is already on the PATH" {
@@ -388,6 +404,9 @@ Invoke-Case "AC-4 the opt-out says nothing when the directory is already on the 
 # AC-5: when the user PATH cannot be updated the install still succeeds, the
 # stored value is unchanged, and a warning gives the reason and the command.
 
+# Get-WarningLines returns the lines that match Pattern. PowerShell unrolls a
+# returned array, so one match arrives as a bare string and none as $null, and
+# StrictMode refuses .Count on either: wrap every call in @(...) to count.
 function Get-WarningLines {
     param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Lines, [Parameter(Mandatory)][string]$Pattern)
     return @($Lines | Where-Object { $_ -match $Pattern })
@@ -401,7 +420,7 @@ Invoke-Case "AC-5 a non-string Path value is left unchanged, with a warning, the
     $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
     $got = Get-ScratchPath -SubKey $sub
     if ($null -eq $got -or $got.Kind -ne "DWord" -or $got.Value -ne 42) { throw "the DWord Path value changed" }
-    if ((Get-WarningLines -Lines $lines -Pattern 'Could not add .* not a string').Count -ne 1) { throw "no warning naming the value kind: $($lines -join ' | ')" }
+    if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .* not a string').Count -ne 1) { throw "no warning naming the value kind: $($lines -join ' | ')" }
     [void](Get-PrintedPathCommand -Lines $lines)
     if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH did not gain $dir" }
 }
@@ -414,7 +433,7 @@ Invoke-Case "AC-5 a directory containing ';' is added nowhere" {
     $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
     Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
     if ($env:Path -cne $before) { throw "session PATH changed" }
-    if ((Get-WarningLines -Lines $lines -Pattern "cannot be empty or contain ';'").Count -ne 1) { throw "no warning for the ';': $($lines -join ' | ')" }
+    if (@(Get-WarningLines -Lines $lines -Pattern "cannot be empty or contain ';'").Count -ne 1) { throw "no warning for the ';': $($lines -join ' | ')" }
 }
 
 Invoke-Case "AC-5 a registry write that throws becomes a warning with the command; the session is updated" {
@@ -425,7 +444,7 @@ Invoke-Case "AC-5 a registry write that throws becomes a warning with the comman
     $before = $env:Path
     $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
     Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
-    if ((Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
+    if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
     [void](Get-PrintedPathCommand -Lines $lines)
     if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH did not gain $dir" }
 }
@@ -467,8 +486,8 @@ Invoke-Case "AC-5 Install-FromRelease succeeds offline when the user PATH cannot
         }
         if ($results.Count -ne 1 -or $results[0] -ne $true) { throw "Install-FromRelease returned [$($results -join ', ')]; want `$true. Output: $($lines -join ' | ')" }
         if (-not (Test-Path -LiteralPath (Join-Path $installDir "bd.exe"))) { throw "bd.exe is not in $installDir" }
-        if ((Get-WarningLines -Lines $lines -Pattern 'Failed to install from releases').Count -ne 0) { throw "the PATH failure became a release-install failure" }
-        if ((Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
+        if (@(Get-WarningLines -Lines $lines -Pattern 'Failed to install from releases').Count -ne 0) { throw "the PATH failure became a release-install failure" }
+        if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
         [void](Get-PrintedPathCommand -Lines $lines)
         if (-not (Test-PathListContainsDir -PathList $env:Path -Dir $installDir)) { throw "session PATH did not gain $installDir" }
     } finally {

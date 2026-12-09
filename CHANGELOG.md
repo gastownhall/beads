@@ -1623,8 +1623,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The Windows installer adds bd to your user `PATH` instead of suggesting
-  `setx`** ([#8706](https://github.com/gastownhall/beads/issues/8706), based
-  on [#8707](https://github.com/gastownhall/beads/pull/8707)). When the
+  `setx`** ([#8706](https://github.com/gastownhall/beads/issues/8706),
+  reported and first fixed by @judeallred in
+  [#8707](https://github.com/gastownhall/beads/pull/8707)). When the
   install directory was missing from `PATH`, `install.ps1` printed
   `setx PATH "<current PATH>;<install dir>"`. `setx` cuts values at 1024
   characters, so on most machines it dropped the bd directory appended last,
