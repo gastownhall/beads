@@ -59,11 +59,14 @@ const inheritedBlockSubtreeDepth = 4
 // parent-child edge carries only a parent's EXOGENOUS blockedness
 // (gastownhall/beads#6506): a parent that blocks on its own children, the
 // close-gate idiom, does not hold them for it. So a blocker inside the
-// parent's subtree, this issue itself first of all, is no reason this issue is
-// held, and the notice leaves it out. A parent all of whose blockers are
-// inside its subtree holds its children, if at all, through an ancestor of its
-// own; the notice does not climb to that ancestor, and names no cause for such
-// a parent rather than a wrong one.
+// parent's subtree is no reason this issue is held, and the notice leaves it
+// out. Inside is the engine's test and not a reading of the tree: every
+// parent-child path up from the blocker reaches the parent (everyPathReaches).
+// A blocker with a second parent outside the subtree is exogenous to the
+// engine, this issue itself included, and the notice names it. A parent all of
+// whose blockers are inside its subtree holds its children, if at all, through
+// an ancestor of its own; the notice does not climb to that ancestor, and
+// names no cause for such a parent rather than a wrong one.
 //
 // "No open blocker of its own" is IsBlocked's empty list, which two kinds of
 // edge make no proof of. A waits-for gate holds while its spawner has an open
@@ -89,7 +92,7 @@ func inheritedBlockNote(ctx context.Context, issue *types.Issue, deps []*types.I
 		return ""
 	}
 	for _, parentID := range parents {
-		if clause := parentHoldClause(ctx, reads, issue.ID, parentID); clause != "" {
+		if clause := parentHoldClause(ctx, reads, parentID); clause != "" {
 			return fmt.Sprintf("note: %s is not in bd ready and has no open blocker of its own: its parent %s %s",
 				printedIssueID(issue.ID), printedIssueID(parentID), clause)
 		}
@@ -116,7 +119,7 @@ func inheritedBlockParents(deps []*types.IssueWithDependencyMetadata) ([]string,
 	return parents, true
 }
 
-// parentHoldClause is how parentID holds its child childID, as the notice's
+// parentHoldClause is how parentID holds its children, as the notice's
 // last clause, or "" when the reads do not show that it does: the parent is
 // not blocked, a read failed, the parent has a waits-for edge, or no blocker
 // it names holds its children.
@@ -131,7 +134,7 @@ func inheritedBlockParents(deps []*types.IssueWithDependencyMetadata) ([]string,
 // parent. The notice tells neither apart from the list, so it names no cause
 // for such a parent, as it names none for an issue with a waits-for edge of
 // its own.
-func parentHoldClause(ctx context.Context, reads inheritedBlockReads, childID, parentID string) string {
+func parentHoldClause(ctx context.Context, reads inheritedBlockReads, parentID string) string {
 	blocked, blockers, err := reads.IsBlocked(ctx, parentID)
 	if err != nil || !blocked {
 		return ""
@@ -142,7 +145,7 @@ func parentHoldClause(ctx context.Context, reads inheritedBlockReads, childID, p
 	if len(blockers) == 0 {
 		return fmt.Sprintf("is held the same way (see: bd show %s)", printedIssueID(parentID))
 	}
-	exogenous, err := exogenousBlockers(ctx, reads, parentID, childID, blockers)
+	exogenous, err := exogenousBlockers(ctx, reads, parentID, blockers)
 	if err != nil || len(exogenous) == 0 {
 		return ""
 	}
@@ -164,21 +167,23 @@ func hasWaitsForEdge(ctx context.Context, reads inheritedBlockReads, id string) 
 }
 
 // exogenousBlockers keeps those of parentID's blockers, as IsBlocked spells
-// them, that hold parentID's children, in their order: the ones outside the
-// parent's own subtree. Two are left out without a read. childID is the
-// parent's child and so inside. An `external:` reference holds no child: the
-// stored flag never counts one (the engine's legs join issue and wisp rows),
-// and the external-dependency policy holds back only the issue that names it.
-// Any other blocker is inside when its parent-child edges reach parentID
-// within inheritedBlockSubtreeDepth edges.
-func exogenousBlockers(ctx context.Context, reads inheritedBlockReads, parentID, childID string, blockers []string) ([]string, error) {
+// them, that hold parentID's children, in their order: the ones the engine
+// reads as outside the parent's own subtree. One kind is left out without a
+// read. An `external:` reference holds no child: the stored flag never counts
+// one (the engine's legs join issue and wisp rows), and the
+// external-dependency policy holds back only the issue that names it. Any
+// other blocker is inside when every parent-child path up from it reaches
+// parentID (everyPathReaches). The shown issue is walked like any other
+// blocker: it is the parent's child, and it is still exogenous when it has a
+// second parent outside the parent's subtree.
+func exogenousBlockers(ctx context.Context, reads inheritedBlockReads, parentID string, blockers []string) ([]string, error) {
 	var exogenous []string
 	for _, s := range blockers {
 		b := issueops.ParseBlocker(s)
-		if b.ID == childID || b.External() {
+		if b.External() {
 			continue
 		}
-		inside, err := descendsFrom(ctx, reads, b.ID, parentID)
+		inside, err := everyPathReaches(ctx, reads, b.ID, parentID)
 		if err != nil {
 			return nil, err
 		}
@@ -189,35 +194,51 @@ func exogenousBlockers(ctx context.Context, reads inheritedBlockReads, parentID,
 	return exogenous, nil
 }
 
-// descendsFrom reports whether id reaches ancestor through its parent-child
-// edges within inheritedBlockSubtreeDepth edges, reading one level of parents
-// at a time.
-func descendsFrom(ctx context.Context, reads inheritedBlockReads, id, ancestor string) (bool, error) {
+// everyPathReaches reports whether every parent-child path up from id reaches
+// ancestor within inheritedBlockSubtreeDepth edges, reading one level of
+// parents at a time. It is false when any path ends, or is cut at that depth,
+// before it reaches ancestor, and so for an id with no parent at all.
+//
+// That is the engine's membership test, MAX over the walk's rows in
+// parentsExplainedBySubtreeCoreSQL: one row for each path, and a reason is
+// exogenous when any row misses the parent. A blocker with one parent inside
+// the subtree and another outside it is exogenous, and holds the parent's
+// children (bd-eoxqs0, the lock doctor's validation names). An any-path test
+// reads that blocker as inside and leaves the notice silent where the
+// parent's blocker is the whole cause.
+//
+// A level is a set of ids, because two paths that meet at one id at one depth
+// have the same edges left to climb. No id is skipped for having been seen at
+// an earlier depth: the engine's joins keep no such record, and the depth
+// bounds the walk.
+func everyPathReaches(ctx context.Context, reads inheritedBlockReads, id, ancestor string) (bool, error) {
 	level := []string{id}
-	seen := map[string]bool{id: true}
 	for depth := 0; depth < inheritedBlockSubtreeDepth && len(level) > 0; depth++ {
 		edges, err := reads.GetDependencyRecordsForIssues(ctx, level)
 		if err != nil {
 			return false, err
 		}
 		var next []string
+		queued := map[string]bool{}
 		for _, child := range level {
+			parents := 0
 			for _, dep := range edges[child] {
 				if dep == nil || dep.Type != types.DepParentChild {
 					continue
 				}
-				if dep.DependsOnID == ancestor {
-					return true, nil
-				}
-				if !seen[dep.DependsOnID] {
-					seen[dep.DependsOnID] = true
+				parents++
+				if dep.DependsOnID != ancestor && !queued[dep.DependsOnID] {
+					queued[dep.DependsOnID] = true
 					next = append(next, dep.DependsOnID)
 				}
+			}
+			if parents == 0 {
+				return false, nil
 			}
 		}
 		level = next
 	}
-	return false, nil
+	return len(level) == 0, nil
 }
 
 // printedBlockers spells IsBlocked's blocker strings for a line of output.

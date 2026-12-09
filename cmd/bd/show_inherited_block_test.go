@@ -59,9 +59,12 @@ func TestInheritedBlockNoteOverCloseGates(t *testing.T) {
 		pd, sd, kd, cd     = "test-ibg-pd", "test-ibg-sd", "test-ibg-kd", "test-ibg-cd"
 		ph, h1, h2, h3, h4 = "test-ibg-ph", "test-ibg-h1", "test-ibg-h2", "test-ibg-h3", "test-ibg-h4"
 		h5                 = "test-ibg-h5"
+		ps, cs, qs         = "test-ibg-ps", "test-ibg-cs", "test-ibg-qs"
+		pt, st, ct, qt     = "test-ibg-pt", "test-ibg-st", "test-ibg-ct", "test-ibg-qt"
 	)
 	seedInheritedBlockIssues(ctx, t, raw, x, q, p, c, x2, p2, c2, c3,
-		pa, sa, ca, pd, sd, kd, cd, ph, h1, h2, h3, h4, h5)
+		pa, sa, ca, pd, sd, kd, cd, ph, h1, h2, h3, h4, h5,
+		ps, cs, qs, pt, st, ct, qt)
 	// Q is blocked from outside, and P, Q's child, gates on its own child C.
 	addInheritedBlockDep(ctx, t, raw, q, x, types.DepBlocks, false)
 	addInheritedBlockDep(ctx, t, raw, p, q, types.DepParentChild, false)
@@ -97,17 +100,34 @@ func TestInheritedBlockNoteOverCloseGates(t *testing.T) {
 	addInheritedBlockDep(ctx, t, raw, h3, h2, types.DepParentChild, false)
 	addInheritedBlockDep(ctx, t, raw, h4, h3, types.DepParentChild, false)
 	addInheritedBlockDep(ctx, t, raw, h5, h4, types.DepParentChild, true)
+	// PS gates on its own child CS, and CS has a second parent, QS, which is
+	// not blocked and not under PS. One of CS's parent-child paths misses PS,
+	// so the engine reads PS's gate as exogenous and PS holds its children
+	// (bd-eoxqs0).
+	addInheritedBlockDep(ctx, t, raw, cs, qs, types.DepParentChild, false)
+	addInheritedBlockDep(ctx, t, raw, ps, cs, types.DepBlocks, false)
+	addInheritedBlockDep(ctx, t, raw, cs, ps, types.DepParentChild, true)
+	// PT gates on its own child ST, which has a second parent QT the same
+	// way. CT is ST's sibling.
+	addInheritedBlockDep(ctx, t, raw, st, qt, types.DepParentChild, false)
+	addInheritedBlockDep(ctx, t, raw, pt, st, types.DepBlocks, false)
+	addInheritedBlockDep(ctx, t, raw, st, pt, types.DepParentChild, true)
+	addInheritedBlockDep(ctx, t, raw, ct, pt, types.DepParentChild, false)
 
 	// The state each case rests on, as the engine set it: every child is held
 	// with no open blocker of its own, P's one blocker is C, PA's list names
 	// the spawner whose gate holds nothing, PD's names none although its gate
 	// holds it, and PH's one blocker is H5. Whether H1 is held is the engine's
-	// walk depth, which the H1 case below checks.
+	// walk depth, which the H1 case below checks. CS and CT are held with no
+	// blocker of their own, and the one blocker of each one's parent is that
+	// parent's own child.
 	for id, want := range map[string][]string{
 		c: nil, c2: nil, c3: nil, p: {c},
 		ca: nil, pa: {sa + " (waits-for)"},
 		cd: nil, pd: nil,
 		ph: {h5},
+		cs: nil, ps: {cs},
+		ct: nil, pt: {st},
 	} {
 		blocked, blockers, err := raw.IsBlocked(ctx, id)
 		if err != nil || !blocked || !slices.Equal(blockers, want) {
@@ -159,6 +179,20 @@ func TestInheritedBlockNoteOverCloseGates(t *testing.T) {
 		ph+" is blocked by "+h5; got != want {
 		t.Errorf("note for %s = %q, want %q; if the engine's subtreeWalkDepth changed, change inheritedBlockSubtreeDepth with it",
 			h1, got, want)
+	}
+	// A child the parent gates on is inside the parent's subtree only when
+	// every parent-child path up from it reaches the parent. CS and ST each
+	// have a second parent outside, so each one's parent holds its children by
+	// that gate: CS is the cause of its own hold, and ST of its sibling's. The
+	// engine holds neither CS nor CT when the second parent edge is absent
+	// (the C and C3 shapes above, less the outside blocker).
+	for child, blocker := range map[string]string{cs: cs, ct: st} {
+		parent := map[string]string{cs: ps, ct: pt}[child]
+		want := "note: " + child + " is not in bd ready and has no open blocker of its own: its parent " +
+			parent + " is blocked by " + blocker
+		if got := note(child); got != want {
+			t.Errorf("note for %s = %q, want %q", child, got, want)
+		}
 	}
 	if located != 0 {
 		t.Errorf("the notice's reads located %d foreign project(s); they read beneath the external-dependency policy", located)

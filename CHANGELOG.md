@@ -943,11 +943,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route and in `bd show --watch`. It names only the blockers that hold the
   parent's children: not one inside the parent's own subtree (a close gate on
   its children), and not an `external:` reference, which holds the parent
-  alone. It prints nothing for a parent with no other blocker, nothing for a
-  parent with a `waits-for` edge, whose blocker list does not say whether
-  that gate holds, and nothing for an issue with a `waits-for` edge or an
-  edge to another project, whose own blockers it cannot rule out. stdout and
-  `--json` are unchanged, and so is what bd computes.
+  alone. A blocker with a second parent outside that subtree is not inside
+  it, to `bd ready` and so to the notice, and is named. It prints nothing for
+  a parent with no other blocker, nothing for a parent with a `waits-for`
+  edge, whose blocker list does not say whether that gate holds, and nothing
+  for an issue with a `waits-for` edge or an edge to another project, whose
+  own blockers it cannot rule out. stdout and `--json` are unchanged, and so
+  is what bd computes.
 
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
