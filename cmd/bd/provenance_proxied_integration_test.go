@@ -153,6 +153,17 @@ func TestProxiedServerProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("log_without_events_prints_empty_array", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv2")
+		y := bdProxiedCreate(t, bd, p.dir, "no provenance events", "--type", "task")
+
+		out := bdProxiedProvenance(t, p.dir, "provenance", "log", y.ID, "--json")
+		if strings.TrimSpace(out) != "[]" {
+			t.Errorf("expected [] for an issue with no events, got %q", out)
+		}
+	})
+
 	t.Run("text_output", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pv7")
