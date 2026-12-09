@@ -44,3 +44,10 @@ func provenanceEventsProxiedServer(ctx context.Context, issueID, kindFilter stri
 	}
 	return uow.GetProvenanceEvents(ctx, uowProvider, issueID, kindFilter)
 }
+
+func provenanceByRefProxiedServer(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
+	if uowProvider == nil {
+		return nil, errProvenanceNoProvider
+	}
+	return uow.GetProvenanceByRef(ctx, uowProvider, ref)
+}

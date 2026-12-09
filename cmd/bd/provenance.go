@@ -146,7 +146,7 @@ var provenanceByRefCmd = &cobra.Command{
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := rootCtx
-		events, err := store.GetProvenanceByRef(ctx, args[0])
+		events, err := provenanceByRef(ctx, args[0])
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
@@ -178,6 +178,15 @@ func provenanceEvents(ctx context.Context, issueID, kindFilter string) ([]types.
 		return provenanceEventsProxiedServer(ctx, issueID, kindFilter)
 	}
 	return store.GetProvenanceEvents(ctx, issueID, kindFilter)
+}
+
+// provenanceByRef reads the events bound to ref on the route this workspace
+// uses.
+func provenanceByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
+	if usesProxiedServer() {
+		return provenanceByRefProxiedServer(ctx, ref)
+	}
+	return store.GetProvenanceByRef(ctx, ref)
 }
 
 func outputProvenanceEvents(events []types.ProvenanceEvent) error {
