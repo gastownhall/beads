@@ -8,37 +8,70 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+// TestEngineFullPullCursorMovesOnlyOnFullPull pins that last_sync moves on
+// every non-dry-run sync while last_full_pull moves, to the same stamp, only
+// when the sync pulled with no IssueIDs and a State of exactly "" or "all".
+// Push-only filters (TypeFilter) do not narrow the fetch, so they still move
+// it. Each row runs from a store that predates last_full_pull (it falls back
+// to last_sync) and from one that already holds it.
 func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	stored := overlapLastSync.Format(time.RFC3339)
 	for _, test := range []struct {
-		name  string
-		opts  SyncOptions
-		moved bool
+		name   string
+		opts   SyncOptions
+		moved  bool
+		dryRun bool
 	}{
 		{name: "full_pull", opts: SyncOptions{Pull: true}, moved: true},
 		{name: "state_all", opts: SyncOptions{Pull: true, State: "all"}, moved: true},
 		{name: "state_open", opts: SyncOptions{Pull: true, State: "open"}},
 		{name: "selective_pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}},
 		{name: "push", opts: SyncOptions{Push: true}},
+		{name: "dry_run", opts: SyncOptions{Pull: true, DryRun: true}, dryRun: true},
+		{name: "state_padded_all", opts: SyncOptions{Pull: true, State: " ALL "}},
+		{name: "type_filter", opts: SyncOptions{Pull: true, TypeFilter: []types.IssueType{types.TypeBug}}, moved: true},
+		{name: "bidirectional", opts: SyncOptions{}, moved: true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			store := newOverlapStore(nil)
-			mock, _ := newOverlapTracker()
-			if _, err := NewEngine(mock, store, "sync").Sync(context.Background(), test.opts); err != nil {
-				t.Fatalf("Sync: %v", err)
+		for _, storedFull := range []string{"", overlapLastSync.Add(-time.Hour).Format(time.RFC3339)} {
+			name := test.name + "/legacy"
+			if storedFull != "" {
+				name = test.name + "/stored"
 			}
-			lastSync := store.localMetadata["test.last_sync"]
-			if lastSync == stored {
-				t.Fatalf("last_sync = %q, want it moved", lastSync)
-			}
-			want := stored
-			if test.moved {
-				want = lastSync
-			}
-			if got := store.localMetadata["test.last_full_pull"]; got != want {
-				t.Fatalf("last_full_pull = %q, want %q", got, want)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				store := newOverlapStore(nil)
+				if storedFull != "" {
+					store.localMetadata["test.last_full_pull"] = storedFull
+				}
+				mock, _ := newOverlapTracker()
+				if _, err := NewEngine(mock, store, "sync").Sync(context.Background(), test.opts); err != nil {
+					t.Fatalf("Sync: %v", err)
+				}
+				lastSync := store.localMetadata["test.last_sync"]
+				gotFull, hasFull := store.localMetadata["test.last_full_pull"]
+				if test.dryRun {
+					if lastSync != stored {
+						t.Fatalf("last_sync = %q after a dry run, want it unchanged at %q", lastSync, stored)
+					}
+					if gotFull != storedFull || hasFull != (storedFull != "") {
+						t.Fatalf("last_full_pull = %q (set %v) after a dry run, want it unchanged at %q", gotFull, hasFull, storedFull)
+					}
+					return
+				}
+				if lastSync == stored {
+					t.Fatalf("last_sync = %q, want it moved", lastSync)
+				}
+				want := storedFull
+				if want == "" {
+					want = stored
+				}
+				if test.moved {
+					want = lastSync
+				}
+				if gotFull != want {
+					t.Fatalf("last_full_pull = %q, want %q", gotFull, want)
+				}
+			})
+		}
 	}
 }
 
