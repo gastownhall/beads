@@ -2670,3 +2670,49 @@ func TestEnsureGlobalDatabaseRefusesBelowRequiredMin(t *testing.T) {
 		t.Fatalf("look for %s: %v", doltserver.GlobalDatabaseName, err)
 	}
 }
+
+// TestInitDoltStoreConfigPinsInitIdentity pins the three fields that identify
+// an open AS `bd init` (gastownhall/beads#8681): CreateIfMissing (only init
+// creates databases), OpenedByInit (advice only), and InitBootstrapAuthority
+// (reset authority over an unclaimed interrupted bootstrap). Flag-driven
+// overrides at the call site adjust surrounding fields but must never remove
+// these; an edit that silently drops one changes what a retry under load may
+// discard.
+func TestInitDoltStoreConfigPinsInitIdentity(t *testing.T) {
+	t.Setenv("BEADS_DOLT_AUTO_START", "")
+	cfg := initDoltStoreConfig(initDoltStoreConfigInputs{
+		storagePath:      "/tmp/beads-storage",
+		beadsDir:         "beads",
+		database:         "demo",
+		serverPort:       3307,
+		portSource:       doltserver.PortSourceSharedServerDefault,
+		portSharedServer: true,
+		portResolved:     true,
+		serverMode:       true,
+		proxiedServer:    false,
+		externalServer:   true,
+	})
+	if !cfg.CreateIfMissing {
+		t.Error("CreateIfMissing must be true: bd init is the only path that should create databases")
+	}
+	if !cfg.OpenedByInit {
+		t.Error("OpenedByInit must be true: it shapes init's identity-mismatch advice (GH#5558)")
+	}
+	if !cfg.InitBootstrapAuthority {
+		t.Error("InitBootstrapAuthority must be true: init may heal its own interrupted bootstrap (#8681)")
+	}
+	if cfg.Path != "/tmp/beads-storage" || cfg.BeadsDir != "beads" || cfg.Database != "demo" {
+		t.Errorf("threading: Path=%q BeadsDir=%q Database=%q", cfg.Path, cfg.BeadsDir, cfg.Database)
+	}
+	if cfg.ServerPort != 3307 || cfg.ServerPortSource != doltserver.PortSourceSharedServerDefault ||
+		!cfg.ServerPortSharedServer || !cfg.ServerPortResolved {
+		t.Errorf("threading: ServerPort=%d Source=%q Shared=%t Resolved=%t",
+			cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved)
+	}
+	if !cfg.ServerMode {
+		t.Error("threading: ServerMode lost")
+	}
+	if cfg.AutoStart {
+		t.Error("AutoStart must stay false for an external server (no lifecycle to own)")
+	}
+}

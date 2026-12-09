@@ -195,3 +195,165 @@ func TestFreshBootstrapHealNotArmedWhenDatabasePreexists(t *testing.T) {
 		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
 	}
 }
+
+// clearMigrateConsentForTest puts this test below the consent gate, the way a
+// plain `bd init` process is: TestMain grants package-wide consent because
+// most tests exercise the machinery below the gate, so the gate-behavior
+// tests (#8681) manage the latch themselves. Also clears the env override.
+// The test must not run in parallel: the consent latch, the fault hook and
+// the reset observer are all process-global.
+func clearMigrateConsentForTest(t *testing.T) {
+	t.Helper()
+	schema.SetLocalMigrateConsent(false)
+	t.Setenv(schema.AllowMigrateEnv, "")
+	t.Cleanup(func() { schema.SetLocalMigrateConsent(true) })
+}
+
+// openTestServerRootConn returns a root connection to the suite's Dolt test
+// server with no database selected, for arranging database state out of band
+// (pre-creating the target database, injecting claim markers).
+func openTestServerRootConn(t *testing.T) *sql.DB {
+	t.Helper()
+	if testServerPort == 0 {
+		t.Skip("no Dolt test server available")
+	}
+	db, err := sql.Open("mysql",
+		doltutil.ServerDSN{Host: "127.0.0.1", Port: testServerPort, User: "root"}.String())
+	if err != nil {
+		t.Fatalf("open root connection: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// initAuthorityConfig is the Config shape `bd init --server` builds for an
+// externally pre-created database: CreateIfMissing to tolerate the lost
+// create race, InitBootstrapAuthority because this open is init itself.
+func initAuthorityConfig(path, dbName string) *Config {
+	return &Config{
+		Path:                   path,
+		CommitterName:          "test",
+		CommitterEmail:         "test@example.com",
+		Database:               dbName,
+		MaxOpenConns:           1,
+		CreateIfMissing:        true,
+		InitBootstrapAuthority: true,
+	}
+}
+
+// countColumn reports how many columns named column table carries, so debris
+// assertions can prove a discarded column is gone from the schema.
+func countColumn(ctx context.Context, t *testing.T, db *sql.DB, table, column string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+		table, column,
+	).Scan(&n); err != nil {
+		t.Fatalf("count column %s.%s: %v", table, column, err)
+	}
+	return n
+}
+
+// assertConvergedFreshInit pins the postcondition every healing test shares:
+// the main cursor is at LatestVersion and the working set is clean.
+func assertConvergedFreshInit(ctx context.Context, t *testing.T, db *sql.DB) {
+	t.Helper()
+	var version int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+	).Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != schema.LatestVersion() {
+		t.Fatalf("schema version = %d, want %d (latest)", version, schema.LatestVersion())
+	}
+	var dirty int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dolt_status").Scan(&dirty); err != nil {
+		t.Fatalf("read dolt_status: %v", err)
+	}
+	if dirty != 0 {
+		t.Fatalf("dolt_status rows = %d, want 0 (clean working set)", dirty)
+	}
+}
+
+// dirtyTableNamesOnServer lists the database's dirty working-set tables, for
+// asserting debris survived a refusal untouched.
+func dirtyTableNamesOnServer(ctx context.Context, t *testing.T, db *sql.DB, dbName string) []string {
+	t.Helper()
+	if _, err := db.ExecContext(ctx, "USE `"+dbName+"`"); err != nil {
+		t.Fatalf("USE %s: %v", dbName, err)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT table_name FROM dolt_status")
+	if err != nil {
+		t.Fatalf("read dolt_status: %v", err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan dolt_status row: %v", err)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// TestInitBootstrapHealArmedForPristinePrecreatedDatabase is #8681 AC-1: the
+// operator pre-created the database, `bd init`'s first pass dies after a
+// migration step with a retryable error leaving debris, and the SAME init
+// completes — no migrate consent anywhere, so only the observed unclaimed
+// bootstrap authority can discard the debris. At base this open wedges on the
+// consent gate (or, with consent, the #4566 guard) exactly as reported.
+func TestInitBootstrapHealArmedForPristinePrecreatedDatabase(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	fired := false
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		if version != 1 || fired {
+			return nil
+		}
+		fired = true
+		if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN bd_freshheal_debris INT"); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		return fmt.Errorf("test-injected session death: lost connection to MySQL server during query")
+	})
+	t.Cleanup(restore)
+
+	resets := 0
+	restoreResets := schema.SetFreshBootstrapResetObserverForTest(func() { resets++ })
+	t.Cleanup(restoreResets)
+
+	openCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if err != nil {
+		t.Fatalf("New must converge after a mid-pass transient failure on a pristine pre-created "+
+			"database observed as an unclaimed bootstrap, not wedge on its own debris: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	if !fired {
+		t.Fatal("fault hook never fired; test no longer exercises the mid-pass failure path")
+	}
+	if resets == 0 {
+		t.Fatal("no bootstrap reset ran; the debris was not discarded on the retry")
+	}
+	if got := countColumn(openCtx, t, store.db, "issues", "bd_freshheal_debris"); got != 0 {
+		t.Fatalf("bootstrap debris column survived the heal, count = %d", got)
+	}
+	assertConvergedFreshInit(openCtx, t, store.db)
+}
