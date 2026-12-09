@@ -216,6 +216,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for any registrant that only opens workspaces something else created. This
   is the init half of the backend seam GH#4547 describes; the Dolt init path
   is untouched.
+- **`bd blocked --flags --raw` works against a `bd serve` that applies the
+  external-dependency policy.** Every real `bd serve` advertises
+  `policy.external_dependencies`, so `--raw` over HTTP was refused
+  everywhere: the served `is_blocked` was the policy's flag and the v0 wire
+  had no way to ask for the stored column. `GET /v0/beads/dependencies/blocking`
+  gains the optional `is_blocked_column` query parameter (with
+  `is_blocked=true` only; alone it is a `400 invalid_value`), behind the new
+  behavior token `dependencies.blocking.isBlockedColumn`: each `is_blocked`
+  is then the stored column, while `blocked_by` stays policy-decorated. The
+  client sends it only to a server that advertises the token; against a
+  policy server without it, `--raw` is still refused before the read, and the
+  refusal now names the missing token. Additive: `wire_revision` stays 2,
+  and an older client or server behaves exactly as before.
+
 - **`bd reclaim --dry-run` lists the stale leases a sweep would revert and
   changes nothing.** Until now `bd reclaim` had no preview, so the only way
   to see what it would revert was to run it. `--dry-run` applies the same
@@ -1635,6 +1649,119 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
+  `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
+  not supported by the http backend`, because the wisps were deleted inside a
+  client-side transaction. On a remote backend they now go through the
+  deletion role in one forced request, which the server applies
+  all-or-nothing. The served dependents listing also carries each child
+  without its ephemeral flag, so a burn that got past the transaction would
+  have deleted the molecule's root and left its steps; the molecule loader
+  now reads each member in full on a remote backend (below). Embedded and
+  SQL-server workspaces burn as before.
+
+  One behaviour differs from an embedded burn: the server's delete rewrites
+  references to the deleted wisps in the surviving beads linked to them by a
+  dependency edge, so a description reading `waits on W.1 (see W)` becomes
+  `waits on [deleted:W.1] (see [deleted:W])`. The rewrite is recorded under
+  the caller's actor, in a Dolt commit `bd: delete N issue(s)`. An embedded
+  burn deletes row by row and rewrites nothing. Over HTTP a burn is capped at
+  1000 wisps, and a server that does not advertise `issues.delete` refuses it
+  before anything is sent.
+
+- **`bd mol burn A B ...` reports a failed burn.** When the wisp batch of a
+  multi-id burn failed (on every backend), the command printed `Burned N
+  molecule(s)`, reported `failed_count: 0` and exited 0. It now counts each
+  molecule it failed to burn in `failed_count`, lists why under `errors` in
+  `--json`, prints only the molecules it did burn, and exits 1. A molecule id
+  that does not resolve is still counted without changing the exit code, as
+  before.
+
+- **`bd mol squash`, `bd mol distill` and the `--dry-run` previews of `bd mol
+  pour` and `bd mol wisp` see a molecule's real steps on a workspace
+  connected to a remote `bd serve`.** The served dependents listing carries
+  each child as a shallow row (id, status, type, priority, title, close
+  reason), and the molecule loader took the rows as they came. `bd mol squash
+  <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
+  0 with every wisp left in place; `bd mol distill` wrote a formula whose
+  steps had no description or labels, and a `--var` found only in step text
+  was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
+  stored proto missed variables used only in step text. On a remote backend
+  the loader now reads every member below the root in full (one read per
+  member). A real `bd mol pour`, `bd mol bond` and `bd cook --persist`
+  are still refused over HTTP, because they need a client-side transaction.
+
+  `bd mol squash` also no longer needs a client-side transaction there. It
+  previews the wisp deletion (a dry-run delete, so the 1000-id cap, a server
+  without `issues.delete` or any other refusal is found before anything is
+  written), creates and closes the digest, deletes the wisps in one forced
+  request, then closes the wisp root and moves it off the wisp plane. These
+  are separate requests, so a remote squash is not atomic. It is retry-safe
+  where the outcome is known: a failure closing the digest, a wisp delete that
+  bd serve refused (a coded 4xx or `busy`) or, under `--keep-children`, a root
+  close it refused deletes the digest again, so a re-run makes exactly one.
+  When the digest create or the wisp delete fails with an unknown outcome (a
+  transport error, a timeout, a gateway answer with no problem code,
+  `internal`, `db_unavailable`), nothing is undone, because the request may
+  still land. After the create, the error says to wait a minute, list the
+  root's children (`bd children <root>`) and delete any open `Digest:` task
+  before squashing again. After the wisp delete, the squash keeps the digest,
+  reads every wisp back and goes on only when none is left, and otherwise says
+  how to check and finish. Any other failure closing or promoting the root is
+  not undone either: the error says what has already happened and how to
+  finish by hand (`bd close <root> --force`, then `bd promote <root>`). A
+  server with deletion turned off refuses before anything is written, and bd
+  points at `--keep-children`. As with a remote burn, the server's delete
+  rewrites references to the deleted wisps in the surviving beads linked to
+  them (the root's description, durable dependents) to `[deleted:<id>]`; an
+  embedded squash keeps the text. A server that does not advertise
+  `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
+  bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
+  cleanup. Embedded and SQL-server workspaces are unchanged.
+
+- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
+  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
+  wire` before closing anything, because `issues:batchClose` had no member for
+  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
+  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
+  the claimed row as `claimed_next`, behind the new
+  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
+  transaction, in `priority` order, as local `bd close --claim-next` does. A
+  `claim_next` filter the store refuses (a `metadata_field` or
+  `has_metadata_key` key the query layer cannot spell, or a `label_regex` the
+  database cannot compile) is a `400` on `claim_next.<member>`, and nothing is
+  closed or claimed; `POST /v0/beads/issues:claimNext` now answers a bad
+  metadata key with the same `400` rather than a `500`. The token and members
+  are the ones the hosted Beads Cloud and bd-enterprise servers publish, but
+  the token does not fix the claim order: bd-enterprise builds without their
+  claim-order fix, the hosted Beads Cloud among them until its next upgrade,
+  claim in `hybrid` order, so against them the client can claim a different
+  issue than local bd would (an hour-old P3 ahead of a week-old P0) and cannot
+  tell. Against a server that does not advertise the token the client still
+  refuses before closing anything. Where the server serves `issues:batchClose`
+  and applies the external-dependency policy (`policy.external_dependencies`),
+  the refusal names the capability to upgrade to; where it does not apply that
+  policy, the external-dependency refusal comes first.
+
+- **A clone no longer clears `is_blocked` on issues that are blocked by a
+  wisp it does not have.** Dependencies replicate and wisps do not, so a clone
+  holds the edge without the wisp. The recompute read the missing wisp as a
+  closed blocker, cleared the flag, and committed that to the versioned
+  `issues` table, where it replicated back and the two databases traded the
+  same rows on every sync. `bd recompute-blocked`, `bd doctor --fix` and the
+  recompute that follows a pull now leave such a row's flag as they find it,
+  whoever set it. So they do for the children of a blocked epic that depends
+  on such a wisp and has no blocker outside its own children otherwise,
+  because the clone cannot tell whether that wisp lies inside the epic. A
+  blocker the clone can see still marks the row, and a closed row is still
+  cleared. A flag a local blocker set therefore stays set after that blocker
+  closes, until a pull brings the other database's value or the dependency on
+  the missing wisp is removed. `bd doctor` reports how many rows it left alone
+  on its Blocked State line, and `bd recompute-blocked` reports the same
+  count: a line of text when it is not zero, and a `rows_abstained` member
+  beside `rows_corrected` in `--json`. A workspace connected to a `bd serve`
+  backend answers `rows_abstained: 0` beside its `maintained_by: "server"`,
+  so the member is present in every answer.
 - **`bd dep list` with many ids no longer costs a search and an issue read
   per id** outside proxied-server mode. The multi-id listing resolved its
   arguments one at a time before it read their edges: against a Dolt server,
@@ -1663,11 +1790,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   appears under Claude Code, and it names the variable the session came
   from. (#5450)
 
+- **`bd update -s closed` records the session on an http workspace.**
+  Against a `bd serve` backend the update closed the issue but dropped
+  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
+  patch had no member for it; an embedded or Dolt-server workspace recorded
+  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
+  `patch`, advertised by the new behavior capability
+  `issues.update.closedBySession`, and bd sends it only to a server that
+  advertises that capability. Against an older server (including bd 1.4.0
+  serves) the update still closes and still prints the notice; it never
+  sends the member such a server would refuse. `bd close` already recorded
+  the session over http and is unchanged.
+
 - **`bd show` no longer prints `Lease: expires expired` for a lapsed lease.**
   An in_progress issue keeps its lease row after the lease runs out, until
   `bd reclaim` sweeps it, and the lease line then printed the verb twice and
   no time. It now reads `Lease: expired 3 hours ago`; a live lease still reads
   `Lease: expires in 3 mins`.
+
+- **A schema migration step left uncommitted by an interrupted pass no longer
+  wedges the store.** Each numbered migration commits as it applies, but a
+  process killed after a step's SQL and cursor row and before that step's
+  commit (a crash, a kill, or an open's timeout expiring mid-step) left the
+  step in the working set. The next open refused it as "pending schema
+  migrations alter pre-existing dirty tables", and only `bd dolt commit`
+  followed by `bd migrate` cleared it; when no later migration touched the
+  step's tables, the next pass instead committed the step's cursor row
+  without its schema change. The next migration pass now recognizes a working
+  set that holds exactly one of bd's own steps (its cursor row is the only
+  one missing from HEAD, it is the next version after HEAD's, its content
+  hash matches the migration file, and every dirty table is one that
+  migration touches), commits that step the way the interrupted pass would
+  have, and carries on. An uncommitted write that landed in one of the
+  step's tables after the kill cannot be told apart from the step's own
+  change, so it is committed with the step. Any other dirty working set is
+  handled as before: it is refused when a pending migration touches one of
+  its dirty tables, and otherwise the pass still runs and splits the step
+  (a stranded 0073 beside an uncommitted `config` row still has its cursor
+  row committed by 0074 without its schema change). A stranded step that is
+  the latest migration, on a store with nothing else to migrate, starts no
+  pass and is still left for a later commit to carry.
 
 - **`bd init` refuses a `BEADS_DIR` that names the project root of an
   initialized workspace** ([#7034](https://github.com/gastownhall/beads/issues/7034),
@@ -1763,6 +1926,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command, instead of `bd migrate --force`, `bd dolt push` and `bd
   bootstrap`. What is refused, and the consent it takes, are unchanged;
   server and embedded mode print, and emit as JSON, what they did before.
+
+- **GitLab push no longer creates the issue again when GitLab's web address is
+  not `gitlab.url`.** GitLab writes its own `external_url` into the `web_url`
+  of every issue, whatever address the API was reached at, and that URL
+  becomes the bead's `external_ref`. For an instance reached at another
+  address (an internal name, an IP, a proxy) the tracker did not recognize its
+  own ref, unless the host happened to contain `gitlab`, and each
+  `bd gitlab sync` that pushed created one more copy of the issue and moved
+  the link to it. The new `gitlab.web_url` (`GITLAB_WEB_URL`) names the address
+  GitLab shows in issue links; refs under it are recognized beside those under
+  `gitlab.url`, a task created as a GitLab work item is linked under it, and it
+  is never contacted. Until it is set, a create whose returned link would not
+  be recognized warns and names the key, because the copies already made are
+  not removed and the next push would add another.
+  A default port spelled in `gitlab.url` (`https://host:443`) no longer keeps
+  refs from matching: hosts are compared without it.
+
+- **bd no longer deletes a `config.json` that sets nothing beads reads**
+  (GH#7034). Loading a workspace's metadata migrates a pre-`metadata.json`
+  `config.json`: it writes `metadata.json` and removes the old file. It did
+  that for any `config.json` it could parse, in whatever directory was taken
+  for the workspace. With `BEADS_DIR` set to a project root that holds a
+  `config.yaml` of its own (the root instead of its `.beads`), `bd prime`,
+  `bd config show`, `bd dolt show`, `bd dolt status`, `bd dolt set` and
+  `bd dolt test` deleted the project's own `config.json` and left a
+  `metadata.json` holding `{"database": ""}` in its place. A `config.json`
+  in which no beads field has a value is now left untouched, and both
+  metadata loaders treat the directory as having no metadata; one that beads
+  wrote is migrated as before. A `config.json` that uses one of beads' own
+  keys, such as `database`, is still taken for beads metadata.
 
 - **A close, a batch close, a dependency removal or an update to a non-active
   status that races another unblocking write keeps its own Dolt commit**
