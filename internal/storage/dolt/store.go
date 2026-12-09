@@ -5582,6 +5582,15 @@ func (s *DoltStore) pushToRemote(ctx context.Context, remote string, force bool)
 		)...),
 	)
 	defer func() { endSpan(span, retErr) }()
+	// GH#8733: a non-force push must never publish a merge of two unrelated
+	// histories (a stale clone that merged a squashed remote's new root into
+	// its old chain). Checked once for every route below; force pushes are how
+	// a squash is published and stay unguarded.
+	if !force {
+		if err := versioncontrolops.CheckOutgoing(ctx, s.db, s.branch, remote+"/"+s.branch); err != nil {
+			return err
+		}
+	}
 	creds := s.credentialsForRemote(remote)
 	// Git-protocol remotes: use CLI to avoid MySQL connection timeout during transfer.
 	// Must check before remoteUser — Hosted Dolt SSH remotes have remoteUser set

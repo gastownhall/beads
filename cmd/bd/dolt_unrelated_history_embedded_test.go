@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
 // GH#8733 (bd-f72aet): bd flatten / compact squash onto a commit that
@@ -256,5 +257,61 @@ func TestEmbeddedUnrelatedHistorySquasherPullRefused(t *testing.T) {
 	}
 	if got := lsRemoteRef(t, remote, "refs/dolt/data"); got != data {
 		t.Fatalf("remote moved %s -> %s", data, got)
+	}
+}
+
+// mergeUnrelatedLikeAnOlderBd merges origin/main into the stale clone the
+// way bd's pull did before GH#8733 (fetch, then MergeAndSettle), and
+// returns the merge commit's hash.
+func mergeUnrelatedLikeAnOlderBd(t *testing.T, f *staleCloneFixture) string {
+	t.Helper()
+	// The refused pull still fetched, so origin/main is the squashed tip.
+	if _, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "pull"); err == nil {
+		t.Fatalf("stale clone pull exited 0; want a refusal\nstderr:\n%s", stderr)
+	}
+	c, done := openCloneSQL(t, f.dirB, f.prefix)
+	defer done()
+	if err := versioncontrolops.MergeAndSettle(t.Context(), c, "origin/main"); err != nil {
+		t.Fatalf("merge origin/main the pre-fix way: %v", err)
+	}
+	var head string
+	var parents int
+	if err := c.QueryRowContext(t.Context(), "SELECT HASHOF('HEAD'), (SELECT COUNT(*) FROM dolt_commit_ancestors WHERE commit_hash = HASHOF('HEAD'))").Scan(&head, &parents); err != nil {
+		t.Fatalf("read merge: %v", err)
+	}
+	if parents != 2 {
+		t.Fatalf("pre-fix merge made a commit with %d parents, want a merge", parents)
+	}
+	return head
+}
+
+// AC-5: a clone already holding an unrelated merge cannot push it; --force can.
+func TestEmbeddedUnrelatedHistoryMergeRefusedOnPush(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhpush")
+	merge := mergeUnrelatedLikeAnOlderBd(t, f)
+	short := merge[:12]
+
+	stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "push")
+	if err == nil {
+		t.Fatalf("push of an unrelated merge exited 0\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if !strings.Contains(stderr, short) {
+		t.Errorf("push refusal does not name merge %s\nstderr:\n%s", short, stderr)
+	}
+	f.requireRemoteUnchanged(t)
+
+	stdout, stderr, code := bdRunSeparate(t, f.bd, f.dirB, "sync", "--remote", "origin")
+	if code != 1 || !strings.Contains(stderr, short) {
+		t.Fatalf("bd sync exit %d, want 1 naming merge %s\nstdout:\n%s\nstderr:\n%s", code, short, stdout, stderr)
+	}
+	f.requireRemoteUnchanged(t)
+
+	if stdout, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "push", "--force"); err != nil {
+		t.Fatalf("push --force refused: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if got := lsRemoteRef(t, f.remote, "refs/dolt/data"); got == f.dataAfterReset {
+		t.Fatalf("push --force left the remote unchanged")
 	}
 }
