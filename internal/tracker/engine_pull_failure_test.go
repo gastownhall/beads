@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,58 @@ func (s *pullFailureStore) GetIssueByExternalRef(_ context.Context, ref string) 
 		}
 	}
 	return nil, nil
+}
+
+// pullCreateFailureStore makes the local create fail, so a pull drops the
+// remote issue at its create branch instead of storing it.
+type pullCreateFailureStore struct {
+	*pullFailureStore
+	createErr error
+}
+
+func (s *pullCreateFailureStore) CreateIssue(context.Context, *types.Issue, string) error {
+	return s.createErr
+}
+
+// TestEngineSyncCountsFailedPullCreate covers the pull path where the store
+// refuses to create the local issue for a fetched tracker issue: the drop
+// must count in PullStats.Errors and Stats.Errors, not just warn.
+func TestEngineSyncCountsFailedPullCreate(t *testing.T) {
+	ctx := context.Background()
+	store := &pullCreateFailureStore{
+		pullFailureStore: &pullFailureStore{
+			pureTestStore: newPureTestStore(),
+			tx:            &pullTestTransaction{issue: &types.Issue{}},
+		},
+		createErr: errors.New("store refused the create"),
+	}
+	mock := newMockTracker("test")
+	mock.issues = []TrackerIssue{{ID: "EXT-NEW", Identifier: "EXT-NEW", Title: "remote"}}
+	mock.fieldMapper = &mockMapper{issueToBeads: func(*TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			Title: "remote", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}}
+	}}
+
+	result, err := NewEngine(mock, store, "sync").Sync(ctx, SyncOptions{Pull: true})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if result.PullStats.Errors != 1 || result.Stats.Errors != 1 {
+		t.Fatalf("PullStats.Errors = %d, Stats.Errors = %d, want 1 and 1", result.PullStats.Errors, result.Stats.Errors)
+	}
+	if result.PullStats.Created != 0 {
+		t.Fatalf("PullStats.Created = %d, want 0", result.PullStats.Created)
+	}
+	found := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "EXT-NEW") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no warning names the tracker identifier: %v", result.Warnings)
+	}
 }
 
 func TestEngineSyncFailedPullIsNotPushed(t *testing.T) {
