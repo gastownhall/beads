@@ -1,0 +1,138 @@
+//go:build cgo
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/types"
+)
+
+const (
+	provTestAt  = "2026-01-01T00:00:00Z"
+	provTestSHA = "0123456789abcdef0123456789abcdef01234567"
+)
+
+func provCount(t *testing.T, db *sql.DB, issueID string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM provenance_events WHERE issue_id = ?", issueID).Scan(&n); err != nil {
+		t.Fatalf("count provenance_events for %s: %v", issueID, err)
+	}
+	return n
+}
+
+func provCountAll(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM provenance_events").Scan(&n); err != nil {
+		t.Fatalf("count provenance_events: %v", err)
+	}
+	return n
+}
+
+// provRun returns stdout and fails the test unless the command succeeded
+// without hitting the nil-store seam.
+func provRun(t *testing.T, bd, dir string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := bdProxiedRunBuffers(t, bd, dir, args...)
+	if err != nil {
+		t.Fatalf("bd %s failed: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
+	}
+	if strings.Contains(stdout+stderr, "storage is nil") {
+		t.Fatalf("bd %s hit the direct-store seam:\n%s%s", strings.Join(args, " "), stdout, stderr)
+	}
+	return stdout
+}
+
+// provRunFail returns combined output and fails the test unless the command
+// failed.
+func provRunFail(t *testing.T, bd, dir string, args ...string) string {
+	t.Helper()
+	stdout, stderr, err := bdProxiedRunBuffers(t, bd, dir, args...)
+	if err == nil {
+		t.Fatalf("bd %s should have failed; got:\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), stdout, stderr)
+	}
+	return stdout + stderr
+}
+
+func provRecordJSON(t *testing.T, bd, dir string, args ...string) map[string]any {
+	t.Helper()
+	out := provRun(t, bd, dir, append([]string{"provenance", "record", "--json"}, args...)...)
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("parse provenance record JSON: %v\n%s", err, out)
+	}
+	return m
+}
+
+func provEventsJSON(t *testing.T, bd, dir string, args ...string) []types.ProvenanceEvent {
+	t.Helper()
+	out := provRun(t, bd, dir, append(args, "--json")...)
+	var events []types.ProvenanceEvent
+	if err := json.Unmarshal([]byte(out), &events); err != nil {
+		t.Fatalf("parse %s JSON: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return events
+}
+
+// provClaimID is the deterministic id of a ref-less claim at provTestAt.
+func provClaimID(t *testing.T, issueID, source string) string {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, provTestAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issueops.ProvenanceEventID(types.ProvenanceEvent{
+		IssueID: issueID, Kind: types.ProvKind("claim"), Source: source, OccurredAt: &ts,
+	})
+}
+
+// TestProxiedServerProvenance covers the GH#8694 (bd-oof3yk) port of
+// `bd provenance record|log|by-ref` to proxied-server mode: before it, record
+// and log died with "cannot resolve issue ID ...: storage is nil" (and by-ref
+// called the nil store) because provenance.go had no usesProxiedServer()
+// branch — the same direct-store seam #5361 closed for relate/human.
+func TestProxiedServerProvenance(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+
+	// AC-1
+	t.Run("record_json", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv1")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+
+		m := provRecordJSON(t, bd, p.dir, "--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt)
+		if inserted, _ := m["inserted"].(bool); !inserted {
+			t.Errorf("expected inserted=true: %v", m)
+		}
+		if m["issue_id"] != x.ID || m["kind"] != "claim" {
+			t.Errorf("expected issue_id=%s kind=claim: %v", x.ID, m)
+		}
+		want := provClaimID(t, x.ID, "s")
+		if m["id"] != want {
+			t.Errorf("expected deterministic id %s, got %v", want, m["id"])
+		}
+
+		db := openProxiedDB(t, p)
+		var n int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM provenance_events WHERE id = ? AND issue_id = ? AND kind = 'claim' AND source = 's'",
+			want, x.ID).Scan(&n); err != nil {
+			t.Fatalf("count matching row: %v", err)
+		}
+		if n != 1 {
+			t.Errorf("expected exactly 1 matching provenance row, got %d", n)
+		}
+	})
+}

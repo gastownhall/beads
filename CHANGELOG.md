@@ -1622,6 +1622,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd provenance record`, `log` and `by-ref` work on proxied-server
+  workspaces.** `record` and `log` failed with `cannot resolve issue ID …:
+  storage is nil` for an issue `bd show` resolves, and `by-ref` called the
+  same unset store, so the provenance log could be neither written nor read
+  in proxied-server mode. All three now run through the unit of work; ids are
+  exact (no partial-id matching), as for every other proxied-server verb.
+  (#8694)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
