@@ -849,3 +849,60 @@ func TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables(t *testing.T) {
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
+
+// TestEmbeddedMergeAndSettleCommitsPeerRowChangesOfIgnoredTable (GH#8689):
+// the row-level shape. A merge source that changed rows of a dolt_ignore'd
+// table HEAD tracks — instead of dropping it — must see those rows in the
+// merge commit: a conflict-free merge commits them, so the auto-resolve
+// conclusion must too. A plain DOLT_ADD skipped the ignore-matched table and
+// recorded HEAD's rows while the working set kept the merged ones.
+func TestEmbeddedMergeAndSettleCommitsPeerRowChangesOfIgnoredTable(t *testing.T) {
+	te := newTestEnv(t, "igrows")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	exec := func(q string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	seedIgnoredTrackedTables(t, ctx, conn, gh8689Tables[0])
+	exec("CALL DOLT_BRANCH('igrpeer', 'HEAD')")
+	exec("INSERT INTO metadata (`key`, value) VALUES ('dolt_auto_push_commit', 'aaa')")
+	exec("CALL DOLT_COMMIT('-Am', 'main metadata aaa')")
+	exec("CALL DOLT_CHECKOUT('igrpeer')")
+	exec("INSERT INTO metadata (`key`, value) VALUES ('dolt_auto_push_commit', 'bbb')")
+	exec("UPDATE repro_leases SET v = 'peer edit' WHERE id = 1")
+	exec("CALL DOLT_ADD('-f', 'repro_leases')")
+	exec("CALL DOLT_ADD('metadata')")
+	exec("CALL DOLT_COMMIT('-m', 'peer metadata bbb + repro_leases edit')")
+	exec("CALL DOLT_CHECKOUT('main')")
+
+	if err := versioncontrolops.MergeAndSettle(ctx, conn, "igrpeer"); err != nil {
+		t.Fatalf("MergeAndSettle: %v", err)
+	}
+
+	var value string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT value FROM metadata AS OF 'HEAD' WHERE `key` = 'dolt_auto_push_commit'").Scan(&value); err != nil {
+		t.Fatalf("read resolved metadata: %v", err)
+	}
+	if value != "bbb" {
+		t.Errorf("metadata value = %q, want %q (theirs)", value, "bbb")
+	}
+	var headV, workingV string
+	if err := conn.QueryRowContext(ctx, "SELECT v FROM repro_leases AS OF 'HEAD' WHERE id = 1").Scan(&headV); err != nil {
+		t.Fatalf("read HEAD repro_leases row: %v", err)
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT v FROM repro_leases WHERE id = 1").Scan(&workingV); err != nil {
+		t.Fatalf("read working-set repro_leases row: %v", err)
+	}
+	if headV != "peer edit" {
+		t.Errorf("HEAD repro_leases row = %q, want %q: the merge commit did not carry the peer's row change to the tracked ignored table (GH#8689)", headV, "peer edit")
+	}
+	if workingV != headV {
+		t.Errorf("working-set repro_leases row %q != HEAD row %q: local reads diverge from what a push sends", workingV, headV)
+	}
+	assertMergeConcluded(t, ctx, conn)
+}
