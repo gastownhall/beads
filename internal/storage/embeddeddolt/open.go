@@ -37,8 +37,13 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		return nil, nil, err
 	}
 
+	// The lock wait is bounded (GH#8682): the driver retries a contended
+	// exclusive .dolt/noms/LOCK every <=5s; with MaxElapsedTime=0 it retried
+	// until ctx cancellation, and no bd command context has a deadline — the
+	// 5h42m read-only show. lockWaitFromEnv is positive by construction, so
+	// MaxElapsedTime never means its zero value ("unlimited").
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = 0 // wait until ctx cancellation
+	bo.MaxElapsedTime = lockWaitFromEnv()
 	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 

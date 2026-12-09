@@ -462,9 +462,10 @@ func logBlockedRecheckFailure(pending issueops.BlockedRecheck, err error) {
 // (gastownhall/beads#6716).
 //
 // Embedded transactions serialize: commitConn opens a fresh OpenSQL handle
-// per transaction, and OpenSQL (open.go) waits in a backoff with no elapsed
-// time limit for the engine, so a second handle blocks until the first has
-// been cleaned up. Two transactions therefore never run against overlapping
+// per transaction, and OpenSQL (open.go) waits for the engine in a backoff
+// bounded by BEADS_LOCK_TIMEOUT (60s by default), so a second handle blocks
+// until the first has been cleaned up — or fails with a LockTimeoutError
+// when the holder outlasts the bound. Two transactions therefore never run against overlapping
 // snapshots in one process, and the skew of #6716 cannot occur here; no
 // embedded reproduction exists. The recheck is kept so the embedded store
 // honors the same contract as the server store — a stale row recorded by

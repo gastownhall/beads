@@ -98,12 +98,16 @@ func TestConcurrencyMultiProcess(t *testing.T) {
 			t.Logf("proc %d: starting", procN)
 			cmd := exec.CommandContext(egCtx, testBin, "-test.run=^TestHelperProcess$", "-test.v")
 			// ShardFreeEnv: a sharded parent's TEST_SHARD_* would filter the
-			// child's one -test.run test away.
+			// child's one -test.run test away. The subprocesses inherit this
+			// run's whole budget as their lock-wait bound: this opt-in stress
+			// run exists to wait out contention, not to fail fast at the new
+			// 60s BEADS_LOCK_TIMEOUT default (GH#8682).
 			cmd.Env = append(bazeltest.ShardFreeEnv(os.Environ()),
 				"BEADS_EMBEDDED_DOLT_HELPER=1",
 				"BEADS_EMBEDDED_DOLT_DIR="+sharedDir,
 				"BEADS_EMBEDDED_DOLT_ITERS="+strconv.Itoa(iters),
 				"BEADS_EMBEDDED_DOLT_PROC_ID="+strconv.Itoa(procN),
+				"BEADS_LOCK_TIMEOUT="+timeout.String(),
 				"CGO_ENABLED=1",
 			)
 			out, err := cmd.CombinedOutput()
