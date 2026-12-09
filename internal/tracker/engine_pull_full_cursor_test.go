@@ -302,3 +302,32 @@ func TestEnginePullFullFetchWhenNoFullPullYet(t *testing.T) {
 		})
 	}
 }
+
+// TestEngineFullPullCursorSeedsFromLegacyLastSync pins the upgrade path: a
+// store an older bd wrote has last_sync but no last_full_pull, so a pull by id
+// pins last_full_pull at the old last_sync and the next full pull fetches
+// from it, the window the older bd would have used.
+func TestEngineFullPullCursorSeedsFromLegacyLastSync(t *testing.T) {
+	ctx := context.Background()
+	store := newOverlapStore(nil)
+	legacy := store.localMetadata["test.last_sync"]
+	mock, since := newOverlapTracker()
+	engine := NewEngine(mock, store, "sync")
+
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}); err != nil {
+		t.Fatalf("selective Sync: %v", err)
+	}
+	if got := store.localMetadata["test.last_full_pull"]; got != legacy {
+		t.Fatalf("last_full_pull = %q after the pull by id, want the old last_sync %q", got, legacy)
+	}
+	if got := store.localMetadata["test.last_sync"]; got == legacy {
+		t.Fatalf("last_sync = %q, want it moved by the pull by id", got)
+	}
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+		t.Fatalf("full Sync: %v", err)
+	}
+	want := overlapLastSync.Add(-pullFetchOverlap)
+	if *since == nil || !(*since).Equal(want) {
+		t.Fatalf("FetchOptions.Since = %v, want %s (the old last_sync minus 5m)", *since, want.Format(time.RFC3339))
+	}
+}
