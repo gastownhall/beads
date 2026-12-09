@@ -43,6 +43,7 @@ go_test(
         "doltserver_internal_test.go",
         "doltserver_test.go",
         "external_dolt_server_test.go",
+        "procattr_other_test.go",
         "procattr_windows_test.go",
         "testmain_test.go",
         "testserver_test.go",
