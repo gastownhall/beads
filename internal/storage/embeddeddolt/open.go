@@ -37,8 +37,15 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		return nil, nil, err
 	}
 
+	// The driver retries a locked database (nbs.ErrDatabaseLocked) until
+	// this backoff stops or ctx is done. Every bd command context lacks a
+	// deadline, so the backoff itself must stop: an unbounded wait here is
+	// how one stuck command held every other caller off for hours (GH#8682).
+	// The driver resets the backoff per open, so the bound applies to each
+	// OpenSQL call; a shorter caller deadline still ends the wait first.
+	// Never set MaxElapsedTime to 0: in this backoff that means "unlimited".
 	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = 0 // wait until ctx cancellation
+	bo.MaxElapsedTime = lockWaitFromEnv()
 	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
