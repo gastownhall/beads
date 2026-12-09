@@ -532,3 +532,132 @@ func TestHealUnclaimedBootstrapDebris(t *testing.T) {
 		}
 	})
 }
+
+// TestMigrateUpWithLockObservedHealRefusesWhenClaimedUnderLock pins the race
+// AC-6 guards: the database earned observed authority at open time, a
+// concurrent claim lands before the locked pass runs, and BOTH authorization
+// sites — discard-first and the guard-triggered backstop — re-prove (u) and
+// refuse, spending no budget and returning the guard's typed refusal.
+func TestMigrateUpWithLockObservedHealRefusesWhenClaimedUnderLock(t *testing.T) {
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	lockName := MigrationLockName("testdb")
+	capability := testObservedFreshBootstrapHealCapability()
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
+		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first reads the debris, then authorizeReset: incarnation probes
+	// pass, the (u) re-probe finds the marker that landed since observation.
+	expectDoltStatusDirtyEvents(mock)
+	expectFreshBootstrapIdentityMatch(mock)
+	expectUnclaimedProbesMetadataClaimed(mock)
+	// Refused: the pass runs and its #4566 guard refuses.
+	expectDirtyGuardRefusal(t, mock)
+	// Backstop: the same fresh re-read, the same passing incarnation probes,
+	// the same marker — refused again, original refusal returned.
+	expectDoltStatusDirtyEvents(mock)
+	expectFreshBootstrapIdentityMatch(mock)
+	expectUnclaimedProbesMetadataClaimed(mock)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
+		WithArgs(lockName).
+		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
+
+	applied, err := MigrateUpWithLock(ctx, conn, "testdb",
+		WithFreshBootstrapHeal(capability, testBootstrapEndpoint))
+	if applied != 0 {
+		t.Fatalf("MigrateUpWithLock() applied = %d, want 0", applied)
+	}
+	var dirtyErr *DirtyTablesError
+	if !errors.As(err, &dirtyErr) {
+		t.Fatalf("MigrateUpWithLock() error = %v, want original *DirtyTablesError", err)
+	}
+	if err != dirtyErr {
+		t.Fatalf("MigrateUpWithLock() wrapped or replaced DirtyTablesError: %T %v", err, err)
+	}
+	if got := capability.FreshBootstrapResetCount(); got != 0 {
+		t.Fatalf("capability reset count = %d, want the claim race to spend no budget", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
+// TestMigrateUpWithLockObservedHealRefusesWhenConverged pins condition (w)
+// without a trigger: observed authority must not reset a database whose
+// migrations have finished — the dirty table is someone's working data now,
+// not debris of a pass that never completed. The (w) probe runs because
+// discard-first has no DirtyTablesError trigger to lean on, declines, and the
+// pass runs converged without ever reaching the guard.
+func TestMigrateUpWithLockObservedHealRefusesWhenConverged(t *testing.T) {
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	lockName := MigrationLockName("testdb")
+	capability := testObservedFreshBootstrapHealCapability()
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT GET_LOCK(?, ?)")).
+		WithArgs(lockName, migrationLockAcquireTimeoutSeconds).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(1))
+	// Discard-first sees a dirty table, the incarnation and (u)(r) probes
+	// pass, and (w) declines: no work is pending on this database.
+	expectDoltStatusDirtyEvents(mock)
+	expectFreshBootstrapIdentityMatch(mock)
+	expectUnclaimedProbesClean(mock)
+	expectConvergedWorkChain(mock)
+	// The pass then runs as the consented pass it is, and converges without
+	// touching the working set: seed noop, ignored-cursor heal noop, and the
+	// same no-work chain again.
+	expectIgnorePatternSeedNoop(mock, LatestVersion())
+	expectIgnoredCursorHealNoop(mock)
+	expectConvergedWorkChain(mock)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
+		WithArgs(lockName).
+		WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(1))
+
+	var out bytes.Buffer
+	orig := stderr
+	stderr = &out
+	t.Cleanup(func() { stderr = orig })
+
+	applied, err := MigrateUpWithLock(ctx, conn, "testdb",
+		WithFreshBootstrapHeal(capability, testBootstrapEndpoint))
+	if err != nil {
+		t.Fatalf("MigrateUpWithLock() error = %v, want the converged pass to succeed", err)
+	}
+	if applied != 0 {
+		t.Fatalf("MigrateUpWithLock() applied = %d, want 0", applied)
+	}
+	if got := capability.FreshBootstrapResetCount(); got != 0 {
+		t.Fatalf("capability reset count = %d, want a converged database to refuse the reset", got)
+	}
+	if msg := out.String(); strings.Contains(msg, "Discarding") {
+		t.Fatalf("stderr = %q, want no discard notice", msg)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
