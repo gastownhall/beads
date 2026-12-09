@@ -1622,6 +1622,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Proxied-server tracker pulls keep the labels of newly imported issues
+  (#8696).** `bd jira sync --pull`, `bd linear sync --pull` and
+  `bd github sync --pull` imported a new issue with its title, status and
+  priority but without its labels on a proxied-server workspace, because the
+  tracker store created the bead without passing the labels to the domain
+  create. Embedded and direct-server workspaces were not affected. The labels
+  are now normalized (trimmed, blanks dropped, deduplicated) as the update
+  path already does, and the tracker conformance suite asserts them on every
+  backend (bd-p0n1).
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

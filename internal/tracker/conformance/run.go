@@ -71,6 +71,10 @@ type Expected struct {
 	MetadataKey string
 }
 
+// createdExternalRef is the remote issue (EXT-2, labeled ["feature"]) that
+// every leg's pull payload carries with no local match, so the pull creates it.
+const createdExternalRef = "https://tracker.test/EXT-2"
+
 // Run executes the common tracker Engine/UOW contract.
 func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 	t.Helper()
@@ -100,24 +104,28 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 		if len(snapshot.Issues) == 0 {
 			t.Fatal("pull created no local issue")
 		}
-		var pulled *types.Issue
+		var pulled, created *types.Issue
 		for _, issue := range snapshot.Issues {
-			if issue.ExternalRef != nil && *issue.ExternalRef == s.Expected.ExternalRef {
+			if issue.ExternalRef == nil {
+				continue
+			}
+			switch *issue.ExternalRef {
+			case s.Expected.ExternalRef:
 				copy := issue
 				pulled = &copy
-				break
+			case createdExternalRef:
+				copy := issue
+				created = &copy
 			}
 		}
-		// Labels are certified on the UPDATE path only. Create-path label
-		// parity is a known blind spot: tracker's UOW store creates through
-		// domain.CreateIssueParams{Issue: issue} with Labels unset, and the
-		// domain create writes labels only from params.Labels, so a proxied
-		// create drops every label a direct create persists (bd-p0n1).
-		// Adopters must therefore not seed labels through Store.CreateIssue —
-		// doing so puts the two legs on divergent state and makes this suite
-		// certify a parity it never checked.
+		// The update path must REPLACE the seeded labels with the remote's.
 		if pulled == nil || len(pulled.Labels) != 1 || pulled.Labels[0] != "bug" || pulled.Status != types.StatusClosed {
 			t.Fatalf("pull lost normalized fields: %+v", pulled)
+		}
+		// The create path must keep the remote issue's labels too: a proxied
+		// create once dropped every label a direct create persisted (GH#8696).
+		if created == nil || len(created.Labels) != 1 || created.Labels[0] != "feature" {
+			t.Fatalf("pull create lost the remote labels of %s: %+v", createdExternalRef, created)
 		}
 		// The pulled dependency must be visible in the same Snapshot every
 		// other assertion reads, so the dry-run and refusal comparisons cover
