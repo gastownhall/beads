@@ -1361,6 +1361,7 @@ go_test(
         "sync_push_pull_test.go",
         "sync_remote_fixture_test.go",
         "sync_remote_test.go",
+        "sync_stale_clone_embedded_test.go",
         "sync_test.go",
         "telemetry_export_e2e_test.go",
         "telemetry_scrub_test.go",
