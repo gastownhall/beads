@@ -185,4 +185,32 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected 'No provenance events' text output, got %q", text)
 		}
 	})
+
+	// AC-4
+	t.Run("by_ref_lists_bound_event", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv4")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+
+		m := provRecordJSON(t, bd, p.dir, "--issue", x.ID, "--kind", "commit", "--source", "git-hook",
+			"--ref", provTestSHA, "--ref-kind", "git-sha")
+
+		events := provEventsJSON(t, bd, p.dir, "provenance", "by-ref", provTestSHA)
+		if len(events) != 1 {
+			t.Fatalf("expected 1 event bound to %s, got %d: %+v", provTestSHA, len(events), events)
+		}
+		ev := events[0]
+		if ev.ID != m["id"] || ev.IssueID != x.ID || ev.Kind != "commit" {
+			t.Errorf("by-ref returned the wrong event: %+v (recorded %v)", ev, m)
+		}
+		if ev.RefKind == nil || *ev.RefKind != "git-sha" {
+			t.Errorf("expected ref_kind git-sha, got %+v", ev)
+		}
+
+		// An unknown ref is not an error: it lists nothing.
+		out := provRun(t, bd, p.dir, "provenance", "by-ref", "no-such-ref", "--json")
+		if strings.TrimSpace(out) != "[]" {
+			t.Errorf("expected [] for an unknown ref, got %q", out)
+		}
+	})
 }
