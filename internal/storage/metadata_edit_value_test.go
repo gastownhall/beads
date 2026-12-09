@@ -2,7 +2,6 @@ package storage
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -86,41 +85,134 @@ func TestApplyMetadataEditsTypesScalars(t *testing.T) {
 	}
 }
 
-// TestMetadataEditValueShaShapedNoExponentCorruption is the beads-only minimal
-// repro for the --set-metadata type corruption: a hex identifier that also
-// spells as a JSON exponent number ("7432e70") was emitted as a bare number,
-// and the float64 round-trip expanded it to 7432000...0 in the stored blob.
+// TestMetadataEditValueShaShapedNoExponentCorruption is the minimal repro from
+// PR #8716: a git-SHA-shaped token such as "7432e70" scans as a float and is
+// valid JSON exponent syntax, so the number path stores it bare and the
+// float64 round-trip on every read silently rewrites the identifier
+// (7432e70 comes back as 7.432e+73).
 func TestMetadataEditValueShaShapedNoExponentCorruption(t *testing.T) {
 	t.Parallel()
 
-	// (a) the token is never replaced by a float64 decimal expansion.
 	got := string(MetadataEditValue("7432e70"))
-	if got != `"7432e70"` && got != "7432e70" {
-		t.Errorf("MetadataEditValue(%q) = %s, want the token preserved, not a float64 decimal expansion", "7432e70", got)
+	var v any
+	if err := json.Unmarshal([]byte(got), &v); err != nil {
+		t.Fatalf("unmarshal %s: %v", got, err)
+	}
+	if _, isFloat := v.(float64); isFloat {
+		t.Errorf("MetadataEditValue(\"7432e70\") = %s decoded to a float64, want a string", got)
+	}
+	if v != "7432e70" {
+		t.Errorf("MetadataEditValue(\"7432e70\") = %s, want the string \"7432e70\"", got)
 	}
 
-	// (b) the edit round-trips byte-identically through the merged blob.
-	merged, err := ApplyMetadataEdits(json.RawMessage(`{"keep":"yes"}`), []string{"merged_sha=7432e70"}, nil)
+	merged, err := ApplyMetadataEdits(nil, []string{"merged_sha=7432e70"}, nil)
 	if err != nil {
 		t.Fatalf("ApplyMetadataEdits: %v", err)
 	}
-	if !strings.Contains(string(merged), `"merged_sha":"7432e70"`) {
-		t.Errorf("merged metadata %s does not round-trip merged_sha byte-identically", merged)
-	}
-	var back map[string]any
-	if err := json.Unmarshal(merged, &back); err != nil {
+	var meta map[string]any
+	if err := json.Unmarshal(merged, &meta); err != nil {
 		t.Fatalf("unmarshal %s: %v", merged, err)
 	}
-	if back["merged_sha"] != "7432e70" {
-		t.Errorf("metadata[merged_sha] = %#v, want the string %q", back["merged_sha"], "7432e70")
-	}
-	if back["keep"] != "yes" {
-		t.Errorf("metadata[keep] = %#v, want %q: pre-existing keys must survive", back["keep"], "yes")
+	if meta["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string \"7432e70\"", meta["merged_sha"], merged)
 	}
 
-	// (c) pin the current typing for pure-numeric strings (bare number) so a
-	// future string-always fix flips it deliberately.
-	if got := string(MetadataEditValue("9621778")); got != `9621778` {
-		t.Errorf("MetadataEditValue(%q) = %s, want the pinned bare number 9621778", "9621778", got)
+	// A digits-only SHA fragment keeps the v1.2.2 bare-number typing, so a
+	// future string-always change (GH#4146) has to flip it deliberately.
+	if num := string(MetadataEditValue("9621778")); num != "9621778" {
+		t.Errorf("MetadataEditValue(\"9621778\") = %s, want the bare number 9621778", num)
+	}
+}
+
+// TestApplyMetadataEditsKeepsHexIdentifierString: the merged blob every writer
+// persists must carry a SHA-shaped set value as a string while pre-existing
+// keys survive.
+func TestApplyMetadataEditsKeepsHexIdentifierString(t *testing.T) {
+	t.Parallel()
+	merged, err := ApplyMetadataEdits(
+		json.RawMessage(`{"existing":"yes"}`),
+		[]string{"merged_sha=7432e70"},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", merged, err)
+	}
+	if got["merged_sha"] != "7432e70" {
+		t.Errorf("metadata[merged_sha] = %#v (blob %s), want the string \"7432e70\"", got["merged_sha"], merged)
+	}
+	if got["existing"] != "yes" {
+		t.Errorf("metadata[existing] = %#v, want %q: pre-existing keys must survive", got["existing"], "yes")
+	}
+}
+
+// TestMetadataEditValueKeepsHexIdentifiersAsStrings (AC-2): a spelling that is
+// a valid JSON number but is also a hex identifier of git's abbreviated length
+// or longer (only hex digits, at least one e/E) is typed as a string, so the
+// float64 readback can never re-spell it.
+func TestMetadataEditValueKeepsHexIdentifiersAsStrings(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"7432e70",
+		"7432E70",
+		"0e12345",
+		"1234e56",
+		"1234567890123456789012345678901234567e12", // 40-char full SHA
+	} {
+		in := in
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			if !json.Valid([]byte(in)) {
+				t.Fatalf("fixture %q is not a valid JSON number; it would never reach the guard", in)
+			}
+			want, _ := json.Marshal(in)
+			got := MetadataEditValue(in)
+			if string(got) != string(want) {
+				t.Fatalf("MetadataEditValue(%q) = %s, want %s", in, got, want)
+			}
+			if !json.Valid(got) {
+				t.Fatalf("MetadataEditValue(%q) = %s, which is not valid JSON", in, got)
+			}
+			var decoded any
+			if err := json.Unmarshal(got, &decoded); err != nil {
+				t.Fatalf("unmarshal %s: %v", got, err)
+			}
+			if decoded != in {
+				t.Errorf("MetadataEditValue(%q) decodes to %#v, want the string %q", in, decoded, in)
+			}
+		})
+	}
+}
+
+// TestMetadataEditValueLeavesOtherNumbersAlone (AC-3): the hex-identifier
+// carve-out must not reach any other number spelling. Short exponents, signed
+// or decimal exponents, digits-only integers (the v1.2.2 contract, GH#4146)
+// and the 6-char side of the length boundary all stay bare JSON numbers.
+func TestMetadataEditValueLeavesOtherNumbersAlone(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"9621778",
+		"1234e5", // 6 chars: just under the identifier floor
+		"12e34",
+		"1e100",
+		"1234e+5",
+		"1.5e10",
+		"1e-7",
+		"-7432e70",
+		"7432e-70",
+		"12345678901234567890",
+		// existing TestToJSONValue / TestMetadataEditValuePinsV122Inference numbers
+		"42", "3.14", "0", "-1", "5", "-2", "0.50", "1e3",
+	} {
+		in := in
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			if got := string(MetadataEditValue(in)); got != in {
+				t.Errorf("MetadataEditValue(%q) = %s, want the bare JSON number %s", in, got, in)
+			}
+		})
 	}
 }

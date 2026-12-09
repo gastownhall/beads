@@ -1637,6 +1637,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer names the local actor, which is not the actor the server
   compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
 
+- **`--set-metadata` keeps git-SHA-shaped values as strings.** A hex
+  identifier such as `7432e70` (only hex digits, with an `e`) is also JSON
+  exponent syntax, so `bd update --set-metadata merged_sha=7432e70` stored it
+  as a bare number that every reader re-spelled (`7.432e+73`, or `0` for
+  `0e12345`), and with versioned history on the write was refused as an
+  unrepresentable integer. A value of 7 or more characters that is only hex
+  digits and contains `e`/`E` now stays a string. Other spellings keep the
+  v1.2.2 typing: `9621778`, `1e3` and `0.50` are still numbers; use
+  `--metadata '{"key":"value"}'` to force a string. Values already stored as
+  numbers are left as they are; re-apply the flag to retype a key. (#8716)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
@@ -1730,21 +1741,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and applies the external-dependency policy (`policy.external_dependencies`),
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
-
-- **`bd update --set-metadata` no longer corrupts SHA-shaped values that also
-  spell as JSON exponent numbers.** A metadata value like `7432e70` — hex
-  characters with an `e` in the middle — scanned as a float and passed `bd`'s
-  valid-JSON check, so it was stored as the bare number `7432e70`. Reading the
-  blob back ran it through a float64 round-trip and expanded it to
-  `7432000...0`, silently rewriting the identifier. `MetadataEditValue` (and
-  every path that funnels through it: `--set-metadata` on the embedded and
-  proxied CLI, and the update executor) now keeps such tokens — at least 7 hex
-  characters carrying an `e`/`E` exponent marker — as JSON strings. Pure-numeric
-  spellings (`9621778`), short exponents (`1e3`) and decimals (`0.50`) keep the
-  shipped v1.2.2 number typing unchanged. Values that are not hex-shaped at all
-  (for example `7432e70abcd`) were already stored as strings. The opt-in
-  `validation.metadata` config guard remains available for stores that want a
-  hard type contract per key.
 
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone

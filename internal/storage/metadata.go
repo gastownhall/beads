@@ -317,19 +317,21 @@ func ApplyMetadataEdits(existing json.RawMessage, setFlags, unsetFlags []string)
 // are booleans, anything that scans as a float AND is valid JSON on its own is
 // emitted as that literal (so 5 -> 5, 1e3 -> 1e3, while 05, +5 and NaN stay
 // strings because they are not valid JSON), and everything else is a string.
-// The exception is a git-SHA-shaped token: at least 7 hex characters carrying
-// an e/E exponent marker (e.g. 7432e70) also spells as a valid JSON number, but
-// the float64 round-trip through the stored blob corrupts it (7432e70 ->
-// 7432000...0), so such tokens stay strings. Pure-numeric spellings (9621778)
-// and short exponents (1e3) keep their number typing.
 //
-// This is the shipped v1.2.2 CLI contract (v1.2.2's cmd/bd/update.go toJSONValue,
-// copied body-for-body so the parity claim stays checkable). GH#4146 asked for
-// string-always so that map[string]string Go consumers keep numeric-looking ids
-// and versions like "1e3" intact; that briefly landed here and silently changed
-// the CLI contract, so it is served instead by the explicitly typed routes —
-// `--metadata` / `--metadata-json` (MergeMetadataJSON) on the CLI and the typed
-// set map on the HTTP/Go path (issueops.applyTypedMetadataEdits).
+// This is the shipped v1.2.2 CLI contract (v1.2.2's cmd/bd/update.go
+// toJSONValue) with exactly one carve-out: a hex identifier at least git's
+// abbreviated-SHA length (7) that is also JSON exponent syntax — only hex digits
+// with an e/E, such as the git SHA "7432e70" — stays a string. As a number it
+// would be re-spelled by every float64 reader (7432e70 -> 7.432e+73, 0e12345 ->
+// 0), destroying the identifier. Every value the carve-out changes is one that
+// string-always would also store as the same string.
+//
+// GH#4146 asked for string-always so that map[string]string Go consumers keep
+// numeric-looking ids and versions like "1e3" intact; that briefly landed here
+// and silently changed the CLI contract, so it is served instead by the
+// explicitly typed routes — `--metadata '{"key":"value"}'` (MergeMetadataJSON)
+// on the CLI and the typed set map on the HTTP/Go path
+// (issueops.applyTypedMetadataEdits).
 func MetadataEditValue(s string) json.RawMessage {
 	if s == "null" {
 		return json.RawMessage("null")
@@ -338,9 +340,10 @@ func MetadataEditValue(s string) json.RawMessage {
 		return json.RawMessage(s)
 	}
 	// Numbers (integer or float), but only when the spelling is also valid JSON
-	// on its own — that rejects NaN, Inf, "+5" and leading-zero forms.
+	// on its own — that rejects NaN, Inf, "+5" and leading-zero forms — and is
+	// not a hex identifier that merely collides with exponent syntax.
 	if _, err := fmt.Sscanf(s, "%f", new(float64)); err == nil {
-		if json.Valid([]byte(s)) && !hexShaExponentSpelling(s) {
+		if json.Valid([]byte(s)) && !isHexIdentifierSpelling(s) {
 			return json.RawMessage(s)
 		}
 	}
@@ -348,19 +351,29 @@ func MetadataEditValue(s string) json.RawMessage {
 	return json.RawMessage(b)
 }
 
-// hexShaExponentSpelling reports whether s is a hex-only token of at least 7
-// characters containing an e/E exponent marker — the shape of a git SHA that
-// collides with JSON exponent-number syntax ("7432e70"). Short spellings like
-// "1e3" and pure digits like "9621778" keep their number typing.
-func hexShaExponentSpelling(s string) bool {
-	if len(s) < 7 || (!strings.Contains(s, "e") && !strings.Contains(s, "E")) {
+// minHexIdentifierLen is git's default abbreviated object-name length.
+const minHexIdentifierLen = 7
+
+// isHexIdentifierSpelling reports whether s looks like a hex identifier (a git
+// SHA) that JSON would read as an exponent number: at least minHexIdentifierLen
+// bytes, every byte a hex digit, and at least one e/E. Among valid JSON numbers
+// this is exactly the unsigned digits-e-digits form; signed, decimal and
+// signed-exponent spellings never match, and neither do digits-only integers.
+func isHexIdentifierSpelling(s string) bool {
+	if len(s) < minHexIdentifierLen {
 		return false
 	}
+	hasExponent := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+		default:
 			return false
 		}
+		if c == 'e' || c == 'E' {
+			hasExponent = true
+		}
 	}
-	return true
+	return hasExponent
 }
