@@ -559,3 +559,80 @@ func TestInitBootstrapHealFailedOpenReportsFirstAndLastAttempt(t *testing.T) {
 		}
 	}
 }
+
+// TestInitBootstrapHealReRunHealsInterruptedInit is AC-4 of
+// gastownhall/beads#8681: an init dies mid-pass (here its context is
+// cancelled after a step, as when the process is killed) and leaves a
+// partial cursor and debris. A plain `bd init` re-run in a new process, with
+// no BD_ALLOW_* consent, on a database no bd-owned server serves (no
+// BeadsDir, so the #5920 shared-store gate applies), discards the debris and
+// completes. Both shapes are covered: the database the first init created,
+// and one the operator pre-created.
+func TestInitBootstrapHealReRunHealsInterruptedInit(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	for _, precreate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("precreated=%t", precreate), func(t *testing.T) {
+			dbName := uniqueTestDBName(t)
+			if precreate {
+				precreateBootstrapTestDatabase(t, dbName)
+			}
+			initCfg := func() *Config {
+				return &Config{
+					Path:                   t.TempDir(),
+					CommitterName:          "test",
+					CommitterEmail:         "test@example.com",
+					Database:               dbName,
+					MaxOpenConns:           1,
+					CreateIfMissing:        true,
+					OpenedByInit:           true,
+					InitBootstrapAuthority: true,
+				}
+			}
+
+			// Run 1: interrupted after step 20, with debris in the working set.
+			ctx1, cancel1 := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel1()
+			fired := false
+			restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, v int) error {
+				if v != 20 || fired {
+					return nil
+				}
+				fired = true
+				if _, err := db.ExecContext(ctx, "ALTER TABLE issues ADD COLUMN bd_rerun_debris INT"); err != nil {
+					return fmt.Errorf("injecting mid-step debris: %w", err)
+				}
+				cancel1()
+				return ctx1.Err()
+			})
+			store, err := New(ctx1, initCfg())
+			restore()
+			if store != nil {
+				store.Close()
+			}
+			if err == nil {
+				t.Fatal("run 1 must fail: its context was cancelled mid-pass")
+			}
+			if !fired {
+				t.Fatal("fault hook never fired; run 1 was not interrupted")
+			}
+
+			// Run 2: a fresh init, no consent, no fault.
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel2()
+			cfg := initCfg()
+			if !sharedServerDatabase(cfg) {
+				t.Fatal("run 2 must be an open the #5920 shared-store gate applies to")
+			}
+			store, err = New(ctx2, cfg)
+			if err != nil {
+				t.Fatalf("re-running init on an interrupted bootstrap must heal it: %v", err)
+			}
+			t.Cleanup(func() { store.Close() })
+			requireBootstrapConverged(t, ctx2, store.db, "bd_rerun_debris")
+		})
+	}
+}
