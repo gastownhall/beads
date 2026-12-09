@@ -475,6 +475,7 @@ func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
 		{name: "credentials file", fileEntry: true, want: "file"},
 		{name: "entry for another port only", want: "none"},
 		{name: "env password wins", fileEntry: true, envPassword: "env-pw", want: "env"},
+		{name: "legacy BEADS_DOLT_PORT", fileEntry: true, noPortFlag: true, want: "file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newFakeMySQLLogin(t)
@@ -533,9 +534,12 @@ func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
 }
 
 // TestInitStoreServerPassword covers initStoreServerPassword, the password
-// fill bd init's store open makes (GH#8686), at the unit level. Every row
-// also pins the port fields the store's port rule could have disturbed: the
-// fill resolves its port on a copy, so the config New receives is unchanged.
+// fill bd init's store open makes (GH#8686), at the unit level: the port
+// that keys the credentials-file lookup is the one dolt.New dials after its
+// port rule (dolt.ResolveServerPort), so a port the legacy BEADS_DOLT_PORT
+// replaces must not key it and a caller-explicit port must. Every row also
+// pins the port fields the rule could have disturbed: the fill resolves its
+// port on a copy, so the config New receives is unchanged.
 func TestInitStoreServerPassword(t *testing.T) {
 	const legacy, explicit = 13307, 14444
 	endpointCredentialsEnv(t, []string{"127.0.0.1"}, legacy, explicit)
@@ -549,6 +553,10 @@ func TestInitStoreServerPassword(t *testing.T) {
 		envPassword string
 		want        string
 	}{
+		{name: "port file port the legacy env replaces", serverMode: true, port: explicit,
+			source: doltserver.PortSourcePortFile, legacyPort: legacy, want: fmt.Sprintf("127.0.0.1-%d", legacy)},
+		{name: "caller explicit port over the legacy env", serverMode: true, port: legacy,
+			source: doltserver.PortSourceCallerExplicit, legacyPort: explicit, want: fmt.Sprintf("127.0.0.1-%d", legacy)},
 		{name: "env password outranks the file", serverMode: true, port: legacy,
 			source: doltserver.PortSourceCallerExplicit, envPassword: "env-pw", want: "env-pw"},
 	} {
