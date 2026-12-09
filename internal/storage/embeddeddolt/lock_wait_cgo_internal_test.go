@@ -320,3 +320,22 @@ func TestEmbeddedOpenSQLHandleRegistryNoLeak(t *testing.T) {
 		t.Fatalf("handle count after every cleanup = %d, want 0", n)
 	}
 }
+
+// TestEmbeddedOpenSQLLockZeroMeansNoWait pins BEADS_LOCK_TIMEOUT=0 on the
+// engine: one attempt, a prompt typed failure, and never the driver's silent
+// read-only fallback (which a nil BackOff would select).
+func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
+	requireEmbeddedDoltForLockWait(t)
+	dir := newLockWaitDataDir(t)
+	holdOpenSQL(t, dir, "beads")
+
+	t.Setenv(lockWaitEnv, "0")
+	elapsed, err := openWhileLocked(t, dir)
+	lte := requireLockTimeoutError(t, err)
+	if lte.Limit != 0 {
+		t.Errorf("Limit = %s, want 0", lte.Limit)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("OpenSQL with %s=0 took %s; want a single attempt (< 5s)", lockWaitEnv, elapsed)
+	}
+}

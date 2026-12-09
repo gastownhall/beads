@@ -52,11 +52,18 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	// The driver resets the backoff per open, so the bound applies to each
 	// OpenSQL call; a shorter caller deadline still ends the wait first.
 	// Never set MaxElapsedTime to 0: in this backoff that means "unlimited".
+	// A zero bound is one attempt instead, through StopBackOff; BackOff must
+	// stay non-nil either way, or the driver silently falls back to a
+	// read-only open of a locked database instead of failing.
 	limit := lockWaitFromEnv()
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = limit
-	bo.MaxInterval = 5 * time.Second
-	cfg.BackOff = bo
+	if limit <= 0 {
+		cfg.BackOff = &backoff.StopBackOff{}
+	} else {
+		bo := backoff.NewExponentialBackOff()
+		bo.MaxElapsedTime = limit
+		bo.MaxInterval = 5 * time.Second
+		cfg.BackOff = bo
+	}
 
 	connector, err := doltembed.NewConnector(cfg)
 	if err != nil {
