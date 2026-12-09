@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
@@ -19,6 +20,9 @@ type engineUOWState struct {
 	configs    map[string]string
 	commits    int
 	updateSpec domain.UpdateSpec
+	// createParams records every domain create, so a test can pin what the
+	// adapter hands the domain (notably CreateIssueParams.Labels).
+	createParams []domain.CreateIssueParams
 	// uows counts units of work handed out by the provider, so a test can pin
 	// how many read transactions one logical lookup is allowed to span.
 	uows int
@@ -74,9 +78,16 @@ func (u *engineIssueUC) SearchIssues(_ context.Context, _ string, filter types.I
 func (u *engineIssueUC) GetIssue(_ context.Context, id string) (*types.Issue, error) {
 	return u.s.issues[id], nil
 }
+// CreateIssue honors the real domain create's label contract
+// (issueUseCaseImpl.create): labels are written only from params.Labels, never
+// from params.Issue.Labels. Storing p.Issue as-is would let a create that drops
+// the labels look correct here while losing them in proxied-server mode.
 func (u *engineIssueUC) CreateIssue(_ context.Context, p domain.CreateIssueParams, _ string) (domain.CreateIssueResult, error) {
-	u.s.issues[p.Issue.ID] = p.Issue
-	return domain.CreateIssueResult{Issue: p.Issue}, nil
+	u.s.createParams = append(u.s.createParams, p)
+	stored := *p.Issue
+	stored.Labels = append([]string(nil), p.Labels...)
+	u.s.issues[stored.ID] = &stored
+	return domain.CreateIssueResult{Issue: &stored}, nil
 }
 func (u *engineIssueUC) UpdateIssue(_ context.Context, id string, fields map[string]any, _ string) error {
 	if issue := u.s.issues[id]; issue != nil {
@@ -312,5 +323,52 @@ func TestUOWStoreApplyIssueUpdateNormalizesLabels(t *testing.T) {
 				t.Fatalf("commits = %d, want 1", state.commits)
 			}
 		})
+	}
+}
+
+// TestUOWStorePullCreatePersistsRemoteLabels reproduces GH#8696 at engine
+// level: in proxied-server mode a tracker pull (bd jira sync --pull) creates a
+// newly imported bead through uowStore.CreateIssue, which must keep the remote
+// issue's labels as the direct store does.
+func TestUOWStorePullCreatePersistsRemoteLabels(t *testing.T) {
+	state := &engineUOWState{issues: map[string]*types.Issue{}, configs: map[string]string{"issue_prefix": "bd"}}
+	tr := newMockTracker("test")
+	tr.issues = []TrackerIssue{{
+		ID:         "10001",
+		Identifier: "FAKE-123",
+		URL:        "https://test.test/FAKE-123",
+		Title:      "Fake intake issue",
+		Labels:     []string{"repro-label"},
+		UpdatedAt:  time.Now(),
+	}}
+	tr.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			Title:     ti.Title,
+			Priority:  2,
+			Status:    types.StatusOpen,
+			IssueType: types.TypeTask,
+			Labels:    append([]string(nil), ti.Labels...),
+		}}
+	}}
+
+	result, err := NewEngine(tr, NewUOWStore(&engineUOWProvider{state: state}), "test-actor").
+		Sync(context.Background(), SyncOptions{Pull: true})
+	if err != nil {
+		t.Fatalf("Sync() error: %v", err)
+	}
+	if result.PullStats.Created != 1 {
+		t.Fatalf("pull stats Created = %d, want 1", result.PullStats.Created)
+	}
+	var created *types.Issue
+	for _, issue := range state.issues {
+		if issue.ExternalRef != nil && *issue.ExternalRef == "https://test.test/FAKE-123" {
+			created = issue
+		}
+	}
+	if created == nil {
+		t.Fatalf("pull created no bead for FAKE-123: %+v", state.issues)
+	}
+	if !reflect.DeepEqual(created.Labels, []string{"repro-label"}) {
+		t.Fatalf("imported bead labels = %v, want [repro-label]", created.Labels)
 	}
 }
