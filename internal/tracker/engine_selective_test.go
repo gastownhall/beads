@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -310,5 +311,56 @@ func TestBuildIssueIDSet(t *testing.T) {
 	set := buildIssueIDSet([]string{"a", "b", "c"})
 	if len(set) != 3 || !set["a"] || !set["b"] || !set["c"] {
 		t.Errorf("buildIssueIDSet([a,b,c]) = %v", set)
+	}
+}
+
+// TestEngineSelectivePullKeepsIncrementalFetchCursor pins #8699: a pull by
+// id fetches only the requested issues, so it must not advance the cursor
+// the next full incremental pull fetches from. Otherwise remote changes made
+// before the selective pull (outside the fetch overlap) are never fetched.
+func TestEngineSelectivePullKeepsIncrementalFetchCursor(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	defer store.Close()
+
+	tracker := newMockTracker("test")
+	tracker.issues = []TrackerIssue{
+		{ID: "ext-b", Identifier: "EXT-B", URL: "https://test.test/EXT-B", Title: "B", Description: "B"},
+	}
+	var lastBulkSince *time.Time
+	bulkCalls := 0
+	tracker.fetchIssues = func(_ context.Context, opts FetchOptions) ([]TrackerIssue, error) {
+		bulkCalls++
+		lastBulkSince = opts.Since
+		return nil, nil
+	}
+
+	// A previous full pull left the cursor here.
+	prior := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := store.SetLocalMetadata(ctx, "test.last_sync", prior.Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("SetLocalMetadata: %v", err)
+	}
+
+	engine := NewEngine(tracker, store, "test-actor")
+
+	// Pull one issue by id.
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"EXT-B"}}); err != nil {
+		t.Fatalf("selective Sync() error: %v", err)
+	}
+
+	// The next full incremental pull must still fetch from the prior cursor.
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+		t.Fatalf("full Sync() error: %v", err)
+	}
+	if bulkCalls != 1 {
+		t.Fatalf("bulk FetchIssues calls = %d, want 1", bulkCalls)
+	}
+	if lastBulkSince == nil {
+		t.Fatalf("full pull fetched without Since, want incremental from %s", prior)
+	}
+	want := prior.Add(-pullFetchOverlap)
+	if lastBulkSince.After(want) {
+		t.Errorf("full pull after a selective pull fetched since %s, want <= %s: the pull by id moved the fetch cursor, so changes between %s and the selective pull are skipped",
+			lastBulkSince.UTC().Format(time.RFC3339), want.Format(time.RFC3339), prior.Format(time.RFC3339))
 	}
 }

@@ -8,6 +8,38 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+// newFullCursorTracker returns a mock tracker serving remote whose
+// FetchIssues honours Since the way GitHub's ?since= list does and State the
+// way a real tracker's list endpoint does, and records the Since of the last
+// bulk call.
+func newFullCursorTracker(remote ...TrackerIssue) (*mockTracker, **time.Time) {
+	mock := newMockTracker("test")
+	mock.issues = remote
+	since := new(*time.Time)
+	mock.fetchIssues = func(_ context.Context, opts FetchOptions) ([]TrackerIssue, error) {
+		*since = opts.Since
+		var out []TrackerIssue
+		for _, issue := range mock.issues {
+			if opts.Since != nil && issue.UpdatedAt.Before(*opts.Since) {
+				continue
+			}
+			switch opts.State {
+			case "open":
+				if issue.State != types.StatusOpen {
+					continue
+				}
+			case "closed":
+				if issue.State != types.StatusClosed {
+					continue
+				}
+			}
+			out = append(out, issue)
+		}
+		return out, nil
+	}
+	return mock, since
+}
+
 func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	stored := overlapLastSync.Format(time.RFC3339)
 	for _, test := range []struct {
@@ -42,25 +74,51 @@ func TestEngineFullPullCursorMovesOnlyOnFullPull(t *testing.T) {
 	}
 }
 
-// TestEnginePullFetchesSinceLastFullPull pins that a selective pull doesn't
-// hide a remote change from the next pull.
+// TestEnginePullFetchesSinceLastFullPull pins that nothing but a full pull
+// moves the incremental fetch window: a selective pull, a push-only sync or
+// a state-filtered pull in between must not hide a remote change from the
+// next full pull (#8699).
 func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 	const ref = "https://test.test/EXT-1"
+	selective := SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}
 	for _, test := range []struct {
-		name, localTitle, wantTitle string
-		localUpdated, remoteUpdated time.Duration // relative to the last full pull
+		name string
+		// Intervening sync that must leave the fetch cursor alone.
+		intervening SyncOptions
+		// Scenario, timed relative to the stored cursor (the last full pull).
+		localTitle, remoteTitle     string
+		wantTitle                   string
+		localUpdated, remoteUpdated time.Duration
 	}{
 		{
-			name:       "remote_rename",
-			localTitle: "old title", localUpdated: -time.Hour,
+			name:        "remote_rename/selective_pull",
+			intervening: selective,
+			localTitle:  "old title", remoteTitle: "renamed remotely", localUpdated: -time.Hour,
 			remoteUpdated: time.Minute,
 			wantTitle:     "renamed remotely",
 		},
 		{
-			name:       "unpushed_local_edit",
-			localTitle: "edited locally", localUpdated: 2 * time.Minute,
+			name:        "remote_rename/push_only",
+			intervening: SyncOptions{Push: true},
+			localTitle:  "old title", remoteTitle: "renamed remotely", localUpdated: -time.Hour,
 			remoteUpdated: time.Minute,
-			wantTitle:     "edited locally",
+			wantTitle:     "renamed remotely",
+		},
+		{
+			// The rename sits on a closed issue, so a State:"open" pull
+			// cannot even see it: the full pull must.
+			name:        "remote_rename/state_open",
+			intervening: SyncOptions{Pull: true, State: "open"},
+			localTitle:  "old title", remoteTitle: "renamed remotely", localUpdated: -time.Hour,
+			remoteUpdated: time.Minute,
+			wantTitle:     "renamed remotely",
+		},
+		{
+			name:        "remote_rename/state_closed",
+			intervening: SyncOptions{Pull: true, State: "closed"},
+			localTitle:  "old title", remoteTitle: "renamed remotely", localUpdated: -time.Hour,
+			remoteUpdated: time.Minute,
+			wantTitle:     "renamed remotely",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,20 +137,23 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			}
 			store := newOverlapStore(local)
 			store.previousRefs[local.ID] = ref
-			mock, since := newOverlapTracker(TrackerIssue{
+			mock, since := newFullCursorTracker(TrackerIssue{
 				ID:          "EXT-1",
 				Identifier:  "EXT-1",
-				Title:       "renamed remotely",
+				Title:       test.remoteTitle,
 				Description: "body",
+				State:       types.StatusClosed,
+				Priority:    1,
 				UpdatedAt:   overlapLastSync.Add(test.remoteUpdated),
 			})
 			engine := NewEngine(mock, store, "sync")
+			engine.PushHooks = overlapTitleHooks
 
-			if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}); err != nil {
-				t.Fatalf("selective Sync: %v", err)
+			if _, err := engine.Sync(ctx, test.intervening); err != nil {
+				t.Fatalf("intervening Sync: %v", err)
 			}
 			if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
-				t.Fatalf("Sync: %v", err)
+				t.Fatalf("full Sync: %v", err)
 			}
 			if local.Title != test.wantTitle {
 				t.Fatalf("local title = %q, want %q", local.Title, test.wantTitle)
