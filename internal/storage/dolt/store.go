@@ -3681,10 +3681,18 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 	gateSatisfied := bootstrapHeal != nil
 
 	var applied int
+	// The first attempt's error, kept so the report can show the failure that
+	// STARTED the retry chain (#8681: the load-induced session death), not
+	// only the guard refusal the last attempt ended on. backoff.Retry returns
+	// the last error alone.
+	var firstSchemaErr error
+	attempt := 0
 	err := backoff.Retry(func() error {
+		attempt++
 		if gate != nil && !gateSatisfied {
 			if gateErr := gate(ctx, db); gateErr != nil {
 				if !schema.IsRemoteMigrateGateError(gateErr) && isRetryableError(gateErr) {
+					debug.Logf("dolt: schema init gate attempt %d failed (retrying): %v\n", attempt, gateErr)
 					return gateErr
 				}
 				return backoff.Permanent(gateErr)
@@ -3693,14 +3701,25 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 		}
 		var schemaErr error
 		applied, schemaErr = initSchemaOnDBWithBootstrapHeal(ctx, db, bootstrapHeal, endpoint)
-		if schemaErr != nil && isRetryableError(schemaErr) {
-			return schemaErr
-		}
 		if schemaErr != nil {
+			if firstSchemaErr == nil {
+				firstSchemaErr = schemaErr
+			}
+			if isRetryableError(schemaErr) {
+				debug.Logf("dolt: schema init attempt %d failed (retrying): %v\n", attempt, schemaErr)
+				return schemaErr
+			}
+			debug.Logf("dolt: schema init attempt %d failed (permanent): %v\n", attempt, schemaErr)
 			return backoff.Permanent(schemaErr)
 		}
 		return nil
 	}, backoff.WithContext(schemaBO, ctx))
+	// Compose only when the texts differ, so the single-failure report keeps
+	// today's shape exactly. Two %w verbs keep errors.Is/As working for both,
+	// the store's established form (see MigrateUpWithLock's lock release).
+	if err != nil && firstSchemaErr != nil && firstSchemaErr.Error() != err.Error() {
+		err = fmt.Errorf("%w (first attempt failed: %w)", err, firstSchemaErr)
+	}
 	return applied, err
 }
 

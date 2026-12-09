@@ -3,6 +3,7 @@ package dolt
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -480,6 +481,86 @@ func TestInitBootstrapHealBudgetCapsResetsWhenEveryAttemptFails(t *testing.T) {
 	}
 	if resets != 3 {
 		t.Fatalf("bootstrap resets = %d, want exactly the budget (freshBootstrapHealMaxResets = 3)", resets)
+	}
+}
+
+// initFirstFault and initLaterFault are distinguishable typed errors so AC-3
+// can prove the first failure stays reachable through errors.As after the
+// retry chain composes it under the last one.
+type initFirstFault struct{}
+
+func (initFirstFault) Error() string {
+	return "test-injected session death (first): lost connection to MySQL server during query"
+}
+
+type initLaterFault struct{ n int }
+
+func (f initLaterFault) Error() string {
+	return fmt.Sprintf("test-injected session death (later %d): lost connection to MySQL server during query", f.n)
+}
+
+// TestInitBootstrapHealReportsFirstFailure is #8681 AC-3: the report a
+// load-triggered wedge produces must name the failure that STARTED it — the
+// load-induced session death — not only the guard refusal the last attempt
+// ended on, and both must stay reachable to errors.As.
+func TestInitBootstrapHealReportsFirstFailure(t *testing.T) {
+	skipIfNoDolt(t)
+	acquireTestSlot()
+	t.Cleanup(releaseTestSlot)
+	clearMigrateConsentForTest(t)
+
+	dbName := uniqueTestDBName(t)
+	root := openTestServerRootConn(t)
+	ctx := context.Background()
+	if _, err := root.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`"); err != nil {
+		t.Fatalf("pre-create database: %v", err)
+	}
+
+	fires := 0
+	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
+		// Ascending faulted version, as in the budget test: each attempt dies
+		// at its first step (the hook runs after the per-step commit), so the
+		// retry chain walks forward until the reset budget is spent and the
+		// guard's refusal ends the open.
+		if version != fires+1 {
+			return nil
+		}
+		fires++
+		if _, err := db.ExecContext(ctx,
+			fmt.Sprintf("ALTER TABLE issues ADD COLUMN bd_diag_debris_%d INT", fires),
+		); err != nil {
+			return fmt.Errorf("injecting mid-step debris: %w", err)
+		}
+		if fires == 1 {
+			return initFirstFault{}
+		}
+		return initLaterFault{fires}
+	})
+	t.Cleanup(restore)
+
+	openCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+
+	store, err := New(openCtx, initAuthorityConfig(t.TempDir(), dbName))
+	if store != nil {
+		store.Close()
+	}
+	if err == nil {
+		t.Fatal("New must fail when every attempt dies")
+	}
+	if !strings.Contains(err.Error(), "dirty tables") {
+		t.Fatalf("New error = %v, want the last failure (the #4566 guard refusal) reported", err)
+	}
+	if !strings.Contains(err.Error(), initFirstFault{}.Error()) {
+		t.Fatalf("New error = %v, want the first failure's text composed in", err)
+	}
+	var first initFirstFault
+	if !errors.As(err, &first) {
+		t.Fatalf("New error = %v, want errors.As to find the first attempt's typed failure", err)
+	}
+	var dirty *schema.DirtyTablesError
+	if !errors.As(err, &dirty) {
+		t.Fatalf("New error = %v, want errors.As to find the guard's typed refusal", err)
 	}
 }
 
