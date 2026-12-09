@@ -431,6 +431,42 @@ func ManagedPortConflictPolicy(configPath string, inUsePort int) error {
 		configPath, strings.TrimSpace(ManagedPortRecordPrefix), remedy)
 }
 
+// ManagedReadyLineFallbackPolicy is the managed-local backend's
+// server.ReadyLineFallbackPolicy. It lets the proxy child relaunch the dolt
+// sql-server at log_level info (through a runtime config; configPath is never
+// modified) when the owner of the listener on its port cannot be determined,
+// only when the quiet level was Beads' own choice: configPath is
+// byte-identical to the config Beads generates at proxiedServerLogLevel for
+// the port its record names. Any hand edit keeps the operator's level and
+// the dial-only readiness rule, including the documented escape hatch for a
+// wrapper that filters dolt's ready line. The error says why it declined.
+func ManagedReadyLineFallbackPolicy(configPath string) error {
+	body, err := os.ReadFile(configPath) // #nosec G304 -- the proxy child's own --config path
+	if err != nil {
+		return fmt.Errorf("read %s: %w", configPath, err)
+	}
+	const keep = "so its log_level is kept and readiness relies on the dial where listener ownership cannot be determined"
+	if !IsManagedConfig(body) {
+		return fmt.Errorf("%s is not a Beads-generated config, %s", configPath, keep)
+	}
+	recorded, _, ok := CutManagedPortRecord(body[len(ManagedConfigMarker):])
+	if !ok {
+		return fmt.Errorf("%s has no %q record (generated before Beads chose its log level, or edited by hand), %s",
+			configPath, strings.TrimSpace(ManagedPortRecordPrefix), keep)
+	}
+	generated, err := renderConfigAtLevel(recorded, proxiedServerLogLevel)
+	if err != nil {
+		return fmt.Errorf("render managed config: %w", err)
+	}
+	if bytes.Equal(body, generated) {
+		return nil
+	}
+	if atInfo, err := renderConfigAtLevel(recorded, servercfg.LogLevel_Info); err == nil && bytes.Equal(body, atInfo) {
+		return fmt.Errorf("%s is at log_level %s, which already logs dolt's ready line", configPath, servercfg.LogLevel_Info)
+	}
+	return fmt.Errorf("%s was edited by hand after Beads generated it, %s", configPath, keep)
+}
+
 // CutManagedPortRecord splits the port record line off the front of rest
 // (the managed config after its marker) and returns the recorded port and
 // the remaining YAML. The digits must end at a space or the line end and

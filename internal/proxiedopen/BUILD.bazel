@@ -31,7 +31,10 @@ go_library(
 
 go_test(
     name = "proxiedopen_test",
-    srcs = ["open_test.go"],
+    srcs = [
+        "open_test.go",
+        "readyline_policy_test.go",
+    ],
     embed = [":proxiedopen"],
     deps = [
         "//internal/configfile",
