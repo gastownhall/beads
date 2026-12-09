@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -440,6 +441,90 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 			for _, banned := range []string{"omit --remote", "bd dolt start"} {
 				if strings.Contains(out, banned) {
 					t.Errorf("refusal contains %q:\n%s", banned, out)
+				}
+			}
+		})
+	}
+}
+
+// TestInitServerPresentsCredentialsFilePassword (GH#8686): bd init --server
+// presents the shared credentials file's [host:port] password to the server
+// it opens, as every later command does
+// (TestDoltEntryPointsPresentTheStoresCredentials). A fakeMySQLLogin
+// listener records each login on the wire; init fails against it (Access
+// denied), and the logins it made show the user and password it presented.
+// On main the hand-built init store config carried no password, so a server
+// whose password lives only in the credentials file refused init's login
+// (Error 1045) while every later command got in. BEADS_DOLT_PASSWORD keeps
+// precedence over the file, and the lookup is keyed to the port the store
+// dials: --server-port's, or without it the port dolt.New's port rule
+// resolves (the legacy BEADS_DOLT_PORT names it), never the port init's
+// config held before that rule.
+func TestInitServerPresentsCredentialsFilePassword(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH fixture is a POSIX shell")
+	}
+	bd := buildBDForInitTests(t)
+	for _, tc := range []struct {
+		name        string
+		fileEntry   bool // the credentials file holds the entry for the port init dials
+		envPassword string
+		noPortFlag  bool // omit --server-port: the legacy BEADS_DOLT_PORT names the port
+		want        string
+	}{
+		{name: "credentials file", fileEntry: true, want: "file"},
+		{name: "entry for another port only", want: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeMySQLLogin(t)
+			port := fake.port()
+			filePassword := fmt.Sprintf("pw-%d", port)
+			var want string
+			switch tc.want {
+			case "file":
+				want = filePassword
+			case "env":
+				want = tc.envPassword
+			}
+			root := t.TempDir()
+			home := t.TempDir()
+			credentials := filepath.Join(home, "credentials")
+			entryPort := port
+			if !tc.fileEntry {
+				entryPort = port + 1 // an entry for a port init does not dial
+			}
+			entry := fmt.Sprintf("[127.0.0.1:%d]\npassword=pw-%d\n", entryPort, entryPort)
+			if err := os.WriteFile(credentials, []byte(entry), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := append(removedBackendTestEnv(filepath.Join(root, ".beads")),
+				"BD_DISABLE_METRICS=1", "DO_NOT_TRACK=1", "BD_NON_INTERACTIVE=1",
+				"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+				"BEADS_CREDENTIALS_FILE="+credentials,
+				"BEADS_DOLT_AUTO_START=0",
+				"PATH="+shOnlyPath(t))
+			if tc.envPassword != "" {
+				env = append(env, "BEADS_DOLT_PASSWORD="+tc.envPassword)
+			}
+			args := []string{"init", "--server", "--external", "--server-host", "127.0.0.1",
+				"--server-user", "beads", "--prefix", "test", "--quiet"}
+			if tc.noPortFlag {
+				env = append(env, "BEADS_DOLT_PORT="+strconv.Itoa(port))
+			} else {
+				args = append(args, "--server-port", strconv.Itoa(port))
+			}
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = root
+			cmd.Env = env
+			out, _ := cmd.CombinedOutput()
+			logins := fake.Logins()
+			if len(logins) == 0 {
+				t.Fatalf("bd init --server never logged in to port %d:\n%s", port, out)
+			}
+			for _, login := range logins {
+				if login.User != "beads" || !fake.PresentsPassword(login, want) {
+					t.Fatalf("bd init --server logged in as %q, want user beads presenting password %q (it presented that password: %v):\n%s",
+						login.User, want, fake.PresentsPassword(login, want), out)
 				}
 			}
 		})

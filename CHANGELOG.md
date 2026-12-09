@@ -1622,6 +1622,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd init --server` reads the server password from the credentials file.**
+  The store `bd init --server` opens carried no password, so a server whose
+  password lives only in the credentials file's `[host:port]` entry refused
+  init's login (`Error 1045 Access denied`) while every later command got in.
+  Init now fills the password as every later command does —
+  `BEADS_DOLT_PASSWORD` first, else the credentials-file entry for the host
+  and the port the store dials — and embedded init still reads no server
+  credentials. (#8686)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

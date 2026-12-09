@@ -1886,6 +1886,17 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 
+		// The password every later command presents (resolveDoltServerConnection,
+		// dolt.FillServerEndpoint): BEADS_DOLT_PASSWORD, else the credentials-file
+		// entry for [initHost and the port the store dials]. The hand-built init
+		// config never set one, so a server whose password lives only in the
+		// credentials file refused init's login (GH#8686) while every later
+		// command got in. Everything that can still change the port or the user
+		// (the --server-port override, the gateway credential, the own-server
+		// start and re-resolve, the shared-server start) has run by here.
+		if doltCfg.ServerPassword == "" {
+			doltCfg.ServerPassword = initStoreServerPassword(doltCfg, initHost)
+		}
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
 			// #4259: the remote-migrate gate refused to auto-apply pending
@@ -4403,6 +4414,27 @@ func initStoreServerPort(beadsDir, host string) (int, doltserver.PortSource, boo
 		return own.Port, own.PortSource, own.PortSharedServer, true
 	}
 	return 0, doltserver.PortSourceUnset, false, false
+}
+
+// initStoreServerPassword is the password bd init's store presents to its
+// Dolt server, resolved as every later command resolves it
+// (resolveDoltServerConnection, dolt.FillServerEndpoint): BEADS_DOLT_PASSWORD,
+// else the credentials-file entry for exactly [host:port]. The port is the one
+// dolt.New dials: cfg's port after the store's own port rule
+// (dolt.ResolveServerPort), computed on a copy so the port fields New receives
+// are unchanged. "" in embedded mode (no server login; the credentials file is
+// not read) and when no port is resolved yet (auto-start allocates one; New
+// still applies BEADS_DOLT_PASSWORD itself).
+func initStoreServerPassword(cfg *dolt.Config, host string) string {
+	if !cfg.ServerMode {
+		return ""
+	}
+	dialed := *cfg
+	dolt.ResolveServerPort(&dialed)
+	if dialed.ServerPort <= 0 {
+		return ""
+	}
+	return configfile.ServerPasswordFor(host, dialed.ServerPort)
 }
 
 // initStartOwnServer starts beadsDir's own Dolt server, as the store's
