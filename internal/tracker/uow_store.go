@@ -141,7 +141,11 @@ func (s *uowStore) GetDependenciesWithMetadata(ctx context.Context, id string) (
 
 func (s *uowStore) CreateIssue(ctx context.Context, issue *types.Issue, actor string) error {
 	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		_, err := uw.IssueUseCase().CreateIssue(ctx, domain.CreateIssueParams{Issue: issue}, actor)
+		// The domain create persists labels only from params.Labels, never
+		// from Issue.Labels, so carry the new issue's labels across explicitly
+		// (gastownhall/beads#8696) — normalized like the update path below.
+		params := domain.CreateIssueParams{Issue: issue, Labels: normalizedStringSlice(issue.Labels)}
+		_, err := uw.IssueUseCase().CreateIssue(ctx, params, actor)
 		return "bd: tracker create", err
 	})
 }
