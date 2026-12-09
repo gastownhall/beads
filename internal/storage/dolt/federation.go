@@ -40,6 +40,15 @@ func (s *DoltStore) PushTo(ctx context.Context, peer string) error {
 // pushRefToPeer pushes a specific refspec to a peer remote. The refspec can be
 // a simple branch name ("main") or a mapping ("staging:main").
 func (s *DoltStore) pushRefToPeer(ctx context.Context, peer string, refspec string) error {
+	// GH#8733: as pushToRemote, never publish a merge of two unrelated
+	// histories. A "src:dst" refspec publishes src as the peer's dst.
+	src, dst := refspec, refspec
+	if i := strings.Index(refspec, ":"); i >= 0 {
+		src, dst = refspec[:i], refspec[i+1:]
+	}
+	if err := versioncontrolops.CheckOutgoing(ctx, s.db, src, peer+"/"+dst); err != nil {
+		return err
+	}
 	if useCLI, err := s.prepareCLIRouteForPeerGitProtocol(ctx, peer); err != nil {
 		return err
 	} else if useCLI {

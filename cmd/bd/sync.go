@@ -491,7 +491,7 @@ func isPushRaceErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isDivergedHistoryErr(err) || isAncestorPKMismatchErr(err) {
+	if isDivergedHistoryErr(err) || isAncestorPKMismatchErr(err) || isUnrelatedHistoryErr(err) {
 		return false
 	}
 	return pushRacePattern.MatchString(err.Error())

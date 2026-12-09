@@ -96,6 +96,11 @@ func Fetch(ctx context.Context, db DBConn, peer, user string) error {
 // must be set in the in-process Dolt server's environment. Required when
 // pushing to a remotesapi server that enforces CLONE_ADMIN authentication.
 func Push(ctx context.Context, db DBConn, remote, branch, user string) error {
+	// GH#8733: never publish a merge of two unrelated histories. ForcePush
+	// is unguarded: it is how a squash is published.
+	if err := CheckOutgoing(ctx, db, branch, remote+"/"+branch); err != nil {
+		return err
+	}
 	err := withRemoteEnvGuards(func() error {
 		if user != "" {
 			_, err := db.ExecContext(ctx, "CALL DOLT_PUSH('--user', ?, ?, ?)", user, remote, branch)
