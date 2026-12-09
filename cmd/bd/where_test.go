@@ -487,7 +487,7 @@ func TestWhereCommand_ReadsPrefixThroughProxiedPlane(t *testing.T) {
 
 	t.Run("json", func(t *testing.T) {
 		var openedFor string
-		whereProxiedProviderOpen = func(_ context.Context, dir string) (uow.UnitOfWorkProvider, error) {
+		whereProxiedProviderOpen = func(_ context.Context, dir, _ string) (uow.UnitOfWorkProvider, error) {
 			openedFor = dir
 			return configOnlyProvider{cfg: wherePrefixConfigUC{prefix: "proxpfx"}}, nil
 		}
@@ -506,7 +506,7 @@ func TestWhereCommand_ReadsPrefixThroughProxiedPlane(t *testing.T) {
 	})
 
 	t.Run("text", func(t *testing.T) {
-		whereProxiedProviderOpen = func(context.Context, string) (uow.UnitOfWorkProvider, error) {
+		whereProxiedProviderOpen = func(context.Context, string, string) (uow.UnitOfWorkProvider, error) {
 			return configOnlyProvider{cfg: wherePrefixConfigUC{prefix: "proxpfx"}}, nil
 		}
 		if output := run(t, false); !strings.Contains(output, "  prefix: proxpfx\n") {
@@ -514,8 +514,29 @@ func TestWhereCommand_ReadsPrefixThroughProxiedPlane(t *testing.T) {
 		}
 	})
 
+	t.Run("--database selects the database read", func(t *testing.T) {
+		originalDatabaseFlag := databaseFlag
+		defer func() { databaseFlag = originalDatabaseFlag }()
+		databaseFlag = "otherdb"
+
+		var openedDatabase string
+		whereProxiedProviderOpen = func(_ context.Context, _, database string) (uow.UnitOfWorkProvider, error) {
+			openedDatabase = database
+			return configOnlyProvider{cfg: wherePrefixConfigUC{prefix: "otherpfx"}}, nil
+		}
+
+		var result WhereResult
+		output := run(t, true)
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", output, err)
+		}
+		if openedDatabase != "otherdb" || result.Prefix != "otherpfx" {
+			t.Fatalf("opened database %q, Prefix = %q; want %q and %q", openedDatabase, result.Prefix, "otherdb", "otherpfx")
+		}
+	})
+
 	t.Run("unreachable plane still reports paths", func(t *testing.T) {
-		whereProxiedProviderOpen = func(context.Context, string) (uow.UnitOfWorkProvider, error) {
+		whereProxiedProviderOpen = func(context.Context, string, string) (uow.UnitOfWorkProvider, error) {
 			return nil, errors.New("proxy unavailable")
 		}
 

@@ -1628,8 +1628,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored only in the database, and `bd where` skipped that read in
   proxied-server mode. It now reads `issue_prefix` through the proxy, which
   starts the proxy if it is not running, as any other proxied command does.
-  The read creates and migrates nothing and gives up after 10 seconds; if it
-  fails, `bd where` still prints the paths and omits the prefix as before.
+  The read creates and migrates nothing, honors `--database`, and gives up
+  after about 10 seconds; if it fails, `bd where` still prints the paths and
+  omits the prefix as before, and `BD_DEBUG=1` says why.
   Direct server mode (`dolt_mode: server`) is unchanged and still omits the
   prefix unless `config.yaml` sets `issue-prefix`. (#8695)
 

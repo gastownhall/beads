@@ -177,6 +177,7 @@
 34 19 TestProxiedServerMolCurrent
 34 19 TestProxiedServerServeBatchClose
 34 19 TestProxiedServerShow3
+34 19 TestProxiedServerWhere
 34 19 TestServerModeTypesAgreeWithCreate
 
 34 20 TestProxiedServerDelete
