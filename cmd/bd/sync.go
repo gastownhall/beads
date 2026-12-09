@@ -979,6 +979,8 @@ func dirtyGraphFingerprintOp(st storage.DoltStorage) func(context.Context) (stri
 // wrapping runSyncLoop adds.
 func printSyncErrorGuidance(ctx context.Context, st storage.DoltStorage, remote string, err error) {
 	switch {
+	case isUnrelatedHistoryErr(err):
+		printUnrelatedHistoryGuidance(ctx, st, err)
 	case isAncestorPKMismatchErr(err):
 		printAncestorPKMismatchGuidance(err)
 	case isDivergedHistoryErr(err):

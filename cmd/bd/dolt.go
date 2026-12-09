@@ -716,6 +716,174 @@ func printDivergedHistoryGuidance(operation string) {
 	fmt.Fprintln(os.Stderr, "existing remote instead of 'bd init' to avoid divergent histories.")
 }
 
+// isUnrelatedHistoryErr reports whether err is the typed refusal from
+// versioncontrolops.CheckIncoming/CheckOutgoing: a pull or push that would
+// merge (or publish) two histories that share no data history — a stale
+// clone against a squashed or re-created remote (GH#8733). Matched before
+// isDivergedHistoryErr and friends: the refusal is typed, and its guidance
+// is the one that applies.
+func isUnrelatedHistoryErr(err error) bool {
+	var uhe *versioncontrolops.UnrelatedHistoryError
+	return errors.As(err, &uhe)
+}
+
+// printUnrelatedHistoryGuidance prints the recovery guidance for an
+// unrelated-history refusal: which side is newer, where each side's history
+// starts, the carry-over recipe for re-bootstrapping with local work intact,
+// and the local-only bead listing. Best effort by design — a listing or
+// start commit that cannot be read prints nothing rather than hiding the
+// rest of the guidance.
+func printUnrelatedHistoryGuidance(ctx context.Context, st storage.DoltStorage, err error) {
+	var uhe *versioncontrolops.UnrelatedHistoryError
+	if !errors.As(err, &uhe) {
+		return
+	}
+	w := os.Stderr
+	fmt.Fprintln(w, "")
+	if uhe.Merge != nil {
+		printUnrelatedMergeGuidance(w, uhe)
+		return
+	}
+	fmt.Fprintf(w, "✗ Refusing to %s %s: its history is unrelated to this clone's.\n", uhe.Op, uhe.Ref)
+	if uhe.LocalStart != nil {
+		fmt.Fprintf(w, "  this clone's history starts at %s %s %s\n",
+			uhe.LocalStart.Hash, uhe.LocalStart.Date.Format("2006-01-02 15:04"), firstLineOf(uhe.LocalStart.Message))
+	}
+	if uhe.RemoteStart != nil {
+		fmt.Fprintf(w, "  %s starts at %s %s %s\n",
+			uhe.Ref, uhe.RemoteStart.Hash, uhe.RemoteStart.Date.Format("2006-01-02 15:04"), firstLineOf(uhe.RemoteStart.Message))
+	}
+	// Which side is newer decides the advice. The squasher pulling before
+	// publishing (local newer) needs the --force publish step; the stale
+	// clone (remote newer) needs the carry-over recipe. Unknown starts
+	// (nil) read as remote-newer: re-bootstrap is the safe default.
+	localNewer := uhe.LocalStart != nil && uhe.RemoteStart != nil && uhe.LocalStart.Date.After(uhe.RemoteStart.Date)
+	if localNewer {
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "This clone's history was squashed or re-created after the remote's current")
+		fmt.Fprintln(w, "history: a bd flatten/compact or manual squash rebuilt it.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "If the squash was intentional, publish it so the other clones re-bootstrap:")
+		fmt.Fprintln(w, "  bd dolt push --force")
+		fmt.Fprintln(w, "  bd dolt remote reset-data <remote> --yes")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "If it was not intentional, recover this clone from the remote instead:")
+		printRebootstrapRecipe(w, st)
+		return
+	}
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "The remote was squashed or re-created after this clone was made; this clone")
+	fmt.Fprintln(w, "still holds the old history, and pulling or pushing would re-publish it.")
+	printRebootstrapRecipe(w, st)
+	printLocalOnlyListing(ctx, st, uhe)
+}
+
+// printUnrelatedMergeGuidance prints the guidance for the finding that one
+// side already contains a merge of two unrelated histories — a resurrecting
+// merge made before the guard existed or by an older bd.
+func printUnrelatedMergeGuidance(w io.Writer, uhe *versioncontrolops.UnrelatedHistoryError) {
+	fmt.Fprintf(w, "✗ Refusing to %s %s: commit %s merges two unrelated histories.\n", uhe.Op, uhe.Ref, uhe.Merge.Hash)
+	fmt.Fprintf(w, "  %s %s %s\n",
+		uhe.Merge.Date.Format("2006-01-02 15:04"), uhe.Merge.Author, firstLineOf(uhe.Merge.Message))
+	fmt.Fprintln(w, "")
+	if uhe.Op == "push" {
+		fmt.Fprintln(w, "This clone's history contains a merge that resurrected the history a remote")
+		fmt.Fprintln(w, "squash removed (this clone was stale when the merge was made). Recover this")
+		fmt.Fprintln(w, "clone from the remote:")
+		printRebootstrapRecipe(w, nil)
+		return
+	}
+	fmt.Fprintln(w, "The remote branch carries a merge that resurrected history the squash removed.")
+	fmt.Fprintln(w, "To keep the squash, publish it again from the squashed clone:")
+	fmt.Fprintln(w, "  bd dolt push --force")
+	fmt.Fprintln(w, "  bd dolt remote reset-data <remote> --yes")
+	fmt.Fprintln(w, "then re-bootstrap the clone that made the merge (its local work can be carried")
+	fmt.Fprintln(w, "over with bd export / bd import).")
+}
+
+// printRebootstrapRecipe prints the export → move-aside → bootstrap → import
+// steps. st may be nil (callers with no store at hand); the data directory
+// then falls back to the mode defaults.
+func printRebootstrapRecipe(w io.Writer, st storage.DoltStorage) {
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "To carry this clone's local work to a fresh clone:")
+	fmt.Fprintln(w, "  1. bd export --all -o beads-export.jsonl")
+	fmt.Fprintf(w, "  2. mv %s %s.pre-squash   # move the old store aside, do not delete it\n", unrelatedHistoryDataDir(st), unrelatedHistoryDataDir(st))
+	fmt.Fprintln(w, "  3. bd bootstrap                     # re-clone from the remote")
+	fmt.Fprintln(w, "  4. bd import beads-export.jsonl")
+	fmt.Fprintln(w, "bd import skips rows the remote already has unless yours is newer")
+	fmt.Fprintln(w, "(--allow-stale overrides); beads deleted on the remote since this clone's")
+	fmt.Fprintln(w, "last sync come back with the import.")
+}
+
+// printLocalOnlyListing prints what the re-bootstrapped clone would lose:
+// beads that exist only in this clone, and beads whose content differs from
+// the remote. A Diff that cannot run prints one line; the recipe above has
+// already told the operator how to keep local work regardless.
+func printLocalOnlyListing(ctx context.Context, st storage.DoltStorage, uhe *versioncontrolops.UnrelatedHistoryError) {
+	diffs, err := st.Diff(ctx, uhe.RemoteHead, uhe.LocalHead)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not list this clone's local-only beads: %v\n", err)
+		return
+	}
+	var added, modified []*storage.DiffEntry
+	for _, d := range diffs {
+		switch d.DiffType {
+		case "added":
+			added = append(added, d)
+		case "modified":
+			modified = append(modified, d)
+		}
+	}
+	w := os.Stderr
+	printDiffGroup(w, "Only in this clone", added)
+	printDiffGroup(w, "Differ from "+uhe.Ref, modified)
+	fmt.Fprintf(w, "\n  … full list: bd diff %s %s\n", uhe.RemoteHead, uhe.LocalHead)
+}
+
+// printDiffGroup prints up to 20 entries of a diff group with ID and title.
+func printDiffGroup(w io.Writer, title string, entries []*storage.DiffEntry) {
+	fmt.Fprintf(w, "\n%s (%d):\n", title, len(entries))
+	for i, d := range entries {
+		if i == 20 {
+			fmt.Fprintln(w, "  …")
+			return
+		}
+		issue := d.NewValue
+		if issue == nil {
+			issue = d.OldValue
+		}
+		if issue == nil {
+			continue
+		}
+		fmt.Fprintf(w, "  %s  %s\n", issue.ID, issue.Title)
+	}
+}
+
+// unrelatedHistoryDataDir returns the store's data directory for the
+// move-aside step, from the store itself when it can say (StoreLocator), so
+// the recipe never hard-codes .beads/dolt for an embedded workspace or a
+// custom dolt_data_dir.
+func unrelatedHistoryDataDir(st storage.DoltStorage) string {
+	if st != nil {
+		if loc, ok := storage.UnwrapStore(st).(storage.StoreLocator); ok && loc.Path() != "" {
+			return loc.Path()
+		}
+		if isEmbeddedStore(st) {
+			return ".beads/embeddeddolt"
+		}
+	}
+	return ".beads/dolt"
+}
+
+// firstLineOf returns the first line of a commit message, trimmed.
+func firstLineOf(msg string) string {
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = msg[:i]
+	}
+	return strings.TrimSpace(msg)
+}
+
 // remoteFromArgs resolves the remote `bd dolt push|pull` targets: the
 // optional positional name, else --remote. "" means the default remote.
 // Cobra's default ArbitraryArgs used to accept `bd dolt push 1st` and RunE
@@ -803,6 +971,8 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+				} else if isUnrelatedHistoryErr(err) {
+					printUnrelatedHistoryGuidance(ctx, st, err)
 				} else if isAncestorPKMismatchErr(err) {
 					printAncestorPKMismatchGuidance(err)
 				} else if isDivergedHistoryErr(err) {
@@ -837,7 +1007,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", pushErr)
-			if isAncestorPKMismatchErr(pushErr) {
+			if isUnrelatedHistoryErr(pushErr) {
+				printUnrelatedHistoryGuidance(ctx, st, pushErr)
+			} else if isAncestorPKMismatchErr(pushErr) {
 				printAncestorPKMismatchGuidance(pushErr)
 			} else if isDivergedHistoryErr(pushErr) {
 				op := "push"
@@ -926,6 +1098,8 @@ reports conflicts.`,
 					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+				} else if isUnrelatedHistoryErr(err) {
+					printUnrelatedHistoryGuidance(ctx, st, err)
 				} else if isAncestorPKMismatchErr(err) {
 					printAncestorPKMismatchGuidance(err)
 				} else if isDivergedHistoryErr(err) {
@@ -956,7 +1130,9 @@ reports conflicts.`,
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			if isAncestorPKMismatchErr(err) {
+			if isUnrelatedHistoryErr(err) {
+				printUnrelatedHistoryGuidance(ctx, st, err)
+			} else if isAncestorPKMismatchErr(err) {
 				printAncestorPKMismatchGuidance(err)
 			} else if isDivergedHistoryErr(err) {
 				printDivergedHistoryGuidance("pull")
