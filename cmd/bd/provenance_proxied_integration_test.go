@@ -233,4 +233,53 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("expected commit message %q, got %q", want, msg)
 		}
 	})
+
+	// AC-6
+	t.Run("duplicate_record_is_noop_without_commit", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv6")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+		args := []string{"--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt}
+
+		first := provRecordJSON(t, bd, p.dir, args...)
+
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+		rows := provCount(t, db, x.ID)
+
+		second := provRecordJSON(t, bd, p.dir, args...)
+		if inserted, ok := second["inserted"].(bool); !ok || inserted {
+			t.Errorf("expected inserted=false on the duplicate record: %v", second)
+		}
+		if second["id"] != first["id"] {
+			t.Errorf("duplicate record returned id %v, want %v", second["id"], first["id"])
+		}
+		if n := readDoltLogCountSince(t, db, head); n != 0 {
+			t.Errorf("expected no Dolt commit for a duplicate record, got %d", n)
+		}
+		if got := provCount(t, db, x.ID); got != rows {
+			t.Errorf("duplicate record changed the row count: %d -> %d", rows, got)
+		}
+	})
+
+	t.Run("text_output", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv8")
+		x := bdProxiedCreate(t, bd, p.dir, "provenance subject", "--type", "task")
+		id := provClaimID(t, x.ID, "s")
+		args := []string{"provenance", "record", "--issue", x.ID, "--kind", "claim", "--source", "s", "--at", provTestAt}
+
+		out := provRun(t, bd, p.dir, args...)
+		if want := "Recorded claim provenance " + id + " on " + x.ID; !strings.Contains(out, want) {
+			t.Errorf("expected %q in first record output, got %q", want, out)
+		}
+		out = provRun(t, bd, p.dir, args...)
+		if want := "Provenance claim already recorded (id " + id + ")"; !strings.Contains(out, want) {
+			t.Errorf("expected %q in duplicate record output, got %q", want, out)
+		}
+		out = provRun(t, bd, p.dir, "provenance", "log", x.ID)
+		if !strings.Contains(out, "claim") || !strings.Contains(out, x.ID) || !strings.Contains(out, "(s)") {
+			t.Errorf("expected the claim event in text log output, got %q", out)
+		}
+	})
 }
