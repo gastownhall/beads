@@ -906,3 +906,86 @@ func TestEmbeddedMergeAndSettleCommitsPeerRowChangesOfIgnoredTable(t *testing.T)
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
+
+// TestEmbeddedMergeAndSettleKeepsLocalIgnoredTableWorkingChanges (GH#8689):
+// the safety invariant of the force-staged conclusion. -f applies only to
+// tables the selection proved are merge output (unstaged AND different
+// between HEAD and the merge source), so a tracked dolt_ignore'd table with
+// local uncommitted churn the source did not change is never selected: HEAD
+// keeps its committed copy, the local change stays uncommitted in the
+// working set, and a never-tracked ignored table (wisps) still never reaches
+// HEAD.
+func TestEmbeddedMergeAndSettleKeepsLocalIgnoredTableWorkingChanges(t *testing.T) {
+	te := newTestEnv(t, "iglocal")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	exec := func(q string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	seedIgnoredTrackedTables(t, ctx, conn, gh8689Tables[0])
+	exec("CALL DOLT_BRANCH('iglpeer', 'HEAD')")
+	exec("INSERT INTO metadata (`key`, value) VALUES ('dolt_auto_push_commit', 'aaa')")
+	exec("CALL DOLT_COMMIT('-Am', 'main metadata aaa')")
+	exec("CALL DOLT_CHECKOUT('iglpeer')")
+	exec("INSERT INTO metadata (`key`, value) VALUES ('dolt_auto_push_commit', 'bbb')")
+	exec("CALL DOLT_COMMIT('-Am', 'peer metadata bbb')")
+	exec("CALL DOLT_CHECKOUT('main')")
+
+	// The local uncommitted work the merge must neither touch nor commit:
+	// a row change to the tracked ignored table the source did not change,
+	// and a wisp row (never-tracked, dolt_ignore'd since migration 0019).
+	exec("UPDATE repro_leases SET v = 'local uncommitted' WHERE id = 1")
+	exec("INSERT INTO wisps (id, title) VALUES ('igl-wisp', 'local wisp')")
+
+	if err := versioncontrolops.MergeAndSettle(ctx, conn, "iglpeer"); err != nil {
+		t.Fatalf("MergeAndSettle: %v", err)
+	}
+
+	var msg string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT message FROM dolt_log ORDER BY date DESC LIMIT 1").Scan(&msg); err != nil {
+		t.Fatalf("read HEAD message: %v", err)
+	}
+	if !strings.HasPrefix(msg, "auto-resolve merge conflicts") {
+		t.Fatalf("HEAD message = %q, want the auto-resolve conclusion: the conflicted path did not run", msg)
+	}
+	if tracked := headTrackedTables(t, ctx, conn, "wisps"); len(tracked) != 0 {
+		t.Errorf("never-tracked ignored table %v exists at HEAD after the merge conclusion", tracked)
+	}
+	var headV, workingV string
+	if err := conn.QueryRowContext(ctx, "SELECT v FROM repro_leases AS OF 'HEAD' WHERE id = 1").Scan(&headV); err != nil {
+		t.Fatalf("read HEAD repro_leases row: %v", err)
+	}
+	if headV != "a" {
+		t.Errorf("HEAD repro_leases row = %q, want the pre-merge committed %q: the conclusion committed local churn the merge source did not change", headV, "a")
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT v FROM repro_leases WHERE id = 1").Scan(&workingV); err != nil {
+		t.Fatalf("read working-set repro_leases row: %v", err)
+	}
+	if workingV != "local uncommitted" {
+		t.Errorf("working-set repro_leases row = %q, want the preserved local edit %q", workingV, "local uncommitted")
+	}
+	var wisps int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM wisps WHERE id = 'igl-wisp'").Scan(&wisps); err != nil {
+		t.Fatalf("count local wisp: %v", err)
+	}
+	if wisps != 1 {
+		t.Errorf("local wisp row count = %d, want 1: the merge conclusion must not drop local wisp state", wisps)
+	}
+	var parents int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM dolt_commit_ancestors WHERE commit_hash = HASHOF('HEAD')").Scan(&parents); err != nil {
+		t.Fatalf("count HEAD parents: %v", err)
+	}
+	if parents != 2 {
+		t.Errorf("HEAD (a concluded merge) has %d parent(s), want 2", parents)
+	}
+	if mergeOpen(t, ctx, conn) {
+		t.Error("merge left open (dolt_merge_status.is_merging = 1) after settlement")
+	}
+}
