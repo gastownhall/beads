@@ -110,6 +110,10 @@ func newDatabaseServer(backend proxy.Backend, rootDir, configPath, logPath, dolt
 		// A Beads-generated config's port was picked before dolt binds it;
 		// if another process got there first, run on a free port instead.
 		s.SetPortConflictPolicy(managedPortConflictPolicy)
+		// A Beads-generated config is at a log level that hides dolt's
+		// ready line; where the listener's owner cannot be determined,
+		// relaunch at info so the ready line proves the port is its own.
+		s.SetReadyLineFallbackPolicy(managedReadyLineFallbackPolicy)
 		return s, nil
 	case proxy.BackendExternal:
 		return server.NewExternalDoltServer(external)
