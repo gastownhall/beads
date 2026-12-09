@@ -308,6 +308,19 @@ const CapSweepRetainIDs = "issues.sweep.retainIds"
 // through this server can delete a retained bead without retiring its id.
 const CapSweepRetainedTypes = "issues.sweep.retainedTypes"
 
+// CapSweepLiveParentEvents is the behavior capability announcing that
+// sweepIssues, under protect_live_dependents, also skips a closed event bead
+// whose parent is live or is held by that same protection, and counts it in
+// SweepSkips.live_dependent.
+// Spelled exactly as httpapi's CapIssuesSweepLiveParentEvents (held to it by
+// TestTheProjectIdentityVocabularyMatchesTheServer). It gates no request member:
+// a server with CapSweepLiveDependents and without this token accepts the
+// member and deletes the events of live beads. sweeper.go therefore reads it
+// whenever the member is set and refuses locally, for the reason
+// CapSweepLiveDependents gives: a protection is not dropped in silence
+// against an older server.
+const CapSweepLiveParentEvents = "issues.sweep.liveParentEvents"
+
 // CapBatchApplyDepAddLineage is the behavior capability announcing that
 // issues.batchApply's dep_add items accept `has_spawner` and `thread_id`,
 // spelled exactly as httpapi's constant of the same name (held to it by
@@ -547,7 +560,7 @@ func (e *WireRevisionSkewError) Unwrap() error { return ErrWireRevisionSkew }
 // test goes red the moment one ships without the other.
 var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapListSort, CapCountScope,
-	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
+	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes, CapSweepLiveParentEvents,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapCloseAutoCloseMolecule, CapListSearch,
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,

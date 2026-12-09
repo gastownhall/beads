@@ -136,6 +136,11 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 // snapshot, including one that uses none of them: a plain sweep is checked
 // against issues.sweep.retainedTypes below.
 //
+// ProtectLiveDependents is checked against two tokens, because the member
+// gained a second half after it shipped: issues.sweep.liveDependents for the
+// member itself, and issues.sweep.liveParentEvents for the event beads of a
+// live bead, which a server with only the first token would delete.
+//
 // RetainIDs is the fourth, and the one whose refusal matters most: a server
 // that predates the token would 400 the member, but a client that dropped it
 // to get past that would run a sweep leaving every swept id reusable — the
@@ -161,6 +166,11 @@ func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.Sweep
 	}
 	if req.ProtectLiveDependents && !slices.Contains(capabilities, wire.CapSweepLiveDependents) {
 		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
+	}
+	// The same member, a later half of it: a server without this token takes
+	// the member and still deletes the closed event beads of a live bead.
+	if req.ProtectLiveDependents && !slices.Contains(capabilities, wire.CapSweepLiveParentEvents) {
+		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveParentEvents)
 	}
 	if req.Limit != 0 && !slices.Contains(capabilities, wire.CapSweepLimit) {
 		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)

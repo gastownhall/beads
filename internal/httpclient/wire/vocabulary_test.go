@@ -186,6 +186,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if CapSweepLiveDependents != httpapi.CapIssuesSweepLiveDependents {
 		t.Errorf("CapSweepLiveDependents = %q, server says %q", CapSweepLiveDependents, httpapi.CapIssuesSweepLiveDependents)
 	}
+	if CapSweepLiveParentEvents != httpapi.CapIssuesSweepLiveParentEvents {
+		t.Errorf("CapSweepLiveParentEvents = %q, server says %q", CapSweepLiveParentEvents, httpapi.CapIssuesSweepLiveParentEvents)
+	}
 	if CapIssuesCreateGates != httpapi.CapIssuesCreateGates {
 		t.Errorf("CapIssuesCreateGates = %q, server says %q", CapIssuesCreateGates, httpapi.CapIssuesCreateGates)
 	}
@@ -244,7 +247,7 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if !slices.Equal(behaviorCapabilities, []string{
 		httpapi.CapProjectEnforce, httpapi.CapBatchApplyLarge, httpapi.CapIssuesListSort, httpapi.CapIssuesCountScope,
 		httpapi.CapIssuesSweepWispsPlane, httpapi.CapIssuesSweepLiveDependents, httpapi.CapIssuesSweepLimit,
-		httpapi.CapIssuesSweepRetainIDs, httpapi.CapIssuesSweepRetainedTypes,
+		httpapi.CapIssuesSweepRetainIDs, httpapi.CapIssuesSweepRetainedTypes, httpapi.CapIssuesSweepLiveParentEvents,
 		httpapi.CapBatchApplyDepAddLineage, httpapi.CapIssuesUpdateAllowTemplate, httpapi.CapIssuesCreateDefaultPriority,
 		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapIssuesListSearch,
 		httpapi.CapIssuesListNoAssignee, httpapi.CapIssuesListTitle, httpapi.CapListIDs, httpapi.CapIssuesUpdatePersistence, httpapi.CapDependenciesBlockingIsBlocked, httpapi.CapIssuesUpdateClaim,
@@ -254,7 +257,7 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 		httpapi.CapDependenciesBlockingIsBlockedColumn,
 	}) {
 		t.Errorf("behaviorCapabilities = %v, want the server's project.enforce, issues.batchApplyLarge, issues.list.sort, "+
-			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, "+
+			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, issues.sweep.liveParentEvents, "+
 			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.list.search, "+
 			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq, issues.delete.containmentCascade, issues.update.forceClaimBlocked, issues.update.labelPrefixes, issues.update.closedBySession and dependencies.blocking.isBlockedColumn tokens", behaviorCapabilities)
 	}
