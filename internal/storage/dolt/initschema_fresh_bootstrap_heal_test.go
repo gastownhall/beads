@@ -122,10 +122,14 @@ func TestFreshBootstrapHealSelfHealsAfterMidPassFailure(t *testing.T) {
 // TestFreshBootstrapHealNotArmedWhenDatabasePreexists is the
 // ownership-negative counterpart: an open that did NOT create the database
 // (it already existed, so openServerConnection's bare CREATE DATABASE loses
-// the race with "database exists") must keep the #4566 guard's refusal and
-// must not DOLT_RESET the working set — the dirt it sees could be another
-// actor's legitimate uncommitted state, which only the proven creator may
-// discard.
+// the race with "database exists") and does NOT carry init authority
+// (CreateIfMissing alone — a library, `bd doctor --fix` or `bd bootstrap`
+// open; #8681 AC-7) must keep the #4566 guard's refusal and must not
+// DOLT_RESET the working set — the dirt it sees could be another actor's
+// legitimate uncommitted state, which only the proven creator or a proven
+// unclaimed bootstrap may discard. #8681 narrows this refusal, it does not
+// remove it: the observed-capability tests below are the opens that now
+// heal.
 func TestFreshBootstrapHealNotArmedWhenDatabasePreexists(t *testing.T) {
 	skipIfNoDolt(t)
 	acquireTestSlot()
