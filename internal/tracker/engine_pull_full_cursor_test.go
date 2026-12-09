@@ -273,3 +273,29 @@ func TestEnginePullFullFetchWhenNoFullPullYet(t *testing.T) {
 		})
 	}
 }
+
+// TestEngineFullPullCursorSeedsFromLegacyLastSync pins the fallback for a
+// store written by an older bd: the first sync that is not a full pull
+// seeds last_full_pull from the stored last_sync instead of leaving it
+// unset, so the next full pull fetches the window today's bd would use
+// (#8699).
+func TestEngineFullPullCursorSeedsFromLegacyLastSync(t *testing.T) {
+	ctx := context.Background()
+	store := newOverlapStore(nil) // test.last_sync set, no last_full_pull
+	mock, since := newFullCursorTracker()
+	engine := NewEngine(mock, store, "sync")
+
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"EXT-GONE"}}); err != nil {
+		t.Fatalf("selective Sync: %v", err)
+	}
+	if got, want := store.localMetadata["test.last_full_pull"], overlapLastSync.Format(time.RFC3339); got != want {
+		t.Fatalf("last_full_pull after the selective pull = %q, want it seeded from the legacy last_sync %q", got, want)
+	}
+	if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+		t.Fatalf("full Sync: %v", err)
+	}
+	wantSince := overlapLastSync.Add(-pullFetchOverlap)
+	if *since == nil || !(*since).Equal(wantSince) {
+		t.Fatalf("FetchOptions.Since = %v, want %s (the legacy last_sync minus 5m)", *since, wantSince.Format(time.RFC3339))
+	}
+}
