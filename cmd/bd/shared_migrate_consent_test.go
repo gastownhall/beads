@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
@@ -102,6 +107,11 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 				t.Errorf("notice for %q must not prescribe %q (the verb does not unlock this arm):\n%s",
 					tt.decision, tt.absent, out)
 			}
+			// Coming from bd 1.3.x every issue read needs arrival_seq
+			// (0073), so no arm may promise reads keep working meanwhile.
+			if strings.Contains(out, "keep working") {
+				t.Errorf("notice for %q promises reads keep working:\n%s", tt.decision, out)
+			}
 		})
 	}
 
@@ -145,10 +155,10 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 
 // TestSharedRefusalPrescribesAWorkingVerb closes the loop the review flagged:
 // the shared-store refusal names a command, and that command must actually run
-// wherever the refusal can appear. In proxied-server mode `bd migrate schema`
-// used to hard-refuse, so the only remedy the gate offered there was a dead
-// end — worse, the root pre-run would have consumed the consent on the open
-// before RunE ever printed "not supported".
+// wherever the refusal can appear. Off the proxy that is the bare
+// `bd migrate schema`. In proxied-server mode the front door refuses the bare
+// verb unless --force (gastownhall/beads#6656), so there the refusal has to
+// prescribe the forced verb, and that verb has to get past the front door.
 //
 // The pairing is checked structurally rather than by driving a proxied
 // workspace: the command the gate prescribes IS SharedConsentCommand, and the
@@ -179,6 +189,80 @@ func TestSharedRefusalPrescribesAWorkingVerb(t *testing.T) {
 	if !isSchemaMigrateVerb(migrateSchemaCmd) {
 		t.Fatal("the command the gate prescribes must be the one that grants consent")
 	}
+
+	t.Run("proxied", func(t *testing.T) {
+		proxied := *refusal
+		proxied.Proxied = true
+		if got := proxied.EscapeHint(); got != schema.SharedConsentCommandForced {
+			t.Fatalf("EscapeHint = %q, want %q", got, schema.SharedConsentCommandForced)
+		}
+		opts := proxied.Options()
+		if len(opts) != 1 || len(opts[0].Commands) != 1 || opts[0].Commands[0] != schema.SharedConsentCommandForced {
+			t.Fatalf("Options = %+v, want the single %q remedy", opts, schema.SharedConsentCommandForced)
+		}
+
+		// The prescribed command, parsed the way the CLI would, gets past the
+		// proxied front door on every topology; the bare verb does not.
+		for _, topology := range allProxiedTopologies {
+			for _, tc := range []struct {
+				command string
+				passes  bool
+			}{
+				{schema.SharedConsentCommandForced, true},
+				{schema.SharedConsentCommand, false},
+			} {
+				t.Run(string(topology)+"/"+tc.command, func(t *testing.T) {
+					args := strings.Fields(strings.TrimPrefix(tc.command, "bd "))
+					target, flagArgs, err := rootCmd.Find(args)
+					if err != nil || target != migrateSchemaCmd {
+						t.Fatalf("%q resolves to %v (%v), want migrate schema", tc.command, target, err)
+					}
+					setMigrateSchemaForce(t, "")
+					if err := target.ParseFlags(flagArgs); err != nil {
+						t.Fatalf("parse %q: %v", tc.command, err)
+					}
+					_, _, err = runProxyRegistryGate(t, target, topology)
+					if passes := err == nil; passes != tc.passes {
+						t.Errorf("%q on %s: front door err = %v, want passes=%v", tc.command, topology, err, tc.passes)
+					}
+				})
+			}
+		}
+
+		// Under --global both channels name the forced global verb, not the
+		// bare global one the front door would refuse.
+		origGlobal := globalFlag
+		globalFlag = true
+		t.Cleanup(func() { globalFlag = origGlobal })
+
+		var hint bytes.Buffer
+		printGlobalDatabaseConsentHint(&hint, &proxied)
+		if !strings.Contains(hint.String(), schema.SharedConsentCommandForcedGlobal) {
+			t.Errorf("--global hint must name %q:\n%s", schema.SharedConsentCommandForcedGlobal, hint.String())
+		}
+
+		stdioMutex.Lock()
+		_, stderr := captureStdio(t, func() { handleRemoteMigrateGateJSON(&proxied) })
+		stdioMutex.Unlock()
+		var parsed struct {
+			Gate struct {
+				Expected string `json:"expected"`
+				Options  []struct {
+					Commands []string `json:"commands"`
+				} `json:"options"`
+			} `json:"remote_migrate_gate"`
+		}
+		if err := json.Unmarshal([]byte(stderr), &parsed); err != nil {
+			t.Fatalf("gate JSON: %v\n%s", err, stderr)
+		}
+		if !strings.Contains(parsed.Gate.Expected, schema.SharedConsentCommandForcedGlobal) {
+			t.Errorf("expected = %q, want the forced --global verb %q", parsed.Gate.Expected, schema.SharedConsentCommandForcedGlobal)
+		}
+		if opts := parsed.Gate.Options; len(opts) != 1 || len(opts[0].Commands) != 1 ||
+			opts[0].Commands[0] != schema.SharedConsentCommandForcedGlobal {
+			t.Errorf("options = %+v, want the single %q command", opts, schema.SharedConsentCommandForcedGlobal)
+		}
+	})
 }
 
 // TestPrintGlobalDatabaseConsentHint pins the one fact the gate's own block
@@ -189,17 +273,273 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 	orig := globalFlag
 	defer func() { globalFlag = orig }()
 
+	sharedNoRemote := &schema.RemoteMigrateGateError{
+		CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+		Decision: "shared-no-remote", Shared: true,
+	}
+
 	globalFlag = false
 	var off bytes.Buffer
-	printGlobalDatabaseConsentHint(&off)
+	printGlobalDatabaseConsentHint(&off, sharedNoRemote)
 	if off.Len() != 0 {
 		t.Errorf("no hint without --global, got:\n%s", off.String())
 	}
 
 	globalFlag = true
 	var on bytes.Buffer
-	printGlobalDatabaseConsentHint(&on)
+	printGlobalDatabaseConsentHint(&on, sharedNoRemote)
 	if !strings.Contains(on.String(), schema.SharedConsentCommandGlobal) {
 		t.Errorf("hint must name %q:\n%s", schema.SharedConsentCommandGlobal, on.String())
+	}
+
+	// The data-behind stop on a shared store is the arm where "the same verb
+	// with the same flag" is not enough: it is remote-backed by construction,
+	// so the bare verb's consent is never read and a --global rewrite of it is
+	// still a command that cannot succeed. Mirrors the JSON retarget.
+	var behind bytes.Buffer
+	printGlobalDatabaseConsentHint(&behind, &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "data-behind", Shared: true,
+	})
+	if !strings.Contains(behind.String(), schema.SharedConsentCommandForcedGlobal) {
+		t.Errorf("the shared data-behind hint must name %q:\n%s",
+			schema.SharedConsentCommandForcedGlobal, behind.String())
+	}
+}
+
+// expectRemoteBackedSharedProbe mocks the probe sequence a shared,
+// remote-backed store makes before the gate decides: CurrentVersion, then
+// PendingVersions (both a cursor probe plus a max-version read), then the
+// remote count. With the smart router pinned off, no further query follows
+// either outcome, so an unmet expectation means the gate took a path this test
+// does not describe.
+func expectRemoteBackedSharedProbe(mock sqlmock.Sqlmock) {
+	for range 2 {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery("^SHOW TABLES$").
+			WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}).AddRow("schema_migrations"))
+		mock.ExpectQuery(`SELECT COALESCE\(MAX\(version\), 0\) FROM schema_migrations`).
+			WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(1))
+	}
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM dolt_remotes`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+}
+
+// runPrescribedConsent replays the root PersistentPreRunE for one command line
+// and reports what the real shared gate does afterwards on a remote-backed
+// store. It resolves the command through the same cobra lookup the pre-run
+// uses and feeds it to the same two predicates, so a command string that is
+// not actually the consenting verb cannot pass by looking like one.
+func runPrescribedConsent(t *testing.T, cmdline string) error {
+	t.Helper()
+	t.Setenv(schema.SmartGateEnv, "0")
+	t.Setenv(schema.AllowRemoteMigrateEnv, "0")
+
+	args := strings.Fields(strings.TrimPrefix(cmdline, "bd "))
+	target, rest, err := rootCmd.Find(args)
+	if err != nil {
+		t.Fatalf("the gate prescribes %q, which does not resolve to a command: %v", cmdline, err)
+	}
+	if target == rootCmd {
+		t.Fatalf("the gate prescribes %q, which resolves to bare bd", cmdline)
+	}
+	if err := target.ParseFlags(rest); err != nil {
+		t.Fatalf("the gate prescribes %q, whose flags do not parse: %v", cmdline, err)
+	}
+	t.Cleanup(func() {
+		// These cobra commands are package-level singletons, so a parsed flag
+		// outlives the test that parsed it and would silently consent for the
+		// next one.
+		target.Flags().VisitAll(func(f *pflag.Flag) {
+			if !f.Changed {
+				return
+			}
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		})
+		schema.SetForceAllowRemoteMigrate(false)
+		schema.SetSharedMigrateConsent(false)
+	})
+
+	// The two lines the root pre-run runs, verbatim in effect.
+	schema.SetForceAllowRemoteMigrate(isForcedMigrate(target))
+	schema.SetSharedMigrateConsent(isSchemaMigrateVerb(target) && !isPreviewCommand(target))
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	expectRemoteBackedSharedProbe(mock)
+
+	var gateErr error
+	_ = captureNoticeStderr(t, func() {
+		gateErr = schema.CheckSharedStoreMigrateGate(context.Background(), db, "", nil, nil)
+	})
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations for %q: %v", cmdline, err)
+	}
+	return gateErr
+}
+
+// TestDataBehindSharedConsentCommandUnlocks is the executing twin of
+// TestSharedRefusalPrescribesAWorkingVerb, for the #6575 data-behind stop on a
+// shared store — the one arm where the structural pairing that test checks is
+// not enough.
+//
+// That stop always has a remote configured (behind-ness is read from the
+// remote-tracking ref), and on the remote-backed arm the bare verb's consent
+// is never read: schema.sharedMigrateConsent has a single reader, inside
+// sharedNoRemoteGate, which is reachable only when no remote is configured.
+// So the option this refusal carries has to be checked by RUNNING its consent
+// path. Asserting its wording is exactly what let a dead command ship: the
+// pre-existing tests pinned the option's text and passed throughout.
+//
+// The command under test is taken from Options() rather than written out here,
+// so this stays a test of whatever the gate actually prescribes.
+func TestDataBehindSharedConsentCommandUnlocks(t *testing.T) {
+	behindShared := &schema.RemoteMigrateGateError{
+		CurrentVersion: 66, LatestVersion: 67, Pending: 1,
+		FallbackReason: "data-behind", Shared: true,
+	}
+
+	opts := behindShared.Options()
+	if len(opts) != 2 || opts[1].ID != "migrate-shared-after-pulling" || len(opts[1].Commands) != 1 {
+		t.Fatalf("Options() = %+v, want pull-first then a single-command consent step", opts)
+	}
+	prescribed := opts[1].Commands[0]
+
+	t.Run("the prescribed command unlocks the post-pull retry", func(t *testing.T) {
+		if err := runPrescribedConsent(t, prescribed); err != nil {
+			t.Fatalf("the gate prescribes %q for this state, but running its consent path still refuses: %v",
+				prescribed, err)
+		}
+	})
+
+	// The counterfactual, and the regression pin: the command that shipped.
+	// If this ever passes, the consent read has moved and the option above can
+	// go back to the bare verb.
+	t.Run("the bare verb does not, which is why the option carries --force", func(t *testing.T) {
+		err := runPrescribedConsent(t, schema.SharedConsentCommand)
+		if err == nil {
+			t.Fatal("the bare verb now unlocks a remote-backed shared store; revisit SharedConsentCommandForced")
+		}
+		if !schema.IsRemoteMigrateGateError(err) {
+			t.Fatalf("want the gate refusal, got %T: %v", err, err)
+		}
+	})
+
+	// Every surface that names a consent command for this stop must name the
+	// one just executed — the finding was four surfaces agreeing on a dead
+	// command, so agreement alone is not the property worth pinning.
+	t.Run("the prose surfaces name the executed command", func(t *testing.T) {
+		for name, surface := range map[string]string{
+			"UserMessage":    behindShared.UserMessage(),
+			"AgentDirective": behindShared.AgentDirective(),
+		} {
+			if !strings.Contains(surface, prescribed) {
+				t.Errorf("%s does not name the prescribed consent command %q:\n%s", name, prescribed, surface)
+			}
+		}
+	})
+}
+
+// pinProxiedServerGlobals makes usesProxiedServer() answer `on` from the
+// package globals for the rest of the test, so a leak from an earlier test
+// cannot decide which verb a renderer prescribes.
+func pinProxiedServerGlobals(t *testing.T, on bool) {
+	t.Helper()
+	origGlobals, origProxied := testModeUseGlobals, proxiedServerMode
+	testModeUseGlobals, proxiedServerMode = true, on
+	t.Cleanup(func() { testModeUseGlobals, proxiedServerMode = origGlobals, origProxied })
+}
+
+// TestNoticeSharedMigrateRefusalProxiedPrescribesTheForcedVerb pins the
+// version-bump notice's shared-no-remote remedy on proxied workspaces
+// (gastownhall/beads#6656): the bare `bd migrate schema` is refused there
+// unless --force, so the notice names the forced verb and the co-resident
+// client-stop precondition. The branch is defensive: the notice's only
+// caller, autoMigrateOnVersionBump, returns before any open on a
+// proxied-server workspace, so this calls the notice directly. The
+// dolt.NewFromConfig open that caller uses never sets the gate's Proxied
+// marker, so the workspace's own proxied mode counts too. Off the proxy the
+// bare verb stays.
+func TestNoticeSharedMigrateRefusalProxiedPrescribesTheForcedVerb(t *testing.T) {
+	pinJSONOutput(t, false)
+	for _, tt := range []struct {
+		name          string
+		gateProxied   bool
+		workspaceProx bool
+		global        bool
+		want          string
+		proxied       bool
+	}{
+		{name: "direct keeps the bare verb", want: schema.SharedConsentCommand},
+		{name: "direct global keeps the bare global verb", global: true, want: schema.SharedConsentCommandGlobal},
+		{name: "gate marks proxied", gateProxied: true, want: schema.SharedConsentCommandForced, proxied: true},
+		{name: "workspace is proxied", workspaceProx: true, want: schema.SharedConsentCommandForced, proxied: true},
+		{name: "proxied global", gateProxied: true, global: true, want: schema.SharedConsentCommandForcedGlobal, proxied: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pinProxiedServerGlobals(t, tt.workspaceProx)
+			origGlobal := globalFlag
+			globalFlag = tt.global
+			t.Cleanup(func() { globalFlag = origGlobal })
+
+			out := captureNoticeStderr(t, func() {
+				noticeSharedMigrateRefusal(&schema.RemoteMigrateGateError{
+					CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+					Decision: "shared-no-remote", Proxied: tt.gateProxied,
+				})
+			})
+			if !strings.Contains(out, "'"+tt.want+"'") {
+				t.Errorf("notice must prescribe '%s':\n%s", tt.want, out)
+			}
+			if got := strings.Contains(out, "--force"); got != tt.proxied {
+				t.Errorf("notice names --force = %t, want %t:\n%s", got, tt.proxied, out)
+			}
+			if got := strings.Contains(out, "co-resident library clients are stopped"); got != tt.proxied {
+				t.Errorf("notice names the client-stop precondition = %t, want %t:\n%s", got, tt.proxied, out)
+			}
+			if strings.Contains(out, "keep working") {
+				t.Errorf("notice promises reads keep working:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestInitJoinGuidanceProxiedPrescribesTheForcedVerb pins the bd init join
+// guidance (gastownhall/beads#6656): when the refusing gate is marked proxied,
+// the guidance names the forced verb, which a proxied front door lets
+// through; off the proxy it keeps the bare verb. The branch is defensive: the
+// guidance's only caller is init's non-proxied open, which never returns a
+// refusal marked proxied, so this calls the guidance directly.
+func TestInitJoinGuidanceProxiedPrescribesTheForcedVerb(t *testing.T) {
+	for _, tt := range []struct {
+		proxied bool
+		want    string
+	}{
+		{proxied: false, want: schema.SharedConsentCommand},
+		{proxied: true, want: schema.SharedConsentCommandForced},
+	} {
+		name := "direct"
+		if tt.proxied {
+			name = "proxied"
+		}
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printInitJoinGuidance(&buf, &schema.RemoteMigrateGateError{
+				CurrentVersion: 65, LatestVersion: 66, Pending: 1,
+				Decision: "shared-no-remote", Proxied: tt.proxied,
+			})
+			out := buf.String()
+			if !strings.Contains(out, "`"+tt.want+"`") {
+				t.Errorf("init join guidance must name `%s`:\n%s", tt.want, out)
+			}
+			if got := strings.Contains(out, "--force"); got != tt.proxied {
+				t.Errorf("init join guidance names --force = %t, want %t:\n%s", got, tt.proxied, out)
+			}
+		})
 	}
 }

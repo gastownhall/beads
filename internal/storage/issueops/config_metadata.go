@@ -53,13 +53,27 @@ func GetAllConfigInTx(ctx context.Context, tx DBTX) (map[string]string, error) {
 	return result, rows.Err()
 }
 
-// GetConfigByPrefixInTx retrieves configuration key-value pairs whose key
-// starts with prefix, within an existing transaction. Prefix is matched via
-// SQL LIKE, so it must itself be free of `%` and `_` wildcard characters —
-// every current caller passes a fixed namespace prefix (e.g. "kv.memory."),
-// never user input.
+// ConfigPrefixLikeQuery is the one SELECT for prefix-scoped config reads.
+// Its explicit ESCAPE character pairs with ConfigPrefixPattern's escaping
+// ('!' rather than backslash: the engine does not treat backslash as the
+// default LIKE escape, and '!' avoids literal-vs-placeholder ambiguity);
+// keeping query and pattern builder side by side is what stops them drifting.
+const ConfigPrefixLikeQuery = "SELECT `key`, value FROM config WHERE `key` LIKE ? ESCAPE '!'"
+
+// ConfigPrefixPattern builds the LIKE pattern that matches config keys
+// starting with the given literal prefix, escaping LIKE metacharacters
+// (%, _) and the escape character itself so the prefix always matches
+// literally. Use only with ConfigPrefixLikeQuery.
+func ConfigPrefixPattern(prefix string) string {
+	return strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`).Replace(prefix) + "%"
+}
+
+// GetConfigByPrefixInTx retrieves the configuration pairs whose key starts
+// with prefix, within an existing transaction. The filter runs in SQL so a
+// scoped read of a large config/kv store (e.g. one mailbox out of thousands
+// of kv mail envelopes) does not serialize the whole table.
 func GetConfigByPrefixInTx(ctx context.Context, tx DBTX, prefix string) (map[string]string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT `key`, value FROM config WHERE `key` LIKE ?", prefix+"%")
+	rows, err := tx.QueryContext(ctx, ConfigPrefixLikeQuery, ConfigPrefixPattern(prefix))
 	if err != nil {
 		return nil, fmt.Errorf("get config by prefix %s: %w", prefix, err)
 	}

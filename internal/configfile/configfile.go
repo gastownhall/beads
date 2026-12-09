@@ -79,13 +79,58 @@ func ConfigPath(beadsDir string) string {
 	return filepath.Join(beadsDir, ConfigFileName)
 }
 
+// LegacyConfigFileName is the pre-metadata.json name of a workspace's
+// metadata file. Load migrates it into metadata.json; LoadForDiscovery reads
+// it in place. Both ignore a config.json that beads did not write (see
+// notBeadsLegacyConfig).
+const LegacyConfigFileName = "config.json"
+
+// MetadataFilePath returns the path of the file beadsDir's metadata is read
+// from: the legacy config.json when metadata.json is absent and config.json
+// exists (the file LoadForDiscovery reads, and Load would migrate, when beads
+// wrote it), and ConfigPath otherwise. Messages that name the file holding a setting use it,
+// so a refusal made before any migration names the file the user must edit.
+// It only stats, so it also names a config.json that beads did not write and
+// both loaders ignore; no message is built from that file, since it yields no
+// setting. An empty beadsDir returns ConfigPath("").
+func MetadataFilePath(beadsDir string) string {
+	path := ConfigPath(beadsDir)
+	if beadsDir == "" {
+		return path
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		return path
+	}
+	legacyPath := filepath.Join(beadsDir, LegacyConfigFileName)
+	if _, err := os.Stat(legacyPath); err == nil {
+		return legacyPath
+	}
+	return path
+}
+
+// notBeadsLegacyConfig reports whether a parsed legacy config.json was not
+// written by beads: it sets no field beads knows, so it parses to the zero
+// Config. Discovery can take a directory that is not a beads directory for a
+// workspace, such as a project root named by BEADS_DIR that holds a
+// config.yaml of its own, and a config.json there belongs to something else.
+// Every config.json beads wrote names its database: bd init and bd migrate
+// were its only writers, and both saved DefaultConfig's "beads.db" or a
+// loaded value.
+//
+// The test is the parsed value, not the key names, so a foreign file that
+// uses one of beads' keys (matched without regard to case) is still taken
+// for beads' own.
+func notBeadsLegacyConfig(cfg *Config) bool {
+	return *cfg == (Config{})
+}
+
 func Load(beadsDir string) (*Config, error) {
 	configPath := ConfigPath(beadsDir)
 
 	data, err := os.ReadFile(configPath) // #nosec G304 - controlled path from config
 	if os.IsNotExist(err) {
 		// Try legacy config.json location (migration path)
-		legacyPath := filepath.Join(beadsDir, "config.json")
+		legacyPath := filepath.Join(beadsDir, LegacyConfigFileName)
 		data, err = os.ReadFile(legacyPath) // #nosec G304 - controlled path from config
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -98,6 +143,13 @@ func Load(beadsDir string) (*Config, error) {
 		var cfg Config
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return nil, fmt.Errorf("parsing legacy config: %w", err)
+		}
+
+		// Migrating a config.json that beads did not write would delete
+		// another program's file and leave an empty metadata.json in its
+		// place, so it is left alone and reported as no config.
+		if notBeadsLegacyConfig(&cfg) {
+			return nil, nil
 		}
 
 		// Save to new location
@@ -131,9 +183,11 @@ func Load(beadsDir string) (*Config, error) {
 // result only to decide whether to issue a conservative refusal; normal store
 // selection keeps its existing validation.
 func LoadForDiscovery(beadsDir string) (*Config, error) {
+	legacy := false
 	data, err := os.ReadFile(ConfigPath(beadsDir)) // #nosec G304 -- beadsDir is caller-selected workspace state
 	if os.IsNotExist(err) {
-		data, err = os.ReadFile(filepath.Join(beadsDir, "config.json")) // #nosec G304 -- legacy workspace state
+		legacy = true
+		data, err = os.ReadFile(filepath.Join(beadsDir, LegacyConfigFileName)) // #nosec G304 -- legacy workspace state
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
@@ -147,6 +201,12 @@ func LoadForDiscovery(beadsDir string) (*Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+	// Agree with Load on a config.json that beads did not write: both report
+	// no metadata, so a caller that classifies with one and opens with the
+	// other sees the same workspace.
+	if legacy && notBeadsLegacyConfig(&cfg) {
+		return nil, nil
 	}
 	return &cfg, nil
 }
@@ -385,6 +445,14 @@ func (c *Config) IsDoltServerMode() bool {
 		// persisted host and over config.yaml.
 		return strings.ToLower(c.DoltMode) == DoltModeServer
 	}
+	// NOTE: deliberately no PortImpliesServerMode call here. This resolver
+	// selects the storage backend for every data command, so honoring a bare
+	// BEADS_DOLT_SERVER_PORT here has a materially wider blast radius than the
+	// lifecycle-only question doltserver.resolveServerMode's check 2c answers.
+	// The two therefore still disagree for an unset/embedded dolt_mode plus a
+	// bare port env var and no other server signal. That gap is real, narrow
+	// and tracked: GH#6181 owns whether this resolver should extend to the
+	// port signal, after the call-site audit such a change needs.
 	// Fall back to config.yaml dolt.mode setting (no metadata.json mode set)
 	return strings.EqualFold(config.GetYamlConfig("dolt.mode"), "server")
 }
@@ -414,6 +482,11 @@ func (c *Config) IsDoltServerMode() bool {
 //     GetDoltServerHost precedence).
 //   - An explicit config.yaml dolt.mode disables inference from the
 //     config.yaml dolt.host.
+//
+// "Localhost" here is IsLocalHostString, the machine-locality question, not
+// the ownership one (BdRunsServerAt): the IPv6 loopback in any spelling is
+// this machine and infers nothing, while another loopback address such as
+// 127.0.0.2 infers server mode, as a host on another machine does.
 func (c *Config) HostImpliesServerMode() bool {
 	if strings.EqualFold(c.DoltMode, DoltModeProxiedServer) {
 		return false
@@ -436,17 +509,52 @@ func (c *Config) HostImpliesServerMode() bool {
 	return false
 }
 
-// IsLocalHostString reports whether host refers to the local machine, for
-// the purposes of mode inference. Mirrors the helpers in cmd/bd/dolt.go
-// and internal/storage/dolt/store.go; kept private to this package to
-// limit the blast radius of GH#3545's fix — consolidating the (now four)
-// definitions is a separate cleanup.
-func IsLocalHostString(host string) bool {
-	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "", "localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0":
-		return true
+// PortImpliesServerMode evaluates port-based server-mode inference: an
+// explicitly named server port means an orchestrator is pointing this
+// workspace at a server address it manages, so beads cannot own that
+// server's lifecycle. Rules, in order, mirroring HostImpliesServerMode:
+//
+//   - Proxied-server workspaces are exempt. A proxied workspace reaches its
+//     server through the proxy, so an ambient port does not describe its
+//     lifecycle and must not reclassify it.
+//   - Otherwise the env vars decide, BEADS_DOLT_SERVER_PORT first and the
+//     legacy BEADS_DOLT_PORT second, matching GetDoltServerPort's own
+//     precedence. A live env var in the current process outranks an explicit
+//     dolt_mode, exactly as the host env var does in HostImpliesServerMode --
+//     the env check there also runs before the DoltMode suppression and can
+//     return first (GH#2949: runtime env beats stale persisted metadata).
+//
+// There is deliberately no persisted-port tier here. HostImpliesServerMode
+// suppresses its weaker persisted/config.yaml host signals on an explicit
+// DoltMode; the port equivalent, metadata.json's dolt_server_port, is read by
+// a later check in doltserver.resolveServerMode that an explicit
+// dolt_mode=embedded already returns before. There is nothing for a
+// downstream guard to protect.
+//
+// NOTE: IsDoltServerMode does NOT consult this predicate. See the note there.
+func (c *Config) PortImpliesServerMode() bool {
+	if strings.EqualFold(c.DoltMode, DoltModeProxiedServer) {
+		return false
 	}
-	return false
+	return doltServerPortFromEnv() > 0
+}
+
+// doltServerPortFromEnv returns the server port named by
+// BEADS_DOLT_SERVER_PORT or, failing that, the legacy BEADS_DOLT_PORT --
+// mirroring Config.GetDoltServerPort's env precedence without needing a
+// loaded Config. Returns 0 when neither names a valid positive integer.
+func doltServerPortFromEnv() int {
+	if p := os.Getenv("BEADS_DOLT_SERVER_PORT"); p != "" {
+		if port, err := strconv.Atoi(p); err == nil && port > 0 {
+			return port
+		}
+	}
+	if p := os.Getenv("BEADS_DOLT_PORT"); p != "" {
+		if port, err := strconv.Atoi(p); err == nil && port > 0 {
+			return port
+		}
+	}
+	return 0
 }
 
 func (c *Config) IsDoltProxiedServerMode() bool {
@@ -599,14 +707,18 @@ func (c *Config) GetDoltServerPassword() string {
 // doltserver port file says 3307 (local), causing the credentials file lookup
 // to use the wrong [host:port] section.
 func (c *Config) GetDoltServerPasswordForPort(port int) string {
+	return ServerPasswordFor(c.GetDoltServerHost(), port)
+}
+
+// ServerPasswordFor is the password for the Dolt server at host and port:
+// BEADS_DOLT_PASSWORD when set, else the credentials-file entry for exactly
+// [host:port] (either spelling of an IPv6 host, see CredentialsSectionKeys),
+// else "". doltserver.Endpoint.Password calls it once the port is final.
+func ServerPasswordFor(host string, port int) string {
 	if p := os.Getenv("BEADS_DOLT_PASSWORD"); p != "" {
 		return p
 	}
-	host := c.GetDoltServerHost()
-	if p := LookupCredentialsPassword(host, port); p != "" {
-		return p
-	}
-	return ""
+	return LookupCredentialsPassword(host, port)
 }
 
 // GetDoltServerTLS returns whether TLS is enabled for server connections.
