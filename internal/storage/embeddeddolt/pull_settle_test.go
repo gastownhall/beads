@@ -686,3 +686,124 @@ func TestEmbeddedMergeAndSettleCommitsPeerTableChanges(t *testing.T) {
 		})
 	}
 }
+
+// gh8689IgnoredTables are the dolt_ignore'd tables GH#8689 saw re-tracked:
+// older releases left them committed (#4356), a peer untracked them (DROP +
+// DOLT_ADD('-f') + commit), and an auto-resolve merge commit put them back.
+var gh8689IgnoredTables = []string{"leases", "bd_events_journal", "bd_events_seq"}
+
+// trackIgnoredTables commits the given dolt_ignore'd tables on the checked-out
+// branch, the pre-#4356 state a peer's untrack has to undo. It guards both
+// halves of that state, or a test built on it would pass vacuously: each
+// table matches a dolt_ignore pattern, and HEAD tracks it afterwards.
+func trackIgnoredTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		var patterns int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM dolt_ignore WHERE pattern = ? AND ignored", table).Scan(&patterns); err != nil {
+			t.Fatalf("read dolt_ignore pattern %s: %v", table, err)
+		}
+		if patterns != 1 {
+			t.Fatalf("setup: %s is not a dolt_ignore'd table (%d pattern rows)", table, patterns)
+		}
+		mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', ?)", table)
+	}
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-m', 'track ignored tables (pre-#4356 state)')")
+	for _, table := range tables {
+		if !trackedAtHead(t, ctx, conn, table) {
+			t.Fatalf("setup: HEAD does not track %s after DOLT_ADD('-f') + commit", table)
+		}
+	}
+}
+
+// untrackIgnoredTables stages the peer's untrack of the given tables, the
+// remedy #4356/#6368 point to: DROP plus DOLT_ADD('-f'). The caller commits.
+func untrackIgnoredTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		//nolint:gosec // G202: test-local table names.
+		mustExecOn(t, ctx, conn, "DROP TABLE "+table)
+		mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', ?)", table)
+	}
+}
+
+// seedIgnoredPeerMerge builds the GH#8689 pull: main (clone B) tracks
+// gh8689IgnoredTables, and both sides edit a different field of issueID with
+// different updated_at values, so the merge is an issues conflict the
+// field-level resolver settles. Main sets design (the older edit); the peer
+// branch "ignpeer" (clone A) sets priority 1 (the newer edit) and runs
+// peerChange before its commit. Leaves main checked out.
+func seedIgnoredPeerMerge(t *testing.T, ctx context.Context, conn *sql.Conn, issueID string, peerChange func()) {
+	t.Helper()
+	mustExecOn(t, ctx, conn,
+		"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) VALUES (?, 'X', '', '', '', '', 'open', 3, 'task')",
+		issueID)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'seed issue')")
+	trackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	mustExecOn(t, ctx, conn, "CALL DOLT_BRANCH('ignpeer', 'HEAD')")
+
+	mustExecOn(t, ctx, conn,
+		"UPDATE issues SET design = 'edit on B', updated_at = '2026-01-01 00:00:00' WHERE id = ?", issueID)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'B: design')")
+
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('ignpeer')")
+	mustExecOn(t, ctx, conn,
+		"UPDATE issues SET priority = 1, updated_at = '2026-01-02 00:00:00' WHERE id = ?", issueID)
+	peerChange()
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'A: priority + ignored-table change')")
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('main')")
+}
+
+// assertIgnoredPeerMergeAutoResolved asserts the pull took the conflicted
+// auto-resolve path (or the test proves nothing about it) and that issueID
+// carries both sides' edits at HEAD.
+func assertIgnoredPeerMergeAutoResolved(t *testing.T, ctx context.Context, conn *sql.Conn, issueID string) {
+	t.Helper()
+	var msg string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT message FROM dolt_log LIMIT 1").Scan(&msg); err != nil {
+		t.Fatalf("read HEAD message: %v", err)
+	}
+	if !strings.HasPrefix(msg, "auto-resolve merge conflicts") {
+		t.Fatalf("HEAD message = %q, want the auto-resolve conclusion: the conflicted path did not run", msg)
+	}
+	var design string
+	var priority int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT design, priority FROM issues AS OF 'HEAD' WHERE id = ?", issueID).Scan(&design, &priority); err != nil {
+		t.Fatalf("read %s at HEAD: %v", issueID, err)
+	}
+	if design != "edit on B" || priority != 1 {
+		t.Errorf("%s at HEAD = (design %q, priority %d), want (%q, 1): the field-level merge lost an edit", issueID, design, priority, "edit on B")
+	}
+}
+
+// TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables (GH#8689): a
+// peer untracked dolt_ignore'd tables this clone still tracks, and the pull
+// that brings the drop in auto-resolves a conflict. The concluding merge
+// commit must take the drop, as a conflict-free merge does; a plain
+// DOLT_ADD skips an ignore-matched name even when HEAD tracks it, so the
+// commit kept HEAD's copy and the clone's next push re-tracked the tables on
+// the remote.
+func TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables(t *testing.T) {
+	te := newTestEnv(t, "ignuntrack")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	seedIgnoredPeerMerge(t, ctx, conn, "ign-1", func() {
+		untrackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	})
+
+	if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+		t.Fatalf("MergeAndSettle: %v", err)
+	}
+
+	assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-1")
+	for _, table := range gh8689IgnoredTables {
+		if trackedAtHead(t, ctx, conn, table) {
+			t.Errorf("auto-resolve merge commit still tracks %s, which the merged-in side dropped: the next push re-tracks it on the remote (GH#8689)", table)
+		}
+	}
+	assertMergeConcluded(t, ctx, conn)
+}

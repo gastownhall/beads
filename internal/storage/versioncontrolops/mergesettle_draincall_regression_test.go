@@ -535,7 +535,7 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 					expectMergeSourceCommit(mock)
 					mock.ExpectQuery(regexp.QuoteMeta(mergedTablesQueryPrefix)).
 						WillReturnRows(sqlmock.NewRows([]string{"table_name"}).AddRow("labels"))
-					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD(?)")).WithArgs("labels").WillReturnError(cause)
+					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('-f', ?)")).WithArgs("labels").WillReturnError(cause)
 				},
 				run:  func(db DBConn) error { return CommitResolvedConflicts(ctx, db) },
 				want: "failed to commit resolved conflicts: stage merged labels: injected",
@@ -811,7 +811,8 @@ func expectMergeSourceCommit(mock sqlmock.Sqlmock) {
 
 // expectMergeResult answers concludeMerge's stageMergeResult (GH#7811): the
 // open merge's source commit, then the merged-but-unstaged tables, each
-// staged with a drained DOLT_ADD.
+// staged with a drained, forced DOLT_ADD (a plain one skips a tracked
+// dolt_ignore'd table, GH#8689).
 func expectMergeResult(mock sqlmock.Sqlmock, tables ...string) {
 	expectMergeSourceCommit(mock)
 	rows := sqlmock.NewRows([]string{"table_name"})
@@ -820,7 +821,7 @@ func expectMergeResult(mock sqlmock.Sqlmock, tables ...string) {
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(mergedTablesQueryPrefix)).WillReturnRows(rows)
 	for _, table := range tables {
-		expectDrainedCall(mock, "CALL DOLT_ADD(?)", table)
+		expectDrainedCall(mock, "CALL DOLT_ADD('-f', ?)", table)
 	}
 }
 

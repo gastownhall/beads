@@ -1622,6 +1622,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd dolt pull` no longer re-tracks dolt_ignore'd tables that a peer
+  untracked when the pull auto-resolves a conflict (GH#8689).** When a peer
+  dropped `leases`, `bd_events_journal` or `bd_events_seq` (left tracked by
+  older releases, #4356) and the pull settled a conflict, the merge commit
+  kept this clone's copy, so its next push put the tables back on the
+  remote. The settled merge commit now takes the drop, as a pull with no
+  conflict already did. The `--strategy` and foreign-key repair conclusions
+  are fixed too. A remote a clone already re-tracked needs the untrack once
+  more: see "Ignored tables come back after a peer untracked them" in
+  `docs/recovery/sync-failures.md`.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
