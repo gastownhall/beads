@@ -524,6 +524,13 @@ func renderTypedOpenError(err error) bool {
 	if renderSchemaEncodingDrift(err) {
 		return true
 	}
+	// #8682: an embedded open that gave up waiting for the database lock
+	// names the LOCK, the bound and the likely holder.
+	var lockErr *embeddeddolt.LockTimeoutError
+	if errors.As(err, &lockErr) {
+		renderLockTimeout(lockErr)
+		return true
+	}
 	return false
 }
 

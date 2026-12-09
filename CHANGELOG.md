@@ -1694,6 +1694,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer names the local actor, which is not the actor the server
   compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
 
+- **An embedded-mode command no longer waits forever for the database lock.**
+  Every embedded open retried a held `.dolt/noms/LOCK` until the command was
+  killed, so one stuck `bd --readonly show` kept other callers off a shared
+  workspace for hours. The wait is now bounded by the new
+  `BEADS_LOCK_TIMEOUT` (default `60s`; a duration like `2m` or bare seconds
+  like `90`; `0` tries once without waiting). **Behavior change:** a command
+  that cannot get the lock now fails after 60 s instead of waiting
+  indefinitely; set `BEADS_LOCK_TIMEOUT` higher for long-held locks. The
+  error keeps the engine's `the database is locked by another dolt process`
+  text and adds the LOCK path, how long the command waited, the bound, and
+  either "another process holds the lock" with the `lslocks`/`fuser -v`
+  commands that find it from the host (a holder in another container is
+  invisible from inside this one), or, when this same process already holds
+  another handle on the data directory, its pid and that handle's age (a bd
+  bug to report). With `--json` the error carries a `database_locked` object
+  (`lock_path`, `data_dir`, `waited_seconds`, `limit_seconds`,
+  `self_handles`). Read-only commands still take the exclusive lock while
+  they run; a lock-free read-only open needs support in the Dolt driver.
+  (#8682)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

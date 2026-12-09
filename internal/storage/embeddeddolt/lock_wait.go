@@ -102,6 +102,14 @@ func (e *LockTimeoutError) Error() string {
 	return b.String()
 }
 
+// Hint is the one-line remedy for a structured (--json) error.
+func (e *LockTimeoutError) Hint() string {
+	if e.SelfHandles > 0 {
+		return "this process waited on its own open handle: a bd bug, please report it at https://github.com/gastownhall/beads/issues"
+	}
+	return fmt.Sprintf("find the holder from the host with `lslocks` or `fuser -v %s`, or set %s to wait longer", e.LockPath, lockWaitEnv)
+}
+
 // holderLine says who most likely holds the lock: this process, through
 // another handle it opened, or another process.
 func (e *LockTimeoutError) holderLine() string {
