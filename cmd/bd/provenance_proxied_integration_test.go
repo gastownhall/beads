@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,36 @@ func TestProxiedServerProvenance(t *testing.T) {
 		unknown := bdProxiedProvenance(t, p.dir, "provenance", "by-ref", strings.Repeat("00c0", 10), "--json")
 		if strings.TrimSpace(unknown) != "[]" {
 			t.Errorf("expected [] for an unknown ref, got %q", unknown)
+		}
+	})
+
+	t.Run("insert_mints_one_commit", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pv4")
+		issue := bdProxiedCreate(t, bd, p.dir, "commit-count subject", "--type", "task")
+
+		db := openProxiedDB(t, p)
+		head := readDoltHead(t, db)
+
+		out := bdProxiedProvenance(t, p.dir,
+			"provenance", "record", "--issue", issue.ID, "--kind", "claim",
+			"--source", "repro", "--at", "2026-02-02T00:00:00Z", "--json")
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(out), &rec); err != nil {
+			t.Fatalf("parse record JSON: %v\n%s", err, out)
+		}
+		if rec["inserted"] != true {
+			t.Errorf("record: expected inserted=true, got %v\n%s", rec["inserted"], out)
+		}
+
+		// Exactly one new Dolt commit, named as the direct route's store
+		// names it (internal/storage/dolt/provenance.go).
+		if n := readDoltLogCountSince(t, db, head); n != 1 {
+			t.Errorf("expected exactly 1 new Dolt commit for the insert, got %d", n)
+		}
+		wantMsg := fmt.Sprintf("bd: provenance claim %s", issue.ID)
+		if msg := readDoltLogTopMessage(t, db); msg != wantMsg {
+			t.Errorf("expected commit message %q, got %q", wantMsg, msg)
 		}
 	})
 
