@@ -863,7 +863,7 @@ func TestCapabilitiesAdvertiseEveryImplementedOperation(t *testing.T) {
 	want = append(want, "project.enforce", "issues.batchApplyLarge", "issues.list.sort", "issues.count.scope",
 		"issues.sweep.wispsPlane", "issues.sweep.liveDependents", "issues.sweep.limit", "issues.sweep.retainIds", "issues.sweep.retainedTypes",
 		"issues.batchApply.depAddLineage", "issues.update.allowTemplate", "issues.create.defaultPriority",
-		"issues.close.autoCloseMolecule", "issues.list.search",
+		"issues.close.autoCloseMolecule", "issues.batchClose.claimNext", "issues.list.search",
 		"issues.list.noAssignee", "issues.list.title", "issues.list.ids", "issues.update.persistence", "dependencies.blocking.isBlocked", "issues.update.claim",
 		"issues.create.gates", "issues.update.gates", "issues.list.filters", "issues.arrivalSeq",
 		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes",
