@@ -182,3 +182,32 @@ func TestEmbeddedUnrelatedHistoryStaleCloneSyncRefused(t *testing.T) {
 		f.requireRemoteUnchanged(t)
 	}
 }
+
+// AC-3: the refusal explains itself and lists the clone's local-only beads.
+func TestEmbeddedUnrelatedHistoryRefusalGuidance(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Parallel()
+	f := newStaleCloneFixture(t, "uhguide")
+	fresh := bdCreate(t, f.bd, f.dirB, "only on the stale clone", "--type", "task")
+
+	_, stderr, err := bdDoltSeparate(t, f.bd, f.dirB, "pull")
+	if err == nil {
+		t.Fatalf("stale clone pull exited 0; want a refusal\nstderr:\n%s", stderr)
+	}
+	for _, want := range []string{
+		"origin/main",
+		"This clone's history starts at:",
+		"origin/main's history starts at:",
+		"squashed or re-created",
+		"after this clone was made",
+		"bd export --all -o",
+		"bd bootstrap",
+		"bd import",
+		"Only in this clone (1):",
+		fresh.ID + "  only on the stale clone",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("guidance lacks %q\nstderr:\n%s", want, stderr)
+		}
+	}
+}

@@ -978,6 +978,9 @@ func dirtyGraphFingerprintOp(st storage.DoltStorage) func(context.Context) (stri
 // The classifiers match on the message, so they still fire through the step
 // wrapping runSyncLoop adds.
 func printSyncErrorGuidance(ctx context.Context, st storage.DoltStorage, remote string, err error) {
+	if printUnrelatedHistoryGuidance(ctx, st, err) {
+		return
+	}
 	switch {
 	case isAncestorPKMismatchErr(err):
 		printAncestorPKMismatchGuidance(err)

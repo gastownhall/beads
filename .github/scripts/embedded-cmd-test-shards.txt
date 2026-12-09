@@ -406,6 +406,7 @@
 100 71 TestEmbeddedPrimeChangeDirRedirectNoticeFollowsTarget
 100 71 TestEmbeddedRoutedCreateHonorsTheEnvOverrideOverTheTargetsConfig
 100 71 TestEmbeddedSearchRoutesAgree
+100 71 TestEmbeddedUnrelatedHistoryRefusalGuidance
 
 100 72 TestEmbeddedContributorCreateMultiple
 100 72 TestEmbeddedCreateWithGitRemote
