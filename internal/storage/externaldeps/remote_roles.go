@@ -435,7 +435,9 @@ func (a *remoteBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issu
 		for _, ref := range blockers[result.Items[i].ID] {
 			result.Items[i].BlockedBy = appendUnique(result.Items[i].BlockedBy, ref)
 		}
-		if req.IncludeIsBlocked && len(blockers[result.Items[i].ID]) > 0 {
+		// A request for the stored column (IsBlockedColumn) keeps the
+		// server's flag: the external term is the policy's, not the column's.
+		if req.IncludeIsBlocked && !req.IsBlockedColumn && len(blockers[result.Items[i].ID]) > 0 {
 			result.Items[i].IsBlocked = boolPtr(true)
 		}
 	}

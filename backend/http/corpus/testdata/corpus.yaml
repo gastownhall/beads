@@ -442,7 +442,7 @@ shapes:
     args: [blocked, --flags, --raw, --json]
     stdin: "e2e-mol\ne2e-mol.1\ne2e-mol.2\ne2e-no-such-row\n"
     compare: json
-    pending: {slice: "SRV-1", reason: "bd blocked --flags reads listBlockingAnnotations is_blocked behind dependencies.blocking.isBlocked, which the reference server does not advertise, so the client refuses at its capability preflight (pinned passing against the current server by backend/http TestE2E_BlockedFlagsOverHTTP); remove the mark when reference_server.json is upgraded"}
+    pending: {slice: "SRV-1", reason: "the reference server advertises policy.external_dependencies, so its is_blocked is the policy flag and --raw asks for the stored column with is_blocked_column behind dependencies.blocking.isBlockedColumn, which the reference profile (bd 1.3.0) predates, so the client refuses before the annotation read (pinned passing against the current server by TestServedCorpusCurrentCapabilityTranscripts and backend/http TestE2E_BlockedFlagsOverHTTP); remove the mark when reference_server.json is upgraded"}
   - id: gc-blocked-parent
     source: bd blocked --parent (the molecule-scoped blocked listing)
     args: [blocked, --json, --parent, e2e-mol]
@@ -731,7 +731,7 @@ shapes:
     args: [update, e2e-t-msc, --set-metadata, review.verdict=done, --status, closed]
     compare: exit
     verify: [[show, --json, e2e-t-msc]]
-    pending: {slice: "S6d", reason: "a silent data difference, not a refusal: the update succeeds on both sides under CLAUDE_SESSION_ID, but the served update records no closed_by_session (an http update patch cannot carry one, so the CLI drops it without a word; bd close does carry it) where embedded records the session, so the verify show differs (B3 #7)"}
+    pending: {slice: "S6d", reason: "the reference profile predates issues.update.closedBySession (OSS-4): the update succeeds on both sides under CLAUDE_SESSION_ID, but against it the CLI omits closed_by_session with a stderr notice (not silently) where embedded records the session, so the verify show differs (B3 #7). Against a server that advertises the token the session is recorded; currentCapabilityShapes holds that"}
   - id: mc-update-unset-metadata
     source: mc adopt-pr-operator (update --unset-metadata)
     args: [update, e2e-t-um, --unset-metadata, k]
@@ -862,7 +862,6 @@ shapes:
     args: [mol, burn, e2e-wisp-m, --force]
     compare: exit
     verify: [[show, --json, e2e-wisp-m.1]]
-    pending: {slice: "S17", reason: "mol burn needs RunInTransaction (B3 #14)"}
 
   # ---------------------------------------------------------------- deps / comments / labels / config writes
   - id: gc-dep-add
@@ -936,6 +935,26 @@ shapes:
     compare: exit
     verify: [[show, --json, e2e-t-gaw]]
     pending: {slice: "SRV-1", reason: "bd update --await-id sends await_id on updateIssue behind issues.update.gates, which the reference server does not advertise, so the client refuses before dialing (pinned passing against the current server by backend/http TestE2E_GatesOverHTTP); remove the mark when reference_server.json is upgraded"}
+
+  # ---------------------------------------------------------------- mol burn, mixed molecule
+  - id: mc-mol-burn-mixed
+    source: mc review fixtures (mol burn --force --json on a wisp molecule with a nested wisp step, a durable member bonded in, and a durable dependent of a step)
+    # The served dependents listing carries no ephemeral flag, so a remote
+    # burn re-reads each member before it chooses the wisps (PR #8723); the
+    # durable member and the durable dependent must survive on both sides.
+    # The dependent's text cites no burned id: the server's delete rewrites
+    # such a citation to [deleted:<id>] and an embedded burn does not (a
+    # documented difference). No id here is a prefix of another (embedded
+    # `show` prefix-matches, the served one does not).
+    setup:
+      - [create, "mixed wisp mol", -t, epic, --id, e2e-t-mxa, --ephemeral, --json]
+      - [create, "mixed step one", -t, task, --id, e2e-t-mxb, --ephemeral, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed step two", -t, task, --id, e2e-t-mxc, --ephemeral, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed nested step", -t, task, --id, e2e-t-mxe, --ephemeral, --deps, "parent-child:e2e-t-mxc", --json]
+      - [create, "mixed durable bonded", -t, task, --id, e2e-t-mxd, --deps, "parent-child:e2e-t-mxa", --json]
+      - [create, "mixed durable dependent", -t, task, --id, e2e-t-mxx, --description, "waits on the first step", --deps, "e2e-t-mxb", --json]
+    args: [mol, burn, e2e-t-mxa, --force, --json]
+    verify: [[show, --json, e2e-t-mxa], [show, --json, e2e-t-mxb], [show, --json, e2e-t-mxc], [show, --json, e2e-t-mxe], [show, --json, e2e-t-mxd], [show, --json, e2e-t-mxx]]
 
   # ---------------------------------------------------------------- close --claim-next (keep last)
   # Over bd connect the client refuses CloseBatchRequest.ClaimNext before it
