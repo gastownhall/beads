@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // bd bdp: the BDP primitives, one command each, as the bdp CLI specifies
@@ -231,6 +232,18 @@ func bdpLocalError(format string, args ...any) error {
 	return &exitError{Code: bdpExitLocal}
 }
 
+// bdpReadonlyRefusal refuses a BDP write, before anything is sent, when bd
+// runs read-only (--readonly, or readonly: true in config: the worker-sandbox
+// posture CheckReadonly holds bd's own writes to). The BDP commands open no
+// store, so neither the read-only store policy nor CheckReadonly sees them,
+// and the service cannot tell a sandboxed caller from any other.
+func bdpReadonlyRefusal(operation string) error {
+	if !readonlyMode {
+		return nil
+	}
+	return bdpLocalError("operation '%s' is not allowed in read-only mode", operation)
+}
+
 // dialBDPScope dials the scope named by scope, or, when it is "", the BDP
 // service this workspace is connected to. It returns the connection and the
 // scope's URL as messages name it.
@@ -321,9 +334,9 @@ func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
 	var buf bytes.Buffer
 	switch {
 	case mode == "text" && isPage:
-		return bdpPrintPageTable(w, v)
+		return bdpSanitized(w, func(w io.Writer) error { return bdpPrintPageTable(w, v) })
 	case mode == "text" && bytes.HasPrefix(bytes.TrimSpace(v), []byte("{")):
-		return bdpPrintPropertyView(w, v)
+		return bdpSanitized(w, func(w io.Writer) error { return bdpPrintPropertyView(w, v) })
 	case mode == "raw":
 		if err := json.Compact(&buf, v); err != nil {
 			return err
@@ -335,6 +348,20 @@ func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
 	}
 	buf.WriteByte('\n')
 	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+// bdpSanitized runs render against a buffer and writes what it rendered to w
+// with nothing left in it that acts on the terminal (ui.SanitizeForTerminal):
+// text output lays out what a service sent (values, keys, ids, cursors), and
+// any BDP service, not only bd serve, can put an escape sequence in a string.
+// Layout survives: newlines and tabs are kept.
+func bdpSanitized(w io.Writer, render func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := render(&buf); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, ui.SanitizeForTerminal(buf.String()))
 	return err
 }
 

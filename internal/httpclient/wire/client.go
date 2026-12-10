@@ -313,6 +313,10 @@ type Request struct {
 	// refusing it, for BDP discovery to follow within the same origin
 	// (discover). Every other request refuses every redirect.
 	passRedirect bool
+	// carriesV0 marks a BDP call that carries one of bd's v0 operations
+	// (doBDPCall): it is stamped with the bd headers, as the v0 request it
+	// stands for is (stampRequest).
+	carriesV0 bool
 }
 
 // Replayable reports whether r may be sent again after an attempt that got no
@@ -468,10 +472,16 @@ func credentialSource(cp CredentialProvider) string {
 	return ""
 }
 
-// resolve joins an already-escaped path and a query onto the base URL.
+// resolve joins an already-escaped path and a query onto the base URL. A
+// path that does not unescape is refused: url.URL.JoinPath would drop it and
+// return the base itself, so the request would go to the scope's root
+// instead of failing.
 func (c *Client) resolve(path string, query url.Values) (*url.URL, error) {
 	if path == "" {
 		return nil, errors.New("no request path")
+	}
+	if _, err := url.PathUnescape(path); err != nil {
+		return nil, fmt.Errorf("request path %q is not a valid escaped path: %w", path, err)
 	}
 	u := c.base.JoinPath(path)
 	if len(query) > 0 {
@@ -592,7 +602,7 @@ func (c *Client) newRequest(ctx context.Context, r Request, u *url.URL, body []b
 			req.Header.Add(k, v)
 		}
 	}
-	if err := c.stampRequest(ctx, r.Op, req); err != nil {
+	if err := c.stampRequest(ctx, r.Op, c.protocol != ProtocolBDP || r.carriesV0, req); err != nil {
 		return nil, err
 	}
 	return req, nil
@@ -688,18 +698,26 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 // silently against the wrong workspace (projectExempt is false for events:watch,
 // so the stream is stamped like everything else). The value was validated at
 // New, so Set cannot corrupt the header.
-func (c *Client) stampRequest(ctx context.Context, op string, req *http.Request) error {
+//
+// bd says whether the request carries bd's own wire, and so the two bd
+// headers: every request of a v0 client, and over BDP every call of one of
+// bd's v0 operations (doBDPCall) and the changefeed pull that carries the v0
+// journal (WatchEvents). bd serve's BDP scope hands a call's headers to the
+// v0 row it runs (internal/httpapi/bdp_call.go, bdp_changes.go), so over BDP
+// too a drifted project or a wire floor this build is below is refused on
+// every read and write, not only at the handshake, which baseline reads never
+// make. A BDP primitive of the service's own (get, list, revisions, the
+// writes, a generic call, pull, discovery, capabilities) carries neither: it
+// is no bd wire shape, and the connections that send them hold no project
+// pin.
+func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http.Request) error {
 	req.Header.Set("User-Agent", c.userAgent)
 	// The client's own declared wire shape (see ClientWireRevision's doc),
 	// stamped on every request including the context fetch itself: a server
 	// whose min_client_wire_revision has moved past what this build speaks
 	// refuses with the typed wire_revision_unsupported problem rather than
 	// silently answering a body this client has already said it cannot decode.
-	//
-	// Over the bdp protocol neither bd header is sent: a BDP call carries no
-	// bd wire vocabulary, and the project pin is still checked against
-	// getContext's answer at handshake.
-	if c.protocol != ProtocolBDP {
+	if bd {
 		req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
 		if c.expectID != "" {
 			req.Header.Set(ProjectIDHeader, c.expectID)

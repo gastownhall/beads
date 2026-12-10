@@ -41,7 +41,8 @@ type CallResult struct {
 
 // NormalizeCallOp is the operation path a user typed, made into the path a
 // call is POSTed under: a leading "/" is dropped, and a path with nothing
-// in it, a query, a fragment, an empty segment or a dot segment is refused.
+// in it, a query, a fragment, an empty segment, a dot segment or a
+// malformed percent-escape is refused.
 func NormalizeCallOp(op string) (string, error) {
 	p := strings.TrimPrefix(strings.TrimSpace(op), "/")
 	if p == "" {
@@ -57,8 +58,31 @@ func NormalizeCallOp(op string) (string, error) {
 		case ".", "..", "-":
 			return "", fmt.Errorf("operation path %q has a %q segment", op, seg)
 		}
+		if err := checkEscapes(seg); err != nil {
+			return "", fmt.Errorf("operation path %q: %w", op, err)
+		}
 	}
 	return p, nil
+}
+
+// CallOnlyReads reports whether a call on the operation path op (as
+// NormalizeCallOp gives it) is known to change nothing: one of bd's own v0
+// operations (AsbuiltCallPrefix + operationId) that the embedded v0 document
+// routes as a GET, or the standard library's reflect, a pure function
+// (stdlib.lumen `fn reflect`). It is read from this build's own copy of the
+// v0 document, not from the service, so a service cannot talk its way past
+// it. bd cannot tell what any other operation does, so bd's read-only mode
+// refuses it.
+func CallOnlyReads(op string) bool {
+	if op == StdlibCallPrefix+"reflect" {
+		return true
+	}
+	id, ok := strings.CutPrefix(op, AsbuiltCallPrefix)
+	if !ok {
+		return false
+	}
+	so, err := lookupSpecOp(id)
+	return err == nil && so.Method == http.MethodGet
 }
 
 // Call sends one BDP call: POST {base}/{op}/-/call with arguments and a

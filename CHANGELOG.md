@@ -189,6 +189,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
+  `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
+  (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
+  discovery, `/sys/capabilities`, `get`, sync `call` on every v0 operation as
+  `sys/packages/asbuilt/<operationId>`, `sys/packages/stdlib/reflect`, and
+  the `sys/changes` changefeed. `bd connect <url> --protocol bdp` (detected
+  when a v0 handshake fails and BDP discovery answers) runs bd's issue
+  commands over BDP calls, and `bd connect` with no url reports the target,
+  its protocol and, for BDP, the version. New commands work against any BDP
+  service: `bd bdp get|list|revisions|create|put|update|delete|call|pull`,
+  the top-level aliases `bd call`, `bd pull` and `bd reflect`, and
+  `bd asbuilt` and `bd stdlib`, command trees built from the service's
+  reflection. Read-only mode (`--readonly`, or `readonly: true`) refuses the
+  BDP writes and every call bd cannot show only reads. Design and known gaps:
+  `engdocs/design/bdp.md`. (#8731)
+
 - **`bd blocked --flags --raw` works against a `bd serve` that applies the
   external-dependency policy.** Every real `bd serve` advertises
   `policy.external_dependencies`, so `--raw` over HTTP was refused
@@ -944,6 +960,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--claim-next`).
 
 ### Changed
+
+- **`bd show` reads a selector holding `/` as a BDP path id, and refuses
+  `ID@REV` on a bd ID.** A selector with `/` (`issues/team-a/bd-42`, pinned
+  as `issues/team-a/bd-42@REV`) is read with BDP `get` from a workspace
+  connected with `--protocol bdp`, and refused on any other workspace; an
+  answer of another revision than the pinned one is an error. A bd ID pinned
+  with `@REV` is refused before anything is read, since bd issues keep no
+  revision a read can select (`ID@current` and `ID@unpinned` are the ID). An
+  existing ID that contains `/` or `@` is still read with
+  `bd show --id <ID>`. (#8714, part of #8715)
 
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the

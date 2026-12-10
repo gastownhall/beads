@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -239,6 +240,10 @@ type fakeBDP struct {
 	mu    sync.Mutex
 	calls []CallRequest
 	ops   []string
+	// pin is the client's ExpectProjectID. Every call carries it as
+	// Bd-Project-Id (none when it is ""), and bd's wire revision as
+	// Bd-Wire-Revision, as the v0 request the call stands for does.
+	pin string
 }
 
 func (f *fakeBDP) handler(t *testing.T, answer func(op string, call CallRequest) (int, string)) http.HandlerFunc {
@@ -249,10 +254,14 @@ func (f *fakeBDP) handler(t *testing.T, answer func(op string, call CallRequest)
 			w.WriteHeader(404)
 			return
 		}
-		for _, h := range []string{WireRevisionHeader, ProjectIDHeader} {
-			if v := r.Header.Get(h); v != "" {
-				t.Errorf("%s: sent bd header %s: %s", op, h, v)
-			}
+		// A call of a v0 operation is stamped as its v0 request is, so the
+		// v0 row it runs refuses a drifted project or a wire floor this
+		// build is below on every call, not only at the handshake.
+		if got, want := r.Header.Get(WireRevisionHeader), strconv.Itoa(ClientWireRevision); got != want {
+			t.Errorf("%s: %s = %q, want %q", op, WireRevisionHeader, got, want)
+		}
+		if got := r.Header.Get(ProjectIDHeader); got != f.pin {
+			t.Errorf("%s: %s = %q, want %q", op, ProjectIDHeader, got, f.pin)
 		}
 		var call CallRequest
 		if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.IdempotencyKey == "" {
@@ -283,7 +292,7 @@ func argValue(call CallRequest, name string) any {
 }
 
 func TestBDPDispatcherHelloWorld(t *testing.T) {
-	f := &fakeBDP{}
+	f := &fakeBDP{pin: "proj-1"}
 	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.create", "issues.read")
 	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(op string, call CallRequest) (int, string) {
 		switch op {
@@ -343,7 +352,7 @@ func TestBDPDispatcherHelloWorld(t *testing.T) {
 }
 
 func TestBDPDispatcherChecksTheProjectPin(t *testing.T) {
-	f := &fakeBDP{}
+	f := &fakeBDP{pin: "proj-1"}
 	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(string, CallRequest) (int, string) {
 		return 200, success(contextBodyWithWireRevision("v0", "proj-2", ClientWireRevision, 0))
 	}))
@@ -374,6 +383,74 @@ func TestBDPDispatcherReusesTheKeyOnReplay(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.calls) != 2 || f.calls[0].IdempotencyKey != f.calls[1].IdempotencyKey {
 		t.Fatalf("calls %+v: want two carrying one key", f.calls)
+	}
+}
+
+// TestBDPCallsThatMayHaveRunAreNeverResent: bd serve's call does not yet
+// collapse a repeated idempotencyKey onto the first effect
+// (engdocs/design/bdp.md, "Known gaps"), so the client never resends a call
+// that may have run. A reset connection, the transport's own retry trigger,
+// resends a bridged read once with the SAME key, and sends a bridged write
+// and a generic call exactly once.
+func TestBDPCallsThatMayHaveRunAreNeverResent(t *testing.T) {
+	do := func(op, method, path string, body any) func(*Client) error {
+		return func(c *Client) error {
+			var r Request
+			r.Op, r.Method, r.Path, r.Body = op, method, path, body
+			return c.Do(context.Background(), r, nil)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		send  func(*Client) error
+		sends int
+	}{
+		{"bridged read", do(OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", nil), 2},
+		{"bridged write", do(OpCreateIssue, http.MethodPost, PathIssues, apigen.CreateIssueRequest{Title: "t"}), 1},
+		{"generic call", func(c *Client) error {
+			_, err := c.Call(context.Background(), AsbuiltCallPrefix+OpCreateIssue, []CallArgument{{Name: "title", Value: "t"}})
+			return err
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var keys []string
+			key := func(r *http.Request) {
+				var call CallRequest
+				_ = json.NewDecoder(r.Body).Decode(&call)
+				mu.Lock()
+				keys = append(keys, call.IdempotencyKey)
+				mu.Unlock()
+			}
+			s := newStallServer(t, func(w http.ResponseWriter, r *http.Request) {
+				key(r)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, success(`{"id":"bd-1"}`))
+			})
+			s.hang = func(w http.ResponseWriter, r *http.Request) {
+				key(r)
+				resetConnection(w, r)
+			}
+			c := s.client(t, Options{Protocol: ProtocolBDP, ResponseHeaderTimeout: testHeaderTimeout})
+			err := tc.send(c)
+			if n := len(s.seen()); n != tc.sends {
+				t.Fatalf("the service got %d calls, want %d (err %v)", n, tc.sends, err)
+			}
+			if tc.sends == 1 {
+				if err == nil {
+					t.Fatal("a call whose connection reset before any answer reported success")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the replayed read failed: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+				t.Errorf("keys %q: want the replay to resend the first call's key", keys)
+			}
+		})
 	}
 }
 
@@ -412,7 +489,7 @@ func TestBDPDispatcherReadMemo(t *testing.T) {
 func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	record := `{"seq":8,"ts":"2026-01-02T03:04:05Z","op":"create","issue_id":"bd-1","issue":{"id":"bd-1"}}`
 	var got *http.Request
-	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, func(w http.ResponseWriter, r *http.Request) {
 		got = r.Clone(r.Context())
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		_, _ = io.WriteString(w, "retry: 3000\n\n: heartbeat\n\nid: 8\ndata: {\"kind\":\"created\",\"ordinal\":8,\"v0\":"+record+"}\n\n")
@@ -431,6 +508,49 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	}
 	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {
 		t.Errorf("event = %d %q %s, want 8 and the v0 record", ev.Seq, ev.Name, ev.Data)
+	}
+	// The pull carries the v0 journal, so it is stamped as the v0 watch is.
+	if got.Header.Get(ProjectIDHeader) != "proj-1" || got.Header.Get(WireRevisionHeader) != strconv.Itoa(ClientWireRevision) {
+		t.Errorf("pull stamps: %s=%q %s=%q, want the pin and this build's wire revision",
+			ProjectIDHeader, got.Header.Get(ProjectIDHeader), WireRevisionHeader, got.Header.Get(WireRevisionHeader))
+	}
+}
+
+// TestBDPPrimitivesCarryNoBdHeaders: only what carries bd's own wire (a call
+// of a v0 operation, the changefeed pull) is stamped with the bd headers. A
+// BDP primitive of the service's own names no bd wire shape, so even on a
+// pinned client it sends neither.
+func TestBDPPrimitivesCarryNoBdHeaders(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/-/pull") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":"0.2.3","id":{"id":"a/b"},"outcome":{"kind":"success","value":1},"items":[],"body":{"core":{}}}`)
+	})
+	ctx := context.Background()
+	_, _ = c.Discover(ctx)
+	_, _ = c.CoreCapabilities(ctx)
+	_, _ = c.Get(ctx, "a/b")
+	_, _ = c.List(ctx, ListParams{})
+	_, _ = c.Revisions(ctx, "a/b", RevisionsParams{})
+	_, _ = c.Create(ctx, []byte(`{"type":"note"}`), "")
+	_, _ = c.Put(ctx, "a/b", []byte(`{"type":"note"}`), WriteGuards{})
+	_, _ = c.Call(ctx, "sys/packages/stdlib/reflect", nil)
+	if s, err := c.Pull(ctx, "sys/changes", ""); err == nil {
+		s.Close()
+	}
+	if n := rec.count(); n != 9 {
+		t.Fatalf("sent %d requests, want 9", n)
+	}
+	for i := 0; i < rec.count(); i++ {
+		got := rec.at(t, i)
+		for _, h := range []string{WireRevisionHeader, ProjectIDHeader} {
+			if v := got.header.Get(h); v != "" {
+				t.Errorf("%s %s: sent bd header %s: %s", got.method, got.path, h, v)
+			}
+		}
 	}
 }
 

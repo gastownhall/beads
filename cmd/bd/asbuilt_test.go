@@ -256,6 +256,56 @@ func TestAsbuiltTreeEdgeCases(t *testing.T) {
 	}
 }
 
+// TestAsbuiltTreeSurvivesCollidingNames: the tree is built from the
+// service's reflection, so names that collide once renamed must not crash bd
+// (pflag panics on a flag defined twice): parameters help and arg-help, one
+// parameter name three times, and one member reflected three times (#8731
+// review).
+func TestAsbuiltTreeSurvivesCollidingNames(t *testing.T) {
+	b := binding{Name: "pkg", Authority: "https://example.test/pkg", CallPrefix: "p/"}
+	var members []reflectedMember
+	add := func(body string) {
+		var m reflectedMember
+		if err := json.Unmarshal([]byte(`{"packageAuthority":{"scope":"uri","id":"`+b.Authority+`"},`+body+`}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		members = append(members, m)
+	}
+	param := func(name string) string {
+		return `{"name":"` + name + `","type":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}`
+	}
+	add(`"memberName":"a","signature":{"parameters":[` + param("arg-help") + `,` + param("help") + `]}`)
+	add(`"memberName":"b","signature":{"parameters":[` + param("x") + `,` + param("x") + `,` + param("x") + `]}`)
+	for i := 0; i < 3; i++ {
+		add(`"memberName":"c","signature":{"parameters":[` + param("y") + `]}`)
+	}
+	var calls []asbuiltCall
+	run := func(op string, args []wire.CallArgument) error {
+		calls = append(calls, asbuiltCall{op, args})
+		return nil
+	}
+	root := buildBindingTree(b, members, run)
+	if err := executeAsbuiltTree(root, []string{"a", "--arg-help", "1", "--arg-arg-help", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	root = buildBindingTree(b, members, run)
+	if err := executeAsbuiltTree(root, []string{"c", "--y", "3"}); err != nil {
+		t.Fatal(err)
+	}
+	root = buildBindingTree(b, members, run)
+	if out, err := runAsbuilt(t, root, "b", "--help"); err != nil || !strings.Contains(out, "--arg-arg-x") {
+		t.Errorf("b --help (%v):\n%s", err, out)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("calls %+v, want 2", calls)
+	}
+	j0, _ := json.Marshal(calls[0].args)
+	j1, _ := json.Marshal(calls[1].args)
+	if string(j0) != `[{"name":"arg-help","value":"1"},{"name":"help","value":"2"}]` || calls[1].op != "p/c" || string(j1) != `[{"name":"y","value":"3"}]` {
+		t.Errorf("calls %s %s %+v", j0, j1, calls)
+	}
+}
+
 func TestBindingTable(t *testing.T) {
 	asbuilt, ok := bindingNamed("asbuilt")
 	if !ok || asbuilt.CallPrefix != "sys/packages/asbuilt/" || !strings.HasSuffix(asbuilt.Authority, "/openapi.v0.yaml") {

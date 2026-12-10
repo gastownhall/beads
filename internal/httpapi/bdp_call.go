@@ -216,8 +216,11 @@ type bdpCallRequest struct {
 		Name  string          `json:"name"`
 		Value json.RawMessage `json:"value"`
 	} `json:"arguments"`
-	Async          bool   `json:"async"`
-	CausedBy       string `json:"causedBy"`
+	Async    bool   `json:"async"`
+	CausedBy string `json:"causedBy"`
+	// IdempotencyKey is read but not honored yet: a repeated mutating call
+	// with the same key runs again (engdocs/design/bdp.md, "Known gaps").
+	// bd's own client never resends a call that may have run.
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 

@@ -105,6 +105,46 @@ slices under [#8319](https://github.com/gastownhall/beads/issues/8319). Each
 slice that adds a BDP surface, file or test updates this page in the same
 PR.
 
+Over `--protocol bdp`, bd's issue commands send each v0 operation as a call
+of `sys/packages/asbuilt/<operationId>`, and each call carries the headers
+its v0 request carries: `Bd-Wire-Revision`, and `Bd-Project-Id` when the
+workspace is pinned (`wire.Client.stampRequest`). bd serve's BDP scope hands
+a call's headers to the v0 row it runs, so a drifted project or a wire floor
+this build is below is refused on every call, as on `/v0`, not only at the
+handshake, which baseline reads never make. The changefeed pull that carries
+the v0 journal is stamped the same way. BDP's own primitives (`get`, `list`,
+the writes, a generic `bd call`, `pull`, discovery) carry neither: they are
+not bd's wire, and the connections that send them hold no project pin.
+
+`bd bdp`, `bd call`, `bd pull`, `bd asbuilt` and `bd stdlib` open no store,
+so they check read-only mode (`--readonly`, or `readonly: true`) themselves:
+the four writes are refused, and a call is sent only when bd knows it changes
+nothing (`wire.CallOnlyReads`: `sys/packages/stdlib/reflect`, or one of bd's
+v0 operations that this build's copy of the v0 document routes as a `GET`).
+
+## Known gaps
+
+- **`call` does not honor `idempotencyKey` yet.** Core's
+  `Request.idempotencyKey` collapses a retried call onto its first effect.
+  bd serve reads the key but does not deduplicate on it, so a repeated
+  mutating call with the same key runs again (a second `createIssue` without
+  an explicit id, a second `addComment`). bd's own client never resends a
+  call that may have run: it resends, with the same key, only a replayable
+  read whose first attempt stalled or was reset, and a call the service
+  refused for its credential, which never ran
+  (`TestBDPCallsThatMayHaveRunAreNeverResent`). Another client must not rely
+  on the key against bd serve.
+- **No CI lane runs the BDP column.** No CI workflow sets
+  `BEADS_TEST_PROTOCOL=bdp`, so the served tiers over BDP
+  (`//internal/httpclient:httpclient_served_test`,
+  `//backend/http:http_served_test` and the corpus's
+  `//backend/http/corpus:corpus_served_test`) and the front-door matrix's
+  bdp expectations (`backend/http/e2e_connect_front_door_test.go`) run only
+  when someone runs them, for example
+  `bazel test //internal/httpclient:httpclient_served_test --config=embedded --test_env=BEADS_TEST_PROTOCOL=bdp`.
+  A v0 change can break them while CI stays green; CI's BDP coverage is the
+  unit tests and `TestE2E_ConnectDetectsTheProtocol`.
+
 ## For every engineer
 
 Build and test as usual. You don't fetch, update or read the BDP spec.

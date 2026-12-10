@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // bd asbuilt: an experiment in building bd's command tree from a BDP
@@ -256,8 +257,12 @@ func buildBindingTree(b binding, members []reflectedMember, run asbuiltRunner) *
 	top := asbuiltGroup(b.Name, "")
 	top.Short = b.Short
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
+	// bd's own --readonly, like --json, reaches this tree unparsed (the
+	// binding command takes its arguments raw); caller.call enforces it.
+	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode: block write operations (for worker sandboxes)")
 	root.AddCommand(top)
 
+	seen := map[string]bool{}
 	for _, m := range members {
 		if m.PackageAuthority.ID != b.Authority {
 			continue
@@ -266,6 +271,14 @@ func buildBindingTree(b binding, members []reflectedMember, run asbuiltRunner) *
 		if err != nil {
 			continue
 		}
+		// A member reflected twice is one operation: mounting it again would
+		// define its flags a second time. A name holding a rune that acts on
+		// the terminal (ui.SanitizeForTerminal would change it) cannot be
+		// typed as a command, and help would print it: it is not mounted.
+		if seen[name] || ui.SanitizeForTerminal(name) != name {
+			continue
+		}
+		seen[name] = true
 		segs := strings.Split(name, "/")
 		node := top
 		for i, seg := range segs[:len(segs)-1] {
@@ -316,7 +329,7 @@ func asbuiltChild(parent *cobra.Command, seg, prefix string) *cobra.Command {
 }
 
 // asbuiltReservedFlags are flag names the tree itself defines.
-var asbuiltReservedFlags = map[string]bool{"help": true, "json": true}
+var asbuiltReservedFlags = map[string]bool{"help": true, "json": true, "readonly": true}
 
 // addAsbuiltLeaf makes op callable as parent's child named seg. If seg is
 // already a group (another operation's path runs through it), the group
@@ -343,14 +356,20 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 	var flags []flagValue
 	for _, p := range params {
-		if p.Name == "" {
+		// A parameter whose name holds a rune that acts on the terminal is
+		// not a flag anyone can type, and help would print it.
+		if p.Name == "" || ui.SanitizeForTerminal(p.Name) != p.Name {
 			continue
 		}
 		fv := flagValue{param: p, flag: p.Name, array: asbuiltTypeKind(p.Type) == "array"}
-		if asbuiltReservedFlags[fv.flag] || leaf.Flags().Lookup(fv.flag) != nil {
-			fv.flag = "arg-" + p.Name
+		// The reflection is the service's: a parameter whose name is taken
+		// (a reserved flag, a repeated name, or a name like arg-help beside
+		// help) is renamed until the name is free, since pflag panics on a
+		// flag defined twice.
+		for asbuiltReservedFlags[fv.flag] || leaf.Flags().Lookup(fv.flag) != nil {
+			fv.flag = "arg-" + fv.flag
 		}
-		usage := asbuiltTypeString(p.Type)
+		usage := ui.SanitizeForTerminal(asbuiltTypeString(p.Type))
 		if p.Required {
 			usage += ", required"
 		}
@@ -371,7 +390,9 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 	leaf.Use = strings.TrimSpace(seg + " " + strings.Join(names, " "))
 	leaf.Short = op
-	leaf.Long = asbuiltLeafHelp(op, rawBody, params)
+	// The help is the service's reflection (names, types, effect markers):
+	// nothing in it may act on the terminal.
+	leaf.Long = ui.SanitizeForTerminal(asbuiltLeafHelp(op, rawBody, params))
 	leaf.Args = cobra.MaximumNArgs(len(positional))
 	leaf.RunE = func(cmd *cobra.Command, args []string) error {
 		byName := make(map[string]string, len(args))

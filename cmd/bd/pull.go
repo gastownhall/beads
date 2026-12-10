@@ -16,6 +16,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // bd pull: BDP `pull` (core.lumen#pull) on a source channel of the connected
@@ -158,13 +159,17 @@ func printPullEvent(w io.Writer, mode string, data []byte) error {
 		}
 	case "text":
 		if line, ok := pullEventLine(data); ok {
-			_, err := fmt.Fprintln(w, line)
+			_, err := fmt.Fprintln(w, ui.SanitizeForTerminal(line))
 			return err
 		}
 	}
 	line := data
 	if json.Compact(&buf, data) == nil {
 		line = buf.Bytes()
+	} else {
+		// Not JSON, so not a value a program reads back: the service's
+		// bytes, with nothing left in them that acts on the terminal.
+		line = []byte(ui.SanitizeForTerminal(string(data)))
 	}
 	_, err := fmt.Fprintf(w, "%s\n", line)
 	return err

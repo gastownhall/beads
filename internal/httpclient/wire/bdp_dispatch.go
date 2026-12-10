@@ -87,6 +87,7 @@ func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	cr.IssueID, cr.DependsOnID, cr.Actor = r.IssueID, r.DependsOnID, r.Actor
 	cr.Idempotent = r.Replayable()
 	cr.Timeout = r.Timeout
+	cr.carriesV0 = true
 	u, err := c.resolve(cr.Path, nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", r.Op, err)

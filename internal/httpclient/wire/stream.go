@@ -216,7 +216,9 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	if bdp {
 		req.Header.Set("format", "sse")
 	}
-	if err := c.stampRequest(streamCtx, op, req); err != nil {
+	// A raw stream is BDP's own pull on a channel; the unwrapped one carries
+	// the v0 journal and is stamped as the v0 watch is.
+	if err := c.stampRequest(streamCtx, op, !bdp || !raw, req); err != nil {
 		cancel()
 		return nil, err
 	}

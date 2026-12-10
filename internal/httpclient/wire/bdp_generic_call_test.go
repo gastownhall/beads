@@ -22,7 +22,7 @@ func TestNormalizeCallOp(t *testing.T) {
 			t.Errorf("NormalizeCallOp(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "/", "a//b", "a/../b", "a/./b", "a/-/call", "a?x=1", "a#f"} {
+	for _, bad := range []string{"", "/", "a//b", "a/../b", "a/./b", "a/-/call", "a?x=1", "a#f", "sys/50%-done", "a%zz/b", "a/b%"} {
 		if got, err := NormalizeCallOp(bad); err == nil {
 			t.Errorf("NormalizeCallOp(%q) = %q, want a refusal", bad, got)
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // Exit codes of `bd call`, beyond 0 (success) and 1 (bd could not make the
@@ -185,7 +187,16 @@ func dialCaller() (*caller, error) {
 }
 
 // call sends one call and returns the answer, or reports why it could not.
+// In read-only mode (--readonly, or readonly: true in config) only a call bd
+// knows to change nothing is sent (wire.CallOnlyReads): bd call, bd bdp call
+// and the bd asbuilt and bd stdlib leaves all come here, and none of them
+// opens a store, so neither the read-only store policy nor CheckReadonly
+// would stop a write.
 func (c *caller) call(op string, args []wire.CallArgument) (*wire.CallResult, error) {
+	if readonlyMode && !wire.CallOnlyReads(op) {
+		return nil, HandleError("operation 'call %s' is not allowed in read-only mode: bd cannot tell that it only reads (read-only mode calls only %s and bd's own v0 reads, the GET operations under %s)",
+			op, reflectOp, wire.AsbuiltCallPrefix)
+	}
 	res, err := c.conn.Call(context.Background(), op, args)
 	if err != nil {
 		return nil, HandleError("%v", err)
@@ -295,7 +306,7 @@ func reportCallResult(op, serverURL string, res *wire.CallResult, mode string) e
 		return nil
 	case res.Outcome != nil:
 		if !jsonOutput {
-			fmt.Fprintf(os.Stderr, "Error: %s settled as %s%s\n", op, res.Kind, describeCallProblem(res))
+			fmt.Fprintf(os.Stderr, "Error: %s settled as %s%s\n", op, ui.SanitizeForTerminal(res.Kind), describeCallProblem(res))
 		}
 		return &exitError{Code: callExitFailed}
 	case res.NotOffered:
@@ -325,17 +336,18 @@ func printCallAnswer(mode string, v json.RawMessage) error {
 			Error   json.RawMessage `json:"error"`
 			Problem json.RawMessage `json:"problem"`
 		}
+		shown := v
 		if json.Unmarshal(v, &o) == nil {
 			switch {
 			case o.Kind == "success":
-				return bdpPrintValue(os.Stdout, o.Value)
+				shown = o.Value
 			case len(o.Problem) > 0:
-				return bdpPrintValue(os.Stdout, o.Problem)
+				shown = o.Problem
 			case len(o.Error) > 0:
-				return bdpPrintValue(os.Stdout, o.Error)
+				shown = o.Error
 			}
 		}
-		return bdpPrintValue(os.Stdout, v)
+		return bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintValue(w, shown) })
 	}
 	return bdpPrint(os.Stdout, mode, v, false)
 }
@@ -372,13 +384,15 @@ func describeCallProblem(res *wire.CallResult) string {
 	case len(o.Error) > 0:
 		return problemSummary(o.Error)
 	case o.Reason != "":
-		return ": " + o.Reason
+		return ": " + ui.SanitizeForTerminal(o.Reason)
 	}
 	return ""
 }
 
 // problemSummary is a Problem's code, title and detail on one line, each
-// when present and not a repeat of the one before, led by ": ".
+// when present and not a repeat of the one before, led by ": ". Every member
+// is the service's text, bound for stderr, so nothing in it that acts on the
+// terminal is kept (ui.SanitizeForTerminal).
 func problemSummary(raw json.RawMessage) string {
 	var p struct {
 		Code   string `json:"code"`
@@ -390,6 +404,7 @@ func problemSummary(raw json.RawMessage) string {
 	}
 	var parts []string
 	for _, s := range []string{p.Code, p.Title, p.Detail} {
+		s = ui.SanitizeForTerminal(s)
 		if s != "" && (len(parts) == 0 || parts[len(parts)-1] != s) {
 			parts = append(parts, s)
 		}

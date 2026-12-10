@@ -21,8 +21,9 @@ import (
 func IsPathID(selector string) bool { return strings.Contains(selector, "/") }
 
 // ParsePathID checks a path id and returns it unchanged. A leading or
-// trailing `/`, an empty segment, a `.` or `..` segment, and a bare `-`
-// segment (BDP's action fence) are selector errors, never repaired.
+// trailing `/`, an empty segment, a `.` or `..` segment, a bare `-` segment
+// (BDP's action fence) and a malformed percent-escape are selector errors,
+// never repaired.
 func ParsePathID(id string) (string, error) {
 	if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") {
 		return "", fmt.Errorf("path id %q has a leading or trailing \"/\"", id)
@@ -39,8 +40,24 @@ func ParsePathID(id string) (string, error) {
 		case "-":
 			return "", fmt.Errorf("path id %q has a bare \"-\" segment, which BDP reserves as its action fence", id)
 		}
+		if err := checkEscapes(seg); err != nil {
+			return "", fmt.Errorf("path id %q: %w", id, err)
+		}
 	}
 	return id, nil
+}
+
+// checkEscapes refuses a path segment holding a "%" that does not start a
+// percent-escape. A path id and an operation path are sent as written, and
+// core.lumen#PathString has a literal "%" spelled %25, so 50%-done is a
+// typo for 50%25-done, not a name: sent as given it would not even reach the
+// resource (url.URL.JoinPath drops a path that does not unescape and leaves
+// the scope's base, see Client.resolve).
+func checkEscapes(seg string) error {
+	if _, err := url.PathUnescape(seg); err != nil {
+		return fmt.Errorf("segment %q has a %q that does not start a percent-escape (write a literal %% as %%25)", seg, "%")
+	}
+	return nil
 }
 
 // GetResult is the service's answer to a BDP `get`: the representation on a

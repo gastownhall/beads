@@ -99,6 +99,9 @@ Examples:
   bd bdp create --type issue/task --id issues/demo/t-1 --properties '{"title":"Try BDP","priority":2}'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := bdpReadonlyRefusal("bdp create"); err != nil {
+			return err
+		}
 		f := &bdpCreateFlags
 		mode, err := bdpOutputMode(cmd)
 		if err != nil {
@@ -147,6 +150,9 @@ Examples:
   bd bdp put notes/hello --type note --properties '{"title":"Hi"}' --if-revision r3`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := bdpReadonlyRefusal("bdp put"); err != nil {
+			return err
+		}
 		f := &bdpPutFlags
 		mode, err := bdpOutputMode(cmd)
 		if err != nil {
@@ -206,6 +212,9 @@ Examples:
   bd bdp update notes/hello --patch '[{"op":"replace","path":"/type","value":"note/archived"}]'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := bdpReadonlyRefusal("bdp update"); err != nil {
+			return err
+		}
 		f := &bdpUpdateFlags
 		mode, err := bdpOutputMode(cmd)
 		if err != nil {
@@ -243,6 +252,9 @@ Examples:
   bd bdp delete notes/hello --force --if-revision r4`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := bdpReadonlyRefusal("bdp delete"); err != nil {
+			return err
+		}
 		f := &bdpDeleteFlags
 		mode, err := bdpOutputMode(cmd)
 		if err != nil {

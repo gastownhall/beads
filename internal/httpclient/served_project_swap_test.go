@@ -175,10 +175,9 @@ func TestServedReadsAndWritesRefuseAfterAPostHandshakeServerSwap(t *testing.T) {
 	// The swap. Nothing about the client or its cached handshake changes; only the
 	// server on the other end of the proxy does.
 	backend.Store(baseB)
-	if servedProtocol() == wire.ProtocolBDP {
-		t.Skip("KNOWN DIVERGENCE (gastownhall/bdp#683): over BDP a call's Reply carries no workspace identity, " +
-			"so the client can check its project pin only at the handshake, not on each answer; a post-handshake swap is not seen")
-	}
+	// Under BEADS_TEST_PROTOCOL=bdp this runs over bd serve's /v-bdp: each call
+	// of a v0 operation carries the Bd-Project-Id stamp as its v0 request does,
+	// and the v0 row the call runs refuses it there (wire.Client.stampRequest).
 
 	// The NEXT read refuses with the typed mismatch — not a silent page of B's rows.
 	if _, err := reader.List(ctx, issueops.ListRequest{}); !errors.Is(err, wire.ErrProjectMismatch) {

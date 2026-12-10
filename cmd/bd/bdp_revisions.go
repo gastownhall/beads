@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -109,7 +110,7 @@ Examples:
 			}
 		}
 		if mode == "text" {
-			err = bdpPrintResourceTable(os.Stdout, page, true)
+			err = bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintResourceTable(w, page, true) })
 		} else {
 			err = bdpPrint(os.Stdout, mode, page, true)
 		}
