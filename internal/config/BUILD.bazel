@@ -22,6 +22,7 @@ go_library(
         "//internal/atomicfile",
         "//internal/ceiling",
         "//internal/debug",
+        "//internal/execwin",
         "//internal/gitenv",
         "//internal/remedy",
         "@com_github_spf13_viper//:viper",

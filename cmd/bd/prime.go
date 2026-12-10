@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads"
 	internalbeads "github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/execwin"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/memoryops"
@@ -317,8 +318,12 @@ func primeWorkspaceDir() string {
 // NOTE: since GH#4927 every return path is infallible — the GetRepoContext()
 // failure falls back to a cwd probe instead of propagating — so this no
 // longer returns an error. If a future caller needs one, reintroduce it then.
+//
+// execwin.Hide: bd prime is the SessionStart hook command, which can run with
+// no console of its own, and on Windows a console child of a console-less
+// parent gets a new, visible console (#6076). See internal/execwin.
 func primeGitCmd(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := execwin.Hide(exec.CommandContext(ctx, "git", args...))
 	cmd.Dir = primeGitDir()
 	return cmd
 }
@@ -453,7 +458,9 @@ var primeHasGitRemote = func() bool {
 	if has, ok := git.HasRemoteInProcess(dir); ok {
 		return has
 	}
-	cmd := exec.CommandContext(context.Background(), "git", "remote")
+	// execwin.Hide: see primeGitCmd. This probe also runs from bd prime, and
+	// from any command through isBackupAutoEnabled.
+	cmd := execwin.Hide(exec.CommandContext(context.Background(), "git", "remote"))
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -478,7 +485,7 @@ func gitCWDHasRemote() bool {
 // (this is what gitCWDHasRemote uses); a non-empty dir lets tests probe an
 // explicit fixture repo without chdir-ing the whole process.
 func gitDirHasRemote(dir string) bool {
-	cmd := exec.Command("git", "remote")
+	cmd := execwin.Hide(exec.Command("git", "remote")) // as primeHasGitRemote's probe
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
