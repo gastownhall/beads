@@ -275,7 +275,7 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	// Fetch current state to check whether a status transition is actually needed.
 	current, err := t.client.GetIssue(ctx, externalID)
 	if err != nil {
-		return nil, err
+		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.PrimaryProjectKey())
 	}
 
 	desiredName, _ := mapper.StatusToTracker(issue.Status).(string)

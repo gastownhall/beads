@@ -2,6 +2,7 @@ package jira
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -119,5 +120,48 @@ func TestUpdateIssuePriorityRejectionNamesMapKey(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Errorf("requests after the rejected PUT = %v, want none", after)
+	}
+}
+
+// TestCreateIssuePriorityRejectionNamesMapKey: a configured mapping that the
+// project still rejects names the mapped value, its config key, and the
+// primary project.
+func TestCreateIssuePriorityRejectionNamesMapKey(t *testing.T) {
+	var sentPriority string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/issue" {
+			var payload struct {
+				Fields struct {
+					Priority map[string]string `json:"priority"`
+				} `json:"fields"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			sentPriority = payload.Fields.Priority["name"]
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(priorityRejectedBody))
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	tr := newTrackerWithServer(srv.URL, "3")
+	tr.projectKeys = []string{"QAA"}
+	tr.priorityMap = map[string]string{"2": "P3 - Major"}
+	_, err := tr.CreateIssue(context.Background(), &types.Issue{Title: "t", Priority: 2, Status: types.StatusOpen})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if sentPriority != "P3 - Major" {
+		t.Errorf("sent priority = %q, want %q", sentPriority, "P3 - Major")
+	}
+	for _, want := range []string{`"P3 - Major"`, "bd priority 2", "from jira.priority_map.2", "project QAA", "jira API returned 400"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "is not set") {
+		t.Errorf("error %q claims the map key is unset", err.Error())
 	}
 }
