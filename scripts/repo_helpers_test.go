@@ -186,4 +186,4 @@ func exits(body *ast.BlockStmt) bool {
 	return false
 }
 
-const doltSQLServerImage = "dolthub/dolt-sql-server:2.6.0"
+const doltSQLServerImage = "dolthub/dolt-sql-server:2.8.0"

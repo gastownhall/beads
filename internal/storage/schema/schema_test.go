@@ -1269,43 +1269,125 @@ func TestEnsureDependenciesIDColumnBackfillsMissingIDsDeterministically(t *testi
 }
 
 func TestEnsureDependenciesIDColumnDropsExistingPrimaryKeyBeforeAddingID(t *testing.T) {
-	failOnSwallowedAdvisory(t)
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock.New: %v", err)
-	}
-	defer db.Close()
-
 	// The #4690 drifted shape can leave dependencies keyed some other way
 	// (e.g. a composite content-derived key predating the id column). A
 	// table carries only one PRIMARY KEY, so the existing one must be
 	// dropped before id can become it; the uk_dep_* natural-identity unique
 	// keys (0043) enforce the real uniqueness regardless.
-	columnQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS.*TABLE_NAME = \? AND COLUMN_NAME = \?`
-	mock.ExpectQuery(columnQuery).WithArgs("dependencies", "id").
-		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
-	mock.ExpectQuery(`(?s)SELECT issue_id, depends_on_issue_id, depends_on_wisp_id, depends_on_external\s+FROM dependencies\s+WHERE id IS NULL`).
-		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "depends_on_issue_id", "depends_on_wisp_id", "depends_on_external"}))
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM dependencies WHERE id IS NULL`).
-		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
-	keyColumnQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.KEY_COLUMN_USAGE.*TABLE_NAME = \? AND COLUMN_NAME = \? AND CONSTRAINT_NAME = 'PRIMARY'`
-	mock.ExpectQuery(keyColumnQuery).WithArgs("dependencies", "id").
-		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
-	mock.ExpectExec(`ALTER TABLE dependencies MODIFY COLUMN id CHAR\(36\) NOT NULL`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	tableConstraintQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLE_CONSTRAINTS.*TABLE_NAME = \? AND CONSTRAINT_TYPE = 'PRIMARY KEY'`
-	mock.ExpectQuery(tableConstraintQuery).WithArgs("dependencies").
-		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
-	mock.ExpectExec(`ALTER TABLE dependencies DROP PRIMARY KEY`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`ALTER TABLE dependencies ADD PRIMARY KEY \(id\)`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-
-	if err := ensureDependenciesIDColumn(context.Background(), db); err != nil {
-		t.Fatalf("ensureDependenciesIDColumn: %v", err)
+	//
+	// The foreign keys present come off first and go back last, in the same
+	// statement (replaceDependenciesPrimaryKeyWithID): Dolt refuses DROP
+	// PRIMARY KEY while a key 0043 re-added with FOREIGN_KEY_CHECKS off is
+	// declared, and one statement leaves no state in which a kill has lost a
+	// key. A key the table does not declare is neither dropped nor added.
+	//
+	// The re-add checks every row, so before it the rows each present key
+	// refuses are deleted, and each delete that removed rows is logged. A key
+	// the table does not declare deletes nothing.
+	const (
+		dropIssue    = "DROP FOREIGN KEY fk_dep_issue, "
+		dropTarget   = "DROP FOREIGN KEY fk_dep_issue_target, "
+		swapKey      = "DROP PRIMARY KEY, ADD PRIMARY KEY (id)"
+		addIssue     = ", ADD CONSTRAINT fk_dep_issue FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE"
+		addTarget    = ", ADD CONSTRAINT fk_dep_issue_target FOREIGN KEY (depends_on_issue_id) REFERENCES issues(id) ON DELETE CASCADE ON UPDATE CASCADE"
+		alterPrefix  = "ALTER TABLE dependencies "
+		deleteIssue  = "DELETE FROM dependencies WHERE issue_id NOT IN (SELECT id FROM issues)"
+		deleteTarget = "DELETE FROM dependencies WHERE depends_on_issue_id IS NOT NULL AND depends_on_issue_id NOT IN (SELECT id FROM issues)"
+		noticeIssue  = "schema: migration 0053: deleted 2 dependencies row(s) whose issue_id names an issue that does not exist, which fk_dep_issue refuses (its ON DELETE CASCADE deletes them with the issue)\n"
+		noticeTarget = "schema: migration 0053: deleted 1 dependencies row(s) whose depends_on_issue_id names an issue that does not exist, which fk_dep_issue_target refuses (its ON DELETE CASCADE deletes them with the issue)\n"
+	)
+	type deletion struct {
+		sql     string
+		deleted int64
 	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet sql expectations: %v", err)
+	for _, tc := range []struct {
+		name                string
+		hasIssue, hasTarget bool
+		deletes             []deletion
+		wantSQL             string
+		wantLog             string
+	}{
+		{
+			name: "both foreign keys", hasIssue: true, hasTarget: true,
+			deletes: []deletion{{deleteIssue, 2}, {deleteTarget, 1}},
+			wantSQL: alterPrefix + dropIssue + dropTarget + swapKey + addIssue + addTarget,
+			wantLog: noticeIssue + noticeTarget,
+		},
+		{
+			name: "fk_dep_issue only", hasIssue: true,
+			deletes: []deletion{{deleteIssue, 2}},
+			wantSQL: alterPrefix + dropIssue + swapKey + addIssue,
+			wantLog: noticeIssue,
+		},
+		{
+			name: "fk_dep_issue_target only", hasTarget: true,
+			deletes: []deletion{{deleteTarget, 1}},
+			wantSQL: alterPrefix + dropTarget + swapKey + addTarget,
+			wantLog: noticeTarget,
+		},
+		{
+			name: "both foreign keys and nothing to delete", hasIssue: true, hasTarget: true,
+			deletes: []deletion{{deleteIssue, 0}, {deleteTarget, 0}},
+			wantSQL: alterPrefix + dropIssue + dropTarget + swapKey + addIssue + addTarget,
+		},
+		{
+			name:    "no foreign keys",
+			wantSQL: alterPrefix + swapKey,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failOnSwallowedAdvisory(t)
+			logged := captureLog(t)
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New: %v", err)
+			}
+			defer db.Close()
+
+			columnQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS.*TABLE_NAME = \? AND COLUMN_NAME = \?`
+			mock.ExpectQuery(columnQuery).WithArgs("dependencies", "id").
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
+			mock.ExpectQuery(`(?s)SELECT issue_id, depends_on_issue_id, depends_on_wisp_id, depends_on_external\s+FROM dependencies\s+WHERE id IS NULL`).
+				WillReturnRows(sqlmock.NewRows([]string{"issue_id", "depends_on_issue_id", "depends_on_wisp_id", "depends_on_external"}))
+			mock.ExpectQuery(`SELECT COUNT\(\*\) FROM dependencies WHERE id IS NULL`).
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
+			keyColumnQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.KEY_COLUMN_USAGE.*TABLE_NAME = \? AND COLUMN_NAME = \? AND CONSTRAINT_NAME = 'PRIMARY'`
+			mock.ExpectQuery(keyColumnQuery).WithArgs("dependencies", "id").
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
+			mock.ExpectExec(`ALTER TABLE dependencies MODIFY COLUMN id CHAR\(36\) NOT NULL`).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			tableConstraintQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLE_CONSTRAINTS.*TABLE_NAME = \? AND CONSTRAINT_TYPE = 'PRIMARY KEY'`
+			mock.ExpectQuery(tableConstraintQuery).WithArgs("dependencies").
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
+			namedConstraintQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLE_CONSTRAINTS.*TABLE_NAME = \? AND CONSTRAINT_NAME = \?`
+			for _, fk := range []struct {
+				name    string
+				present bool
+			}{{"fk_dep_issue", tc.hasIssue}, {"fk_dep_issue_target", tc.hasTarget}} {
+				count := 0
+				if fk.present {
+					count = 1
+				}
+				mock.ExpectQuery(namedConstraintQuery).WithArgs("dependencies", fk.name).
+					WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(count))
+			}
+			for _, d := range tc.deletes {
+				mock.ExpectExec("^" + regexp.QuoteMeta(d.sql) + "$").
+					WillReturnResult(sqlmock.NewResult(0, d.deleted))
+			}
+			mock.ExpectExec("^" + regexp.QuoteMeta(tc.wantSQL) + "$").
+				WillReturnResult(sqlmock.NewResult(0, 0))
+
+			if err := ensureDependenciesIDColumn(context.Background(), db); err != nil {
+				t.Fatalf("ensureDependenciesIDColumn: %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet sql expectations: %v", err)
+			}
+			if got := logged.String(); got != tc.wantLog {
+				t.Fatalf("logged %q, want %q", got, tc.wantLog)
+			}
+		})
 	}
 }
 
@@ -1669,9 +1751,25 @@ WHERE issue_id = %s
 			SELECT COUNT(*) AS c FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
 			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dependencies' AND CONSTRAINT_TYPE = 'PRIMARY KEY'`)[0]["c"] != "0"
 		if hasAnyPK {
-			b.WriteString("ALTER TABLE dependencies DROP PRIMARY KEY;\n")
+			// replaceDependenciesPrimaryKeyWithID's statements, for the
+			// foreign keys the table declares: delete the rows each refuses,
+			// then swap the key around them.
+			var present []dependenciesForeignKey
+			for _, fk := range dependenciesForeignKeys {
+				if queryDoltCSV(t, dir, fmt.Sprintf(`
+					SELECT COUNT(*) AS c FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+					WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dependencies' AND CONSTRAINT_NAME = %s`,
+					doltSQLString(fk.name)))[0]["c"] != "0" {
+					present = append(present, fk)
+				}
+			}
+			for _, fk := range present {
+				b.WriteString(fk.rejected + ";\n")
+			}
+			b.WriteString(dependenciesRekeySQL(present) + ";\n")
+		} else {
+			b.WriteString("ALTER TABLE dependencies ADD PRIMARY KEY (id);\n")
 		}
-		b.WriteString("ALTER TABLE dependencies ADD PRIMARY KEY (id);\n")
 	}
 	return b.String()
 }

@@ -10,7 +10,7 @@ MODULE.bazel declares one repository per platform (dolt_<os>_<arch>); only the
 one selected by //tools/bazel:dolt for the execution platform is fetched.
 """
 
-DOLT_VERSION = "2.6.0"
+DOLT_VERSION = "2.8.0"
 
 # sha256 of the upstream release tarballs dolt-<os>-<arch>.tar.gz, keyed by
 # version so that bumping DOLT_VERSION without adding its digests fails instead
@@ -18,11 +18,11 @@ DOLT_VERSION = "2.6.0"
 # sha256 alone). They match the asset digests GitHub reports for the release
 # (`gh api repos/dolthub/dolt/releases/tags/v<version>`).
 DOLT_SHA256 = {
-    "2.6.0": {
-        "darwin-amd64": "f20ed1ec96d06d627f601176e80cf630140a063ede0ebf125c28cf0ed4e789a2",
-        "darwin-arm64": "018d14904b5a644b3fa88ca2c6b5b940756cace592c69b05a8587a94587e17dd",
-        "linux-amd64": "a8d4c2e2e94b85fd3592cb80748044f846ccfd03d25a536ed1f754baf7da6401",
-        "linux-arm64": "6ca5cba6af38e6b52acd66fa23471e392f054f6bd15c0004498c491b9ba6ecde",
+    "2.8.0": {
+        "darwin-amd64": "101748ea3fe8197f92fa3e9cc9cf9810d78c1ebb24ab423b4b017cdc4f05163c",
+        "darwin-arm64": "e85f2a2015deb49c20150dc0ecbcafe337b0281c400dc4b17262088c61dfdfe1",
+        "linux-amd64": "7114cbaca2e6cfbb55125e02107063848efd126e4ce680fdbd5313171290215f",
+        "linux-arm64": "d9c5e05565516cf0ba6d7189d7808b9cb390390ae78d4b9519a692dcf8d042fb",
     },
     # The migration corpus's external Dolt runtime (DOLT_TEST_RUNTIME_VERSION
     # and _SHA256 in scripts/migration-test/lib/versions.sh), linux/amd64

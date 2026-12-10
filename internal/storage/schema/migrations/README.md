@@ -61,6 +61,28 @@ Drop the foreign keys before `DROP PRIMARY KEY` and re-add them last. On the
 legacy `wisp_dependencies` shape the primary key is the only `issue_id`-leading
 index, so `fk_wisp_dep_issue` alone blocks the rebuild.
 
+Another index that leads with the same column does not help when the foreign key
+was added while `FOREIGN_KEY_CHECKS` was 0. Dolt records no backing index for
+such a key until a statement that has to check it runs, and until then it
+refuses `DROP PRIMARY KEY` on the key's table whatever else is indexed. On the
+2.6.0 engine any `UPDATE` of the parent or the child table recorded it as a side
+effect. On 2.8.0 (go-mysql-server #4151) only these statements do: an `INSERT`,
+`REPLACE` or upsert into the child table, an `UPDATE` of the child that changes
+a column the key names, and a `DELETE`, an upsert or a key rename on the parent.
+The plain `UPDATE`s of `issues` behind `bd update`, `bd close` and `bd claim` no
+longer record it, and the plain insert behind `bd create` never did. So
+`fk_dep_issue` and `fk_dep_issue_target` stay as 0043 left them until one of
+those statements runs, for example when the store gains a dependency or deletes
+or renames an issue. The pre-0053 repair's primary-key swap
+(`replaceDependenciesPrimaryKeyWithID`) can meet them that way, which is why it
+drops and re-adds them in the same `ALTER TABLE`.
+
+Re-add a dropped foreign key with `FOREIGN_KEY_CHECKS` on, so that it ends up
+recorded, and delete the rows it refuses first: a checked re-add fails the whole
+statement over one of them. A key re-added with checks off stays unrecorded and
+blocks the next `DROP PRIMARY KEY` again. The pre-0058 repair and the pre-0053
+primary-key swap both delete first.
+
 **Updating a base column rewrites a stored generated column, and therefore any
 key over it.** Nulling one target column to satisfy a "exactly one target" check
 recomputes a `COALESCE` generated column, which can land the row on another
