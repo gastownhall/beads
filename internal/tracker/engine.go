@@ -280,6 +280,15 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		if err := e.Store.SetLocalMetadata(ctx, key, lastSync); err != nil {
 			e.warn("Failed to update last_sync: %v", err)
 		}
+		// Only a pull that fetched everything may move the cursor the next
+		// bulk pull fetches from: a selective, state-filtered or push-only
+		// sync never fetched the remote changes in between (#8699).
+		if fullPull(opts) {
+			key := e.Tracker.ConfigPrefix() + ".last_full_pull"
+			if err := e.Store.SetLocalMetadata(ctx, key, lastSync); err != nil {
+				e.warn("Failed to update last_full_pull: %v", err)
+			}
+		}
 		result.LastSync = lastSync
 	}
 
@@ -287,6 +296,15 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 	// warnings join them rather than replacing them.
 	result.Warnings = append(result.Warnings, e.warnings...)
 	return result, nil
+}
+
+// fullPull reports whether a sync with opts runs an unfiltered bulk pull:
+// one that fetches every remote change since the incremental cursor, so it
+// may move <tracker>.last_full_pull. Only IssueIDs and State narrow the
+// engine's fetch; the CLI defaults --state to "all". The push-side filters
+// (TypeFilter, Exclude*, ParentID, CreateOnly, DependencySources) do not.
+func fullPull(opts SyncOptions) bool {
+	return opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all")
 }
 
 // DetectConflicts identifies issues that were modified both locally and externally
