@@ -284,11 +284,11 @@ func TestEmbeddedMaxRowsGraph(t *testing.T) {
 		}
 	})
 
-	// be-x42v.4 follow-up (review SHOULD-FIX 7): `bd graph <issue>` without
-	// --all never resolved the cap at all before the fix — loadGraphSubgraph
-	// is a BFS over per-ID GetDependents/GetDependencies lookups with no
-	// IssueFilter to thread MaxRows through, so this checks the final
-	// connected-component node count post-hoc, mirroring dep tree.
+	// GH#8718: `bd graph <issue>` threads the resolved cap into the BFS —
+	// loadGraphSubgraph counts nodes as it appends them and stops at the
+	// first node over the cap, before any dependency record is read. The
+	// error reports where the walk stopped (Found = cap+1), not the
+	// component's true size (the pre-GH#8718 post-hoc check printed that).
 	t.Run("GraphSingleIssueMaxRows_NodeCount_Exits2", func(t *testing.T) {
 		dir, _, _ := bdInit(t, bd, "--prefix", "mrgs")
 		root := bdCreate(t, bd, dir, "Graph root", "--type", "task")
@@ -297,13 +297,17 @@ func TestEmbeddedMaxRowsGraph(t *testing.T) {
 			bdDepAdd(t, bd, dir, root.ID, child.ID)
 		}
 
-		// Connected component of size 6 (root + 5), cap of 2 → exit 2.
+		// Connected component of size 6 (root + 5), cap of 2 → exit 2 with
+		// the walk stopped at node 3 (base walked all 6 before rejecting).
 		out, code := bdRunRaw(t, bd, dir, nil, "graph", root.ID, "--max-rows", "2")
 		if code != 2 {
 			t.Fatalf("expected exit 2 (subgraph size > cap), got %d\n%s", code, out)
 		}
 		if !strings.Contains(out, "too many rows") {
 			t.Errorf("stderr missing 'too many rows':\n%s", out)
+		}
+		if !strings.Contains(out, "3 found") {
+			t.Errorf("stderr missing walk-stop count '3 found' (cap+1, not the component's 6):\n%s", out)
 		}
 		if !strings.Contains(out, "--max-rows=2") {
 			t.Errorf("stderr missing source --max-rows=2:\n%s", out)
