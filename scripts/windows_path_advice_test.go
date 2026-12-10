@@ -88,3 +88,49 @@ func TestInstallPS1AppendsToRawUserPathAndBroadcasts(t *testing.T) {
 		t.Error("Ensure-DirOnPath must append the directory to the session PATH")
 	}
 }
+
+// TestInstallPS1MatchesPathEntriesTheWayWindowsReadsThem pins AC-2: a
+// directory already on the raw user PATH or the machine PATH — in another
+// case, with a trailing '\', in surrounding quotes, with '/' separators, or
+// spelled with %VAR% — counts as present, so nothing is written, nothing is
+// broadcast, and the session PATH gains the directory only if it lacks it.
+func TestInstallPS1MatchesPathEntriesTheWayWindowsReadsThem(t *testing.T) {
+	script := readWindowsPathAdviceFile(t, "install.ps1")
+
+	for _, fn := range []string{"ConvertTo-PathListKey", "Get-RawUserPath"} {
+		if powershellFunctionBody(script, fn) == "" {
+			t.Errorf("install.ps1 defines no %s function", fn)
+		}
+	}
+
+	key := powershellFunctionBody(script, "ConvertTo-PathListKey")
+	for _, want := range []string{
+		"ExpandEnvironmentVariables",
+		`.Replace('/', '\')`,
+		`StartsWith('"')`,
+	} {
+		if !strings.Contains(key, want) {
+			t.Errorf("ConvertTo-PathListKey lost %q: entries must be compared the way Windows reads them", want)
+		}
+	}
+	contains := powershellFunctionBody(script, "Test-PathListContainsDir")
+	if !strings.Contains(contains, "ConvertTo-PathListKey") || !strings.Contains(contains, "OrdinalIgnoreCase") {
+		t.Error("Test-PathListContainsDir must compare normalized entries case-insensitively")
+	}
+
+	raw := powershellFunctionBody(script, "Get-RawUserPath")
+	if !strings.Contains(raw, "DoNotExpandEnvironmentNames") {
+		t.Error("Get-RawUserPath must read the value without expanding %VAR% references")
+	}
+
+	ensure := powershellFunctionBody(script, "Ensure-DirOnPath")
+	for _, want := range []string{
+		"Get-RawUserPath -SubKey $SubKey",
+		`GetEnvironmentVariable("Path", "Machine")`,
+		"if (-not $persisted)",
+	} {
+		if !strings.Contains(ensure, want) {
+			t.Errorf("Ensure-DirOnPath lost %q: persisted means the raw user PATH or the machine PATH", want)
+		}
+	}
+}
