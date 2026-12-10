@@ -124,6 +124,10 @@ type fakeDependencyUseCase struct {
 	isBlocked map[string]bool
 }
 
+// ReadsStoredBlockedColumn marks the fake as the base use case, as
+// domain's own implementation is: its isBlocked is the stored column.
+func (*fakeDependencyUseCase) ReadsStoredBlockedColumn() {}
+
 func (u *fakeDependencyUseCase) GetBlockingInfo(context.Context, []string) (domain.BlockingInfo, error) {
 	return domain.BlockingInfo{}, nil
 }
@@ -236,6 +240,55 @@ func TestWrapUOWProviderBlockedFlagAgreesWithReadyWork(t *testing.T) {
 	}
 	if got, want := blockedFlags(result), map[string]string{blocked.ID: "true", free.ID: "false", ghost: "absent"}; !maps.Equal(got, want) {
 		t.Errorf("AnnotateBlocking is_blocked = %v, want %v", got, want)
+	}
+}
+
+// TestWrapUOWProviderBlockedColumnPeelsThePolicy: bd serve's unit-of-work
+// arm answers dependencies.blocking.isBlockedColumn by reading the flag from
+// BENEATH the policy's DependencyUseCase (uow.StoredColumnDependencyUseCase), so a
+// row whose only blocker is an unsatisfied external ref reads the stored
+// column's false there, while the policy flag reads true.
+func TestWrapUOWProviderBlockedColumnPeelsThePolicy(t *testing.T) {
+	blocked, free := issue("be-blocked"), issue("be-free")
+	const ghost = "be-ghost"
+	inner := &fakeUOW{
+		issues: &fakeIssueUseCase{ready: []*types.Issue{blocked, free}},
+		deps: &fakeDependencyUseCase{
+			external: map[string][]*types.Dependency{
+				blocked.ID: {externalDep(blocked.ID, "external:remote:payments", types.DepBlocks)},
+			},
+			isBlocked: map[string]bool{blocked.ID: false, free.ID: false},
+		},
+	}
+	provider := WrapUOWProvider(&fakeUOWProvider{uw: inner}, func(ProjectName) (string, bool) {
+		return "", false
+	}, nil)
+	uw, err := provider.NewUOW(t.Context())
+	if err != nil {
+		t.Fatalf("NewUOW: %v", err)
+	}
+	if base, err := uow.StoredColumnDependencyUseCase(uw.DependencyUseCase()); err != nil || base != inner.deps {
+		t.Fatalf("StoredColumnDependencyUseCase = %T, %v; want the provider's own use case", base, err)
+	}
+
+	annotator, err := provider.(uow.BlockingAnnotatorSource).BlockingAnnotator()
+	if err != nil {
+		t.Fatalf("BlockingAnnotator: %v", err)
+	}
+	asked := []string{blocked.ID, free.ID, ghost}
+	policy, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: asked, IncludeIsBlocked: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking: %v", err)
+	}
+	if got, want := blockedFlags(policy), map[string]string{blocked.ID: "true", free.ID: "false", ghost: "absent"}; !maps.Equal(got, want) {
+		t.Errorf("policy is_blocked = %v, want %v", got, want)
+	}
+	column, err := annotator.AnnotateBlocking(t.Context(), publicops.BlockingRequest{IDs: asked, IncludeIsBlocked: true, IsBlockedColumn: true})
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	if got, want := blockedFlags(column), map[string]string{blocked.ID: "false", free.ID: "false", ghost: "absent"}; !maps.Equal(got, want) {
+		t.Errorf("column is_blocked = %v, want %v", got, want)
 	}
 }
 

@@ -19,13 +19,37 @@ const deleteBatchSize = 50
 // discovered during recursive dependent traversal.
 const maxRecursiveResults = 10000
 
+// DeleteIssueResult holds the result of a DeleteIssueInTxWithResult call.
+type DeleteIssueResult struct {
+	// IssueRowsChanged reports whether this delete changed a durable issues
+	// row: the deleted row itself, or a dependent whose is_blocked the delete
+	// recomputed. A wisp delete changes one only through the recompute.
+	IssueRowsChanged bool
+	// ChangedTables names the counter tables the delete wrote to keep the
+	// removed row's child suffix reserved under its surviving parent
+	// (GH#4750). A wisp child of a durable parent writes child_counters, which
+	// a wisp delete's own staging set does not name.
+	ChangedTables map[string]bool
+}
+
 // DeleteIssueInTx removes one row and everything that hangs off it, journaling
-// the delete and its edge removals to actor. Callers with a request behind them
-// pass its actor; the actorless system surfaces (storage.DeleteIssue,
-// Tx.DeleteIssue) pass "" — see the 0066 contract in journal.go.
+// the delete, its edge removals and the derived is_blocked updates of the
+// dependents it unblocks to actor. Callers with a request behind them pass its
+// actor; the actorless storage surfaces (storage.DeleteIssue, Tx.DeleteIssue)
+// pass NoRequestActor — see the 0066 contract in journal.go — and are listed
+// in derivedActorSystemCallers (journal_completeness_test.go).
+func DeleteIssueInTx(ctx context.Context, tx *sql.Tx, id string, actor string) error {
+	_, err := DeleteIssueInTxWithResult(ctx, tx, id, actor)
+	return err
+}
+
+// DeleteIssueInTxWithResult is DeleteIssueInTx reporting whether the delete
+// changed a durable issues row, so a caller that stages tables for a Dolt
+// commit can stage `issues` when deleting a wisp unblocked a durable dependent
+// (GH#6647).
 //
 //nolint:gosec // G201: table names come from WispTableRouting (hardcoded constants)
-func DeleteIssueInTx(ctx context.Context, tx *sql.Tx, id string, actor string) error {
+func DeleteIssueInTxWithResult(ctx context.Context, tx *sql.Tx, id string, actor string) (DeleteIssueResult, error) {
 	isWisp := IsActiveWispInTx(ctx, tx, id)
 
 	var deletedIssues, deletedWisps []string
@@ -36,24 +60,31 @@ func DeleteIssueInTx(ctx context.Context, tx *sql.Tx, id string, actor string) e
 	}
 	affectedIssues, affectedWisps, aerr := AffectedByDeletionInTx(ctx, tx, deletedIssues, deletedWisps)
 	if aerr != nil {
-		return fmt.Errorf("affected by delete for %s: %w", id, aerr)
+		return DeleteIssueResult{}, fmt.Errorf("affected by delete for %s: %w", id, aerr)
 	}
 
 	// Edges are journaled before the rows go, while their source snapshots can
 	// still be read.
 	if err := RecordDependencyRemovalsForIssuesInTx(ctx, tx, []string{id}, actor); err != nil {
-		return fmt.Errorf("journal dependency removals for %s: %w", id, err)
+		return DeleteIssueResult{}, fmt.Errorf("journal dependency removals for %s: %w", id, err)
+	}
+	// GH#4750: the removed row's suffix stays used under its parent, so the
+	// next generated child never re-mints it.
+	changedTables, err := ReserveChildSuffixesInTx(ctx, tx, []string{id}, map[string]bool{id: true})
+	if err != nil {
+		return DeleteIssueResult{}, fmt.Errorf("delete %s: reserve child suffix: %w", id, err)
 	}
 	if err := deleteIssueRowInTx(ctx, tx, id, isWisp, actor); err != nil {
-		return err
+		return DeleteIssueResult{}, err
 	}
 
-	if err := RecomputeIsBlockedInTx(ctx, tx, affectedIssues, affectedWisps); err != nil {
-		return fmt.Errorf("recompute is_blocked after delete for %s: %w", id, err)
+	recompute, err := RecomputeIsBlockedInTxWithResult(ctx, tx, affectedIssues, affectedWisps, actor)
+	if err != nil {
+		return DeleteIssueResult{}, fmt.Errorf("recompute is_blocked after delete for %s: %w", id, err)
 	}
-	NoteDeleteBlockedRecheck(tx, []string{id}, "", affectedIssues, affectedWisps)
+	NoteDeleteBlockedRecheck(tx, []string{id}, "", actor, affectedIssues, affectedWisps)
 
-	return nil
+	return DeleteIssueResult{IssueRowsChanged: !isWisp || recompute.IssueRowsChanged, ChangedTables: changedTables}, nil
 }
 
 //nolint:gosec // G201: table names come from WispTableRouting (hardcoded constants)
@@ -82,7 +113,10 @@ func deleteIssueRowInTx(ctx context.Context, tx *sql.Tx, id string, isWisp bool,
 		return err
 	}
 	if isWisp {
-		if err := DeleteWispFromDependenciesInTx(ctx, tx, id); err != nil {
+		// The callers that stage tables stage dependencies for any wisp
+		// delete (DeleteCascadeTables, the deleter's swept tables), so
+		// whether a durable edge went is not needed here.
+		if _, err := DeleteWispFromDependenciesInTx(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := DeleteWispAuxRowsInTx(ctx, tx, []string{id}); err != nil {
@@ -369,6 +403,13 @@ func DeleteResolvedSetInTx(ctx context.Context, tx *sql.Tx, set DeletionSet, dry
 	if err != nil {
 		return nil, err
 	}
+	// GH#4750: every removed row's suffix stays used under its surviving
+	// parent; a parent removed in the same set keeps no counter to raise.
+	// Callers stage child_counters with the delete (the server bulk delete's
+	// table list, the sweepers' swept tables).
+	if _, err := ReserveChildSuffixesInTx(ctx, tx, set.All, deletedSet); err != nil {
+		return nil, fmt.Errorf("batch delete: reserve child suffixes: %w", err)
+	}
 	// Edges are journaled before the rows go, while their source snapshots can
 	// still be read.
 	if err := RecordDependencyRemovalsForIssuesInTx(ctx, tx, set.All, actor); err != nil {
@@ -417,10 +458,10 @@ func DeleteResolvedSetInTx(ctx context.Context, tx *sql.Tx, set DeletionSet, dry
 		}
 	}
 
-	if err := RecomputeIsBlockedInTx(ctx, tx, affectedIssues, affectedWisps); err != nil {
+	if err := RecomputeIsBlockedInTx(ctx, tx, affectedIssues, affectedWisps, actor); err != nil {
 		return nil, fmt.Errorf("recompute is_blocked after batch delete: %w", err)
 	}
-	NoteDeleteBlockedRecheck(tx, set.All, "", affectedIssues, affectedWisps)
+	NoteDeleteBlockedRecheck(tx, set.All, "", actor, affectedIssues, affectedWisps)
 
 	return result, nil
 }

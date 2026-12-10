@@ -13,9 +13,9 @@ import (
 )
 
 // TestMergeSettleDrainsCallResultSets pins every CALL DOLT_* the merge-settle
-// machinery issues, including the StageAndCommit pair a conflicted
-// MergeWithStrategy commits through, to schema.DrainCall (QueryContext plus a
-// drain of every result set) instead of plain ExecContext (GH#5556). Callers
+// machinery issues, including concludeMerge's stage and commit (GH#7811) and
+// the StageAndCommit pair, to schema.DrainCall (QueryContext plus a drain of
+// every result set) instead of plain ExecContext (GH#5556). Callers
 // pin the session (a *sql.Tx in server mode, a *sql.Conn returned to the pool
 // afterwards by MergeWithStrategy), so a CALL that fails before
 // go-sql-driver/mysql's own handleOk.discardResults() leaves its result sets
@@ -26,8 +26,8 @@ import (
 // mode a CALL reverted to ExecContext fails with "call to ExecQuery ... was not
 // expected". The recordingConn wrapper also catches reverts on paths that
 // swallow the CALL's error (abortMerge, the "up to date" merge swallow,
-// StageAndCommit's "nothing to commit"): every subtest asserts no CALL reached
-// ExecContext.
+// StageAndCommit's and concludeMerge's "nothing to commit"): every subtest
+// asserts no CALL reached ExecContext.
 func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 	t.Run("merge_and_settle_metadata", func(t *testing.T) {
 		rec, mock := newDrainMock(t)
@@ -38,7 +38,8 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 		expectDrainedCall(mock, "CALL DOLT_CONFLICTS_RESOLVE('--theirs', 'metadata')")
 		expectDrainedCall(mock, "CALL DOLT_ADD('metadata')")
 		expectNoViolations(mock)
-		expectDrainedCall(mock, autoResolveCommitCall)
+		expectMergeResult(mock, "labels")
+		expectDrainedCall(mock, "CALL DOLT_COMMIT('-m', ?)", autoResolveCommitMsg)
 
 		if err := MergeAndSettleWithStrategy(context.Background(), rec, "origin/main", ""); err != nil {
 			t.Fatalf("MergeAndSettleWithStrategy: %v", err)
@@ -48,10 +49,12 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 
 	t.Run("merge_with_strategy_clean", func(t *testing.T) {
 		rec, mock := newDrainMock(t)
+		expectNoOpenMerge(mock)
 		expectWorkingSetClean(mock)
 		expectConflictFlags(mock)
 		expectDrainedCall(mock, "CALL DOLT_MERGE('--author', ?, ?)", testAuthor, "feature")
 		expectConflicts(mock)
+		expectNoViolations(mock)
 
 		conflicts, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
 		if err != nil || conflicts != nil {
@@ -60,12 +63,141 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 		rec.assertDrained(t, mock)
 	})
 
+	// bd-sesknw: a strategy merge whose only artifact is an FK cascade
+	// violation is repaired and concluded with the caller's author.
+	t.Run("merge_with_strategy_fk_repair_only", func(t *testing.T) {
+		rec, mock := newDrainMock(t)
+		expectNoOpenMerge(mock)
+		expectWorkingSetClean(mock)
+		expectConflictFlags(mock)
+		expectDrainedCall(mock, "CALL DOLT_MERGE('--author', ?, ?)", testAuthor, "feature")
+		expectConflicts(mock)
+		expectViolations(mock, "labels")
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT violation_type, violation_info FROM dolt_constraint_violations_labels")).
+			WillReturnRows(sqlmock.NewRows([]string{"violation_type", "violation_info"}).
+				AddRow("foreign key", `{"ReferencedTable":"issues"}`))
+		mock.ExpectExec(regexp.QuoteMeta(fkCascadeRepairDeletes["labels"])).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM dolt_constraint_violations_labels")).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		expectDrainedCall(mock, "CALL DOLT_ADD('labels')")
+		expectNoViolations(mock)
+		expectMergeResult(mock, "config")
+		expectDrainedCall(mock, "CALL DOLT_COMMIT('-m', ?, '--author', ?)", strategyFKRepairCommitMsg, testAuthor)
+
+		conflicts, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
+		if err != nil || conflicts != nil {
+			t.Fatalf("MergeWithStrategy = (%v, %v), want (nil, nil)", conflicts, err)
+		}
+		rec.assertDrained(t, mock)
+	})
+
+	// bd-sesknw: under the force flag a violation-only merge this call starts
+	// never fails its statement, so a failed one with violations behind it
+	// is a merge another session opened after the open-merge check — Dolt's
+	// "you have not committed an active merge". That merge's violations are
+	// never repaired and never concluded as this one: the merge error comes
+	// back, as at the base.
+	t.Run("merge_with_strategy_active_merge_error", func(t *testing.T) {
+		rec, mock := newDrainMock(t)
+		expectNoOpenMerge(mock)
+		expectWorkingSetClean(mock)
+		expectConflictFlags(mock)
+		mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_MERGE('--author', ?, ?)")).
+			WithArgs(testAuthor, "feature").WillReturnError(errMergeActive)
+		expectConflicts(mock)
+		expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
+
+		_, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
+		if !errors.Is(err, errMergeActive) {
+			t.Fatalf("MergeWithStrategy error = %v, want the merge statement's active-merge error", err)
+		}
+		for _, stmt := range []string{"dolt_constraint_violations", "DOLT_COMMIT"} {
+			if rec.sentStatement(stmt) {
+				t.Errorf("sent a %s statement over a merge this call did not start", stmt)
+			}
+		}
+		rec.assertDrained(t, mock)
+	})
+
+	// bd-sesknw: a merge already open in the working set is refused before
+	// anything runs and left as it was: no session flags, no DOLT_MERGE, no
+	// repair, no abort. Concluding it would report "feature" merged over
+	// another branch's merge; aborting it would throw that merge away.
+	t.Run("merge_with_strategy_refuses_open_merge", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, source, want string
+		}{
+			{name: "names the open merge", source: "other-branch", want: "a merge of other-branch is already open"},
+			{name: "source unknown", want: "another merge is already open"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec, mock := newDrainMock(t)
+				var source driver.Value
+				if tc.source != "" {
+					source = tc.source
+				}
+				mock.ExpectQuery(regexp.QuoteMeta(openMergeQuery)).
+					WillReturnRows(sqlmock.NewRows([]string{"is_merging", "source"}).AddRow(true, source))
+
+				conflicts, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("MergeWithStrategy error = %v, want the open-merge refusal %q", err, tc.want)
+				}
+				if conflicts != nil {
+					t.Errorf("conflicts = %v, want nil", conflicts)
+				}
+				if len(rec.execs) != 0 || len(rec.queries) != 0 {
+					t.Errorf("sent %q after the merge-status read, want nothing", append(rec.execs, rec.queries...))
+				}
+				rec.assertDrained(t, mock)
+			})
+		}
+	})
+
+	// A merge that cannot rule out an open merge does not start.
+	t.Run("merge_with_strategy_merge_status_unreadable", func(t *testing.T) {
+		rec, mock := newDrainMock(t)
+		cause := errors.New("injected")
+		mock.ExpectQuery(regexp.QuoteMeta(openMergeQuery)).WillReturnError(cause)
+
+		_, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "check for an open merge") {
+			t.Fatalf("MergeWithStrategy error = %v, want the wrapped merge-status read error", err)
+		}
+		if len(rec.execs) != 0 || len(rec.queries) != 0 {
+			t.Errorf("sent %q after the failed merge-status read, want nothing", append(rec.execs, rec.queries...))
+		}
+		rec.assertDrained(t, mock)
+	})
+
+	// A violation the cascade repair does not own is refused and aborted,
+	// never committed.
+	t.Run("merge_with_strategy_unrepairable_violation", func(t *testing.T) {
+		rec, mock := newDrainMock(t)
+		expectNoOpenMerge(mock)
+		expectWorkingSetClean(mock)
+		expectConflictFlags(mock)
+		expectDrainedCall(mock, "CALL DOLT_MERGE('--author', ?, ?)", testAuthor, "feature")
+		expectConflicts(mock)
+		expectViolations(mock, "labels")
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT violation_type, violation_info FROM dolt_constraint_violations_labels")).
+			WillReturnRows(sqlmock.NewRows([]string{"violation_type", "violation_info"}).
+				AddRow("unique index", `{}`))
+		expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
+
+		_, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
+		if err == nil || !strings.Contains(err.Error(), "cannot auto-repair") {
+			t.Fatalf("MergeWithStrategy error = %v, want the cannot-auto-repair refusal", err)
+		}
+		rec.assertDrained(t, mock)
+	})
+
 	t.Run("merge_with_strategy_conflicted", func(t *testing.T) {
 		rec, mock := newDrainMock(t)
 		expectStrategyResolved(mock)
-		expectPendingChanges(mock)
 		expectDrainedCall(mock, "CALL DOLT_ADD(?)", "issues")
-		expectStagedChanges(mock)
+		expectMergeResult(mock, "labels")
 		expectDrainedCall(mock, "CALL DOLT_COMMIT('-m', ?, '--author', ?)", strategyCommitMsg, testAuthor)
 
 		conflicts, err := MergeWithStrategy(context.Background(), rec, "feature", testAuthor, "theirs")
@@ -144,9 +276,35 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 		expectDrainedCall(mock, "CALL DOLT_CONFLICTS_RESOLVE('--theirs', 'wisps')")
 		expectDrainedCall(mock, "CALL DOLT_ADD(?)", "wisps")
 		expectNoViolations(mock)
+		expectMergeResult(mock)
 		expectDrainedCall(mock, "CALL DOLT_COMMIT('-m', ?)", "Resolve merge conflicts using 'theirs' strategy")
 
 		if err := SettleMerge(context.Background(), rec, nil, true, "theirs"); err != nil {
+			t.Fatalf("SettleMerge: %v", err)
+		}
+		rec.assertDrained(t, mock)
+	})
+
+	// A merge whose only artifact is an FK cascade violation the repair
+	// clears is concluded by CommitSettledMerge (GH#7811).
+	t.Run("settle_merge_fk_repair_only", func(t *testing.T) {
+		rec, mock := newDrainMock(t)
+		expectConflicts(mock) // the auto-resolver finds no conflict
+		expectConflicts(mock) // GetConflicts
+		expectViolations(mock, "labels")
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT violation_type, violation_info FROM dolt_constraint_violations_labels")).
+			WillReturnRows(sqlmock.NewRows([]string{"violation_type", "violation_info"}).
+				AddRow("foreign key", `{"ReferencedTable":"issues"}`))
+		mock.ExpectExec(regexp.QuoteMeta(fkCascadeRepairDeletes["labels"])).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM dolt_constraint_violations_labels")).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		expectDrainedCall(mock, "CALL DOLT_ADD('labels')")
+		expectNoViolations(mock)
+		expectMergeResult(mock, "config")
+		expectDrainedCall(mock, "CALL DOLT_COMMIT('-m', ?)", fkRepairCommitMsg)
+
+		if err := SettleMerge(context.Background(), rec, nil, true, ""); err != nil {
 			t.Fatalf("SettleMerge: %v", err)
 		}
 		rec.assertDrained(t, mock)
@@ -229,6 +387,7 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 			{
 				name: "MergeWithStrategy DOLT_MERGE",
 				setup: func(mock sqlmock.Sqlmock, cause error) {
+					expectNoOpenMerge(mock)
 					expectWorkingSetClean(mock)
 					expectConflictFlags(mock)
 					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_MERGE('--author', ?, ?)")).
@@ -245,11 +404,13 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 			{
 				name: "MergeWithStrategy DOLT_MERGE up to date",
 				setup: func(mock sqlmock.Sqlmock, _ error) {
+					expectNoOpenMerge(mock)
 					expectWorkingSetClean(mock)
 					expectConflictFlags(mock)
 					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_MERGE('--author', ?, ?)")).
 						WithArgs(testAuthor, "feature").WillReturnError(upToDate)
 					expectConflicts(mock)
+					expectNoViolations(mock)
 				},
 				run: func(db DBConn) error {
 					_, err := MergeWithStrategy(ctx, db, "feature", testAuthor, "theirs")
@@ -257,10 +418,9 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 				},
 			},
 			{
-				name: "MergeWithStrategy StageAndCommit DOLT_ADD",
+				name: "MergeWithStrategy DOLT_ADD",
 				setup: func(mock sqlmock.Sqlmock, cause error) {
 					expectStrategyResolved(mock)
-					expectPendingChanges(mock)
 					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD(?)")).WithArgs("issues").WillReturnError(cause)
 					expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
 				},
@@ -268,15 +428,14 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 					_, err := MergeWithStrategy(ctx, db, "feature", testAuthor, "theirs")
 					return err
 				},
-				want: "conflicts resolved but commit failed: dolt add issues: injected",
+				want: "conflicts resolved but commit failed: injected",
 			},
 			{
-				name: "MergeWithStrategy StageAndCommit DOLT_COMMIT",
+				name: "MergeWithStrategy DOLT_COMMIT",
 				setup: func(mock sqlmock.Sqlmock, cause error) {
 					expectStrategyResolved(mock)
-					expectPendingChanges(mock)
 					expectDrainedCall(mock, "CALL DOLT_ADD(?)", "issues")
-					expectStagedChanges(mock)
+					expectMergeResult(mock)
 					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?, '--author', ?)")).
 						WithArgs(strategyCommitMsg, testAuthor).WillReturnError(cause)
 					expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
@@ -285,7 +444,7 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 					_, err := MergeWithStrategy(ctx, db, "feature", testAuthor, "theirs")
 					return err
 				},
-				want: "conflicts resolved but commit failed: dolt commit: injected",
+				want: "conflicts resolved but commit failed: injected",
 			},
 			{
 				name: "StageAndCommit DOLT_COMMIT nothing to commit",
@@ -320,6 +479,7 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 					expectDrainedCall(mock, "CALL DOLT_CONFLICTS_RESOLVE('--theirs', 'wisps')")
 					expectDrainedCall(mock, "CALL DOLT_ADD(?)", "wisps")
 					expectNoViolations(mock)
+					expectMergeResult(mock)
 					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?)")).
 						WithArgs("Resolve merge conflicts using 'theirs' strategy").WillReturnError(cause)
 					expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
@@ -362,10 +522,42 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 			{
 				name: "CommitResolvedConflicts DOLT_COMMIT",
 				setup: func(mock sqlmock.Sqlmock, cause error) {
-					mock.ExpectQuery(regexp.QuoteMeta(autoResolveCommitCall)).WillReturnError(cause)
+					expectMergeResult(mock)
+					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?)")).
+						WithArgs(autoResolveCommitMsg).WillReturnError(cause)
 				},
 				run:  func(db DBConn) error { return CommitResolvedConflicts(ctx, db) },
 				want: "failed to commit resolved conflicts: injected",
+			},
+			{
+				name: "concludeMerge stage DOLT_ADD",
+				setup: func(mock sqlmock.Sqlmock, cause error) {
+					expectMergeSourceCommit(mock)
+					mock.ExpectQuery(regexp.QuoteMeta(mergedTablesQueryPrefix)).
+						WillReturnRows(sqlmock.NewRows([]string{"table_name"}).AddRow("labels"))
+					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD(?)")).WithArgs("labels").WillReturnError(cause)
+				},
+				run:  func(db DBConn) error { return CommitResolvedConflicts(ctx, db) },
+				want: "failed to commit resolved conflicts: stage merged labels: injected",
+			},
+			{
+				name: "concludeMerge DOLT_COMMIT nothing to commit",
+				setup: func(mock sqlmock.Sqlmock, _ error) {
+					expectMergeResult(mock)
+					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?)")).
+						WithArgs(autoResolveCommitMsg).WillReturnError(nothingToCommit)
+				},
+				run: func(db DBConn) error { return CommitResolvedConflicts(ctx, db) },
+			},
+			{
+				name: "CommitSettledMerge repair DOLT_COMMIT",
+				setup: func(mock sqlmock.Sqlmock, cause error) {
+					expectMergeResult(mock)
+					mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', ?)")).
+						WithArgs(fkRepairCommitMsg).WillReturnError(cause)
+				},
+				run:  func(db DBConn) error { return CommitSettledMerge(ctx, db, false, true) },
+				want: "failed to commit FK cascade repair: injected",
 			},
 			{
 				name: "schema_migrations DOLT_CONFLICTS_RESOLVE",
@@ -392,6 +584,30 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 				},
 				run:  func(db DBConn) error { _, _, err := TryRepairFKCascadeViolations(ctx, db); return err },
 				want: "stage repaired labels: injected",
+			},
+			{
+				// bd-sesknw: a repair DELETE error on the clean path aborts and
+				// surfaces the repair error verbatim (the merge statement itself
+				// succeeded, so nothing masks it).
+				name: "MergeWithStrategy FK repair delete",
+				setup: func(mock sqlmock.Sqlmock, cause error) {
+					expectNoOpenMerge(mock)
+					expectWorkingSetClean(mock)
+					expectConflictFlags(mock)
+					expectDrainedCall(mock, "CALL DOLT_MERGE('--author', ?, ?)", testAuthor, "feature")
+					expectConflicts(mock)
+					expectViolations(mock, "labels")
+					mock.ExpectQuery(regexp.QuoteMeta("SELECT violation_type, violation_info FROM dolt_constraint_violations_labels")).
+						WillReturnRows(sqlmock.NewRows([]string{"violation_type", "violation_info"}).
+							AddRow("foreign key", `{"ReferencedTable":"issues"}`))
+					mock.ExpectExec(regexp.QuoteMeta(fkCascadeRepairDeletes["labels"])).WillReturnError(cause)
+					expectDrainedCall(mock, "CALL DOLT_MERGE('--abort')")
+				},
+				run: func(db DBConn) error {
+					_, err := MergeWithStrategy(ctx, db, "feature", testAuthor, "theirs")
+					return err
+				},
+				want: "cascade-repair labels: injected",
 			},
 			{
 				name: "ResolveConflicts DOLT_CONFLICTS_RESOLVE",
@@ -431,12 +647,29 @@ func TestMergeSettleDrainsCallResultSets(t *testing.T) {
 
 const testAuthor = "Tester <tester@example.com>"
 
-// autoResolveCommitCall is CommitResolvedConflicts' exact statement.
-const autoResolveCommitCall = "CALL DOLT_COMMIT('-m', 'auto-resolve merge conflicts: metadata, dependencies, schema_migrations, config, issues (field-level three-way merge), labels/comments/events (union)')"
+// autoResolveCommitMsg is the message CommitResolvedConflicts concludes a
+// merge under, bound to concludeMerge's CALL DOLT_COMMIT('-m', ?).
+const autoResolveCommitMsg = "auto-resolve merge conflicts: metadata, dependencies, schema_migrations, config, issues (field-level three-way merge), labels/comments/events (union)"
+
+// fkRepairCommitMsg is the message CommitSettledMerge concludes a merge the
+// FK cascade repair alone settled under.
+const fkRepairCommitMsg = "auto-repair merge FK cascade violations: deleted rows referencing issues deleted on the other side"
+
+// mergeSourceCommit is the open merge's source commit the stageMergeResult
+// reads answer with: a valid Dolt commit hash, so the merged-tables query runs.
+const mergeSourceCommit = "0123456789abcdefghijklmnopqrstuv"
+
+// mergedTablesQueryPrefix starts stageMergeResult's merged-but-unstaged
+// tables query.
+const mergedTablesQueryPrefix = "SELECT DISTINCT CASE WHEN s.table_name = CONCAT(d.from_table_name, ' -> ', d.to_table_name)"
 
 // strategyCommitMsg is the message MergeWithStrategy("feature", "theirs")
 // commits a resolved merge under.
 const strategyCommitMsg = "Resolve merge conflicts from feature using theirs strategy"
+
+// strategyFKRepairCommitMsg is the message MergeWithStrategy("feature", ...)
+// concludes a merge the FK cascade repair alone settled under.
+const strategyFKRepairCommitMsg = "Merge feature: auto-repair FK cascade violations (deleted rows referencing issues deleted on the other side)"
 
 // recordingConn logs every statement sent through ExecContext and QueryContext
 // before passing it to the wrapped sqlmock connection. sqlmock's
@@ -504,6 +737,19 @@ func expectDrainedCall(mock sqlmock.Sqlmock, call string, args ...driver.Value) 
 	return q.WillReturnRows(sqlmock.NewRows([]string{"status"}))
 }
 
+// openMergeQuery is refuseOpenMerge's read of the merge already open, if any.
+const openMergeQuery = "SELECT is_merging, source FROM dolt_merge_status"
+
+// errMergeActive is Dolt's DOLT_MERGE error over a merge already open in the
+// working set (doltdb.ErrMergeActive).
+var errMergeActive = errors.New("Error 1105 (HY000): merging is not possible because you have not committed an active merge")
+
+// expectNoOpenMerge answers refuseOpenMerge's read: no merge is open.
+func expectNoOpenMerge(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta(openMergeQuery)).
+		WillReturnRows(sqlmock.NewRows([]string{"is_merging", "source"}).AddRow(false, nil))
+}
+
 func expectWorkingSetClean(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM dolt_status LIMIT 1")).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}))
@@ -530,9 +776,10 @@ func expectNoViolations(mock sqlmock.Sqlmock) {
 }
 
 // expectStrategyResolved expects MergeWithStrategy("feature", "theirs") up to
-// its StageAndCommit: the merge leaves one issues conflict, which is resolved
+// its conclusion: the merge leaves one issues conflict, which is resolved
 // --theirs with no constraint violation behind it.
 func expectStrategyResolved(mock sqlmock.Sqlmock) {
+	expectNoOpenMerge(mock)
 	expectWorkingSetClean(mock)
 	expectConflictFlags(mock)
 	expectDrainedCall(mock, "CALL DOLT_MERGE('--author', ?, ?)", testAuthor, "feature")
@@ -553,6 +800,28 @@ func expectPendingChanges(mock sqlmock.Sqlmock) {
 func expectStagedChanges(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM dolt_status WHERE staged = 1")).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+}
+
+// expectMergeSourceCommit answers stageMergeResult's read of the open merge's
+// source commit.
+func expectMergeSourceCommit(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT source_commit FROM dolt_merge_status WHERE is_merging")).
+		WillReturnRows(sqlmock.NewRows([]string{"source_commit"}).AddRow(mergeSourceCommit))
+}
+
+// expectMergeResult answers concludeMerge's stageMergeResult (GH#7811): the
+// open merge's source commit, then the merged-but-unstaged tables, each
+// staged with a drained DOLT_ADD.
+func expectMergeResult(mock sqlmock.Sqlmock, tables ...string) {
+	expectMergeSourceCommit(mock)
+	rows := sqlmock.NewRows([]string{"table_name"})
+	for _, table := range tables {
+		rows.AddRow(table)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(mergedTablesQueryPrefix)).WillReturnRows(rows)
+	for _, table := range tables {
+		expectDrainedCall(mock, "CALL DOLT_ADD(?)", table)
+	}
 }
 
 // expectViolations answers one dolt_constraint_violations read with tables.
