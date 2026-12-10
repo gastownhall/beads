@@ -1971,11 +1971,14 @@ func (c *lifecycleCloseReopenEventCounter) assertNoneAdded(t *testing.T, label s
 // row and the event stream left untouched. Force is asserted as the bypass for
 // exactly the two guards it has always waived, and NOT for the template.
 //
-// The controls are load-bearing too: an unassigned issue and one held by the
-// closing actor under a different spelling both close unforced, so a guard
-// that refused every assigned row, or compared verbatim, fails here. A wisp
-// case (a live claim on the ephemeral plane) proves the guard reads the plane
-// the close writes. A pinned issue with
+// The controls are load-bearing too: an unassigned issue, one held by the
+// closing actor under a different spelling, and one whose assignee is a NAME
+// LABEL on an open row (bd-pi6c7d) all close unforced, so a guard that
+// refused every assigned row, or compared verbatim, fails here; the held
+// refusal itself sits on in_progress and a hooked twin on hooked, so a fence
+// that missed either current status fails too. A wisp case (a live claim on
+// the ephemeral plane) proves the guard reads the plane the close writes. A
+// pinned issue with
 // an open child reads the PIN's refusal, pinning the order (guards before
 // policy). And a forced close of a boolean-pinned issue leaves the pin set, so
 // the plain retry must stay the idempotent no-op (ga-ktn9pe.4.8) rather than
@@ -1989,6 +1992,8 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	held := fixture.IssuePrefix + "-lcg-held"
 	respelled := fixture.IssuePrefix + "-lcg-respelled"
 	unassigned := fixture.IssuePrefix + "-lcg-unassigned"
+	named := fixture.IssuePrefix + "-lcg-named"
+	hookedRow := fixture.IssuePrefix + "-lcg-hooked"
 	pinnedParent := fixture.IssuePrefix + "-lcg-pinned-parent"
 	pinnedChild := fixture.IssuePrefix + "-lcg-pinned-child"
 	wisp := fixture.IssuePrefix + "-lcg-wisp-held"
@@ -2007,11 +2012,13 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	seed(&types.Issue{ID: statusPinned, Status: types.StatusPinned})
 	seed(&types.Issue{ID: flagPinned, Pinned: true})
 	// The held row is a live claim (bd-pi6c7d): an assignee on an in_progress
-	// row refuses another actor's close; the same name on an open row is only
-	// a label.
+	// row refuses another actor's close, one on a hooked row does too, and the
+	// same name on an open row (named) is only a label.
 	seed(&types.Issue{ID: held, Status: types.StatusInProgress, Assignee: "holder"})
 	seed(&types.Issue{ID: respelled, Assignee: "gastown.closer"})
 	seed(&types.Issue{ID: unassigned})
+	seed(&types.Issue{ID: named, Assignee: "agent-x"})
+	seed(&types.Issue{ID: hookedRow, Status: types.StatusHooked, Assignee: "holder"})
 	seed(&types.Issue{ID: pinnedParent, Pinned: true})
 	seed(&types.Issue{ID: pinnedChild})
 	lifecycleCloseReopenSeedEdge(t, ctx, fixture, pinnedChild, pinnedParent, types.DepParentChild)
@@ -2059,22 +2066,25 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		})
 	}
 
-	// Another actor's live claim refuses unforced, naming holder and actor.
-	refuses(held, false, "assignee", func(err error) {
-		var refusal *publicops.CloseNotAssigneeError
-		if !errors.As(err, &refusal) {
-			t.Fatalf("unforced close of %s held by another actor: err = %v, want *CloseNotAssigneeError", held, err)
-		}
-		if refusal.IssueID != held || refusal.Assignee != "holder" || refusal.Actor != "closer" {
-			t.Errorf("assignee refusal = %#v, want IssueID %q, Assignee holder, Actor closer", refusal, held)
-		}
-		if !errors.Is(err, publicops.ErrNotOwner) {
-			t.Errorf("assignee refusal %v does not match ErrNotOwner", err)
-		}
-		if want := `cannot close ` + held + `: assignee is "holder", actor is "closer"; reclaim or use --force to override`; refusal.Error() != want {
-			t.Errorf("assignee refusal reads %q, want %q", refusal.Error(), want)
-		}
-	})
+	// Another actor's live claim refuses unforced, naming holder and actor —
+	// on in_progress and on hooked alike (bd-pi6c7d).
+	for _, id := range []string{held, hookedRow} {
+		refuses(id, false, "assignee", func(err error) {
+			var refusal *publicops.CloseNotAssigneeError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("unforced close of %s held by another actor: err = %v, want *CloseNotAssigneeError", id, err)
+			}
+			if refusal.IssueID != id || refusal.Assignee != "holder" || refusal.Actor != "closer" {
+				t.Errorf("assignee refusal = %#v, want IssueID %q, Assignee holder, Actor closer", refusal, id)
+			}
+			if !errors.Is(err, publicops.ErrNotOwner) {
+				t.Errorf("assignee refusal %v does not match ErrNotOwner", err)
+			}
+			if want := `cannot close ` + id + `: assignee is "holder", actor is "closer"; reclaim or use --force to override`; refusal.Error() != want {
+				t.Errorf("assignee refusal reads %q, want %q", refusal.Error(), want)
+			}
+		})
+	}
 
 	// The guard runs before close policy: a pinned parent with an open child
 	// reads the pin, not the open children.
@@ -2084,9 +2094,10 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		}
 	})
 
-	// The controls: an unassigned bead and the actor's own bead under another
-	// spelling of its identity close unforced.
-	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {respelled, "gastown_closer"}} {
+	// The controls: an unassigned bead, the actor's own bead under another
+	// spelling of its identity, and a bead whose assignee is a name label on
+	// an open row all close unforced.
+	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {respelled, "gastown_closer"}, {named, "closer"}} {
 		result, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: tc.actor, IssueID: tc.id})
 		if err != nil {
 			t.Fatalf("unforced close of %s by %s: %v, want it to land", tc.id, tc.actor, err)
@@ -2097,7 +2108,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	}
 
 	// Force bypasses the pin and the assignee fence.
-	for _, id := range []string{statusPinned, flagPinned, held} {
+	for _, id := range []string{statusPinned, flagPinned, held, hookedRow} {
 		result, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: "closer", IssueID: id, Force: true})
 		if err != nil {
 			t.Fatalf("forced close of %s: %v, want force to bypass the guard", id, err)
