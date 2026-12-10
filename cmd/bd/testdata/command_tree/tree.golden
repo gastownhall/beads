@@ -3106,12 +3106,19 @@ bd export
     | contain sensitive agent context. Use --include-memories or --all to
     | include them.
     |
+    | --format says which format to write: native (bd's own JSONL, as above) or
+    | bdp (a BDP export stream: an export-begin record, the resources, and an
+    | export-end record). The default is the workspace's own: bdp on a BDP
+    | service, native otherwise. bd converts on the client; a BDP service's
+    | export speaks only the BDP stream. --format json is an alias for --json.
+    |
     | EXAMPLES:
     |   bd export                              # Export issues to stdout
     |   bd export -o issues.jsonl              # Export issues to file
     |   bd export --include-memories           # Export issues + memories
     |   bd export --all -o full.jsonl          # Include infra + templates + gates + memories
     |   bd export --scrub -o clean.jsonl       # Exclude test/pollution records
+    |   bd export --format bdp -o stream.jsonl # Write a BDP export stream
   flag --all type=bool default="false" usage="Include all records (infra, templates, gates, memories)"
   flag --cursor type=string default="" usage="Continue an earlier export on a BDP service after this cursor, the one it printed. The filter is not given again"
   flag --exclude-owner type=stringArray default="[]" usage="Exclude issues created by this identity (repeatable; also reads export.exclude_owners config)"
@@ -4172,6 +4179,13 @@ bd import
     | Memory records (lines with "_type":"memory") are automatically detected and
     | imported as persistent memories (equivalent to 'bd remember'). This makes
     | 'bd export | bd import' a full round-trip for both issues and memories.
+    |
+    | bd reads the first record to tell the format. A BDP export stream (its
+    | first line an export-begin record, as 'bd export --format bdp' writes) is
+    | also accepted: on a BDP service it is sent as it is, and otherwise bd
+    | converts it into its own records first. bd's own JSONL imported on a BDP
+    | service is converted into one BDP export stream and sent as one request.
+    | A file in neither format is refused before anything is imported.
     |
     | Each JSONL line should map to an issue. The importer accepts every field
     | 'bd export' emits — see 'bd export' output for the canonical schema. Only

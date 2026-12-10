@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,12 +42,19 @@ Memories (from 'bd remember') are excluded by default because they may
 contain sensitive agent context. Use --include-memories or --all to
 include them.
 
+--format says which format to write: native (bd's own JSONL, as above) or
+bdp (a BDP export stream: an export-begin record, the resources, and an
+export-end record). The default is the workspace's own: bdp on a BDP
+service, native otherwise. bd converts on the client; a BDP service's
+export speaks only the BDP stream. --format json is an alias for --json.
+
 EXAMPLES:
   bd export                              # Export issues to stdout
   bd export -o issues.jsonl              # Export issues to file
   bd export --include-memories           # Export issues + memories
   bd export --all -o full.jsonl          # Include infra + templates + gates + memories
-  bd export --scrub -o clean.jsonl       # Exclude test/pollution records`,
+  bd export --scrub -o clean.jsonl       # Exclude test/pollution records
+  bd export --format bdp -o stream.jsonl # Write a BDP export stream`,
 	GroupID:       "sync",
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -86,6 +94,30 @@ func runExport(cmd *cobra.Command, args []string) error {
 	}()
 
 	ctx := rootCtx
+
+	// --format says which format to write (bdp_format.go). Converting a
+	// service's stream needs all of it, so on a BDP service --format native
+	// is refused with the flags that cut it, before anything is sent.
+	target, onBDP := bdpNativeTarget()
+	format, err := readExportFormat(cmd)
+	if err != nil {
+		if onBDP {
+			return bdpRefuseBefore("export", target.String(), err.Error())
+		}
+		return HandleErrorRespectJSON("%v", err)
+	}
+	exportFormat = format
+	if onBDP && format == recordFormatNative {
+		for _, f := range []string{"limit", "cursor", "revisions"} {
+			if cmd.Flags().Changed(f) {
+				why := "asks for part of it"
+				if f == "revisions" {
+					why = "asks for every revision, which bd's own format has no place for"
+				}
+				return bdpRefuseBefore("export", target.String(), fmt.Sprintf("--format native converts one whole export, and --%s %s", f, why))
+			}
+		}
+	}
 
 	// On a native BDP service the command is one export request
 	// (bdp_routed_query.go).
@@ -142,6 +174,17 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 		w = aw
 	} else {
 		w = os.Stdout
+	}
+	// --format bdp: the records are written to a buffer and converted into
+	// one BDP export stream at the end (bdp_format.go).
+	var native *bytes.Buffer
+	if exportFormat == recordFormatBDP {
+		native = &bytes.Buffer{}
+		w = native
+	}
+	finalOut := io.Writer(os.Stdout)
+	if aw != nil {
+		finalOut = aw
 	}
 
 	issues, err := src.ExportIssues(ctx, issueops.ExportRequest{All: exportAll, IncludeInfra: exportIncludeInfra})
@@ -274,6 +317,20 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 				return HandleErrorRespectJSON("failed to write newline: %v", err)
 			}
 			memoryCount++
+		}
+	}
+
+	if native != nil {
+		// A stream of everything is whole; a filtered one says it is
+		// partial, as a service's does.
+		partial := !exportAll || exportScrub || len(ownerExcludes) > 0
+		stream, notes, err := nativeToBDP(native, partial)
+		if err != nil {
+			return HandleErrorRespectJSON("the export does not convert to a BDP export stream: %v", err)
+		}
+		bdpPrintNotes(notes)
+		if _, err := finalOut.Write(stream); err != nil {
+			return HandleErrorRespectJSON("failed to write: %v", err)
 		}
 	}
 

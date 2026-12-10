@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,6 +35,13 @@ semantics).
 Memory records (lines with "_type":"memory") are automatically detected and
 imported as persistent memories (equivalent to 'bd remember'). This makes
 'bd export | bd import' a full round-trip for both issues and memories.
+
+bd reads the first record to tell the format. A BDP export stream (its
+first line an export-begin record, as 'bd export --format bdp' writes) is
+also accepted: on a BDP service it is sent as it is, and otherwise bd
+converts it into its own records first. bd's own JSONL imported on a BDP
+service is converted into one BDP export stream and sent as one request.
+A file in neither format is refused before anything is imported.
 
 Each JSONL line should map to an issue. The importer accepts every field
 'bd export' emits — see 'bd export' output for the canonical schema. Only
@@ -264,6 +272,34 @@ type importResultJSON struct {
 }
 
 func runImportFromReader(ctx context.Context, r io.Reader, source string) error {
+	// bd reads the first record to tell the format, and converts what the
+	// store on the other side does not take (bdp_format.go). A BDP service
+	// is only ever sent a BDP export stream.
+	br := bufio.NewReaderSize(r, bdpPeekSize)
+	format := sniffRecordFormat(br)
+	r = br
+	if target, onBDP := bdpNativeTarget(); onBDP {
+		switch format {
+		case recordFormatNative:
+			stream, notes, err := nativeToBDP(br, false)
+			if err != nil {
+				return bdpRefuseBefore("import", target.String(), fmt.Sprintf("%s does not convert to a BDP export stream: %v", source, err))
+			}
+			bdpPrintNotes(notes)
+			r = bytes.NewReader(stream)
+		case "":
+			if _, err := br.Peek(1); err == nil {
+				return bdpRefuseBefore("import", target.String(), bdpNeitherFormat)
+			}
+		}
+	} else if format == recordFormatBDP {
+		native, notes, err := bdpToNative(br)
+		if err != nil {
+			return fmt.Errorf("%s does not convert to bd's own records: %w", source, err)
+		}
+		bdpPrintNotes(notes)
+		r = bytes.NewReader(native)
+	}
 	// On a native BDP service the input is a BDP export stream, sent whole
 	// to the service's import (bdp_generic_writes.go).
 	if handled, err := bdpImport(ctx, r, source, importDedup, importAllowStale, importDryRun); handled {

@@ -608,8 +608,8 @@ type bdpImportAck struct {
 }
 
 // bdpImportStream checks that r opens as a BDP export stream, the one bd
-// export writes on a BDP service, and returns all of it. A native bd JSONL
-// file holds issues in bd's own shape, which is not what import takes.
+// export writes on a BDP service, and returns all of it. bd's own JSONL is
+// converted before it gets here (runImportFromReader, bdp_format.go).
 // partial says the stream calls itself a partial export.
 func bdpImportStream(r io.Reader) (stream []byte, partial bool, refusal string, err error) {
 	br := bufio.NewReaderSize(r, 64*1024)
@@ -629,7 +629,7 @@ func bdpImportStream(r io.Reader) (stream []byte, partial bool, refusal string, 
 		Partial bool   `json:"partial"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(first), &begin) != nil || begin.Kind != "export-begin" {
-		return nil, false, "the input is not a BDP export stream: its first line is not an export-begin record. bd import on a BDP service takes the stream bd export writes on one; a file of bd's own issue rows needs the issue package, which turns each into a resource", nil
+		return nil, false, "the input is not a BDP export stream: its first line is not an export-begin record. A service's import takes only that stream; bd import converts bd's own JSONL into one before it gets here", nil
 	}
 	rest, err := io.ReadAll(br)
 	if err != nil {

@@ -176,28 +176,30 @@ func (r bdpResource) typeName() string {
 
 // bdpIssueOf is the native issue a resource prints as in the commands
 // whose native shape is a list of issues. It reads the members an issue
-// has by their names in the issue package; one the resource lacks is left
-// empty.
+// has by their names in the issue package, from the one table bd import
+// and bd export convert with (bdpIssueMembers); one the resource lacks is
+// left empty.
 func bdpIssueOf(r bdpResource) *types.Issue {
+	field := func(native string) string { return r.text(bdpMemberOf(native)) }
 	issue := &types.Issue{
 		ID:                 r.ID.ID,
-		Title:              r.text("title"),
-		Description:        r.text("description"),
-		Design:             r.text("design"),
-		AcceptanceCriteria: r.text("acceptanceCriteria"),
-		Notes:              r.text("notes"),
-		SpecID:             r.text("specId"),
-		Status:             types.Status(r.text("status")),
-		Assignee:           r.text("assignee"),
-		Owner:              r.text("owner"),
+		Title:              field("title"),
+		Description:        field("description"),
+		Design:             field("design"),
+		AcceptanceCriteria: field("acceptance_criteria"),
+		Notes:              field("notes"),
+		SpecID:             field("spec_id"),
+		Status:             types.Status(field("status")),
+		Assignee:           field("assignee"),
+		Owner:              field("owner"),
 		IssueType:          types.IssueType(lastSegment(r.typeName())),
 		CreatedBy:          r.actor(),
 	}
-	_ = json.Unmarshal(r.Body["priority"], &issue.Priority)
+	_ = json.Unmarshal(r.Body[bdpMemberOf("priority")], &issue.Priority)
 	_ = json.Unmarshal(r.Body["labels"], &issue.Labels)
 	issue.CreatedAt, _ = time.Parse(time.RFC3339, r.CreatedAt)
 	issue.UpdatedAt, _ = time.Parse(time.RFC3339, r.Provenance.CommittedAt)
-	if closed, err := time.Parse(time.RFC3339, r.text("closedAt")); err == nil {
+	if closed, err := time.Parse(time.RFC3339, field("closed_at")); err == nil {
 		issue.ClosedAt = &closed
 	}
 	return issue

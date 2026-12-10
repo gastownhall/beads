@@ -335,6 +335,11 @@ func convert(flag, text, as string, now time.Time) (any, error) {
 	return nil, fmt.Errorf("--%s: no conversion %q", flag, as)
 }
 
+// IssueTypePath is the type path of one of bd's issue types (bug, task,
+// epic), as bd create sends it. bd import and bd export convert bd's own
+// records with it, so a converted issue has the type a created one has.
+func IssueTypePath(name string) (string, error) { return subtype(name) }
+
 // subtype is the type path of one of bd's issue types (bug, task, epic).
 func subtype(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))

@@ -204,6 +204,21 @@ func routedSendExport(ctx context.Context, conn *httpclient.Conn, mode, serverUR
 	if res.Problem != nil {
 		return bdpReportProblem(os.Stdout, mode, "export", serverURL, res.Status, res.Problem)
 	}
+	lines := res.Lines
+	if exportFormat == recordFormatNative {
+		// The service's stream, converted to bd's own records on the way
+		// out (bdp_format.go). A stream cut short has nothing to fold the
+		// rest of its labels and comments into, so none of it is written.
+		if res.Cursor != "" {
+			return bdpLocalError("the service at %s cut the export short, and --format native converts only a whole one: export without --format, or with --format bdp, to get it in parts", serverURL)
+		}
+		native, notes, err := bdpToNative(bytes.NewReader(lines))
+		if err != nil {
+			return bdpLocalError("the export from %s does not convert to bd's own records: %v", serverURL, err)
+		}
+		bdpPrintNotes(notes)
+		lines = native
+	}
 	out := os.Stdout
 	if routedExportOutput != "" {
 		flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
@@ -218,7 +233,6 @@ func routedSendExport(ctx context.Context, conn *httpclient.Conn, mode, serverUR
 		defer func() { _ = f.Close() }()
 		out = f
 	}
-	lines := res.Lines
 	if len(lines) > 0 && lines[len(lines)-1] != '\n' {
 		lines = append(lines, '\n')
 	}
