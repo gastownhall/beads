@@ -93,12 +93,16 @@ func TestCollectExportCoverageReadsStoreAndFile(t *testing.T) {
 //
 // It creates home first: when DOLT_ROOT_PATH is unset the embedded engine
 // stats HOME, and a missing home makes it drop the database, so a healthy
-// store reads as "database not found" (GH#8755).
+// store reads as "database not found" (GH#8755). It clears the
+// DOLT_ROOT_PATH the Bazel and pr-core test wrappers export (the engine
+// treats empty as unset, and t.Setenv restores it at cleanup), so every lane
+// resolves the engine's home from HOME as bd does for a user.
 func runDoctorExportCheckInProcess(t *testing.T, home, dir string, env map[string]string, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DOLT_ROOT_PATH", "")
 	original := commandSkipsPostRunMaintenance.Load()
 	t.Cleanup(func() { commandSkipsPostRunMaintenance.Store(original) })
 	return runInUserGlobalHome(t, home, dir, env, append([]string{"doctor", "--check=export", "--json"}, args...)...)
@@ -265,5 +269,28 @@ func TestDoctorExportCheckSelectedWorkspaceWithoutDoltRootPath(t *testing.T) {
 	}
 	if want := filepath.Join(selected, "issues.jsonl"); result.Check != "export" || result.Path != want {
 		t.Fatalf("result = %+v, want the export check of %s", result, want)
+	}
+}
+
+// TestDoctorExportCheckRunnerClearsDoltRootPath pins that the runner clears
+// the DOLT_ROOT_PATH the Bazel and pr-core test wrappers export, so every
+// lane resolves the engine's home from HOME as bd does for a user, and a
+// missing home fails here as it does on Main's macOS job (GH#8755). The
+// wrapper's value comes back once the run's test ends.
+func TestDoctorExportCheckRunnerClearsDoltRootPath(t *testing.T) {
+	wrapper := filepath.Join(t.TempDir(), "dolt-root")
+	t.Setenv("DOLT_ROOT_PATH", wrapper)
+	t.Run("run", func(t *testing.T) {
+		root := exportCheckScratch(t)
+		mine, other := filepath.Join(root, "mine"), filepath.Join(root, "other")
+		newFixtureWorkspace(t, filepath.Join(mine, ".beads"))
+		newFixtureWorkspace(t, filepath.Join(other, ".beads"))
+		runDoctorExportCheckInProcess(t, filepath.Join(root, "home"), mine, nil, other)
+		if got, set := os.LookupEnv("DOLT_ROOT_PATH"); got != "" {
+			t.Fatalf("DOLT_ROOT_PATH = %q (set %v) during the run, want empty", got, set)
+		}
+	})
+	if got := os.Getenv("DOLT_ROOT_PATH"); got != wrapper {
+		t.Fatalf("DOLT_ROOT_PATH = %q after the run, want the wrapper's %q restored", got, wrapper)
 	}
 }
