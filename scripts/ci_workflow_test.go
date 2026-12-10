@@ -2637,18 +2637,25 @@ func TestPRCIGateFastChecksTokens(t *testing.T) {
 	}
 
 	// The migration step runs only the delta half (checks C, D and E) of
-	// check-migration-hygiene.sh against the PR's base; the tree half is
-	// //scripts/repochecks:migration_hygiene_test.
+	// check-migration-hygiene.sh; the tree half is
+	// //scripts/repochecks:migration_hygiene_test. Its base is the .beads
+	// guard's: origin/<base branch> on pull_request, the queue's base commit
+	// on merge_group. pull_request.base.sha stays behind when the base
+	// branch moves, and a diff from it charges the pull request with the
+	// base branch's own migration changes (#6588;
+	// TestMergeQueueMigrationHygieneBase runs the step on that shape).
 	migrationHygiene := job.step(t, "Run migration hygiene checks")
-	const wantBaseSHA = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
-	if migrationHygiene.Env["BASE_SHA"] != wantBaseSHA {
-		t.Errorf("fast-checks migration-hygiene step env BASE_SHA = %q, want %q", migrationHygiene.Env["BASE_SHA"], wantBaseSHA)
+	if _, ok := migrationHygiene.Env["BASE_SHA"]; ok {
+		t.Errorf("fast-checks migration-hygiene step sets env BASE_SHA = %q; the run script derives the base", migrationHygiene.Env["BASE_SHA"])
+	}
+	if migrationHygiene.Env["MERGE_GROUP_BASE_SHA"] != "${{ github.event.merge_group.base_sha }}" ||
+		!strings.Contains(migrationHygiene.Run, `base="${MERGE_GROUP_BASE_SHA:-origin/${GITHUB_BASE_REF:-main}}"`) ||
+		!strings.Contains(migrationHygiene.Run, `BASE_SHA="$base" ./scripts/check-migration-hygiene.sh`) ||
+		strings.Contains(migrationHygiene.Run, "${{") || strings.Contains(fmt.Sprint(migrationHygiene.Env), "pull_request.base.sha") {
+		t.Errorf("fast-checks migration-hygiene step must diff merge_group.base_sha (merge queue) or origin/$GITHUB_BASE_REF (pull_request), never pull_request.base.sha, without interpolating expressions: env %v\n%s", migrationHygiene.Env, migrationHygiene.Run)
 	}
 	if migrationHygiene.Env["MIGRATION_HYGIENE_SCOPE"] != "delta" {
 		t.Errorf("fast-checks migration-hygiene step MIGRATION_HYGIENE_SCOPE = %q, want delta", migrationHygiene.Env["MIGRATION_HYGIENE_SCOPE"])
-	}
-	if migrationHygiene.Run != "./scripts/check-migration-hygiene.sh" {
-		t.Errorf("fast-checks migration-hygiene step run = %q", migrationHygiene.Run)
 	}
 }
 
@@ -2666,6 +2673,7 @@ func TestPRPolicyChecksRunAsBazelTargets(t *testing.T) {
 		{"scripts/repochecks/BUILD.bazel", "build_tags_test", `"scripts/check-build-tags.sh"`, ""},
 		{"scripts/repochecks/BUILD.bazel", "workflow_tags_test", `"$(rlocationpath //scripts/checkworkflowtags)"`, ""},
 		{"scripts/repochecks/BUILD.bazel", "go_install_guidance_test", `"scripts/check-go-install-guidance.sh"`, ""},
+		{"scripts/repochecks/BUILD.bazel", "legacy_repo_refs_test", `"scripts/check-legacy-repo-refs.sh"`, ""},
 		{"scripts/repochecks/BUILD.bazel", "winget_portable_alias_test", `"scripts/check-winget-portable-alias.sh"`, ""},
 		{"scripts/repochecks/BUILD.bazel", "migration_hygiene_test", `"MIGRATION_HYGIENE_SCOPE": "tree"`, ""},
 		{"scripts/repochecks/BUILD.bazel", "fmt_test", `"scripts/ci/fmt-check.sh"`, ""},
@@ -4374,7 +4382,7 @@ func assertBazelTierStep(t *testing.T, job ciWorkflowJob, jobName, config string
 	assertTestStepKeepsExitStatus(t, step)
 	found := false
 	for _, s := range job.Steps {
-		if strings.TrimSpace(s.Run) == `python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/`+bep+`"` {
+		if strings.TrimSpace(s.Run) == bazelCensusCheckRun(t, job) {
 			found = true
 			if s.If != "${{ always() && steps."+id+".outcome != 'skipped' }}" || (s.ContinueOnError != nil && s.ContinueOnError != false) {
 				t.Errorf("%s: check_testcases.py for %s: if=%q continue-on-error=%v", jobName, bep, s.If, s.ContinueOnError)
@@ -4636,7 +4644,7 @@ func TestBazelEmbeddedJobRunsEmbeddedTier(t *testing.T) {
 		t.Errorf("embedded step writes no BEP for the test-count check:\n%s", test.Run)
 	}
 	count := job.step(t, "Every target and shard ran tests")
-	if strings.TrimSpace(count.Run) != `python3 tools/bazel/check_testcases.py --bep "$RUNNER_TEMP/bazel-bep.json"` ||
+	if strings.TrimSpace(count.Run) != bazelCensusCheckRun(t, job) ||
 		count.If != "${{ always() && steps.test.outcome != 'skipped' }}" ||
 		(count.ContinueOnError != nil && count.ContinueOnError != false) {
 		t.Errorf("test-count step: if=%q continue-on-error=%v run=%q", count.If, count.ContinueOnError, count.Run)
@@ -4826,14 +4834,13 @@ var conformanceCoreSlowGroups = []string{"ReadyCountsPageChunking", "Portable"}
 // owned (ga-96smfk.22): the same -short cmd/bd subset, the same cmd/bd and
 // test-binary builds, and the exact js/wasm refusal contract with its count
 // guard. The selectors below are that job's, frozen, except that the cmd/bd
-// subset also runs TestNocgoStoreFactoriesRefuseGraphWorkspace and
-// TestStoreFactoriesRefuseUnsupportedBackendInLegacyConfig, the only runs of
-// the CGO_ENABLED=0 store factories' graph_mode refusal and of their refusal
-// of a legacy config.json's backend before migrating it.
+// subset also runs TestStoreFactoriesRefuseUnsupportedBackendInLegacyConfig,
+// the only run of the CGO_ENABLED=0 store factories' refusal of a legacy
+// config.json's backend before migrating it.
 func TestBazelPureJobMirrorsPureGoJob(t *testing.T) {
 	job := readCIWorkflow(t, bazelWorkflowName).job(t, bazelPureJobName)
 
-	const pureCmdBDTests = "^Test(Help|CheckRemoteSafety|FormatDestroyToken|ShouldWireInitRemote|ExtractPrefix|IsNumericID|GetWorktreeGitDir|DriftItemStatuses|RunDriftChecks|IsServerProbablyRunning|CheckHooksDriftNotGitRepo|CheckServerDriftNoBeadsDir|CheckRemoteDriftNoBeadsDir|NocgoFactoriesHonorSharedServer|NocgoNewDoltStoreFromConfig_ErrorSuggestsCorrectFlag|NocgoNewReadOnlyStoreFromConfig_ErrorSuggestsCorrectFlag|NocgoStoreFactoriesRefuseGraphWorkspace|StoreFactoriesRefuseUnsupportedBackendInLegacyConfig)"
+	const pureCmdBDTests = "^Test(Help|CheckRemoteSafety|FormatDestroyToken|ShouldWireInitRemote|ExtractPrefix|IsNumericID|GetWorktreeGitDir|DriftItemStatuses|RunDriftChecks|IsServerProbablyRunning|CheckHooksDriftNotGitRepo|CheckServerDriftNoBeadsDir|CheckRemoteDriftNoBeadsDir|NocgoFactoriesHonorSharedServer|NocgoNewDoltStoreFromConfig_ErrorSuggestsCorrectFlag|NocgoNewReadOnlyStoreFromConfig_ErrorSuggestsCorrectFlag|StoreFactoriesRefuseUnsupportedBackendInLegacyConfig)"
 	if job.Env["PURE_CMD_BD_TESTS"] != pureCmdBDTests {
 		t.Errorf("%s PURE_CMD_BD_TESTS = %q, want the pure cmd/bd -run selector %q", bazelPureJobName, job.Env["PURE_CMD_BD_TESTS"], pureCmdBDTests)
 	}

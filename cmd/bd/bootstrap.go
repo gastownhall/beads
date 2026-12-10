@@ -199,6 +199,32 @@ Examples:
 			}
 		}
 
+		// GH#7034: a BEADS_DIR that names the project root of an initialized
+		// workspace is a slip for its .beads, not a place to set a database
+		// up. Discovery returns such a root as the workspace when it holds a
+		// config.yaml, a metadata.json or a database file of its own, and the
+		// refs/dolt/data branch below takes it as the target when discovery
+		// returns nothing. Either way the plan then ran against the root with
+		// the metadata of the workspace in the root's parent directory, if
+		// one was there, and created or cloned a database beside the real
+		// one. A config.json of the project's own in the root was loaded as
+		// legacy metadata and replaced by a metadata.json, by --dry-run too.
+		// Bootstrap refuses as every other command run there does, with the
+		// note that names the directory meant, ahead of discovery, the
+		// metadata load and the repair. The root pre-run has by then read
+		// the root's config.yaml and .env where discovery takes the root for
+		// a workspace; it writes nothing.
+		if workspace, slip := beads.ProjectRootNamedAsBeadsDir(os.Getenv("BEADS_DIR")); slip {
+			if jsonOutput {
+				if err := outputJSON(beadsDirAtProjectRootBootstrapPayload(os.Getenv("BEADS_DIR"), workspace)); err != nil {
+					return err
+				}
+				return SilentExit()
+			}
+			printNoDatabaseRefusal()
+			return SilentExit()
+		}
+
 		// Find beads directory
 		beadsDir := beads.FindBeadsDir()
 		if beadsDir == "" {
@@ -234,10 +260,10 @@ Examples:
 
 		if beadsDir == "" {
 			// Discovery passes over a .beads marked only by a legacy
-			// config.json or holding only a SQLite database. One in a format
-			// this build cannot open, or a historical SQLite workspace, is
-			// refused as that, not reported as no workspace.
-			if err := checkUndiscoveredWorkspaceFormat(); err != nil {
+			// config.json or holding only a SQLite database. A historical
+			// SQLite workspace is refused as that, not reported as no
+			// workspace.
+			if err := checkUndiscoveredForOpen(); err != nil {
 				return handleWorkspaceGuardError(err)
 			}
 			if jsonOutput {
@@ -267,7 +293,7 @@ Examples:
 		}
 		if cfg == nil {
 			cfg, err = findParentConfig(beadsDir)
-			if isUnsupportedWorkspaceFormat(err) || isLegacyUpgradeRefusal(err) {
+			if isLegacyUpgradeRefusal(err) {
 				// Admission's refusal of the ancestor, as bd prints it there:
 				// its metadata loaded, so there is nothing to fix or restore.
 				return handleWorkspaceGuardError(err)
@@ -429,6 +455,18 @@ func noWorkspaceBootstrapPayload() map[string]interface{} {
 		"reason":     activeWorkspaceNotFoundError(),
 		"suggestion": diagHint(),
 	}
+}
+
+// beadsDirAtProjectRootBootstrapPayload is the --json form of the refusal for
+// a BEADS_DIR that names a project root, named, when the workspace is in the
+// .beads directory inside it, workspace (GH#7034). It is the no-workspace
+// payload, with a suggestion that names the directory meant in place of one
+// that says to run bd init.
+func beadsDirAtProjectRootBootstrapPayload(named, workspace string) map[string]interface{} {
+	payload := noWorkspaceBootstrapPayload()
+	payload["suggestion"] = "BEADS_DIR is set to " + remedy.PrintedValue(named) +
+		", which holds no beads workspace; set it to " + remedy.PrintedValue(workspace) + ", or unset it"
+	return payload
 }
 
 func requireBootstrapDoltBackend(cfg *configfile.Config, beadsDir string) error {
@@ -1593,13 +1631,26 @@ func printInitJoinGuidance(w io.Writer, e *schema.RemoteMigrateGateError) {
 	if e.Decision != "shared-no-remote" {
 		return
 	}
+	// GH#6656: a proxied front door refuses the bare verb, so a refusal
+	// marked proxied names the forced form. Defensive today: the only caller
+	// is init's non-proxied path, which opens through newDoltStore (that
+	// refuses a proxied config with errProxiedStoreUnrouted, and proxied init
+	// returns from runInitProxiedServer before it), and only the uow provider
+	// sets Proxied. So no refusal that reaches here is marked. The branch
+	// keeps the guidance from naming the refused bare verb if a proxied open
+	// ever does. It keys on the refusing open, not on the workspace the
+	// guidance points the operator at, whose mode is unknown here.
+	consent := schema.SharedConsentCommand
+	if e.Proxied {
+		consent = schema.SharedConsentCommandForced
+	}
 	fmt.Fprintf(w,
 		"\n  This workspace was NOT created — bd init stopped before writing\n"+
 			"  .beads/metadata.json, so `%s` cannot be run from here yet.\n"+
 			"  Either run it from a workspace already set up against this server, or\n"+
 			"  join and migrate in one step once every client is upgraded:\n"+
 			"        %s=1 bd init …\n",
-		schema.SharedConsentCommand, schema.AllowRemoteMigrateEnv)
+		consent, schema.AllowRemoteMigrateEnv)
 }
 
 // printBootstrapRemoteBehindGuidance explains a remote-migrate gate refusal in
@@ -1681,7 +1732,7 @@ func finalizeSyncedBootstrap(beadsDir, syncRemote string, cfg *configfile.Config
 		return fmt.Errorf("write metadata.json: %w", err)
 	}
 
-	if err := createConfigYaml(beadsDir, false, ""); err != nil {
+	if err := createConfigYaml(beadsDir); err != nil {
 		return fmt.Errorf("create config.yaml: %w", err)
 	}
 	if err := ensureBeadsGitignore(beadsDir); err != nil {
@@ -2124,9 +2175,6 @@ func isNonInteractiveBootstrap(flagValue bool) bool {
 // parent workspace does. Returns nil if no parent config is found. A malformed
 // or unreadable ancestor metadata file is authoritative and returned as an error;
 // bootstrap must not skip it and select a more distant workspace or defaults.
-// An ancestor holding the graph format marker without metadata it can read is
-// a graph workspace, refused like one whose metadata declares graph_mode,
-// rather than skipped or reported as a metadata load failure.
 //
 // The walk ends at the home directory: $HOME, or the account home
 // (beads.IsAccountHomeDir) when $HOME points elsewhere. The account home's
@@ -2158,9 +2206,6 @@ func findParentConfig(beadsDir string) (*configfile.Config, error) {
 		}
 		candidate := filepath.Join(dir, ".beads")
 		cfg, err := configfile.LoadForDiscovery(candidate)
-		if (err != nil || cfg == nil) && hasGraphFormatMarker(candidate) {
-			return nil, &configfile.UnsupportedWorkspaceFormatError{BeadsDir: candidate, FormatMarker: true}
-		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", configfile.ConfigPath(candidate), err)
 		}
