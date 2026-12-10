@@ -102,6 +102,10 @@ func TestPersistentPostRunReadOnlyCheckSuppressesMaintenance(t *testing.T) {
 	})
 }
 
+func TestPrimePersistentPostRunSuppressesMaintenance(t *testing.T) {
+	assertPostRunSuppressesMaintenance(t, "prime", "prime", func() { readonlyMode = false })
+}
+
 // assertPostRunSuppressesMaintenance runs PersistentPostRunE for a cmdName
 // invocation that wrote, showed a tip and has auto-commit on, so every
 // maintenance step would run, with configure applied last, and fails if any
@@ -191,6 +195,38 @@ func assertPostRunSuppressesMaintenance(t *testing.T, cmdName, who string, confi
 	}
 	if fake.closeCalls != 1 {
 		t.Fatalf("store close calls = %d, want 1", fake.closeCalls)
+	}
+}
+
+// Both post-run arms use these gates. Prime must skip even the backup hook
+// (which persists a failed-attempt throttle) and the journal-prune trigger;
+// ordinary write commands and compatibility backups for list remain eligible.
+func TestPrimePostCommandMaintenancePolicy(t *testing.T) {
+	originalReadonly := readonlyMode
+	t.Cleanup(func() { readonlyMode = originalReadonly })
+	readonlyMode = false
+
+	if !isReadOnlyCommand("prime") {
+		t.Fatal("prime is not classified as read-only")
+	}
+	for _, tc := range []struct {
+		command         string
+		wantMaintenance bool
+		wantPrune       bool
+	}{
+		{command: "prime"},
+		{command: "create", wantMaintenance: true, wantPrune: true},
+		{command: "update", wantMaintenance: true, wantPrune: true},
+		{command: "list", wantMaintenance: true},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			if got := runsPostCommandMaintenance(tc.command, false); got != tc.wantMaintenance {
+				t.Errorf("runsPostCommandMaintenance = %v, want %v", got, tc.wantMaintenance)
+			}
+			if got := shouldAutoPruneEventsJournal(&cobra.Command{Use: tc.command}); got != tc.wantPrune {
+				t.Errorf("shouldAutoPruneEventsJournal = %v, want %v", got, tc.wantPrune)
+			}
+		})
 	}
 }
 

@@ -225,6 +225,7 @@ var readOnlyCommands = map[string]bool{
 	"comments":   true, // list comments (not add)
 	"current":    true, // bd sync mode current
 	"ping":       true,
+	"prime":      true, // session context reads existing memories only
 	"backup":     true, // reads from Dolt, writes only to .beads/backup/
 	"export":     true, // reads from Dolt, writes JSONL to file/stdout
 	"tail":       true, // bd events tail: reads bd_events_journal, writes nothing
@@ -287,8 +288,11 @@ func effectiveRootStorePolicy(cmdName string, strictReadonly bool) rootStorePoli
 // An invocation that promised to write nothing is excluded the same way, through
 // commandSkipsPostRunMaintenance: a read-only diagnostic must not refresh,
 // stage, back up or push anything on its way out.
+//
+// Prime uses a write-refusing store for memory reads. Its session-start hook
+// must not attempt backups or advance maintenance throttles after that read.
 func runsPostCommandMaintenance(cmdName string, strictReadonly bool) bool {
-	if cmdName == serveCmdName || commandSkipsPostRunMaintenance.Load() {
+	if cmdName == serveCmdName || cmdName == "prime" || commandSkipsPostRunMaintenance.Load() {
 		return false
 	}
 	return effectiveRootStorePolicy(cmdName, strictReadonly).runMaintenance
@@ -2593,7 +2597,7 @@ var rootCmd = &cobra.Command{
 			}
 			// Auto-backup, through the provider this command opened. Same
 			// gate as the direct arm's maintenance net below (strict
-			// --readonly, `bd serve` and a migration freeze all skip it),
+			// --readonly, `bd serve`, `bd prime` and a migration freeze skip it),
 			// plus previews: a --dry-run must not register a backup remote
 			// or write backup state. proxiedAutoBackupBackend decides the
 			// topology, so this stays inert off managed-local.
