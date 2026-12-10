@@ -57,6 +57,7 @@ Examples:
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if !gcSkipDecay {
 			warnIgnoredYAMLRetainedTypes()
+			warnIgnoredYAMLProtectedLabels()
 		}
 		if usesProxiedServer() {
 			return runGCProxiedServer(rootCtx)

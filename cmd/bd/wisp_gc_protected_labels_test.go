@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -268,8 +269,8 @@ func deletedIDs(d *wispPurgeStubDeleter) []string {
 // TestWispGCDirectHoldsBackProtectedLabelWisp is AC-1 on the direct route:
 // `bd mol wisp gc --force --json` with the default --age deletes the idle
 // unlabelled wisp, keeps the gt:merge-request one, and reports the hold-back
-// on stderr — the deleteBatch JSON shape it shares with `bd delete` is
-// unchanged.
+// on stderr and as protected_label_skipped beside the deleteBatch result, the
+// member the proxied route's answer carries.
 func TestWispGCDirectHoldsBackProtectedLabelWisp(t *testing.T) {
 	now := time.Now().UTC()
 	mr := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true,
@@ -293,8 +294,8 @@ func TestWispGCDirectHoldsBackProtectedLabelWisp(t *testing.T) {
 		t.Errorf("stderr lacks the protected-label skip line:\n%s", stderr)
 	}
 	obj := decodeSingleJSONObject(t, stdout)
-	if _, ok := obj["protected_label_skipped"]; ok {
-		t.Errorf("the deleteBatch JSON shape grew protected_label_skipped: %v", obj)
+	if got, _ := obj["protected_label_skipped"].(float64); got != 1 {
+		t.Errorf("protected_label_skipped = %v, want 1 in %v", obj["protected_label_skipped"], obj)
 	}
 }
 
@@ -561,6 +562,94 @@ func TestWispClosedFilterHoldsBackProtectedLabels(t *testing.T) {
 	}
 }
 
+// TestWispGCWarnsThatAYAMLProtectedLabelsKeyIsIgnored pins the door's half
+// of the config.yaml warning on both routes: labels.protected is read from the
+// workspace database only, so a key in config.yaml (or BD_LABELS_PROTECTED)
+// holds nothing back, and `bd mol wisp gc` says so on stderr before it
+// selects instead of letting the operator believe the label is protected.
+func TestWispGCWarnsThatAYAMLProtectedLabelsKeyIsIgnored(t *testing.T) {
+	for _, route := range []string{"direct", "proxied"} {
+		t.Run(route, func(t *testing.T) {
+			now := time.Now().UTC()
+			mr := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true,
+				Labels: []string{mrLabel}, UpdatedAt: now.Add(-2 * time.Hour)}
+			s := newWispGCStubStore(mr)
+			if route == "direct" {
+				useWispGCStub(t, s, true)
+			} else {
+				useWispGCProxiedStub(t, s, true)
+			}
+			initConfigForTest(t)
+			config.Set(issueops.SettingKeyLabelsProtected, mrLabel)
+
+			stdout, stderr, err := captureWispGC(t, func() error {
+				return runWispGC(newWispGCTestCmd(t, "--force"), nil)
+			})
+			if err != nil {
+				t.Fatalf("runWispGC: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+			}
+			want := "labels.protected in config.yaml (" + mrLabel + ") is ignored"
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q:\n%s", want, stderr)
+			}
+			// The yaml layer is never read for the setting: the row is not held.
+			if got := deletedIDs(s.deleter); !slices.Equal(got, []string{mr.ID}) {
+				t.Errorf("deleted %v, want %s: a config.yaml key must not change the selection", got, mr.ID)
+			}
+		})
+	}
+}
+
+// TestWispGCDryRunReportsProtectedLabelSkipped pins the previews on both
+// routes: `--closed --dry-run --json` and the abandoned `--dry-run --json`
+// delete nothing and carry protected_label_skipped, as the real runs do, so
+// automation sees the hold-back on direct and proxied workspaces alike.
+func TestWispGCDryRunReportsProtectedLabelSkipped(t *testing.T) {
+	for _, route := range []string{"direct", "proxied"} {
+		for _, closed := range []bool{true, false} {
+			name := route + "/abandoned"
+			status := types.StatusOpen
+			if closed {
+				name, status = route+"/closed", types.StatusClosed
+			}
+			t.Run(name, func(t *testing.T) {
+				now := time.Now().UTC()
+				mr := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: status, IssueType: types.TypeTask, Ephemeral: true,
+					Labels: []string{mrLabel}, UpdatedAt: now.Add(-2 * time.Hour)}
+				plain := &types.Issue{ID: "fx-wisp-plain", Title: "plain", Status: status, IssueType: types.TypeTask, Ephemeral: true,
+					UpdatedAt: now.Add(-2 * time.Hour)}
+				s := newWispGCStubStore(mr, plain)
+				s.config[issueops.SettingKeyLabelsProtected] = mrLabel
+				if route == "direct" {
+					useWispGCStub(t, s, true)
+				} else {
+					useWispGCProxiedStub(t, s, true)
+				}
+				stdout, stderr, err := captureWispGC(t, func() error {
+					if route == "direct" {
+						args := []string{"--dry-run"}
+						if closed {
+							args = append(args, "--closed")
+						}
+						return runWispGC(newWispGCTestCmd(t, args...), nil)
+					}
+					return runWispGCProxiedServer(context.Background(), true, time.Hour, false, closed, false, nil)
+				})
+				if err != nil {
+					t.Fatalf("wisp gc --dry-run: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+				}
+				if got := deletedIDs(s.deleter); len(got) != 0 {
+					t.Errorf("a dry run deleted %v", got)
+				}
+				obj := decodeSingleJSONObject(t, stdout)
+				if got, _ := obj["protected_label_skipped"].(float64); got != 1 {
+					t.Errorf("protected_label_skipped = %v, want 1 in %v", obj["protected_label_skipped"], obj)
+				}
+			})
+		}
+	}
+}
+
 // TestWispGCClosedAndAllHoldBackProtectedLabel is AC-3: `--closed --force`
 // and `--all --force` on both routes delete the unlabelled closed wisp, keep
 // the gt:merge-request one, and report the hold-back.
@@ -596,14 +685,6 @@ func TestWispGCClosedAndAllHoldBackProtectedLabel(t *testing.T) {
 					t.Errorf("stderr lacks the protected-label skip line:\n%s", stderr)
 				}
 				obj := decodeSingleJSONObject(t, stdout)
-				_, has := obj["protected_label_skipped"]
-				if route == "direct" && mode == "--all" {
-					// The abandoned real delete prints bd delete's shape, unchanged.
-					if has {
-						t.Errorf("the deleteBatch JSON shape grew protected_label_skipped: %v", obj)
-					}
-					return
-				}
 				if got, _ := obj["protected_label_skipped"].(float64); got != 1 {
 					t.Errorf("protected_label_skipped = %v, want 1 in %v", obj["protected_label_skipped"], obj)
 				}

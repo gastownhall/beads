@@ -232,8 +232,7 @@ A bead that carries any listed label is never deleted by:
 
 They report how many beads they held back: `protected_label_skipped` under
 `--json`, and a `Skipping N ... carrying a protected label` line otherwise.
-The abandoned-wisp delete of `bd mol wisp gc` keeps its `--json` shape and
-prints that line on stderr instead.
+Under `--json`, `bd mol wisp gc` also prints that line on stderr.
 
 **What it means.**
 
@@ -244,7 +243,10 @@ prints that line on stderr instead.
 - A protected bead is held back even by `--retain-ids`: no sweep deletes it
   until the label is removed or the setting stops naming it.
 - It is read from the workspace database only, never from `config.yaml`. If
-  bd cannot read it, the command fails and deletes nothing.
+  bd cannot read it, the command fails and deletes nothing. A
+  `labels.protected` key in `config.yaml` (or `BD_LABELS_PROTECTED`) protects
+  nothing, so `bd mol wisp gc`, `bd prune`, `bd purge` and `bd gc` warn that
+  it is ignored.
 - The value takes a comma-separated list or a JSON array. `bd config set`
   refuses a bracketed value that is not a JSON array of strings, a non-blank
   value that names no label (`null`, `,`, `[""]`), and a label with a quote,

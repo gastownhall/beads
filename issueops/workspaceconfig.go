@@ -72,7 +72,7 @@ const SettingKeyTypesRetained = "types.retained"
 // in SweepSkips.ProtectedLabel; `bd gc`'s decay on both routes; and
 // `bd mol wisp gc` on both routes — the abandoned scan, its cascade, and
 // --closed/--all. NOT YET: `bd admin cleanup` and the stale-closed
-// `bd doctor` check and fix (a follow-up filed with this change).
+// `bd doctor` check and fix, left to a follow-up.
 //
 // UNLIKE types.retained, NOTHING ON A REQUEST RELEASES IT: not RetainIDs
 // (--retain-ids), --all, --force or --age. A row leaves only once its label is

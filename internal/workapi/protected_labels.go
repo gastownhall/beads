@@ -21,6 +21,17 @@ type ProtectedLabels map[string]struct{}
 // ParseTypeList takes, each entry trimmed. An unset or blank value protects
 // nothing. What may be stored is decided at write time by
 // ValidateProtectedLabelsValue.
+//
+// THE READ ALSO SPLITS A NAME THE WRITE CHECK WOULD REFUSE, as
+// RetainedTypesFromSetting does. A route that skips
+// ValidateProtectedLabelsValue (an older bd, `bd sql`, a Dolt pull) can store
+// `[gt:merge-request]`, `"gt:merge-request"` or `['gt:merge-request']`, which
+// ParseTypeList reads as one name no row carries. So each name also protects
+// every trimmed fragment of it between the characters no protected label may
+// hold (labelNameForbiddenRunes): such a value protects gt:merge-request
+// rather than nothing. Matching can only over-protect, never protect nothing
+// in silence. A name the check accepts has no such character, so the split
+// adds nothing to it.
 func ProtectedLabelsFromSetting(value string) ProtectedLabels {
 	names := ParseTypeList(value)
 	if len(names) == 0 {
@@ -29,8 +40,24 @@ func ProtectedLabelsFromSetting(value string) ProtectedLabels {
 	protected := make(ProtectedLabels, len(names))
 	for _, name := range names {
 		protected[name] = struct{}{}
+		for _, fragment := range strings.FieldsFunc(name, isLabelNameForbiddenRune) {
+			if fragment = strings.TrimSpace(fragment); fragment != "" {
+				protected[fragment] = struct{}{}
+			}
+		}
 	}
 	return protected
+}
+
+// labelNameForbiddenRunes are the characters a labels.protected entry may not
+// hold: a stored entry carrying one is a mis-written list, which the write
+// check refuses and the read splits on. Whitespace is allowed, because a label
+// may contain it.
+const labelNameForbiddenRunes = "\"'`[],"
+
+// isLabelNameForbiddenRune reports whether r is one of labelNameForbiddenRunes.
+func isLabelNameForbiddenRune(r rune) bool {
+	return strings.ContainsRune(labelNameForbiddenRunes, r)
 }
 
 // Holds reports whether issue carries a protected label. It is nil-safe: a
@@ -77,7 +104,7 @@ func ValidateProtectedLabelsValue(value string) error {
 		return fmt.Errorf("%q names no label (write [\"a\",\"b\"] or a,b; [] protects nothing, and an empty value unsets the key)", value)
 	}
 	for _, name := range names {
-		if strings.ContainsAny(name, "\"'`[],") {
+		if strings.ContainsAny(name, labelNameForbiddenRunes) {
 			return fmt.Errorf("label %q contains a quote, a bracket or a comma: name each label once, as [\"a\",\"b\"] or a,b", name)
 		}
 	}

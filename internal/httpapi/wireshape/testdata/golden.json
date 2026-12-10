@@ -5085,6 +5085,12 @@
     },
     {
       "schema": "SweepSkips",
+      "member": "protected_label",
+      "type": "integer",
+      "required": false
+    },
+    {
+      "schema": "SweepSkips",
       "member": "referenced",
       "type": "integer",
       "required": true

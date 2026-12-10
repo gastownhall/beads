@@ -86,6 +86,17 @@ func warnIgnoredYAMLRetainedTypes() {
 	}
 }
 
+// warnIgnoredYAMLProtectedLabels prints config.ProtectedLabelsYAMLWarning to
+// stderr, if there is one, for the reason warnIgnoredYAMLRetainedTypes does:
+// every door that honors labels.protected (`bd mol wisp gc`, `bd purge`,
+// `bd prune`, `bd gc`'s decay) reads it from the workspace database only, and
+// calls this before it selects.
+func warnIgnoredYAMLProtectedLabels() {
+	if msg := config.ProtectedLabelsYAMLWarning(); msg != "" {
+		WarnError("%s", msg)
+	}
+}
+
 // retentionReport is the --json member a bulk delete outside the Sweeper role
 // adds when it held retained beads back: retention_required, the name the
 // sweeps use. It is nil when nothing was kept, so a workspace without the

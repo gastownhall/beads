@@ -695,8 +695,8 @@ func readWispGCProtectedLabels(ctx context.Context, r interface {
 
 // reportWispProtectedLabelSkips prints how many wisps a gc run held back for a
 // protected label: on stdout in text mode, on stderr under --json (so it never
-// corrupts the JSON document, and still reaches a caller whose JSON shape has
-// no member for it). It prints nothing for 0.
+// corrupts the JSON document, whose protected_label_skipped member carries the
+// same count on both routes). It prints nothing for 0.
 func reportWispProtectedLabelSkips(n int) {
 	if n == 0 {
 		return
@@ -857,6 +857,10 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 		excludeTypes = append(excludeTypes, types.IssueType(t))
 	}
 
+	// Both routes and both modes honor labels.protected, read from the
+	// workspace database only.
+	warnIgnoredYAMLProtectedLabels()
+
 	if usesProxiedServer() {
 		return runWispGCProxiedServer(rootCtx, dryRun, ageThreshold, cleanAll, closedMode, force, excludeTypes)
 	}
@@ -930,7 +934,10 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 	// cascade bypasses it) and fresh steps the --age check just spared.
 	// Without cascade the list is deleted exactly as filtered and live
 	// dependents are orphaned (edges dropped, is_blocked recomputed).
-	if err := deleteBatch(nil, ids, true, false, false, jsonOutput, false, nil, "wisp gc"); err != nil {
+	//
+	// The --json result is deleteBatch's, plus protected_label_skipped when the
+	// selection held wisps back, as on the proxied route.
+	if err := deleteBatchReporting(ids, true, false, false, jsonOutput, nil, withProtectedLabelSkipped(map[string]interface{}{}, labelHeld)); err != nil {
 		return HandleError("%v", err)
 	}
 	return nil
@@ -1143,7 +1150,9 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	// orphaned (edges dropped, is_blocked recomputed) — the same semantics as
 	// a plain `bd delete`.
 	if dryRun {
-		if err := deleteBatch(nil, ids, force, dryRun, false, jsonOutput, false, nil, "wisp gc --closed"); err != nil {
+		// The preview is deleteBatch's, plus protected_label_skipped under
+		// --json when rows were held back, as every other closed-mode answer.
+		if err := deleteBatchReporting(ids, force, dryRun, false, jsonOutput, nil, withProtectedLabelSkipped(map[string]interface{}{}, skips.protectedLabel)); err != nil {
 			return HandleError("%v", err)
 		}
 		return nil
