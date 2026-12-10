@@ -58,6 +58,7 @@ go_test(
         "ci_workflow_test.go",
         "embedded_shard_count_test.go",
         "host_tools_test.go",
+        "install_ps1_path_test.go",
         "main_ci_alert_test.go",
         "makefile_bazel_primary_test.go",
         "migration_corpus_bazel_test.go",
@@ -337,6 +338,21 @@ go_test(
         "//:RELEASING.md",
         "//:docs/getting-started/installation.md",
         "//cmd/bd:store_factory_server_mode.go",
+    ],
+    deps = ["//internal/testutil/bazeltest"],
+)
+
+# The Windows installer's PATH handling and the docs' Windows PATH advice
+# (#8706), declared file by file so an unrelated change leaves it cached.
+# scripts/ci/test-install-ps1-path.ps1 tests the behavior on a Windows host.
+go_test(
+    name = "windows_path_advice_test",
+    srcs = [
+        "repo_helpers_test.go",
+        "windows_path_advice_test.go",
+    ],
+    data = [
+        "//:install.ps1",
     ],
     deps = ["//internal/testutil/bazeltest"],
 )

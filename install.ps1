@@ -13,6 +13,101 @@ function Write-Success($Message) { Write-Host "==> $Message" -ForegroundColor Gr
 function Write-WarningMsg($Message) { Write-Warning $Message }
 function Write-Err($Message)     { Write-Host "Error: $Message" -ForegroundColor Red }
 
+# PATH handling (#8706). Never print a setx command for PATH ("$Env:PATH;<dir>"): setx cuts
+# values at 1024 characters, which drops a directory appended last, and
+# $Env:PATH is the expanded machine + user PATH, so it would also copy system
+# entries into the user PATH and freeze every %VAR% entry. Ensure-DirOnPath
+# appends the directory to the raw user PATH in the registry instead.
+
+# Test-PathListContainsDir reports whether a ';'-separated PATH list holds Dir.
+function Test-PathListContainsDir {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$PathList,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Dir
+    )
+
+    if (-not $PathList -or -not $Dir) { return $false }
+    foreach ($entry in $PathList.Split(';')) {
+        if ([string]::Equals($entry, $Dir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# Join-PathListEntry appends Dir to a ';'-separated PATH list and changes
+# nothing else in it.
+function Join-PathListEntry {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$PathList,
+        [Parameter(Mandatory)][string]$Dir
+    )
+
+    if (-not $PathList) { return $Dir }
+    if ($PathList.EndsWith(';')) { return $PathList + $Dir }
+    return $PathList + ';' + $Dir
+}
+
+# Send-EnvironmentChange tells running programs (Explorer, so new terminals)
+# that the environment changed: .NET broadcasts WM_SETTINGCHANGE on every
+# User-target write, so it sets and deletes a throwaway user variable. The
+# PATH value is already written when it runs, so a failure here only means
+# new terminals may need a sign-out to see it: it never throws.
+function Send-EnvironmentChange {
+    try {
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", "1", "User")
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", [NullString]::Value, "User")
+    } catch {
+        Write-Info "If new terminals do not find bd, sign out and back in."
+    }
+}
+
+# Add-DirToUserPath appends Dir to the raw user PATH (HKCU\Environment\Path),
+# read without expanding %VAR% references and written back with its value kind,
+# with no length cap. Returns $true after a write and $false when Dir is
+# already there. -SubKey exists for tests, which point it at a scratch key.
+function Add-DirToUserPath {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+    if ($null -eq $key) { throw "could not open HKCU\$SubKey for writing" }
+    try {
+        $current = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($null -ne $current) {
+            $kind = $key.GetValueKind("Path")
+        }
+        if (Test-PathListContainsDir -PathList ([string]$current) -Dir $Dir) { return $false }
+        $key.SetValue("Path", (Join-PathListEntry -PathList ([string]$current) -Dir $Dir), $kind)
+    } finally {
+        $key.Close()
+    }
+
+    # Tell running programs (Explorer, so new terminals) that the environment
+    # changed.
+    Send-EnvironmentChange
+    return $true
+}
+
+# Ensure-DirOnPath puts a directory bd was installed to on the user PATH and
+# on this session's PATH, so Verify-Install (and, under `irm | iex`, the
+# user's shell) finds bd right away.
+function Ensure-DirOnPath {
+    param(
+        [AllowEmptyString()][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
+    if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
+        Write-Success "Added $Dir to your user PATH; new terminals will find bd."
+    }
+    if (-not $inSession) {
+        $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
+    }
+}
+
 # Create 'beads' alias (copy of bd.exe)
 # On Windows, symlinks require admin privileges, so we create a copy instead
 function Create-BeadsAlias {
@@ -110,11 +205,10 @@ function Install-WithGo {
     } else {
         # Create 'beads' alias
         Create-BeadsAlias -BinDir $binDir
-    }
 
-    $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-    if (-not ($pathEntries -contains $binDir)) {
-        Write-WarningMsg "$binDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$binDir`""
+        # The PATH step belongs here: a directory without bd.exe is never
+        # persisted to the user PATH.
+        Ensure-DirOnPath -Dir $binDir
     }
 
     return $true
@@ -243,10 +337,7 @@ function Install-FromRelease {
 
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } catch {
         Write-WarningMsg "Failed to install from releases: $_"
         return $false
@@ -315,10 +406,7 @@ function Install-FromSource {
         # Record where we installed the binary when building from source
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } finally {
         Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
