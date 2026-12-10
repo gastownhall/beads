@@ -266,10 +266,13 @@ func RunMoleculeRefusedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 }
 
 // RunMoleculeGuardedRootKeepsTheStepClose pins the guard clause: the root close
-// is unforced, so a root a direct close would refuse — assigned to someone
-// other than Actor, pinned, or a template — stays open and is reported in the
-// guard's own sentence, on a single close and on a batch, and the step's close
-// (and a batch's other items) stand.
+// is unforced, so a root a direct close would refuse — claimed (in_progress)
+// by someone other than Actor, pinned, or a template — keeps its status and is
+// reported in the guard's own sentence, on a single close and on a batch, and
+// the step's close (and a batch's other items) stand.
+//
+// The assignee fence guards a live claim only (bd-pi6c7d): a root that is
+// open with only a name label for someone else is no claim, and auto-closes.
 func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, fixture MoleculeFixture) {
 	t.Helper()
 	s := moleculeSeed{t, ctx, fixture}
@@ -277,12 +280,16 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 		name  string
 		apply func(*types.Issue)
 		// refusal is the guard's own error for root, whose sentence
-		// MoleculeAutoCloseRefusal reports.
+		// MoleculeAutoCloseRefusal reports; nil when no guard holds and the
+		// root auto-closes.
 		refusal func(root string) error
 	}{
-		{"assigned", func(root *types.Issue) { root.Assignee = "someone-else" }, func(root string) error {
+		{"assigned", func(root *types.Issue) {
+			root.Assignee, root.Status = "someone-else", types.StatusInProgress
+		}, func(root string) error {
 			return &publicops.CloseNotAssigneeError{IssueID: root, Assignee: "someone-else", Actor: moleculeActor}
 		}},
+		{"named", func(root *types.Issue) { root.Assignee = "someone-else" }, nil},
 		{"pinned", func(root *types.Issue) { root.Pinned = true }, func(root string) error {
 			return &publicops.PinnedError{IssueID: root}
 		}},
@@ -299,6 +306,7 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 			last := root + ".2"
 			rootIssue := &types.Issue{ID: root, Title: "molecule " + root, IssueType: types.TypeMolecule, Status: types.StatusOpen, Priority: 2}
 			guard.apply(rootIssue)
+			rootStatus := rootIssue.Status
 			if err := fixture.CreateIssue(ctx, rootIssue, moleculeActor); err != nil {
 				t.Fatalf("%s: seed %s: %v", name, root, err)
 			}
@@ -337,19 +345,29 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 				autoClosed, refusal = res.AutoClosedMolecule, res.MoleculeAutoCloseRefusal
 			}
 
+			for _, id := range closed {
+				if status, _ := s.row(id); status != string(types.StatusClosed) {
+					t.Errorf("%s: %s status = %s, want closed (the refusal must not undo it)", name, id, status)
+				}
+			}
+			if guard.refusal == nil {
+				// A name label is no claim: the root auto-closes.
+				if autoClosed == nil || autoClosed.ID != root || refusal != "" {
+					t.Errorf("%s: auto-close = %v, refusal %q; want root %s auto-closed with no refusal", name, autoClosed, refusal, root)
+				}
+				if status, assignee := s.row(root); status != string(types.StatusClosed) || assignee != "someone-else" {
+					t.Errorf("%s: name-only root %s = %s/%q, want closed and still labelled someone-else", name, root, status, assignee)
+				}
+				continue
+			}
 			if autoClosed != nil {
 				t.Errorf("%s: a guarded root auto-closed: %s", name, autoClosed.ID)
 			}
 			if want := guard.refusal(root).Error(); refusal != want {
 				t.Errorf("%s: MoleculeAutoCloseRefusal = %q, want the guard's own sentence %q", name, refusal, want)
 			}
-			for _, id := range closed {
-				if status, _ := s.row(id); status != string(types.StatusClosed) {
-					t.Errorf("%s: %s status = %s, want closed (the refusal must not undo it)", name, id, status)
-				}
-			}
-			if status, _ := s.row(root); status != string(types.StatusOpen) {
-				t.Errorf("%s: guarded root %s status = %s, want open", name, root, status)
+			if status, _ := s.row(root); status != string(rootStatus) {
+				t.Errorf("%s: guarded root %s status = %s, want it unchanged at %s", name, root, status, rootStatus)
 			}
 		}
 	}
