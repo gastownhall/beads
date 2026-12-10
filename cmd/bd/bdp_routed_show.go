@@ -278,25 +278,26 @@ func routedPrintShow(out, errw io.Writer, mode string, req bdproute.Request, rep
 	return nil
 }
 
-// routedSendGetMany is bd show with several ids: one call of showMany, or
-// of getMany on a service that has not moved to the new name
-// (req.Operation, as the route picked it). The
+// routedSendGetMany is bd show with several ids: one call of
+// showResources, or of showMany or getMany on a service that has not moved
+// to the new name (req.Operation, as the route picked it), with the ids
+// under the argument that operation names them by. The
 // resources it found print one after another in text and markdown, and as
 // one JSON array in the JSON modes, in the order they were asked for. An
 // id that did not resolve is named on stderr, as natively, and the exit
 // is 1 only when none did.
 func routedSendGetMany(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
-	routedGetManyOp := wire.StdlibCallPrefix + req.Operation
+	showOp := wire.StdlibCallPrefix + req.Operation
 	refs := make([]map[string]string, 0, len(req.Refs))
 	for _, id := range req.Refs {
 		refs = append(refs, map[string]string{"id": id})
 	}
-	called, err := conn.Call(ctx, routedGetManyOp, []wire.CallArgument{{Name: "refs", Value: refs}})
+	called, err := conn.Call(ctx, showOp, []wire.CallArgument{{Name: bdproute.ManyArgument(req.Operation), Value: refs}})
 	if err != nil {
 		return bdpLocalError("%v", err)
 	}
 	if called.Problem != nil {
-		return bdpReportProblem(os.Stdout, mode, routedGetManyOp, serverURL, called.Status, called.Problem)
+		return bdpReportProblem(os.Stdout, mode, showOp, serverURL, called.Status, called.Problem)
 	}
 	var outcome struct {
 		Value struct {
@@ -312,7 +313,7 @@ func routedSendGetMany(ctx context.Context, conn *httpclient.Conn, mode, serverU
 		} `json:"value"`
 	}
 	if called.Kind != "success" || json.Unmarshal(called.Outcome, &outcome) != nil {
-		return bdpLocalError("%s at %s did not answer with what it found: %s", routedGetManyOp, serverURL, bytes.TrimSpace(called.Outcome))
+		return bdpLocalError("%s at %s did not answer with what it found: %s", showOp, serverURL, bytes.TrimSpace(called.Outcome))
 	}
 	for _, m := range outcome.Value.Missing {
 		if m.Retired {

@@ -58,7 +58,8 @@ func (c Class) Label() string {
 // Carrier names for a Rule. The empty carrier is the command's primitive.
 const (
 	// CarrierRoutine is the command's own standard-library operation
-	// (getMany, query, createResource, updateResource, deleteMany).
+	// (showResources, query, createResource, updateResource,
+	// deleteResources).
 	CarrierRoutine = "routine"
 	// CarrierUndeclared marks issue behavior no package operation
 	// declares yet.
@@ -113,11 +114,11 @@ var Commands = map[string]Command{
 	"query":   {Primitive: "call", Operation: QueryOperation, Step: "read set"},
 	"export":  {Primitive: "export", Step: "read set"},
 	"history": {Primitive: "revisions", Step: "read one", TakesIDs: true},
-	"show":    {Primitive: "get", Routine: ShowManyOperation, Step: "read one", TakesIDs: true},
+	"show":    {Primitive: "get", Routine: ShowResourcesOperation, Step: "read one", TakesIDs: true},
 	"list":    {Primitive: "list", Routine: "query", Step: "read set"},
 	"create":  {Primitive: "create", Routine: "createResource", Step: "write fields"},
 	"update":  {Primitive: "patch", Routine: "updateResource", Step: "write fields", TakesIDs: true},
-	"delete":  {Primitive: "delete", Routine: "deleteMany", Step: "retire", TakesIDs: true},
+	"delete":  {Primitive: "delete", Routine: DeleteResourcesOperation, Step: "retire", TakesIDs: true},
 }
 
 // Step is one line of a plan.
@@ -379,12 +380,7 @@ func Choose(p Plan, pr Profile) Route {
 	}
 	op := names[0]
 	if op == CarrierRoutine {
-		op = c.Routine
-		// A service that has not moved to a routine's new name yet offers
-		// it under its earlier one; the new name wins where it has both.
-		if earlier := earlierRoutineNames[op]; earlier != "" && !pr.HasOperation(op) && pr.HasOperation(earlier) {
-			op = earlier
-		}
+		op = routineName(pr, c.Routine)
 	}
 	needing := flagsOf(carriers, sortedKeys(carriers))
 	if p.Command == "update" && p.IDs > 1 && len(carriers) == 1 && len(carriers[CarrierRoutine]) == 1 && len(issue) == 0 {
@@ -400,15 +396,15 @@ func Choose(p Plan, pr Profile) Route {
 	}
 	if !pr.Reflect {
 		refused := []string{fmt.Sprintf("for %s bd needs the operation %s, and this service has no reflect to say it offers one", strings.Join(needing, ", "), op)}
-		if earlier := earlierRoutineNames[op]; earlier != "" {
-			refused = append(refused, fmt.Sprintf("under its earlier name, bd needs the operation %s, and no reflect says it is offered either", earlier))
+		for _, earlier := range earlierRoutineNames[op] {
+			refused = append(refused, fmt.Sprintf("under an earlier name, bd needs the operation %s, and no reflect says it is offered either", earlier))
 		}
 		return Route{Refused: refused}
 	}
 	if !pr.HasOperation(op) {
 		refused := []string{fmt.Sprintf("for %s bd needs the operation %s, which this service does not offer", strings.Join(needing, ", "), op)}
-		if earlier := earlierRoutineNames[op]; earlier != "" {
-			refused = append(refused, fmt.Sprintf("under its earlier name, bd needs the operation %s, which this service does not offer either", earlier))
+		for _, earlier := range earlierRoutineNames[op] {
+			refused = append(refused, fmt.Sprintf("under an earlier name, bd needs the operation %s, which this service does not offer either", earlier))
 		}
 		return Route{Refused: refused}
 	}
@@ -419,9 +415,26 @@ func Choose(p Plan, pr Profile) Route {
 	return Route{Carrier: "call " + op, With: with}
 }
 
-// earlierRoutineNames maps a routine to the name services offered it under
-// before Core renamed get to show (gastownhall/bdp#806).
-var earlierRoutineNames = map[string]string{ShowManyOperation: GetManyOperation}
+// earlierRoutineNames maps a routine to the names services offered it
+// under before, newest first: getMany became showMany when Core renamed get
+// to show (gastownhall/bdp#806), and showMany and deleteMany became the
+// plural showResources and deleteResources (gastownhall/bdp#820).
+var earlierRoutineNames = map[string][]string{
+	ShowResourcesOperation:   {ShowManyOperation, GetManyOperation},
+	DeleteResourcesOperation: {DeleteManyOperation},
+}
+
+// routineName is the name bd calls routine under on pr: the newest name
+// the service offers, or routine itself when it offers none of them, for
+// the refusal to name.
+func routineName(pr Profile, routine string) string {
+	for _, name := range append([]string{routine}, earlierRoutineNames[routine]...) {
+		if pr.HasOperation(name) {
+			return name
+		}
+	}
+	return routine
+}
 
 func flagsOf(carriers map[string][]string, names []string) []string {
 	var out []string

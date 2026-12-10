@@ -552,7 +552,7 @@ var labelRemoveCmd = &cobra.Command{
 
 		prefix, _ := cmd.Flags().GetString("prefix")
 		if prefix != "" {
-			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation deleteMany, which bd does not send yet"); handled {
+			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation deleteResources, which bd does not send yet"); handled {
 				return err
 			}
 			issueIDs, err := resolveIssueIDsForPrefix(rootCtx, args)

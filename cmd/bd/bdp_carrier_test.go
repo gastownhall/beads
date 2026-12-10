@@ -159,36 +159,89 @@ func TestGenericOperationArguments(t *testing.T) {
 	expectOne(t, "label list-all with no count", reqs, code, `GET /-/list?where=[{"exact":false,"kind":"isType","type":"stdlib/Label"}]`, 0)
 }
 
-// bd show with several ids is one call of the standard library's showMany,
-// or of getMany on a service that has not moved to the new name; showMany
-// wins where a service offers both, and with neither bd refuses, naming
-// both.
-func TestRoutedShowManyName(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		members []string
-		want    string
-	}{
-		{"show only", []string{bdproute.ShowManyOperation}, "POST /sys/packages/stdlib/showMany/-/call "},
-		{"get only", []string{bdproute.GetManyOperation}, "POST /sys/packages/stdlib/getMany/-/call "},
-		{"both", []string{bdproute.GetManyOperation, bdproute.ShowManyOperation}, "POST /sys/packages/stdlib/showMany/-/call "},
-		{"neither", nil, ""},
-	} {
+// manyNameCase is one service for TestRoutedShowManyName and
+// TestRoutedDeleteManyName: the names of the operation it offers, and the
+// start of the one request bd sends, with the operation's path and the
+// name of the argument that carries the ids. An empty want is a refusal
+// that names every name, newest first.
+type manyNameCase struct {
+	name    string
+	members []string
+	want    string
+}
+
+// runManyNames runs line on a service offering each case's names, beside
+// the standard library's query, and checks what bd sent or refused.
+func runManyNames(t *testing.T, core string, cmd *cobra.Command, line []string, answer string, names []string, cases []manyNameCase) {
+	t.Helper()
+	for _, tc := range cases {
 		members := []bdproute.Member{{Authority: stdlibAuthority, Name: "query"}}
 		for _, m := range tc.members {
 			members = append(members, bdproute.Member{Authority: stdlibAuthority, Name: m})
 		}
-		svc := newGenericService(t, readsCore, members)
-		svc.answers(200, `{"outcome":{"kind":"success","value":{"found":[],"missing":[{"ref":{"id":"a"}},{"ref":{"id":"b"}}]}}}`)
-		reqs, _, errOut, code := svc.run(false, routedOn(t, svc, showCmd, "show", "a", "b"))
-		if tc.want == "" {
-			if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "showMany") || !strings.Contains(errOut, "getMany") {
-				t.Errorf("%s: exit %d, requests %q, stderr %q; want a refusal naming showMany and getMany", tc.name, code, reqs, errOut)
+		svc := newGenericService(t, core, members)
+		svc.answers(200, answer)
+		reqs, _, errOut, code := svc.run(false, routedOn(t, svc, cmd, line[0], line[1:]...))
+		if tc.want != "" {
+			if len(reqs) != 1 || !strings.HasPrefix(reqs[0], tc.want) {
+				t.Errorf("%s %s: exit %d, requests %q; want one %s", line[0], tc.name, code, reqs, tc.want)
 			}
 			continue
 		}
-		if len(reqs) != 1 || !strings.HasPrefix(reqs[0], tc.want) {
-			t.Errorf("%s: exit %d, requests %q; want one %s", tc.name, code, reqs, tc.want)
+		at, ordered := -1, code == bdpExitNotSupported && len(reqs) == 0
+		for _, name := range names {
+			next := strings.Index(errOut, "operation "+name+",")
+			ordered = ordered && next > at
+			at = next
+		}
+		if !ordered {
+			t.Errorf("%s %s: exit %d, requests %q, stderr %q; want a refusal naming %s in that order", line[0], tc.name, code, reqs, errOut, strings.Join(names, ", "))
 		}
 	}
+}
+
+// bd show with several ids is one call of the standard library's
+// showResources, with the ids as resources, or of showMany or getMany,
+// with them as refs, on a service that has not moved to the new name. The
+// newest name a service offers wins, and with none bd refuses, naming
+// showResources first.
+func TestRoutedShowManyName(t *testing.T) {
+	const (
+		resources = `POST /sys/packages/stdlib/showResources/-/call {"arguments":[{"name":"resources","value":[{"id":"a"},{"id":"b"}]}]}`
+		showMany  = `POST /sys/packages/stdlib/showMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}]}`
+		getMany   = `POST /sys/packages/stdlib/getMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}]}`
+	)
+	show, shows, get := bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation
+	runManyNames(t, readsCore, showCmd, []string{"show", "a", "b"},
+		`{"outcome":{"kind":"success","value":{"found":[],"missing":[{"ref":{"id":"a"}},{"ref":{"id":"b"}}]}}}`,
+		[]string{show, shows, get}, []manyNameCase{
+			{"new only", []string{show}, resources},
+			{"showMany only", []string{shows}, showMany},
+			{"getMany only", []string{get}, getMany},
+			{"all three", []string{get, shows, show}, resources},
+			{"new and getMany", []string{get, show}, resources},
+			{"both old", []string{get, shows}, showMany},
+			{"neither", nil, ""},
+		})
+}
+
+// bd delete with several ids is one call of the standard library's
+// deleteResources, with the ids as resources, or of deleteMany, with them
+// as refs, on a service that has not moved to the new name. The new name
+// wins where a service offers both, and with neither bd refuses, naming
+// deleteResources first.
+func TestRoutedDeleteManyName(t *testing.T) {
+	const (
+		resources  = `POST /sys/packages/stdlib/deleteResources/-/call {"arguments":[{"name":"resources","value":[{"id":"a"},{"id":"b"}]}`
+		deleteMany = `POST /sys/packages/stdlib/deleteMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}`
+	)
+	del, old := bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation
+	runManyNames(t, writesCore, deleteCmd, []string{"delete", "a", "b", "--force"},
+		`{"outcome":{"kind":"success","value":[{"ref":{"id":"a"},"status":"deleted","rev":"r9"},{"ref":{"id":"b"},"status":"deleted","rev":"r9"}]}}`,
+		[]string{del, old}, []manyNameCase{
+			{"new only", []string{del}, resources},
+			{"old only", []string{old}, deleteMany},
+			{"both", []string{old, del}, resources},
+			{"neither", nil, ""},
+		})
 }

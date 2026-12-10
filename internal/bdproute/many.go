@@ -12,9 +12,25 @@ import (
 
 // The standard library operations those commands call.
 const (
-	DeleteManyOperation = "deleteMany"
-	BatchOperation      = "batch"
+	// DeleteResourcesOperation deletes one resource or several in one
+	// request (stdlib draft, gastownhall/bdp#820). Services offered it as
+	// deleteMany (DeleteManyOperation); bd calls the newer name where a
+	// service offers both.
+	DeleteResourcesOperation = "deleteResources"
+	DeleteManyOperation      = "deleteMany"
+	BatchOperation           = "batch"
 )
+
+// ManyArgument is the name of the argument that carries the refs of a
+// call of op: resources for showResources and deleteResources, refs for
+// the earlier names.
+func ManyArgument(op string) string {
+	switch op {
+	case ShowResourcesOperation, DeleteResourcesOperation:
+		return "resources"
+	}
+	return "refs"
+}
 
 // BatchItem is one invocation inside a batch (stdlib.lumen#BatchItem): a
 // primitive's name, and its inputs under the names its Core declaration

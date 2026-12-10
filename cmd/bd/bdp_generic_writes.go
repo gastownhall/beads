@@ -29,14 +29,10 @@ import (
 // routed form; several ids in one bd delete or bd update; bd batch; bd
 // label with several ids or labels; bd import; and bd edit. Each is one
 // request. What changes several resources goes as one call of the standard
-// library's deleteMany or batch, never as one request for each.
+// library's deleteResources or batch, never as one request for each.
 
-// bdpBatchOp and bdpDeleteManyOp are the paths of the standard library's
-// batch and deleteMany.
-const (
-	bdpBatchOp      = wire.StdlibCallPrefix + bdproute.BatchOperation
-	bdpDeleteManyOp = wire.StdlibCallPrefix + bdproute.DeleteManyOperation
-)
+// bdpBatchOp is the path of the standard library's batch.
+const bdpBatchOp = wire.StdlibCallPrefix + bdproute.BatchOperation
 
 // bdpBatchResult is one item's fate (stdlib.lumen#BatchResult).
 type bdpBatchResult struct {
@@ -207,7 +203,10 @@ type bdpDeleteOutcome struct {
 }
 
 // routedSendDeleteMany is bd delete with several ids: one call of the
-// standard library's deleteMany. Each id has its own outcome, and one that
+// standard library's deleteResources, or of deleteMany on a service that
+// has not moved to the new name (req.Operation, as the route picked it),
+// with the ids under the argument that operation names them by. Each id
+// has its own outcome, and one that
 // was blocked or never existed does not stop the others. The exit is 1
 // when any id was not deleted for such a reason, as natively.
 func routedSendDeleteMany(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
@@ -215,26 +214,27 @@ func routedSendDeleteMany(ctx context.Context, conn *httpclient.Conn, mode, serv
 	for _, id := range req.Refs {
 		refs = append(refs, map[string]string{"id": id})
 	}
-	args := []wire.CallArgument{{Name: "refs", Value: refs}}
+	deleteOp := wire.StdlibCallPrefix + req.Operation
+	args := []wire.CallArgument{{Name: bdproute.ManyArgument(req.Operation), Value: refs}}
 	if req.Cascade {
 		args = append(args, wire.CallArgument{Name: "cascade", Value: true})
 	}
 	if req.DryRun {
 		args = append(args, wire.CallArgument{Name: "dryRun", Value: true})
 	}
-	called, err := conn.Call(ctx, bdpDeleteManyOp, args)
+	called, err := conn.Call(ctx, deleteOp, args)
 	if err != nil {
 		return bdpLocalError("%v", err)
 	}
 	if called.Problem != nil {
-		return bdpReportProblem(os.Stdout, mode, bdpDeleteManyOp, serverURL, called.Status, called.Problem)
+		return bdpReportProblem(os.Stdout, mode, deleteOp, serverURL, called.Status, called.Problem)
 	}
 	var outcome struct {
 		Value json.RawMessage `json:"value"`
 	}
 	var outcomes []bdpDeleteOutcome
 	if called.Kind != "success" || json.Unmarshal(called.Outcome, &outcome) != nil || json.Unmarshal(outcome.Value, &outcomes) != nil {
-		return bdpLocalError("%s at %s did not answer with an outcome for each id: %s", bdpDeleteManyOp, serverURL, bytes.TrimSpace(called.Outcome))
+		return bdpLocalError("%s at %s did not answer with an outcome for each id: %s", deleteOp, serverURL, bytes.TrimSpace(called.Outcome))
 	}
 	var done, failed []string
 	for _, o := range outcomes {
