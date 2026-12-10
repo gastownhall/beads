@@ -63,7 +63,10 @@ func reassignFenceIsServers(st storage.DoltStorage) bool {
 // unguarded assignee update (no --claim, no --if-assignee) into the sentence
 // the local fence prints, naming the holder. The holder is the one the server
 // reported; a server that does not report it is answered with the holder this
-// command read before the write. It returns nil for any other error.
+// command read before the write — but only when that row was a live claim
+// (in_progress with a holder), the one row the local fence would itself have
+// refused and named. Any other row, and any other error, returns nil: the
+// server's refusal prints as it always did.
 func serverReassignRefusal(id string, before *types.Issue, err error) error {
 	if !errors.Is(err, storage.ErrAlreadyClaimed) {
 		return nil
@@ -73,7 +76,7 @@ func serverReassignRefusal(id string, before *types.Issue, err error) error {
 	if errors.As(err, &conflict) {
 		holder = conflict.Assignee
 	}
-	if holder == "" && before != nil {
+	if holder == "" && before != nil && before.Status == types.StatusInProgress && before.Assignee != "" {
 		holder = before.Assignee
 	}
 	if holder == "" {

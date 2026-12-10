@@ -66,13 +66,17 @@ func TestReassignServerRefusalNamesTheHolder(t *testing.T) {
 	if err := reassignServerRefusal(true, remote, "bd-1", before, conflict); err == nil || !strings.Contains(err.Error(), `held by "sp_server"`) {
 		t.Errorf("named fence refusal = %v, want the server's holder named", err)
 	}
-	// Anything else, a write that carried no unguarded reassignment, or a local
-	// store (whose fence ran before the write) is not translated.
+	// Anything else, a write that carried no unguarded reassignment, a local
+	// store (whose fence ran before the write), or a pre-read row that is not
+	// a live claim (only an in_progress row with a holder is the row the local
+	// fence would itself have refused and named) is not translated.
 	for name, got := range map[string]error{
 		"other error":     reassignServerRefusal(true, remote, "bd-1", before, errors.New("boom")),
 		"not a reassign":  reassignServerRefusal(false, remote, "bd-1", before, fence),
 		"local store":     reassignServerRefusal(true, nil, "bd-1", before, fence),
 		"no holder known": reassignServerRefusal(true, remote, "bd-1", &types.Issue{}, fence),
+		"open pre-read row": reassignServerRefusal(true, remote, "bd-1",
+			&types.Issue{Status: types.StatusOpen, Assignee: "sp_read-before"}, fence),
 	} {
 		if got != nil {
 			t.Errorf("%s: reassignServerRefusal = %v, want nil", name, got)
