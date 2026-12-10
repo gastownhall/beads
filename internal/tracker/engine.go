@@ -24,13 +24,16 @@ import (
 var syncTracer = otel.Tracer("github.com/steveyegge/beads/tracker")
 
 // pullFetchOverlap widens an incremental pull's fetch window to start before
-// the last full pull. That cursor is the end-of-sync wall time, but tracker
-// list endpoints lag behind writes, clocks drift, and a remote write can land
-// during a sync's post-fetch phases, so an issue updated just before the
-// cursor would otherwise never be fetched again (#6806). Only the fetch moves:
-// the conflict guard, DetectConflicts and pre-linked hydration keep the exact
-// stored last_sync, and a row a fetch from it returns keeps the
-// treatment it had before (pullOverlapOnly).
+// its fetch cursor (fetchCursor: the stored last_full_pull, else last_sync).
+// That cursor is the end-of-sync wall time, but tracker list endpoints lag
+// behind writes, clocks drift, and a remote write can land during a sync's
+// post-fetch phases, so an issue updated just before the cursor would
+// otherwise never be fetched again (#6806). Only the fetch moves: the
+// conflict guard, DetectConflicts and pre-linked hydration keep the exact
+// stored last_sync, and a row a fetch from last_sync returns keeps the
+// treatment it had before (pullOverlapOnly). A fetch cursor before last_sync
+// (a selective, state-filtered or push-only sync ran since the last full
+// pull, #8699) only widens the window further.
 const pullFetchOverlap = 5 * time.Minute
 
 // rateLimitExhaustedError is implemented by tracker errors (e.g.
@@ -203,7 +206,6 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		opts.Push = true
 	}
 	e.pushesAfterPull = opts.Push && !opts.DryRun
-	fullPull := e.fullPullCursor(ctx)
 
 	// Track IDs to skip/force during push based on conflict resolution
 	skipPushIDs := make(map[string]bool)
@@ -277,16 +279,16 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 	// as local edits by the next pull's conflict guard.
 	if !opts.DryRun {
 		lastSync := time.Now().UTC().Truncate(time.Second).Add(time.Second).Format(time.RFC3339Nano)
-		prefix := e.Tracker.ConfigPrefix()
-		if err := e.Store.SetLocalMetadata(ctx, prefix+".last_sync", lastSync); err != nil {
+		key := e.Tracker.ConfigPrefix() + ".last_sync"
+		if err := e.Store.SetLocalMetadata(ctx, key, lastSync); err != nil {
 			e.warn("Failed to update last_sync: %v", err)
 		}
-		// Only an unfiltered pull saw the whole window ("all" filters nothing).
-		if opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all") {
-			fullPull = lastSync
-		}
-		if fullPull != "" {
-			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", fullPull); err != nil {
+		// Only a pull that fetched everything may move the cursor the next
+		// bulk pull fetches from: a selective, state-filtered or push-only
+		// sync never fetched the remote changes in between (#8699).
+		if fullPull(opts) {
+			key := e.Tracker.ConfigPrefix() + ".last_full_pull"
+			if err := e.Store.SetLocalMetadata(ctx, key, lastSync); err != nil {
 				e.warn("Failed to update last_full_pull: %v", err)
 			}
 		}
@@ -297,6 +299,15 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 	// warnings join them rather than replacing them.
 	result.Warnings = append(result.Warnings, e.warnings...)
 	return result, nil
+}
+
+// fullPull reports whether a sync with opts runs an unfiltered bulk pull:
+// one that fetches every remote change since the incremental cursor, so it
+// may move <tracker>.last_full_pull. Only IssueIDs and State narrow the
+// engine's fetch; the CLI defaults --state to "all". The push-side filters
+// (TypeFilter, Exclude*, ParentID, CreateOnly, DependencySources) do not.
+func fullPull(opts SyncOptions) bool {
+	return opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all")
 }
 
 // DetectConflicts identifies issues that were modified both locally and externally
@@ -373,16 +384,6 @@ func (e *Engine) DetectConflicts(ctx context.Context) ([]Conflict, error) {
 	return conflicts, nil
 }
 
-// fullPullCursor falls back to last_sync, for a database that predates it.
-func (e *Engine) fullPullCursor(ctx context.Context) string {
-	prefix := e.Tracker.ConfigPrefix()
-	if since, err := e.Store.GetLocalMetadata(ctx, prefix+".last_full_pull"); err == nil && since != "" {
-		return since
-	}
-	since, _ := e.Store.GetLocalMetadata(ctx, prefix+".last_sync")
-	return since
-}
-
 // doPull imports issues from the external tracker into beads.
 // doPull imports tracker issues. IDs of issues it creates or updates are
 // added to pulledIDs so a bidirectional sync's push phase does not echo the
@@ -404,15 +405,12 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 	key := e.Tracker.ConfigPrefix() + ".last_sync"
 	if lastSyncStr, err := e.Store.GetLocalMetadata(ctx, key); err == nil && lastSyncStr != "" {
 		if t, err := parseSyncTime(lastSyncStr); err == nil {
-			lastSync = &t
-		}
-	}
-	if since := e.fullPullCursor(ctx); since != "" {
-		if t, err := parseSyncTime(since); err == nil {
-			fetchSince := t.Add(-pullFetchOverlap)
+			cursor, cursorStr := e.fetchCursor(ctx, t, lastSyncStr)
+			fetchSince := cursor.Add(-pullFetchOverlap)
 			fetchOpts.Since = &fetchSince
+			lastSync = &t
 			stats.Incremental = true
-			stats.SyncedSince = since
+			stats.SyncedSince = cursorStr
 		}
 	}
 
@@ -695,6 +693,24 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 	return stats, nil
 }
 
+// fetchCursor returns the time an incremental bulk pull fetches from, and
+// its stored string: <tracker>.last_full_pull, which only an unfiltered bulk
+// pull moves (#8699), when it is strictly before lastSync; otherwise
+// (missing, unreadable, or not earlier) lastSync. The window is therefore
+// never narrower than a fetch from lastSync, whatever the stored values.
+func (e *Engine) fetchCursor(ctx context.Context, lastSync time.Time, lastSyncStr string) (time.Time, string) {
+	key := e.Tracker.ConfigPrefix() + ".last_full_pull"
+	fullStr, err := e.Store.GetLocalMetadata(ctx, key)
+	if err != nil || fullStr == "" {
+		return lastSync, lastSyncStr
+	}
+	full, err := parseSyncTime(fullStr)
+	if err != nil || !full.Before(lastSync) {
+		return lastSync, lastSyncStr
+	}
+	return full, fullStr
+}
+
 // selectivePullIdentifier returns the tracker identifier that local's external
 // ref addresses, for a pull that selects the bead by ID. When there is none it
 // warns why and reports false: the bead has no ref, or the tracker cannot
@@ -718,8 +734,9 @@ func (e *Engine) selectivePullIdentifier(id string, local *types.Issue) (string,
 }
 
 // pullOverlapOnly reports whether a bulk incremental fetch row is one only
-// the pullFetchOverlap window returned: it was updated before the earliest
-// time a fetch from the stored last_sync returns (fetchFloor). A tracker that
+// the widened window returned (pullFetchOverlap, and the span back to an
+// earlier last_full_pull): it was updated before the earliest time a fetch
+// from the stored last_sync returns (fetchFloor). A tracker that
 // matches Since coarsely returned the rest of the cursor's minute or day
 // before the window was widened, and those rows keep that treatment.
 func (e *Engine) pullOverlapOnly(issue *TrackerIssue, lastSync *time.Time) bool {
@@ -737,23 +754,24 @@ func (e *Engine) fetchFloor(since time.Time) time.Time {
 	return since
 }
 
-// skipOverlapRow reports whether extIssue is a row only the overlap window
+// skipOverlapRow reports whether extIssue is a row only the widened window
 // returned that must leave existing untouched: existing is linked to this
-// tracker and the row predates the window itself, holds what a push of
-// existing sends (PushHooks.PushFieldsEqual), or is older than existing. A
-// tracker that matches Since coarsely returns rows before the window when the
-// widened Since falls in the previous minute or day: Azure DevOps returns the
-// whole previous UTC day for a cursor in a day's first five minutes.
+// tracker and the row predates the fetch's actual Since (fetchSince), holds
+// what a push of existing sends (PushHooks.PushFieldsEqual), or is older than
+// existing. A tracker that matches Since coarsely returns rows before the
+// window when the widened Since falls in the previous minute or day: Azure
+// DevOps returns the whole previous UTC day for a fetch cursor in a day's
+// first five minutes.
 // ContentEqual never decides it: a push-side hook may skip by timestamp
 // (GitLab's does), which would drop every remote edit in the window.
-func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync, since *time.Time) bool {
+func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync, fetchSince *time.Time) bool {
 	if !e.pullOverlapOnly(extIssue, lastSync) {
 		return false
 	}
 	if _, linked := e.trackerRef(existing); !linked {
 		return false
 	}
-	if since != nil && extIssue.UpdatedAt.Before(*since) {
+	if fetchSince != nil && extIssue.UpdatedAt.Before(*fetchSince) {
 		return true
 	}
 	if e.PushHooks != nil && e.PushHooks.PushFieldsEqual != nil && e.PushHooks.PushFieldsEqual(existing, extIssue) {
@@ -998,8 +1016,9 @@ func (e *Engine) fetchPrelinkedIssues(ctx context.Context, fetched []TrackerIssu
 	}
 
 	// seen holds the remotes a fetch from lastSync itself returns, which a
-	// pull treats as changed after it. A row only the overlap window returned
-	// (pullOverlapOnly) predates that fetch, so a pre-linked local matching it
+	// pull treats as changed after it. A row only the widened window returned
+	// (pullOverlapOnly: the overlap, or an earlier last_full_pull) predates
+	// that fetch, so a pre-linked local matching it
 	// is still hydrated, from that row instead of a FetchIssue.
 	seen := make(map[string]struct{}, len(fetched))
 	overlapOnly := make(map[string]struct{})

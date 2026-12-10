@@ -262,7 +262,3 @@ func (s *pureTestStore) SetLocalMetadata(_ context.Context, key, value string) e
 	s.localMetadata[key] = value
 	return nil
 }
-
-func (s *pureTestStore) GetConfig(context.Context, string) (string, error) {
-	return "", nil
-}

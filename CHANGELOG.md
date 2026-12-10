@@ -1679,6 +1679,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A tracker pull no longer misses remote changes after a selective,
+  state-filtered or push-only sync** (#8699). Every sync moved
+  `<tracker>.last_sync`, and the next incremental pull fetched only the
+  changes since it, so a remote change made before `bd linear pull <id>`,
+  `--state open`/`--state closed` or a push-only sync was never pulled. An
+  unfiltered bulk pull now also records `<tracker>.last_full_pull`, and an
+  incremental pull fetches from it (falling back to `last_sync` when unset).
+  `last_sync` still moves on every sync, so the conflict checks are
+  unchanged. Thanks to @beefyhalo for the report and the fix in PR #8701.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
