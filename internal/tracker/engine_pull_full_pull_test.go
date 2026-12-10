@@ -105,6 +105,41 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			t.Fatalf("after full pull last_full_pull/last_sync = %q/%q, want both %q", got, last, result.LastSync)
 		}
 	})
+
+	t.Run("older_remote_keeps_unpushed_local_edit", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		t0 := now.Add(-2 * time.Hour)
+		renamed := TrackerIssue{
+			ID:          "ext-1",
+			Identifier:  "EXT-1",
+			Title:       "renamed remotely",
+			Description: "renamed remotely body",
+			UpdatedAt:   now.Add(-time.Hour),
+		}
+		fx := newFullPullFixture(renamed, unchangedRemote(t0.Add(-time.Hour)))
+		engine := NewEngine(fx.mock, fx.store, "sync")
+
+		// A local edit newer than the remote's last change, older than the
+		// selective pull that follows it.
+		fx.bd1.Title = "edited locally"
+		fx.bd1.UpdatedAt = now.Add(-30 * time.Minute)
+
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"bd-2"}}); err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true, Push: true}); err != nil {
+			t.Fatalf("bidirectional sync: %v", err)
+		}
+		if fx.bd1.Title != "edited locally" {
+			t.Fatalf("local title = %q, want the unpushed edit %q kept", fx.bd1.Title, "edited locally")
+		}
+		if fx.store.updates["bd-1"] != 0 {
+			t.Fatalf("pull wrote bd-1 %d time(s), want 0", fx.store.updates["bd-1"])
+		}
+		if pushed := fx.mock.updated["EXT-1"]; pushed == nil || pushed.Title != "edited locally" {
+			t.Fatalf("push of EXT-1 = %+v, want the local edit sent", pushed)
+		}
+	})
 }
 
 // TestEngineSyncMovesLastFullPullOnlyOnFullPull pins which syncs move
