@@ -3081,6 +3081,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `metadata.json` of their own, and shared-server mode named only by
   `dolt.shared-server` in a config.yaml are unchanged.
 
+- `bd doctor`'s "bd prime Command/Output" and "Prime Documentation" checks now
+  run the bd binary that is running doctor, in the workspace being diagnosed
+  (GH#8130). They ran whichever `bd` came first on PATH, in the caller's
+  working directory, so `bd doctor <path>` checked the wrong workspace, a
+  missing PATH `bd` was reported as a broken `bd prime`, and a different
+  installed bd version could open, and migrate, the database being diagnosed.
+  The child now runs as `bd -C <path> prime --no-memories`: it uses the
+  workspace bd resolves from `<path>`, a linked git worktree included, and
+  opens no database, so it cannot migrate one past `--readonly` or a migration
+  freeze. A failed check shows the end of the child's output and the exact
+  command to rerun. Whether `bd` is on PATH is still reported by
+  "CLI Availability".
+
 - `bd doctor` no longer treats a `.beads/.gitignore` stricter than 0600
   (e.g. 0400) as having loose permissions: only group/other access warns,
   and the fix no longer adds owner-write to such a file. When the 0600
