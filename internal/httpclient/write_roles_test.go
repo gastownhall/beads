@@ -99,8 +99,9 @@ type stubWire struct {
 	lastComment     apigen.AddCommentRequest
 
 	// settings, when non-nil, arms the one READ the write roles make: the
-	// sweeper's getSetting of types.retained against a server that does not
-	// advertise issues.sweep.retainedTypes. A key absent from the map is
+	// sweeper's getSetting of types.retained or labels.protected against a
+	// server that does not advertise issues.sweep.retainedTypes or
+	// issues.sweep.protectedLabels. A key absent from the map is
 	// answered as unset. Nil keeps the read seam failing loudly.
 	settings map[string]string
 }
@@ -410,17 +411,19 @@ func stubStore(t *testing.T, w *stubWire) *Store {
 	// A current server: it advertises issues.update.allowTemplate, so
 	// Lifecycle.Update leaves the template guard to it and pre-reads nothing,
 	// issues.update.claim, so a claim rides updateIssue, and
-	// issues.sweep.retainedTypes, so a plain sweep reads no setting first,
+	// issues.sweep.retainedTypes and issues.sweep.protectedLabels, so a sweep
+	// reads no setting first,
 	// issues.delete.containmentCascade, so a cascade delete is sent, and
 	// issues.update.labelPrefixes, so a label prefix removal is sent.
 	// TestUpdateTemplateGuardAgainstAServerThatPredatesIt,
 	// TestUpdateClaimAgainstAServerWithoutTheToken,
-	// TestAPlainSweepAgainstAServerWithoutRetainedTypesReadsTheSetting and
+	// TestAPlainSweepAgainstAServerWithoutRetainedTypesReadsTheSetting,
+	// TestASweepAgainstAServerWithoutProtectedLabelsReadsTheSetting and
 	// TestALabelPrefixRemovalNeedsTheToken cover the older ones.
 	return New(testTarget(t), w, &apigen.ContextResponse{
 		BdVersion: "1.2.3",
 		Capabilities: []string{
-			wire.CapIssuesUpdateAllowTemplate, wire.CapIssuesUpdateClaim, wire.CapSweepRetainedTypes,
+			wire.CapIssuesUpdateAllowTemplate, wire.CapIssuesUpdateClaim, wire.CapSweepRetainedTypes, wire.CapSweepProtectedLabels,
 			wire.CapDeleteContainmentCascade, wire.CapIssuesUpdateLabelPrefixes,
 		},
 	})

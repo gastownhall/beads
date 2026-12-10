@@ -290,6 +290,19 @@ const CapIssuesSweepRetainIDs = "issues.sweep.retainIds"
 // refuseAnUnguardedPlainSweep; wire.CapSweepRetainedTypes).
 const CapIssuesSweepRetainedTypes = "issues.sweep.retainedTypes"
 
+// CapIssuesSweepProtectedLabels is the behavior capability that advertises
+// the workspace's protected-label hold-back on issues:sweep and the paired
+// SweepSkips.protected_label response member (sweep.go): every sweep, plain
+// or retaining, holds back every candidate carrying a label the workspace's
+// labels.protected setting names (issueops.SettingKeyLabelsProtected,
+// issueops.SweepSkips.ProtectedLabel). Like issues.sweep.retainedTypes it
+// names no request member, so an older server answers a sweep without
+// complaint and deletes the protected beads. Against a server without it,
+// bd's client reads labels.protected itself and refuses the sweep before the
+// dial when the setting names a label (httpclient's
+// refuseAnUnguardedProtectedLabelSweep; wire.CapSweepProtectedLabels).
+const CapIssuesSweepProtectedLabels = "issues.sweep.protectedLabels"
+
 // CapBatchApplyDepAddLineage is the behavior capability that advertises
 // ApplyDepAddItem's `has_spawner` and `thread_id` members (batch_apply.go):
 // additive fields a `dep_add` item may carry alongside `source`, `target`,
@@ -1246,7 +1259,7 @@ func (r route) specPathOf() string {
 var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapIssuesListSort, CapIssuesCountScope,
 	CapIssuesSweepWispsPlane, CapIssuesSweepLiveDependents, CapIssuesSweepLimit,
-	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
+	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes, CapIssuesSweepProtectedLabels,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapIssuesCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapIssuesListSearch,
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
