@@ -3,11 +3,13 @@ title: Recovery Playbooks
 description: Step-by-step recovery for bd init and bd dolt push/pull refusals, including the primary-key fork playbook
 ---
 
-Last reviewed: 2026-11-10
+Last reviewed: 2026-12-09
 
 Freshness source: `cmd/bd/init.go`, `cmd/bd/init_safety.go`,
 `cmd/bd/init_safety_test.go`, `cmd/bd/init_safety_help.go`,
-`cmd/bd/dolt.go`, and `cmd/bd/dolt_drop_database.go`.
+`cmd/bd/dolt.go`, `cmd/bd/dolt_drop_database.go`,
+`internal/storage/schema/fresh_bootstrap_observe.go`, and
+`internal/storage/schema/lock.go`.
 
 This document lives next to the ADRs and matches the structure of `bd`'s
 error messages: each named refusal in `bd init` and `bd dolt push`/`pull`
@@ -28,6 +30,7 @@ See also: `bd help init-safety`, and
 - [init-local-exists — `bd init --reinit-local` refused because local data already exists](#init-local-exists)
 - [init-home-refused — `bd init` refused because the working directory is your home directory](#init-home-refused)
 - [init-missing-server-db — `bd init` refused because the configured server-side database is missing](#init-missing-server-db)
+- [init-interrupted-bootstrap — an interrupted first `bd init` healed itself on retry; what was discarded, and when the retry still refuses](#init-interrupted-bootstrap)
 - [pk-fork-refused — `bd dolt pull`/`push` refused because a table has different primary keys in its common ancestor](#pk-fork-refused)
 - [re-clone-gotchas — two gotchas hit during manual re-clone recovery: damaged stores left inside `data_dir`, and a fresh clone missing clone-local tables](#re-clone-gotchas)
 
@@ -550,6 +553,78 @@ rows rarely apply there.
   mode before creating anything, and does not restore over a database the
   server already holds. Elsewhere, including shared-server mode named only
   by `dolt.shared-server` in a config.yaml, it uses the embedded store.
+
+---
+
+## init-interrupted-bootstrap
+
+**Exit code:** none when the heal succeeds — this is a self-healing path, not
+a refusal ([#8681](https://github.com/gastownhall/beads/issues/8681)). The
+refusal that shares this root cause is the
+[#4566](https://github.com/gastownhall/beads/issues/4566) dirty-tables guard
+below.
+
+**Symptom**
+
+A first `bd init` against a `dolt sql-server` dies mid-migration — under load,
+a dropped connection, a killed process — leaving half of a migration step in
+the server's working set. Before this fix every retry wedged on that debris
+(`pending schema migrations alter pre-existing dirty tables`) or was refused
+by the shared-server consent gate. Now the retry converges on its own and
+prints, on stderr:
+
+```
+Discarding interrupted-bootstrap working set (comments, issues) and re-running migrations…
+```
+
+**What bd discards, and on whose authority**
+
+Only `bd init` itself heals — the open marks itself as init, and no library,
+`bd doctor` or `bd bootstrap` open carries that authority. Before discarding
+anything bd re-proves, under the database's migration lock, that the database
+is still nobody's:
+
+- **Unclaimed:** no `_project_id` row in `metadata`, no `issue_prefix` row in
+  `config`, and zero rows in `issues` and `wisps`. Init writes its identity
+  only after the open completes, so a database a finished init has used never
+  qualifies.
+- **No remotes:** zero rows in `dolt_remotes`, so there is no second copy of
+  this history whose divergence a discard could cause.
+- **Work still pending**, and **every dirty table named by that remaining
+  work** — debris a pending migration cannot account for is someone else's
+  write, and it refuses the discard.
+
+When all of that holds, the discard is `dolt reset --hard` on the working set
+plus `dolt clean` for tables the dying step created but never committed, and
+the pass re-runs. One open may do this at most three times: an init under
+sustained load can lose several attempts in a row, but a server that never
+lets a pass finish must eventually fail rather than reset forever.
+
+**When the retry still refuses**
+
+Every condition above has a refusal behind it, and each keeps today's exact
+error: a database with an identity marker, a configured remote, or a single
+issue or wisp row is in use and is never discarded; a dirty table no pending
+migration touches is a foreign write; three spent discards leave the #4566
+guard's refusal standing. When the open still fails after retrying, the error
+names the failure that *started* the chain — `(first attempt failed: …)` — so
+the load-induced disconnect stays visible instead of being masked by the final
+guard refusal. Run with `BD_DEBUG=1` to see every failed attempt.
+
+**What to do then**
+
+1. Read the first failure in parentheses first: a server that drops
+   connections mid-DDL will keep failing no matter what bd discards. Fix the
+   server (memory limits, timeouts) before retrying.
+2. If the refusal names a dirty table no migration owns, that table's rows
+   are data someone expected to keep. Inspect them with `dolt sql` before
+   deciding; committing the working set (`bd dolt commit`) is only right when
+   you know where the rows came from — see the warning in
+   [Upgrading](https://beads.gascity.com/getting-started/upgrading).
+3. A database that keeps failing with budget spent can be dropped and
+   re-created (`bd dolt drop-database`) **only** after confirming it was never
+   claimed — the unclaimed conditions above are exactly what bd checked, so a
+   refusal on any of them means do not drop.
 
 ---
 

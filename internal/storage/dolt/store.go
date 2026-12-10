@@ -530,6 +530,19 @@ type Config struct {
 	// re-run bd init.
 	OpenedByInit bool
 
+	// InitBootstrapAuthority grants this open AUTHORITY, not advice: it may
+	// take incarnation-bound reset authority over an unclaimed bd bootstrap it
+	// finds on the server (schema.ObserveUnclaimedBootstrapHealCapability,
+	// gastownhall/beads#8681) — a database with no identity markers, no issue
+	// or wisp rows, no remote, and migration work pending — and discard that
+	// bootstrap's interrupted working set under the migration lock to finish
+	// converging it. Only `bd init` may set it: CreateIfMissing does not
+	// identify init (the library, `bd doctor --fix` and `bd bootstrap` set it
+	// too), and OpenedByInit is advice-only. An open with this flag on a
+	// claimed, converged, or read-only database observes nothing and behaves
+	// exactly as today.
+	InitBootstrapAuthority bool
+
 	// ServerMode indicates this config targets an external dolt sql-server
 	// rather than the embedded Dolt engine. Set by the store factory based
 	// on metadata.json dolt_mode or BEADS_DOLT_SERVER_MODE env var.
@@ -3364,6 +3377,14 @@ func openServerConnection(ctx context.Context, cfg *Config) (*sql.DB, string, se
 		if err := requireServerDoltVersion(ctx, db, cfg); err != nil {
 			return nil, "", serverConnFacts{}, err
 		}
+		// The database already existed, so no CREATE-winner capability is
+		// possible. An init open may still observe an unclaimed bootstrap here
+		// (#8681): an interrupted earlier init's database, wedged on its own
+		// debris, is exactly what this fast path serves on every re-run.
+		if bootstrapHeal := observeInitBootstrapHeal(ctx, db, cfg); bootstrapHeal != nil {
+			connReady = true
+			return db, connStr, serverConnFacts{alreadyExisted: true, bootstrapHeal: bootstrapHeal}, nil
+		}
 		connReady = true
 		return db, connStr, serverConnFacts{alreadyExisted: true}, nil
 	}
@@ -3487,6 +3508,13 @@ func openServerConnection(ctx context.Context, cfg *Config) (*sql.DB, string, se
 		if err != nil {
 			return nil, "", serverConnFacts{}, fmt.Errorf("capture fresh database identity: %w", err)
 		}
+	} else if dbExists {
+		// The database existed (probe said so, or a lost bare-CREATE race
+		// proved it): an init open may observe it as an unclaimed bootstrap
+		// and take reset authority over its debris (#8681). The CREATE-winner
+		// capture above stays the only authority a creator gets; this is the
+		// re-run's.
+		bootstrapHeal = observeInitBootstrapHeal(ctx, db, cfg)
 	}
 
 	connReady = true
@@ -3505,6 +3533,33 @@ func serverEndpointIdentity(cfg *Config) string {
 		return "unix:" + cfg.ServerSocket
 	}
 	return "tcp:" + doltutil.ServerAddr(cfg.ServerHost, cfg.ServerPort)
+}
+
+// observeInitBootstrapHeal runs schema.ObserveUnclaimedBootstrapHealCapability
+// for an init open on a database that already existed (#8681). A capability is
+// issued only when the flag names this open as `bd init`, the open is neither
+// Gateway nor ReadOnly, and the database proves it is an unclaimed,
+// work-owing bootstrap; anything else — including every probe error — yields
+// nil, and the open fails closed to today's behavior. The observation cost on
+// a claimed database is the identity-marker probe it fails on.
+func observeInitBootstrapHeal(ctx context.Context, db *sql.DB, cfg *Config) *schema.FreshBootstrapHealCapability {
+	if !cfg.InitBootstrapAuthority || cfg.Gateway || cfg.ReadOnly {
+		return nil
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		debug.Logf("dolt: observing unclaimed bootstrap for %q: pin connection: %v\n", cfg.Database, err)
+		return nil
+	}
+	defer conn.Close()
+	capability, err := schema.ObserveUnclaimedBootstrapHealCapability(
+		ctx, conn, serverEndpointIdentity(cfg), cfg.Database,
+	)
+	if err != nil {
+		debug.Logf("dolt: observing unclaimed bootstrap for %q: %v\n", cfg.Database, err)
+		return nil
+	}
+	return capability
 }
 
 // databaseExistsOnServer checks if a database with the exact given name exists
@@ -3625,13 +3680,29 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 	// is still retried below.
 	gateSatisfied := bootstrapHeal != nil
 
-	var applied int
+	// Keep the first failure: under load a later attempt usually fails on
+	// what the first one left behind (the #4566 dirty-table refusal), which
+	// hides the failure that started it (gastownhall/beads#8681).
+	var (
+		applied  int
+		attempts int
+		firstErr error
+	)
+	noteFailure := func(err error, retrying bool) {
+		attempts++
+		if firstErr == nil {
+			firstErr = err
+		}
+		debug.Logf("dolt: schema init attempt %d failed (retrying: %t): %v\n", attempts, retrying, err)
+	}
 	err := backoff.Retry(func() error {
 		if gate != nil && !gateSatisfied {
 			if gateErr := gate(ctx, db); gateErr != nil {
 				if !schema.IsRemoteMigrateGateError(gateErr) && isRetryableError(gateErr) {
+					noteFailure(gateErr, true)
 					return gateErr
 				}
+				noteFailure(gateErr, false)
 				return backoff.Permanent(gateErr)
 			}
 			gateSatisfied = true
@@ -3639,13 +3710,18 @@ func initSchemaOnDBWithRetryAndGateBootstrapHeal(
 		var schemaErr error
 		applied, schemaErr = initSchemaOnDBWithBootstrapHeal(ctx, db, bootstrapHeal, endpoint)
 		if schemaErr != nil && isRetryableError(schemaErr) {
+			noteFailure(schemaErr, true)
 			return schemaErr
 		}
 		if schemaErr != nil {
+			noteFailure(schemaErr, false)
 			return backoff.Permanent(schemaErr)
 		}
 		return nil
 	}, backoff.WithContext(schemaBO, ctx))
+	if err != nil && attempts > 1 && firstErr != nil && err.Error() != firstErr.Error() {
+		err = fmt.Errorf("%w (first attempt failed: %w)", err, firstErr)
+	}
 	return applied, err
 }
 
