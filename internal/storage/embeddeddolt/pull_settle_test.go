@@ -554,29 +554,25 @@ func TestEmbeddedMergeAndSettleAutoResolveKeepsCleanMergedTables(t *testing.T) {
 // stages only issues, so the peer's cleanly merged metadata row never reached
 // the merge commit a push sends. No trailing DOLT_COMMIT('-Am') here: that
 // sweep is what kept TestEmbeddedMergeAndSettleFKCascadeRepair from seeing
-// the drop.
+// the drop. The peer also untracks dolt_ignore'd tables the base tracks
+// (GH#8689), which the repaired conclusion must commit too.
 func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	te := newTestEnv(t, "fkridealong")
 	ctx := t.Context()
 	conn := openSettleConn(t, ctx, te)
 
+	// GH#8689: the merge base tracks dolt_ignore'd tables the peer untracks
+	// beside its ride-along, and the repaired conclusion must take the drop.
+	trackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
 	tc := embeddedFKCascadeCases[1] // labels — any synced child table works
 	peerBranch := seedEmbeddedFKCascadeDivergence(t, ctx, conn, tc)
 	// The peer's ride-along: a metadata row the merge integrates cleanly
-	// beside the violating label.
-	for _, step := range []struct {
-		query string
-		args  []any
-	}{
-		{"CALL DOLT_CHECKOUT(?)", []any{peerBranch}},
-		{"INSERT INTO metadata (`key`, value) VALUES ('fk_ride_along', 'peer')", nil},
-		{"CALL DOLT_COMMIT('-Am', 'peer metadata ride-along')", nil},
-		{"CALL DOLT_CHECKOUT('main')", nil},
-	} {
-		if _, err := conn.ExecContext(ctx, step.query, step.args...); err != nil {
-			t.Fatalf("%s: %v", step.query, err)
-		}
-	}
+	// beside the violating label, plus the untrack of the ignored tables.
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT(?)", peerBranch)
+	mustExecOn(t, ctx, conn, "INSERT INTO metadata (`key`, value) VALUES ('fk_ride_along', 'peer')")
+	untrackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'peer metadata ride-along + untrack ignored tables')")
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('main')")
 
 	if err := versioncontrolops.MergeAndSettle(ctx, conn, peerBranch); err != nil {
 		t.Fatalf("settling FK-violating merge: %v", err)
@@ -596,6 +592,11 @@ func TestEmbeddedMergeAndSettleFKRepairKeepsCleanMergedTables(t *testing.T) {
 	}
 	if orphans != 0 {
 		t.Errorf("repair left %d dangling %s row(s) referencing the deleted issue", orphans, tc.name)
+	}
+	for _, table := range gh8689IgnoredTables {
+		if trackedAtHead(t, ctx, conn, table) {
+			t.Errorf("repaired merge commit still tracks %s, which the merged-in side dropped (GH#8689)", table)
+		}
 	}
 	assertMergeConcluded(t, ctx, conn)
 }
@@ -685,4 +686,260 @@ func TestEmbeddedMergeAndSettleCommitsPeerTableChanges(t *testing.T) {
 			assertMergeConcluded(t, ctx, conn)
 		})
 	}
+}
+
+// gh8689IgnoredTables are the dolt_ignore'd tables GH#8689 saw re-tracked:
+// older releases left them committed (#4356), a peer untracked them (DROP +
+// DOLT_ADD('-f') + commit), and an auto-resolve merge commit put them back.
+var gh8689IgnoredTables = []string{"leases", "bd_events_journal", "bd_events_seq"}
+
+// trackIgnoredTables commits the given dolt_ignore'd tables on the checked-out
+// branch, the pre-#4356 state a peer's untrack has to undo. It guards both
+// halves of that state, or a test built on it would pass vacuously: each
+// table matches a dolt_ignore pattern, and HEAD tracks it afterwards.
+func trackIgnoredTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		var patterns int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM dolt_ignore WHERE pattern = ? AND ignored", table).Scan(&patterns); err != nil {
+			t.Fatalf("read dolt_ignore pattern %s: %v", table, err)
+		}
+		if patterns != 1 {
+			t.Fatalf("setup: %s is not a dolt_ignore'd table (%d pattern rows)", table, patterns)
+		}
+		mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', ?)", table)
+	}
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-m', 'track ignored tables (pre-#4356 state)')")
+	for _, table := range tables {
+		if !trackedAtHead(t, ctx, conn, table) {
+			t.Fatalf("setup: HEAD does not track %s after DOLT_ADD('-f') + commit", table)
+		}
+	}
+}
+
+// untrackIgnoredTables stages the peer's untrack of the given tables, the
+// remedy #4356/#6368 point to: DROP plus DOLT_ADD('-f'). The caller commits.
+func untrackIgnoredTables(t *testing.T, ctx context.Context, conn *sql.Conn, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		//nolint:gosec // G202: test-local table names.
+		mustExecOn(t, ctx, conn, "DROP TABLE "+table)
+		mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', ?)", table)
+	}
+}
+
+// seedIgnoredPeerMerge builds the GH#8689 pull: main (clone B) tracks
+// gh8689IgnoredTables, and both sides edit a different field of issueID with
+// different updated_at values, so the merge is an issues conflict the
+// field-level resolver settles. Main sets design (the older edit); the peer
+// branch "ignpeer" (clone A) sets priority 1 (the newer edit) and runs
+// peerChange before its commit. Leaves main checked out.
+func seedIgnoredPeerMerge(t *testing.T, ctx context.Context, conn *sql.Conn, issueID string, peerChange func()) {
+	t.Helper()
+	mustExecOn(t, ctx, conn,
+		"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) VALUES (?, 'X', '', '', '', '', 'open', 3, 'task')",
+		issueID)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'seed issue')")
+	trackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	mustExecOn(t, ctx, conn, "CALL DOLT_BRANCH('ignpeer', 'HEAD')")
+
+	mustExecOn(t, ctx, conn,
+		"UPDATE issues SET design = 'edit on B', updated_at = '2026-01-01 00:00:00' WHERE id = ?", issueID)
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'B: design')")
+
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('ignpeer')")
+	mustExecOn(t, ctx, conn,
+		"UPDATE issues SET priority = 1, updated_at = '2026-01-02 00:00:00' WHERE id = ?", issueID)
+	peerChange()
+	mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-Am', 'A: priority + ignored-table change')")
+	mustExecOn(t, ctx, conn, "CALL DOLT_CHECKOUT('main')")
+}
+
+// assertIgnoredPeerMergeAutoResolved asserts the pull took the conflicted
+// auto-resolve path (or the test proves nothing about it) and that issueID
+// carries both sides' edits at HEAD.
+func assertIgnoredPeerMergeAutoResolved(t *testing.T, ctx context.Context, conn *sql.Conn, issueID string) {
+	t.Helper()
+	var msg string
+	if err := conn.QueryRowContext(ctx,
+		"SELECT message FROM dolt_log LIMIT 1").Scan(&msg); err != nil {
+		t.Fatalf("read HEAD message: %v", err)
+	}
+	if !strings.HasPrefix(msg, "auto-resolve merge conflicts") {
+		t.Fatalf("HEAD message = %q, want the auto-resolve conclusion: the conflicted path did not run", msg)
+	}
+	var design string
+	var priority int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT design, priority FROM issues AS OF 'HEAD' WHERE id = ?", issueID).Scan(&design, &priority); err != nil {
+		t.Fatalf("read %s at HEAD: %v", issueID, err)
+	}
+	if design != "edit on B" || priority != 1 {
+		t.Errorf("%s at HEAD = (design %q, priority %d), want (%q, 1): the field-level merge lost an edit", issueID, design, priority, "edit on B")
+	}
+}
+
+// TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables (GH#8689): a
+// peer untracked dolt_ignore'd tables this clone still tracks, and the pull
+// that brings the drop in auto-resolves a conflict. The concluding merge
+// commit must take the drop, as a conflict-free merge does; a plain
+// DOLT_ADD skips an ignore-matched name even when HEAD tracks it, so the
+// commit kept HEAD's copy and the clone's next push re-tracked the tables on
+// the remote.
+func TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables(t *testing.T) {
+	te := newTestEnv(t, "ignuntrack")
+	ctx := t.Context()
+	conn := openSettleConn(t, ctx, te)
+
+	seedIgnoredPeerMerge(t, ctx, conn, "ign-1", func() {
+		untrackIgnoredTables(t, ctx, conn, gh8689IgnoredTables...)
+	})
+
+	if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+		t.Fatalf("MergeAndSettle: %v", err)
+	}
+
+	assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-1")
+	for _, table := range gh8689IgnoredTables {
+		if trackedAtHead(t, ctx, conn, table) {
+			t.Errorf("auto-resolve merge commit still tracks %s, which the merged-in side dropped: the next push re-tracks it on the remote (GH#8689)", table)
+		}
+	}
+	assertMergeConcluded(t, ctx, conn)
+}
+
+// leaseHolders lists the lease holders of the given ref ('HEAD', or ""
+// for the working set), ordered, so two snapshots compare as strings.
+func leaseHolders(t *testing.T, ctx context.Context, conn *sql.Conn, asOf string) string {
+	t.Helper()
+	q := "SELECT COALESCE(GROUP_CONCAT(holder ORDER BY issue_id SEPARATOR ','), '') FROM leases"
+	if asOf != "" {
+		q = "SELECT COALESCE(GROUP_CONCAT(holder ORDER BY issue_id SEPARATOR ','), '') FROM leases AS OF '" + asOf + "'"
+	}
+	var holders string
+	if err := conn.QueryRowContext(ctx, q).Scan(&holders); err != nil {
+		t.Fatalf("read lease holders (as of %q): %v", asOf, err)
+	}
+	return holders
+}
+
+// TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes (GH#8689) pins what the
+// force-staged conclusion commits for a dolt_ignore'd table HEAD tracks,
+// beside the auto-resolved issues conflict of
+// TestEmbeddedMergeAndSettleCommitsPeerUntrackOfIgnoredTables:
+//   - source_rows: the source changed the table's rows instead of dropping
+//     it, and the merge commit holds the source's rows, as a conflict-free
+//     merge commits them;
+//   - local_churn: local uncommitted rows in a tracked ignored table the
+//     source did not touch, and rows in a never-tracked ignored table
+//     (wisps), stay out of the merge commit while the source's drops of the
+//     other two tables land.
+func TestEmbeddedMergeAndSettleIgnoredTrackedTableShapes(t *testing.T) {
+	t.Run("source_rows", func(t *testing.T) {
+		te := newTestEnv(t, "ignrows")
+		ctx := t.Context()
+		conn := openSettleConn(t, ctx, te)
+
+		seedIgnoredPeerMerge(t, ctx, conn, "ign-2", func() {
+			mustExecOn(t, ctx, conn,
+				"INSERT INTO leases (issue_id, holder, granted_at, lease_expires_at, heartbeat_at) "+
+					"VALUES ('ign-2', 'peer', '2026-01-02 00:00:00', '2026-01-03 00:00:00', '2026-01-02 00:00:00')")
+			mustExecOn(t, ctx, conn, "CALL DOLT_ADD('-f', 'leases')")
+		})
+		if got := leaseHolders(t, ctx, conn, "ignpeer"); got != "peer" {
+			t.Fatalf("setup: source leases = %q, want %q committed on the peer branch", got, "peer")
+		}
+
+		if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+			t.Fatalf("MergeAndSettle: %v", err)
+		}
+
+		assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-2")
+		if got := leaseHolders(t, ctx, conn, "HEAD"); got != "peer" {
+			t.Errorf("leases at HEAD = %q, want the source's rows %q: the merge commit kept HEAD's copy of a tracked ignored table (GH#8689)", got, "peer")
+		}
+		for _, table := range gh8689IgnoredTables {
+			if !trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("%s is no longer tracked at HEAD, but neither side dropped it", table)
+			}
+		}
+		assertMergeConcluded(t, ctx, conn)
+	})
+
+	t.Run("local_churn", func(t *testing.T) {
+		te := newTestEnv(t, "ignchurn")
+		ctx := t.Context()
+		conn := openSettleConn(t, ctx, te)
+
+		dropped := []string{"bd_events_journal", "bd_events_seq"}
+		seedIgnoredPeerMerge(t, ctx, conn, "ign-3", func() {
+			untrackIgnoredTables(t, ctx, conn, dropped...)
+		})
+		before := leaseHolders(t, ctx, conn, "HEAD")
+		// Local churn the merge must not publish: a lease row in the tracked
+		// ignored table the source left alone, and a never-tracked wisp.
+		mustExecOn(t, ctx, conn,
+			"INSERT INTO leases (issue_id, holder, granted_at, lease_expires_at, heartbeat_at) "+
+				"VALUES ('ign-3', 'local', '2026-01-02 00:00:00', '2026-01-03 00:00:00', '2026-01-02 00:00:00')")
+		mustExecOn(t, ctx, conn,
+			"INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) "+
+				"VALUES ('ign-wisp-1', 'w', '', '', '', '', 'open', 2, 'task')")
+		if trackedAtHead(t, ctx, conn, "wisps") {
+			t.Fatal("setup: wisps is tracked at HEAD; the never-tracked case needs it untracked")
+		}
+
+		if err := versioncontrolops.MergeAndSettle(ctx, conn, "ignpeer"); err != nil {
+			t.Fatalf("MergeAndSettle: %v", err)
+		}
+
+		assertIgnoredPeerMergeAutoResolved(t, ctx, conn, "ign-3")
+		if got := leaseHolders(t, ctx, conn, "HEAD"); got != before {
+			t.Errorf("leases at HEAD = %q, want the pre-merge HEAD copy %q: the merge commit published local churn", got, before)
+		}
+		if got := leaseHolders(t, ctx, conn, ""); got != "local" {
+			t.Errorf("working-set leases = %q, want the uncommitted local row %q kept", got, "local")
+		}
+		for _, table := range []string{"wisps", "wisp_events", "local_metadata"} {
+			if trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("never-tracked ignored table %s reached the merge commit", table)
+			}
+		}
+		var wisps int
+		if err := conn.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM wisps WHERE id = 'ign-wisp-1'").Scan(&wisps); err != nil {
+			t.Fatalf("count working-set wisps: %v", err)
+		}
+		if wisps != 1 {
+			t.Errorf("working-set wisp rows = %d, want the local wisp kept", wisps)
+		}
+		for _, table := range dropped {
+			if trackedAtHead(t, ctx, conn, table) {
+				t.Errorf("merge commit still tracks %s, which the merged-in side dropped (GH#8689)", table)
+			}
+		}
+		rows, err := conn.QueryContext(ctx, "SELECT table_name, staged FROM dolt_status ORDER BY table_name")
+		if err != nil {
+			t.Fatalf("read dolt_status: %v", err)
+		}
+		var status []string
+		for rows.Next() {
+			var name string
+			var staged bool
+			if err := rows.Scan(&name, &staged); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan dolt_status: %v", err)
+			}
+			status = append(status, fmt.Sprintf("%s staged=%v", name, staged))
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatalf("iterate dolt_status: %v", err)
+		}
+		if got := strings.Join(status, "; "); got != "leases staged=false" {
+			t.Errorf("dolt_status = [%s], want only the uncommitted local lease change [leases staged=false]", got)
+		}
+		if mergeOpen(t, ctx, conn) {
+			t.Error("merge left open (dolt_merge_status.is_merging = 1) after settlement")
+		}
+	})
 }

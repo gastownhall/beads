@@ -459,6 +459,64 @@ which also covers server mode. The clone's own commit history and `events`
 rows stay in the moved-aside directory; keep it until you have checked the
 result.
 
+## Ignored tables come back after a peer untracked them
+
+**Symptom:** a clone untracked tables that bd ignores but older releases
+committed (`leases`, `bd_events_journal`, `bd_events_seq`) and pushed the
+drop, yet the remote tracks them again later. `dolt log` shows a merge commit
+whose first parent still has the tables, whose second parent does not, and
+which has them. Its message is one bd writes when it concludes a conflicted
+merge, such as `auto-resolve merge conflicts: …`,
+`auto-repair merge FK cascade violations: …`,
+`Resolve merge conflicts using '<strategy>' strategy` or, from
+`bd conflicts resolve`,
+`Resolve <n> merge conflict(s) using <strategy> strategy`.
+
+**What it means:** before the fix for
+[GH#8689](https://github.com/gastownhall/beads/issues/8689), a `bd dolt pull`
+that auto-resolved a conflict committed this clone's copy of an ignored table
+even when the merged-in side had dropped it, and the clone's next push put
+the table back on the remote. A pull with no conflict took the drop. Releases
+with the fix also take the drop when bd settles the conflict itself: when it
+auto-resolves the conflict, repairs foreign keys, or applies
+`bd dolt pull --strategy` or `bd vc merge --strategy`. A merge you conclude
+with `bd conflicts resolve` still commits this clone's copy (see the end of
+this section).
+
+**Steps:** upgrade every clone that pulls from the remote, then untrack the
+tables once more on one clone and push the drop. While no `bd` command is
+running, use the [Dolt CLI](https://docs.dolthub.com/cli-reference/cli) in the
+database directory, `.beads/embeddeddolt/<db>` (embedded mode, the default) or
+`.beads/dolt/<db>` (server mode). First list the tables HEAD still tracks.
+The second command below untracks all three; if HEAD lists only some of
+them, leave each unlisted table out of the `DOLT_RM` list, which fails on a
+table HEAD does not track:
+
+```bash
+cd .beads/embeddeddolt/<db>
+dolt sql -q "SHOW TABLES AS OF 'HEAD'"
+dolt sql -q "CALL DOLT_RM('--cached', 'leases', 'bd_events_journal', 'bd_events_seq'); CALL DOLT_COMMIT('-m', 'untrack ignored tables', '--author', 'bd recovery <recovery@beads.invalid>')"
+```
+
+Then push the drop from the workspace with `bd dolt push`.
+
+`DOLT_RM('--cached', …)` takes the tables out of the commit only: they stay on
+this clone as ignored working tables, with their rows. Do not untrack them
+with `DROP TABLE` instead. That also deletes this clone's lease rows and its
+events journal, and the sequence numbers `bd events tail` reports start
+again from 1.
+
+Upgraded clones keep the drop when they pull it, with two exceptions:
+
+- A clone that still tracks the tables and has uncommitted changes in them,
+  such as a lease row from a claim, cannot pull the drop: `bd dolt pull`
+  stops with `local changes would be stomped by merge:` and names the table.
+  Run the same untrack on that clone, then pull again.
+- When a pull leaves a conflict for you to resolve, the commit that
+  concludes the merge, such as the one `bd conflicts resolve` makes, still
+  keeps this clone's copy. Run the same untrack on that clone after you
+  conclude the merge and before it pushes.
+
 ## Credentials in a remote URL and merge commits
 
 A remote URL can carry credentials, for example
