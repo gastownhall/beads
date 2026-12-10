@@ -635,8 +635,14 @@ func TestCreateProxiedSingleResolvesDepTargets(t *testing.T) {
 			t.Fatal("--json create --deps related:zz-gone was accepted; want a refusal")
 		}
 		want := `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
-		if !strings.Contains(stdout, want) {
-			t.Errorf("stdout = %q, want the JSON error carrying %q", stdout, want)
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if jerr := json.Unmarshal([]byte(stdout), &payload); jerr != nil {
+			t.Fatalf("stdout is not the JSON error object: %v\n%s", jerr, stdout)
+		}
+		if payload.Error != want {
+			t.Errorf("JSON error = %q, want %q", payload.Error, want)
 		}
 	})
 
