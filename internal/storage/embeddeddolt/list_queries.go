@@ -20,18 +20,18 @@ func (s *EmbeddedDoltStore) SearchIssues(ctx context.Context, query string, filt
 	return result, err
 }
 
-// SearchIssuesWithConfig is SearchIssues and GetConfig of key on one
+// SearchIssuesWithConfig is SearchIssues and GetConfig of each key on one
 // connection (storage.IssuesWithConfigSearcher): one snapshot, and one engine
 // open rather than two.
-func (s *EmbeddedDoltStore) SearchIssuesWithConfig(ctx context.Context, query string, filter types.IssueFilter, key string) ([]*types.Issue, string, error) {
+func (s *EmbeddedDoltStore) SearchIssuesWithConfig(ctx context.Context, query string, filter types.IssueFilter, keys ...string) ([]*types.Issue, []string, error) {
 	var issues []*types.Issue
-	var value string
+	var values []string
 	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
 		var err error
-		issues, value, err = issueops.SearchIssuesWithConfigInTx(ctx, tx, query, filter, key)
+		issues, values, err = issueops.SearchIssuesWithConfigInTx(ctx, tx, query, filter, keys...)
 		return err
 	})
-	return issues, value, err
+	return issues, values, err
 }
 
 // SearchDescendants walks the --parent tree under rootID on one connection
