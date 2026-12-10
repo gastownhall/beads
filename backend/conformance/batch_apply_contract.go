@@ -2585,14 +2585,16 @@ func RunBatchApplySplicesTheMetadataOfATemplateItCreates(t *testing.T, ctx conte
 
 // RunBatchApplyCloseItemsAnswerToTheCloseGuards pins that a close item answers
 // to the close guards Lifecycle.Close states, under CloseRequest's rules: a
-// template refuses forced or not, a pin and another actor's bead refuse unless
-// the item's Force is set. A refusal is the item's *ItemError carrying the
-// guard's typed error, and the request is all or nothing, so the create item
-// ahead of it does not land.
+// template refuses forced or not, a pin and another actor's live claim refuse
+// unless the item's Force is set. A refusal is the item's *ItemError carrying
+// the guard's typed error, and the request is all or nothing, so the create
+// item ahead of it does not land.
 //
-// The assignee case is AS-MODIFIED: the holder is set by an update item of the
-// same request, so a guard that read the row before the request began — or not
-// at all — closes it.
+// The assignee case is AS-MODIFIED: the holder is set — and the bead claimed
+// in_progress — by an update item of the same request, so a guard that read
+// the row before the request began, or fenced the name without the claim
+// (bd-pi6c7d), closes it. An update item that sets the assignee alone leaves
+// a name label, and the close item behind it closes it unforced.
 func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
 	t.Helper()
 	template := fixture.IssuePrefix + "-closeguard-template"
@@ -2678,6 +2680,24 @@ func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Con
 		if got := batchApplyColumn(t, ctx, fixture, "status", id); got != string(types.StatusClosed) {
 			t.Errorf("%s status under the item's Force = %q, want %q", id, got, types.StatusClosed)
 		}
+	}
+
+	// A name-only assignee (bd-pi6c7d): an update item that sets the assignee
+	// alone leaves a labeled open bead, and the close item behind it in the
+	// same request closes it unforced, so the request lands whole.
+	labeled := fixture.IssuePrefix + "-closeguard-labeled"
+	if err := fixture.CreateIssue(ctx, &types.Issue{ID: labeled, Title: labeled, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}, "seed"); err != nil {
+		t.Fatalf("seed %s: %v", labeled, err)
+	}
+	label := batchApplyUpdate(publicops.Ref{ID: labeled}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "holder"}})
+	labeledPlan := plan(labeled, false, label)
+	labeledPlan.Items = labeledPlan.Items[1:]
+	batchApplyMust(t, ctx, fixture, labeledPlan)
+	if got := batchApplyColumn(t, ctx, fixture, "status", labeled); got != string(types.StatusClosed) {
+		t.Errorf("%s status after the assignee-only update and unforced close = %q, want %q", labeled, got, types.StatusClosed)
+	}
+	if got := batchApplyColumn(t, ctx, fixture, "assignee", labeled); got != "holder" {
+		t.Errorf("%s assignee after the close = %q, want holder (the label survives the close)", labeled, got)
 	}
 }
 
