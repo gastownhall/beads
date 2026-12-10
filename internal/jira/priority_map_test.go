@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,5 +230,48 @@ func TestInitRejectsMalformedPriorityMapKeys(t *testing.T) {
 
 	if n := atomic.LoadInt32(&requests); n != 0 {
 		t.Errorf("Jira server saw %d requests during Init, want 0", n)
+	}
+}
+
+// TestPriorityMapSharedNamePullsLowestLevel: when several bd levels share one
+// Jira name, a pull maps it back to the lowest (most severe) level, every time.
+func TestPriorityMapSharedNamePullsLowestLevel(t *testing.T) {
+	pm := map[string]string{"0": "High", "1": "High", "2": "Medium", "3": "Low", "4": "Low"}
+	mapper := &jiraFieldMapper{priorityMap: pm}
+	for i := 0; i < 200; i++ {
+		if got := mapper.PriorityToBeads("High"); got != 0 {
+			t.Fatalf("iteration %d: PriorityToBeads(High) = %d, want 0", i, got)
+		}
+		if got := mapper.PriorityToBeads("Low"); got != 3 {
+			t.Fatalf("iteration %d: PriorityToBeads(Low) = %d, want 3", i, got)
+		}
+		if got := jiraPriorityToNumeric("High", pm); got != 0 {
+			t.Fatalf("iteration %d: jiraPriorityToNumeric(High) = %d, want 0", i, got)
+		}
+		if got := jiraPriorityToNumeric("Low", pm); got != 3 {
+			t.Fatalf("iteration %d: jiraPriorityToNumeric(Low) = %d, want 3", i, got)
+		}
+	}
+}
+
+// TestPriorityMapFivePriorityExampleRoundTrips pins the documented
+// `bd jira --help` example for a P1-P5 scheme.
+func TestPriorityMapFivePriorityExampleRoundTrips(t *testing.T) {
+	names := []string{"P1 - Blocker", "P2 - Critical", "P3 - Major", "P4 - Minor", "P5 - Trivial"}
+	pm := map[string]string{}
+	for i, n := range names {
+		pm[strconv.Itoa(i)] = n
+	}
+	mapper := &jiraFieldMapper{priorityMap: pm}
+	if got := mapper.PriorityToTracker(2); got != "P3 - Major" {
+		t.Errorf("PriorityToTracker(2) = %v, want P3 - Major", got)
+	}
+	for i, n := range names {
+		if got := mapper.PriorityToBeads(n); got != i {
+			t.Errorf("PriorityToBeads(%q) = %d, want %d", n, got, i)
+		}
+		if got := jiraPriorityToNumeric(n, pm); got != i {
+			t.Errorf("jiraPriorityToNumeric(%q) = %d, want %d", n, got, i)
+		}
 	}
 }
