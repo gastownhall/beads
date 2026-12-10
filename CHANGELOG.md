@@ -1622,6 +1622,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An inherited `BEADS_DOLT_SERVER_PORT` no longer locks bd out of a project
+  that declares its own server.** A shell that carries another workspace's
+  port (an agent session, for example) points every command at that
+  workspace's server, and when that server holds a database of the same name,
+  bd refused with `PROJECT IDENTITY MISMATCH`. bd now retries that refusal
+  once, on the server the project's own `.beads` declares (`config.yaml`
+  `dolt.port`, else `metadata.json` `dolt_server_port`), and prints a `Note:`
+  line on stderr that names both servers. The retry presents only the
+  declared server's own user and credentials-file password, never creates a
+  database or starts a server, and accepts the database only when it carries
+  this project's ID. If the retry fails, the original refusal stands
+  unchanged. `bd serve` follows the same fallback, so its HTTP API answers
+  from the declared server too. Socket, proxied-server, gateway and
+  shared-server workspaces, and `bd init`, never retry. Supersedes #7561.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

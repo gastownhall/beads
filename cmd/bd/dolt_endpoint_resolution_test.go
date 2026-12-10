@@ -125,7 +125,7 @@ func TestServeTopologyDialsTheLegacyPort(t *testing.T) {
 	beadsDir := serverModeBeadsDir(t, &configfile.Config{DoltDatabase: "beads_serve"})
 	t.Setenv("BEADS_DOLT_PORT", fmt.Sprint(legacy))
 
-	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	if err != nil {
 		t.Fatalf("resolveServerModeUOWTopology: %v", err)
 	}

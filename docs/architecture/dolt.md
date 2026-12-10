@@ -369,6 +369,34 @@ to choose the port of a bd-owned server. A
 through the proxy, so an ambient port does not describe its lifecycle — and
 a shared-server workspace is already classified external on its own.
 
+**An inherited port that serves another project.** The environment outranks
+`config.yaml` and `metadata.json`, so a shell that carries another
+workspace's `BEADS_DOLT_SERVER_PORT` (an agent session, for example) can point
+a project at a server holding a different project's database. When bd refuses
+that open with `PROJECT IDENTITY MISMATCH`, and the project's own `.beads`
+declares a different server, bd tries that declared server once. The port
+comes from `config.yaml` `dolt.port`, else `metadata.json`
+`dolt_server_port`. The host comes from `metadata.json` `dolt_server_host`,
+else `config.yaml` `dolt.host`, else `127.0.0.1`. Environment variables,
+user-wide config, `.beads/dolt-server.port` and Dolt's `listener.port` never
+count as a declaration. The retry presents only that server's credentials:
+`metadata.json` `dolt_server_user` (else `root`) and the credentials-file
+password for its `[host:port]`. It never sends the environment's user,
+`BEADS_DOLT_PASSWORD` or a credential command's output. Its TLS setting is
+the refused open's: `BEADS_DOLT_SERVER_TLS`, else `metadata.json`
+`dolt_server_tls`. It also never creates a database or starts a server, and
+it accepts the database only when the database and `metadata.json` name the
+same project ID. On success bd prints a `Note:` line on stderr that names
+both servers, once for each open that falls back. A command that writes
+opens the store twice (the first open checks the project's identity), so it
+prints the line twice. `bd serve` follows the fallback too: its HTTP API
+answers from the declared server, with the same credentials. If the retry
+fails, you get the original refusal unchanged, and bd prints nothing about
+the declared server. To see that server's own error, unset
+`BEADS_DOLT_SERVER_PORT` (and the legacy `BEADS_DOLT_PORT`) and run the
+command again. Socket, proxied-server, gateway and shared-server workspaces,
+and `bd init`, never retry.
+
 **Unix domain sockets:** Use `--server-socket` to connect via a Unix socket
 instead of TCP. This avoids port conflicts between concurrent projects and is
 useful in sandboxed environments (e.g., Claude Code) where file-level access

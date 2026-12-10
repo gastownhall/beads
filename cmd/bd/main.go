@@ -331,7 +331,11 @@ func commandMemoizesReads(cmd *cobra.Command) bool {
 // store open, and the unit-of-work provider `bd serve` builds for a server-mode
 // workspace. That matters more than the deduplication: an HTTP request and a
 // CLI command in the same workspace must reach the same server as the same
-// identity, and the only way to guarantee that is to resolve it once.
+// identity, and the only way to guarantee that is to resolve it once. The
+// store's open can still end on another server than this one resolves (dolt.New
+// falls back to the project's declared server when the environment's serves
+// another project); serve's provider then takes the connection the store made
+// (resolveServerModeUOWTopology).
 //
 // It mirrors dolt.applyResolvedConfig, which this hand-built doltCfg path
 // bypasses.

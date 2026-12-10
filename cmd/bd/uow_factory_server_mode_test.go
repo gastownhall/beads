@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 )
 
 // serverModeBeadsDir writes a server-mode metadata.json into a fresh beads dir
@@ -53,7 +54,7 @@ func TestResolveServerModeUOWTopology_ProxyNeverIdlesOut(t *testing.T) {
 		DoltDatabase:   "beads_serve",
 	})
 
-	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, proxy.IdleTimeoutNever, topology.ProxyIdle,
@@ -79,7 +80,7 @@ func TestResolveServerModeUOWTopology_GlobalSelectsTheGlobalDatabase(t *testing.
 	globalFlag = true
 	t.Cleanup(func() { globalFlag = old })
 
-	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "beads_global", topology.Database)
 }
@@ -100,7 +101,7 @@ func TestResolveServerModeUOWTopology_NoMetadataMatchesTheCLIDatabase(t *testing
 	t.Setenv("BEADS_DOLT_SERVER_DATABASE", "from_the_environment")
 	t.Setenv("BEADS_DOLT_CREDENTIAL_COMMAND", "")
 
-	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	require.NoError(t, err)
 	assert.Equal(t, configfile.DefaultDoltDatabase, topology.Database,
 		"serve must open the database the CLI opens in this corner; main.go's cfg == nil branch ignores the env var")
@@ -127,7 +128,7 @@ func TestResolveServerModeUOWTopology_FallsBackToTCPWhenTheSocketIsDead(t *testi
 	})
 	t.Setenv("BEADS_DOLT_SERVER_PORT", strconv.Itoa(port))
 
-	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	require.NoError(t, err)
 
 	assert.Empty(t, topology.External.Socket,
@@ -161,7 +162,7 @@ func TestResolveServerModeUOWTopology_UnbracketsAnIPv6Host(t *testing.T) {
 				t.Setenv("BEADS_DOLT_SERVER_HOST", tc.env)
 			}
 
-			topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+			topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 			require.NoError(t, err)
 			assert.Empty(t, topology.External.Socket)
 			assert.Equal(t, "::1", topology.External.Host)
@@ -183,7 +184,7 @@ func TestResolveServerModeUOWTopology_KeepsSocketSelectedByTransportPolicy(t *te
 	})
 
 	resolverCalls := 0
-	topology, err := resolveServerModeUOWTopologyWithTransportResolver(context.Background(), beadsDir,
+	topology, err := resolveServerModeUOWTopologyWithTransportResolver(context.Background(), beadsDir, nil,
 		func(gotSocket, gotHost string, gotPort int, gotTimeout time.Duration) string {
 			resolverCalls++
 			assert.Equal(t, socket, gotSocket)
@@ -214,7 +215,7 @@ func TestResolveServerModeUOWTopology_RefusesGatewayWithoutRunningTheCommand(t *
 	})
 	t.Setenv("BEADS_DOLT_CREDENTIAL_COMMAND", "exit 17")
 
-	_, err := resolveServerModeUOWTopology(context.Background(), beadsDir)
+	_, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
 	require.Error(t, err)
 
 	assert.Contains(t, err.Error(), "BEADS_DOLT_CREDENTIAL_COMMAND",
@@ -238,4 +239,62 @@ func TestErrServeGatewayCredential_SaysWhatItCannotDo(t *testing.T) {
 		"this is not a backend limitation: bd serve supports dolt, it cannot hold a refreshing identity")
 	assert.Contains(t, err.Error(), "BEADS_DOLT_CREDENTIAL_COMMAND")
 	assert.Contains(t, err.Error(), "cannot refresh it")
+}
+
+// fellBackStore stands in for the workspace's store after dolt.New refused
+// the endpoint the environment named and opened the project's declared one
+// (dolt.(*DoltStore).DeclaredEndpointConnection).
+type fellBackStore struct {
+	storage.DoltStorage
+	opened dolt.ServerConnection
+	ok     bool
+}
+
+func (s fellBackStore) DeclaredEndpointConnection() (dolt.ServerConnection, bool) {
+	return s.opened, s.ok
+}
+
+// bd-wwnw0a: a shell that inherited another workspace's BEADS_DOLT_SERVER_PORT
+// (E) runs `bd serve` in a project that declares its own server (D), and E
+// holds a database of the same name owned by another project. The root
+// pre-run's store open refuses E's database and falls back to D. Resolved
+// again on its own, serve's connection puts the environment first and lands
+// on E, and nothing on serve's path checks the project's identity: serve
+// answered every request from the other project's database while the CLI in
+// the same workspace used D. The provider has to follow the store.
+func TestResolveServerModeUOWTopology_FollowsTheStoresDeclaredEndpoint(t *testing.T) {
+	const envPort, declaredPort = 43201, 43202
+	beadsDir := serverModeBeadsDir(t, &configfile.Config{
+		DoltServerPort: declaredPort,
+		DoltDatabase:   "beads_serve",
+	})
+	t.Setenv("BEADS_DOLT_SERVER_PORT", strconv.Itoa(envPort))
+	t.Setenv("BEADS_DOLT_PASSWORD", "")
+	opened := dolt.ServerConnection{Host: "127.0.0.1", Port: declaredPort, User: "proj-user", Password: "d-pass", TLS: true}
+
+	// Resolved alone, the connection is the environment's E: what serve
+	// fronted before it followed the store.
+	unaware, err := resolveServerModeUOWTopology(context.Background(), beadsDir, nil)
+	require.NoError(t, err)
+	require.Equal(t, envPort, unaware.External.Port)
+
+	// A store whose open did not fall back changes nothing.
+	unchanged, err := resolveServerModeUOWTopology(context.Background(), beadsDir, fellBackStore{opened: opened})
+	require.NoError(t, err)
+	assert.Equal(t, envPort, unchanged.External.Port)
+
+	// serve hands over the root pre-run's store behind its decorators, so the
+	// report has to be read through them.
+	store := storage.NewHookFiringStore(fellBackStore{opened: opened, ok: true}, nil)
+	topology, err := resolveServerModeUOWTopology(context.Background(), beadsDir, store)
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1", topology.External.Host)
+	assert.Equal(t, declaredPort, topology.External.Port,
+		"serve must front the server the store opened, not the environment's")
+	assert.Empty(t, topology.External.Socket)
+	assert.Equal(t, "proj-user", topology.External.User)
+	assert.Equal(t, "d-pass", topology.RootPassword,
+		"the provider presents the identity the store's open presented there")
+	assert.True(t, topology.External.TLSRequired)
+	assert.Equal(t, "beads_serve", topology.Database)
 }
