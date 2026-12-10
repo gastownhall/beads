@@ -5,7 +5,6 @@ package httpclient
 import (
 	"bytes"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,7 +61,7 @@ func TestServedTierServesFromTheSourceItNames(t *testing.T) {
 	// The request line is written as the handler returns, which can trail the
 	// client's read of the response.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if strings.Contains(log.String(), "op="+httpapi.OpCreateIssue) {
+		if servedCreateRequestUOW.MatchString(log.String()) {
 			break
 		}
 	}

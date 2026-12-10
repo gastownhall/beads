@@ -188,7 +188,7 @@ func TestDefaultServerMountsOnlyTheRouteTable(t *testing.T) {
 		switch {
 		case len(m.rows) == 0:
 			rowless++
-			if m.pattern != "/" {
+			if m.pattern != "/" && m.bdpOp == "" {
 				t.Errorf("mount %q answers no operation, so no row declares what the request pipeline owes it", m.pattern)
 			}
 		case m.rows[0].customMethod != "":
