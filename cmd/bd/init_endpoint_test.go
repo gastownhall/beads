@@ -484,6 +484,25 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env-pw"},
 			want: "preset",
 		},
+		{
+			// #7804: New lets the legacy BEADS_DOLT_PORT replace a port
+			// that is not authoritative (a port file's), so that is the
+			// port dialed and the one the password is keyed to.
+			name:      "legacy BEADS_DOLT_PORT redirects the dialed port",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 14444, ServerPortSource: doltserver.PortSourcePortFile},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{14444, 13307},
+			env:  map[string]string{"BEADS_DOLT_PORT": "13307"},
+			want: host + "-13307",
+		},
+		{
+			name:      "legacy BEADS_DOLT_PORT names the port init left unset",
+			cfg:       dolt.Config{ServerMode: true},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{13307},
+			env:  map[string]string{"BEADS_DOLT_PORT": "13307"},
+			want: host + "-13307",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpointCredentialsEnv(t, tc.credHosts, tc.credPorts...)
@@ -494,6 +513,14 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			applyInitServerPassword(&cfg, tc.host)
 			if cfg.ServerPassword != tc.want {
 				t.Errorf("ServerPassword = %q, want %q", cfg.ServerPassword, tc.want)
+			}
+			// The entry is the one for the port dolt.New dials.
+			if tc.cfg.ServerPassword == "" && tc.env["BEADS_DOLT_PASSWORD"] == "" && tc.want != "" {
+				dialed := tc.cfg
+				dolt.ResolveServerPort(&dialed)
+				if want := fmt.Sprintf("%s-%d", tc.host, dialed.ServerPort); cfg.ServerPassword != want {
+					t.Errorf("ServerPassword = %q, want the dialed port's entry %q", cfg.ServerPassword, want)
+				}
 			}
 		})
 	}
