@@ -1618,3 +1618,42 @@ func TestUpdateIssuePriorityRejectionNamesMapKey(t *testing.T) {
 		t.Errorf("requests = %v, want only the rejected PUT (no GET or transition may follow)", requests)
 	}
 }
+
+// A rejected priority on a create names the configured name and its
+// jira.priority_map.<n> key, and the primary project key the create
+// targeted (gastownhall/beads#8700).
+func TestCreateIssuePriorityRejectionNamesMapKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errorMessages":[],"errors":{"priority":"The priority selected is invalid."}}`))
+	}))
+	defer srv.Close()
+
+	tr := &Tracker{
+		client:      newTestClient(srv.URL, "3"),
+		store:       &configStore{data: map[string]string{}},
+		projectKeys: []string{"QAA"},
+		apiVersion:  "3",
+		priorityMap: map[string]string{"2": "P3 - Major"},
+	}
+	issue := &types.Issue{ID: "bd-c1", Title: "Rejected create priority", Priority: 2}
+
+	_, err := tr.CreateIssue(context.Background(), issue)
+	if err == nil {
+		t.Fatal("expected error for priority rejection")
+	}
+	for _, want := range []string{
+		`"P3 - Major"`,
+		"from jira.priority_map.2",
+		"for project QAA",
+		"jira API returned 400",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error is missing %q:\n%s", want, err.Error())
+		}
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Errorf("errors.As should still find the *APIError through the hint, got %T", err)
+	}
+}

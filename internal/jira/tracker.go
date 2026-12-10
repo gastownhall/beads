@@ -257,7 +257,7 @@ func (t *Tracker) CreateIssue(ctx context.Context, issue *types.Issue) (*tracker
 
 	created, err := t.client.CreateIssue(ctx, fields)
 	if err != nil {
-		return nil, err
+		return nil, t.wrapPriorityRejection(err, t.PrimaryProjectKey(), issue.Priority, sentPriorityName(fields))
 	}
 
 	ti := jiraToTrackerIssue(created, t.priorityMap)
