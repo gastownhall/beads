@@ -244,6 +244,40 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 		}
 	})
 
+	// AC-5: a selective pull wrote bd-2 (no user edit since), so bd-2's
+	// updated_at lies between last_full_pull and the stamped last_sync. A
+	// remote change after that pull must still reach bd-2 on the next full
+	// pull: the conflict guard stays on last_sync and does not read the
+	// engine's own write as a local edit.
+	t.Run("engine_written_row_takes_later_remote_change", func(t *testing.T) {
+		f := newFullPullFixture()
+		f.mock.issues[1].Title = "second, retitled remotely"
+		f.mock.issues[1].UpdatedAt = time.Now().UTC().Add(-90 * time.Minute)
+		engine := NewEngine(f.mock, f.store, "sync")
+
+		selective, err := engine.Sync(ctx, selectiveBD2)
+		if err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		stamped, err := parseSyncTime(selective.LastSync)
+		if err != nil {
+			t.Fatalf("parse last_sync %q: %v", selective.LastSync, err)
+		}
+		if f.bd2.Title != "second, retitled remotely" || !f.bd2.UpdatedAt.After(f.t0) || f.bd2.UpdatedAt.After(stamped) {
+			t.Fatalf("after the selective pull bd-2 = %q updated %s, want the remote title written between %s and %s",
+				f.bd2.Title, f.bd2.UpdatedAt.Format(time.RFC3339Nano), f.t0.Format(time.RFC3339), selective.LastSync)
+		}
+
+		f.mock.issues[1].Title = "renamed after selective pull"
+		f.mock.issues[1].UpdatedAt = stamped.Add(time.Second)
+
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+			t.Fatalf("full pull: %v", err)
+		}
+		if f.bd2.Title != "renamed after selective pull" {
+			t.Fatalf("local title = %q, want %q", f.bd2.Title, "renamed after selective pull")
+		}
+	})
 }
 
 // TestEnginePullFetchCursorFallsBackToLastSync pins AC-3 of #8699: when
