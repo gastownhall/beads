@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/types"
@@ -163,5 +164,70 @@ func TestCreateIssuePriorityRejectionNamesMapKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "is not set") {
 		t.Errorf("error %q claims the map key is unset", err.Error())
+	}
+}
+
+// TestInitRejectsMalformedPriorityMapKeys: priority-map keys bd never looks
+// up are refused at Init, before any Jira request, instead of being silently
+// ignored; a partial 0-4 map still loads.
+func TestInitRejectsMalformedPriorityMapKeys(t *testing.T) {
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	newStore := func(extra map[string]string) *configStore {
+		data := map[string]string{"jira.url": srv.URL, "jira.project": "QAA"}
+		for k, v := range extra {
+			data[k] = v
+		}
+		return &configStore{data: data}
+	}
+
+	for _, key := range []string{
+		"jira.priority_map",
+		"jira.priority_map.5",
+		"jira.priority_map.-1",
+		"jira.priority_map.P1",
+		"jira.priority_map.QAA.2",
+	} {
+		t.Run(key, func(t *testing.T) {
+			setupEndpointTrustWorkspace(t)
+			t.Setenv("JIRA_API_TOKEN", "token123")
+			t.Setenv("JIRA_URL", srv.URL)
+			tr := &Tracker{}
+			err := tr.Init(context.Background(), newStore(map[string]string{
+				"jira.priority_map.2": "P3 - Major",
+				key:                   "P1 - Blocker",
+			}))
+			if err == nil {
+				t.Fatalf("Init accepted %s", key)
+			}
+			if !strings.Contains(err.Error(), key+" ") || !strings.Contains(err.Error(), "jira.priority_map.<0-4>") {
+				t.Errorf("Init error %q should name %s and jira.priority_map.<0-4>", err.Error(), key)
+			}
+		})
+	}
+
+	t.Run("partial map loads", func(t *testing.T) {
+		setupEndpointTrustWorkspace(t)
+		t.Setenv("JIRA_API_TOKEN", "token123")
+		t.Setenv("JIRA_URL", srv.URL)
+		tr := &Tracker{}
+		if err := tr.Init(context.Background(), newStore(map[string]string{
+			"jira.priority_map.1": "P2 - Critical",
+			"jira.priority_map":   "", // empty values are ignored, as before
+		})); err != nil {
+			t.Fatalf("Init error: %v", err)
+		}
+		if tr.priorityMap["1"] != "P2 - Critical" || len(tr.priorityMap) != 1 {
+			t.Errorf("priorityMap = %#v", tr.priorityMap)
+		}
+	})
+
+	if n := atomic.LoadInt32(&requests); n != 0 {
+		t.Errorf("Jira server saw %d requests during Init, want 0", n)
 	}
 }
