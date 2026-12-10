@@ -10353,6 +10353,15 @@ components:
             A PROTECTION, like `pinned`; a caller that wants those beads gone
             re-runs with `retain_ids`. Present only behind the
             `issues.sweep.retainedTypes` behavior token.
+        protected_label:
+          type: integer
+          description: >-
+            Candidates held back because they carry a label the workspace's
+            `labels.protected` setting names. A PROTECTION, like `pinned`; no
+            request member releases it — not `retain_ids`, which releases the
+            retained-type protection only. A caller that wants those beads
+            gone removes the label or the setting entry. Present only behind
+            the `issues.sweep.protectedLabels` behavior token.
 
     ReadyPage:
       type: object

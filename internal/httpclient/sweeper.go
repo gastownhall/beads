@@ -142,7 +142,8 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 // exact re-execution the caller asked retention to rule out.
 //
 // A PLAIN sweep against a server without issues.sweep.retainedTypes goes on to
-// refuseAnUnguardedPlainSweep.
+// refuseAnUnguardedPlainSweep, and EVERY sweep against a server without
+// issues.sweep.protectedLabels goes on to refuseAnUnprotectedLabelSweep.
 func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) error {
 	snap, err := s.store.snapshot(ctx)
 	if err != nil {
@@ -169,7 +170,14 @@ func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.Sweep
 		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainIDs)
 	}
 	if !req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainedTypes) {
-		return s.refuseAnUnguardedPlainSweep(ctx)
+		// Not returned directly: an unset types.retained is a PASS here, and
+		// the labels.protected check below still owes the sweep its read.
+		if err := s.refuseAnUnguardedPlainSweep(ctx); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(capabilities, wire.CapSweepProtectedLabels) {
+		return s.refuseAnUnprotectedLabelSweep(ctx)
 	}
 	return nil
 }
@@ -197,6 +205,35 @@ func (s *httpSweeper) refuseAnUnguardedPlainSweep(ctx context.Context) error {
 	if len(storageops.RetainedTypesFromSetting(value)) > 0 {
 		return fmt.Errorf("%s names %q, which this server's sweeps would delete without retiring their ids; re-run with --retain-ids or upgrade the server: %w",
 			issueops.SettingKeyTypesRetained, value, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainedTypes))
+	}
+	return nil
+}
+
+// refuseAnUnprotectedLabelSweep is the client's defense in depth for the
+// workspace's labels.protected setting (issueops.SettingKeyLabelsProtected),
+// run for EVERY sweep — plain, retaining or dry — against a server that does
+// not advertise issues.sweep.protectedLabels. Such a server holds nothing
+// back by label, so the sweep would delete the rows the setting protects,
+// and, the response member being absent, with no signal either. No request
+// variant releases the hold-back — not retain_ids, which releases the
+// retained-type protection only — so there is no fallback request worth
+// dialing: the caller removes the labels or the setting entries, or upgrades
+// the server. One getSetting reads the setting the server's workspace stores;
+// if it names a label the sweep is refused before the dial. A read error
+// fails the sweep: a sweep that cannot tell which rows are protected must not
+// guess that none are. A server that advertises the token never pays the read.
+func (s *httpSweeper) refuseAnUnprotectedLabelSweep(ctx context.Context) error {
+	value, err := s.store.GetConfig(ctx, issueops.SettingKeyLabelsProtected)
+	if err != nil {
+		return fmt.Errorf("reading %s before a sweep against a server without %s: %w",
+			issueops.SettingKeyLabelsProtected, wire.CapSweepProtectedLabels, err)
+	}
+	// The one read of the setting (storageops.ProtectedLabelsFromSetting is
+	// workapi.ProtectedLabelsFromSetting, which this package may not import):
+	// the labels the server's sweep would hold back.
+	if !storageops.ProtectedLabelsFromSetting(value).IsEmpty() {
+		return fmt.Errorf("%s names %q, which this server's sweeps would delete; remove the labels or the setting entries, or upgrade the server: %w",
+			issueops.SettingKeyLabelsProtected, value, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepProtectedLabels))
 	}
 	return nil
 }
@@ -232,6 +269,12 @@ func sweepResult(res *apigen.SweepResult) issueops.SweepResult {
 		// holds nothing back by type: 0 is then the true count.
 		out.Skipped.RetentionRequired = *res.Skipped.RetentionRequired
 	}
+	if res.Skipped.ProtectedLabel != nil {
+		// Absent from a server predating issues.sweep.protectedLabels, which
+		// holds nothing back by label: 0 is then the true count.
+		out.Skipped.ProtectedLabel = *res.Skipped.ProtectedLabel
+	}
+
 	if res.Remaining != nil {
 		out.Remaining = int(*res.Remaining)
 	}

@@ -2354,6 +2354,9 @@ type SweepSkips struct {
 	// Pinned Candidates protected by the pinned flag. No request member overrides it — a caller who wants a pinned bead gone unpins it first.
 	Pinned int `json:"pinned"`
 
+	// ProtectedLabel Candidates held back because they carry a label the workspace's `labels.protected` setting names. A PROTECTION, like `pinned`; no request member releases it — not `retain_ids`, which releases the retained-type protection only. A caller that wants those beads gone removes the label or the setting entry. Present only behind the `issues.sweep.protectedLabels` behavior token.
+	ProtectedLabel *int `json:"protected_label,omitempty"`
+
 	// Referenced Candidates protected by `protect_referenced`. Always 0 when that member is false or absent, so a 0 read without having asked says nothing about whether beads are cited.
 	Referenced int `json:"referenced"`
 

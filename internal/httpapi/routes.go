@@ -290,6 +290,20 @@ const CapIssuesSweepRetainIDs = "issues.sweep.retainIds"
 // refuseAnUnguardedPlainSweep; wire.CapSweepRetainedTypes).
 const CapIssuesSweepRetainedTypes = "issues.sweep.retainedTypes"
 
+// CapIssuesSweepProtectedLabels is the behavior capability that advertises the
+// workspace's protected-label protection on issues:sweep and the paired
+// SweepSkips.protected_label response member (sweep.go): every sweep holds
+// back every candidate carrying a label the workspace's labels.protected
+// setting names, whatever the request (issueops.SettingKeyLabelsProtected,
+// issueops.SweepSkips.ProtectedLabel). It names no request member — no
+// request member releases the hold-back, not retain_ids — so an older server
+// answers a plain sweep without complaint and deletes the labeled beads. The
+// token is how a client learns which it is talking to: before a sweep, bd's
+// client reads it and, against a server without it, reads labels.protected
+// itself and refuses the sweep before the dial when the setting names a label
+// (httpclient's refuseUnservedSweep; wire.CapSweepProtectedLabels).
+const CapIssuesSweepProtectedLabels = "issues.sweep.protectedLabels"
+
 // CapBatchApplyDepAddLineage is the behavior capability that advertises
 // ApplyDepAddItem's `has_spawner` and `thread_id` members (batch_apply.go):
 // additive fields a `dep_add` item may carry alongside `source`, `target`,
@@ -1247,6 +1261,7 @@ var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapIssuesListSort, CapIssuesCountScope,
 	CapIssuesSweepWispsPlane, CapIssuesSweepLiveDependents, CapIssuesSweepLimit,
 	CapIssuesSweepRetainIDs, CapIssuesSweepRetainedTypes,
+	CapIssuesSweepProtectedLabels,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapIssuesCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapIssuesListSearch,
 	CapIssuesListNoAssignee, CapIssuesListTitle, CapListIDs, CapIssuesUpdatePersistence, CapDependenciesBlockingIsBlocked, CapIssuesUpdateClaim,
