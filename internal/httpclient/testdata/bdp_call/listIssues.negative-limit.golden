@@ -1,0 +1,17 @@
+=== call 1 of 1: listIssues
+POST /sys/packages/asbuilt/listIssues/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "-1"
+    },
+    {
+      "name": "status",
+      "value": [
+        "open"
+      ]
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

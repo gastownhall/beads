@@ -4118,10 +4118,12 @@ paths:
         answers to three guards, in this order. A template refuses with
         `409` / `template_read_only` and has no bypass. A pinned issue (the
         `pinned` flag or the `pinned` status) refuses with `409` /
-        `issue_pinned`. An issue assigned to someone other than `actor`
-        (compared separator-insensitively; an unassigned issue is closable by
-        anyone) refuses with `409` / `not_assignee`, carrying the holder in
-        `assignee`. `force` bypasses the pin and the assignee guard. They are
+        `issue_pinned`. An issue claimed by someone other than `actor` — its
+        `assignee` set and its status `in_progress` or `hooked`; compared
+        separator-insensitively — refuses with `409` / `not_assignee`,
+        carrying the holder in `assignee`. An unassigned issue, and one whose
+        `assignee` is a name on an issue in any other status (a label, not a
+        claim), is closable by anyone. `force` bypasses the pin and the assignee guard. They are
         the guards `bd close` applies, and they are the ROLE's, so every close
         operation — this one, `POST /v0/beads/issues:batchClose` and a
         `close` item of `POST /v0/beads/issues:batchApply` — applies them
@@ -8289,10 +8291,33 @@ components:
         # --- added by IssueWithCounts ---
         dependency_count:
           type: integer
-          description: Number of issues this one depends on.
+          description: >-
+            Outgoing `blocks` edges: how many issues this one depends on
+            through a `blocks` dependency edge. Edge types other than
+            `blocks` — a `parent-child` child, a `discovered-from` or
+            `relates-to` link — are NOT counted, and no status filter is
+            applied: this is an edge cardinality, not a number of open
+            dependencies. It can therefore differ from the same-named
+            detail field on `getIssue`, which counts every edge type, and a
+            row's `dependencies` array can hold more records than this
+            number because that array carries every outgoing edge type.
+            For every-type detail cardinalities read `getIssue`; for a
+            count over explicitly chosen edge types and directions use
+            `countDependencyEdges`.
         dependent_count:
           type: integer
-          description: Number of issues that depend on this one.
+          description: >-
+            Incoming `blocks` edges: how many issues depend on this one
+            through a `blocks` dependency edge. Edge types other than
+            `blocks` — a `parent-child` child, a `discovered-from` or
+            `relates-to` link — are NOT counted, and no status filter is
+            applied: this is an edge cardinality, not a number of open
+            dependents, so an epic whose children are its dependents reads
+            0 here. It can therefore differ from the same-named detail
+            field on `getIssue`, which counts every edge type. For
+            every-type detail cardinalities read `getIssue`; for a count
+            over explicitly chosen edge types and directions use
+            `countDependencyEdges`.
         comment_count:
           type: integer
         comments_omitted:
@@ -8416,9 +8441,33 @@ components:
         dependency_count:
           type: integer
           format: int64
+          description: >-
+            Every-type detail cardinality: how many DISTINCT issues this one
+            depends on, over every edge type — `blocks`, `parent-child`,
+            `discovered-from` and the rest — with every status included. An
+            edge stored in both the durable and the wisp dependency planes
+            counts once, and edges whose far end has no row in this database
+            are still counted (see `unresolvable_dependencies`). This is NOT
+            the number the same-named work row field reports: that one counts
+            outgoing `blocks` edges only, so the two can differ for the same
+            issue. `countDependencyEdges` answers a different question again —
+            a per-direction sum of edge rows over explicitly chosen types —
+            and is not guaranteed to equal this count.
         dependent_count:
           type: integer
           format: int64
+          description: >-
+            Every-type detail cardinality: how many DISTINCT issues depend
+            on this one, over every edge type — `blocks`, `parent-child`,
+            `discovered-from` and the rest — with every status included. An
+            edge stored in both the durable and the wisp dependency planes
+            counts once, and edges whose far end has no row in this database
+            are still counted (see `unresolvable_dependents`). This is NOT
+            the number the same-named work row field reports: that one counts
+            incoming `blocks` edges only, so the two can differ for the same
+            issue. `countDependencyEdges` answers a different question again —
+            a per-direction sum of edge rows over explicitly chosen types —
+            and is not guaranteed to equal this count.
         comment_count:
           type: integer
           format: int64
@@ -13116,7 +13165,7 @@ components:
             OPT-IN, because an orchestrator may run its own molecule
             lifecycle. A root that its close policy refuses (a live blocker)
             or a close guard refuses (a template, a pinned root, a root
-            assigned to another actor) stays open, is named in
+            another actor has claimed) stays open, is named in
             `molecule_auto_close_refusal`, and never fails this close. Any
             other failure of the root close, such as a storage error, fails
             this close with it.
@@ -13172,8 +13221,8 @@ components:
             With `issues.close.autoCloseMolecule` and `auto_close_molecule`:
             why the molecule root this close completed stayed open — the
             root's own close policy refused it (a live blocker on the root),
-            or a close guard did (a template, a pinned root, a root assigned
-            to another actor). Prose; absent when nothing was refused. `auto_closed_molecule`,
+            or a close guard did (a template, a pinned root, a root another
+            actor has claimed). Prose; absent when nothing was refused. `auto_closed_molecule`,
             beside it, is the root the close also closed, absent when none
             was.
     ReopenIssueRequest:

@@ -1,0 +1,94 @@
+package wire
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"testing"
+)
+
+// TestBDPListSendsTheParameters: list is GET {base}/-/list, carrying each
+// parameter it is given under core.lumen#list's own name and none it is not,
+// and the page comes back as the service wrote it.
+func TestBDPListSendsTheParameters(t *testing.T) {
+	const page = `{"items":[{"id":{"id":"a/b"},"type":"t","body":{"title":"x"}}],"cursor":"c2","head":false}`
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, page)
+	})
+	res, err := c.List(context.Background(), ListParams{
+		Where:  json.RawMessage(`[{"kind":"has","field":["title"]}]`),
+		Select: json.RawMessage(`{"include":["/body/title"]}`),
+		Limit:  5,
+		After:  "c1",
+	})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if res.Status != 200 || string(res.Page) != page || res.Problem != nil {
+		t.Errorf("got status %d page %s problem %s", res.Status, res.Page, res.Problem)
+	}
+	got := rec.at(t, 0)
+	if got.method != http.MethodGet || got.rawPath != "/-/list" {
+		t.Errorf("sent %s %s, want GET /-/list", got.method, got.rawPath)
+	}
+	q, err := url.ParseQuery(got.rawQuery)
+	if err != nil {
+		t.Fatalf("query %q: %v", got.rawQuery, err)
+	}
+	want := url.Values{
+		"where":  {`[{"kind":"has","field":["title"]}]`},
+		"select": {`{"include":["/body/title"]}`},
+		"limit":  {"5"},
+		"after":  {"c1"},
+	}
+	if len(q) != len(want) {
+		t.Errorf("query = %v, want %v", q, want)
+	}
+	for k, v := range want {
+		if q.Get(k) != v[0] {
+			t.Errorf("query %s = %q, want %q", k, q.Get(k), v[0])
+		}
+	}
+
+	c2, rec2 := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[],"head":true}`)
+	})
+	if _, err := c2.List(context.Background(), ListParams{}); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := rec2.at(t, 0); got.rawQuery != "" {
+		t.Errorf("a list with no parameters sent the query %q", got.rawQuery)
+	}
+}
+
+// TestBDPListKeepsTheProblem: a refusal is the service's Problem, kept
+// verbatim beside its status, not an error.
+func TestBDPListKeepsTheProblem(t *testing.T) {
+	const problem = `{"type":"tag:bdp.dev,2026:problem/capability-not-supported","status":405,"code":"capability-not-supported"}`
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = io.WriteString(w, problem)
+	})
+	res, err := c.List(context.Background(), ListParams{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if res.Status != 405 || string(res.Problem) != problem || res.Page != nil {
+		t.Errorf("got status %d page %s problem %s", res.Status, res.Page, res.Problem)
+	}
+}
+
+// TestBDPListIsBDPOnly: a v0 client has no list primitive to send.
+func TestBDPListIsBDPOnly(t *testing.T) {
+	c, rec := newTestClient(t, Options{}, nil, func(http.ResponseWriter, *http.Request) {})
+	if _, err := c.List(context.Background(), ListParams{}); err == nil {
+		t.Error("a v0 client sent list")
+	}
+	if rec.count() != 0 {
+		t.Errorf("a v0 client made %d requests", rec.count())
+	}
+}
