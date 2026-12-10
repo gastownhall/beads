@@ -27,9 +27,16 @@ between machines.
 ```
 
 `bd init` writes `.beads/.gitignore` to keep the database directory and
-runtime files out of git — no manual gitignore rules are needed. Never track
-the database directory (`.beads/embeddeddolt/` or `.beads/dolt/`) in git or
-via Git LFS.
+runtime files out of git. Never track the database directory
+(`.beads/embeddeddolt/` or `.beads/dolt/`) in git or via Git LFS.
+
+A `.beads/.gitignore` that an older bd wrote can lack patterns a newer bd
+adds. In server mode, `bd doctor` reports the file as outdated, and
+`bd doctor --fix` appends the missing patterns, keeping your own rules, and
+untracks runtime files that were already committed. Embedded mode (the
+default) and proxied-server mode do not run these checks: there, add the
+missing patterns to `.beads/.gitignore` by hand and run `git rm --cached`
+on any runtime file already committed.
 
 ## Git Hooks
 
@@ -65,8 +72,27 @@ bd hooks install --shared   # Install to .beads-hooks/ (versioned, shareable wit
 bd hooks install --chain    # Run existing hooks before bd hooks
 ```
 
+When `bd` is not on the hook's `PATH` (a GUI git client, cron, or a minimal
+shell), the hook section still runs the chained `<hook-name>.old` next to the
+hook, which `bd hooks run` would otherwise have run, and fails the git
+operation only when that chained hook fails. As in `bd hooks run`, a
+`<hook-name>.old` that is itself a beads hook (a managed section, a shim, an
+inline hook, or a hook that calls `bd hooks run`) is skipped, as is one that
+is missing or not an executable file. Hook sections installed before
+this behavior skip the chained hook when `bd` is missing; run
+`bd hooks install` once to refresh them.
+
 Hook installation is worktree-aware: `bd` resolves the shared git directory,
 so installing from a linked worktree works.
+
+In releases after v1.3.2, `bd hooks install` (and the hook install `bd init`
+runs) refuses a hooks directory that is itself a symlink, including a dangling
+one, in every mode: `.git/hooks`, a `core.hooksPath` directory, `.beads-hooks/`
+and `.beads/hooks/`. It refuses before copying existing hooks, writing any
+hook, or changing `core.hooksPath`, because each write would land in the
+link's target. Replace the symlink with a real directory and re-run. A symlink
+higher up the path, such as a `.beads` directory that links to external
+storage, is still supported.
 
 ### Status
 
@@ -79,6 +105,13 @@ bd hooks list
 ```bash
 bd hooks uninstall
 ```
+
+In releases after v1.3.2, uninstall refuses a hooks directory that is itself a
+symlink, before editing any hook or resetting `core.hooksPath`. In a real
+hooks directory it leaves a symlinked hook and its target untouched, and it
+restores a `<hook>.backup` only when that backup is a regular file; each
+skipped entry is named in a warning, and the other hooks are uninstalled as
+usual.
 
 ### External Hook Managers
 
@@ -171,7 +204,16 @@ already-installed canonical hook sections. Automatic generated-policy adoption i
 tracked separately.
 
 When the timeout is reached, beads prints a warning and lets the git
-operation proceed — the commit or push is not blocked.
+operation proceed, unless the deadline may have cut short a chained gate. For
+`pre-commit` and `pre-push`, when an executable `<hook-name>.old` that is not
+itself a beads hook sits next to the hook, the chained hook's result is not
+known: `bd` runs that chain and was stopped mid-wait, so the chain may have
+passed before beads' own work hung, been cut short, or never started. The hook
+therefore refuses: it exits with
+the timeout helper's status (124 for coreutils, 142 for Perl) and says the
+chained hook is not known to have passed. Raise `BEADS_HOOK_TIMEOUT`, or use
+`--no-verify` to skip hooks on purpose. The other hooks, and gate hooks with
+no chained hook, keep warning and continuing.
 
 ## Conflict Resolution
 

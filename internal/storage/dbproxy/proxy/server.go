@@ -53,6 +53,13 @@ type ProxyOpts struct {
 	// off by default; db-proxy-child sets this from BD_DEBUG. Lifecycle and
 	// error lines are always written.
 	TraceConnections bool
+	// ServerLogPath is the backend server log the proxy bounds while it
+	// runs, alongside proxy.log (see logSizeWatcher). Set it only for a log
+	// bd owns (OpenOpts.RotateLogFile); empty leaves the server log alone.
+	ServerLogPath string
+	// LogSizeCheckInterval is how often the running proxy checks its logs'
+	// size; zero means defaultLogSizeCheckInterval.
+	LogSizeCheckInterval time.Duration
 }
 
 type proxyServer struct {
@@ -64,6 +71,12 @@ type proxyServer struct {
 	stopEpoch   string
 
 	traceConnections bool
+	// data authenticates every data-port connection (data_auth.go); its
+	// zero value admits none.
+	data dataAuth
+
+	serverLogPath        string
+	logSizeCheckInterval time.Duration
 
 	// reportUpstreamOutage answers a connection whose upstream is not
 	// serving with a MySQL error instead of a bare close; see
@@ -74,6 +87,12 @@ type proxyServer struct {
 	listener    net.Listener
 	activeConns atomic.Int64
 	conns       errgroup.Group
+
+	// lastActivity is the latest authenticated connection start or end, as
+	// nanoseconds since activityBase. Measuring from a fixed base keeps the
+	// idle clock monotonic. idleWatcher seeds it when it starts.
+	activityBase time.Time
+	lastActivity atomic.Int64
 }
 
 const (
@@ -118,8 +137,31 @@ func NewProxyServer(opts ProxyOpts) *proxyServer {
 
 		traceConnections: opts.TraceConnections,
 
+		serverLogPath:        opts.ServerLogPath,
+		logSizeCheckInterval: opts.LogSizeCheckInterval,
+
 		reportUpstreamOutage: reportsUpstreamOutage(opts.Server),
+
+		activityBase: time.Now(),
 	}
+}
+
+// markActivity records now as the latest connection activity. A goroutine
+// delayed between reading the clock and publishing must not move the stamp
+// back past a newer one, so it only ever advances.
+func (p *proxyServer) markActivity() {
+	now := int64(time.Since(p.activityBase))
+	for {
+		last := p.lastActivity.Load()
+		if now <= last || p.lastActivity.CompareAndSwap(last, now) {
+			return
+		}
+	}
+}
+
+// sinceActivity is how long ago the activity stamp last was.
+func (p *proxyServer) sinceActivity(last int64) time.Duration {
+	return time.Since(p.activityBase) - time.Duration(last)
 }
 
 func (p *proxyServer) tracef(format string, args ...any) {
@@ -266,9 +308,11 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 		return fmt.Errorf("proxy: unexpected data listener address %T", ln.Addr())
 	}
 
-	if _, err := identity.WriteSecret(p.rootDir); err != nil {
+	secret, err := identity.WriteSecret(p.rootDir)
+	if err != nil {
 		return fmt.Errorf("write proxy secret: %w", err)
 	}
+	p.data = newDataAuth(secret, dataPort.Port)
 
 	var identMu sync.RWMutex
 	identReply := identity.IdentReply{
@@ -345,14 +389,15 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 	}
 
 	if err := pidfile.Write(p.rootDir, PIDFileName, pidfile.PidFile{
-		Pid:         os.Getpid(),
-		Port:        dataPort.Port,
-		UpstreamID:  upstreamID,
-		Schema:      pidfile.SchemaV2,
-		Kind:        pidfile.KindProxy,
-		Birth:       string(birth),
-		RootID:      rootID,
-		ControlPort: control.Port(),
+		Pid:          os.Getpid(),
+		Port:         dataPort.Port,
+		UpstreamID:   upstreamID,
+		Schema:       pidfile.SchemaV2,
+		Kind:         pidfile.KindProxy,
+		Birth:        string(birth),
+		RootID:       rootID,
+		ControlPort:  control.Port(),
+		ControlProto: pidfile.ControlProtoIdentMAC,
 	}); err != nil {
 		p.stats.IncBackendStop()
 		_ = stopBackendBounded(p.server)
@@ -363,11 +408,13 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		<-gctx.Done()
+		_ = pidfile.Remove(p.rootDir, PIDFileName)
 		_ = p.listener.Close()
 		_ = control.Close()
 		return nil
 	})
 	g.Go(func() error { return p.idleWatcher(gctx) })
+	g.Go(func() error { return p.logSizeWatcher(gctx) })
 	g.Go(func() error {
 		t := time.NewTicker(backendHealthInterval)
 		defer t.Stop()
@@ -413,32 +460,54 @@ func (p *proxyServer) idleWatcher(ctx context.Context) error {
 		interval = idleWatcherMinInterval
 	}
 	p.tracef("idleWatcher start (timeout=%s, tick=%s)", p.idleTimeout, interval)
+	// The idle clock starts here, not at construction or backend start.
+	p.markActivity()
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	var idleSince time.Time
+	// Sampling activeConns alone misses a connection that starts and ends
+	// between two ticks, so expiry is measured from the activity stamp.
+	// armed and seen only drive the diagnostics: a tick that sees a live
+	// connection or a new stamp clears armed, an unchanged stamp arms it.
+	armed := false
+	seen := p.lastActivity.Load()
 	for {
 		select {
 		case <-ctx.Done():
 			p.tracef("idleWatcher exit (ctx done)")
 			return nil
 		case <-tick.C:
-			if n := p.activeConns.Load(); n > 0 {
-				if !idleSince.IsZero() {
+			// Load the count before the stamp: handleConn stamps before it
+			// changes the count, so a zero count read here comes with the
+			// stamp of the connection that brought it to zero.
+			n := p.activeConns.Load()
+			last := p.lastActivity.Load()
+			if n > 0 || last != seen {
+				if armed {
 					p.tracef("idleWatcher cleared (active=%d)", n)
-					idleSince = time.Time{}
+					armed = false
 				}
-				continue
+				seen = last
+				// A delayed tick can find new activity already a full
+				// timeout old, so a new stamp alone does not defer expiry.
+				if n > 0 || p.sinceActivity(last) < p.idleTimeout {
+					continue
+				}
 			}
-			if idleSince.IsZero() {
+			if !armed {
 				p.tracef("idleWatcher armed")
-				idleSince = time.Now()
+				armed = true
+			}
+			if p.sinceActivity(last) < p.idleTimeout {
 				continue
 			}
-			if time.Since(idleSince) >= p.idleTimeout {
-				p.tracef("idleWatcher expired after %s, shutting down", p.idleTimeout)
-				p.stats.IncIdleTimeout()
-				return errIdleTimeout
+			// Best effort, not an admission lock: a connection that arrived
+			// while this tick decided defers expiry to a later tick.
+			if p.activeConns.Load() > 0 || p.lastActivity.Load() != last {
+				continue
 			}
+			p.tracef("idleWatcher expired after %s, shutting down", p.idleTimeout)
+			p.stats.IncIdleTimeout()
+			return errIdleTimeout
 		}
 	}
 }
@@ -475,8 +544,25 @@ func (p *proxyServer) acceptLoop(ctx context.Context) error {
 func (p *proxyServer) handleConn(ctx context.Context, client net.Conn) error {
 	addr := client.RemoteAddr()
 	p.connTracef("handleConn(%s) start", addr)
+
+	// Authenticate before counting the connection or dialing the backend:
+	// an unauthenticated connection must neither hold the idle watcher off
+	// nor cost the backend a session.
+	if ok, err := p.data.accept(client); !ok || err != nil {
+		p.connTracef("handleConn(%s) data authentication failed", addr)
+		_ = client.Close()
+		return err
+	}
+
+	// Stamp before counting, so the watcher never sees the count without
+	// the stamp of the connection that changed it.
+	p.markActivity()
 	p.activeConns.Add(1)
 	defer func() {
+		// A connection's end restarts the idle clock: stamped before the
+		// decrement, or a watcher reading zero could pair it with the start
+		// stamp of a connection held longer than the timeout.
+		p.markActivity()
 		p.activeConns.Add(-1)
 		p.connTracef("handleConn(%s) end (active=%d)", addr, p.activeConns.Load())
 	}()

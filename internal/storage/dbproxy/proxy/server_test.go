@@ -3,6 +3,8 @@ package proxy_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +53,8 @@ type proxyHandle struct {
 	exited chan struct{} // closed when Start returns
 }
 
+var proxyTestRoots sync.Map
+
 func (h *proxyHandle) Cancel() { h.cancel() }
 
 func (h *proxyHandle) waitErr(t *testing.T, timeout time.Duration) error {
@@ -68,6 +72,7 @@ func (h *proxyHandle) waitErr(t *testing.T, timeout time.Duration) error {
 
 func runProxy(t *testing.T, opts proxy.ProxyOpts) *proxyHandle {
 	t.Helper()
+	proxyTestRoots.Store(opts.Port, opts.RootDir)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &proxyHandle{
 		cancel: cancel,
@@ -98,6 +103,7 @@ func waitListening(t *testing.T, root string, timeout time.Duration) {
 	for time.Now().Before(deadline) {
 		pf, err := pidfile.Read(root, proxy.PIDFileName)
 		if err == nil && pf != nil {
+			proxyTestRoots.Store(pf.Port, root)
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -117,6 +123,26 @@ func dialProxy(t *testing.T, port int) net.Conn {
 	c, err := net.DialTimeout("tcp", proxyAddr(port), ioTimeout)
 	require.NoError(t, err)
 	require.NoError(t, c.SetDeadline(time.Now().Add(ioTimeout)))
+	value, ok := proxyTestRoots.Load(port)
+	require.True(t, ok, "proxy test root for port %d must be registered", port)
+	root, ok := value.(string)
+	require.True(t, ok)
+	secret, err := identity.ReadSecret(root)
+	require.NoError(t, err)
+	// The BDPROXY1 exchange, spelled out here rather than borrowed from the
+	// package so a change to its wire format shows up as a failure: the
+	// client's token and nonce, then the proxy's proof for that nonce,
+	// before any byte of the session.
+	nonce := make([]byte, 16)
+	_, err = rand.Read(nonce)
+	require.NoError(t, err)
+	_, err = io.WriteString(c, "BDPROXY1 "+identity.DataAuthTokenForPort(secret, port)+" "+hex.EncodeToString(nonce)+"\n")
+	require.NoError(t, err)
+	want := "BDPROXY1 " + identity.DataServerProof(secret, port, nonce) + "\n"
+	got := make([]byte, len(want))
+	_, err = io.ReadFull(c, got)
+	require.NoError(t, err)
+	require.Equal(t, want, string(got))
 	return c
 }
 
@@ -541,6 +567,164 @@ func TestProxy_IdleTimeout_Never(t *testing.T) {
 	assertNoPidFile(t, root)
 }
 
+// requireStaysUpFor fails the test if the proxy exits before d has passed
+// since from.
+func requireStaysUpFor(t *testing.T, h *proxyHandle, stats *proxy.Stats, from time.Time, d time.Duration) {
+	t.Helper()
+	timer := time.NewTimer(time.Until(from.Add(d)))
+	defer timer.Stop()
+	select {
+	case <-h.exited:
+		t.Fatalf("proxy exited %s after the last activity, before its %s idle timeout (idle timeouts=%d)",
+			time.Since(from).Round(time.Millisecond), d, stats.Snapshot().IdleTimeouts)
+	case <-timer.C:
+	}
+}
+
+// #7191: a steady stream of authenticated short-lived connections, each
+// opened and closed between two watcher ticks, is activity. The proxy must
+// not expire while it lasts, and must still expire once it stops.
+func TestProxy_IdleTimeout_BlockedByShortLivedConns(t *testing.T) {
+	t.Parallel()
+
+	ts := server.New()
+	ts.Handler = server.DiscardHandler
+	stats := &proxy.Stats{}
+	port := freeTCPPort(t)
+	root := t.TempDir()
+
+	const idle = 2 * time.Second
+	h := runProxy(t, proxy.ProxyOpts{
+		RootDir: root, Port: port,
+		IdleTimeout: idle,
+		Server:      ts, Stats: stats,
+	})
+	waitListening(t, root, listenWait)
+
+	// Dial and close every 200ms for 5s (> 2*idle): never an idle-long gap
+	// without a connection, and no connection is open across a tick for long.
+	var lastClose time.Time
+	dials := 0
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-h.exited:
+			t.Fatalf("proxy exited under short-lived connection traffic after %d dials (idle timeouts=%d)",
+				dials, stats.Snapshot().IdleTimeouts)
+		default:
+		}
+		conn := dialProxy(t, port)
+		_, err := conn.Write([]byte("x"))
+		require.NoError(t, err)
+		lastClose = time.Now()
+		require.NoError(t, conn.Close())
+		dials++
+		time.Sleep(200 * time.Millisecond)
+	}
+	assert.Equal(t, int64(0), stats.Snapshot().IdleTimeouts)
+	pf, err := pidfile.Read(root, proxy.PIDFileName)
+	require.NoError(t, err)
+	require.NotNil(t, pf, "proxy.pid must stay published under traffic")
+
+	// Traffic stopped: the proxy stays up a full timeout after the last
+	// connection, then expires on its own, exactly once.
+	requireStaysUpFor(t, h, stats, lastClose, idle)
+	require.NoError(t, h.waitErr(t, 3*idle))
+	s := stats.Snapshot()
+	assert.Equal(t, int64(1), s.IdleTimeouts)
+	assert.Equal(t, int64(1), s.BackendStopCalls)
+	assertNoPidFile(t, root)
+}
+
+// #7191: the end of an authenticated connection is activity too. A
+// connection held open longer than the timeout must not leave the proxy to
+// expire on the next tick after it closes.
+func TestProxy_IdleTimeout_RestartsWhenLongConnCloses(t *testing.T) {
+	t.Parallel()
+
+	ts := server.New()
+	ts.Handler = server.DiscardHandler
+	stats := &proxy.Stats{}
+	port := freeTCPPort(t)
+	root := t.TempDir()
+
+	const idle = 2 * time.Second
+	h := runProxy(t, proxy.ProxyOpts{
+		RootDir: root, Port: port,
+		IdleTimeout: idle,
+		Server:      ts, Stats: stats,
+	})
+	waitListening(t, root, listenWait)
+
+	conn := dialProxy(t, port)
+	require.NoError(t, conn.SetDeadline(time.Time{}))
+	select {
+	case <-h.exited:
+		t.Fatalf("proxy exited while a connection was held (idle timeouts=%d)", stats.Snapshot().IdleTimeouts)
+	case <-time.After(idle + idle/2):
+	}
+
+	// The handler finishes after the client closes, so measuring from here
+	// is conservative.
+	closed := time.Now()
+	require.NoError(t, conn.Close())
+	requireStaysUpFor(t, h, stats, closed, idle)
+
+	require.NoError(t, h.waitErr(t, 3*idle))
+	s := stats.Snapshot()
+	assert.Equal(t, int64(1), s.IdleTimeouts)
+	assert.Equal(t, int64(1), s.BackendStopCalls)
+	assertNoPidFile(t, root)
+}
+
+// #7191: only authenticated connections are activity. A stream of
+// connections that never complete the BDPROXY1 exchange must neither hold
+// idle exit off nor reach the backend.
+func TestProxy_IdleTimeout_IgnoresUnauthenticatedConns(t *testing.T) {
+	t.Parallel()
+
+	ts := server.New()
+	stats := &proxy.Stats{}
+	port := freeTCPPort(t)
+	root := t.TempDir()
+
+	const idle = 2 * time.Second
+	h := runProxy(t, proxy.ProxyOpts{
+		RootDir: root, Port: port,
+		IdleTimeout: idle,
+		Server:      ts, Stats: stats,
+	})
+	waitListening(t, root, listenWait)
+
+	deadline := time.Now().Add(3 * idle)
+dialing:
+	for time.Now().Before(deadline) {
+		select {
+		case <-h.exited:
+			break dialing
+		default:
+		}
+		c, err := net.DialTimeout("tcp", proxyAddr(port), ioTimeout)
+		if err != nil {
+			// The proxy removes proxy.pid before it closes the listener, so
+			// a refused dial is only acceptable once it is shutting down.
+			assertNoPidFile(t, root)
+			break
+		}
+		require.NoError(t, c.Close())
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	require.NoError(t, h.waitErr(t, max(time.Until(deadline), 0)+time.Second))
+	s := stats.Snapshot()
+	assert.Positive(t, s.AcceptCalls)
+	assert.Equal(t, int64(1), s.IdleTimeouts)
+	assert.Equal(t, int64(0), s.BackendDialAttempts)
+	// The readiness dial is the only backend session the proxy ever makes.
+	assert.Equal(t, int64(1), ts.Snapshot().AcceptedConns)
+	assertNoPidFile(t, root)
+}
+
 func TestProxy_ConcurrentConnections(t *testing.T) {
 	t.Parallel()
 
@@ -563,13 +747,8 @@ func TestProxy_ConcurrentConnections(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			c, err := net.DialTimeout("tcp", proxyAddr(port), ioTimeout)
-			if err != nil {
-				errs <- fmt.Errorf("dial: %w", err)
-				return
-			}
+			c := dialProxy(t, port)
 			defer c.Close()
-			_ = c.SetDeadline(time.Now().Add(ioTimeout))
 
 			payload := []byte(fmt.Sprintf("p%03d", i))
 			if _, err := c.Write(payload); err != nil {
@@ -1012,4 +1191,112 @@ func waitForLogLine(t *testing.T, path, want string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("%s never contained %q", path, want)
+}
+
+// ga-t18xx8.11 / follow-up to #7527: a proxy can run for weeks, so the
+// startup rotation alone does not bound its logs. While it runs, the proxy
+// copy-truncates proxy.log and the server log it owns (ServerLogPath) once
+// either passes BEADS_DOLT_LOG_MAX_BYTES. The writers hold those files open
+// with O_APPEND (dolt's output, the proxy child's stdout, the proxy logger),
+// so the primary must be emptied in place: a writer opened before the
+// rotation keeps writing to the primary, from its start.
+func TestProxy_BoundsLogsWhileRunning(t *testing.T) {
+	t.Setenv(doltserver.EnvMaxLogBytes, "1024")
+	root := t.TempDir()
+	proxyLog := filepath.Join(root, proxy.LogFileName)
+	serverLog := filepath.Join(root, "server.log")
+
+	h := runProxy(t, proxy.ProxyOpts{
+		RootDir: root, Port: freeTCPPort(t),
+		IdleTimeout:          proxy.IdleTimeoutNever,
+		Server:               server.New(),
+		Stats:                &proxy.Stats{},
+		ServerLogPath:        serverLog,
+		LogSizeCheckInterval: 20 * time.Millisecond,
+	})
+	waitListening(t, root, listenWait)
+	waitForLogLine(t, proxyLog, "acceptLoop start")
+
+	// Stand-ins for the long-lived writers: dolt's output and the proxy
+	// logger both append to their file through a descriptor opened once.
+	serverW, err := os.OpenFile(serverLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverW.Close() })
+	proxyW, err := os.OpenFile(proxyLog, os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = proxyW.Close() })
+
+	oldServer := strings.Repeat("s", 4096) + "old-server-marker\n"
+	oldProxy := strings.Repeat("p", 4096) + "old-proxy-marker\n"
+	_, err = serverW.WriteString(oldServer)
+	require.NoError(t, err)
+	_, err = proxyW.WriteString(oldProxy)
+	require.NoError(t, err)
+
+	waitForRotation(t, serverLog, "old-server-marker")
+	waitForRotation(t, proxyLog, "old-proxy-marker")
+
+	_, err = serverW.WriteString("new-server-line\n")
+	require.NoError(t, err)
+	body, err := os.ReadFile(serverLog)
+	require.NoError(t, err)
+	assert.Equal(t, "new-server-line\n", string(body), "an open O_APPEND writer must keep writing to the emptied primary")
+	rotated, err := os.ReadFile(serverLog + ".1")
+	require.NoError(t, err)
+	assert.Equal(t, oldServer, string(rotated))
+
+	h.Cancel()
+	require.NoError(t, h.waitErr(t, shutdownWait))
+}
+
+// A server log the proxy was not given (an operator's log path, which
+// db-proxy-child does not pass on) is never rotated while the proxy runs.
+func TestProxy_LeavesUnownedServerLogWhileRunning(t *testing.T) {
+	t.Setenv(doltserver.EnvMaxLogBytes, "1024")
+	root := t.TempDir()
+	proxyLog := filepath.Join(root, proxy.LogFileName)
+	operatorLog := filepath.Join(t.TempDir(), "operator.log")
+	old := strings.Repeat("o", 4096) + "\n"
+	require.NoError(t, os.WriteFile(operatorLog, []byte(old), 0o600))
+
+	h := runProxy(t, proxy.ProxyOpts{
+		RootDir: root, Port: freeTCPPort(t),
+		IdleTimeout:          proxy.IdleTimeoutNever,
+		Server:               server.New(),
+		Stats:                &proxy.Stats{},
+		LogSizeCheckInterval: 20 * time.Millisecond,
+	})
+	waitListening(t, root, listenWait)
+	waitForLogLine(t, proxyLog, "acceptLoop start")
+
+	// Drive one proxy.log rotation so the watcher has provably ticked.
+	proxyW, err := os.OpenFile(proxyLog, os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	_, err = proxyW.WriteString(strings.Repeat("p", 4096) + "old-proxy-marker\n")
+	require.NoError(t, err)
+	require.NoError(t, proxyW.Close())
+	waitForRotation(t, proxyLog, "old-proxy-marker")
+
+	h.Cancel()
+	require.NoError(t, h.waitErr(t, shutdownWait))
+	body, err := os.ReadFile(operatorLog)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(body))
+	assert.NoFileExists(t, operatorLog+".1")
+}
+
+// waitForRotation waits until path's .1 generation holds marker and path
+// itself no longer does.
+func waitForRotation(t *testing.T, path, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(listenWait)
+	for time.Now().Before(deadline) {
+		rotated, rerr := os.ReadFile(path + ".1")
+		body, berr := os.ReadFile(path)
+		if rerr == nil && berr == nil && strings.Contains(string(rotated), marker) && !strings.Contains(string(body), marker) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s was not rotated to %s.1 while the proxy ran", path, path)
 }

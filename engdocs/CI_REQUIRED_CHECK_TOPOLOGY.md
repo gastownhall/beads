@@ -847,15 +847,17 @@ In mode `remote`, `bazel.yml`'s `bazel-dolt-race` job (check name
 `Bazel / dolt-race`) runs the dolt-server and proxied-server tiers in one
 `bazel test //... --config=dolt-race`, in place of the `bazel-doltserver`
 (`dolt-server lane`) and `bazel-proxied` (`proxied-server tier`) jobs.
-`--config=dolt-race` is exactly the union of `--config=doltserver` and
-`--config=doltserver-proxied`, with one tag filter for both tiers, so every
-member target's test action is unchanged (`bazel aquery` at the cutover: the
-27 + 35 = 62 `TestRunner` actions were byte-identical under the member
-configs and the union; there are 27 + 37 = 64 since
-`//cmd/bd:bd_managed_local_test` runs as 3 shards, and all must fit the
-union's `--jobs=64` at once, `scripts/bazel_dolt_race_test.go`, which leaves
-no headroom: another test action in either tier needs a `--jobs` or
-shard-count change first). One client
+`--config=dolt-race` is the union of `--config=doltserver` and
+`--config=doltserver-proxied`, with one tag filter for both tiers, plus one
+line of its own, `test:dolt-race --jobs=70` (`bazelDoltRaceJobs`); `--jobs` is
+in no action key, so every member target's test action is unchanged (`bazel
+aquery` at the cutover: the 27 + 35 = 62 `TestRunner` actions were
+byte-identical under the member configs and the union; there were 27 + 37 =
+64 once `//cmd/bd:bd_managed_local_test` ran as 3 shards, and 33 + 37 = 70
+since `//internal/httpclient:httpclient_served_provider_test`'s 6 shards
+joined the dolt-server tier). All must fit the union's `--jobs=70` at once
+(`scripts/bazel_dolt_race_test.go`), which leaves no headroom: another test
+action in either tier needs a `--jobs` or shard-count change first. One client
 waits on rbe-west for both tiers at once, so the job ends with the slower
 tier and the other tier's runner is saved.
 
@@ -892,8 +894,11 @@ In mode `remote`, `bazel.yml`'s `bazel-dolt-int` job (check name
 (`server-storage lane`) and `bazel-cmd-dolt` (`cmd-dolt tier`) jobs.
 `--config=dolt-int` is exactly the union of `--config=doltserver-integration`
 and `--config=doltserver-cmd`, with one tag filter for both tiers. The final
-argv and environment Bazel assembles for all 63 `TestRunner` actions (17
-server-storage + 46 cmd-dolt) are unchanged under the union, so the remote
+argv and environment Bazel assembles for all 63 `TestRunner` actions at the
+cutover (17 server-storage + 46 cmd-dolt; 64 since
+`//internal/storage/versioncontrolops:versioncontrolops_dolt_test` joined
+server-storage, which leaves the union no room under `--jobs=64`) are
+unchanged under the union, so the remote
 action digest -- what RBE's cache keys on -- is unaffected and cached results
 should carry over (confirmed in practice by the first merge group's
 `tests_cached == tests_total` in ci-analytics, not claimed here as already
@@ -973,7 +978,7 @@ what a pull request's gate requires.
   `bazel-server-storage`/`bazel-cmd-dolt` result today -- and the per-mode
   skips are the members' as before.
 - `check_testcases.py` runs twice over the union's BEP, once per tier
-  (`check-ss`, scoped with `--label` to server-storage's two targets; `check-cd`,
+  (`check-ss`, scoped with `--label` to server-storage's three targets; `check-cd`,
   scoped to cmd-dolt's two), each with `continue-on-error: true` so a
   zero-testcase shard in one tier reaches only that tier's classify result
   (must-fix 2 of PR #7535's review), not the other's and not the job
@@ -1682,6 +1687,7 @@ changes. They gate through `BAZEL_TEST`; pinned by
 | --- | --- |
 | fast-checks: `check-build-tags.sh` | `//scripts/repochecks:build_tags_test` |
 | fast-checks: `check-go-install-guidance.sh` | `//scripts/repochecks:go_install_guidance_test` |
+| (new, GH#3059) `check-legacy-repo-refs.sh` | `//scripts/repochecks:legacy_repo_refs_test` |
 | fast-checks: `check-winget-portable-alias.sh` | `//scripts/repochecks:winget_portable_alias_test` |
 | fast-checks: `check-versions.sh` | `//internal/versioncheck:versioncheck_test` (same `versioncheck.Check` over the release metadata) |
 | fast-checks: migration hygiene checks A and B | `//scripts/repochecks:migration_hygiene_test` (`MIGRATION_HYGIENE_SCOPE=tree`) |
@@ -1782,7 +1788,11 @@ macOS jobs; `release.yml` stays on `macos-latest`.
 
 Retired from `pr-risk.yml` (ga-96smfk.22): `bazel.yml`'s `bazel-server-storage`
 lane runs `//internal/storage/dolt:dolt_server_full_test` (16 shards) and
-`:dolt_server_conformance_test` against hermetic dolt sql-servers.
+`:dolt_server_conformance_test` against hermetic dolt sql-servers. It also
+runs `//internal/storage/versioncontrolops:versioncontrolops_dolt_test`, that
+package's tests against a hermetic dolt sql-server, which no PR Risk job ran.
+It is like the dolt-server lane's targets, but that lane's union with the
+proxied tier (`dolt-race`) already fills its `--jobs`.
 
 - `.github/scripts/server-storage-test-shard.sh` discovers top-level
   `Test*` functions from `internal/storage/dolt/*_test.go` (excluding
@@ -1948,14 +1958,19 @@ workflows run on that commit like a same-repo PR, but only the fast set.
   call reports `dolt-tiers` `off`. A Dolt-tier lane that ran anyway and
   failed still reds the gate.
 - Diff bases: a merge group has no `pull_request` payload and no
-  `base_ref`. The migration-hygiene `BASE_SHA`, the package gates'
+  `base_ref`. The migration-hygiene step, the package gates'
   `PR_BASE_SHA`/`PR_HEAD_SHA`, the `.beads/issues.jsonl` guard and the
   CLI-docs drift attribution (`BD_DOCS_DIFF_BASE`; without a base it would
-  fail every entry on drift already on `main`) fall back to
-  `github.event.merge_group.base_sha`/`head_sha`; every other
+  fail every entry on drift already on `main`) take
+  `github.event.merge_group.base_sha`/`head_sha` there; every other
   `github.event.pull_request.*` read is classified in
   `TestMergeQueuePullRequestFieldsHandleMergeGroup` (null is correct
-  there: fork facts, the rbe-fork PR number, autofix metadata). With
+  there: fork facts, the rbe-fork PR number, autofix metadata). On
+  `pull_request` the migration-hygiene step and the `.beads/issues.jsonl`
+  guard diff against `origin/<base branch>`, the tip the checkout is merged
+  into, and not `pull_request.base.sha`, which stays behind when the base
+  branch moves: from there the base branch's own migration changes count
+  as the pull request's (#6588, `TestMergeQueueMigrationHygieneBase`). With
   ALLGREEN every entry must pass, so each entry's own diff from its base
   commit is enough (the base is `main` or the entry ahead of it). With
   HEADGREEN only the batch head would have to pass and a path-filtered

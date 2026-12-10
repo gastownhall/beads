@@ -86,12 +86,22 @@ type Issue struct {
 	// survive a JSON number in a JavaScript consumer. Go consumers read
 	// RowVersion directly and never see the string.
 	//
-	// Coverage is deliberately partial: it changes on claim/close/unclaim and the
-	// generic update path, but NOT on direct-UPDATE paths that rewrite text
-	// without touching row_lock (RestoreFromSnapshotInTx, the compaction
-	// text-truncation path). For a complete change-detection key, combine it with
-	// updated_at (which those paths DO bump), status, and the label set
-	// (label-only and reopen writes change those, not row_lock).
+	// Coverage is deliberately partial. It changes on every write to the issue
+	// row's lifecycle or content columns: create, claim, release/unclaim, close,
+	// reopen, a heartbeat that re-arms a missing lease, a metadata
+	// compare-and-set that lands, and every update or batch-apply update item
+	// that changes a column (a same-value patch writes nothing and leaves it).
+	// It does NOT change on writes that leave the issue row alone or touch only
+	// a derived cell: label edits (a label-only update included), dependency
+	// edits (a ParentID-only update included), comments, a heartbeat refresh,
+	// the is_blocked recompute a write settles on OTHER rows (a closed
+	// blocker's dependents included), and the direct-UPDATE paths that rewrite
+	// text without touching row_lock (RestoreFromSnapshotInTx, the compaction
+	// text-truncation path). For a complete change-detection key, combine it
+	// with updated_at (which those direct paths DO bump), the label set and the
+	// dependency edges. The per-kind answers are pinned on every backend by
+	// backend/conformance/row_version_contract.go; change one there and here
+	// together.
 	//
 	// 0 appears only on legacy rows backfilled by migration 0054 (DEFAULT 0) that
 	// have not been mutated since; any issue created by the current code path is
@@ -1223,10 +1233,20 @@ type Dependency struct {
 	ThreadID string `json:"thread_id,omitempty"`
 }
 
-// DependencyCounts holds counts for dependencies and dependents
+// DependencyCounts holds an issue's outgoing and incoming `blocks` edge
+// counts, as issueops.GetDependencyCountsInTx computes them for ReadyItem
+// (bd ready --explain) and the claim path: `type = 'blocks'` edge rows in each
+// direction, summed across the durable and wisp dependency planes. Edges of
+// every other type are not counted, and neither is status-filtered: these are
+// not "open dependents". They are edge-row sums, not distinct-far-end counts,
+// so they can differ from IssueWithCounts' blocks-only work-row counts (which
+// sqlbuild.SearchCountsSQL computes) as well as from a detail view, which
+// counts every edge type (IssueDetails.DependencyCount / DependentCount) and
+// so can carry a different number under the same JSON name (bd-dh3uij,
+// GH#5688).
 type DependencyCounts struct {
-	DependencyCount int `json:"dependency_count"` // Number of issues this issue depends on
-	DependentCount  int `json:"dependent_count"`  // Number of issues that depend on this issue
+	DependencyCount int `json:"dependency_count"` // Outgoing `blocks` edges: the issues this one is blocked by
+	DependentCount  int `json:"dependent_count"`  // Incoming `blocks` edges: the issues this one blocks
 }
 
 // IssueWithDependencyMetadata extends Issue with dependency relationship type
@@ -1239,10 +1259,22 @@ type IssueWithDependencyMetadata struct {
 // IssueWithCounts extends Issue with dependency relationship counts
 type IssueWithCounts struct {
 	*Issue
-	DependencyCount int     `json:"dependency_count"`
-	DependentCount  int     `json:"dependent_count"`
-	CommentCount    int     `json:"comment_count"`
-	Parent          *string `json:"parent,omitempty"` // Computed parent from parent-child dep (bd-ym8c)
+	// DependencyCount and DependentCount are the work row's cardinalities:
+	// outgoing and incoming `blocks` edges, whatever the far end's status
+	// (DependencyCounts). Other edge types (parent-child, discovered-from,
+	// related, ...) are not counted, so DependencyCount can be smaller than
+	// len(Issue.Dependencies), which carries every type, and an epic whose
+	// dependents are all children has DependentCount 0. IssueDetails reuses
+	// both JSON names for every edge type; a caller that needs that number,
+	// or a status-filtered one, reads the detail view or the dependency
+	// listings, never this row (bd-dh3uij, GH#5688). Under SkipCounts both
+	// are zero because nothing was computed.
+	DependencyCount int `json:"dependency_count"`
+	// DependentCount: incoming `blocks` edges only, any status; IssueDetails'
+	// dependent_count is every edge type (see DependencyCount above).
+	DependentCount int     `json:"dependent_count"`
+	CommentCount   int     `json:"comment_count"`
+	Parent         *string `json:"parent,omitempty"` // Computed parent from parent-child dep (bd-ym8c)
 
 	// CommentsOmitted is the list row's half of the ga-clgh contract
 	// IssueDetails.CommentsOmitted states for the detail view, and it is set
@@ -1287,7 +1319,17 @@ type IssueDetails struct {
 	// Cardinality fields — emitted by default (count-only mode).
 	// Slice fields (Dependents, Comments) are nil when count-only is active.
 	// Use --include-dependents / --include-comments to populate the slices.
-	DependentCount  *int64 `json:"dependent_count,omitempty"`
+	//
+	// DependentCount and DependencyCount count every edge type, whatever the
+	// far end's status: one per distinct far end, so an edge held in both
+	// dependency planes counts once (issueops.CountDependencyEdgesInTx). They
+	// share their JSON names with IssueWithCounts' work-row counts, which
+	// count `blocks` edges alone, so `bd show` and `bd list` can disagree on
+	// the same issue by design (bd-dh3uij, GH#5688).
+	DependentCount *int64 `json:"dependent_count,omitempty"`
+	// DependencyCount: every edge type, one per distinct dependency, including
+	// the UnresolvableDependencies the Dependencies slice cannot list; not
+	// IssueWithCounts' blocks-only dependency_count.
 	DependencyCount *int64 `json:"dependency_count,omitempty"`
 	CommentCount    *int64 `json:"comment_count,omitempty"`
 
@@ -1548,6 +1590,14 @@ func (d DependencyType) IsWellKnown() bool {
 // Only blocking types affect the ready work calculation.
 func (d DependencyType) AffectsReadyWork() bool {
 	return d == DepBlocks || d == DepParentChild || d == DepConditionalBlocks || d == DepWaitsFor
+}
+
+// ReadyAffectingDependencyTypes returns the dependency types for which
+// AffectsReadyWork is true: the only edge types that can make an issue
+// blocked. SQL that must name those types renders this list rather than a
+// hand-written copy.
+func ReadyAffectingDependencyTypes() []DependencyType {
+	return []DependencyType{DepBlocks, DepParentChild, DepConditionalBlocks, DepWaitsFor}
 }
 
 // IsBlockingEdge returns true if this dependency type represents a hard blocker.
@@ -1952,14 +2002,20 @@ type ReadyExplanation struct {
 // a waits-for edge here is the ordinary spawner-still-open case. A target the
 // caller did not supply a status for is counted under ResolvedBlockers, the
 // ready set's own verdict being the only word available.
+//
+// DependencyCount / DependentCount carry the DependencyCounts the explanation
+// was built from: outgoing and incoming `blocks` edge rows summed across the
+// durable and wisp planes, any status, so they are not "open dependents" and
+// need not equal a list row's same-named fields; the every-type counts live on
+// `bd show` (IssueDetails) (GH#5688).
 type ReadyItem struct {
 	*Issue
 	Reason             string   `json:"reason"`
 	ResolvedBlockers   []string `json:"resolved_blockers"`
 	PinnedDependencies []string `json:"pinned_dependencies,omitempty"`
 	OpenDependencies   []string `json:"open_dependencies,omitempty"`
-	DependencyCount    int      `json:"dependency_count"`
-	DependentCount     int      `json:"dependent_count"`
+	DependencyCount    int      `json:"dependency_count"` // DependencyCounts: outgoing `blocks` edge rows summed across planes
+	DependentCount     int      `json:"dependent_count"`  // DependencyCounts: incoming `blocks` edge rows summed across planes
 	Parent             *string  `json:"parent,omitempty"`
 }
 
@@ -2119,6 +2175,10 @@ type TreeNode struct {
 	ParentID       string         `json:"parent_id"`
 	EdgeFromParent DependencyType `json:"edge_from_parent,omitempty"`
 	Truncated      bool           `json:"truncated"`
+	// Deduped is true on a stub row: it records only the edge from ParentID
+	// into an issue already expanded earlier in the same list, and it has no
+	// descendants. Drop these rows to get each issue once.
+	Deduped bool `json:"deduped,omitempty"`
 }
 
 // MoleculeProgressStats provides efficient progress info for large molecules.
@@ -2426,7 +2486,8 @@ type ReclaimedLease struct {
 	// same UPDATE that reverted its lease — the one this package's
 	// RevisionToken/ParseRevisionToken pair encodes, the same wire shape as
 	// IssueDetails.Revision. A caller that re-fetches after a reclaim sees a
-	// different token than one that raced it.
+	// different token than one that raced it. It is empty on a row a dry run
+	// previewed, because no revert ran and so no revision was minted.
 	Revision string `json:"revision"`
 }
 

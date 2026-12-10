@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -240,7 +242,7 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 
 	expectIgnorePatternSeed(mock, LatestVersion())
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: both cursors at latest, both content_hash columns
@@ -254,6 +256,7 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectIsBlockedRepairNotOwed(mock)
 	// The seed inserted rows and no migration pass follows to commit them, so
 	// MigrateUp must commit the heal itself, scoped and labeled.
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('dolt_ignore')")).
@@ -287,7 +290,7 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 
 	expectIgnorePatternSeedNoop(mock, LatestVersion())
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: no work, MigrateUp short-circuits.
@@ -300,6 +303,7 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectIsBlockedRepairNotOwed(mock)
 
 	applied, err := MigrateUp(context.Background(), db)
 	if err != nil {
@@ -369,17 +373,29 @@ func expectIgnorePatternSeedNoop(mock sqlmock.Sqlmock, mainVersion int) {
 
 func expectOnePendingMigration(t *testing.T, mock sqlmock.Sqlmock) {
 	t.Helper()
+	expectOnePendingMigrationAtSetting(t, mock, 0, nil)
+}
+
+// expectOnePendingMigrationAtSetting is expectOnePendingMigration with an
+// explicit session dolt_transaction_commit value for the pass (see
+// expectTransactionCommitSuspend): a non-zero value additionally expects the
+// pass's SET on entry and the deferred restoration on exit. restoreErr, when
+// non-nil, is the error the restoration itself fails with (MigrateUp must
+// report it).
+func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, transactionCommit int, restoreErr error) {
+	t.Helper()
 
 	latest := LatestVersion()
 	latestIgnored := LatestIgnoredVersion()
 
 	expectIgnorePatternSeed(mock, latest-1)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", latest-1)
+	expectTransactionCommitSuspend(mock, transactionCommit)
 	expectDoltStatusRows(mock)
 	// The seed changed rows (expectIgnorePatternSeed reports RowsAffected=1),
 	// so MigrateUp commits it scoped+labeled before the pass runs (#4566: the
@@ -412,14 +428,18 @@ func expectOnePendingMigration(t *testing.T, mock sqlmock.Sqlmock) {
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", latest-1)
 	if latest == 53 {
-		// The v53 pre-repair probes the six rig/agent columns on issues and
-		// then the local wisp_dependencies table; this mocked world has all
-		// issue columns and no local wisp_dependencies table, so no ALTERs follow.
+		// The v53 pre-repair probes the six rig/agent columns on issues, the
+		// local wisps table, and then the local wisp_dependencies table; this
+		// mocked world has all issue columns and no local wisps or
+		// wisp_dependencies table, so no ALTERs follow.
 		for _, col := range []string{"hook_bead", "role_bead", "agent_state", "last_activity", "role_type", "rig"} {
 			mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS`).
 				WithArgs("issues", col).
 				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 		}
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+			WithArgs("wisps").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
 			WithArgs("wisp_dependencies").
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -427,6 +447,12 @@ func expectOnePendingMigration(t *testing.T, mock sqlmock.Sqlmock) {
 	// Per-step commit (#4566) snapshots the working set before the migration
 	// runs so it can force-stage only the tables this step newly dirties.
 	expectDoltStatusRows(mock)
+	if latest == 75 {
+		// The v75 pre-repair asks whether the store holds issues (this mocked
+		// world has none, so no owed key is recorded) and re-arms ignored 0032
+		// when the ignored cursor table exists (here it does not).
+		expectIsBlockedRepairOwedProbe(mock, false)
+	}
 	// The pending (latest) migration is 0063_create_provenance_events, a
 	// plain CREATE TABLE body with no bare CALL — execMigrationBody routes
 	// such bodies through ExecContext, not DrainCall.
@@ -464,6 +490,9 @@ func expectOnePendingMigration(t *testing.T, mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	}
+	// gastownhall/beads#7037: no owed is_blocked repair at HEAD, so ignored
+	// 0032 is not re-armed.
+	expectIsBlockedRepairNotOwed(mock)
 	mock.ExpectExec("(?s)^CREATE TABLE IF NOT EXISTS ignored_schema_migrations").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectContentHashColumnExists(mock)
@@ -484,6 +513,66 @@ func expectOnePendingMigration(t *testing.T, mock sqlmock.Sqlmock) {
 		WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', 'schema: apply migrations')")).
 		WillReturnRows(sqlmock.NewRows([]string{"hash"}))
+	if transactionCommit != 0 {
+		// The deferred restoration is the pass's last statement (#4470).
+		expectTransactionCommitRestore(mock, transactionCommit, restoreErr)
+	}
+}
+
+// expectIsBlockedRepairOwedProbe mocks recordIsBlockedRepairOwed, the v75
+// pre-repair, on a store with no issues: the issue probe, then the ignored
+// cursor table's existence probe (cursorTablePresent decides whether the
+// re-arm DELETE follows).
+func expectIsBlockedRepairOwedProbe(mock sqlmock.Sqlmock, cursorTablePresent bool) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM (SELECT 1 FROM issues LIMIT 1) AS any_issue")).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	present := 0
+	if cursorTablePresent {
+		present = 1
+	}
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+		WithArgs("ignored_schema_migrations").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(present))
+	if cursorTablePresent {
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM ignored_schema_migrations WHERE version >= ?")).
+			WithArgs(32).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+}
+
+// expectIsBlockedRepairNotOwed mocks isBlockedRepairOwedAtHead on a store
+// with no owed is_blocked repair: metadata is tracked at HEAD and holds no
+// owed key. migrationWorkNeeded asks it last on a converged store, and the
+// guarded pass asks it again before the ignored runner selects its steps.
+func expectIsBlockedRepairNotOwed(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES AS OF 'HEAD' LIKE 'metadata'")).
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}).AddRow("metadata"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM metadata AS OF 'HEAD' WHERE `key` = ?")).
+		WithArgs("is_blocked_repair_owed_0075").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+}
+
+// expectTransactionCommitSuspend mocks the session-setting read at the top of
+// a needed migration pass (#4470), plus — when the setting is enabled — the
+// SET that suspends it for the pass.
+func expectTransactionCommitSuspend(mock sqlmock.Sqlmock, value int) {
+	expectTransactionCommitRead(mock, value)
+	if value != 0 {
+		expectSetTransactionCommit(mock, "0").WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+}
+
+// expectTransactionCommitRestore mocks the deferred restoration a pass with a
+// suspended setting performs as it exits: it must be the last statement of
+// the mocked flow. restoreErr, when non-nil, is what the restoration fails
+// with.
+func expectTransactionCommitRestore(mock sqlmock.Sqlmock, value int, restoreErr error) {
+	exec := expectSetTransactionCommit(mock, strconv.Itoa(value))
+	if restoreErr != nil {
+		exec.WillReturnError(restoreErr)
+		return
+	}
+	exec.WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
 // expectColumnExists mocks the INFORMATION_SCHEMA.COLUMNS probe still used by
@@ -545,17 +634,46 @@ const eventsFlipVersion = 62
 
 func expectDirtyGuardRefusal(t *testing.T, mock sqlmock.Sqlmock) {
 	t.Helper()
+	expectDirtyGuardRefusalAtSetting(t, mock, 0, nil)
+}
+
+// expectDirtyGuardRefusalAtSetting is expectDirtyGuardRefusal with an explicit
+// session dolt_transaction_commit value (see expectTransactionCommitSuspend):
+// a non-zero value additionally expects the pass's entry SET and exit
+// restoration straddling the refusal. restoreErr, when non-nil, is the error
+// the restoration itself fails with.
+func expectDirtyGuardRefusalAtSetting(t *testing.T, mock sqlmock.Sqlmock, transactionCommit int, restoreErr error) {
+	t.Helper()
+
+	expectDirtyGuardMainIntersection(t, mock, transactionCommit)
+	// The ignored series is intersected before either series migrates
+	// (#5816); no ignored cursor table here, so its read stops at the
+	// existence probe and the merged list is the DirtyTablesError.
+	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	if transactionCommit != 0 {
+		// The deferred restoration runs as the pass unwinds from the
+		// refusal (#4470): it is the mocked flow's last statement.
+		expectTransactionCommitRestore(mock, transactionCommit, restoreErr)
+	}
+}
+
+// expectDirtyGuardMainIntersection is expectDirtyGuardRefusalAtSetting up to
+// and including the main series' pending-migration intersection, which finds
+// `events`; the ignored series' read is the next statement.
+func expectDirtyGuardMainIntersection(t *testing.T, mock sqlmock.Sqlmock, transactionCommit int) {
+	t.Helper()
 
 	cursor := eventsFlipVersion - 1
 
 	expectIgnorePatternSeedNoop(mock, cursor)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: main cursor behind -> work needed (short-circuits).
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	expectTransactionCommitSuspend(mock, transactionCommit)
 	// dirtyBeforeAll: `events` dirty (working set only, not staged).
 	expectDoltStatusDirtyEvents(mock)
 	// Nothing staged -> no unstage exec; seed was a no-op -> no seed commit.
@@ -576,7 +694,7 @@ func expectDirtyGuardRefusal(t *testing.T, mock sqlmock.Sqlmock) {
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	}
 	// pendingMigrationDirtyTables: cursor read, then pending 0062's SQL
-	// touches `events` -> DirtyTablesError.
+	// touches `events`.
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
 }
@@ -984,6 +1102,7 @@ func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
 	expectIgnoredCursorHealNoop(mock)
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", LatestVersion()-2)
+	expectTransactionCommitRead(mock, 0)
 	mock.ExpectQuery("(?s)SELECT s\\.table_name, s\\.staged\\s+FROM dolt_status s").
 		WillReturnError(errors.New("connection reset"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).
@@ -1290,4 +1409,78 @@ func TestMigrateUpWithLockMigrationGate(t *testing.T) {
 			t.Fatalf("unmet SQL expectations: %v", err)
 		}
 	})
+}
+
+// TestMigrateUpMergesMainAndIgnoredDirtyTables pins the #5816 refusal shape:
+// both series are intersected with the committable dirty set before either
+// migrates, and a table both touch (`events`: main 0062 drops and recreates
+// it, ignored 0019 creates it) is named once in the sorted list.
+func TestMigrateUpMergesMainAndIgnoredDirtyTables(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	expectDirtyGuardRefusal(t, mock)
+	applied, err := MigrateUp(ctx, conn)
+	if applied != 0 {
+		t.Fatalf("MigrateUp() applied = %d, want 0", applied)
+	}
+	var dirtyErr *DirtyTablesError
+	if !errors.As(err, &dirtyErr) {
+		t.Fatalf("MigrateUp() error = %v (%T), want *DirtyTablesError", err, err)
+	}
+	if !slices.Equal(dirtyErr.Tables, []string{"events"}) {
+		t.Fatalf("DirtyTablesError.Tables = %v, want [events]", dirtyErr.Tables)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
+// TestMigrateUpIgnoredReadFailureKeepsTheMainRefusal pins the precedence the
+// #5816 reordering keeps: the ignored series is now read before the main
+// refusal returns, and when that read fails while the main series already
+// refuses, MigrateUp still returns the typed refusal the reconcile opens
+// recover from, not the untyped read error.
+func TestMigrateUpIgnoredReadFailureKeepsTheMainRefusal(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sql mock: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	expectDirtyGuardMainIntersection(t, mock, 0)
+	// The ignored cursor's existence probe fails.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
+		WillReturnError(errors.New("connection reset"))
+	applied, err := MigrateUp(ctx, conn)
+	if applied != 0 {
+		t.Fatalf("MigrateUp() applied = %d, want 0", applied)
+	}
+	var dirtyErr *DirtyTablesError
+	if !errors.As(err, &dirtyErr) {
+		t.Fatalf("MigrateUp() error = %v (%T), want *DirtyTablesError", err, err)
+	}
+	if !slices.Equal(dirtyErr.Tables, []string{"events"}) {
+		t.Fatalf("DirtyTablesError.Tables = %v, want [events]", dirtyErr.Tables)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
 }

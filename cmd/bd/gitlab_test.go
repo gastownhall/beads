@@ -195,6 +195,69 @@ func TestGitLabPushHooksPreserveTimestampSkipForIssues(t *testing.T) {
 	}
 }
 
+// TestGitLabPushFieldsEqualComparesContentNotTimestamps pins the hook a pull
+// uses to tell an echo of its own push from a remote edit (#6806): it
+// compares what a GitLab push sends, where ContentEqual keeps the push's
+// timestamp skip and calls any newer remote issue equal.
+func TestGitLabPushFieldsEqualComparesContentNotTimestamps(t *testing.T) {
+	now := time.Now().UTC()
+	local := &types.Issue{
+		ID:          "bd-task",
+		Title:       "Task",
+		Description: "body",
+		Status:      types.StatusInProgress,
+		Priority:    1,
+		IssueType:   types.TypeBug,
+		Assignee:    "alice",
+		Labels:      []string{"backend"},
+		UpdatedAt:   now,
+	}
+	// echo is what GitLab holds after a push of local: the push sends no
+	// assignee, so the remote has none.
+	echo := func() *tracker.TrackerIssue {
+		return &tracker.TrackerIssue{
+			Identifier:  "42",
+			Title:       "Task",
+			Description: "body",
+			State:       "opened",
+			Labels:      []string{"backend", "status::in_progress", "priority::high", "type::bug"},
+			UpdatedAt:   now.Add(time.Minute),
+		}
+	}
+	hooks := buildGitLabPushHooks()
+	if !hooks.PushFieldsEqual(local, echo()) {
+		t.Fatal("PushFieldsEqual = false for a remote holding the pushed title, description, state and labels, want true")
+	}
+	for _, edit := range []struct {
+		name  string
+		apply func(*tracker.TrackerIssue)
+	}{
+		{"title", func(r *tracker.TrackerIssue) { r.Title = "Renamed remotely" }},
+		{"description", func(r *tracker.TrackerIssue) { r.Description = "edited remotely" }},
+		{"state", func(r *tracker.TrackerIssue) { r.State = "closed" }},
+		{"labels", func(r *tracker.TrackerIssue) { r.Labels = append(r.Labels, "frontend") }},
+	} {
+		remote := echo()
+		edit.apply(remote)
+		if !hooks.ContentEqual(local, remote) {
+			t.Fatalf("%s: ContentEqual = false for a newer remote issue, want the push's timestamp skip kept", edit.name)
+		}
+		if hooks.PushFieldsEqual(local, remote) {
+			t.Errorf("%s: PushFieldsEqual = true for a newer remote edit, want false", edit.name)
+		}
+	}
+
+	epic := &types.Issue{ID: "bd-epic", Title: "Milestone", Status: types.StatusOpen, IssueType: types.TypeEpic, UpdatedAt: now}
+	milestone := &tracker.TrackerIssue{Identifier: "35", Title: "Milestone", State: "active", UpdatedAt: now.Add(time.Minute)}
+	if !hooks.PushFieldsEqual(epic, milestone) {
+		t.Fatal("PushFieldsEqual = false for a milestone holding the epic's pushed fields, want true")
+	}
+	milestone.State = "closed"
+	if hooks.PushFieldsEqual(epic, milestone) {
+		t.Fatal("PushFieldsEqual = true for a milestone closed remotely, want false")
+	}
+}
+
 // TestGitLabConfigValidation verifies validation catches missing required fields.
 func TestGitLabConfigValidation(t *testing.T) {
 	tests := []struct {
@@ -331,6 +394,7 @@ func TestGitLabConfigEnvVar(t *testing.T) {
 
 // TestGitLabClientCreation verifies client is created with correct config.
 func TestGitLabClientCreation(t *testing.T) {
+	setupEndpointTrustWorkspaceForTest(t)
 	// Clear global state to avoid stale connections from prior tests
 	oldDBPath, oldStore := dbPath, store
 	dbPath, store = "", nil
@@ -341,7 +405,10 @@ func TestGitLabClientCreation(t *testing.T) {
 	t.Setenv("GITLAB_PROJECT_ID", "99")
 
 	config := getGitLabConfig()
-	client := getGitLabClient(config)
+	client, err := getGitLabClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if client.BaseURL != "https://gitlab.test.com" {
 		t.Errorf("client.BaseURL = %q, want %q", client.BaseURL, "https://gitlab.test.com")
@@ -377,6 +444,7 @@ func TestGitLabConfigFromEnv_GroupID(t *testing.T) {
 
 // TestGitLabClientCreation_WithGroupID verifies client is created with GroupID when configured.
 func TestGitLabClientCreation_WithGroupID(t *testing.T) {
+	setupEndpointTrustWorkspaceForTest(t)
 	oldDBPath, oldStore := dbPath, store
 	dbPath, store = "", nil
 	t.Cleanup(func() { dbPath, store = oldDBPath, oldStore })
@@ -387,7 +455,10 @@ func TestGitLabClientCreation_WithGroupID(t *testing.T) {
 	t.Setenv("GITLAB_GROUP_ID", "mygroup")
 
 	config := getGitLabConfig()
-	client := getGitLabClient(config)
+	client, err := getGitLabClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if client.GroupID != "mygroup" {
 		t.Errorf("client.GroupID = %q, want %q", client.GroupID, "mygroup")
@@ -713,6 +784,65 @@ func TestPushGitLabDependencyLinksStaysInConfiguredProject(t *testing.T) {
 		deps: map[string][]*types.IssueWithDependencyMetadata{
 			b8.ID:  {gitLabSyncDep(b7, types.DepBlocks)},
 			a12.ID: {gitLabSyncDep(a11, types.DepBlocks)},
+		},
+	}
+	gt := &gitlab.Tracker{}
+	if err := gt.Init(context.Background(), st); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	var warnings []string
+	pushed, _, _ := pushGitLabDependencyLinks(context.Background(), gt, st, tracker.SyncOptions{Push: true}, false, io.Discard,
+		func(msg string) { warnings = append(warnings, msg) })
+
+	wantPosts := []string{`/projects/100/issues/11/links {"link_type":"blocks","target_issue_iid":12,"target_project_id":"100"}`}
+	if strings.Join(posts, "\n") != strings.Join(wantPosts, "\n") || pushed != 1 {
+		t.Errorf("pushed %d links, POSTs %q, want only %q", pushed, posts, wantPosts)
+	}
+	if want := []string{gitLabOutsideProjectLinkMessage(1)}; strings.Join(warnings, "\n") != strings.Join(want, "\n") {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+// TestPushGitLabDependencyLinksUnderGitLabURLAndWebURL pins the link push
+// for a GitLab whose links are on another address than gitlab.url, with
+// gitlab.web_url set and project 100 configured by path. Issue 11 keeps the
+// ref it got under gitlab.url before the key was set, issue 12 has GitLab's
+// link under gitlab.web_url, and both are project 100's, so "11 blocks 12" is
+// pushed. Project 200's issue on the web address stays outside.
+func TestPushGitLabDependencyLinksUnderGitLabURLAndWebURL(t *testing.T) {
+	var posts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v4")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(path, "/links"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/links"):
+			body, _ := io.ReadAll(r.Body)
+			posts = append(posts, path+" "+string(body))
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITLAB_TOKEN", "token")
+	t.Setenv("GITLAB_URL", srv.URL)
+	t.Setenv("GITLAB_WEB_URL", "https://git.example.org")
+	t.Setenv("GITLAB_PROJECT_ID", "100")
+	t.Setenv("GITLAB_PROJECT_PATH", "group-a/project-a")
+	t.Setenv("GITLAB_GROUP_ID", "")
+	t.Setenv("GITLAB_DEFAULT_PROJECT_ID", "")
+
+	a11 := gitLabSyncIssue("bd-a11", srv.URL+"/group-a/project-a/-/issues/11", types.TypeTask)
+	a12 := gitLabSyncIssue("bd-a12", "https://git.example.org/group-a/project-a/-/issues/12", types.TypeTask)
+	b13 := gitLabSyncIssue("bd-b13", "https://git.example.org/group-b/project-b/-/issues/13", types.TypeTask)
+	st := &gitLabSyncFakeStore{
+		issues: []*types.Issue{a11, a12, b13},
+		deps: map[string][]*types.IssueWithDependencyMetadata{
+			a12.ID: {gitLabSyncDep(a11, types.DepBlocks)},
+			b13.ID: {gitLabSyncDep(a12, types.DepBlocks)},
 		},
 	}
 	gt := &gitlab.Tracker{}

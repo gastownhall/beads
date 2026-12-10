@@ -21,22 +21,10 @@ const wispIDTombstonesDDL = `CREATE TABLE IF NOT EXISTS wisp_id_tombstones (
     PRIMARY KEY (id)
 );`
 
-// TestLatestVersionIncludesMigration0074 pins the slots this migration claims,
-// main 0074 and ignored 0030, superseding 0073's own version of this test.
-// The slots sit directly above arrival_seq's (0073, ignored 0029). A hardcoded
-// literal for the reason the earlier ones were: a drift to 74 for the wrong
-// reason is caught by the shape test below failing to explain why 74 is
-// tombstone-shaped.
-func TestLatestVersionIncludesMigration0074(t *testing.T) {
-	const want = 74
-	if got := LatestVersion(); got != want {
-		t.Fatalf("LatestVersion() = %d, want %d (id tombstone tables)", got, want)
-	}
-	const wantIgnored = 30
-	if got := LatestIgnoredVersion(); got != wantIgnored {
-		t.Fatalf("LatestIgnoredVersion() = %d, want %d (wisp_id_tombstones on fresh clones)", got, wantIgnored)
-	}
-}
+// TestLatestVersionIncludesMigration0074 (pinning LatestVersion() == 74) is
+// superseded by TestLatestVersionIncludesMigration0075
+// (migration_0075_repair_is_blocked_after_0059_test.go) now that 0075 claims
+// the next free slot -- only one such pin lives at a time.
 
 // TestMigration0074CreatesBothTombstoneTables is a DB-independent check of the
 // frozen bytes: both tables created with plain IF NOT EXISTS (so the CLI

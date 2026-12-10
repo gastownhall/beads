@@ -208,12 +208,30 @@ const CapListFilters = "issues.list.filters"
 // server that would answer `unknown_parameter`.
 const CapBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapBlockingIsBlockedColumn is the behavior capability announcing that
+// listBlockingAnnotations honors `is_blocked_column`
+// (issueops.BlockingRequest.IsBlockedColumn: each is_blocked is the stored
+// column, not the external-dependency policy's flag), spelled exactly as
+// httpapi's CapDependenciesBlockingIsBlockedColumn. The annotator refuses a
+// request asking for the column LOCALLY, naming this token, when the server
+// does not advertise it: an older server answers `unknown_parameter`, and
+// dropping the member would pass the policy flag off as the column.
+const CapBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapArrivalSeq is the behavior capability announcing `arrival_seq` on every
 // Issue-shaped response (types.Issue.ArrivalSeq), spelled exactly as httpapi's
 // CapIssuesArrivalSeq. It is build-level: whether rows are actually being
 // stamped follows the workspace's journal activation, which events.list's 409
 // events_journal_disabled reports.
 const CapArrivalSeq = "issues.arrivalSeq"
+
+// CapDeleteContainmentCascade is the behavior capability announcing that
+// deleteIssues' `cascade` follows parent-child edges only (GH#6301), spelled
+// exactly as httpapi's CapIssuesDeleteContainmentCascade. An older server
+// answers the same `cascade` by deleting every transitive dependent, so
+// deleter.go refuses a cascade — a preview included — locally with a typed
+// capability error against a server that does not advertise it.
+const CapDeleteContainmentCascade = "issues.delete.containmentCascade"
 
 // CapBatchApplyLarge is the behavior capability announcing that issues.batchApply
 // accepts a batch larger than the compiled-in floor (100 items), up to the
@@ -329,6 +347,17 @@ const CapIssuesUpdatePersistence = "issues.update.persistence"
 // ErrUnsupported naming it.
 const CapIssuesUpdateClaim = "issues.update.claim"
 
+// CapIssuesUpdateForceClaimBlocked is the behavior capability announcing that
+// updateIssue refuses a claim of an issue with a live local blocker (409
+// `not_claimable` naming `claim` with a `blockers` member) and accepts
+// `force_claim_blocked` as that refusal's bypass, spelled exactly as httpapi's
+// constant of the same name. Lifecycle.Update reads it from the cached
+// handshake before the dial: without it, the client cannot know the refusal's
+// vocabulary, so it refuses a `force_claim_blocked` request before the dial
+// with ErrUnsupported naming the member rather than send it to a server that
+// would reject it as unknown — or worse, silently claim a blocked issue.
+const CapIssuesUpdateForceClaimBlocked = "issues.update.forceClaimBlocked"
+
 // CapIssuesCreateGates and CapIssuesUpdateGates are the behavior capabilities
 // announcing the gate members, spelled exactly as
 // httpapi's constants of the same names: await_type, await_id, timeout and
@@ -341,6 +370,26 @@ const (
 	CapIssuesCreateGates = "issues.create.gates"
 	CapIssuesUpdateGates = "issues.update.gates"
 )
+
+// CapIssuesUpdateLabelPrefixes is the behavior capability announcing that
+// updateIssue's patch accepts `remove_label_prefixes` and an issues.batchApply
+// update item's label patch accepts `remove_prefixes`
+// (issueops.LabelPatch.RemovePrefixes, GH#5657), spelled exactly as httpapi's
+// constant of the same name. lifecycle.go and batchapplier.go send a prefix
+// removal only to a server advertising it, and refuse it before the dial
+// otherwise; `bd set-state` reads it first (Store.ServesLabelPrefixPatch) and
+// against an older server sends the exact labels it read instead.
+const CapIssuesUpdateLabelPrefixes = "issues.update.labelPrefixes"
+
+// CapIssuesUpdateClosedBySession is the behavior capability announcing that
+// updateIssue's patch accepts `closed_by_session` (issueops.IssuePatch.
+// ClosedBySession, OSS-4), spelled exactly as httpapi's constant of the same
+// name. lifecycle.go sends it only to a server advertising it and refuses it
+// before the dial otherwise; `bd update` reads it first
+// (Store.ServesClosedBySessionPatch) and against an older server omits the
+// session with a stderr notice instead. issues:batchApply's patch does not
+// carry it under this token.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
 
 // CapIssuesCreateDefaultPriority is the behavior capability announcing that
 // the server stores the create default priority for an ABSENT `priority`
@@ -360,6 +409,18 @@ const CapIssuesCreateDefaultPriority = "issues.create.defaultPriority"
 // error — never a silent drop, and never a second, client-side copy of the
 // rule.
 const CapCloseAutoCloseMolecule = "issues.close.autoCloseMolecule"
+
+// CapBatchCloseClaimNext is the behavior capability announcing that
+// batchCloseIssues accepts `claim_next` and answers `claimed_next`: the next
+// claim made inside the batch close's own transaction. Spelled exactly as
+// httpapi's CapBatchCloseClaimNext, and as the hosted and bd-enterprise servers
+// advertise it, with the same members. It names the members, not the claim's
+// order: bd serve claims in `priority` order, and a server that advertises it
+// but predates its claim-order fix claims in `hybrid` order. batchcloser.go
+// sends the member only when this is advertised; against an older server a
+// ClaimNext is refused before it is dialed with the typed capability error,
+// never dropped.
+const CapBatchCloseClaimNext = "issues.batchClose.claimNext"
 
 // CapExternalDependencies is the CONDITIONAL behavior capability announcing
 // that the ready, claim and close operations of this server apply bd's
@@ -500,10 +561,12 @@ var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapListSort, CapCountScope,
 	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
-	CapCloseAutoCloseMolecule, CapListSearch,
+	CapCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapListSearch,
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
-	CapArrivalSeq,
+	CapArrivalSeq, CapDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
+	CapIssuesUpdateClosedBySession,
+	CapBlockingIsBlockedColumn,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on
@@ -582,7 +645,7 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 		return nil, err
 	}
 	if body.ApiVersion != APIVersion {
-		return nil, &APIVersionError{ServerURL: c.base.Redacted(), Got: body.ApiVersion, Want: APIVersion}
+		return nil, c.relabel(&APIVersionError{ServerURL: c.base.Redacted(), Got: body.ApiVersion, Want: APIVersion})
 	}
 	// The Client rule's other half (DESIGN.txt sec 4), run right after the
 	// api_version gate and before the identity gate: a server this client
@@ -604,13 +667,13 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 		// an absent one is the empty string here, which is exactly what Error()
 		// already reads as "that server disclosed no root" (it omits the whole
 		// parenthetical when Database and RepoRoot are both empty).
-		return nil, &ProjectMismatchError{
+		return nil, c.relabel(&ProjectMismatchError{
 			ServerURL: c.base.Redacted(),
 			Expected:  c.expectID,
 			Got:       stripControlRunes(body.ProjectId),
 			Database:  stripControlRunes(body.Database),
 			RepoRoot:  stripControlRunes(deref(body.RepoRoot)),
-		}
+		})
 	}
 
 	caps := make(map[string]struct{}, len(body.Capabilities))
@@ -735,10 +798,13 @@ type APIVersionError struct {
 	ServerURL string
 	Got       string
 	Want      string
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *APIVersionError) Error() string {
-	return fmt.Sprintf("bd serve at %s serves api_version %q; this client speaks %q", e.ServerURL, e.Got, e.Want)
+	return fmt.Sprintf("%s at %s serves api_version %q; this client speaks %q", serverLabel(e.Server), e.ServerURL, e.Got, e.Want)
 }
 
 func (e *APIVersionError) Unwrap() error { return ErrAPIVersion }
@@ -783,6 +849,9 @@ const ProjectMismatchRecovery = "re-run bd connect against the server that owns 
 // not tell an operator WHICH wrong server answered — and on a shared host that
 // is the whole question.
 type ProjectMismatchError struct {
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server    string
 	ServerURL string
 	Expected  string
 	Got       string
@@ -792,7 +861,7 @@ type ProjectMismatchError struct {
 
 func (e *ProjectMismatchError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "bd serve at %s owns project %q, but this workspace expects %q", e.ServerURL, e.Got, e.Expected)
+	fmt.Fprintf(&b, "%s at %s owns project %q, but this workspace expects %q", serverLabel(e.Server), e.ServerURL, e.Got, e.Expected)
 	if e.Database != "" || e.RepoRoot != "" {
 		fmt.Fprintf(&b, " (that server serves database %q from %s)", e.Database, e.RepoRoot)
 	}

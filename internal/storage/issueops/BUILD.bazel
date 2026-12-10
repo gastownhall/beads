@@ -38,6 +38,7 @@ go_library(
         "create_dep_batch.go",
         "create_fastpath_testhook.go",
         "create_only_guard.go",
+        "create_replay.go",
         "cycle_report.go",
         "cycles.go",
         "delete.go",
@@ -55,6 +56,7 @@ go_library(
         "epic_closure.go",
         "epoch_cas.go",
         "errors.go",
+        "event_preimage.go",
         "events.go",
         "execution.go",
         "federation.go",
@@ -71,6 +73,8 @@ go_library(
         "journal_autoprune.go",
         "journal_dependencies.go",
         "journal_prune.go",
+        "journal_shape.go",
+        "label_coordination.go",
         "labels.go",
         "lease.go",
         "lease_reclaimer.go",
@@ -150,6 +154,7 @@ go_test(
         "blocked_recheck_test.go",
         "blocked_state_result_test.go",
         "blocked_state_template_test.go",
+        "claim_policy_test.go",
         "close_guard_test.go",
         "close_test.go",
         "config_helpers_test.go",
@@ -159,6 +164,7 @@ go_test(
         "create_existence_reads_test.go",
         "create_only_errors_test.go",
         "create_only_guard_test.go",
+        "create_replay_test.go",
         "create_test.go",
         "custom_types_parity_test.go",
         "cycle_report_test.go",
@@ -172,9 +178,11 @@ go_test(
         "edge_counts_test.go",
         "edge_role_requests_test.go",
         "epoch_cas_test.go",
+        "event_preimage_test.go",
         "execution_test.go",
         "filters_test.go",
         "gate_fields_test.go",
+        "generate_issue_id_test.go",
         "get_issue_test.go",
         "helpers_test.go",
         "id_coordination_test.go",
@@ -185,6 +193,7 @@ go_test(
         "journal_prune_test.go",
         "journal_truncation_test.go",
         "journal_vocabulary_test.go",
+        "label_coordination_test.go",
         "label_rename_merged_count_test.go",
         "lease_reclaimer_test.go",
         "lease_replica_test.go",
@@ -200,7 +209,9 @@ go_test(
         "retained_types_test.go",
         "role_requests_test.go",
         "row_lock_guard_test.go",
+        "rows_err_test.go",
         "scan_test.go",
+        "search_counts_ids_first_test.go",
         "search_counts_test.go",
         "search_goside_sort_test.go",
         "search_lite_merge_test.go",
@@ -224,25 +235,20 @@ go_test(
         "wisp_routing_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":go_srcs",
-        # TestArrivalSeqIsWrittenOnlyByTheJournalSeam scans every package
-        # under internal/storage that writes SQL.
-        "//internal/storage:go_srcs",
-        "//internal/storage/batchfixtures:go_srcs",
-        "//internal/storage/createbatchequiv:go_srcs",
-        "//internal/storage/dolt:go_srcs",
-        "//internal/storage/domain/db:go_srcs",
-        "//internal/storage/embeddeddolt:go_srcs",
-        "//internal/storage/journalscan:go_srcs",
-        "//internal/storage/schema:go_srcs",
+        # Every Go file under internal/storage, the tree `go test` walks:
+        # TestArrivalSeqIsWrittenOnlyByTheJournalSeam scans all of it, and
+        # other tests here read this package's and sibling packages' source.
+        # tools/bazel/go_srcs.py generates tree_go_srcs and a policy test
+        # holds it to every package, so a new package is scanned with no
+        # edit here. The hand-picked list this replaces missed
+        # historyoffequiv, which hid #8025 from Bazel CI.
+        "//internal/storage:tree_go_srcs",
         "//internal/storage/schema:migrations",
-        "//internal/storage/sqlbuild:go_srcs",
-        "//internal/storage/uow:go_srcs",
-        "//internal/storage/versioncontrolops:go_srcs",
     ],
     embed = [":issueops"],
     deps = [
         "//internal/config",
+        "//internal/idgen",
         "//internal/storage",
         "//internal/storage/depid",
         "//internal/storage/domain",
@@ -255,6 +261,7 @@ go_test(
         "//issueops",
         "@com_github_data_dog_go_sqlmock//:go-sqlmock",
         "@com_github_dolthub_go_mysql_server//sql",
+        "@com_github_dolthub_vitess//go/vt/sqlparser",
         "@com_github_go_sql_driver_mysql//:mysql",
     ],
 )

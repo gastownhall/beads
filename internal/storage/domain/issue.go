@@ -2,7 +2,9 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +29,11 @@ type InsertIssueOpts struct {
 
 type IssueTableOpts struct {
 	UseWispsTable bool
+	// RefuseBlocked asks Claim to refuse, after its compare-and-set wins and
+	// before any claim bookkeeping, an issue with a live local blocker
+	// (issueops.EnforceClaimPolicyInTx). Only the lifecycle update's claim
+	// sets it; other readers and writers ignore it.
+	RefuseBlocked bool
 }
 
 type ClaimRowResult struct {
@@ -79,13 +86,11 @@ type IssueSQLRepository interface {
 	// does.
 	GetMany(ctx context.Context, request publicops.GetManyRequest) (publicops.GetManyResult, error)
 	Exists(ctx context.Context, id string, opts IssueTableOpts) (bool, error)
-	// Taken reports whether id is unavailable to a fresh create in the
-	// plane opts names: a live row of that table holds it, or a retaining
-	// retention sweep retired it (either tombstone table). One statement.
-	Taken(ctx context.Context, id string, opts IssueTableOpts) (bool, error)
-	// Retired reports whether a retaining retention sweep retired id (either
-	// tombstone table), whatever the row tables hold.
-	Retired(ctx context.Context, id string) (bool, error)
+	// Taken reports whether id is unavailable to a fresh create in either
+	// plane, whichever one it is minted for (issues and wisps share one id
+	// space): a live row of either table holds it, or a retaining retention
+	// sweep retired it (either tombstone table). One statement.
+	Taken(ctx context.Context, id string) (bool, error)
 	// RetiredIDs returns which of ids a retaining retention sweep retired
 	// (either tombstone table), with the closed_at each tombstone recorded
 	// (issueops.RetiredIDsInTx).
@@ -102,6 +107,12 @@ type IssueSQLRepository interface {
 	CoordinateCreates(ctx context.Context, ids []string) error
 	CountForPrefix(ctx context.Context, prefix string, opts IssueTableOpts) (int, error)
 	NextCounterID(ctx context.Context, prefix string) (int, error)
+	// AdvanceCounterPastHeld moves prefix's issue counter over the run of held
+	// values right above it, in one read however long the run
+	// (issueops.AdvanceCounterPastHeldIDsTx): its next value is then the first
+	// number above the current one that Taken reports free and claimed does
+	// not name.
+	AdvanceCounterPastHeld(ctx context.Context, prefix string, claimed map[string]bool) error
 	SearchAcrossIssuesAndWisps(ctx context.Context, query string, filter types.IssueFilter) (SearchPage, error)
 	SearchAcrossIssuesAndWispsWithCounts(ctx context.Context, query string, filter types.IssueFilter) (SearchCountsPage, error)
 	SearchIssueIDs(ctx context.Context, query string, filter types.IssueFilter) ([]string, error)
@@ -119,13 +130,15 @@ type IssueSQLRepository interface {
 	Delete(ctx context.Context, id string, opts IssueTableOpts, actor string) error
 	DeleteByIDs(ctx context.Context, ids []string, opts IssueTableOpts, actor string) (int, error)
 	PartitionWispIDs(ctx context.Context, ids []string) (wispIDs, regularIDs []string, err error)
-	FindAllDependents(ctx context.Context, ids []string) ([]string, error)
+	FindCascadeClosure(ctx context.Context, ids []string) ([]string, error)
 	FindWispDependentsRecursive(ctx context.Context, ids []string) (map[string]bool, error)
 	AffectedByDeletion(ctx context.Context, issueIDs, wispIDs []string) (affectedIssues, affectedWisps []string, err error)
 	// RecomputeIsBlockedAfterDelete recomputes the blocked state of the
 	// dependents a delete of deletedIDs affected, and records them for the
 	// post-commit recheck the unit of work runs (gastownhall/beads#6716).
-	RecomputeIsBlockedAfterDelete(ctx context.Context, deletedIDs, issueIDs, wispIDs []string) error
+	// actor is the delete's acting identity, which the derived is_blocked
+	// records the recompute journals carry.
+	RecomputeIsBlockedAfterDelete(ctx context.Context, deletedIDs, issueIDs, wispIDs []string, actor string) error
 	Close(ctx context.Context, id string, params CloseRowParams, actor string, opts IssueTableOpts) (CloseRowResult, error)
 	CloseChecked(ctx context.Context, id string, params CloseRowParams, actor string, force bool) (CloseRowResult, error)
 	Reopen(ctx context.Context, id string, params ReopenRowParams, actor string, opts IssueTableOpts) (ReopenRowResult, error)
@@ -196,7 +209,8 @@ type DeleteIssuesParams struct {
 	// wisp/mol/gc/purge proxied paths and the single-ID convenience wrappers —
 	// cascade expansion follows params.Cascade alone and Force is ignored. When
 	// true, Cascade/Force choose the behavior:
-	//   Cascade=true               → delete all transitive dependents
+	//   Cascade=true               → delete the parent-child closure and orphan
+	//                                every other external dependent
 	//   Cascade=false, Force=false → refuse if any external dependent exists
 	//                                (*DeleteBlockedError, naming the blockers)
 	//   Cascade=false, Force=true  → orphan external dependents (delete only IDs)
@@ -221,16 +235,16 @@ type DeleteIssuesResult struct {
 	LabelsCount       int
 	EventsCount       int
 	ReferencesUpdated int
-	// OrphanedIssues is NOT POPULATED BY ANY PATH TODAY, and is kept only
-	// because `bd wisp gc --json` publishes it (always null) and this commit is
-	// not changing that command's wire shape.
-	//
-	// It once described a force-delete policy this layer never implemented: the
-	// two params that were supposed to select that policy were declared,
-	// documented in detail and never read. The policy now lives in
-	// issueops.Deleter, above the use case, and DeleteResult.Orphaned is where
-	// the answer comes out.
+	// OrphanedIssues names, in ascending id order, the surviving rows that
+	// depended directly on a deleted row. A Cascade fills it (the closure is
+	// containment only, so rows joined to it by any other edge survive), and
+	// so does EnforceCascadePolicy with Force; the uncascaded legacy path
+	// leaves it empty. `bd wisp gc --json` publishes it.
 	OrphanedIssues []string
+	// DeletedIDs names, in ascending id order without duplicates, the rows
+	// DeletedCount counts (under Cascade, the whole parent-child closure). A
+	// DryRun names the rows the deletion would remove.
+	DeletedIDs []string
 }
 
 type DeletePreview struct {
@@ -262,6 +276,13 @@ type CreateIssueParams struct {
 	ForcePrefix             bool
 	CreateOnly              bool
 	Comments                []*types.Comment
+	// ClaimedIDs are the ids the caller's batch has spoken for: every explicit
+	// id its items name and every id it has created so far. A mint passes over
+	// them as it passes over a held id, in both modes. What it adds over the
+	// row probe is the explicit ids of LATER items, which no table holds yet;
+	// minting one would refuse that later item as occupied by its own batch.
+	// Only a mint reads it; nil claims nothing.
+	ClaimedIDs map[string]bool
 }
 
 type DependencySpec struct {
@@ -343,6 +364,11 @@ type ClaimReadyResult struct {
 type UpdateSpec struct {
 	Fields map[string]any
 	Claim  bool
+	// ForceClaimBlocked lets Claim take an issue that still has a live local
+	// blocker; without it a claim of such an issue refuses with a
+	// publicops.BlockedError wrapping storage.ErrClaimBlocked and nothing is
+	// written. It has no meaning without Claim.
+	ForceClaimBlocked bool
 	// ExpectedVersion requires the current row version to match before any
 	// claim or field writes.
 	ExpectedVersion *int64
@@ -350,7 +376,12 @@ type UpdateSpec struct {
 	AddLabels       []string
 	RemoveLabels    []string
 	SetLabels       *[]string
-	Reparent        *string
+	// RemoveLabelPrefixes drops every current (or SetLabels) label starting
+	// with one of these literal prefixes before AddLabels and RemoveLabels
+	// apply, the uow twin of publicops.LabelPatch.RemovePrefixes. ApplyUpdate
+	// resolves it against the labels it reads inside its own transaction.
+	RemoveLabelPrefixes []string
+	Reparent            *string
 
 	// ExpectedAssignee and ExpectedStatus are the bd-wsqvw compare-and-set
 	// guards (`bd update --if-assignee/--if-status`): when non-nil, the whole
@@ -712,22 +743,31 @@ func canonicalIssueUpdateTypeError(field string, value any, want string) error {
 }
 
 func (u *issueUseCaseImpl) ClaimIssue(ctx context.Context, id, actor string) (ClaimResult, error) {
-	return u.claim(ctx, id, actor, false)
+	return u.claim(ctx, id, actor, false, false)
 }
 
 func (u *issueUseCaseImpl) ClaimWisp(ctx context.Context, id, actor string) (ClaimResult, error) {
-	return u.claim(ctx, id, actor, true)
+	return u.claim(ctx, id, actor, true, false)
 }
 
-func (u *issueUseCaseImpl) claim(ctx context.Context, id, actor string, useWisp bool) (ClaimResult, error) {
+// claim is the body of ClaimIssue and ClaimWisp. refuseBlocked is the
+// lifecycle update's opt-in to the blocked-claim refusal (see
+// IssueTableOpts.RefuseBlocked); the public claim methods never set it.
+func (u *issueUseCaseImpl) claim(ctx context.Context, id, actor string, useWisp, refuseBlocked bool) (ClaimResult, error) {
 	if id == "" {
 		return ClaimResult{}, fmt.Errorf("claim: id must not be empty")
 	}
 	if actor == "" {
 		return ClaimResult{}, fmt.Errorf("claim: actor must not be empty")
 	}
-	row, err := u.issueRepo.Claim(ctx, id, actor, IssueTableOpts{UseWispsTable: useWisp})
+	row, err := u.issueRepo.Claim(ctx, id, actor, IssueTableOpts{UseWispsTable: useWisp, RefuseBlocked: refuseBlocked})
 	if err != nil {
+		// The blocked-claim refusal already names the issue and its blockers,
+		// and must read the same on every route, so it is not prefixed.
+		var blocked *publicops.BlockedError
+		if errors.As(err, &blocked) {
+			return ClaimResult{}, err
+		}
 		return ClaimResult{}, fmt.Errorf("claim %s: %w", id, err)
 	}
 	if row.Updated {
@@ -777,6 +817,106 @@ func (u *issueUseCaseImpl) claim(ctx context.Context, id, actor string, useWisp 
 		Status:   row.CurrentStatus,
 		Err:      refusal,
 	}
+}
+
+// labelPrefixPatchTarget evaluates a label patch that carries a replacement in
+// LabelPatch order (the replacement, then RemoveLabelPrefixes, then AddLabels,
+// then RemoveLabels) and returns the final set. An empty label in the
+// replacement or the adds is dropped and an empty prefix matches nothing, as
+// on the direct route.
+func labelPrefixPatchTarget(replace []string, spec UpdateSpec) []string {
+	target := make(map[string]struct{}, len(replace)+len(spec.AddLabels))
+	for _, label := range replace {
+		if label != "" && !hasAnyLabelPrefix(label, spec.RemoveLabelPrefixes) {
+			target[label] = struct{}{}
+		}
+	}
+	for _, label := range spec.AddLabels {
+		if label != "" {
+			target[label] = struct{}{}
+		}
+	}
+	for _, label := range spec.RemoveLabels {
+		delete(target, label)
+	}
+	out := make([]string, 0, len(target))
+	for label := range target {
+		out = append(out, label)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// labelPrefixRemovals resolves spec's RemoveLabelPrefixes, for a patch with no
+// replacement, into the exact labels the Remove path drops: every label the
+// issue holds in this transaction that a prefix matches, except one AddLabels
+// puts back, plus spec's own RemoveLabels, which win over an add. ApplyUpdate
+// writes AddLabels before RemoveLabels, so the pair lands LabelPatch order.
+// A legacy empty-string label row matches no prefix and is left alone, as
+// the direct route leaves it.
+//
+// changed reports whether the edit leaves a different set than the one read:
+// a label it removes is held, or a label it adds is new and not removed again.
+// ApplyUpdate rewrites the label coordination cell only then, as the direct
+// route does only for a patch that changes the set.
+func (u *issueUseCaseImpl) labelPrefixRemovals(ctx context.Context, id string, spec UpdateSpec, useWisp bool) (remove []string, changed bool, err error) {
+	var current []string
+	if useWisp {
+		current, err = u.labelUC.GetWispLabels(ctx, id)
+	} else {
+		current, err = u.labelUC.GetLabels(ctx, id)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("ApplyUpdate: read labels of %s: %w", id, err)
+	}
+	added := make(map[string]bool, len(spec.AddLabels))
+	for _, label := range spec.AddLabels {
+		added[label] = true
+	}
+	remove = append([]string(nil), spec.RemoveLabels...)
+	for _, label := range current {
+		if !added[label] && hasAnyLabelPrefix(label, spec.RemoveLabelPrefixes) {
+			remove = append(remove, label)
+		}
+	}
+	held := make(map[string]bool, len(current))
+	for _, label := range current {
+		held[label] = true
+	}
+	removed := make(map[string]bool, len(remove))
+	for _, label := range remove {
+		removed[label] = true
+		if held[label] {
+			changed = true
+		}
+	}
+	for _, label := range spec.AddLabels {
+		if label != "" && !held[label] && !removed[label] {
+			changed = true
+		}
+	}
+	return remove, changed, nil
+}
+
+func hasAnyLabelPrefix(label string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if prefix != "" && strings.HasPrefix(label, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasNonEmptyLabelPrefix reports whether prefixes names one that can match a
+// label (an empty prefix matches nothing): only then did the edit choose its
+// deletions from the set it read, issueops' labelPatchReadsTheSet rule.
+func hasNonEmptyLabelPrefix(prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if prefix != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyUpdate applies spec's guarded field updates and returns the resulting
@@ -835,14 +975,8 @@ func (u *issueUseCaseImpl) ApplyUpdate(ctx context.Context, id string, spec Upda
 	}
 
 	if spec.Claim {
-		if useWisp {
-			if _, err := u.ClaimWisp(ctx, id, actor); err != nil {
-				return nil, err
-			}
-		} else {
-			if _, err := u.ClaimIssue(ctx, id, actor); err != nil {
-				return nil, err
-			}
+		if _, err := u.claim(ctx, id, actor, useWisp, !spec.ForceClaimBlocked); err != nil {
+			return nil, err
 		}
 	}
 
@@ -854,6 +988,40 @@ func (u *issueUseCaseImpl) ApplyUpdate(ctx context.Context, id string, spec Upda
 		} else {
 			if err := u.UpdateIssue(ctx, id, spec.Fields, actor); err != nil {
 				return nil, err
+			}
+		}
+	}
+
+	if len(spec.RemoveLabelPrefixes) > 0 {
+		if spec.SetLabels != nil {
+			// A replacement is a whole-set write already: resolve the patch
+			// to its final set and let the diffing SetLabels path write only
+			// what differs.
+			target := labelPrefixPatchTarget(*spec.SetLabels, spec)
+			spec.SetLabels = &target
+			spec.AddLabels = nil
+			spec.RemoveLabels = nil
+		} else {
+			// Without one the patch stays an Add/Remove edit, as on the
+			// direct route: the prefixes resolve, against this transaction's
+			// labels, into the exact labels they drop, and the Add and Remove
+			// paths below write only rows that change. Clearing and re-adding
+			// the dimension's one existing value is then a true no-op that
+			// writes no row, event or coordination cell.
+			remove, changed, err := u.labelPrefixRemovals(ctx, id, spec, useWisp)
+			if err != nil {
+				return nil, err
+			}
+			spec.RemoveLabels = remove
+			// The removals came from the set just read, so an overlapping
+			// set-reading edit of this issue must conflict at commit and
+			// replay against the set this one commits (GH#5657). A
+			// replacement goes through SetLabels below, which touches the
+			// cell itself.
+			if changed && hasNonEmptyLabelPrefix(spec.RemoveLabelPrefixes) {
+				if err := u.labelRepo.TouchCoordination(ctx, id, LabelOpts{UseWispsTable: useWisp}); err != nil {
+					return nil, fmt.Errorf("ApplyUpdate: %w", err)
+				}
 			}
 		}
 	}
@@ -1047,7 +1215,7 @@ func (u *issueUseCaseImpl) create(ctx context.Context, params CreateIssueParams,
 		}
 		issue.ID = childID
 	case issue.ID == "":
-		minted, err := u.mintTopLevelID(ctx, issue, actor, useWisp)
+		minted, err := u.mintTopLevelID(ctx, issue, actor, useWisp, params.ClaimedIDs)
 		if err != nil {
 			return CreateIssueResult{}, fmt.Errorf("create: mint top-level ID: %w", err)
 		}
@@ -1717,8 +1885,10 @@ func (u *issueUseCaseImpl) resolveTopLevelPrefix(ctx context.Context, issue *typ
 // ExplicitID and no ParentID. Honors counter mode for non-wisps (config key
 // issue_id_mode=counter); otherwise uses adaptive hash-mode IDs that mirror
 // issueops.GenerateIssueIDInTable. Reads issue.CreatedAt (caller must have
-// stabilized it before this call so retries hash the same value).
-func (u *issueUseCaseImpl) mintTopLevelID(ctx context.Context, issue *types.Issue, actor string, useWisp bool) (string, error) {
+// stabilized it before this call so retries hash the same value). Both modes
+// pass over the ids claimed names (CreateIssueParams.ClaimedIDs) and every id
+// Taken reports: a live row of either plane or a tombstone (GH#8456).
+func (u *issueUseCaseImpl) mintTopLevelID(ctx context.Context, issue *types.Issue, actor string, useWisp bool, claimed map[string]bool) (string, error) {
 	prefix, err := u.resolveTopLevelPrefix(ctx, issue, useWisp)
 	if err != nil {
 		return "", err
@@ -1733,7 +1903,7 @@ func (u *issueUseCaseImpl) mintTopLevelID(ctx context.Context, issue *types.Issu
 			return "", fmt.Errorf("read issue_id_mode: %w", err)
 		}
 		if mode == "counter" {
-			return u.nextUnretiredCounterID(ctx, prefix)
+			return u.nextFreeCounterID(ctx, prefix, claimed)
 		}
 	}
 
@@ -1755,7 +1925,10 @@ func (u *issueUseCaseImpl) mintTopLevelID(ctx context.Context, issue *types.Issu
 	for length := baseLength; length <= cfg.MaxLength; length++ {
 		for nonce := 0; nonce < 10; nonce++ {
 			candidate := idgen.GenerateHashID(prefix, issue.Title, issue.Description, actor, issue.CreatedAt, length, nonce)
-			taken, err := u.issueRepo.Taken(ctx, candidate, tableOpts)
+			if claimed[candidate] {
+				continue
+			}
+			taken, err := u.issueRepo.Taken(ctx, candidate)
 			if err != nil {
 				return "", err
 			}
@@ -1767,31 +1940,56 @@ func (u *issueUseCaseImpl) mintTopLevelID(ctx context.Context, issue *types.Issu
 	return "", fmt.Errorf("failed to generate unique ID for prefix %q after lengths %d..%d with 10 nonces each", prefix, baseLength, cfg.MaxLength)
 }
 
-// maxRetiredCounterSkips bounds how many retired counter values one
-// counter-mode mint walks past (issueops.GenerateIssueIDInTable's bound).
-const maxRetiredCounterSkips = 1000
+// maxCounterSkips bounds how many held counter values one counter-mode mint
+// walks past one probe at a time before it skips the rest of the held run in
+// one read, and again after (issueops.GenerateIssueIDInTable's bound).
+const maxCounterSkips = 1000
 
-// nextUnretiredCounterID is the counter-mode mint skipping values a retaining
-// sweep retired, so a fresh create is never handed an id it would be refused.
-// The counter only advances, so a skipped value is never offered again.
-func (u *issueUseCaseImpl) nextUnretiredCounterID(ctx context.Context, prefix string) (string, error) {
-	for skips := 0; ; skips++ {
+// nextFreeCounterID is the counter-mode mint skipping values a live row of
+// either plane holds, a retaining sweep retired, or the caller's batch
+// claimed, so a fresh create is never handed an id it would overwrite or be
+// refused. The counter only advances on its own mints, so an explicit id, an
+// import or a wisp can sit ahead of it; a skipped value is never offered again.
+//
+// A held run longer than one walk (a bulk import ahead of an existing counter)
+// is skipped in one read, AdvanceCounterPastHeld, rather than failing every
+// auto create for good: a failed create rolls its bumps back with it, so the
+// next one would walk the same run (issueops.nextFreeCounterIDTx).
+func (u *issueUseCaseImpl) nextFreeCounterID(ctx context.Context, prefix string, claimed map[string]bool) (string, error) {
+	if id, err := u.walkCounter(ctx, prefix, claimed); id != "" || err != nil {
+		return id, err
+	}
+	if err := u.issueRepo.AdvanceCounterPastHeld(ctx, prefix, claimed); err != nil {
+		return "", err
+	}
+	if id, err := u.walkCounter(ctx, prefix, claimed); id != "" || err != nil {
+		return id, err
+	}
+	return "", fmt.Errorf("issue counter for prefix %q walked past %d taken or claimed ids without finding a free one", prefix, maxCounterSkips)
+}
+
+// walkCounter bumps prefix's counter at most maxCounterSkips+1 times and
+// returns the first value claimed does not name and Taken reports free, or ""
+// when every value it reached was held.
+func (u *issueUseCaseImpl) walkCounter(ctx context.Context, prefix string, claimed map[string]bool) (string, error) {
+	for range maxCounterSkips + 1 {
 		n, err := u.issueRepo.NextCounterID(ctx, prefix)
 		if err != nil {
 			return "", err
 		}
 		candidate := fmt.Sprintf("%s-%d", prefix, n)
-		retired, err := u.issueRepo.Retired(ctx, candidate)
+		if claimed[candidate] {
+			continue
+		}
+		taken, err := u.issueRepo.Taken(ctx, candidate)
 		if err != nil {
 			return "", err
 		}
-		if !retired {
+		if !taken {
 			return candidate, nil
 		}
-		if skips >= maxRetiredCounterSkips {
-			return "", fmt.Errorf("issue counter for prefix %q walked past %d retired ids without finding a free one", prefix, maxRetiredCounterSkips)
-		}
 	}
+	return "", nil
 }
 
 func (u *issueUseCaseImpl) CloseIssue(ctx context.Context, id string, params CloseIssueParams, actor string) (CloseIssueResult, error) {
@@ -1881,11 +2079,11 @@ func (u *issueUseCaseImpl) reopen(ctx context.Context, id string, params ReopenI
 }
 
 func (u *issueUseCaseImpl) ClaimIssueIfOpen(ctx context.Context, id, actor string) (ClaimResult, error) {
-	return u.claim(ctx, id, actor, false)
+	return u.claim(ctx, id, actor, false, false)
 }
 
 func (u *issueUseCaseImpl) ClaimWispIfOpen(ctx context.Context, id, actor string) (ClaimResult, error) {
-	return u.claim(ctx, id, actor, true)
+	return u.claim(ctx, id, actor, true, false)
 }
 
 func (u *issueUseCaseImpl) CountOpenChildren(ctx context.Context, id string) (int, error) {

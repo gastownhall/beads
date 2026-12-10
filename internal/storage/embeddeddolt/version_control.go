@@ -24,20 +24,13 @@ func (s *EmbeddedDoltStore) withDBConn(ctx context.Context, fn func(db versionco
 		return errClosed
 	}
 
-	var db *sql.DB
-	var cleanup func() error
-	db, cleanup, err = OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
-		return
-	}
-	defer func() {
-		err = errors.Join(err, cleanup())
-		// Best-effort cleanup of orphaned tmp_pack_* files left by git
-		// fetch in the Dolt git-remote-cache. Rate-limited internally.
-		s.cleanGitRemoteCacheGarbage()
-	}()
-
-	return fn(db)
+	err, cleanupErr := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		return true, fn(db)
+	})
+	// Best-effort cleanup of orphaned tmp_pack_* files left by git
+	// fetch in the Dolt git-remote-cache. Rate-limited internally.
+	s.cleanGitRemoteCacheGarbage()
+	return errors.Join(err, cleanupErr)
 }
 
 // withPinnedDBConn is withDBConn pinned to a single *sql.Conn, for operation
@@ -46,35 +39,29 @@ func (s *EmbeddedDoltStore) withDBConn(ctx context.Context, fn func(db versionco
 // the subsequent DOLT_MERGE and settle statements to see them (bd-6dnrw.40).
 // A *sql.DB may rotate connections between statements; a pinned conn cannot.
 //
-// The pinned conn inherits the database/branch session setup OpenSQL applied:
-// the pool holds exactly the one connection OpenSQL configured (sequential
-// Ping/USE/SET on a fresh pool), and db.Conn returns it — the same invariant
-// ApplySchemaMigrations relies on.
+// The pinned conn is a fresh driver session on the store's reused engine
+// (dolthub/driver never reuses a session), opened on the database the
+// connector's DSN names, so session state a callback sets (the pull path's
+// merge flags, for one) ends with the callback.
 func (s *EmbeddedDoltStore) withPinnedDBConn(ctx context.Context, fn func(db versioncontrolops.DBConn) error) (err error) {
 	if s.closed.Load() {
 		return errClosed
 	}
 
-	var db *sql.DB
-	var cleanup func() error
-	db, cleanup, err = OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
-		return
-	}
-	defer func() {
-		err = errors.Join(err, cleanup())
-		// Best-effort cleanup of orphaned tmp_pack_* files left by git
-		// fetch in the Dolt git-remote-cache. Rate-limited internally.
-		s.cleanGitRemoteCacheGarbage()
-	}()
-
-	conn, connErr := db.Conn(ctx)
-	if connErr != nil {
-		return fmt.Errorf("embeddeddolt: pin connection: %w", connErr)
-	}
-	defer conn.Close()
-
-	return fn(conn)
+	err, cleanupErr := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		conn, connErr := db.Conn(ctx)
+		if connErr != nil {
+			return true, fmt.Errorf("embeddeddolt: pin connection: %w", connErr)
+		}
+		// Closed before withEngine releases the slot, so an idle engine
+		// never holds a checked-out connection.
+		defer conn.Close()
+		return true, fn(conn)
+	})
+	// Best-effort cleanup of orphaned tmp_pack_* files left by git
+	// fetch in the Dolt git-remote-cache. Rate-limited internally.
+	s.cleanGitRemoteCacheGarbage()
+	return errors.Join(err, cleanupErr)
 }
 
 // withMutatingDBConn is withDBConn for operations that mutate the database
@@ -294,6 +281,22 @@ func (s *EmbeddedDoltStore) CommitExists(ctx context.Context, commitHash string)
 	return exists, err
 }
 
+var _ storage.StateHasher = (*EmbeddedDoltStore)(nil)
+
+// GetStateHash returns the hash of the working root. Implements
+// storage.StateHasher: under batch or off auto-commit an embedded write stays
+// in the working set and HEAD does not move, so auto-export's change detection
+// needs this hash to see it (GH#6955).
+func (s *EmbeddedDoltStore) GetStateHash(ctx context.Context) (string, error) {
+	var hash string
+	err := s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+		var readErr error
+		hash, readErr = versioncontrolops.StateHash(ctx, db)
+		return readErr
+	})
+	return hash, err
+}
+
 var _ storage.HeadHasher = (*EmbeddedDoltStore)(nil)
 
 // GetHeadHashes returns the HEAD commit hash and the hash of its root value.
@@ -419,19 +422,27 @@ func (s *EmbeddedDoltStore) RecomputeBlockedAfterMerge(ctx context.Context, from
 // pass and returns the number of rows it corrected. This is the embedded path
 // of the mode-independent repair (bd-6dnrw.37); see DoltStore.RecomputeAllBlocked.
 func (s *EmbeddedDoltStore) RecomputeAllBlocked(ctx context.Context) (int, error) {
-	var changed int64
+	counts, err := s.RecomputeAllBlockedCounts(ctx)
+	return counts.Corrected, err
+}
+
+// RecomputeAllBlockedCounts is RecomputeAllBlocked with the count of rows the
+// repair left as found beside the count it corrected; see
+// DoltStore.RecomputeAllBlockedCounts.
+func (s *EmbeddedDoltStore) RecomputeAllBlockedCounts(ctx context.Context) (storage.BlockedRecomputeCounts, error) {
+	var counts storage.BlockedRecomputeCounts
 	if err := s.withConn(ctx, true, func(tx *sql.Tx) error {
 		// One shared body across every mode: refuse to derive and commit
 		// is_blocked from a dirty graph (see DoltStore.RecomputeAllBlocked),
 		// checked inside the recompute tx so it sees the same working set the
 		// recompute will read (bd-6dnrw.37).
 		var e error
-		changed, e = versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
+		counts, e = versioncontrolops.GuardedRecomputeAllBlockedInTx(ctx, tx)
 		return e
 	}); err != nil {
-		return 0, err
+		return storage.BlockedRecomputeCounts{}, err
 	}
-	if changed > 0 {
+	if counts.Corrected > 0 {
 		// Stage only issues (wisps are dolt_ignore'd), matching the post-pull
 		// recompute, so an unrelated dirty working set is not swept in.
 		if err := s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
@@ -439,10 +450,10 @@ func (s *EmbeddedDoltStore) RecomputeAllBlocked(ctx context.Context) (int, error
 				versioncontrolops.BlockedRecomputeStagedTables(),
 				versioncontrolops.BlockedRecomputeCommitMsg, commitAuthor)
 		}); err != nil {
-			return int(changed), err
+			return counts, err
 		}
 	}
-	return int(changed), nil
+	return counts, nil
 }
 
 func (s *EmbeddedDoltStore) GetConflicts(ctx context.Context) ([]storage.Conflict, error) {
@@ -808,18 +819,12 @@ func (s *EmbeddedDoltStore) BackupDatabase(ctx context.Context, dir string) erro
 }
 
 // RestoreDatabase restores the database from a Dolt backup at dir.
-// The dir must exist locally and contain a valid Dolt backup.
-// When force is true, an existing database is overwritten.
+// The dir must exist locally and contain a Dolt backup at a path Dolt reads
+// literally; anything else is refused before the engine opens
+// (versioncontrolops.RestoreSourceURL). When force is true, an existing
+// database is overwritten.
 func (s *EmbeddedDoltStore) RestoreDatabase(ctx context.Context, dir string, force bool) error {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return fmt.Errorf("backup source does not exist: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("backup source is not a directory: %s", dir)
-	}
-
-	backupURL, err := versioncontrolops.DirToFileURL(dir)
+	backupURL, err := versioncontrolops.RestoreSourceURL(dir)
 	if err != nil {
 		return err
 	}

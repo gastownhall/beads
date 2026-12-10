@@ -531,6 +531,9 @@ func (a httpBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issueop
 	if err := validateAnchors(req.IDs); err != nil {
 		return issueops.BlockingResult{}, err
 	}
+	if req.IsBlockedColumn && !req.IncludeIsBlocked {
+		return issueops.BlockingResult{}, fmt.Errorf("%w: IsBlockedColumn qualifies IncludeIsBlocked, which is not set", issueops.ErrValidation)
+	}
 	ids := distinct(req.IDs)
 	if len(ids) == 0 {
 		return issueops.BlockingResult{Items: []issueops.IssueBlocking{}}, nil
@@ -552,6 +555,19 @@ func (a httpBlockingAnnotator) AnnotateBlocking(ctx context.Context, req issueop
 			return issueops.BlockingResult{}, a.store.unsupportedCapability("BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlocked)
 		}
 		q.Set("is_blocked", "true")
+	}
+	if req.IsBlockedColumn {
+		// Refused before the dial for the reason is_blocked is: an older
+		// server answers unknown_parameter, and a read without the member
+		// would hand back the policy flag as though it were the column.
+		served, err := a.store.servesCapability(ctx, wire.CapBlockingIsBlockedColumn)
+		if err != nil {
+			return issueops.BlockingResult{}, err
+		}
+		if !served {
+			return issueops.BlockingResult{}, a.store.unsupportedCapability("BlockingAnnotator.AnnotateBlocking", wire.CapBlockingIsBlockedColumn)
+		}
+		q.Set("is_blocked_column", "true")
 	}
 
 	var body apigen.BlockingAnnotations

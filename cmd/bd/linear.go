@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/endpointtrust"
 	"github.com/steveyegge/beads/internal/linear"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
@@ -65,6 +66,10 @@ Data Mapping (optional, sensible defaults provided):
     bd config set linear.state_map.completed closed
     bd config set linear.state_map.canceled closed
     bd config set linear.state_map.my_custom_state in_progress  # Custom state names
+
+  Push target, for a status that several Linear states map to (exact state name):
+    bd config set linear.outbound_state_map.open Todo
+    bd config set linear.outbound_state_map.closed Done
 
   Label to issue type mapping:
     bd config set linear.label_type_map.bug bug
@@ -762,21 +767,23 @@ func buildLinearPushHooksForStore(ctx context.Context, st tracker.Store, lt *lin
 		}
 		return labelCache
 	}
+	pushFieldsEqual := func(local *types.Issue, remote *tracker.TrackerIssue) bool {
+		remoteIssue, ok := remote.Raw.(*linear.Issue)
+		if ok && remoteIssue != nil {
+			return linear.PushFieldsEqual(local, remoteIssue, config, loadPushLabelCache())
+		}
+		remoteConv := lt.FieldMapper().IssueToBeads(remote)
+		if remoteConv == nil || remoteConv.Issue == nil {
+			return false
+		}
+		return linear.PushFieldsEqualToBeads(local, remoteConv.Issue)
+	}
 	return &tracker.PushHooks{
 		FormatDescription: func(issue *types.Issue) string {
 			return linear.BuildLinearDescription(issue)
 		},
-		ContentEqual: func(local *types.Issue, remote *tracker.TrackerIssue) bool {
-			remoteIssue, ok := remote.Raw.(*linear.Issue)
-			if ok && remoteIssue != nil {
-				return linear.PushFieldsEqual(local, remoteIssue, config, loadPushLabelCache())
-			}
-			remoteConv := lt.FieldMapper().IssueToBeads(remote)
-			if remoteConv == nil || remoteConv.Issue == nil {
-				return false
-			}
-			return linear.PushFieldsEqualToBeads(local, remoteConv.Issue)
-		},
+		ContentEqual:    pushFieldsEqual,
+		PushFieldsEqual: pushFieldsEqual,
 		BuildStateCache: func(ctx context.Context) (interface{}, error) {
 			return linear.BuildStateCacheFromTracker(ctx, lt)
 		},
@@ -1146,6 +1153,14 @@ func getLinearTeamIDsForStore(ctx context.Context, st tracker.Store, cliTeams []
 //  3. linear.oauth_client_id + linear.oauth_client_secret in config
 //  4. linear.api_key in config
 func getLinearClient(ctx context.Context) (*linear.Client, error) {
+	var endpoint string
+	if store != nil {
+		endpoint, _ = store.GetConfig(ctx, "linear.api_endpoint")
+	}
+	if err := endpointtrust.Check(endpointtrust.WorkspaceKey(), "linear", endpoint, endpointtrust.PrivateMatch("linear.api_endpoint", "LINEAR_API_ENDPOINT", endpoint)); err != nil {
+		return nil, err
+	}
+
 	teamIDs := getLinearTeamIDs(ctx, nil)
 	if len(teamIDs) == 0 {
 		return nil, fmt.Errorf("Linear team ID not configured")
@@ -1157,7 +1172,7 @@ func getLinearClient(ctx context.Context) (*linear.Client, error) {
 	}
 
 	if store != nil {
-		if endpoint, _ := store.GetConfig(ctx, "linear.api_endpoint"); endpoint != "" {
+		if endpoint != "" {
 			client = client.WithEndpoint(endpoint)
 		}
 		if projectID, _ := store.GetConfig(ctx, "linear.project_id"); projectID != "" {
@@ -1207,6 +1222,14 @@ func buildLinearClient(ctx context.Context, teamID string) (*linear.Client, erro
 }
 
 func buildLinearClientAPIOnly(ctx context.Context, teamID string, st tracker.Store) (*linear.Client, error) {
+	var endpoint string
+	if st != nil {
+		endpoint, _ = st.GetConfig(ctx, "linear.api_endpoint")
+	}
+	if err := endpointtrust.Check(endpointtrust.WorkspaceKey(), "linear", endpoint, endpointtrust.PrivateMatch("linear.api_endpoint", "LINEAR_API_ENDPOINT", endpoint)); err != nil {
+		return nil, err
+	}
+
 	oauthClientID := os.Getenv("LINEAR_OAUTH_CLIENT_ID")
 	oauthClientSecret := os.Getenv("LINEAR_OAUTH_CLIENT_SECRET")
 	if oauthClientID == "" {
@@ -1233,7 +1256,7 @@ func buildLinearClientAPIOnly(ctx context.Context, teamID string, st tracker.Sto
 		client = linear.NewClient(apiKey, teamID)
 	}
 	if st != nil {
-		if endpoint, _ := st.GetConfig(ctx, "linear.api_endpoint"); endpoint != "" {
+		if endpoint != "" {
 			client = client.WithEndpoint(endpoint)
 		}
 	}
