@@ -1305,6 +1305,55 @@ func RunIDRetentionAProtectedLabelHoldsBackEverySweep(t *testing.T, ctx context.
 	assertHeld("ephemeral sweep after the setting is unset", sweeperSweep(t, ctx, fixture.Sweep, publicops.SweepRequest{Tier: publicops.SweepEphemeral, IDPattern: ephemeral.ID}), 1, 0, 0)
 }
 
+// RunIDRetentionAProtectedLabelReadErrorFailsTheSweep pins that
+// labels.protected is a REQUIRED read on every sweep: a sweep that cannot read
+// the workspace's config fails and deletes and retires nothing, rather than
+// treating "unreadable" as "nothing protected". The sweeps are retaining
+// (RetainIDs), which skip the types.retained read, so only the
+// labels.protected read can fail them; dry run and real sweep both fail. The
+// read is broken by renaming the config table for the length of the sweeps,
+// through the fixture's raw door; a fixture without one skips, by name.
+func RunIDRetentionAProtectedLabelReadErrorFailsTheSweep(t *testing.T, ctx context.Context, fixture IDRetentionFixture) {
+	t.Helper()
+	if fixture.Sweep.Exec == nil {
+		t.Skip("fixture has no raw Exec door; the config read cannot be broken here")
+	}
+	id := idRetentionSeedClosed(t, ctx, fixture, "protlabelread", false)
+	const hidden = "config_hidden_by_id_retention_contract"
+	if err := fixture.Sweep.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE config RENAME TO " + hidden}}); err != nil {
+		t.Fatalf("hiding the config table: %v", err)
+	}
+	restored := false
+	restore := func() {
+		if err := fixture.Sweep.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE " + hidden + " RENAME TO config"}}); err != nil {
+			t.Fatalf("restoring the config table: %v", err)
+		}
+		restored = true
+	}
+	defer func() {
+		if !restored {
+			restore()
+		}
+	}()
+
+	retaining := publicops.SweepRequest{Tier: publicops.SweepDurable, IDPattern: id, RetainIDs: true}
+	var errs []error
+	for _, request := range []publicops.SweepRequest{sweeperAsDryRun(retaining), retaining} {
+		_, err := fixture.Sweep.Sweeper.Sweep(ctx, request)
+		errs = append(errs, err)
+	}
+	restore()
+	for i, name := range []string{"retaining dry run", "retaining sweep"} {
+		if errs[i] == nil {
+			t.Errorf("%s with an unreadable config = nil error, want the sweep to fail", name)
+			continue
+		}
+		t.Logf("%s with an unreadable config: %v", name, errs[i])
+	}
+	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 1, id)
+	idRetentionAssertTombstones(t, ctx, fixture, id, 0, 0)
+}
+
 // idRetentionRaceDoor runs idRetentionRaceRounds rounds of one door against
 // the retaining sweep. Each round seeds its own closed row, starts the create
 // and the sweep together, and delays one of them by a stagger that walks

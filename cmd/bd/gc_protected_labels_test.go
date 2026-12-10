@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -146,17 +147,19 @@ func TestGCDecayHoldsBackProtectedLabels(t *testing.T) {
 	}
 }
 
-// TestProtectedLabelsUnsetLeavesEveryCommandDoorUnchanged is AC-7 at the
-// command doors: with labels.protected unset, wisp gc (abandoned, --closed,
-// --all) and `bd gc` decay, on the direct and the proxied-server route, delete
-// the gt:merge-request row with the unlabelled one, as on main, and neither the
-// --json result nor the text output mentions a protected label.
-func TestProtectedLabelsUnsetLeavesEveryCommandDoorUnchanged(t *testing.T) {
-	type door struct {
-		name string
-		rows func() (mr, plain *types.Issue)
-		run  func(t *testing.T, s *wispGCStubStore, asJSON bool) error
-	}
+// protectedLabelDoor is one command door labels.protected guards, run over a
+// wispGCStubStore holding a gt:merge-request row and an unlabelled one that
+// the door would otherwise delete.
+type protectedLabelDoor struct {
+	name string
+	rows func() (mr, plain *types.Issue)
+	run  func(t *testing.T, s *wispGCStubStore, asJSON bool) error
+}
+
+// protectedLabelCommandDoors is every command door: wisp gc (abandoned,
+// --closed, --all) and `bd gc` decay, each with --force, on the direct and
+// the proxied-server route.
+func protectedLabelCommandDoors() []protectedLabelDoor {
 	staleWisps := func(status types.Status) func() (*types.Issue, *types.Issue) {
 		return func() (*types.Issue, *types.Issue) {
 			idle := time.Now().UTC().Add(-2 * time.Hour)
@@ -184,40 +187,76 @@ func TestProtectedLabelsUnsetLeavesEveryCommandDoorUnchanged(t *testing.T) {
 			return gcCmd.RunE(gcCmd, nil)
 		}
 	}
-	var doors []door
+	var doors []protectedLabelDoor
 	for _, route := range []string{"direct", "proxied"} {
 		doors = append(doors,
-			door{"wisp-gc/" + route + "/abandoned", staleWisps(types.StatusOpen), wispGC(route)},
-			door{"wisp-gc/" + route + "/closed", staleWisps(types.StatusClosed), wispGC(route, "--closed")},
-			door{"wisp-gc/" + route + "/all", staleWisps(types.StatusClosed), wispGC(route, "--all")},
-			door{"gc-decay/" + route, gcDecayRows, gcDecay(route)},
+			protectedLabelDoor{"wisp-gc/" + route + "/abandoned", staleWisps(types.StatusOpen), wispGC(route)},
+			protectedLabelDoor{"wisp-gc/" + route + "/closed", staleWisps(types.StatusClosed), wispGC(route, "--closed")},
+			protectedLabelDoor{"wisp-gc/" + route + "/all", staleWisps(types.StatusClosed), wispGC(route, "--all")},
+			protectedLabelDoor{"gc-decay/" + route, gcDecayRows, gcDecay(route)},
 		)
 	}
-	for _, d := range doors {
-		for _, asJSON := range []bool{true, false} {
-			name := d.name + "/text"
-			if asJSON {
-				name = d.name + "/json"
-			}
-			t.Run(name, func(t *testing.T) {
-				mr, plain := d.rows()
-				s := newWispGCStubStore(mr, plain)
-				stdout, stderr, err := captureWispGC(t, func() error { return d.run(t, s, asJSON) })
-				if err != nil {
-					t.Fatalf("%s: %v\nstdout:\n%s\nstderr:\n%s", d.name, err, stdout, stderr)
-				}
-				if got, want := deletedIDs(s.deleter), []string{mr.ID, plain.ID}; !slices.Equal(got, want) {
-					t.Errorf("deleted %v, want %v: an unset setting protects nothing", got, want)
-				}
-				if strings.Contains(stdout+stderr, "protected label") {
-					t.Errorf("output mentions a protected label with the setting unset:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
-				}
-				if asJSON {
-					if obj := decodeSingleJSONObject(t, stdout); obj["protected_label_skipped"] != nil {
-						t.Errorf("--json carries protected_label_skipped with the setting unset: %v", obj)
-					}
-				}
-			})
+	return doors
+}
+
+// forEachOutputMode runs fn as a subtest of door in --json and in text mode.
+func forEachOutputMode(t *testing.T, door protectedLabelDoor, fn func(t *testing.T, asJSON bool)) {
+	for _, asJSON := range []bool{true, false} {
+		name := door.name + "/text"
+		if asJSON {
+			name = door.name + "/json"
 		}
+		t.Run(name, func(t *testing.T) { fn(t, asJSON) })
+	}
+}
+
+// TestProtectedLabelsUnsetLeavesEveryCommandDoorUnchanged is AC-7 at the
+// command doors: with labels.protected unset, wisp gc (abandoned, --closed,
+// --all) and `bd gc` decay, on the direct and the proxied-server route, delete
+// the gt:merge-request row with the unlabelled one, as on main, and neither the
+// --json result nor the text output mentions a protected label.
+func TestProtectedLabelsUnsetLeavesEveryCommandDoorUnchanged(t *testing.T) {
+	for _, d := range protectedLabelCommandDoors() {
+		forEachOutputMode(t, d, func(t *testing.T, asJSON bool) {
+			mr, plain := d.rows()
+			s := newWispGCStubStore(mr, plain)
+			stdout, stderr, err := captureWispGC(t, func() error { return d.run(t, s, asJSON) })
+			if err != nil {
+				t.Fatalf("%s: %v\nstdout:\n%s\nstderr:\n%s", d.name, err, stdout, stderr)
+			}
+			if got, want := deletedIDs(s.deleter), []string{mr.ID, plain.ID}; !slices.Equal(got, want) {
+				t.Errorf("deleted %v, want %v: an unset setting protects nothing", got, want)
+			}
+			if strings.Contains(stdout+stderr, "protected label") {
+				t.Errorf("output mentions a protected label with the setting unset:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+			}
+			if asJSON {
+				if obj := decodeSingleJSONObject(t, stdout); obj["protected_label_skipped"] != nil {
+					t.Errorf("--json carries protected_label_skipped with the setting unset: %v", obj)
+				}
+			}
+		})
+	}
+}
+
+// TestProtectedLabelsReadErrorFailsEveryCommandDoor is AC-8 at the command
+// doors: when labels.protected cannot be read, every door fails and sends no
+// delete, not even a dry run, rather than reading the failure as "nothing
+// protected".
+func TestProtectedLabelsReadErrorFailsEveryCommandDoor(t *testing.T) {
+	for _, d := range protectedLabelCommandDoors() {
+		forEachOutputMode(t, d, func(t *testing.T, asJSON bool) {
+			mr, plain := d.rows()
+			s := newWispGCStubStore(mr, plain)
+			s.config[issueops.SettingKeyLabelsProtected] = mrLabel
+			s.configErr = errors.New("config table unreadable")
+			stdout, stderr, err := captureWispGC(t, func() error { return d.run(t, s, asJSON) })
+			if err == nil {
+				t.Fatalf("%s with an unreadable labels.protected = nil error, want the run to fail\nstdout:\n%s\nstderr:\n%s", d.name, stdout, stderr)
+			}
+			if len(s.deleter.requests) != 0 || len(s.deleter.deleted) != 0 {
+				t.Errorf("%s sent deletes %+v (deleted %v) after a failed read, want none", d.name, s.deleter.requests, s.deleter.deleted)
+			}
+		})
 	}
 }
