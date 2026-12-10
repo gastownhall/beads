@@ -320,6 +320,17 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		if status, _ := alice.row(t, bd, id); status != "in_progress" {
 			t.Errorf("after the refused close %s is %s, want in_progress", id, status)
 		}
+		// The --json failure reason is the same served refusal, holder named.
+		stdout, stderr, err = bob.run(t, bd, "close", id, "--reason", "not mine", "--json")
+		if err == nil {
+			t.Fatalf("a non-holder's --json close succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+			t.Errorf("the --json failure reason does not name the holder %q:\n%s", aliceSubject, stderr)
+		}
+		if strings.Contains(stderr, "actor is") {
+			t.Errorf("the --json failure reason names an actor the server did not compare:\n%s", stderr)
+		}
 
 		alice.mustRun(t, bd, "close", id, "--reason", "done")
 		if status, _ := alice.row(t, bd, id); status != "closed" {
