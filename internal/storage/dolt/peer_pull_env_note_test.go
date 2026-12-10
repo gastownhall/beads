@@ -12,17 +12,17 @@ import (
 )
 
 // TestPeerPullFailureNamesServerEnvironment pins bd-f68dud (GH#5953) for a
-// federation pull: a server-mode pull from a cloud peer whose transfer fails,
-// leaving no conflicts behind, returns one DOLT_PULL note naming the peer
-// scheme's variables bd holds. A failed pull whose conflicts PullFrom returns
-// as data keeps that contract: conflicts and no error.
+// federation pull: a server-mode pull from a cloud peer whose fetch (the
+// transfer) fails, leaving no conflicts behind, returns one DOLT_FETCH note
+// naming the peer scheme's variables bd holds. A failed pull whose conflicts
+// PullFrom returns as data keeps that contract: conflicts and no error.
 func TestPeerPullFailureNamesServerEnvironment(t *testing.T) {
 	const s3URL = "s3://bucket/beads"
 	setup := func(t *testing.T) (*DoltStore, sqlmock.Sqlmock) {
 		t.Helper()
 		clearPredicateEnv(t)
 		clearCloudAuthEnv(t)
-		refusingDoltOnPath(t, "peer", s3URL, "pull")
+		refusingDoltOnPath(t, "peer", s3URL, "fetch")
 		t.Setenv("AWS_ACCESS_KEY_ID", "sentinel-key")
 		return envNoteStore(t, "peer", s3URL, envNoteOpts{cli: true, peerUser: "peer-user", readOnly: true})
 	}
@@ -36,10 +36,10 @@ func TestPeerPullFailureNamesServerEnvironment(t *testing.T) {
 		if len(conflicts) != 0 {
 			t.Fatalf("PullFrom conflicts = %v, want none", conflicts)
 		}
-		if err == nil || !strings.Contains(err.Error(), "failed to pull from peer peer: pull from peer peer failed") {
-			t.Fatalf("PullFrom = %v, want the CLI pull failure in its existing context", err)
+		if err == nil || !strings.Contains(err.Error(), "failed to pull from peer peer: fetch from peer peer failed") {
+			t.Fatalf("PullFrom = %v, want the CLI fetch failure in its existing context", err)
 		}
-		checkServerEnvNote(t, err, "DOLT_PULL", "AWS_*", s3URL)
+		checkServerEnvNote(t, err, "DOLT_FETCH", "AWS_*", s3URL)
 	})
 
 	t.Run("conflicts are returned as data", func(t *testing.T) {
@@ -59,14 +59,13 @@ func TestPeerPullFailureNamesServerEnvironment(t *testing.T) {
 }
 
 // TestPeerSQLPullFailureNamesServerEnvironment pins bd-f68dud (GH#5953) for a
-// federation pull on the SQL route: CALL DOLT_PULL failing on a server that
-// took the connection, or the GH#3144 fallback's CALL DOLT_FETCH failing in
-// its place, returns one DOLT_PULL note. The fallback's local DOLT_MERGE and
-// a connection that never reached the server are not transfers, so they keep
-// their error with no note.
+// federation pull on the SQL route, which fetches and then merges the tracking
+// ref (bd-e2q8zs): CALL DOLT_FETCH failing on a server that took the
+// connection returns one DOLT_FETCH note. The pull's local DOLT_MERGE of the
+// fetched ref and a connection that never reached the server are not
+// transfers, so they keep their error with no note.
 func TestPeerSQLPullFailureNamesServerEnvironment(t *testing.T) {
 	const s3URL = "s3://bucket/beads"
-	const noTracking = "You must specify a branch: you did not specify a branch to pull from"
 	refused := "Error 1105 (HY000): " + refusedCallMessage
 
 	for _, tc := range []struct {
@@ -76,17 +75,12 @@ func TestPeerSQLPullFailureNamesServerEnvironment(t *testing.T) {
 		vars        string
 	}{
 		{
-			name:        "pull refused mid-transfer",
-			wantContext: "failed to pull from peer peer: " + refused, vars: "AWS_*",
-		},
-		{
-			name:        "fallback fetch refused",
-			o:           envNoteOpts{replies: map[string]string{"CALL DOLT_PULL": noTracking}},
+			name:        "fetch refused mid-transfer",
 			wantContext: "failed to pull from peer peer: fetch from peer/main: " + refused, vars: "AWS_*",
 		},
 		{
-			name:        "fallback merge fails after the fetch landed",
-			o:           envNoteOpts{replies: map[string]string{"CALL DOLT_PULL": noTracking, "CALL DOLT_FETCH": ""}},
+			name:        "merge fails after the fetch landed",
+			o:           envNoteOpts{replies: map[string]string{"CALL DOLT_FETCH": ""}},
 			wantContext: "failed to pull from peer peer: " + refused,
 		},
 		{
@@ -112,16 +106,18 @@ func TestPeerSQLPullFailureNamesServerEnvironment(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantContext) {
 				t.Fatalf("PullFrom = %v, want it to keep %q", err, tc.wantContext)
 			}
-			checkServerEnvNote(t, err, "DOLT_PULL", tc.vars, s3URL)
+			checkServerEnvNote(t, err, "DOLT_FETCH", tc.vars, s3URL)
 		})
 	}
 }
 
-// TestSettleMergeInTxNamesServerEnvironment pins where the SQL pull's note
-// attaches through the settle machinery (bd-f68dud, GH#5953): a transfer
-// failure settlement surfaces as is carries one note once the pull is
-// annotated, and conflicts the resolver declined stay data for the operator,
-// with no note and the pull's own error still in MergeErr.
+// TestSettleMergeInTxNamesServerEnvironment pins withServerEnvNote over what
+// the settle machinery returns (bd-f68dud, GH#5953): an error settlement
+// surfaces as is keeps a transfer mark it carries and gets one note, and
+// conflicts the resolver declined stay data for the operator, with no note
+// and the error that reached settlement still in MergeErr. A server-mode pull
+// settles only its merge's own error, which carries no mark: its transfer, the
+// fetch, fails before settlement (fetchAndMergeTrackingRefInTx).
 func TestSettleMergeInTxNamesServerEnvironment(t *testing.T) {
 	ctx := context.Background()
 	const s3URL = "s3://bucket/beads"
@@ -148,7 +144,7 @@ func TestSettleMergeInTxNamesServerEnvironment(t *testing.T) {
 		return &DoltStore{serverMode: true, db: db}, mock, tx
 	}
 	settle := func(s *DoltStore, tx *sql.Tx) error {
-		return s.withServerEnvNote(ctx, "DOLT_PULL", "peer", nil, env, s.settleMergeInTx(ctx, tx, remoteTransferFailure(pullFailed)))
+		return s.withServerEnvNote(ctx, "DOLT_FETCH", "peer", nil, env, s.settleMergeInTx(ctx, tx, remoteTransferFailure(pullFailed)))
 	}
 
 	t.Run("plain transfer failure carries one note", func(t *testing.T) {
@@ -163,7 +159,7 @@ func TestSettleMergeInTxNamesServerEnvironment(t *testing.T) {
 		if !errors.Is(err, pullFailed) {
 			t.Fatalf("settle = %v, want it to still identify the pull's own error", err)
 		}
-		checkServerEnvNote(t, err, "DOLT_PULL", "AWS_*", s3URL)
+		checkServerEnvNote(t, err, "DOLT_FETCH", "AWS_*", s3URL)
 	})
 
 	t.Run("operator conflicts stay data with no note", func(t *testing.T) {
@@ -184,7 +180,7 @@ func TestSettleMergeInTxNamesServerEnvironment(t *testing.T) {
 		if !errors.Is(mce.MergeErr, pullFailed) {
 			t.Fatalf("MergeErr = %v, want the pull's own error", mce.MergeErr)
 		}
-		checkServerEnvNote(t, err, "DOLT_PULL", "", s3URL)
+		checkServerEnvNote(t, err, "DOLT_FETCH", "", s3URL)
 	})
 }
 
@@ -209,5 +205,5 @@ func TestFinishPeerPullFailureCarriesNoCredentialNote(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "pull succeeded but is_blocked recompute failed") {
 		t.Fatalf("err = %v, want the recompute failure", err)
 	}
-	checkServerEnvNote(t, err, "DOLT_PULL", "", "")
+	checkServerEnvNote(t, err, "DOLT_FETCH", "", "")
 }

@@ -104,6 +104,7 @@
 34 10 TestProxiedServerContext
 34 10 TestProxiedServerCreate2B
 34 10 TestProxiedServerGateCheckB
+34 10 TestProxiedServerServeDeleteIfRevisionSingleWinner
 34 10 TestProxiedServerServeRefusesAStreamOnADisabledJournal
 34 10 TestProxiedServerTypes
 34 10 TestProxiedServerUpdate2C
@@ -145,6 +146,7 @@
 34 15 TestProxiedServerImport
 34 15 TestProxiedServerMoleculeFrontDoorWriteParity
 34 15 TestProxiedServerReopenConcurrent
+34 15 TestProxiedServerSDKOpenBestAvailable
 34 15 TestProxiedServerSQL
 
 34 16 TestProxiedServerBackupRefusedOnExternalTopology
@@ -162,6 +164,7 @@
 34 17 TestProxiedServerPrime
 34 17 TestProxiedServerSQLDatabaseFlag
 34 17 TestProxiedServerServeModeGate
+34 17 TestProxiedServerTemplateGuardAcrossWriteVerbs
 
 34 18 TestProxiedServerClose3
 34 18 TestProxiedServerCount
@@ -180,6 +183,7 @@
 34 20 TestProxiedServerLint
 34 20 TestProxiedServerPriority
 34 20 TestProxiedServerShow2B
+34 20 TestProxiedServerShowHead
 34 20 TestProxiedServerWispGC
 34 20 TestServerModeSharedServeGlobalReportsTheServedDatabase
 
@@ -271,9 +275,13 @@
 34 31 TestProxiedServerIfRevisionGuardClose
 34 31 TestProxiedServerMolBond
 
+34 32 TestProxiedServerAssigneeHiddenEmptyClears
+34 32 TestProxiedServerClaimPathsJournalSidecar
 34 32 TestProxiedServerCleanDatabasesPurgeDropped
 34 32 TestProxiedServerConfigConcurrent
+34 32 TestProxiedServerDatabaseFlagForeignProjectIdentity
 34 32 TestProxiedServerDepB
+34 32 TestProxiedServerDoltDropDatabase
 34 32 TestProxiedServerServeStreamsTheJournalItIsWriting
 34 32 TestProxiedServerServeUpdateClaim
 34 32 TestProxiedServerStorageClass

@@ -194,15 +194,16 @@ dolt config --global --add user.email "you@example.com"
 ### Auth works in the shell but sync fails in server mode
 
 In server mode a push, pull or fetch runs *inside the Dolt SQL server's
-process*, whichever route bd takes: `CALL DOLT_PUSH/PULL/FETCH` runs there
-directly, and the `dolt` CLI that bd runs instead for some remotes runs only
-in a database directory that server serves, so it hands the transfer to the
-server too. The server reads the remote's credentials (`GOOGLE_*`/`GCS_*` for
-`gs://`, `AWS_*` for `s3://`/`aws://`, `AZURE_STORAGE_*` for `az://`, `OCI_*`
-for `oci://`, `DOLT_REMOTE_PASSWORD` for DoltHub and Hosted Dolt) from the
-environment it started with, not from bd's. Credentials exported in your shell
-after the server started never reach it. A failed transfer says so: the error
-names the variables bd holds that the server reads from its own environment.
+process*, whichever route bd takes: `CALL DOLT_PUSH/FETCH` runs there directly
+(a pull fetches, then merges locally), and the `dolt` CLI that bd runs instead
+for some remotes runs only in a database directory that server serves, so it
+hands the transfer to the server too. The server reads the remote's
+credentials (`GOOGLE_*`/`GCS_*` for `gs://`, `AWS_*` for `s3://`/`aws://`,
+`AZURE_STORAGE_*` for `az://`, `OCI_*` for `oci://`, `DOLT_REMOTE_PASSWORD`
+for DoltHub and Hosted Dolt) from the environment it started with, not from
+bd's. Credentials exported in your shell after the server started never reach
+it. A failed transfer says so: the error names the variables bd holds that the
+server reads from its own environment.
 
 Give the credentials to whatever starts the server, then restart it. For a
 bd-managed server, run `bd dolt stop`, then `bd dolt start` from the shell

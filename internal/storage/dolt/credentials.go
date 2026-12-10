@@ -835,7 +835,7 @@ func envPrefixesForRemoteURL(url string) []string {
 // routing to the CLI subprocess.
 //
 // The CLI route does not refresh the server's credentials (GH#6): CALL
-// DOLT_PUSH/PULL runs inside the server process, and so does the dolt CLI,
+// DOLT_PUSH/FETCH runs inside the server process, and so does the dolt CLI,
 // since bd runs it only in a directory that server serves. Both read the
 // env vars the server inherited at startup, so credentials set (or changed)
 // after it started reach neither until the server is restarted from an
@@ -889,12 +889,12 @@ func (s *DoltStore) shouldUseCLIForCloudAuthWithError(ctx context.Context, remot
 }
 
 // remoteTransferError marks the failure of a remote transfer itself: the CALL
-// DOLT_PUSH/PULL/FETCH statement, or the dolt CLI push/pull/fetch subprocess.
-// Failures before the transfer (routing, fsck, binary checks, CLI remote
-// setup) and after it (merge, recompute) are not marked, so only a transfer
-// failure gets the server-environment note (withServerEnvNote). A CLI pull
-// that stopped in its merge on conflicts loses the mark once they are found
-// (cliPullOutcome).
+// DOLT_PUSH/FETCH statement, or the dolt CLI push/fetch subprocess. A pull
+// transfers with its fetch and then merges the fetched tracking ref locally
+// (bd-e2q8zs). Failures before the transfer (routing, fsck, binary checks, CLI
+// remote setup) and after it (the pull's merge, including one that stops on
+// conflicts, and recompute) are not marked, so only a transfer failure gets
+// the server-environment note (withServerEnvNote).
 type remoteTransferError struct {
 	err   error
 	noted bool
