@@ -597,7 +597,8 @@ With --stealth: configures per-repository git settings for invisible beads usage
 By default, beads uses an embedded Dolt engine (no external server needed).
 Pass --server to use an external dolt sql-server instead. In server mode,
 set connection details with --server-host, --server-port, and --server-user.
-Password should be set via BEADS_DOLT_PASSWORD environment variable.
+The password is BEADS_DOLT_PASSWORD, else the credentials file's [host:port]
+entry, as for every other command.
 
 Auto-export is optional. When enabled, bd exports issues to
 .beads/issues.jsonl after write commands (throttled to once per 60s). This is
@@ -1898,6 +1899,11 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				fmt.Printf("  %s Global database %s available\n", ui.RenderPass("✓"), doltserver.GlobalDatabaseName)
 			}
 		}
+
+		// The password: init builds its store config by hand, so the
+		// credentials-file fill every later command's open makes is done
+		// here (GH#8686).
+		applyInitServerPassword(doltCfg, initHost)
 
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
@@ -4395,6 +4401,21 @@ func initStoreServerHost(serverHost string) string {
 		return h
 	}
 	return configfile.DefaultDoltServerHost
+}
+
+// applyInitServerPassword fills an empty ServerPassword the way later
+// commands do (dolt.FillServerEndpoint / resolveDoltServerConnection):
+// BEADS_DOLT_PASSWORD, else the credentials-file entry for the [host:port]
+// the store dials. host is initStoreServerHost's. Init builds its store
+// config by hand and never passes through that fill, so dolt.New presented
+// only BEADS_DOLT_PASSWORD and init was refused with "Access denied" where
+// every later command authenticated from the credentials file (GH#8686). A
+// preset password is kept.
+func applyInitServerPassword(doltCfg *dolt.Config, host string) {
+	if doltCfg.ServerPassword != "" {
+		return
+	}
+	doltCfg.ServerPassword = configfile.ServerPasswordFor(host, doltCfg.ServerPort)
 }
 
 // initStoreServerPort is the server port, and its source, that bd init puts on
