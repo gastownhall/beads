@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/configfile"
@@ -121,4 +124,34 @@ func TestDbProxyChildRegistersExternalFlags(t *testing.T) {
 			assert.Equal(t, tc.defaultText, f.DefValue, "--%s default", tc.name)
 		})
 	}
+}
+
+// TestNewDatabaseServer_LocalServerInstallsReadyLineFallback pins the
+// managed-local wiring for GH#8705: the DoltServer gets the ready-line
+// fallback policy, which allows Beads' freshly generated quiet config and
+// declines it once it is edited by hand.
+func TestNewDatabaseServer_LocalServerInstallsReadyLineFallback(t *testing.T) {
+	withListenerOwnershipProvable(t, true)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	body, err := renderProxiedServerConfig(40001)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "log_level: warning")
+	require.NoError(t, os.WriteFile(cfgPath, body, 0o600))
+
+	srv, err := newDatabaseServer(
+		proxy.BackendLocalServer,
+		filepath.Join(dir, "root"), cfgPath, filepath.Join(dir, "server.log"), filepath.Join(dir, "dolt"), "",
+		configfile.ExternalDoltConfig{},
+	)
+	require.NoError(t, err)
+	ds, ok := srv.(*server.DoltServer)
+	require.True(t, ok, "expected *server.DoltServer, got %T", srv)
+	t.Cleanup(func() { _ = ds.Stop(context.Background()) })
+	policy := ds.ReadyLineFallback()
+	require.NotNil(t, policy, "the managed-local server must install the ready-line fallback policy")
+	assert.NoError(t, policy(cfgPath), "a freshly generated config must allow the fallback")
+
+	require.NoError(t, os.WriteFile(cfgPath, []byte(strings.Replace(string(body), "log_level: warning", "log_level: error", 1)), 0o600))
+	assert.ErrorContains(t, policy(cfgPath), "edited by hand", "a hand-edited config keeps its own level")
 }

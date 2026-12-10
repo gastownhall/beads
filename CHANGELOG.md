@@ -1622,6 +1622,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A proxied-server workspace no longer takes another process's listener
+  for its own Dolt server when it cannot tell who holds the port (#8705).**
+  A Beads-generated proxied-server config runs dolt at `log_level: warning`,
+  which hides dolt's ready line, so readiness relied on proving that the
+  listener belongs to the dolt Beads started. Where that could not be
+  determined (no `lsof` or `ps` on `PATH`, as under cron on macOS, a foreign
+  `/proc`, a sandbox that hides sockets), any answer on the port counted as
+  ready, and another workspace's dolt holding the port received this
+  workspace's sessions. Beads now relaunches the server once at
+  `log_level: info` on the same port for that run (through
+  `proxy-child.runtime-config.yaml`; `config.yaml` is not modified), so
+  dolt's own ready line decides, and a port another process holds is moved
+  off as before. This applies only to an unedited generated config; any hand
+  edit keeps its own level and the dial-only rule. The reported 1.3.3 chain,
+  where another workspace's proxy listened on the recorded port, has been
+  fixed since v1.4.0-rc.1.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
