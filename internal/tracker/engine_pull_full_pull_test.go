@@ -140,6 +140,59 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			t.Fatalf("push of EXT-1 = %+v, want the local edit sent", pushed)
 		}
 	})
+
+	t.Run("engine_written_row_takes_later_remote_change", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		t0 := now.Add(-2 * time.Hour)
+		ext2 := TrackerIssue{
+			ID:          "ext-2",
+			Identifier:  "EXT-2",
+			Title:       "remote edit",
+			Description: "remote edit body",
+			UpdatedAt:   now.Add(-10 * time.Minute),
+		}
+		unchanged := TrackerIssue{
+			ID:          "ext-1",
+			Identifier:  "EXT-1",
+			Title:       "old title",
+			Description: "old title body",
+			UpdatedAt:   t0.Add(-time.Hour),
+		}
+		fx := newFullPullFixture(unchanged, ext2)
+		engine := NewEngine(fx.mock, fx.store, "sync")
+
+		// The selective pull writes bd-2 from the changed remote; the
+		// engine's own write lands at or before the stamped last_sync (the
+		// +1s stamp rounding), which the pure test transaction does not
+		// model, so stamp it here.
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"bd-2"}}); err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		if fx.bd2.Title != "remote edit" {
+			t.Fatalf("bd-2 title after selective pull = %q, want %q", fx.bd2.Title, "remote edit")
+		}
+		stamped, err := parseSyncTime(fx.store.localMetadata["test.last_sync"])
+		if err != nil {
+			t.Fatalf("parse stamped last_sync %q: %v", fx.store.localMetadata["test.last_sync"], err)
+		}
+		fx.bd2.UpdatedAt = stamped.Add(-500 * time.Millisecond)
+
+		// The remote changes again, after the selective pull stamped last_sync.
+		fx.mock.issues = []TrackerIssue{unchanged, {
+			ID:          "ext-2",
+			Identifier:  "EXT-2",
+			Title:       "renamed after selective pull",
+			Description: "renamed after selective pull body",
+			UpdatedAt:   stamped.Add(time.Minute),
+		}}
+
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true}); err != nil {
+			t.Fatalf("full pull: %v", err)
+		}
+		if fx.bd2.Title != "renamed after selective pull" {
+			t.Fatalf("bd-2 title = %q, want the later remote change applied", fx.bd2.Title)
+		}
+	})
 }
 
 // TestEngineSyncMovesLastFullPullOnlyOnFullPull pins which syncs move
