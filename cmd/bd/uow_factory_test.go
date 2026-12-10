@@ -19,36 +19,44 @@ import (
 )
 
 // TestRootProviderOptions pins the CLI-side wiring the reviewer flagged as
-// untested: the root pre-run turns its previewMode/useReadOnly classification
-// into providerOpts by calling this function, and a refactor that dropped or
-// inverted that could not fail any existing test. uow.providerOptions is
-// unexported, so this cannot poke inside the returned uow.ProviderOption
-// values (see internal/storage/uow/preview_provider_test.go's
+// untested: the root pre-run turns its previewMode/useReadOnly/working-set
+// classification into providerOpts by calling this function, and a refactor
+// that dropped or inverted that could not fail any existing test.
+// uow.providerOptions is unexported, so this cannot poke inside the returned
+// uow.ProviderOption values (see internal/storage/uow/preview_provider_test.go's
 // TestApplyProviderOptions for the same-package introspection); it instead
 // pins what an external caller can observe — how many options each posture
-// yields — which is what the CLI wiring is responsible for.
+// yields, and whether events-journal activation will treat the open as one
+// that writes beads — which is what the CLI wiring is responsible for.
 func TestRootProviderOptions(t *testing.T) {
 	for _, tt := range []struct {
-		name              string
-		preview, readOnly bool
-		want              int
+		name                         string
+		preview, readOnly, reconcile bool
+		want                         int
+		wantWritesBeads              bool
 	}{
-		{name: "ordinary write open", want: 0},
+		{name: "ordinary write open", want: 0, wantWritesBeads: true},
 		{name: "preview", preview: true, want: 1},
 		{name: "read-only", readOnly: true, want: 1},
+		// bd dolt commit: an ordinary open that writes no beads, so a journal
+		// table the journal cannot run against must not refuse it.
+		{name: "working-set reconcile", reconcile: true, want: 1},
 		// Preview is the stronger posture and must win: it neither creates nor
 		// migrates, while read-only opens normally.
 		{name: "preview wins over read-only", preview: true, readOnly: true, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			opts := rootProviderOptions(tt.preview, tt.readOnly)
+			opts := rootProviderOptions(tt.preview, tt.readOnly, tt.reconcile)
 			if len(opts) != tt.want {
-				t.Fatalf("rootProviderOptions(%t, %t) len = %d, want %d", tt.preview, tt.readOnly, len(opts), tt.want)
+				t.Fatalf("rootProviderOptions(%t, %t, %t) len = %d, want %d", tt.preview, tt.readOnly, tt.reconcile, len(opts), tt.want)
 			}
 			for i, o := range opts {
 				if o == nil {
-					t.Fatalf("rootProviderOptions(%t, %t)[%d] is nil", tt.preview, tt.readOnly, i)
+					t.Fatalf("rootProviderOptions(%t, %t, %t)[%d] is nil", tt.preview, tt.readOnly, tt.reconcile, i)
 				}
+			}
+			if got := uow.OpensForBeadWrites(opts...); got != tt.wantWritesBeads {
+				t.Fatalf("uow.OpensForBeadWrites(rootProviderOptions(%t, %t, %t)...) = %t, want %t", tt.preview, tt.readOnly, tt.reconcile, got, tt.wantWritesBeads)
 			}
 		})
 	}
@@ -223,9 +231,9 @@ func TestResolveProxiedServerUOWTopology_AbsentFilesResolveDefaults(t *testing.T
 
 	topology, err := resolveProxiedServerUOWTopology(beadsDir, "", assertWorkspaceIdentity)
 	require.NoError(t, err, "absent metadata.json and sidecar must not be an error")
-	assert.Equal(t, configfile.DefaultDoltDatabase, topology.database)
-	assert.False(t, topology.teamServer)
-	assert.Nil(t, topology.external)
+	assert.Equal(t, configfile.DefaultDoltDatabase, topology.Database)
+	assert.False(t, topology.TeamServer)
+	assert.Nil(t, topology.External)
 }
 
 func TestNewExternalProxiedServerUOWProvider_CreatesRootDir(t *testing.T) {
@@ -233,8 +241,8 @@ func TestNewExternalProxiedServerUOWProvider_CreatesRootDir(t *testing.T) {
 	external := &configfile.ExternalDoltConfig{Host: "db.invalid"}
 
 	_, err := newExternalProxiedServerUOWProvider(context.Background(), beadsDir, sqlServerUOWTopology{
-		database: "beads_test",
-		external: external,
+		Database: "beads_test",
+		External: external,
 	})
 	require.Error(t, err, "invalid external config must surface a validation error")
 
@@ -360,13 +368,13 @@ func TestNewProxiedServerUOWProvider_TeamServerEmptyRootNamesNoInitRemedy(t *tes
 }
 
 func TestProxiedFreshStoreRefusal(t *testing.T) {
-	managed := sqlServerUOWTopology{database: configfile.DefaultDoltDatabase}
+	managed := sqlServerUOWTopology{Database: configfile.DefaultDoltDatabase}
 
 	t.Run("external topology never creates a store and is exempt", func(t *testing.T) {
 		beadsDir := t.TempDir()
 		external := sqlServerUOWTopology{
-			database: configfile.DefaultDoltDatabase,
-			external: &configfile.ExternalDoltConfig{Host: "db.invalid", Port: 3306},
+			Database: configfile.DefaultDoltDatabase,
+			External: &configfile.ExternalDoltConfig{Host: "db.invalid", Port: 3306},
 		}
 		assert.NoError(t, proxiedFreshStoreRefusal(beadsDir, external))
 	})
@@ -504,7 +512,7 @@ func TestProxiedFreshStoreRefusal(t *testing.T) {
 	// clone's way back is its sidecar.
 	t.Run("a team-server workspace is offered no init remedy", func(t *testing.T) {
 		beadsDir := t.TempDir()
-		teamServer := sqlServerUOWTopology{database: configfile.DefaultDoltDatabase, teamServer: true}
+		teamServer := sqlServerUOWTopology{Database: configfile.DefaultDoltDatabase, TeamServer: true}
 		err := proxiedFreshStoreRefusal(beadsDir, teamServer)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "refusing to start a proxied Dolt server")
@@ -542,4 +550,94 @@ func writeProxiedMetadata(t *testing.T, beadsDir string, fields map[string]strin
 	data, err := json.Marshal(body)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(configfile.ConfigPath(beadsDir), data, 0o644))
+}
+
+// writePlainProxiedWorkspace writes a plain (non-team-server) proxied-server
+// metadata.json whose configured database is "beads_mine".
+func writePlainProxiedWorkspace(t *testing.T, projectID string) string {
+	t.Helper()
+	beadsDir := t.TempDir()
+	metadata := fmt.Sprintf(`{"backend": "dolt", "dolt_mode": "proxied-server", "dolt_database": "beads_mine", "project_id": %q}`, projectID)
+	require.NoError(t, os.WriteFile(configfile.ConfigPath(beadsDir), []byte(metadata), 0o644))
+	return beadsDir
+}
+
+// gastownhall/beads#5572 scopes the plain-mode identity guard to an explicit
+// excursion. Opening the configured database — with no override, or an
+// override naming it in another case — must carry no expected identity, so a
+// plain workspace whose local ID is stale (plain init does not persist an
+// adopted ID) keeps opening exactly as before.
+func TestResolveProxiedServerUOWTopology_ExcursionIdentity_ConfiguredDatabaseAssertsNothing(t *testing.T) {
+	t.Setenv("BEADS_SKIP_IDENTITY_CHECK", "")
+	beadsDir := writePlainProxiedWorkspace(t, "proj-stale-local")
+
+	for _, override := range []string{"", "beads_mine", "BEADS_Mine"} {
+		topology, err := resolveProxiedServerUOWTopology(beadsDir, override, assertWorkspaceIdentity)
+		require.NoError(t, err)
+		assert.Empty(t, topology.ExpectedProjectID,
+			"override %q opens the configured database: no identity comparison", override)
+		want := "beads_mine"
+		if override != "" {
+			want = override
+		}
+		assert.Equal(t, want, topology.Database, "the resolved database itself is unchanged")
+		assert.False(t, topology.TeamServer)
+	}
+
+	// Positive control: the clearing is scoped, not blanket. An excursion to
+	// a different database keeps the identity for the open to assert.
+	topology, err := resolveProxiedServerUOWTopology(beadsDir, "beads_theirs", assertWorkspaceIdentity)
+	require.NoError(t, err)
+	assert.Equal(t, "proj-stale-local", topology.ExpectedProjectID)
+	assert.Equal(t, "beads_theirs", topology.Database)
+}
+
+// BEADS_SKIP_IDENTITY_CHECK=1 is the deliberate hatch for a plain cross-project
+// excursion. It must not reach the team-server guard, which stays strict.
+func TestResolveProxiedServerUOWTopology_ExcursionIdentity_SkipEnvBypassesPlainOnly(t *testing.T) {
+	t.Setenv("BEADS_SKIP_IDENTITY_CHECK", "1")
+
+	plain := writePlainProxiedWorkspace(t, "proj-mine")
+	topology, err := resolveProxiedServerUOWTopology(plain, "beads_theirs", assertWorkspaceIdentity)
+	require.NoError(t, err)
+	assert.Empty(t, topology.ExpectedProjectID, "the plain excursion is deliberately unchecked")
+	assert.Equal(t, "beads_theirs", topology.Database)
+
+	team := t.TempDir()
+	require.NoError(t, os.WriteFile(configfile.ConfigPath(team), []byte(
+		`{"backend": "dolt", "dolt_mode": "proxied-server", "dolt_database": "team", "project_id": "proj-team", "dolt_team_server": true}`), 0o644))
+	topology, err = resolveProxiedServerUOWTopology(team, "team_other", assertWorkspaceIdentity)
+	require.NoError(t, err)
+	assert.True(t, topology.TeamServer)
+	assert.Equal(t, "proj-team", topology.ExpectedProjectID, "team-server keeps asserting under the env var")
+
+	noID := t.TempDir()
+	require.NoError(t, os.WriteFile(configfile.ConfigPath(noID), []byte(
+		`{"backend": "dolt", "dolt_mode": "proxied-server", "dolt_database": "team", "dolt_team_server": true}`), 0o644))
+	_, err = resolveProxiedServerUOWTopology(noID, "team_other", assertWorkspaceIdentity)
+	require.Error(t, err, "a team-server workspace with no local identity is still refused")
+	assert.Contains(t, err.Error(), "no project identity")
+}
+
+// The help for --database and `bd sql` must describe the plain excursion
+// identity guard (gastownhall/beads#5572), its explicit environment hatch,
+// and that the hatch does not reach team-server workspaces.
+func TestDatabaseOverrideHelpDescribesExcursionIdentityGuard(t *testing.T) {
+	flag := rootCmd.PersistentFlags().Lookup("database")
+	require.NotNil(t, flag)
+	for name, text := range map[string]string{
+		"--database usage": flag.Usage,
+		"bd sql Long":      sqlCmd.Long,
+	} {
+		for _, want := range []string{
+			"another beads project",
+			"BEADS_SKIP_IDENTITY_CHECK=1",
+			"no beads project identity",
+			"Team-server workspaces",
+		} {
+			assert.Contains(t, text, want, "%s must mention %q", name, want)
+		}
+		assert.NotRegexp(t, `(?i)team-server[^.]*(skip|bypass)ed by`, text,
+			"%s must not suggest the environment hatch bypasses team-server", name)
+	}
 }
