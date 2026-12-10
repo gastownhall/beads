@@ -142,7 +142,7 @@ NOTE: This is a rare operation. Most users never need this command.`,
 			}
 
 			if err := repairPrefixes(ctx, store, currentActor(), newPrefix, issues, prefixes, dryRun); err != nil {
-				return HandleError("failed to repair prefixes: %v", err)
+				return handleRenameError("failed to repair prefixes", err)
 			}
 			if !dryRun {
 				commandDidWrite.Store(true)
@@ -228,7 +228,7 @@ NOTE: This is a rare operation. Most users never need this command.`,
 		fmt.Printf("Renaming issues from prefix '%s' to '%s'...\n", detected, newPrefix)
 
 		if err := renamePrefixInDB(ctx, detected, newPrefix, issues); err != nil {
-			return HandleError("failed to rename prefix: %v", err)
+			return handleRenameError("failed to rename prefix", err)
 		}
 
 		commandDidWrite.Store(true)
@@ -734,14 +734,6 @@ func repairPrefixes(ctx context.Context, st storage.DoltStorage, actorName strin
 		return reportRepairDryRun(targetPrefix, len(prefixes), plan)
 	}
 
-	// Perform the repairs. JSON output is the single result object at the
-	// end, so text progress is suppressed under --json.
-	if !jsonOutput {
-		fmt.Printf("Repairing database with multiple prefixes...\n")
-		fmt.Printf("  Issues with correct prefix (%s): %d\n", ui.RenderAccent(targetPrefix), plan.Unchanged)
-		fmt.Printf("  Issues to repair: %d\n\n", len(plan.Renames))
-	}
-
 	// Pattern to match any issue ID reference in text (both hash and
 	// sequential IDs). It stops at a dot, so a reference to a dotted child
 	// matches its root and keeps its path when the root is mapped.
@@ -753,6 +745,27 @@ func repairPrefixes(ctx context.Context, st storage.DoltStorage, actorName strin
 		return match
 	}
 	rewrite := func(text string) string { return idPattern.ReplaceAllStringFunc(text, replaceFunc) }
+
+	// UpdateIssueID stores a title as given, so each title the repair rewrites
+	// is held to the rule create and import apply (GH#8150), all before the
+	// first issue is renamed: a refusal leaves nothing half-repaired.
+	titles := make([]titleRewrite, 0, len(plan.Renames))
+	for _, r := range plan.Renames {
+		title := byID[r.OldID].Title
+		titles = append(titles, titleRewrite{issueID: r.OldID, before: title, after: rewrite(title)})
+	}
+	if err := checkTitleRewrites(titles); err != nil {
+		return err
+	}
+
+	// Perform the repairs. JSON output is the single result object at the
+	// end, so text progress is suppressed under --json.
+	if !jsonOutput {
+		fmt.Printf("Repairing database with multiple prefixes...\n")
+		fmt.Printf("  Issues with correct prefix (%s): %d\n", ui.RenderAccent(targetPrefix), plan.Unchanged)
+		fmt.Printf("  Issues to repair: %d\n\n", len(plan.Renames))
+	}
+
 	gates := beadGatesByTarget(issues)
 
 	for _, r := range plan.Renames {
@@ -1176,6 +1189,19 @@ func renamePrefixInDB(ctx context.Context, oldPrefix, newPrefix string, issues [
 
 	replaceFunc := func(match string) string {
 		return strings.Replace(match, oldP+"-", newP+"-", 1)
+	}
+
+	// UpdateIssueID stores a title as given, so each title the rename rewrites
+	// is held to the rule create and import apply (GH#8150), all before the
+	// first issue is renamed: a refusal leaves nothing half-renamed.
+	var titles []titleRewrite
+	for _, issue := range issues {
+		if rewriteIssueID(oldP, newP, issue.ID) != issue.ID {
+			titles = append(titles, titleRewrite{issueID: issue.ID, before: issue.Title, after: oldPrefixPattern.ReplaceAllStringFunc(issue.Title, replaceFunc)})
+		}
+	}
+	if err := checkTitleRewrites(titles); err != nil {
+		return err
 	}
 
 	gates := beadGatesByTarget(issues)
