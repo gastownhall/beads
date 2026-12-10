@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,6 +24,44 @@ import (
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
 )
+
+// errHooksNotManaged is what every git hook writer returns, before it touches
+// anything, in a repository that sets hooks.manage: false, wrapped with where
+// the setting comes from and how to undo it there (refuseUnmanagedHooks). An
+// explicit `bd hooks install` or `bd migrate hooks --apply` reports it and
+// exits non-zero; implicit installers (bd init, bd config apply) check
+// config.HooksManaged first and skip with one informational line.
+var errHooksNotManaged = errors.New("git hooks are not managed by bd in this repository")
+
+// hooksNotManagedNote is the one informational line an implicit installer
+// prints when it skips hook installation for hooks.manage: false.
+const hooksNotManagedNote = "Git hooks not managed by bd (hooks.manage=false); skipped hook installation"
+
+// refuseUnmanagedHooks returns errHooksNotManaged when hooks.manage is false
+// for the workspace at beadsDir ("" for the workspace this process loaded).
+func refuseUnmanagedHooks(beadsDir string) error {
+	setting := config.ResolveManageSetting(beadsDir, config.HooksManageKey)
+	if setting.Managed {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", errHooksNotManaged, hooksManageRemedy(setting))
+}
+
+// hooksManageRemedy names the layer that sets hooks.manage to false and the
+// change that lets bd manage the hooks again. `bd config set` writes only the
+// workspace's tracked config.yaml, so it is the remedy for that layer alone:
+// under the environment variable or a config.local.yaml the next install would
+// still refuse, after a change every clone of the repository pulls.
+func hooksManageRemedy(setting config.ManageSetting) string {
+	switch setting.Layer {
+	case config.ManageEnv:
+		return fmt.Sprintf("%s=%s turns hooks.manage off; to let bd manage them again, unset %s", setting.Source, setting.Value, setting.Source)
+	case config.ManageWorkspace:
+		return fmt.Sprintf("hooks.manage is false in %s; to let bd manage them again, run in that workspace: bd config set hooks.manage true", setting.Source)
+	default:
+		return fmt.Sprintf("hooks.manage is false in %s; to let bd manage them again, set it to true there", setting.Source)
+	}
+}
 
 // managedHookNames lists the git hooks managed by beads.
 // Hook content is generated dynamically by generateHookSection().
@@ -77,6 +116,15 @@ const hookTimeoutKillAfterSeconds = 2
 // via 'bd hooks run', and propagates exit codes — without preventing any user
 // content after the section from executing on success.
 //
+// Missing bd (GH#6751): bd hooks run is what runs the chained <hook>.old
+// (runChainedHook), so with bd off PATH (a GUI client, cron, a minimal shell)
+// the section runs that chain itself, found beside the hook through $0, with
+// the hook's own argv and stdin and BD_GIT_HOOK=1, as runChainedHook would,
+// and fails only when the chain fails. A chain that is absent, not a regular
+// executable file, or a beads callback (hookChainClassifier) is skipped. It
+// uses shell builtins alone and no shell function, since zsh rebinds $0
+// inside one.
+//
 // Resilience (GH#2453, GH#2449):
 //   - A compatible timeout helper applies a best-effort soft deadline.
 //   - BEADS_HOOK_TIMEOUT accepts positive whole seconds only.
@@ -99,11 +147,39 @@ const hookTimeoutKillAfterSeconds = 2
 //     status. SIGHUP, SIGINT and SIGTERM that reach the supervisor are passed
 //     on to the group: a Ctrl-C signals the terminal's process group, which no
 //     longer holds bd.
-//   - If the beads database is not initialized (exit code 3), the hook exits
-//     successfully with a warning so that git operations are not blocked.
+//   - A deadline the selected backend reports (coreutils 124, the Perl
+//     supervisor's 142) warns and continues, except on pre-commit and
+//     pre-push with a runnable foreign <hook>.old: bd runs that chain, so
+//     its verdict is unknown and the hook refuses with the backend's status.
+//     The chain may have passed before bd's own work hung; the message says
+//     the result is unknown rather than that the chain timed out, and the
+//     chain is not run again.
+//   - Every other status from bd hooks run, 3 included, fails the hook. The
+//     hooks command never opens a store (noDbCommands), so a 3 is the chained
+//     hook's own status, which runChainedHook passes through verbatim; the
+//     section no longer rewrites it into a "database not initialized" success.
 func generateHookSection(hookName string) string {
+	// pre-commit and pre-push are the gates a chained hook can refuse with.
+	gate := hookName == "pre-commit" || hookName == "pre-push"
+	chainNeeded := "[ \"$_bd_missing\" -eq 1 ]"
+	continueWarning := "echo >&2 \"beads: hook '" + hookName + "' timed out after ${_bd_timeout}s — continuing without beads\"\n"
+	timedOut := "  " + continueWarning + "  _bd_exit=0\n"
+	if gate {
+		chainNeeded += " || [ \"$_bd_timed_out\" -eq 1 ]"
+		timedOut = "  if [ -n \"$_bd_chain\" ]; then\n" +
+			"    echo >&2 \"beads: hook '" + hookName + "' timed out after ${_bd_timeout}s; chained hook $_bd_chain is not known to have passed, so the hook refuses\"\n" +
+			"    echo >&2 \"beads: raise BEADS_HOOK_TIMEOUT, or use --no-verify to skip hooks on purpose\"\n" +
+			"  else\n" +
+			"    " + continueWarning +
+			"    _bd_exit=0\n" +
+			"  fi\n"
+	}
 	return hookSectionBeginLine() + "\n" +
 		"# This section is managed by beads. Do not remove these markers.\n" +
+		"_bd_exit=0\n" +
+		"_bd_missing=0\n" +
+		"_bd_timed_out=0\n" +
+		"_bd_chain=\n" +
 		"if command -v bd >/dev/null 2>&1; then\n" +
 		"  export BD_GIT_HOOK=1\n" +
 		"  _bd_timeout=${BEADS_HOOK_TIMEOUT:-" + fmt.Sprintf("%d", hookTimeoutSeconds) + "}\n" +
@@ -163,16 +239,78 @@ func generateHookSection(hookName string) string {
 		"    fi\n" +
 		"  fi\n" +
 		"  if { [ \"$_bd_timeout_backend\" = coreutils ] && [ \"$_bd_exit\" -eq 124 ]; } || { [ \"$_bd_timeout_backend\" = perl ] && [ \"$_bd_exit\" -eq 142 ]; }; then\n" +
-		"    echo >&2 \"beads: hook '" + hookName + "' timed out after ${_bd_timeout}s — continuing without beads\"\n" +
-		"    _bd_exit=0\n" +
+		"    _bd_timed_out=1\n" +
 		"  fi\n" +
-		"  if [ \"$_bd_exit\" -eq 3 ]; then\n" +
-		"    echo >&2 \"beads: database not initialized — skipping hook '" + hookName + "'\"\n" +
-		"    _bd_exit=0\n" +
-		"  fi\n" +
-		"  if [ \"$_bd_exit\" -ne 0 ]; then exit \"$_bd_exit\"; fi\n" +
+		"else\n" +
+		"  _bd_missing=1\n" +
 		"fi\n" +
+		"if " + chainNeeded + "; then\n" +
+		"  case \"$0\" in\n" +
+		"    */*) _bd_chain=\"${0%/*}/" + hookName + ".old\" ;;\n" +
+		"    *) _bd_chain=\"./" + hookName + ".old\" ;;\n" +
+		"  esac\n" +
+		"  if [ -f \"$_bd_chain\" ] && [ -x \"$_bd_chain\" ]; then\n" +
+		"    if [ -r \"$_bd_chain\" ]; then\n" +
+		hookChainClassifier("      ") +
+		"    fi\n" +
+		"  else\n" +
+		"    _bd_chain=\n" +
+		"  fi\n" +
+		"  if [ \"$_bd_missing\" -eq 1 ] && [ -n \"$_bd_chain\" ]; then\n" +
+		"    export BD_GIT_HOOK=1\n" +
+		"    if \"$_bd_chain\" \"$@\"; then\n" +
+		"      _bd_exit=0\n" +
+		"    else\n" +
+		"      _bd_exit=$?\n" +
+		"    fi\n" +
+		"  fi\n" +
+		"fi\n" +
+		"if [ \"$_bd_timed_out\" -eq 1 ]; then\n" +
+		timedOut +
+		"fi\n" +
+		"if [ \"$_bd_exit\" -ne 0 ]; then exit \"$_bd_exit\"; fi\n" +
 		hookSectionEndLine() + "\n"
+}
+
+// hookShellWordChars is the ASCII word class of Go's regexp \b, spelled out
+// so a shell bracket expression does not depend on the locale's ranges.
+const hookShellWordChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+
+// hookChainClassifier returns the shell that clears $_bd_chain when the chain
+// file is a beads callback: running it would re-enter bd (or, for a renamed
+// generated section, the same fallback) instead of a gate of the user's
+// (GH#843, GH#1120). It mirrors runChainedHook's getHookVersion predicate,
+// IsBdHook or IsExternalIntegration, on the supported text shapes: the BEGIN
+// marker or a shim or inline marker anywhere, the legacy version marker at
+// column zero, and the bd hooks run delegation between ASCII word boundaries.
+// Unfamiliar spellings of the delegation, such as two spaces between words,
+// run instead (bd is missing, so they cannot recurse), and no claim is made
+// for lines past bufio.Scanner's limit. Each marker is assembled from split
+// quoted strings so the section never carries a second intact copy that
+// injectHookSection, removeHookSection, shouldPreserveHookContent or
+// doctor's marker count would read as a marker. The read is redirected from
+// the chain, so pre-push stdin reaches the chain untouched.
+func hookChainClassifier(indent string) string {
+	nonWord := "[!" + hookShellWordChars + "]"
+	lines := []string{
+		"_bd_p_begin='# --- BEGIN BEADS'' INTEGRATION'",
+		"_bd_p_shim='# bd''-shim'",
+		"_bd_p_version='# bd-hooks''-version: '",
+		"_bd_p_inline='# bd ''(beads)'",
+		"_bd_p_run='bd hooks'' run'",
+		"_bd_line=",
+		"while IFS= read -r _bd_line || [ -n \"$_bd_line\" ]; do",
+		"  case \"$_bd_line\" in",
+		"    \"$_bd_p_version\"*|*\"$_bd_p_begin\"*|*\"$_bd_p_shim\"*|*\"$_bd_p_inline\"*) _bd_chain=; break ;;",
+		"    \"$_bd_p_run\"|\"$_bd_p_run\"" + nonWord + "*|*" + nonWord + "\"$_bd_p_run\"|*" + nonWord + "\"$_bd_p_run\"" + nonWord + "*) _bd_chain=; break ;;",
+		"  esac",
+		"done < \"$_bd_chain\"",
+	}
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(indent + line + "\n")
+	}
+	return b.String()
 }
 
 // injectHookSection merges the beads section into existing hook file content.
@@ -812,6 +950,9 @@ Installed hooks:
 				fmt.Printf("  - %s\n", hookName)
 			}
 		}
+		if !quietFlag {
+			warnHookPATHBinary()
+		}
 		return nil
 	},
 }
@@ -898,8 +1039,32 @@ var hooksListCmd = &cobra.Command{
 	},
 }
 
+// refuseSymlinkedHooksDir refuses a hooks directory that is itself a symlink,
+// dangling or not: every hook write, preserved copy and uninstall edit would
+// land in the link's target, a directory bd never selected. A missing
+// directory is allowed (install creates it), and aliases above the directory,
+// such as a symlinked .beads workspace, remain supported.
+func refuseSymlinkedHooksDir(hooksDir string) error {
+	// An absolute core.hooksPath arrives as configured, and Lstat follows a
+	// link spelled with a trailing separator.
+	hooksDir = filepath.Clean(hooksDir)
+	fi, err := os.Lstat(hooksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to stat hooks directory %s: %w", remedy.PrintedValue(hooksDir), err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("hooks directory %s is a symlink; bd will not write hooks through it into the link target\nReplace the symlink with a real directory and re-run", remedy.PrintedValue(hooksDir))
+	}
+	return nil
+}
+
 // guardHookWritePath refuses hook writes that would silently modify files
 // bd does not own (bd-5vdt8):
+//   - a hook whose immediate parent directory is a symlink: the write lands
+//     in the link's target, even when the hook file does not exist yet
 //   - a symlinked hook path: os.WriteFile follows the link (O_TRUNC) and
 //     rewrites the target inode — e.g. a repo-tracked script the hook
 //     points at, dirtying every clone that shares it
@@ -911,6 +1076,11 @@ func guardHookWritePath(hookPath string, allowTracked bool) error {
 }
 
 func guardHookWritePathWithProbe(hookPath string, allowTracked bool, tracked func(string) string) error {
+	// The parent is checked first: a hook that does not exist yet would still
+	// be created inside a symlinked directory's target.
+	if err := refuseSymlinkedHooksDir(filepath.Dir(hookPath)); err != nil {
+		return err
+	}
 	fi, err := os.Lstat(hookPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1103,6 +1273,11 @@ func installHooksWithContext(hookNames []string, force, shared, chain, beadsHook
 
 //nolint:unparam // force and chain remain accepted compatibility no-ops
 func installHooksAt(hookNames []string, force, shared, chain, beadsHooks bool, selected *initHooksContext) error {
+	// Every installer reaches this function, so the opt-out is enforced here,
+	// before any directory is created or any hook is read or written.
+	if err := refuseUnmanagedHooks(selected.selectedBeadsDir()); err != nil {
+		return err
+	}
 	var hooksDir string
 	if selected != nil {
 		hooksDir = selected.paths.HooksDir
@@ -1135,6 +1310,12 @@ func installHooksAt(hookNames []string, force, shared, chain, beadsHooks bool, s
 		if err != nil {
 			return err
 		}
+	}
+
+	// Check the destination itself before creating, preserving into, or
+	// writing any hook in it, and before configuring Git to use it.
+	if err := refuseSymlinkedHooksDir(hooksDir); err != nil {
+		return fmt.Errorf("refusing to install hooks: %w", err)
 	}
 
 	// Create hooks directory if it doesn't exist.
@@ -1609,10 +1790,29 @@ func uninstallHooks() error {
 }
 
 func uninstallHooksAt(hooksDir string, reset func() error) error {
+	// Refuse before editing any hook or resetting configuration: every edit
+	// below would land in the link's target.
+	if err := refuseSymlinkedHooksDir(hooksDir); err != nil {
+		return fmt.Errorf("refusing to uninstall hooks: %w", err)
+	}
 	hookNames := []string{"pre-commit", "post-merge", "pre-push", "post-checkout", "prepare-commit-msg"}
 
 	for _, hookName := range hookNames {
 		hookPath := filepath.Join(hooksDir, hookName)
+
+		// A symlinked hook is not bd's to edit: reading and rewriting it would
+		// change the link's target.
+		fi, err := os.Lstat(hookPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("failed to stat %s: %w", hookName, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(os.Stderr, "Warning: %s is a symlink; leaving it and its target untouched\n", remedy.PrintedValue(hookPath))
+			continue
+		}
 
 		// #nosec G304 -- hook path constrained to .git/hooks directory
 		content, err := os.ReadFile(hookPath)
@@ -1647,12 +1847,17 @@ func uninstallHooksAt(hooksDir string, reset func() error) error {
 			if err := os.Remove(hookPath); err != nil {
 				return fmt.Errorf("failed to remove %s: %w", hookName, err)
 			}
-			// Restore backup if exists
+			// Restore the backup only when it is a regular file: renaming a
+			// symlink or directory would make it the executable hook path.
 			backupPath := hookPath + ".backup"
-			if _, err := os.Stat(backupPath); err == nil {
-				if err := os.Rename(backupPath, hookPath); err != nil {
+			if bfi, err := os.Lstat(backupPath); err == nil {
+				if !bfi.Mode().IsRegular() {
+					fmt.Fprintf(os.Stderr, "Warning: %s is not a regular file; leaving it in place instead of restoring it\n", remedy.PrintedValue(backupPath))
+				} else if err := os.Rename(backupPath, hookPath); err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to restore backup for %s: %v\n", hookName, err)
 				}
+			} else if !os.IsNotExist(err) {
+				fmt.Fprintf(os.Stderr, "Warning: failed to check backup for %s: %v\n", hookName, err)
 			}
 		}
 		// Not a bd hook at all — leave it alone
@@ -1869,8 +2074,9 @@ func exportJSONLForCommit() {
 	fullPath := filepath.Join(hookJSONLDir(beadsDir), exportPath)
 
 	// If the export file is staged for deletion (user ran `git rm`), do not
-	// re-export or re-stage it. GIT_INDEX_FILE is set during an actual commit,
-	// so git-diff-index reads the pending index — where the deletion lives.
+	// re-export or re-stage it. The guard reads every index gitAddFile would
+	// stage into: the pending index (GIT_INDEX_FILE during an actual commit)
+	// and, for `git commit -- <paths>`, the index git installs after it.
 	// Without this guard, git add fullPath would convert the staged deletion
 	// back to a modification and the file would never be removed from the
 	// repo. Reimplements gastownhall/beads#3838 (ckumar1).
@@ -1920,7 +2126,9 @@ func exportJSONLForCommit() {
 	// Run from the project root, not .beads/. Embedded Dolt discovery starts
 	// from cwd, so cwd=.beads/ can make the export subprocess look for a
 	// nested .beads/.beads workspace and warn on every commit (GH#3454).
-	cmd := exec.Command("bd", "export", "-o", fullPath)
+	// The child is this bd, not PATH's: an older bd earlier on git's PATH
+	// cannot open the database this one wrote (GH#5922).
+	cmd := exec.Command(hookSubprocessBinary(), "export", "-o", fullPath)
 	cmd.Dir = exportSubprocessDir(beadsDir)
 	cmd.Env = hookSubprocessEnv(os.Environ())
 	cmd.Stderr = os.Stderr
@@ -1931,12 +2139,13 @@ func exportJSONLForCommit() {
 
 	// Stage the exported file if configured. Skip when no-git-ops is set
 	// (GH#3314). gitAddFile scrubs the inherited git hook env vars so git
-	// rediscovers the repo from cwd, and silently skips when fullPath is
-	// outside the hook's worktree. That guard still matters here: hookJSONLDir
-	// only retargets the cross-worktree case it can fix, so a .beads/redirect
-	// to a shared out-of-repo store, a BEADS_DIR override, or a beads dir
-	// above the repository root all still resolve outside this worktree and
-	// must not be dropped into the index. See GH#3311.
+	// rediscovers the repo from cwd, keeping only a GIT_INDEX_FILE that names
+	// this repository's commit index (GH#4080), and silently skips when
+	// fullPath is outside the hook's worktree. That guard still matters here:
+	// hookJSONLDir only retargets the cross-worktree case it can fix, so a
+	// .beads/redirect to a shared out-of-repo store, a BEADS_DIR override, or
+	// a beads dir above the repository root all still resolve outside this
+	// worktree and must not be dropped into the index. See GH#3311.
 	if config.GetBool("export.git-add") && !config.GetBool("no-git-ops") {
 		if err := gitAddFile(fullPath); err != nil {
 			debug.Logf("pre-commit: git add failed: %v\n", err)
@@ -2128,12 +2337,16 @@ func hookSubprocessEnv(env []string) []string {
 // back into a modification, silently reviving a file the user intentionally
 // removed.
 //
-// Unlike preCommitHasStagedBeadsFiles and gitAddFile, this deliberately runs
-// git with the hook's inherited environment intact rather than scrubbing
-// GIT_* vars. GIT_INDEX_FILE is set during an actual commit and points at
-// the pending index — where the staged deletion lives — so scrubbing it
-// here would make git fall back to the on-disk index and miss the
-// deletion. Reimplements gastownhall/beads#3838 (ckumar1).
+// Like preCommitHasStagedBeadsFiles and gitAddFile, this runs git with the
+// environment gitIndexEnv builds: GIT_* routing vars scrubbed, so git
+// discovers the repository from dir even when a linked-worktree hook
+// inherited GIT_DIR (which would make dir the work-tree top and the
+// pathspec miss), and the hook's GIT_INDEX_FILE kept, because it points at
+// the pending index where the staged deletion lives (GH#4080). It asks every
+// index gitAddFile stages into (stagingIndexes): a `git commit -- <paths>`
+// that leaves the export out keeps its deletion only in index.lock, the index
+// git installs after the commit. Reimplements gastownhall/beads#3838
+// (ckumar1).
 //
 // #nosec G702 -- no shell is involved: the binary is the literal "git" and
 // every argument is its own argv element. The only variable argument is the
@@ -2157,10 +2370,19 @@ func isExportFileStagedForDeletion(fullPath string) bool {
 	if err != nil {
 		return false
 	}
-	checkCmd := exec.Command("git", "diff", "--cached", "--diff-filter=D", "--name-only", "--", rel)
-	checkCmd.Dir = dir
-	out, _ := checkCmd.Output()
-	return len(out) > 0
+	env, indexFile, err := gitIndexEnv(dir)
+	if err != nil {
+		debug.Logf("pre-commit: failed to resolve the commit index: %v\n", err)
+	}
+	for _, index := range stagingIndexes(indexFile) {
+		checkCmd := exec.Command("git", "diff", "--cached", "--diff-filter=D", "--name-only", "--", rel)
+		checkCmd.Dir = dir
+		checkCmd.Env = envForIndex(env, indexFile, index)
+		if out, _ := checkCmd.Output(); len(out) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // nearestExistingDir walks up from dir to the first existing directory,
@@ -2183,9 +2405,15 @@ func preCommitHasStagedBeadsFiles(beadsDir string) bool {
 	if hookRoot := hookWorkTreeRoot(); hookRoot != "" {
 		cmdDir = hookRoot
 	}
+	// Ask the index the commit is built from: during `git commit -- <paths>`
+	// that is the hook's GIT_INDEX_FILE, not the on-disk index (GH#4080).
+	env, _, err := gitIndexEnv(cmdDir)
+	if err != nil {
+		debug.Logf("pre-commit: failed to resolve the commit index: %v\n", err)
+	}
 	cmd := exec.Command("git", "diff", "--cached", "--name-only", "--", ".beads")
 	cmd.Dir = cmdDir
-	cmd.Env = scrubGitHookEnv(os.Environ())
+	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
 		debug.Logf("pre-commit: failed to inspect staged .beads paths: %v\n", err)
@@ -2277,8 +2505,9 @@ func importJSONLForSync(reason string) {
 	// post-run export would write one worktree's branch state over another
 	// checkout's tracked file: GH#6680's second symptom, from the fix for its
 	// first. Keeping the marker also suppresses the subprocess's auto-backup,
-	// matching the export lane (hookSubprocessEnv).
-	cmd := exec.Command("bd", "import", "--quiet", fullPath)
+	// matching the export lane (hookSubprocessEnv). The child is this bd, as
+	// on the export lane (GH#5922).
+	cmd := exec.Command(hookSubprocessBinary(), "import", "--quiet", fullPath)
 	cmd.Dir = exportSubprocessDir(beadsDir)
 	cmd.Env = hookSubprocessEnv(os.Environ())
 

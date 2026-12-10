@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,6 +277,14 @@ type SchemaBehindError struct {
 	// administrator's rather than `bd migrate schema`, the same line
 	// uow.checkTeamServerSchema draws for a beads-team-server schema.
 	Gateway bool
+	// ProxiedRemote marks a database a proxied-server workspace reads that
+	// syncs with a Dolt remote (bd-5hl9dg). There the bare
+	// `bd migrate schema` is refused, by the remote-migrate gate on a
+	// remote-backed database (#4259) and by the proxied front door
+	// (gastownhall/beads#6656), so the remedy names the forced verb and the
+	// one-clone rule it confirms. Set by
+	// the proxied provider, which knows both facts; the version check does not.
+	ProxiedRemote bool
 }
 
 func (e *SchemaBehindError) Error() string {
@@ -283,7 +292,11 @@ func (e *SchemaBehindError) Error() string {
 		return fmt.Sprintf("schema version mismatch: database is at v%d, binary expects v%d; the gateway server owns this database's schema and bd never migrates it — ask the server administrator to upgrade the database, or keep using a bd release that matches schema v%d",
 			e.DBVersion, e.BinaryVersion, e.DBVersion)
 	}
-	return fmt.Sprintf("schema version mismatch: database is at v%d, binary expects v%d; bd does not migrate a database without explicit consent — run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v%d, or set BD_IGNORE_SCHEMA_SKEW=1 to read anyway (queries touching newer schema may fail)",
+	if e.ProxiedRemote {
+		return fmt.Sprintf("schema version mismatch: database is at v%d, binary expects v%d; bd does not migrate a database without explicit consent — this proxied-server workspace's database syncs with a Dolt remote, so the bare `bd migrate schema` refuses here: run `bd migrate schema --force` on ONE clone of that remote only, keep using a bd release that matches schema v%d, or set BD_IGNORE_SCHEMA_SKEW=1 to open it anyway (queries that need what the pending migrations add still fail)",
+			e.DBVersion, e.BinaryVersion, e.DBVersion)
+	}
+	return fmt.Sprintf("schema version mismatch: database is at v%d, binary expects v%d; bd does not migrate a database without explicit consent — run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v%d, or set BD_IGNORE_SCHEMA_SKEW=1 to open it anyway (queries that need what the pending migrations add still fail)",
 		e.DBVersion, e.BinaryVersion, e.DBVersion)
 }
 
@@ -419,7 +432,10 @@ var upMigrations embed.FS
 var upIgnoredMigrations embed.FS
 
 type migrationSource struct {
-	files       embed.FS
+	// files is an fs.FS rather than the embed.FS behind it so a test can
+	// append a synthetic later step to the ignored series
+	// (SetIgnoredMigrationFilesForTest); production uses the embedded bundles.
+	files       fs.FS
 	dir         string
 	cursorTable string
 	// sentinelTables are tables this series is responsible for creating. A
@@ -852,7 +868,7 @@ func AllMigrationsSQL() string {
 	b.WriteString(mainSource.bootstrapSQL())
 	b.WriteString(";\n")
 	for _, f := range mainSource.list() {
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 		if err != nil {
 			continue
 		}
@@ -877,7 +893,7 @@ func AllMigrationsSQL() string {
 // Read-only; callers cannot use it to mutate or bypass the frozen-file
 // hygiene guard (scripts/check-migration-hygiene.sh).
 func MigrationSQL(name string) (string, error) {
-	data, err := mainSource.files.ReadFile(mainSource.dir + "/" + name)
+	data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+name)
 	if err != nil {
 		return "", err
 	}
@@ -888,11 +904,37 @@ func MigrationSQL(name string) (string, error) {
 // bytes of an ignored-source migration file (e.g. "0019_create_events.up.sql"),
 // for engine-based frozen-guard tests of clone-local DDL.
 func IgnoredMigrationSQL(name string) (string, error) {
-	data, err := ignoredSource.files.ReadFile(ignoredSource.dir + "/" + name)
+	data, err := fs.ReadFile(ignoredSource.files, ignoredSource.dir+"/"+name)
 	if err != nil {
 		return "", err
 	}
 	return string(data), nil
+}
+
+// PlannedMigrationSQL returns the SQL the runner executes for a main-source
+// migration file: its frozen bytes, or those bytes with the file's registered
+// execution plan applied (migration_body_plans.go). For tests outside this
+// package that compare the executed body with the frozen one.
+func PlannedMigrationSQL(name string) (string, error) {
+	return mainSource.plannedMigrationSQL(name)
+}
+
+// PlannedIgnoredMigrationSQL is PlannedMigrationSQL's ignored-lane
+// counterpart.
+func PlannedIgnoredMigrationSQL(name string) (string, error) {
+	return ignoredSource.plannedMigrationSQL(name)
+}
+
+func (m migrationSource) plannedMigrationSQL(name string) (string, error) {
+	data, err := fs.ReadFile(m.files, m.dir+"/"+name)
+	if err != nil {
+		return "", err
+	}
+	version, err := parseVersion(name)
+	if err != nil {
+		return "", fmt.Errorf("parsing version of %s: %w", name, err)
+	}
+	return m.plannedMigrationBody(version, name, data)
 }
 
 func parseVersion(name string) (int, error) {
@@ -912,6 +954,15 @@ func parseVersion(name string) (int, error) {
 // it half-upgraded by design.
 func MigrateUpTo(ctx context.Context, db DBConn, maxVersion int) (int, error) {
 	applied, _, err := mainSource.migrate(ctx, db, maxVersion)
+	return applied, err
+}
+
+// MigrateIgnoredUpTo is MigrateUpTo for the dolt-ignored source: it applies
+// ignored-source migrations up to and including maxVersion and nothing else.
+// Test support only, for reconstructing a historical clone-local schema;
+// production code must use MigrateUp.
+func MigrateIgnoredUpTo(ctx context.Context, db DBConn, maxVersion int) (int, error) {
+	applied, _, err := ignoredSource.migrate(ctx, db, maxVersion)
 	return applied, err
 }
 
@@ -1042,6 +1093,38 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 		return 0, fmt.Errorf("reading pre-migration status: %w", err)
 	}
 	delete(dirtyBefore, "dolt_ignore")
+	// A pass killed between a step's cursor row and its commitMigrationStep
+	// left that one step in the working set, and the guard below would refuse
+	// its debris on every later open. When the working set is provably nothing
+	// but that step (findStrandedStep names the conditions), finish it with
+	// the commit it missed and go on; any other dirty set reaches the guard
+	// unchanged. Counted in the total because it moves HEAD, for the reason
+	// the cursor heal above is, so every return below reports it.
+	//
+	// It runs ahead of the aux-rekey exemption below on purpose. On a lineage
+	// that still owes the aux rekey (below main 51 or 61) that exemption drops
+	// events, comments and the snapshot tables from dirtyBefore, but a step
+	// that alters one of them (0049 alters comments) dirties it as its own
+	// work, and an uninterrupted pass commits it with the step. Hidden from
+	// findStrandedStep, it would ride the pass's final commit instead, and a
+	// second kill after a later step's commit would leave HEAD claiming the
+	// step without that change. Seen here, an aux table is still recognized
+	// only when the step's SQL touches it.
+	_, cursorDirty := dirtyBeforeAll[mainSource.cursorTable]
+	stranded, err := mainSource.findStrandedStep(ctx, db, cursorDirty, dirtyBefore)
+	if err != nil {
+		return 0, fmt.Errorf("checking for a stranded migration step: %w", err)
+	}
+	finished := 0
+	if stranded != nil {
+		if err := mainSource.finishStrandedStep(ctx, db, stranded); err != nil {
+			return 0, err
+		}
+		for _, table := range stranded.tables {
+			delete(dirtyBefore, table)
+		}
+		finished = 1
+	}
 	// Captured before the main migrations run: the aux re-key uses it to
 	// distinguish the lineage's first rekey-aware migration (run the pass) from
 	// a fresh clone of an already-converged lineage (record the marker only,
@@ -1049,7 +1132,7 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	// derived from it (auxRekeyExemptTables).
 	mainVersionBefore, err := mainSource.currentVersion(ctx, db)
 	if err != nil {
-		return 0, fmt.Errorf("reading pre-migration schema version: %w", err)
+		return finished, fmt.Errorf("reading pre-migration schema version: %w", err)
 	}
 	// A previous pass that crashed mid-aux-rekey left its partial UPDATEs
 	// dirty in the working set with the in-progress sentinel still recorded
@@ -1074,24 +1157,54 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	// edits out of dirtyBefore and into the migration commit (#4380).
 	auxRekeyExempt, err := auxRekeyExemptTables(ctx, db, mainVersionBefore)
 	if err != nil {
-		return 0, err
+		return finished, err
 	}
 	for name := range auxRekeyExempt {
 		delete(dirtyBefore, name)
 	}
 	touchedDirtyTables, err := mainSource.pendingMigrationDirtyTables(ctx, db, dirtyBefore)
 	if err != nil {
-		return 0, fmt.Errorf("checking dirty tables against pending migrations: %w", err)
+		return finished, fmt.Errorf("checking dirty tables against pending migrations: %w", err)
 	}
-	if len(touchedDirtyTables) > 0 {
-		return 0, &DirtyTablesError{Tables: touchedDirtyTables}
+	// The ignored series is checked here too, before any numbered migration
+	// or rekey runs, so its refusal applies none of them (the seed and
+	// cursor-heal preparations above may already have run) and can be the
+	// same *DirtyTablesError the working-set-reconcile opens tolerate
+	// (gastownhall/beads#5816). The ignored cursor is read before the main
+	// series runs; no main migration advances it, but a sentinel table that
+	// goes missing mid-pass can leave more ignored migrations pending, so a
+	// plain-error backstop re-checks just before ignoredSource.migrate
+	// (gastownhall/beads#5168). It reads the same committable set: rows in
+	// dolt-ignored tables (wisps, wisp_comments, ...) are clone-local
+	// working-set data that stageSchemaTables never stages and
+	// unstageIgnoredTables keeps out of the migration commit, so the
+	// ignored migrations may alter them in place. Committable tables the
+	// ignored series touches (0002 deletes child_counters rows) still refuse.
+	touchedIgnoredDirtyTables, err := ignoredSource.pendingMigrationDirtyTables(ctx, db, dirtyBefore)
+	// A failed ignored read must not mask a main-series refusal: that typed
+	// error is what the reconcile opens recover from, and the open after the
+	// recovery reads the ignored series again. So the read error returns only
+	// when the main series has nothing to refuse.
+	if err != nil && len(touchedDirtyTables) == 0 {
+		return finished, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
+	}
+	if len(touchedDirtyTables) > 0 || len(touchedIgnoredDirtyTables) > 0 {
+		tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
+		sort.Strings(tables)
+		return finished, &DirtyTablesError{Tables: slices.Compact(tables)}
+	}
+	// gastownhall/beads#7037: the is_blocked repair commits issues,
+	// dependencies and metadata, so none may carry user changes into it.
+	if err := refuseDirtyIsBlockedRepairInputs(ctx, db, mainVersionBefore, dirtyBefore); err != nil {
+		return finished, err
 	}
 	dirtyBeforeSignatures, err := dirtyTableSignatures(ctx, db, dirtyBefore)
 	if err != nil {
-		return 0, fmt.Errorf("reading pre-migration dirty table diffs: %w", err)
+		return finished, fmt.Errorf("reading pre-migration dirty table diffs: %w", err)
 	}
 
 	applied, mainColumnAdded, err := mainSource.migrate(ctx, db, 0)
+	applied += finished
 	if err != nil {
 		return applied, err
 	}
@@ -1150,25 +1263,35 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	}
 	backfilled = backfilled || auxRekeyed
 
-	touchedIgnoredDirtyTables, err := ignoredSource.pendingMigrationDirtyTables(ctx, db, dirtyBeforeAll)
+	// gastownhall/beads#7037: an owed repair committed at HEAD re-arms ignored
+	// 0032 even when this clone's cursor already records it.
+	repairOwed, err := rearmOwedIsBlockedRepair(ctx, db)
+	if err != nil {
+		return applied, err
+	}
+
+	// Backstop for the ignored-series check before the migrations: that read
+	// came before the main series ran, and the ignored cursor is clamped by
+	// sentinel tables, so anything that removes one mid-pass (a main step, a
+	// rekey, a concurrent writer) can leave ignored migrations newly pending
+	// that touch a dirty committable table. Refuse before they apply. This is
+	// deliberately a plain error, not *DirtyTablesError: main steps have
+	// already committed, and the working-set-reconcile opens that tolerate
+	// that type must not let a commit checkpoint a half-applied pass. The
+	// next open re-reads the ignored cursor before migrating and so returns
+	// the typed, recoverable refusal (gastownhall/beads#5168).
+	lateIgnoredDirtyTables, err := ignoredSource.pendingMigrationDirtyTables(ctx, db, dirtyBefore)
 	if err != nil {
 		return applied, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
 	}
-	if len(touchedIgnoredDirtyTables) > 0 {
-		// Deliberately a plain, untyped error (unlike the main-source guard
-		// above, which returns *DirtyTablesError): this check fires mid-pass,
-		// after the main-source migrations have already applied. A lenient
-		// caller (embeddeddolt's openReadOnlyCommand / openWorkingSetReconcile
-		// intents) skipping this and returning as if the open succeeded would
-		// let a reconcile commit checkpoint a half-applied migration pass.
-		// The ignored source also tracks bd-internal state (dolt_ignore'd
-		// tables like ignored_schema_migrations), not expected user data, so
-		// there is no dirty-commit recovery story to support here the way
-		// there is for the main-source guard (#4566 scope).
-		return applied, fmt.Errorf("pending ignored schema migrations alter pre-existing dirty tables: %s", strings.Join(touchedIgnoredDirtyTables, ", "))
+	if len(lateIgnoredDirtyTables) > 0 {
+		return applied, fmt.Errorf("ignored schema migrations that became pending during the migration pass alter pre-existing dirty tables: %s (the main migrations already applied; re-run the open to refuse before any migration runs)", strings.Join(lateIgnoredDirtyTables, ", "))
 	}
 
 	appliedIgnored, ignoredColumnAdded, err := ignoredSource.migrate(ctx, db, 0)
+	// The owed repair commits inside the ignored pass, so every return from
+	// here on reports it, a failed one included.
+	applied += committedIsBlockedRepair(ctx, db, repairOwed)
 	if err != nil {
 		return applied, fmt.Errorf("ignored migrations: %w", err)
 	}
@@ -1235,7 +1358,14 @@ func migrationWorkNeeded(ctx context.Context, db DBConn) (bool, error) {
 	if !hasIgnoredHash {
 		return true, nil
 	}
-	return needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	backfillNeeded, err := needsBackfilledCustomStatusesCustomTypes(ctx, db)
+	if err != nil || backfillNeeded {
+		return backfillNeeded, err
+	}
+	// gastownhall/beads#7037: an owed is_blocked repair committed at HEAD
+	// (pulled from a peer, or left on this branch by an interrupted pass)
+	// still needs the ignored 0032 pass at current cursors.
+	return isBlockedRepairOwedAtHead(ctx, db)
 }
 
 func committableDirtyTables(ctx context.Context, db DBConn) (map[string]dirtyTableState, error) {
@@ -1971,7 +2101,7 @@ func (m migrationSource) pendingMigrationDirtyTables(ctx context.Context, db DBC
 		if mf.version <= current {
 			continue
 		}
-		data, err := m.files.ReadFile(m.dir + "/" + mf.name)
+		data, err := fs.ReadFile(m.files, m.dir+"/"+mf.name)
 		if err != nil {
 			return nil, fmt.Errorf("reading migration %s: %w", mf.name, err)
 		}
@@ -2184,8 +2314,10 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 // consumed; all other migrations keep the unchanged ExecContext path.
 //
 // sqlText is always a compile-time embedded migration body (go:embed above;
-// frozen once merged per scripts/check-migration-hygiene.sh) — never runtime
-// or user input. Executing it verbatim is the migration contract, so SAST
+// frozen once merged per scripts/check-migration-hygiene.sh), or that body
+// with a compile-time, hash-gated execution plan applied
+// (migration_body_plans.go) — never runtime or user input. Executing it
+// unaltered apart from those plans is the migration contract, so SAST
 // "SQL injection" findings on this call are accepted by design.
 func execMigrationBody(ctx context.Context, db DBConn, sqlText string) error {
 	if !procedureCallRe.MatchString(sqlText) {
@@ -2254,12 +2386,40 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // as it applies (see commitMigrationStep): its ALTERs and cursor row land in a
 // Dolt commit before the next migration runs, so a crash/kill/timeout anywhere
 // in MigrateUp's later backfill/rekey/ignored tail cannot strand this pass's
-// applied migrations uncommitted for a retry to trip over (#4566). A residual
-// window remains within a single step: a kill between a migration's SQL and
-// its commitMigrationStep still leaves that one step's debris in the working
-// set for the dirty-table guard to refuse. The window shrinks from the whole
-// pass tail to one step; it does not close entirely.
-func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersion, upTo int, commitEachStep bool) (int, error) {
+// applied migrations uncommitted for a retry to trip over (#4566). A kill
+// inside a single step still leaves that step's work in the working set. When
+// the kill came after the step's cursor row, the next MigrateUp that runs a
+// pass recognizes the working set as that step alone (findStrandedStep) and
+// finishes it with the commit it missed (finishStrandedStep) before the
+// dirty-table guard runs. Recognition is by table, so an uncommitted write
+// that landed in one of the step's tables after the kill is committed with
+// the step. No pass runs for a stranded step that is the series' latest when
+// nothing else is pending: its cursor row already reads latest, so
+// migrationWorkNeeded (and alreadyConverged) report no work, and the step
+// stays uncommitted until a later commit carries it. A kill before the cursor
+// row leaves a body of unknown completeness, and a stranded step beside a
+// dirty table it does not touch cannot be told apart from user writes; neither
+// is finished, and both reach the guard as before. The guard refuses when a
+// pending migration touches a dirty table. When none does (a stranded 0073
+// beside an uncommitted config row), it lets the pass run, and the next
+// step's commit carries the stranded cursor row without the step's change, as
+// it did before this recovery existed.
+//
+// An error returned while a numbered step is selected, from its snapshots,
+// pre-repair, body, updated_at restore, cursor row or step commit, that carries
+// a schema-encoding-drift signature comes back as a *SchemaEncodingDriftError
+// naming that step (gastownhall/beads#5699). The pass still stops where it did:
+// nothing is skipped, retried or rolled back, and a raw panic is not caught.
+func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersion, upTo int, commitEachStep bool) (count int, err error) {
+	// selected is the numbered step in progress, nil outside one, so a drift
+	// error is never attributed to a step it did not come from.
+	var selected *migrationFile
+	defer func() {
+		if selected != nil {
+			err = classifyMigrationDrift(err, src, *selected)
+		}
+	}()
+
 	if upTo == 0 {
 		upTo = src.latest()
 	}
@@ -2280,14 +2440,22 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		emitLargeRigNotice(stderr, rowCount, rowCountErr)
 	}
 
-	count := 0
 	for _, mf := range src.list() {
 		if mf.version <= minVersion || mf.version > upTo {
 			continue
 		}
-		data, err := src.files.ReadFile(src.dir + "/" + mf.name)
+		selected = &mf
+		data, err := fs.ReadFile(src.files, src.dir+"/"+mf.name)
 		if err != nil {
 			return count, fmt.Errorf("reading migration %s: %w", mf.name, err)
+		}
+		// Resolve the executed body before anything of this step runs, so a
+		// plan that no longer matches its frozen file fails the step before
+		// its repair, body or cursor row (#6520). The cursor below still
+		// hashes data, the frozen bytes.
+		body, err := src.plannedMigrationBody(mf.version, mf.name, data)
+		if err != nil {
+			return count, fmt.Errorf("planning migration %s: %w", mf.name, err)
 		}
 
 		// Snapshot the working set BEFORE the pre-migration repair runs, not
@@ -2346,7 +2514,7 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		// should carry. So a wedge inside the per-step commit is still silent;
 		// CHANGELOG.md scopes the user-facing promise to match.
 		if err := runMigrationWithWatchdog(ctx, watchdogStderr, mf.version, humanMigrationName(mf.name), migrationWatchdogIntervalDuration(),
-			func(ctx context.Context) error { return execMigrationBody(ctx, db, string(data)) },
+			func(ctx context.Context) error { return execMigrationBody(ctx, db, body) },
 		); err != nil {
 			return count, fmt.Errorf("migration %s: %w", mf.name, err)
 		}
@@ -2375,6 +2543,7 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 			}
 		}
 		fmt.Fprintf(stderr, "  done (%.1fs)\n", time.Since(start).Seconds())
+		selected = nil
 
 		if migrateStepFaultHook != nil {
 			if err := migrateStepFaultHook(ctx, db, mf.version); err != nil {
@@ -2398,6 +2567,19 @@ func SetMigrateStepFaultHookForTest(fn func(ctx context.Context, db DBConn, vers
 	prev := migrateStepFaultHook
 	migrateStepFaultHook = fn
 	return func() { migrateStepFaultHook = prev }
+}
+
+// SetIgnoredMigrationFilesForTest replaces the ignored series' migration
+// files with wrap(embedded files) and returns a function that restores them.
+// It exists so a test can append a later ignored step and drive the real pass
+// through it (gastownhall/beads#7037's re-armed suffix replays every step
+// above 0032, including ones not written yet). LatestIgnoredVersion keeps
+// reporting the shipped series. Test-only.
+func SetIgnoredMigrationFilesForTest(wrap func(fs.FS) fs.FS) func() {
+	LatestIgnoredVersion()
+	prev := ignoredSource.files
+	ignoredSource.files = wrap(prev)
+	return func() { ignoredSource.files = prev }
 }
 
 // commitMigrationStep commits one numbered migration atomically: the tables it
