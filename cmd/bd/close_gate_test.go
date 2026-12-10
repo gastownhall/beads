@@ -406,7 +406,7 @@ func TestCloseCheckOne_CloseGuardsOutrankGateSatisfaction(t *testing.T) {
 		// (bd-pi6c7d): no guard holds, so the gate's own refusal answers.
 		{"named", gate(func(i *types.Issue) { i.Assignee = "bob" }), false, gateRefusal},
 		{"unguarded gate", gate(func(*types.Issue) {}), false, gateRefusal},
-		{"forced pin", gate(func(i *types.Issue) { i.Pinned = true; i.Assignee = "bob" }), true, ""},
+		{"forced pin", gate(func(i *types.Issue) { i.Pinned = true; i.Assignee, i.Status = "bob", types.StatusInProgress }), true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

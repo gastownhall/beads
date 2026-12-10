@@ -4169,8 +4169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `merge_commands`' comment; the titles, assignee and status these hints
   print are spelled so that none can redraw a suggested command. So is the
   warning `bd close` prints above its hint when the molecule's root refuses
-  the auto-close (another assignee, a pin, a blocker), though a `$(...)` in
-  the root's ID, or a blocker's, is still printed as it is there and runs if
+  the auto-close (another actor's claim, a pin, a blocker), though a `$(...)`
+  in the root's ID, or a blocker's, is still printed as it is there and runs if
   the warning is pasted. Apart from that hint's backticks, an ID bd mints
   prints as before.
 - **`bd setup` names a committed `.beads/recipes.toml` recipe's values

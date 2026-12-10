@@ -2585,10 +2585,10 @@ func RunBatchApplySplicesTheMetadataOfATemplateItCreates(t *testing.T, ctx conte
 
 // RunBatchApplyCloseItemsAnswerToTheCloseGuards pins that a close item answers
 // to the close guards Lifecycle.Close states, under CloseRequest's rules: a
-// template refuses forced or not, a pin and another actor's bead refuse unless
-// the item's Force is set. A refusal is the item's *ItemError carrying the
-// guard's typed error, and the request is all or nothing, so the create item
-// ahead of it does not land.
+// template refuses forced or not, a pin and another actor's live claim refuse
+// unless the item's Force is set. A refusal is the item's *ItemError carrying
+// the guard's typed error, and the request is all or nothing, so the create
+// item ahead of it does not land.
 //
 // The assignee case is AS-MODIFIED: the holder's claim (assignee and
 // in_progress) is set by an update item of the same request, so a guard that

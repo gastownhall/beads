@@ -53,9 +53,12 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 	t.Run("claimed bead still refuses a non-holder", func(t *testing.T) {
 		issue := bdCreate(t, bd, dir, "claimed", "--type", "task", "--actor", "alice")
 		bdUpdate(t, bd, dir, issue.ID, "--claim", "--actor", "alice")
-		out := bdCloseFail(t, bd, dir, issue.ID, "--reason", "not mine", "--actor", "bob")
-		if want := `cannot close ` + issue.ID + `: assignee is "alice", actor is "bob"; reclaim or use --force to override`; !strings.Contains(out, want) {
-			t.Errorf("refusal does not read %q:\n%s", want, out)
+		stdout, stderr, exit := bdRunStreams(t, bd, dir, "close", issue.ID, "--reason", "not mine", "--actor", "bob")
+		if exit != 1 {
+			t.Fatalf("bob's close of alice's claim %s exited %d, want 1\nstdout:\n%s\nstderr:\n%s", issue.ID, exit, stdout, stderr)
+		}
+		if want := `cannot close ` + issue.ID + `: assignee is "alice", actor is "bob"; reclaim or use --force to override`; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks the not-assignee sentence %q:\n%s", want, stderr)
 		}
 		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusInProgress || got.Assignee != "alice" {
 			t.Errorf("after the refused close %s = %s/%q, want in_progress/alice", issue.ID, got.Status, got.Assignee)
@@ -70,12 +73,15 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 		named := bdCreate(t, bd, dir, "batch name only", "--type", "task", "-a", "agent-x", "--actor", "alice")
 		held := bdCreate(t, bd, dir, "batch claimed", "--type", "task", "--actor", "alice")
 		bdUpdate(t, bd, dir, held.ID, "--claim", "--actor", "alice")
-		out := bdCloseFail(t, bd, dir, named.ID, held.ID, "--reason", "batch", "--actor", "bob")
-		if !strings.Contains(out, `assignee is "alice", actor is "bob"`) {
-			t.Errorf("batch refusal does not name the holder:\n%s", out)
+		stdout, stderr, exit := bdRunStreams(t, bd, dir, "close", named.ID, held.ID, "--reason", "batch", "--actor", "bob")
+		if exit != 1 {
+			t.Fatalf("bob's batch close exited %d, want 1 (the claim refuses)\nstdout:\n%s\nstderr:\n%s", exit, stdout, stderr)
 		}
-		if strings.Contains(out, `cannot close `+named.ID+`:`) {
-			t.Errorf("batch refuses the name-only bead %s:\n%s", named.ID, out)
+		if !strings.Contains(stderr, `cannot close `+held.ID+`: assignee is "alice", actor is "bob"`) {
+			t.Errorf("stderr does not refuse the claim %s:\n%s", held.ID, stderr)
+		}
+		if strings.Contains(stdout+stderr, `cannot close `+named.ID+`:`) {
+			t.Errorf("batch refuses the name-only bead %s\nstdout:\n%s\nstderr:\n%s", named.ID, stdout, stderr)
 		}
 		if got := bdShow(t, bd, dir, named.ID); got.Status != types.StatusClosed {
 			t.Errorf("name-only %s after the batch is %s, want closed", named.ID, got.Status)
