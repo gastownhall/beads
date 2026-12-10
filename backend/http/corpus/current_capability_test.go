@@ -135,7 +135,7 @@ func TestServedCorpusCurrentCapabilityTranscripts(t *testing.T) {
 	bin := buildBD(t)
 	proxy := newReferenceProxy(t, loadCurrentProfile(t), startCorpusServer(t))
 	proxy.unmasked = true
-	proxyAddr := startProxy(t, proxy)
+	proxyAddr := clientAddr(t, startProxy(t, proxy))
 	served := &side{name: "served", dir: t.TempDir(), files: t.TempDir(), env: servedEnv(proxyAddr)}
 	if err := prepareSide(context.Background(), t, bin, c, served, connectArgs(proxyAddr)); err != nil {
 		t.Fatal(err)

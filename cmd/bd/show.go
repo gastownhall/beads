@@ -163,6 +163,23 @@ var showCmd = &cobra.Command{
 			}
 		}()
 
+		// A selector holding "/" is a BDP path id (gastownhall/beads#8715),
+		// read with BDP get and never resolved as a bd ID.
+		pathIDFlags, _ := cmd.Flags().GetStringArray("id")
+		if isPath, err := pathIDSelectors(args, pathIDFlags); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		} else if isPath {
+			return runShowPathIDs(args)
+		}
+		// A bd ID may not pin a revision (gastownhall/beads#8714): no bd
+		// backend serves one, so ID@REV is refused rather than looked up
+		// as a literal ID. ID@current and ID@unpinned are the ID.
+		unpinned, err := unpinnedBDIDs(args)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		args = unpinned
+
 		if usesProxiedServer() {
 			return runShowProxiedServer(cmd, rootCtx, args)
 		}

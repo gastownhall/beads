@@ -611,10 +611,22 @@ func TestEmbeddedIgnoredMidPassBackstopRefusesUntyped(t *testing.T) {
 	ignoredRowsBefore := ignoredCursorRows(t, ctx, db)
 	_ = cleanup()
 
+	// A main step may re-arm the ignored series: main 0075's pre-migration
+	// repair deletes this clone's ignored cursor rows from 0032 up
+	// (gastownhall/beads#7037). So the rows the backstop must preserve are
+	// the ones the main series left, read at the latest step's fault hook
+	// just before it drops wisps.
+	var ignoredRowsAfterMain string
+	hookRan := false
 	restore := schema.SetMigrateStepFaultHookForTest(func(ctx context.Context, db schema.DBConn, version int) error {
 		if version != schema.LatestVersion() {
 			return nil
 		}
+		rows, err := readIgnoredCursorRows(ctx, db)
+		if err != nil {
+			return fmt.Errorf("test hook: %w", err)
+		}
+		ignoredRowsAfterMain, hookRan = rows, true
 		for _, q := range []string{
 			"SET FOREIGN_KEY_CHECKS = 0",
 			"DROP TABLE wisps",
@@ -663,8 +675,23 @@ func TestEmbeddedIgnoredMidPassBackstopRefusesUntyped(t *testing.T) {
 	if wispsTables != 0 {
 		t.Fatal("wisps table was recreated: the newly pending ignored migrations applied despite the dirty child_counters")
 	}
-	if after := ignoredCursorRows(t, ctx, db); after != ignoredRowsBefore {
-		t.Fatalf("ignored cursor rows after refusal =\n%s\nwant unchanged\n%s", after, ignoredRowsBefore)
+	if !hookRan {
+		t.Fatal("the latest main step's fault hook never ran")
+	}
+	// The main series may only remove ignored rows (a re-arm), never record
+	// or rewrite one.
+	rowsBefore := map[string]bool{}
+	for _, row := range strings.Split(ignoredRowsBefore, "\n") {
+		rowsBefore[row] = true
+	}
+	for _, row := range strings.Split(ignoredRowsAfterMain, "\n") {
+		if !rowsBefore[row] {
+			t.Fatalf("ignored cursor row %q after the main series was not there before the pass:\nbefore\n%s\nafter the main series\n%s",
+				row, ignoredRowsBefore, ignoredRowsAfterMain)
+		}
+	}
+	if after := ignoredCursorRows(t, ctx, db); after != ignoredRowsAfterMain {
+		t.Fatalf("ignored cursor rows after refusal =\n%s\nwant them as the main series left them\n%s", after, ignoredRowsAfterMain)
 	}
 	var lastChild int
 	if err := db.QueryRowContext(ctx,
@@ -696,22 +723,32 @@ func TestEmbeddedIgnoredMidPassBackstopRefusesUntyped(t *testing.T) {
 
 func ignoredCursorRows(t *testing.T, ctx context.Context, db *sql.DB) string {
 	t.Helper()
+	rows, err := readIgnoredCursorRows(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// readIgnoredCursorRows is ignoredCursorRows for a migration fault hook,
+// which runs inside MigrateUp and reports failure as an error.
+func readIgnoredCursorRows(ctx context.Context, db schema.DBConn) (string, error) {
 	rows, err := db.QueryContext(ctx,
 		"SELECT CONCAT_WS(':', version, COALESCE(content_hash, '')) FROM ignored_schema_migrations ORDER BY version")
 	if err != nil {
-		t.Fatalf("read ignored cursor rows: %v", err)
+		return "", fmt.Errorf("read ignored cursor rows: %w", err)
 	}
 	defer rows.Close()
 	var b strings.Builder
 	for rows.Next() {
 		var row string
 		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("scan ignored cursor row: %v", err)
+			return "", fmt.Errorf("scan ignored cursor row: %w", err)
 		}
 		b.WriteString(row + "\n")
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate ignored cursor rows: %v", err)
+		return "", fmt.Errorf("iterate ignored cursor rows: %w", err)
 	}
-	return b.String()
+	return b.String(), nil
 }
