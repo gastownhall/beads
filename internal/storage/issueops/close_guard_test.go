@@ -11,7 +11,8 @@ import (
 
 // TestCheckClosable pins the close guards' one decision: template first (no
 // bypass), then — unless force — the pin (both spellings) and the assignee
-// fence (separator-insensitive; unassigned is anyone's).
+// fence (separator-insensitive; unassigned is anyone's, and so is a bead whose
+// assignee is only a name label rather than a live in_progress/hooked claim).
 func TestCheckClosable(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -28,24 +29,40 @@ func TestCheckClosable(t *testing.T) {
 		{"pinned column", &types.Issue{Pinned: true}, "alice", false, publicops.ErrPinned},
 		{"pinned status", &types.Issue{Status: types.StatusPinned}, "alice", false, publicops.ErrPinned},
 		{"forced pin", &types.Issue{Pinned: true}, "alice", true, nil},
-		{"pin outranks holder", &types.Issue{Pinned: true, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
-		{"held", &types.Issue{Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
-		{"forced held", &types.Issue{Assignee: "bob"}, "alice", true, nil},
-		{"own", &types.Issue{Assignee: "alice"}, "alice", false, nil},
+		{"pin outranks holder", &types.Issue{Pinned: true, Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		{"pin outranks a name-only assignee", &types.Issue{Pinned: true, Status: types.StatusOpen, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		// The assignee fence guards a live claim only (bd-pi6c7d): in_progress
+		// or hooked, issueops.CurrentIssueStatuses.
+		{"held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
+		{"forced held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
+		{"hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
+		{"forced hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", true, nil},
+		{"own", &types.Issue{Status: types.StatusInProgress, Assignee: "alice"}, "alice", false, nil},
+		{"own respelled", &types.Issue{Status: types.StatusInProgress, Assignee: "gastown.closer"}, "gastown_closer", false, nil},
 		{"unassigned", &types.Issue{}, "alice", false, nil},
+		// Any other status makes the assignee a label: it was set by name
+		// (`bd create -a`, `bd assign`) and never claimed, so anyone closes it.
+		// Behind a gateway that stamps the caller's subject as the actor no
+		// subject ever equals a plain name, so refusing here meant nobody could
+		// close the bead (OPS-1413).
+		{"named open", &types.Issue{Status: types.StatusOpen, Assignee: "bob"}, "alice", false, nil},
+		{"named blocked", &types.Issue{Status: types.StatusBlocked, Assignee: "bob"}, "alice", false, nil},
+		{"named deferred", &types.Issue{Status: types.StatusDeferred, Assignee: "bob"}, "alice", false, nil},
+		{"named no status", &types.Issue{Assignee: "bob"}, "alice", false, nil},
+		{"named custom", &types.Issue{Status: types.Status("review"), Assignee: "bob"}, "alice", false, nil},
 		// bd-740y4x: the slash and exact double-hyphen spellings of one
 		// rig-qualified owner match in both directions (ga-2vy9p2).
-		{"own slash-qualified under double-hyphen", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity--bob", false, nil},
-		{"own double-hyphen under slash-qualified", &types.Issue{Status: types.StatusOpen, Assignee: "gascity--bob"}, "gascity/bob", false, nil},
+		{"own slash-qualified under double-hyphen", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity--bob", false, nil},
+		{"own double-hyphen under slash-qualified", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity--bob"}, "gascity/bob", false, nil},
 		// bd-740y4x controls: that match must not widen into a different agent,
 		// a different rig, or the dotted-alias axis (kept distinct by ga-2vy9p2).
-		{"held by a different agent in the same rig", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity/alice", false, publicops.ErrNotOwner},
-		{"held by a different agent in the same rig under double-hyphen", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity--alice", false, publicops.ErrNotOwner},
-		{"held by the same agent name in a different rig", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "python419--bob", false, publicops.ErrNotOwner},
-		{"held slash vs dotted-axis double-underscore spelling", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity__bob", false, publicops.ErrNotOwner},
-		{"held slash vs dotted-axis dot spelling", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity.bob", false, publicops.ErrNotOwner},
-		{"held slash vs dotted-axis single-underscore spelling", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity_bob", false, publicops.ErrNotOwner},
-		{"held slash vs dotted-axis hyphen spelling", &types.Issue{Status: types.StatusOpen, Assignee: "gascity/bob"}, "gascity-bob", false, publicops.ErrNotOwner},
+		{"held by a different agent in the same rig", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity/alice", false, publicops.ErrNotOwner},
+		{"held by a different agent in the same rig under double-hyphen", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity--alice", false, publicops.ErrNotOwner},
+		{"held by the same agent name in a different rig", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "python419--bob", false, publicops.ErrNotOwner},
+		{"held slash vs dotted-axis double-underscore spelling", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity__bob", false, publicops.ErrNotOwner},
+		{"held slash vs dotted-axis dot spelling", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity.bob", false, publicops.ErrNotOwner},
+		{"held slash vs dotted-axis single-underscore spelling", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity_bob", false, publicops.ErrNotOwner},
+		{"held slash vs dotted-axis hyphen spelling", &types.Issue{Status: types.StatusInProgress, Assignee: "gascity/bob"}, "gascity-bob", false, publicops.ErrNotOwner},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,7 +86,7 @@ func TestCheckClosable(t *testing.T) {
 		})
 	}
 	var held *publicops.CloseNotAssigneeError
-	if err := CheckClosable("bd-1", &types.Issue{Assignee: "bob"}, "alice", false); !errors.As(err, &held) ||
+	if err := CheckClosable("bd-1", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false); !errors.As(err, &held) ||
 		held.IssueID != "bd-1" || held.Assignee != "bob" || held.Actor != "alice" {
 		t.Fatalf("held refusal = %#v", err)
 	}

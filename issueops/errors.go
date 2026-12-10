@@ -280,12 +280,14 @@ func (e *PinnedError) Error() string {
 // Unwrap makes PinnedError match ErrPinned.
 func (e *PinnedError) Unwrap() error { return ErrPinned }
 
-// CloseNotAssigneeError reports an unforced close refused because the issue is
-// assigned to someone other than the closing actor (be-035): storage would
-// accept the id-only close, so without the guard actor A silently closes the
-// bead actor B holds. Authority is identity-by-string under the same
-// separator-insensitive comparison every assignee guard uses; an unassigned
-// issue is closable by anyone. Force bypasses it.
+// CloseNotAssigneeError reports an unforced close refused because someone
+// other than the closing actor holds a live claim on the issue (be-035): it
+// is in_progress or hooked (CurrentIssueStatuses) under another assignee.
+// Storage would accept the id-only close, so without the guard actor A
+// silently closes the bead actor B holds. Authority is identity-by-string
+// under the same separator-insensitive comparison every assignee guard uses;
+// an unassigned issue, or one whose assignee is only a name label on any
+// other status, is closable by anyone. Force bypasses it.
 //
 // It matches ErrNotOwner — the ownership refusal a release earns for the same
 // situation — and its message is the sentence `bd close` has always printed.

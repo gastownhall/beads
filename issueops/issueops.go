@@ -441,7 +441,7 @@ type CloseRequest struct {
 	// lifecycle (gc closes molecule roots itself); the zero value never
 	// touches a root. A root close its close policy refuses (a live blocker
 	// on the root, open children) or a close guard refuses (a template root, a
-	// pinned root, a root assigned to someone other than Actor — the root
+	// pinned root, a root someone other than Actor has claimed — the root
 	// close is unforced, so each guard holds as it does for a direct close)
 	// leaves the root open and is reported on
 	// CloseResult.MoleculeAutoCloseRefusal (IsMoleculeAutoCloseRefusal); it
@@ -604,9 +604,11 @@ type Lifecycle interface {
 	// idempotent close. A close of an issue that is not already closed answers
 	// to the close guards before close policy: a template returns
 	// *TemplateReadOnlyError, forced or not; unforced, a pinned issue returns
-	// *PinnedError and one assigned to someone other than Actor (compared
+	// *PinnedError and one someone other than Actor has claimed (in_progress
+	// or hooked under an assignee that does not match Actor, compared
 	// separator-insensitively) returns *CloseNotAssigneeError, matching
-	// ErrNotOwner. An unforced close with open children returns
+	// ErrNotOwner; an assignee on any other status is a label and does not
+	// refuse. An unforced close with open children returns
 	// CloseOpenChildrenError without mutation. Force bypasses the pin, the
 	// assignee fence, and blocker and open-child policy, and reports
 	// OpenChildren, including for an idempotent re-close. A refusal or

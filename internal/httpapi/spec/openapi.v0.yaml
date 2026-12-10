@@ -4118,10 +4118,12 @@ paths:
         answers to three guards, in this order. A template refuses with
         `409` / `template_read_only` and has no bypass. A pinned issue (the
         `pinned` flag or the `pinned` status) refuses with `409` /
-        `issue_pinned`. An issue assigned to someone other than `actor`
-        (compared separator-insensitively; an unassigned issue is closable by
-        anyone) refuses with `409` / `not_assignee`, carrying the holder in
-        `assignee`. `force` bypasses the pin and the assignee guard. They are
+        `issue_pinned`. An issue another actor has claimed (status
+        `in_progress` or `hooked`, with an assignee that does not match
+        `actor`, compared separator-insensitively) refuses with `409` /
+        `not_assignee`, carrying the holder in `assignee`. An assignee on any
+        other status is a label, not a claim, and does not refuse; an
+        unassigned issue is closable by anyone. `force` bypasses the pin and the assignee guard. They are
         the guards `bd close` applies, and they are the ROLE's, so every close
         operation — this one, `POST /v0/beads/issues:batchClose` and a
         `close` item of `POST /v0/beads/issues:batchApply` — applies them
