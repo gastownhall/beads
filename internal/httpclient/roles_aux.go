@@ -301,6 +301,11 @@ func validateSettingWrite(key, value string) error {
 			return invalid("invalid %s value: %v", key, err)
 		}
 	}
+	if key == issueops.SettingKeyLabelsProtected {
+		if err := storageops.ValidateProtectedLabelsValue(value); err != nil {
+			return invalid("invalid %s value: %v", key, err)
+		}
+	}
 	return nil
 }
 

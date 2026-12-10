@@ -141,7 +141,13 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return err
 	}
 	r := uowMolReader{uw: uw}
-	abandoned, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes)
+	// The setting is read on the unit of work the scan reads on.
+	protected, err := readWispGCProtectedLabels(ctx, uw.ConfigUseCase())
+	if err != nil {
+		uw.Close(ctx)
+		return HandleError("%v", err)
+	}
+	abandoned, labelHeld, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes, protected)
 	uw.Close(ctx)
 	if err != nil && abandoned == nil {
 		return HandleError("%v", err)
@@ -149,10 +155,11 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: cascade expansion incomplete: %v\n", err)
 	}
+	reportWispProtectedLabelSkips(labelHeld)
 
 	if len(abandoned) == 0 {
 		if jsonOutput {
-			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun})
+			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun, ProtectedLabelSkipped: labelHeld})
 		}
 		fmt.Println("No abandoned wisps found")
 		return nil
@@ -164,7 +171,7 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 			for i, o := range abandoned {
 				ids[i] = o.ID
 			}
-			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true})
+			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true, ProtectedLabelSkipped: labelHeld})
 		}
 		fmt.Printf("Dry run: would clean %d abandoned wisp(s):\n\n", len(abandoned))
 		for _, issue := range abandoned {
@@ -200,12 +207,15 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return HandleError("%v", err)
 	}
 
-	return renderWispGCDeleteResult(ids, res)
+	return renderWispGCDeleteResult(ids, res, labelHeld)
 }
 
-func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult) error {
+// renderWispGCDeleteResult prints a proxied abandoned-mode delete. labelHeld
+// is how many wisps the selection held back for a protected label; the JSON
+// member protected_label_skipped is present only when it is > 0.
+func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult, labelHeld int) error {
 	if jsonOutput {
-		return outputJSON(map[string]interface{}{
+		out := map[string]interface{}{
 			"deleted":              ids,
 			"deleted_count":        res.DeletedCount,
 			"dependencies_removed": res.DependenciesCount,
@@ -213,7 +223,11 @@ func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult) error
 			"events_removed":       res.EventsCount,
 			"references_updated":   res.ReferencesUpdated,
 			"orphaned_issues":      res.OrphanedIssues,
-		})
+		}
+		if labelHeld > 0 {
+			out["protected_label_skipped"] = labelHeld
+		}
+		return outputJSON(out)
 	}
 	fmt.Printf("%s Deleted %d issue(s)\n", ui.RenderPass("✓"), res.DeletedCount)
 	fmt.Printf("  Removed %d dependency link(s)\n", res.DependenciesCount)

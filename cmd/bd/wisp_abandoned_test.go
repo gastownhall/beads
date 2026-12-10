@@ -126,7 +126,7 @@ func TestFindAbandonedWispsAgesAtStoragePrecision(t *testing.T) {
 		{base.Add(1500 * time.Millisecond), time.Second, 0},
 	} {
 		wispGCNow = func() time.Time { return tc.now }
-		got, err := findAbandonedWisps(context.Background(), fixedWispsMolReader{wisps: []*types.Issue{wisp}}, false, tc.threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), fixedWispsMolReader{wisps: []*types.Issue{wisp}}, false, tc.threshold, nil, nil)
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %s): %v", tc.threshold, err)
 		}

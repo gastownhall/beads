@@ -100,7 +100,7 @@ func TestWispGCCascadeRespectsAge(t *testing.T) {
 		children: map[string]bool{"gc-fresh-child": true, "gc-stale-child": true},
 	}
 
-	got, err := findAbandonedWisps(context.Background(), r, false, threshold, nil)
+	got, _, err := findAbandonedWisps(context.Background(), r, false, threshold, nil, nil)
 	if err != nil {
 		t.Fatalf("findAbandonedWisps: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestWispGCRaisingAgeDoesNotSaveFreshChild(t *testing.T) {
 			children: map[string]bool{"gc-newborn": true},
 		}
 
-		got, err := findAbandonedWisps(context.Background(), r, false, threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), r, false, threshold, nil, nil)
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %v): %v", threshold, err)
 		}
@@ -199,7 +199,7 @@ func TestWispGCCascadeChildAgesAtStoragePrecision(t *testing.T) {
 			issues:   []*types.Issue{parent, step},
 			children: map[string]bool{step.ID: true},
 		}
-		got, err := findAbandonedWisps(context.Background(), r, false, tc.threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), r, false, tc.threshold, nil, nil)
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %s): %v", tc.threshold, err)
 		}
