@@ -120,6 +120,13 @@ type Options struct {
 	// OnStallRetry, when set, is told about every such retry. The process-wide
 	// count is StallRetryCount either way.
 	OnStallRetry func(StallRetry)
+	// Protocol selects the wire: "" or ProtocolV0 dials the v0 routes,
+	// ProtocolBDP sends every operation as a BDP call (bdp_dispatch.go).
+	Protocol Protocol
+	// V0NotOffered, with ProtocolBDP, records that the service offers none
+	// of bd's v0 operations (bd connect found so): every operation is then
+	// refused locally with *V0NotOfferedError instead of dialing.
+	V0NotOffered bool
 }
 
 // Client is one workspace's connection to one bd serve.
@@ -144,6 +151,10 @@ type Client struct {
 	// single-row or settings read from the response already received
 	// (read_memo.go). Nil is off, the default.
 	memo *readMemo
+
+	// protocol is Options.Protocol, validated; "" is ProtocolV0.
+	protocol     Protocol
+	v0NotOffered bool
 }
 
 // New builds a client for base.
@@ -181,6 +192,14 @@ func New(base *url.URL, creds CredentialProvider, opts Options) (*Client, error)
 		expectID:  opts.ExpectProjectID,
 		onStall:   opts.OnStallRetry,
 	}
+	if opts.Protocol != "" {
+		p, err := ParseProtocol(string(opts.Protocol))
+		if err != nil {
+			return nil, err
+		}
+		c.protocol = p
+	}
+	c.v0NotOffered = opts.V0NotOffered && c.protocol == ProtocolBDP
 	switch {
 	case opts.ResponseHeaderTimeout == 0:
 		c.headerTimeout = DefaultResponseHeaderTimeout
@@ -267,6 +286,10 @@ type Request struct {
 	Query  url.Values
 	// Body is marshaled as JSON when non-nil.
 	Body any
+	// Header holds request headers set after the defaults, so it can carry a
+	// BDP write guard (If-Match, If-None-Match) or replace the Content-Type
+	// (a patch is application/json-patch+json).
+	Header http.Header
 
 	IssueID     string
 	DependsOnID string
@@ -286,6 +309,14 @@ type Request struct {
 	// itself grants longer than DefaultTimeout (see LargeApplyTimeout);
 	// shortening a request is the caller's context's job.
 	Timeout time.Duration
+	// passRedirect hands a 307 back to the caller as a response rather than
+	// refusing it, for BDP discovery to follow within the same origin
+	// (discover). Every other request refuses every redirect.
+	passRedirect bool
+	// carriesV0 marks a BDP call that carries one of bd's v0 operations
+	// (doBDPCall): it is stamped with the bd headers, as the v0 request it
+	// stands for is (stampRequest).
+	carriesV0 bool
 }
 
 // Replayable reports whether r may be sent again after an attempt that got no
@@ -314,6 +345,9 @@ func (r Request) Replayable() bool {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if c.protocol == ProtocolBDP {
+		return c.doBDP(ctx, r, out)
+	}
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -438,10 +472,16 @@ func credentialSource(cp CredentialProvider) string {
 	return ""
 }
 
-// resolve joins an already-escaped path and a query onto the base URL.
+// resolve joins an already-escaped path and a query onto the base URL. A
+// path that does not unescape is refused: url.URL.JoinPath would drop it and
+// return the base itself, so the request would go to the scope's root
+// instead of failing.
 func (c *Client) resolve(path string, query url.Values) (*url.URL, error) {
 	if path == "" {
 		return nil, errors.New("no request path")
+	}
+	if _, err := url.PathUnescape(path); err != nil {
+		return nil, fmt.Errorf("request path %q is not a valid escaped path: %w", path, err)
 	}
 	u := c.base.JoinPath(path)
 	if len(query) > 0 {
@@ -556,7 +596,13 @@ func (c *Client) newRequest(ctx context.Context, r Request, u *url.URL, body []b
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if err := c.stampRequest(ctx, r.Op, req); err != nil {
+	for k, vs := range r.Header {
+		req.Header.Del(k)
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if err := c.stampRequest(ctx, r.Op, c.protocol != ProtocolBDP || r.carriesV0, req); err != nil {
 		return nil, err
 	}
 	return req, nil
@@ -621,6 +667,9 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if r.passRedirect && resp.StatusCode == http.StatusTemporaryRedirect {
+		return &response{status: resp.StatusCode, header: resp.Header}, nil
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, redirectRefused(r.Op, c.base.Redacted(), resp)
 	}
@@ -649,16 +698,30 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 // silently against the wrong workspace (projectExempt is false for events:watch,
 // so the stream is stamped like everything else). The value was validated at
 // New, so Set cannot corrupt the header.
-func (c *Client) stampRequest(ctx context.Context, op string, req *http.Request) error {
+//
+// bd says whether the request carries bd's own wire, and so the two bd
+// headers: every request of a v0 client, and over BDP every call of one of
+// bd's v0 operations (doBDPCall) and the changefeed pull that carries the v0
+// journal (WatchEvents). bd serve's BDP scope hands a call's headers to the
+// v0 row it runs (internal/httpapi/bdp_call.go, bdp_changes.go), so over BDP
+// too a drifted project or a wire floor this build is below is refused on
+// every read and write, not only at the handshake, which baseline reads never
+// make. A BDP primitive of the service's own (get, list, revisions, the
+// writes, a generic call, pull, discovery, capabilities) carries neither: it
+// is no bd wire shape, and the connections that send them hold no project
+// pin.
+func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http.Request) error {
 	req.Header.Set("User-Agent", c.userAgent)
 	// The client's own declared wire shape (see ClientWireRevision's doc),
 	// stamped on every request including the context fetch itself: a server
 	// whose min_client_wire_revision has moved past what this build speaks
 	// refuses with the typed wire_revision_unsupported problem rather than
 	// silently answering a body this client has already said it cannot decode.
-	req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
-	if c.expectID != "" {
-		req.Header.Set(ProjectIDHeader, c.expectID)
+	if bd {
+		req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
+		if c.expectID != "" {
+			req.Header.Set(ProjectIDHeader, c.expectID)
+		}
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
@@ -675,10 +738,13 @@ type ConnectError struct {
 	Op        string
 	ServerURL string
 	Err       error
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ConnectError) Error() string {
-	return fmt.Sprintf("cannot reach bd serve at %s: %v", e.ServerURL, e.Err)
+	return fmt.Sprintf("cannot reach %s at %s: %v", serverLabel(e.Server), e.ServerURL, e.Err)
 }
 
 func (e *ConnectError) Unwrap() error { return e.Err }
@@ -696,6 +762,9 @@ type RedirectRefusedError struct {
 	Op        string
 	ServerURL string
 	Status    int
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 	// Location is the redirect target with its query and any userinfo stripped:
 	// it is server-controlled text on its way into a log line, and the scheme,
 	// host and path are the whole of what diagnoses this.
@@ -704,10 +773,10 @@ type RedirectRefusedError struct {
 
 func (e *RedirectRefusedError) Error() string {
 	if e.Location == "" {
-		return fmt.Sprintf("%s: bd serve at %s answered %d; redirects are refused", e.Op, e.ServerURL, e.Status)
+		return fmt.Sprintf("%s: %s at %s answered %d; redirects are refused", e.Op, serverLabel(e.Server), e.ServerURL, e.Status)
 	}
-	return fmt.Sprintf("%s: bd serve at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a bd serve)",
-		e.Op, e.ServerURL, e.Status, e.Location)
+	return fmt.Sprintf("%s: %s at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a %s)",
+		e.Op, serverLabel(e.Server), e.ServerURL, e.Status, e.Location, serverLabel(e.Server))
 }
 
 func (e *RedirectRefusedError) Unwrap() error { return ErrRedirected }
@@ -733,10 +802,13 @@ type ResponseTooLargeError struct {
 	Op        string
 	ServerURL string
 	Limit     int64
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("%s: response from bd serve at %s exceeds the %d-byte limit", e.Op, e.ServerURL, e.Limit)
+	return fmt.Sprintf("%s: response from %s at %s exceeds the %d-byte limit", e.Op, serverLabel(e.Server), e.ServerURL, e.Limit)
 }
 
 func (e *ResponseTooLargeError) Unwrap() error { return ErrResponseTooLarge }
