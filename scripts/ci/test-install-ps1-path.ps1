@@ -4,6 +4,9 @@
 #   powershell.exe -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Desktop
 #   pwsh -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
 #
+# CI runs both (adding -NonInteractive) in pr.yml's pr-preflight-platforms
+# Windows leg, pinned by TestPRPreflightPlatformsExercisesInstallPS1PathOnWindows.
+#
 # Every case counts calls to Send-EnvironmentChange (the WM_SETTINGCHANGE
 # broadcast) through a shadowing function, so a missing or extra broadcast
 # fails; cases marked -RealBroadcast also run the real one, which sets and
@@ -116,7 +119,7 @@ function New-TestDir {
 function Set-ScratchPath {
     param(
         [Parameter(Mandatory)][string]$SubKey,
-        [Parameter(Mandatory)]$Value,
+        [Parameter(Mandatory)][AllowEmptyString()]$Value,
         [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind
     )
 
@@ -149,7 +152,7 @@ function Assert-Broadcasts {
 function Assert-ScratchPath {
     param(
         [Parameter(Mandatory)][string]$SubKey,
-        [Parameter(Mandatory)][string]$Value,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Value,
         [Parameter(Mandatory)][string]$Kind
     )
 
@@ -445,15 +448,29 @@ function Get-PrintedPathCommand {
     return $commands[0].Trim()
 }
 
+# Test-OptOutPrintsWorkingCommand runs Ensure-DirOnPath under the opt-out over
+# the stored Path value Old ($null: the key has no Path value), then runs the
+# command it printed, which must append Dir and change nothing else.
 function Test-OptOutPrintsWorkingCommand {
-    param([Parameter(Mandatory)][string]$SubKey, [Parameter(Mandatory)][string]$Dir)
+    param(
+        [Parameter(Mandatory)][string]$SubKey,
+        [Parameter(Mandatory)][string]$Dir,
+        $Old = '%USERPROFILE%\a;%SystemRoot%\b;C:\c'
+    )
 
-    $old = '%USERPROFILE%\a;%SystemRoot%\b;C:\c'
-    Set-ScratchPath -SubKey $SubKey -Value $old -Kind $ExpandString
+    if ($null -eq $Old) {
+        [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey).Close()
+    } else {
+        Set-ScratchPath -SubKey $SubKey -Value $Old -Kind $ExpandString
+    }
     $session = $env:Path
     $Script:NoModifyPath = $true
     $lines = Invoke-Captured { Ensure-DirOnPath -Dir $Dir -SubKey $SubKey }
-    Assert-ScratchPath -SubKey $SubKey -Value $old -Kind "ExpandString"
+    if ($null -eq $Old) {
+        if ($null -ne (Get-ScratchPath -SubKey $SubKey)) { throw "the opt-out created a Path value" }
+    } else {
+        Assert-ScratchPath -SubKey $SubKey -Value $Old -Kind "ExpandString"
+    }
     if ($env:Path -cne $session) { throw "session PATH changed under the opt-out" }
     $text = $lines -join "`n"
     if (-not $text.Contains($Dir)) { throw "output does not name ${Dir}: $text" }
@@ -461,16 +478,29 @@ function Test-OptOutPrintsWorkingCommand {
 
     $command = Get-PrintedPathCommand -Lines $lines
     $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
-    if (-not $command.Contains("';$quoted')")) { throw "printed command does not quote ${Dir} with every single quote doubled: $command" }
+    if (-not $command.Contains(", '$quoted')")) { throw "printed command does not quote ${Dir} with every single quote doubled: $command" }
     if (-not $command.Contains("SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH'")) { throw "printed command does not broadcast the change: $command" }
     Invoke-Expression $command
-    Assert-ScratchPath -SubKey $SubKey -Value "$old;$Dir" -Kind "ExpandString"
+    # An absent or empty value becomes the directory alone, not ';<dir>'.
+    $want = $Dir
+    if ($Old) { $want = "$Old;$Dir" }
+    Assert-ScratchPath -SubKey $SubKey -Value $want -Kind "ExpandString"
     Assert-NoRefreshVariable
 }
 
 Invoke-Case "AC-3 the opt-out changes nothing and prints a command that appends only the directory" {
     param($sub)
     Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir)
+}
+
+Invoke-Case "AC-3 the printed command creates an absent Path value holding only the directory" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir) -Old $null
+}
+
+Invoke-Case "AC-3 the printed command turns an empty Path value into only the directory" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir) -Old ''
 }
 
 Invoke-Case "AC-3 the printed command quotes a directory containing a single quote" {

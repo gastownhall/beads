@@ -136,9 +136,10 @@ function Send-EnvironmentChange {
 # Format-ManualPathCommand returns a one-line PowerShell command that appends
 # Dir to the raw user PATH and changes nothing else in it: it reads the value
 # without expanding %VAR% references and writes it back as REG_EXPAND_SZ.
-# Set-ItemProperty does not tell Explorer, so the command then sets and
-# deletes the throwaway variable Add-DirToUserPath uses, and terminals started
-# from Start or the taskbar find bd too.
+# It joins only the non-empty parts, so an absent or empty value becomes Dir
+# alone, not ';Dir'. Set-ItemProperty does not tell Explorer, so the command
+# then sets and deletes the throwaway variable Add-DirToUserPath uses, and
+# terminals started from Start or the taskbar find bd too.
 function Format-ManualPathCommand {
     param(
         [Parameter(Mandatory)][string]$Dir,
@@ -149,7 +150,7 @@ function Format-ManualPathCommand {
     # typographic U+2018-U+201B, which a plain Replace("'", "''") misses.
     $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
     $refresh = "[Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', [NullString]::Value, 'User')"
-    return "Set-ItemProperty -Path $RegistryPath -Name Path -Type ExpandString -Value ((Get-Item $RegistryPath).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ';$quoted'); $refresh"
+    return "Set-ItemProperty -Path $RegistryPath -Name Path -Type ExpandString -Value ((@((Get-Item $RegistryPath).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';'), '$quoted') -ne '') -join ';'); $refresh"
 }
 
 function Write-ManualPathInstructions {

@@ -747,6 +747,28 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-cache/non-race
         run: bash scripts/ci/test-windows-env-helpers.sh
 
+      # install.ps1's PATH handling (#8706) rewrites the user PATH in the
+      # registry, which only a Windows host can test, and users run the
+      # installer from Windows PowerShell 5.1 and from PowerShell 7, so the
+      # harness runs under each. It fails when the running edition is not
+      # -ExpectEdition, when no case ran, or off Windows. It runs no Go:
+      # GOCACHE is set because every run step of this job carries it
+      # (TestPRPreflightPlatformsRunStepsUseRestoredGoBuildCache).
+      # TestPRPreflightPlatformsExercisesInstallPS1PathOnWindows pins both.
+      - name: Exercise install.ps1 PATH handling under Windows PowerShell 5.1
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        env:
+          GOCACHE: ${{ runner.temp }}/go-cache/non-race
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Desktop
+
+      - name: Exercise install.ps1 PATH handling under PowerShell 7
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          GOCACHE: ${{ runner.temp }}/go-cache/non-race
+        run: pwsh -NoProfile -NonInteractive -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
+
   # F7a: fold of build-examples + complexity-report, the two pr.yml jobs that
   # are advisory-only (not in ci-gate's needs/CI_GATE_REQUIRED) and restore no
   # GitHub-saved build cache, onto one Blacksmith runner for same-repo

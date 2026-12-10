@@ -986,7 +986,8 @@ where.exe bd
 
 # Add Go bin to your user PATH (permanently). For the install script's
 # directory, use %LOCALAPPDATA%\Programs\bd instead of $env:USERPROFILE\go\bin.
-Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString -Value ((Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ";$env:USERPROFILE\go\bin")
+$userPath = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';')
+Set-ItemProperty -Path HKCU:\Environment -Name Path -Type ExpandString -Value ((@($userPath, "$env:USERPROFILE\go\bin") -ne '') -join ';')
 
 # Tell Explorer, so terminals opened from Start or the taskbar see the change
 [Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', '1', 'User')

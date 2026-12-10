@@ -357,7 +357,8 @@ go_test(
 
 # The Windows installer's PATH handling and the docs' Windows PATH advice
 # (#8706), declared file by file so an unrelated change leaves it cached.
-# scripts/ci/test-install-ps1-path.ps1 tests the behavior on a Windows host.
+# scripts/ci/test-install-ps1-path.ps1 tests the behavior on a Windows host;
+# pr.yml's pr-preflight-platforms Windows leg runs it under both editions.
 go_test(
     name = "windows_path_advice_test",
     srcs = [
