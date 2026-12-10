@@ -1,0 +1,11 @@
+{
+ "targets": {"A12": "build 106: after the print spec"},
+ "whys": {
+  "A3": "Without tags a long list of notes can only be searched, never browsed.",
+  "A4": "People write notes at night; a white window is the first complaint.",
+  "A5": "A deleted note is lost for good today, so people are afraid to tidy up.",
+  "A8": "The font is the first thing a new user sees; changing it later reflows every printed note.",
+  "A11": "A notes app that takes five seconds to open is not used for quick notes."
+ },
+ "source": "lead, written from the request and its notes"
+}
