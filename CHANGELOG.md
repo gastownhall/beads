@@ -2462,6 +2462,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the export is not left staged at its old content. It also decides whether
   the commit touches `.beads` from that index, and in a linked worktree no
   longer re-stages an export you removed with `git rm` (#4080).
+- A git hook's `bd export` (pre-commit) and `bd import` (post-merge,
+  post-checkout) steps now run the same `bd` as the hook. They used to run
+  whichever `bd` came first on `PATH`, so a hook whose `bd` was started by
+  absolute path, an alias or a hook manager could hand them to an older `bd`
+  that failed to open the database: commits warned `pre-commit export
+  warning: exit status 1` and left out their issue export (GH#5922). bd's own
+  hooks start `bd` from `PATH`, so an older `bd` first on git's `PATH` still
+  runs the whole hook: `bd hooks install` and `bd init` now warn on stderr
+  when `PATH` selects a different `bd` file, or none. See "Hooks run a
+  different bd than your shell" in the troubleshooting guide.
 - **A store create that fails and rolls back no longer leaves the IDs it
   filled on the caller's structs** (#8457, first fixed by @quad341 in #6754
   and #6831). `CreateIssue` and `CreateIssues` (server and embedded mode)
