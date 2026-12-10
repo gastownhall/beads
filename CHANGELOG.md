@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Only a full pull moves the incremental fetch cursor.** Selective pulls
+  (`bd linear pull <id>`), `--state open|closed` pulls and push-only syncs
+  stamped `<tracker>.last_sync`, the timestamp the next incremental fetch
+  started from, so they advanced the fetch window past remote changes they
+  never fetched and those changes were never pulled
+  ([#8699](https://github.com/gastownhall/beads/issues/8699), PR #8701).
+  Syncs now also record `<tracker>.last_full_pull` — moved only by an
+  unfiltered bulk pull — and fetch from it, falling back to `last_sync` on
+  stores that predate the cursor.
+
 ### Security
 
 - **Release binaries are built with Go 1.27.4.** Go 1.27.0-1.27.3 (and

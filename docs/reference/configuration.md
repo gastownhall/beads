@@ -413,6 +413,7 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 | `notion.*` | Notion integration |
 | `custom.*` | User-defined / custom integrations |
 | `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
+| `<tracker>.last_full_pull` | Updated only by an unfiltered full pull (no issue selection, no `--state open/closed` filter); the cursor an incremental pull fetches from, so selective, state-filtered or push-only syncs cannot advance the fetch window past remote changes they never fetched |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
 | `types.custom` | Comma-separated list of custom issue types |
 | `types.infra` | Infra types routed to the wisps table instead of the versioned issues table |
@@ -556,7 +557,7 @@ federation:
 
 ## Integration Configuration
 
-Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, enabling incremental syncs.
+Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, enabling incremental syncs, and `<tracker>.last_full_pull` after an unfiltered full pull; incremental fetches start from the latter, so a selective, `--state`-filtered or push-only sync cannot advance the fetch window past remote changes it never fetched.
 
 ### Jira
 

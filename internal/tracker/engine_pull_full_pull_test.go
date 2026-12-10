@@ -7,6 +7,7 @@ package tracker
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -104,4 +105,79 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			t.Fatalf("after full pull last_full_pull/last_sync = %q/%q, want both %q", got, last, result.LastSync)
 		}
 	})
+}
+
+// TestEngineSyncMovesLastFullPullOnlyOnFullPull pins which syncs move
+// <tracker>.last_full_pull: only an unfiltered bulk pull (state "" or
+// "all", no IssueIDs, including the bidirectional default) sets it, every
+// other successful non-dry-run sync moves only last_sync, and a dry run, a
+// failed pull or a push error leaves both keys where they were.
+func TestEngineSyncMovesLastFullPullOnlyOnFullPull(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name        string
+		opts        SyncOptions
+		fullStays   bool // last_full_pull stays at the seeded T0
+		lastStays   bool // last_sync stays at the seeded T0 too
+		syncErr     bool
+		fetchErr    bool
+		pushHookErr bool
+	}{
+		{name: "selective pull", opts: SyncOptions{Pull: true, IssueIDs: []string{"bd-2"}}, fullStays: true},
+		{name: "state filtered open", opts: SyncOptions{Pull: true, State: "open"}, fullStays: true},
+		{name: "state filtered closed", opts: SyncOptions{Pull: true, State: "closed"}, fullStays: true},
+		{name: "push only", opts: SyncOptions{Push: true}, fullStays: true},
+		{name: "selective bidirectional", opts: SyncOptions{Pull: true, Push: true, IssueIDs: []string{"bd-2"}}, fullStays: true},
+		{name: "full pull", opts: SyncOptions{Pull: true}},
+		{name: "full pull state all", opts: SyncOptions{Pull: true, State: "all"}},
+		{name: "bidirectional default", opts: SyncOptions{}},
+		{name: "dry run", opts: SyncOptions{Pull: true, DryRun: true}, fullStays: true, lastStays: true},
+		{name: "failed pull", opts: SyncOptions{Pull: true}, fullStays: true, lastStays: true, syncErr: true, fetchErr: true},
+		{name: "push error after pull", opts: SyncOptions{Pull: true, Push: true}, fullStays: true, lastStays: true, syncErr: true, pushHookErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			t0 := now.Add(-2 * time.Hour)
+			unchanged1 := TrackerIssue{
+				ID:          "ext-1",
+				Identifier:  "EXT-1",
+				Title:       "old title",
+				Description: "old title body",
+				UpdatedAt:   t0.Add(-time.Minute),
+			}
+			fx := newFullPullFixture(unchanged1, unchangedRemote(t0.Add(-time.Hour)))
+			if test.fetchErr {
+				fx.mock.fetchErr = errors.New("fetch failed")
+			}
+			engine := NewEngine(fx.mock, fx.store, "sync")
+			if test.pushHookErr {
+				engine.PushHooks = &PushHooks{BuildStateCache: func(context.Context) (interface{}, error) {
+					return nil, errors.New("state cache failed")
+				}}
+			}
+
+			result, err := engine.Sync(ctx, test.opts)
+			if test.syncErr && err == nil {
+				t.Fatal("Sync succeeded, want an error")
+			}
+			if !test.syncErr && err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+
+			seeded := t0.Format(time.RFC3339)
+			wantFull, wantLast := result.LastSync, result.LastSync
+			if test.fullStays {
+				wantFull = seeded
+			}
+			if test.lastStays {
+				wantLast = seeded
+			}
+			if got := fx.store.localMetadata["test.last_full_pull"]; got != wantFull {
+				t.Fatalf("last_full_pull = %q, want %q", got, wantFull)
+			}
+			if got := fx.store.localMetadata["test.last_sync"]; got != wantLast {
+				t.Fatalf("last_sync = %q, want %q", got, wantLast)
+			}
+		})
+	}
 }
