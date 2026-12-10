@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,7 +38,11 @@ const (
 
 type doltSQLProvider struct {
 	defaultBranch string
-	db            *sql.DB
+	// dbMu guards db against Close: a library host (internal/storage/uowstore)
+	// may begin a unit of work or read the pool on one goroutine while another
+	// closes the provider. Readers go through pool().
+	dbMu sync.RWMutex
+	db   *sql.DB
 	// serverEndpoint is the exact transport endpoint used by the migration
 	// connection. Fresh-bootstrap reset authority is bound to it together with
 	// the Dolt server UUID, database name, and initial HEAD.
@@ -50,9 +55,12 @@ type doltSQLProvider struct {
 	// creates the database or migrates, only verifies the schema version.
 	teamServer bool
 	// expectedProjectID is the calling workspace's project identity, asserted
-	// against the team-server database on open. Empty means "no assertion
-	// available" (bd init, which adopts; server-wide maintenance; a workspace
-	// predating project identity) and skips the check.
+	// on open: strictly against a team-server database (checkTeamServerIdentity),
+	// and leniently on a plain open, where the CLI sets it only for a
+	// --database/--db excursion (checkExcursionIdentity). Empty means "no
+	// assertion available" (bd init, which adopts; server-wide maintenance; a
+	// workspace predating project identity; a plain open of the configured
+	// database) and skips the check.
 	expectedProjectID string
 	// preview: the command that opened this provider is an explicitly
 	// non-mutating preview (--dry-run, --inspect). The open creates no
@@ -104,7 +112,8 @@ type doltSQLProvider struct {
 // probe found a shape the journal cannot run against. A probe that could not
 // run degrades to the canonical shape (issueops.JournalActivationError).
 // Deactivating clears both and skips the probe entirely — a disabled provider
-// accepts any shape.
+// accepts any shape. After Close the probe is skipped too (the pool is gone);
+// a pool closed mid-probe fails the probe, which degrades as above.
 func (p *doltSQLProvider) SetEventsJournalEnabled(enabled bool) {
 	p.eventsJournalEnabled.Store(enabled)
 	if !enabled {
@@ -112,9 +121,16 @@ func (p *doltSQLProvider) SetEventsJournalEnabled(enabled bool) {
 		p.journalActivationErr.Store(nil)
 		return
 	}
+	db, err := p.pool()
+	if err != nil {
+		// Closed: there is no pool to probe, and no write can follow.
+		p.journalShape.Store(nil)
+		p.journalActivationErr.Store(nil)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), issueops.JournalShapeProbeTimeout)
 	defer cancel()
-	shape, err := issueops.ProbeJournalShape(ctx, p.db)
+	shape, err := issueops.ProbeJournalShape(ctx, db)
 	p.journalShape.Store(shape)
 	if activationErr := issueops.JournalActivationError(err); activationErr != nil {
 		p.journalActivationErr.Store(&activationErr)
@@ -198,7 +214,8 @@ type providerOptions struct {
 	// been served by the ordinary open. It changes exactly one thing — when
 	// the shared-store migration gate refuses, the open warns and attaches to
 	// the database at its current schema instead of failing, so reads keep
-	// working through the upgrade window. That is the same warn-and-continue
+	// working through the upgrade window while the current schema has every
+	// column this binary's reads select. That is the same warn-and-continue
 	// contract embeddeddolt gives its read-only-command intent.
 	readOnly bool
 	// workingSetReconcile opens for a command that commits the working set
@@ -223,6 +240,11 @@ type providerOptions struct {
 	// that file: bd sets it for its default server.log, never for a log path
 	// the operator chose.
 	rotateServerLog bool
+	// proxyExecutable resolves the binary spawned as the proxy child when no
+	// proxy is running (proxy.OpenOpts.ResolveExecutable). Nil keeps the
+	// proxy package default, the running executable: right for bd, wrong
+	// for a library host.
+	proxyExecutable func() (string, error)
 }
 
 // WithPreview opens the provider for a non-mutating preview command.
@@ -263,6 +285,16 @@ func WithServerLogRotation() ProviderOption {
 	return func(o *providerOptions) { o.rotateServerLog = true }
 }
 
+// WithProxyExecutable names the binary to spawn as `<binary> db-proxy-child`
+// when no proxy is running for the root, instead of the running executable.
+// The Go SDK passes a resolver for `bd` on PATH so it never execs its host.
+// The resolver is consulted lazily, only on the spawn path (including
+// rediscovery after the proxy retires on idle); an error wrapping
+// proxy.ErrNoProxyExecutable fails the open without waiting.
+func WithProxyExecutable(resolve func() (string, error)) ProviderOption {
+	return func(o *providerOptions) { o.proxyExecutable = resolve }
+}
+
 func applyProviderOptions(opts []ProviderOption) providerOptions {
 	var resolved providerOptions
 	for _, opt := range opts {
@@ -280,10 +312,44 @@ var (
 	_ storage.EventsJournalShapeChecker  = (*doltSQLProvider)(nil)
 	_ storage.VersionedHistoryConfigurer = (*doltSQLProvider)(nil)
 	_ storage.VersionedHistoryDeferrer   = (*doltSQLProvider)(nil)
+	_ SQLDBSource                        = (*doltSQLProvider)(nil)
 )
 
 func (p *doltSQLProvider) NewUOW(ctx context.Context) (UnitOfWork, error) {
 	return NewUOW(ctx, p)
+}
+
+// SQLDBSource is implemented by a provider that can hand out its connection
+// pool. It exists for library hosts (internal/storage/uowstore) that must
+// offer the same raw-SQL escape hatch DoltStore.UnderlyingDB does.
+type SQLDBSource interface {
+	UnderlyingDB() *sql.DB
+}
+
+// UnderlyingDB returns the provider's connection pool, or nil once the
+// provider is closed. For a proxied provider every connection speaks BDPROXY1
+// to the per-root proxy, so the pool is already authenticated.
+//
+// RAW-SQL ESCAPE HATCH: statements on this pool bypass units of work, so they
+// fire no hooks, write nothing to the events journal or versioned history,
+// and mint no Dolt commit. The caveat is DoltStore.UnderlyingDB's.
+func (p *doltSQLProvider) UnderlyingDB() *sql.DB {
+	db, _ := p.pool()
+	return db
+}
+
+// ErrProviderClosed is returned by a provider operation that needs the
+// connection pool after Close released it.
+var ErrProviderClosed = errors.New("uow: provider is closed")
+
+// pool returns the connection pool, or ErrProviderClosed after Close.
+func (p *doltSQLProvider) pool() (*sql.DB, error) {
+	p.dbMu.RLock()
+	defer p.dbMu.RUnlock()
+	if p.db == nil {
+		return nil, ErrProviderClosed
+	}
+	return p.db, nil
 }
 
 func (p *doltSQLProvider) Close(ctx context.Context) error {
@@ -291,16 +357,22 @@ func (p *doltSQLProvider) Close(ctx context.Context) error {
 	if p.endpointResolver != nil {
 		p.endpointResolver.close()
 	}
-	if p.db == nil {
-		return nil
-	}
+	p.dbMu.Lock()
 	db := p.db
 	p.db = nil
+	p.dbMu.Unlock()
+	if db == nil {
+		return nil
+	}
 	return db.Close()
 }
 
 func (p *doltSQLProvider) BeginTx(ctx context.Context) (Tx, error) {
-	conn, err := p.db.Conn(ctx)
+	db, err := p.pool()
+	if err != nil {
+		return nil, err
+	}
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("uow: pin connection: %w", err)
 	}
@@ -377,6 +449,12 @@ func selectProbeDatabase(ctx context.Context, conn schema.DBConn, database strin
 	return quoted, nil
 }
 
+// migrateUpWithLock is schema.MigrateUpWithLock, declared as a variable so a
+// test can stand in for its converged fast path — which issues no statement a
+// test could script without coupling to schema-private SQL. The same seam
+// pattern as dolt.ensureRunningDetailed / dolt.dialServer.
+var migrateUpWithLock = schema.MigrateUpWithLock
+
 func (p *doltSQLProvider) initSchema(ctx context.Context, database string) error {
 	bo := backoff.NewExponentialBackOff()
 	bo.InitialInterval = 25 * time.Millisecond
@@ -396,7 +474,18 @@ func (p *doltSQLProvider) initSchema(ctx context.Context, database string) error
 // connection and fans out to the team-server, preview, or migrating open path.
 // Each path returns a bare error for a serialization retry and backoff.Permanent
 // for a terminal failure.
-func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer) error {
+//
+// A failed attempt discards its pinned session instead of returning it to the
+// pool (gastownhall/beads#6504). The failure may have left that session
+// mid-script — a migration that died between `SET FOREIGN_KEY_CHECKS = 0` and
+// its paired restore — or pinned to its pre-statement catalog snapshot by the
+// failing statement (be-bv7x). The retry runs on this same pool, and on success
+// openAndInitSchema hands the pool to live queries, so neither may reuse it.
+// database/sql drops a driver connection only when it reports
+// driver.ErrBadConn, so the attempt reports exactly that through conn.Raw.
+// A successful attempt keeps its session: initialization must not force a
+// fresh connection on every open.
+func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string, preparer *bootstrapPreparer) (err error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
 		if isSerializationError(err) {
@@ -404,15 +493,37 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 		}
 		return backoff.Permanent(fmt.Errorf("uow: pin connection: %w", err))
 	}
-	defer conn.Close()
+	defer func() {
+		if err != nil {
+			// The cleanup results are ignored: the attempt's verdict is err,
+			// and a session the lock release already discarded answers
+			// sql.ErrConnDone here, which changes nothing.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		_ = conn.Close()
+	}()
 
 	if p.teamServer {
 		return p.verifyTeamServerSchema(ctx, conn, database)
 	}
+	// A plain open asserts identity only for a --database/--db excursion (the
+	// CLI leaves expectedProjectID empty otherwise), and must refuse before
+	// the preview attach or the migration below touches the database.
+	if err := checkExcursionIdentity(ctx, conn, database, p.expectedProjectID); err != nil {
+		if isSerializationError(err) {
+			return fmt.Errorf("uow: identity check: %w", err)
+		}
+		return backoff.Permanent(err)
+	}
 	if p.preview {
 		return p.attachPreviewDatabase(ctx, conn, database)
 	}
-	if _, err := schema.MigrateUpWithLock(ctx, conn, database,
+	// driftAsked records that the migration gate below already ran
+	// schema.CheckForwardDrift on this attempt, so the check after the call
+	// does not read the version (or print the BD_IGNORE_SCHEMA_SKEW warning)
+	// twice. Per attempt: a retry asks again.
+	driftAsked := false
+	if _, err := migrateUpWithLock(ctx, conn, database,
 		schema.WithDatabaseSelector(selectProbeDatabase),
 		schema.WithLockedPreparation(p.serverEndpoint, preparer.prepare),
 		// This provider serves a shared database by definition — an external
@@ -424,8 +535,26 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 		// ever reached. Preparation has already CREATEd and USEd the
 		// database by the time it runs, so a fresh bootstrap reads version 0
 		// and passes.
+		//
+		// Forward drift is asked here too, after the shared-store check passes
+		// (gastownhall/beads#8121). That check finds nothing pending on a
+		// database AHEAD of this binary and lets it through, and MigrateUp
+		// then seeds dolt_ignore and reconciles before deciding it has no
+		// work — writes into the newer schema. Asking inside the gate refuses
+		// before the first of them. A behind database the shared-store check
+		// refuses (or reads through) never reaches this read.
 		schema.WithMigrationGate(func(ctx context.Context, c *sql.Conn) error {
-			return schema.CheckSharedStoreMigrateGate(ctx, c, "", nil, dataBehindAdopter(p.readOnly))
+			// The proxied form decides identically; it only words the warning
+			// forced consent prints for the proxied front door (bd-5hl9dg).
+			gate := schema.CheckSharedStoreMigrateGate
+			if p.proxiedServerMode {
+				gate = schema.CheckProxiedSharedStoreMigrateGate
+			}
+			if err := gate(ctx, c, "", nil, dataBehindAdopter(p.readOnly)); err != nil {
+				return err
+			}
+			driftAsked = true
+			return schema.CheckForwardDrift(ctx, c)
 		})); err != nil {
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) {
@@ -445,9 +574,50 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 			// would be an attempt to perform the migration it just refused.
 			return backoff.Permanent(gateErr)
 		}
+		// A forward-drift refusal from the gate is permanent even when the
+		// lock release also failed: that failure wraps it in a migration-lock
+		// error, which classifyInitSchemaError would retry. The whole error
+		// is kept, so both stay reachable.
+		if schema.IsSchemaSkewError(err) {
+			return backoff.Permanent(err)
+		}
 		return classifyInitSchemaError(err)
 	}
-	return nil
+	if driftAsked {
+		return nil
+	}
+	// Forward drift (gastownhall/beads#8121) on the paths that did not run the
+	// gate: the converged fast path, which returns before the lock, and a fresh
+	// bootstrap, whose capability skips the gate. The fast path answers
+	// "converged" for a database AHEAD of this binary
+	// (schema.TestAlreadyConvergedOnForwardSkew): whether this binary may use
+	// that schema is the caller's question, and every other open path asks it
+	// with schema.CheckForwardDrift. Ask it on the session MigrateUpWithLock
+	// left on the database, so an older bd refuses a newer schema rather than
+	// reading and writing it unawares. The converged fast path wrote nothing
+	// to get here; a fresh bootstrap has just migrated its own new database to
+	// latest, so the check passes there.
+	return checkProxiedForwardDrift(ctx, conn)
+}
+
+// checkProxiedForwardDrift runs schema.CheckForwardDrift for initSchemaAttempt
+// and classifies the result for backoff: a skew refusal is permanent (a retry
+// would read the same version and refuse again), a serialization failure is
+// retried, anything else is terminal — the same split verifyTeamServerSchema
+// uses. BD_IGNORE_SCHEMA_SKEW=1 is honored inside CheckForwardDrift, with its
+// usual warning.
+func checkProxiedForwardDrift(ctx context.Context, conn *sql.Conn) error {
+	err := schema.CheckForwardDrift(ctx, conn)
+	switch {
+	case err == nil:
+		return nil
+	case schema.IsSchemaSkewError(err):
+		return backoff.Permanent(err)
+	case isSerializationError(err):
+		return fmt.Errorf("uow: forward-drift check: %w", err)
+	default:
+		return backoff.Permanent(fmt.Errorf("uow: forward-drift check: %w", err))
+	}
 }
 
 // dataBehindAdopter injects the one ancestry fact the smart gate's #6575
@@ -495,8 +665,12 @@ func dataBehindAdopter(readOnly bool) *schema.FastForwardAdopter {
 // UserMessage body, and only the blunt fallback leads with the one-line
 // summary. Without the read-through, extending the gate to the proxied path
 // would newly brick every read on a workspace waiting for its operator to
-// consent — which is the opposite of the contract the gate's own message
-// promises ("read commands keep working against the current schema").
+// consent, even where this binary's reads can still query the current schema.
+// (The gate's message promises no more than that: reads that need a column
+// the pending migrations add are refused too.)
+// A read that cannot carry on, because this binary's reads cannot query the
+// current schema, still reports a stop the smart gate shaped
+// (reportsStopOnDrift) rather than only the drift.
 // It is a free function rather than a provider method on purpose: it needs no
 // provider state, and the parity test that enumerates doltSQLProvider's method
 // set as the capability surface a caller can reach through a
@@ -517,8 +691,32 @@ func readThroughRefusedMigration(ctx context.Context, conn *sql.Conn, database s
 	// it is refused here as server mode's read-only open refuses it
 	// (dolt.Config.RequireReadableSchema).
 	if err := schema.CheckReadableDrift(ctx, conn, "issues", sqlbuild.ColumnNames(sqlbuild.IssueBaseColumns)); err != nil {
+		// On a proxied workspace whose database has a remote, the drift
+		// error's stock remedy (the bare `bd migrate schema`) is refused, so
+		// let it name the forced verb and the one-clone rule (bd-5hl9dg).
+		// Only the plain undecided refusal gets it: shared-no-remote has no
+		// remote, and a smart-gate stop (adopt, adopt-ff, fork-skew) or the
+		// data-behind stop must keep the bare verb, which reaches the gate and
+		// prints the stop — `--force` is checked before the gate decides and
+		// would skip it.
+		var behind *schema.SchemaBehindError
+		if gateErr.Proxied && gateErr.Decision == "" && !gateErr.IsDataBehind() && errors.As(err, &behind) {
+			behind.ProxiedRemote = true
+		}
 		if isSerializationError(err) {
 			return err
+		}
+		// The read cannot run, but a stop the smart gate shaped is still the
+		// actionable half, as when the database cannot be attached at all. On
+		// a proxied workspace a read like this one is where the operator is
+		// sent to see that stop: the front door refuses the bare
+		// `bd migrate schema` whose open used to print it, and the forced verb
+		// skips it (gastownhall/beads#6656). The drift error alone would hide
+		// the stop behind a remedy that names the refused bare verb. So the
+		// open fails with the refusal, which cmd/bd's renderTypedOpenError and
+		// its JSON twin print, and the drift stays in the chain for errors.As.
+		if reportsStopOnDrift(gateErr) && schema.IsSchemaBehindError(err) {
+			return backoff.Permanent(errors.Join(gateErr, err))
 		}
 		return backoff.Permanent(err)
 	}
@@ -543,10 +741,50 @@ func readThroughRefusedMigration(ctx context.Context, conn *sql.Conn, database s
 	fmt.Fprintf(os.Stderr,
 		"Warning: %[1]v\n"+
 			"  Read-only command: continuing on schema v%[2]d without migrating.\n"+
-			"  Writes are blocked until the schema is reconciled. Run '%[3]s'\n"+
-			"  once every client of this server is upgraded.\n",
-		gateErr, gateErr.CurrentVersion, schema.SharedConsentCommand)
+			"%[3]s",
+		gateErr, gateErr.CurrentVersion, bluntReadThroughRemedy(gateErr))
 	return nil
+}
+
+// reportsStopOnDrift reports whether a read that the drift check stops must
+// still report gateErr: a stop the smart gate shaped, by the predicate the
+// read-through warning keys on, except shared-no-remote. That body adds
+// nothing the drift error does not already say (such reads are refused until
+// the migration), and its remedy is the forced verb the proxied front door's
+// refusal names anyway. The blunt fallback is left out too. It is none of
+// the stops (adopt, pull first, forked schema) that the forced verb's caveat
+// sends the operator to look for, and its UserMessage body prescribes the
+// bare `bd migrate --force` and `bd dolt push`, which a proxied front door
+// refuses.
+func reportsStopOnDrift(gateErr *schema.RemoteMigrateGateError) bool {
+	if gateErr.IsDataBehind() {
+		return true
+	}
+	return gateErr.Decision != "" && gateErr.Decision != "shared-no-remote"
+}
+
+// bluntReadThroughRemedy is how the blunt read-through warning says to
+// reconcile the schema the gate would not migrate. The blunt stop is
+// remote-backed by construction (with no remote the shared gate decides
+// shared-no-remote instead), so its choice is adopt or migrate as the single
+// designated migrator. On a proxied workspace the front door refuses the bare
+// `bd migrate schema` and `bd dolt push` (gastownhall/beads#6656), so the
+// migrate route there is the forced verb, with the library clients of the
+// proxy's backend stopped around it, and the push runs from a workspace with
+// direct access to the database.
+func bluntReadThroughRemedy(gateErr *schema.RemoteMigrateGateError) string {
+	if !gateErr.Proxied {
+		return "  Writes are blocked until the schema is reconciled. Run '" + schema.SharedConsentCommand + "'\n" +
+			"  once every client of this server is upgraded.\n"
+	}
+	return "" +
+		"  Writes are blocked until the schema is reconciled. If another clone has\n" +
+		"  already migrated and pushed, adopt its database instead of migrating here.\n" +
+		"  Otherwise, and only as the single designated migrator, once every client\n" +
+		"  of this server is upgraded: stop every library client connected to this\n" +
+		"  proxy's backend, run '" + schema.SharedConsentCommandForced + "', restart them, and push\n" +
+		"  with 'bd dolt push' from a workspace with direct access to the database\n" +
+		"  (this proxied-server workspace refuses it).\n"
 }
 
 // verifyTeamServerSchema is the team-server open path: the schema is owned by
@@ -1089,7 +1327,7 @@ func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, b
 	// `SET FOREIGN_KEY_CHECKS = 0` and restore `= 1` (0041, 0043, 0047,
 	// 0050, 0053, 0058 under internal/storage/schema/migrations), and the
 	// guarded ones leave user variables (`SET @sql`, `SET @needs_add`) set.
-	// It is safe because of three narrower facts:
+	// It is safe because of four narrower facts:
 	//   - initSchemaAttempt pins ONE session per attempt (p.db.Conn), so a
 	//     script's SET and its restoring SET cannot land on different
 	//     sessions;
@@ -1097,15 +1335,18 @@ func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, b
 	//     can report success, and a leftover user variable is inert: nothing
 	//     outside these scripts reads one, and each script assigns before it
 	//     reads;
-	//   - every initSchema failure below closes this whole pool, so a script
-	//     that died between the two SETs never hands its session back.
-	// That is a convention where it used to be structural: before this fast
-	// path the schema-init pool was always discarded, so a migration could
-	// leak session state with impunity. Now a migration that leaves a system
-	// session variable changed on the success path would leak it into live
-	// query sessions — and an attempt that dies mid-script returns its
-	// connection to the pool, so the restore has to be part of the script,
-	// not of the caller. See internal/storage/schema/migrations/README.md.
+	//   - every FAILED attempt discards its session (driver.ErrBadConn via
+	//     conn.Raw in initSchemaAttempt), so a script that died between the
+	//     two SETs — or a session a failing statement catalog-pinned
+	//     (be-bv7x) — is never reused by the retry, nor by the live queries
+	//     after a retry succeeds (gastownhall/beads#6504);
+	//   - every initSchema failure below also closes this whole pool.
+	// Failure is structural; success is a convention. Before this fast path
+	// the schema-init pool was always discarded, so a migration could leak
+	// session state with impunity. Now a migration that leaves a system
+	// session variable changed on the SUCCESS path would leak it into live
+	// query sessions, and only the script can restore it, so the paired SETs
+	// stay mandatory. See internal/storage/schema/migrations/README.md.
 	//
 	// Any connect failure — the database does not exist yet (1049), the
 	// server is down, bad credentials — falls through to the historical

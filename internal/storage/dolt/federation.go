@@ -44,27 +44,31 @@ func (s *DoltStore) pushRefToPeer(ctx context.Context, peer string, refspec stri
 		return err
 	} else if useCLI {
 		return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
-			return s.doltCLIPushRefToPeer(ctx, peer, refspec, creds)
+			return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, creds, os.Environ(), s.doltCLIPushRefToPeer(ctx, peer, refspec, creds))
 		})
 	}
 	return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
 		if useCLI, err := s.prepareCLIRouteForPeerCredentials(ctx, peer, creds); err != nil {
 			return err
 		} else if useCLI {
-			return s.doltCLIPushRefToPeer(ctx, peer, refspec, creds)
+			return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, creds, os.Environ(), s.doltCLIPushRefToPeer(ctx, peer, refspec, creds))
 		}
-		return withEnvCredentials(creds, func() error {
+		// Snapshot bd's environment before withEnvCredentials sets the
+		// credential pair process-wide, so the note names what bd holds.
+		env := os.Environ()
+		return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, nil, env, withEnvCredentials(creds, func() error {
 			if err := s.execWithLongTimeout(ctx, "CALL DOLT_PUSH(?, ?)", peer, refspec); err != nil {
 				return fmt.Errorf("failed to push to peer %s: %w", peer, err)
 			}
 			return nil
-		})
+		}))
 	})
 }
 
 // PullFrom pulls changes from a specific peer remote.
 // If credentials are stored for this peer, they are used automatically.
-// For git-protocol remotes, uses CLI `dolt pull` to avoid MySQL connection timeouts.
+// For git-protocol remotes, uses CLI `dolt fetch` to avoid MySQL connection
+// timeouts. Every route fetches and merges <peer>/<branch> (bd-e2q8zs).
 // Returns any merge conflicts if present.
 func (s *DoltStore) PullFrom(ctx context.Context, peer string) ([]storage.Conflict, error) {
 	var conflicts []storage.Conflict
@@ -110,7 +114,7 @@ func (s *DoltStore) pullFromPeer(ctx context.Context, peer string) ([]storage.Co
 	} else if useCLI {
 		err = s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
 			pullErr := s.finishCLIPull(ctx, s.doltCLIPullFromPeer(ctx, peer, creds))
-			return s.peerPullOutcome(ctx, peer, pullErr, &conflicts)
+			return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, creds, os.Environ(), s.peerPullOutcome(ctx, peer, pullErr, &conflicts))
 		})
 		return s.finishPeerPull(ctx, conflicts, err, preHead)
 	}
@@ -120,12 +124,15 @@ func (s *DoltStore) pullFromPeer(ctx context.Context, peer string) ([]storage.Co
 			return err
 		} else if useCLI {
 			pullErr := s.finishCLIPull(ctx, s.doltCLIPullFromPeer(ctx, peer, creds))
-			return s.peerPullOutcome(ctx, peer, pullErr, &conflicts)
+			return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, creds, os.Environ(), s.peerPullOutcome(ctx, peer, pullErr, &conflicts))
 		}
-		return withEnvCredentials(creds, func() error {
-			pullErr := s.pullWithAutoResolve(ctx, peer, "CALL DOLT_PULL(?)", peer)
+		// Snapshot bd's environment before withEnvCredentials sets the
+		// credential pair process-wide, so the note names what bd holds.
+		env := os.Environ()
+		return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, nil, env, withEnvCredentials(creds, func() error {
+			pullErr := s.pullWithAutoResolve(ctx, peer, "")
 			return s.peerPullOutcome(ctx, peer, pullErr, &conflicts)
-		})
+		}))
 	})
 	return s.finishPeerPull(ctx, conflicts, err, preHead)
 }
@@ -135,8 +142,8 @@ func (s *DoltStore) pullFromPeer(ctx context.Context, peer string) ([]storage.Co
 // as data for the caller, anything else stays an error. The SQL route rolls
 // the conflicted merge back before returning, so its conflicts arrive only via
 // MergeConflictsError, captured pre-rollback (bd-578h9.15); the CLI route's
-// subprocess writes conflicts to the on-disk working set where GetConflicts
-// still sees them.
+// merge (mergeTrackingRefAfterCLIFetch) commits its conflicts to the working
+// set, where GetConflicts still sees them.
 func (s *DoltStore) peerPullOutcome(ctx context.Context, peer string, pullErr error, conflicts *[]storage.Conflict) error {
 	if pullErr == nil {
 		return nil
@@ -175,7 +182,7 @@ func (s *DoltStore) Fetch(ctx context.Context, peer string) error {
 		return err
 	} else if useCLI {
 		return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
-			return s.doltCLIFetchFromPeer(ctx, peer, creds)
+			return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, creds, os.Environ(), s.doltCLIFetchFromPeer(ctx, peer, creds))
 		})
 	}
 	return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
@@ -183,14 +190,17 @@ func (s *DoltStore) Fetch(ctx context.Context, peer string) error {
 		if useCLI, err := s.prepareCLIRouteForPeerCredentials(ctx, peer, creds); err != nil {
 			return err
 		} else if useCLI {
-			return s.doltCLIFetchFromPeer(ctx, peer, creds)
+			return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, creds, os.Environ(), s.doltCLIFetchFromPeer(ctx, peer, creds))
 		}
-		return withEnvCredentials(creds, func() error {
+		// Snapshot bd's environment before withEnvCredentials sets the
+		// credential pair process-wide, so the note names what bd holds.
+		env := os.Environ()
+		return s.withServerEnvNote(ctx, "DOLT_FETCH", peer, nil, env, withEnvCredentials(creds, func() error {
 			if err := s.execWithLongTimeout(ctx, "CALL DOLT_FETCH(?)", peer); err != nil {
 				return fmt.Errorf("failed to fetch from peer %s: %w", peer, err)
 			}
 			return nil
-		})
+		}))
 	})
 }
 
@@ -722,20 +732,18 @@ func (s *DoltStore) doltCLIPushRefToPeer(ctx context.Context, peer string, refsp
 	return nil
 }
 
-// doltCLIPullFromPeer shells out to `dolt pull` for a specific peer remote.
-// Used for git-protocol remotes where CALL DOLT_PULL times out through the SQL connection.
-// Credentials are set on the subprocess environment only via cmd.Env.
+// doltCLIPullFromPeer pulls a specific peer remote on the CLI route:
+// doltCLIFetchBranch runs `dolt fetch <peer> <branch>`, then
+// mergeTrackingRefAfterCLIFetch merges <peer>/<branch> over SQL. Used for
+// git-protocol remotes where a transfer through the SQL connection times out.
+// Credentials are set on the subprocess environment only via cmd.Env. Never
+// `dolt pull`, whose merge message copies the stored peer URL, credentials
+// included (bd-e2q8zs).
 func (s *DoltStore) doltCLIPullFromPeer(ctx context.Context, peer string, creds *remoteCredentials) error {
-	cmd, transferCtx, cancel, err := s.prepareDoltCLITransfer(ctx, peer, creds, "pull", peer, s.branch)
-	if err != nil {
+	if err := s.doltCLIFetchBranch(ctx, "fetch from peer "+peer, peer, creds); err != nil {
 		return err
 	}
-	defer cancel()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return cliTransferError(fmt.Sprintf("pull from peer %s", peer), peer, transferCtx, out, err)
-	}
-	return nil
+	return s.mergeTrackingRefAfterCLIFetch(ctx, peer+"/"+s.branch)
 }
 
 // doltCLIFetchFromPeer shells out to `dolt fetch` for a specific peer remote.

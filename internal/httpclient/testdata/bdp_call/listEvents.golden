@@ -1,0 +1,22 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: listEvents
+POST /sys/packages/asbuilt/listEvents/-/call
+{
+  "arguments": [
+    {
+      "name": "limit",
+      "value": "100"
+    },
+    {
+      "name": "since",
+      "value": "5"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

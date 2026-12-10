@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -435,7 +436,7 @@ func isGitWorkTreeRoot(dir string) bool {
 //
 // This runs as the first thing in init's RunE, ahead of every path that has an
 // effect: the proxied dispatch (runInitProxiedServer -> EnsureGitRepo -> git
-// init), the --reinit-local/--force pre-checks (countExistingIssues opens a
+// init), the --reinit-local/--force pre-checks (countConfiguredIssues opens a
 // real store, which creates the data directory and can run migrations), and
 // the mode globals RunE sets on itself. A guard placed after any of those
 // refuses only after the damage it exists to prevent.
@@ -488,6 +489,54 @@ func guardInitInHomeDir() (keepHomeClean bool, err error) {
 	}
 	fmt.Fprintf(os.Stderr, "%s\n", homeDirRefusalMessage(cwd))
 	return false, &exitError{Code: ExitHomeDirRefused}
+}
+
+// guardInitBeadsDirAtProjectRoot refuses `bd init` when BEADS_DIR names a
+// project root whose .beads directory already holds a workspace (GH#7034).
+//
+// An explicit BEADS_DIR is authoritative: init initializes the directory it
+// names. Naming the project root instead of its .beads is the usual slip, and
+// init then wrote metadata.json, config.yaml, README.md and a second database
+// into the project root, beside the real workspace, and exited 0. Before
+// BEADS_DIR became authoritative, discovery walked up, found the real
+// workspace, and init stopped with "already initialized".
+//
+// It reads the live BEADS_DIR, the same value RunE resolves init's target
+// from, so it judges exactly the directory init is about to write into. A
+// beads dir the root pre-run exported for itself came from discovery, which
+// returns a directory named .beads or a redirect's target, and the helper
+// never reports a directory named .beads or one holding beads metadata.
+//
+// Like guardInitInHomeDir this runs ahead of everything with an effect, the
+// proxied dispatch included, so both init routes refuse before they create
+// anything.
+func guardInitBeadsDirAtProjectRoot() error {
+	named := os.Getenv("BEADS_DIR")
+	workspace, ok := beads.ProjectRootNamedAsBeadsDir(named)
+	if !ok {
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "%s\n", beadsDirAtProjectRootRefusalMessage(named, workspace))
+	return &exitError{Code: 1}
+}
+
+// beadsDirAtProjectRootRefusalMessage is the What/Why/Next refusal text for a
+// `bd init` whose BEADS_DIR names a project root instead of its .beads.
+//
+// The remedy names the value to set instead of printing a command to paste:
+// the per-command form (BEADS_DIR=<dir> bd ...) exists only in POSIX shells.
+func beadsDirAtProjectRootRefusalMessage(named, workspace string) string {
+	return fmt.Sprintf(`bd init refuses: BEADS_DIR names %s, which holds no beads workspace, but %s does.
+
+  Why: BEADS_DIR names the .beads directory itself, not the project that
+       contains it. Initializing here would write a second workspace into
+       the project root, beside the one that is already there.
+
+  Next:
+    To use the existing workspace, set BEADS_DIR to
+      %s
+    or unset BEADS_DIR and run bd from inside the project.`,
+		remedy.PrintedValue(named), remedy.PrintedValue(workspace), remedy.PrintedValue(workspace))
 }
 
 // homeDirRefusalMessage is the What/Why/Next refusal text for a `bd init` run
@@ -556,12 +605,19 @@ for viewers (bv), interchange, and issue-level migration; not backup.
 Cross-machine sync and backups use Dolt remotes/backups, not JSONL import/export.
 To enable: bd config set export.auto true
 
+Git origin with Dolt history: when no --remote or sync.remote is set and git
+origin has Dolt history (refs/dolt/data), adopting it imports that remote's
+issue history and identity. bd init asks once before adopting it; --yes
+consents ahead of time. Without --yes, non-interactive and --json runs refuse.
+--no-adopt (or BD_NO_REMOTE_ADOPT=1) never derives a remote from git origin.
+
 Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
   Skips all interactive prompts, using sensible defaults:
   • Role defaults to "maintainer" (override with --role)
   • Fork exclude auto-configured when fork detected
   • Auto-export left at default (disabled)
   • --contributor and --team flags are rejected (wizards require interaction)
+  • Never consents to adopting git origin's Dolt history (pass --yes)
   Also auto-detected when stdin is not a terminal or CI=true is set.`,
 	RunE: func(cmd *cobra.Command, _ []string) (retErr error) {
 		// First, before anything with an effect: never turn $HOME into a git
@@ -570,6 +626,12 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		keepHomeClean, homeErr := guardInitInHomeDir()
 		if homeErr != nil {
 			return homeErr
+		}
+		// Next, still before anything with an effect: a BEADS_DIR that names
+		// the project root of an initialized workspace is a slip, not a
+		// request for a second workspace there (GH#7034).
+		if rootErr := guardInitBeadsDirAtProjectRoot(); rootErr != nil {
+			return rootErr
 		}
 
 		prefix, _ := cmd.Flags().GetString("prefix")
@@ -597,6 +659,11 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		fromJSONL, _ := cmd.Flags().GetBool("from-jsonl")
 		initRemote, _ := cmd.Flags().GetString("remote")
 		initRemoteChanged := cmd.Flags().Changed("remote")
+		assumeYes, _ := cmd.Flags().GetBool("yes")
+		noAdopt, _ := cmd.Flags().GetBool("no-adopt")
+		// The opt-out wins over --yes: never probe, clone or wire a remote
+		// derived from git origin (GH#6099).
+		skipDerivedRemote := initSkipsDerivedRemote(noAdopt)
 		// Dolt server connection flags
 		backendFlag, _ := cmd.Flags().GetString("backend")
 		initServerMode, _ := cmd.Flags().GetBool("server")
@@ -902,6 +969,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				teamServer:             initTeamServer,
 				fromJSONL:              fromJSONL,
 				nonInteractive:         nonInteractive,
+				noAdopt:                noAdopt,
 			}); err != nil {
 				// runInitProxiedServer runs the same checkExistingBeadsData
 				// the route below does, but it runs it inside itself — so
@@ -978,6 +1046,16 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 
+		// Which database this workspace's commands use today, and which one
+		// this init opens and records, resolved once (GH#6172). It must run
+		// before the promotion below: once the flags are in the environment
+		// the getters answer with init's target, not the workspace's database,
+		// and every guard that counts or witnesses the configured database
+		// reads it from initID instead of re-deriving it.
+		initID := resolveInitIdentity(resolveInitWorkspace(), initIdentityFlags{
+			Database: database, Host: serverHost, Port: serverPort, User: serverUser, TLS: initServerTLSFlag(cmd),
+		}, initServerMode)
+
 		// Explicit connection flags outrank stale BEADS_DOLT_SERVER_* values
 		// (GH#5177). This must run AFTER every source of server mode has been
 		// consulted above: --server, BEADS_DOLT_SERVER_MODE, --shared-server,
@@ -1025,9 +1103,11 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 
 		// Historical workspaces need an explicit sealed-copy bridge. This runs
 		// before init's existing-workspace checks so even --force cannot create
-		// or rewrite state beside a source that has not been preserved.
-		if beadsDir := resolveInitBeadsDir(); beadsDir != "" {
-			if err := guardLegacyUpgradeWorkspaceForInit(beadsDir, initServerMode); err != nil {
+		// or rewrite state beside a source that has not been preserved. It
+		// guards the workspace the identity names — redirect included — for
+		// the same reason as the plain-init guard below (GH#6172).
+		if initID.BeadsDir != "" {
+			if err := guardLegacyUpgradeWorkspaceForInit(initID.BeadsDir, initServerMode); err != nil {
 				return handleWorkspaceGuardError(err)
 			}
 		}
@@ -1038,23 +1118,23 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// authorize cross-boundary operations on remote history (see
 		// CheckRemoteSafety at cmd/bd/init_safety.go and
 		// engdocs/adr/0002-init-safety-invariants.md), nor recreating a
-		// missing server-mode database (guardMissingServerDatabase below;
+		// missing server-mode database (guardMissingServerDatabaseFor below;
 		// engdocs/adr/0004-missing-database-guard-signal.md).
 		if reinitLocal {
 			// be-5up5 round 2 (review of PR #5791): --reinit-local/--force skip
 			// checkExistingBeadsData entirely, and the typed confirmation below
-			// keys on countExistingIssues, which returns 0/err in exactly the
+			// keys on countConfiguredIssues, which returns 0/err in exactly the
 			// missing-database case — so `bd init --force` against a lost
 			// server-side database used to create a fresh empty one with no
 			// prompt and no destroy token. Those flags authorize destroying a
 			// database that exists; only --recreate-missing authorizes creating
 			// one where the configured database has gone missing.
-			if err := guardMissingServerDatabase(prefix); err != nil {
+			if err := guardMissingServerDatabaseFor(initID.BeadsDir, initID.configuredRef(), prefix); err != nil {
 				return fmt.Errorf("%v", err)
 			}
 		}
 		if !reinitLocal {
-			if err := checkExistingBeadsData(prefix); err != nil {
+			if err := checkExistingBeadsDataRef(initID, prefix); err != nil {
 				// --init-if-missing makes init idempotent, but ONLY for the
 				// benign "workspace already initialized" case. An operational
 				// error from the check (e.g. an unreadable .beads/embeddeddolt
@@ -1100,6 +1180,11 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// valid (directory names like "001" are common in temp dirs).
 		prefix = normalizeIssuePrefix(prefix)
 		remoteDivergenceConfirmed := false
+		// Inbound adoption consent for a git-origin-derived remote (GH#6099):
+		// --yes, or a yes at the early prompt for that exact URL. Neither
+		// --non-interactive nor --json is consent, and JSON never prompts.
+		adoptConsent := initAdoptionConsent{assumeYes: assumeYes}
+		adoptInteractive := !nonInteractive && !jsonOutput
 
 		// Cross-boundary safety (bd-q83 / ADR 0002): check remote state
 		// BEFORE any filesystem side-effects so a refusal exits cleanly.
@@ -1110,6 +1195,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			earlyRemoteSource := initSyncRemoteNone
 			earlyRemoteHasDoltData := false
 			var earlyProbeNote string
+			earlyDerived, earlyProbeUnknown := false, false
 			if !initRemoteChanged {
 				if _, err := resolveSyncRemoteChecked(); err != nil {
 					return err
@@ -1133,13 +1219,15 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				// --reinit-local / local init.
 				hasData, err := gitRemoteHasDoltDataRefStatus(earlySyncURL)
 				earlyRemoteHasDoltData, earlyProbeNote = resolveRemoteHasDoltDataProbe(earlySyncURL, hasData, err)
-			} else if earlyRemoteSource == initSyncRemoteNone && !stealth && !keepHomeClean && isGitRepo() && !isBareGitRepo() {
+			} else if earlyRemoteSource == initSyncRemoteNone && !skipDerivedRemote && !stealth && !keepHomeClean && isGitRepo() && !isBareGitRepo() {
 				// Not under keepHomeClean: a repository git finds from the
 				// home is not the project's, so its origin is not this
 				// workspace's remote (see guardInitInHomeDir).
 				if originURL, err := gitOriginGetURL(); err == nil && originURL != "" {
 					earlySyncURL = normalizeRemoteURL(originURL)
+					earlyDerived = true
 					hasData, probeErr := gitOriginHasDoltDataRefStatus()
+					earlyProbeUnknown = probeErr != nil
 					earlyRemoteHasDoltData, earlyProbeNote = resolveRemoteHasDoltDataProbe(earlySyncURL, hasData, probeErr)
 				}
 			}
@@ -1156,8 +1244,17 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 					ExpectedToken:     FormatDestroyToken(prefix),
 					RemoteHasDoltData: earlyRemoteHasDoltData,
 					IsInteractive:     term.IsTerminal(int(os.Stdin.Fd())),
+
+					DerivedFromGitOrigin: earlyDerived,
+					RemoteProbeUnknown:   earlyProbeUnknown,
+					AdoptionConsented:    adoptConsent.grants(earlySyncURL),
+					AdoptionInteractive:  adoptInteractive,
 				})
-				if _, err := handleRemoteSafetyDecision(earlyDecision, prefix, earlySyncURL, destroyToken, func() (bool, error) {
+				if handled, err := handleInitAdoptionDecision(earlyDecision, earlySyncURL, false, &adoptConsent); handled {
+					if err != nil {
+						return err
+					}
+				} else if _, err := handleRemoteSafetyDecision(earlyDecision, prefix, earlySyncURL, destroyToken, func() (bool, error) {
 					switch earlyRemoteSource {
 					case initSyncRemoteExplicit, initSyncRemoteConfigured:
 						return gitRemoteHasDoltDataRefStatus(earlySyncURL)
@@ -1177,16 +1274,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// This must be computed BEFORE initDBPath to ensure consistent path resolution
 		// (avoiding macOS /var -> /private/var symlink issues when directory creation
 		// happens between path computations).
-		var beadsDirForInit string
-		if envBeadsDir := os.Getenv("BEADS_DIR"); envBeadsDir != "" {
-			beadsDirForInit = utils.CanonicalizePath(envBeadsDir)
-		} else {
-			beadsDirForInit = beads.GetWorktreeFallbackBeadsDir()
-			if beadsDirForInit == "" {
-				localBeadsDir := filepath.Join(".", ".beads")
-				beadsDirForInit = beads.FollowRedirect(localBeadsDir)
-			}
-		}
+		beadsDirForInit, _ := initTargetBeadsDir()
 
 		// Plan the storage root for gate acquisition without side effects.
 		// The operational path is resolved after the destructive preflight.
@@ -1262,12 +1350,22 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			plannedDBPathAbs = filepath.Dir(plannedDBPathAbs)
 		}
 		initGateHandle, gateErr := acquireInitMutationGate(rootCtx, beadsDirAbs, plannedDBPathAbs, func() error {
-			return runInitReinitPreflight(reinitLocal, destroyTokenPrefix, destroyToken)
+			return runInitReinitPreflight(reinitLocal, destroyTokenPrefix, destroyToken, initID)
 		})
 		if gateErr != nil {
 			return gateErr
 		}
 		defer func() { _ = initGateHandle.Release() }()
+		// Every guard on the configured database has passed. A repoint off
+		// the workspace's own server stops that server before anything is
+		// written, or its port file keeps the workspace on the database init
+		// leaves; then say once that this init moves the workspace to
+		// another database (GH#6172).
+		stoppedPort, stopErr := stopLeftOwnServer(initID)
+		if stopErr != nil {
+			return initLeaveOwnServerError(initID, stopErr)
+		}
+		printInitRepointNotice(initID, stoppedPort, quiet)
 
 		// Resolve the operational storage path only after held-gate preflight
 		// succeeds. ResolveDoltDir retains its mkdir-on-use behavior for a
@@ -1535,7 +1633,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 					fmt.Printf("  %s Remote has no Dolt data yet; initialized a fresh local database\n", ui.RenderWarn("!"))
 				}
 			}
-		} else if syncRemoteSource == initSyncRemoteNone && !stealth && !keepHomeClean && isGitRepo() && !isBareGitRepo() {
+		} else if syncRemoteSource == initSyncRemoteNone && !skipDerivedRemote && !stealth && !keepHomeClean && isGitRepo() && !isBareGitRepo() {
 			// keepHomeClean: as in the early remote check above.
 			if originURL, err := gitOriginGetURL(); err == nil && originURL != "" {
 				syncURL = normalizeRemoteURL(originURL)
@@ -1546,6 +1644,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 					fmt.Fprintf(os.Stderr, "%s %s\n", ui.RenderWarn("!"), lateProbeNote)
 				}
 
+				// Workspace writes have begun, so this checkpoint never
+				// prompts: only --yes or the early answer for THIS URL is
+				// consent. An origin that was unknown or empty at the early
+				// probe, or has since changed URL, refuses here (GH#6099).
 				decision := CheckRemoteSafety(RemoteSafetyInput{
 					Force:             force,
 					ReinitLocal:       reinitLocal,
@@ -1555,7 +1657,14 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 					ExpectedToken:     FormatDestroyToken(prefix),
 					RemoteHasDoltData: remoteHasDoltData,
 					IsInteractive:     term.IsTerminal(int(os.Stdin.Fd())),
+
+					DerivedFromGitOrigin: true,
+					RemoteProbeUnknown:   probeErr != nil,
+					AdoptionConsented:    adoptConsent.grants(syncURL),
 				})
+				if handled, err := handleInitAdoptionDecision(decision, syncURL, true, &adoptConsent); handled {
+					return err
+				}
 
 				bootstrap, err := handleRemoteSafetyDecision(decision, prefix, syncURL, destroyToken, gitOriginHasDoltDataRefStatus, remoteHasDoltData, &remoteDivergenceConfirmed)
 				if err != nil {
@@ -1581,6 +1690,13 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			}
 		}
 		if syncFromRemote {
+			if syncURLFromGitOrigin && !adoptConsent.prompted && !quiet {
+				// --yes consented ahead of time: still name the source
+				// before importing from it, so a scripted run leaves a
+				// record of whose history it adopted (GH#6099). --quiet
+				// suppresses this record, as it does init's other output.
+				fmt.Fprintf(os.Stderr, "Adopting Dolt issue history from git origin: %s\n", remedy.PrintedValue(redactRemoteURL(syncURL)))
+			}
 			// A raw https:// forge URL would route through Dolt's remotesapi
 			// client and spin forever (#4421); its git+ form routes through
 			// the git remote factory. Non-forge URLs are untouched (GH#3339).
@@ -2073,7 +2189,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			bootstrapProjectID = cfg.ProjectID
 
 			// Create config.yaml template (prefix is stored in DB, not config.yaml)
-			if err := createConfigYaml(beadsDir, false, ""); err != nil {
+			if err := createConfigYaml(beadsDir); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to create config.yaml: %v\n", err)
 				// Non-fatal - continue anyway
 			}
@@ -2574,6 +2690,8 @@ func init() {
 	initCmd.Flags().String("agents-profile", "", "AGENTS.md profile: 'minimal' (default, pointer to bd prime) or 'full' (complete command reference)")
 	initCmd.Flags().String("agents-file", "", "Custom filename for agent instructions (default: AGENTS.md)")
 	initCmd.Flags().String("remote", "", "Dolt remote URL to clone from and persist as sync.remote")
+	initCmd.Flags().BoolP("yes", "y", false, "Consent to adopting the Dolt history of a remote derived from git origin (never implied by --non-interactive or --json)")
+	initCmd.Flags().Bool("no-adopt", false, "Never derive a Dolt remote from git origin: no probe, no clone, no remote wiring (also BD_NO_REMOTE_ADOPT=1)")
 
 	// Non-interactive mode for CI/cloud agents
 	initCmd.Flags().Bool("non-interactive", false, "Skip all interactive prompts (auto-detected in CI or non-TTY environments)")
@@ -2729,6 +2847,23 @@ func alreadyInitialized(format string, args ...any) error {
 // operational and must not be treated as success.
 
 func checkExistingBeadsDataAt(beadsDir string, prefix string) error {
+	return checkExistingBeadsDataRef(initIdentity{BeadsDir: beadsDir}, prefix)
+}
+
+// checkExistingBeadsDataRef is the shared body of the plain-init guard, run
+// against the workspace the identity names. runInit passes the identity its
+// own chokepoint resolved (init_identity.go) — whose BeadsDir already
+// followed any .beads redirect — so this guard protects the workspace the
+// write path targets, not only the stub that points at it (GH#6172): a
+// redirect target that is an initialized workspace refuses a plain init the
+// same way a direct one does. The At wrapper passes an identity built at its
+// caller's directory, which may still be an unfollowed stub; the redirect
+// tail below keeps that shape working.
+func checkExistingBeadsDataRef(id initIdentity, prefix string) error {
+	beadsDir := id.BeadsDir
+	if beadsDir == "" {
+		return nil // Can't determine target, allow init to proceed
+	}
 	// Check if .beads directory exists
 	if _, err := os.Stat(beadsDir); os.IsNotExist(err) {
 		return nil // No .beads directory, safe to init
@@ -2753,181 +2888,46 @@ func checkExistingBeadsDataAt(beadsDir string, prefix string) error {
 	}
 
 	if cfg != nil && cfg.GetBackend() == configfile.BackendDolt {
-		if cfg.IsDoltProxiedServerMode() {
-			return checkExistingProxiedServerDataAt(beadsDir)
+		return checkExistingDoltDataAt(beadsDir, cfg, id.configuredRef(), prefix)
+	}
+	return checkExistingLegacyDataRef(id, prefix)
+}
+
+// checkExistingDoltDataAt is checkExistingBeadsDataRef for a Dolt workspace.
+// configured is the database runInit resolved for it (GH#6172); nil, for the
+// At wrapper's callers, keeps the getters' answer.
+func checkExistingDoltDataAt(beadsDir string, cfg *configfile.Config, configured *initDBRef, prefix string) error {
+	if cfg.IsDoltProxiedServerMode() {
+		return checkExistingProxiedServerDataAt(beadsDir)
+	}
+
+	// Embedded mode stores databases under `.beads/embeddeddolt/<db>/`.
+	// Use the target workspace metadata rather than ambient process state so
+	// init guards remain deterministic even when another test or earlier
+	// command has rebound global server-mode state.
+	if !cfg.IsDoltServerMode() {
+		return checkExistingEmbeddedDataAt(beadsDir, prefix)
+	}
+	return checkExistingServerDataAt(beadsDir, cfg, initGuardWitness(beadsDir, cfg, configured), prefix)
+}
+
+// checkExistingEmbeddedDataAt refuses a plain init over an embedded workspace
+// that already holds a Dolt database.
+func checkExistingEmbeddedDataAt(beadsDir string, prefix string) error {
+	embeddedRoot := filepath.Join(beadsDir, "embeddeddolt")
+	entries, err := os.ReadDir(embeddedRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // No embedded root -> fresh clone, safe to init
 		}
-
-		// Embedded mode stores databases under `.beads/embeddeddolt/<db>/`.
-		// Use the target workspace metadata rather than ambient process state so
-		// init guards remain deterministic even when another test or earlier
-		// command has rebound global server-mode state.
-		if !cfg.IsDoltServerMode() {
-			embeddedRoot := filepath.Join(beadsDir, "embeddeddolt")
-			entries, err := os.ReadDir(embeddedRoot)
-			if err != nil {
-				if os.IsNotExist(err) {
-					return nil // No embedded root -> fresh clone, safe to init
-				}
-				return fmt.Errorf("failed to read embedded dolt directory %s: %w", embeddedRoot, err)
-			}
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					continue
-				}
-				if info, statErr := os.Stat(filepath.Join(embeddedRoot, entry.Name(), ".dolt")); statErr == nil && info.IsDir() {
-					location := filepath.Join(embeddedRoot, entry.Name())
-					return alreadyInitialized(`
-⚠ Found existing Dolt database: %s
-
-This workspace is already initialized.
-
-To use the existing database:
-  Just run bd commands normally (e.g., bd list)
-
-If the database is genuinely corrupt and unrecoverable:
-  bd export > issue-export.jsonl        # Export issue records first
-  bd init --reinit-local --prefix %s    # Then reinitialize
-
-Aborting.`, remedy.PrintedValue(location), prefix)
-				}
-			}
-			return nil
+		return fmt.Errorf("failed to read embedded dolt directory %s: %w", embeddedRoot, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
 		}
-
-		// Check both the local database AND server mode config.
-		// In server mode the local dolt/ directory may hold no database for
-		// this project — the data lives on the Dolt sql-server. Checking only
-		// the directory would miss server-mode installations.
-		doltPath := doltserver.ResolveDoltDir(beadsDir)
-		dbName := cfg.GetDoltDatabase()
-
-		// Probe THIS PROJECT's database directory, not the Dolt data directory
-		// that merely holds it: a data dir contains one subdirectory per
-		// database, each with its own .dolt.
-		//
-		// Statting the data dir instead made the FR-010 branch below
-		// unreachable on every initialized workspace, because the data dir
-		// always exists there — shared-server mode MkdirAlls the
-		// machine-global one in SharedDoltDir(), per-project mode MkdirAlls it
-		// in ensureDoltInit. So the branch never ran, and both
-		// --recreate-missing opt-ins inside it were dead code: the escape
-		// hatch named by the flag help, `bd help init-safety`,
-		// docs/recovery/init-safety.md and the guard's own refusal text all
-		// pointed at a command that could not reach its own opt-in, leaving
-		// the operator circling between two refusals. Same probe, and the same
-		// reason, as guardMissingServerDatabaseAt. Pinned by
-		// TestInitGuard_ExistingProjectMissingServerDB_DataDirPresent_Refuses
-		// and TestInitGuard_RecreateMissing_ReachesOptIn_DataDirPresent.
-		//
-		// The data-dir stat does not go away, it stops being the gate: making
-		// the branch reachable also exposes states it used to shadow, and
-		// permitting those would be a new fail-open policy rather than a fix.
-		// The permit condition below keeps it to what the old probe already
-		// allowed, plus the explicit opt-in. Pinned by
-		// TestInitGuard_NoProjectID_DataDirPresent_StillBlocks.
-		localDatabaseExists := false
-		if info, err := os.Stat(filepath.Join(doltPath, dbName, ".dolt")); err == nil && info.IsDir() {
-			localDatabaseExists = true
-		}
-		// The data directory is still read, but only to keep this fix from
-		// widening what fails OPEN. See the permit condition below.
-		doltDirExists := false
-		if info, err := os.Stat(doltPath); err == nil && info.IsDir() {
-			doltDirExists = true
-		}
-		if localDatabaseExists || cfg.IsDoltServerMode() {
-			// For server mode, distinguish "DB exists" from "DB missing" (FR-010).
-			if cfg.IsDoltServerMode() && !localDatabaseExists {
-				host := cfg.GetDoltServerHost()
-				port := doltserver.DefaultConfig(beadsDir).Port
-				password := cfg.GetDoltServerPassword()
-				user := cfg.GetDoltServerUser()
-
-				// localDatabaseExists==false is ambiguous in server mode: it's the
-				// normal state both for a genuine fresh clone (GH#2433) and for an
-				// existing project whose server-side database was lost or is
-				// unreachable (be-5up5: 2026-08-11 fleet-wide data loss). project_id
-				// is written by a real prior `bd init`, so a non-empty value here is
-				// taken as the latter — recovery, not a fresh clone.
-				//
-				// Known limit: project_id was minted by GH#2372, so a workspace
-				// initialized before that carries none and is indistinguishable
-				// here from a fresh clone. Such workspaces FAIL OPEN — init will
-				// still create the database. Accepted deliberately: failing closed
-				// would block legitimate first inits on every pre-GH#2372 clone,
-				// and this guard's job is to stop a silent recreate where we can
-				// PROVE prior initialization, not to guess where we cannot.
-				//
-				// SETTLED by ADR-0004 (engdocs/adr/0004-missing-database-guard-signal.md).
-				// project_id is a weak proof of prior LOCAL init: .beads/metadata.json
-				// is git-tracked by default (see GitignoreTemplate in
-				// cmd/bd/doctor/gitignore.go, which says so in as many words), so a
-				// fresh clone inherits one and is refused here with a recovery
-				// message. That is ACCEPTED, not a gap awaiting a fix: absence of
-				// local state cannot distinguish "never initialized here" from
-				// "initialized here, storage since lost", and the second is the
-				// shape of the 2026-08-11 loss. The failure direction is the safe
-				// one — it never recreates a database silently — and
-				// --recreate-missing is the permanent, documented resolution path,
-				// reachable since the probe fix above. Read the ADR before
-				// reopening this; the data-directory and local-marker alternatives
-				// are recorded there as rejected, with reasons.
-				existingProject := cfg.ProjectID != ""
-
-				result := checkDatabaseOnServer(host, port, user, password, dbName, cfg.GetDoltServerTLS())
-				if result.Reachable && !result.Exists && result.Err == nil {
-					// Server is up but DB doesn't exist.
-					if existingProject && !initAllowRecreateMissing {
-						return initGuardMissingServerDBMessage(dbName, host, port, prefix, true)
-					}
-					// Fresh clone (GH#2433) or explicit --recreate-missing opt-in —
-					// there's no local database to protect. Allow init to proceed so
-					// the user can bootstrap (e.g. via --from-jsonl).
-					if initAllowRecreateMissing || !doltDirExists {
-						return nil
-					}
-					// Reached only with no project_id AND a local Dolt data
-					// directory present. The old data-dir probe blocked this
-					// state by never arriving here at all; it keeps being
-					// blocked, by the same message as before. Permitting it
-					// would be a new fail-open policy on workspaces that
-					// predate project_id (GH#2372) — exactly the population
-					// this guard exists for — and choosing the replacement
-					// signal is be-5pjhd's call, not this fix's.
-				}
-				if result.Reachable && result.Exists {
-					// Server up and DB exists — fall through to "already initialized" error.
-				} else {
-					// Either the server was unreachable or errored during the
-					// check, OR the block above adjudicated a reachable server
-					// that positively confirmed the database is gone and fell
-					// through without returning (no project_id, local Dolt data
-					// directory present). Do not give this branch
-					// unreachability-specific text, telemetry or error wrapping
-					// without first re-reading that fall-through: on that path
-					// the server answered authoritatively, and the two guards
-					// below are correct for both cases only because their
-					// conditions do not mention reachability.
-					if existingProject && !initAllowRecreateMissing {
-						return initGuardMissingServerDBMessage(dbName, host, port, prefix, true)
-					}
-					// Fresh clone with committed metadata.json but no local dolt/
-					// directory, or explicit --recreate-missing opt-in — allow init
-					// to proceed so the user can bootstrap the database (e.g. via
-					// --from-jsonl). Same narrowing as the reachable-server branch
-					// above, for the same reason.
-					if initAllowRecreateMissing || !doltDirExists {
-						return nil
-					}
-				}
-			}
-
-			location := doltPath
-			if cfg.IsDoltServerMode() {
-				host := cfg.GetDoltServerHost()
-				port := doltserver.DefaultConfig(beadsDir).Port
-				location = fmt.Sprintf("dolt server at %s", doltutil.PrintedServerAddr(host, port))
-			}
+		if info, statErr := os.Stat(filepath.Join(embeddedRoot, entry.Name(), ".dolt")); statErr == nil && info.IsDir() {
+			location := filepath.Join(embeddedRoot, entry.Name())
 			return alreadyInitialized(`
 ⚠ Found existing Dolt database: %s
 
@@ -2942,15 +2942,181 @@ If the database is genuinely corrupt and unrecoverable:
 
 Aborting.`, remedy.PrintedValue(location), prefix)
 		}
-		// Backend is Dolt but no dolt directory exists yet — this is a fresh
-		// clone. Any beads.db file is a legacy SQLite artifact, not the active
-		// database. Skip the SQLite checks below and allow init to proceed.
-		return nil
+	}
+	return nil
+}
+
+// checkExistingServerDataAt refuses a plain init over a server-mode Dolt
+// workspace whose database exists. w is the database it asks about and how it
+// dials it: for runInit, the configured database at its own endpoint, never
+// the one the flags or an exported BEADS_DOLT_SERVER_DATABASE name (GH#6172).
+// Only server mode reaches here; checkExistingDoltDataAt sent embedded mode
+// to checkExistingEmbeddedDataAt.
+func checkExistingServerDataAt(beadsDir string, cfg *configfile.Config, w initServerWitness, prefix string) error {
+	// Check both the local database AND server mode config.
+	// In server mode the local dolt/ directory may hold no database for
+	// this project — the data lives on the Dolt sql-server. Checking only
+	// the directory would miss server-mode installations.
+	doltPath := doltserver.ResolveDoltDir(beadsDir)
+
+	// Probe THIS PROJECT's database directory, not the Dolt data directory
+	// that merely holds it: a data dir contains one subdirectory per
+	// database, each with its own .dolt.
+	//
+	// Statting the data dir instead made the FR-010 branch below
+	// unreachable on every initialized workspace, because the data dir
+	// always exists there — shared-server mode MkdirAlls the
+	// machine-global one in SharedDoltDir(), per-project mode MkdirAlls it
+	// in ensureDoltInit. So the branch never ran, and both
+	// --recreate-missing opt-ins inside it were dead code: the escape
+	// hatch named by the flag help, `bd help init-safety`,
+	// docs/recovery/init-safety.md and the guard's own refusal text all
+	// pointed at a command that could not reach its own opt-in, leaving
+	// the operator circling between two refusals. Same probe, and the same
+	// reason, as guardMissingServerDatabaseAt. Pinned by
+	// TestInitGuard_ExistingProjectMissingServerDB_DataDirPresent_Refuses
+	// and TestInitGuard_RecreateMissing_ReachesOptIn_DataDirPresent.
+	//
+	// The data-dir stat does not go away, it stops being the gate: making
+	// the branch reachable also exposes states it used to shadow, and
+	// permitting those would be a new fail-open policy rather than a fix.
+	// The permit condition below keeps it to what the old probe already
+	// allowed, plus the explicit opt-in. Pinned by
+	// TestInitGuard_NoProjectID_DataDirPresent_StillBlocks.
+	localDatabaseExists := initDirExists(filepath.Join(doltPath, w.database, ".dolt"))
+	// The data directory is still read, but only to keep this fix from
+	// widening what fails OPEN. See the permit condition below.
+	doltDirExists := initDirExists(doltPath)
+	if !localDatabaseExists {
+		// For server mode, distinguish "DB exists" from "DB missing" (FR-010).
+		if decided, err := initServerDatabaseMissingVerdict(cfg, w, doltDirExists, prefix); decided {
+			return err
+		}
 	}
 
-	// Check for redirect file - if present, check the redirect target
-	redirectTarget := beads.FollowRedirect(beadsDir)
-	if redirectTarget != beadsDir {
+	location := fmt.Sprintf("dolt server at %s", doltutil.PrintedServerAddr(w.host, w.port))
+	return alreadyInitialized(`
+⚠ Found existing Dolt database: %s
+
+This workspace is already initialized.
+
+To use the existing database:
+  Just run bd commands normally (e.g., bd list)
+
+If the database is genuinely corrupt and unrecoverable:
+  bd export > issue-export.jsonl        # Export issue records first
+  bd init --reinit-local --prefix %s    # Then reinitialize
+
+Aborting.`, remedy.PrintedValue(location), prefix)
+}
+
+// initServerDatabaseMissingVerdict is FR-010 for a server-mode workspace with
+// no local copy of w's database. decided with a nil error permits init,
+// decided with an error refuses it, and !decided falls through to "already
+// initialized".
+func initServerDatabaseMissingVerdict(cfg *configfile.Config, w initServerWitness, doltDirExists bool, prefix string) (decided bool, err error) {
+	// localDatabaseExists==false is ambiguous in server mode: it's the
+	// normal state both for a genuine fresh clone (GH#2433) and for an
+	// existing project whose server-side database was lost or is
+	// unreachable (be-5up5: 2026-08-11 fleet-wide data loss). project_id
+	// is written by a real prior `bd init`, so a non-empty value here is
+	// taken as the latter — recovery, not a fresh clone.
+	//
+	// Known limit: project_id was minted by GH#2372, so a workspace
+	// initialized before that carries none and is indistinguishable
+	// here from a fresh clone. Such workspaces FAIL OPEN — init will
+	// still create the database. Accepted deliberately: failing closed
+	// would block legitimate first inits on every pre-GH#2372 clone,
+	// and this guard's job is to stop a silent recreate where we can
+	// PROVE prior initialization, not to guess where we cannot.
+	//
+	// SETTLED by ADR-0004 (engdocs/adr/0004-missing-database-guard-signal.md).
+	// project_id is a weak proof of prior LOCAL init: .beads/metadata.json
+	// is git-tracked by default (see GitignoreTemplate in
+	// cmd/bd/doctor/gitignore.go, which says so in as many words), so a
+	// fresh clone inherits one and is refused here with a recovery
+	// message. That is ACCEPTED, not a gap awaiting a fix: absence of
+	// local state cannot distinguish "never initialized here" from
+	// "initialized here, storage since lost", and the second is the
+	// shape of the 2026-08-11 loss. The failure direction is the safe
+	// one — it never recreates a database silently — and
+	// --recreate-missing is the permanent, documented resolution path,
+	// reachable since the probe fix above. Read the ADR before
+	// reopening this; the data-directory and local-marker alternatives
+	// are recorded there as rejected, with reasons.
+	existingProject := cfg.ProjectID != ""
+
+	result := w.check()
+	if result.Reachable && !result.Exists && result.Err == nil {
+		// Server is up but DB doesn't exist.
+		if existingProject && !initAllowRecreateMissing {
+			return true, initGuardMissingServerDBMessage(w.database, w.host, w.port, prefix, true)
+		}
+		// Fresh clone (GH#2433) or explicit --recreate-missing opt-in —
+		// there's no local database to protect. Allow init to proceed so
+		// the user can bootstrap (e.g. via --from-jsonl).
+		if initAllowRecreateMissing || !doltDirExists {
+			return true, nil
+		}
+		// Reached only with no project_id AND a local Dolt data
+		// directory present. The old data-dir probe blocked this
+		// state by never arriving here at all; it keeps being
+		// blocked, by the same message as before. Permitting it
+		// would be a new fail-open policy on workspaces that
+		// predate project_id (GH#2372) — exactly the population
+		// this guard exists for — and choosing the replacement
+		// signal is be-5pjhd's call, not this fix's.
+	}
+	if result.Reachable && result.Exists {
+		// Server up and DB exists — fall through to "already initialized" error.
+		return false, nil
+	}
+	// Either the server was unreachable or errored during the
+	// check, OR the block above adjudicated a reachable server
+	// that positively confirmed the database is gone and fell
+	// through without returning (no project_id, local Dolt data
+	// directory present). Do not give this branch
+	// unreachability-specific text, telemetry or error wrapping
+	// without first re-reading that fall-through: on that path
+	// the server answered authoritatively, and the two guards
+	// below are correct for both cases only because their
+	// conditions do not mention reachability.
+	if existingProject && !initAllowRecreateMissing {
+		return true, initGuardMissingServerDBMessage(w.database, w.host, w.port, prefix, true)
+	}
+	// Fresh clone with committed metadata.json but no local dolt/
+	// directory, or explicit --recreate-missing opt-in — allow init
+	// to proceed so the user can bootstrap the database (e.g. via
+	// --from-jsonl). Same narrowing as the reachable-server branch
+	// above, for the same reason.
+	if initAllowRecreateMissing || !doltDirExists {
+		return true, nil
+	}
+	return false, nil
+}
+
+// checkExistingLegacyDataRef is checkExistingBeadsDataRef for a workspace
+// whose metadata names no Dolt backend, or that has none: a legacy beads.db,
+// directly or at the redirect target.
+func checkExistingLegacyDataRef(id initIdentity, prefix string) error {
+	beadsDir := id.BeadsDir
+	// Check for redirect - if present, check the redirect target.
+	//
+	// runInit passes an identity whose BeadsDir already followed the
+	// redirect, so checkExistingBeadsDataRef's full metadata and Dolt
+	// checks have already run against the target itself (GH#6172) — an
+	// initialized redirect target refuses as itself, and only the legacy
+	// beads.db artifact can still be missed there. The At wrapper passes an
+	// unfollowed stub; derive the redirect pair either way: an internal
+	// FollowRedirect that moves means the caller named a stub, while a
+	// non-empty RedirectedFrom means the identity already followed one.
+	redirectFrom, redirectTarget := "", beadsDir
+	if unfollowed := beads.FollowRedirect(beadsDir); unfollowed != beadsDir {
+		redirectFrom, redirectTarget = beadsDir, unfollowed
+	} else if id.RedirectedFrom != "" {
+		redirectFrom, redirectTarget = id.RedirectedFrom, beadsDir
+	}
+	if redirectFrom != "" {
 		targetDBPath := filepath.Join(redirectTarget, beads.CanonicalDatabaseName)
 		if _, err := os.Stat(targetDBPath); err == nil {
 			return alreadyInitialized(`
@@ -3031,57 +3197,54 @@ To use the existing database:
 Aborting.`, remedy.PrintedValue(proxiedRoot))
 }
 
-// countExistingIssues attempts to connect to the existing database and count
-// issues. Returns 0 if the database is unreachable or empty. Used by --force
-// safeguard to show users what they're about to destroy.
-func countExistingIssues(_ string) (int, error) {
-	var beadsDir string
-	if envBeadsDir := os.Getenv("BEADS_DIR"); envBeadsDir != "" {
-		beadsDir = utils.CanonicalizePath(envBeadsDir)
+// printInitReinitWarning is the warning above the destroy confirmation. A
+// repoint names both databases and says what happens to the configured
+// one's issues: they stop being reachable from this workspace (GH#6172).
+func printInitReinitWarning(id initIdentity, count int) {
+	if id.Repoints() {
+		fmt.Fprintf(os.Stderr, "\n%s Re-initializing will repoint this workspace from database %s to %s.\n\n",
+			ui.RenderWarn("WARNING:"), id.Configured.describe(), id.Target.describe())
+		fmt.Fprintf(os.Stderr, "  Existing issues: %d\n\n", count)
+		fmt.Fprintf(os.Stderr, "  The issues in %s will no longer be reachable from this workspace.\n\n", remedy.PrintedValue(id.Configured.subject()))
 	} else {
-		beadsDir = beads.FindBeadsDir()
-		if beadsDir == "" {
-			return 0, nil
-		}
+		fmt.Fprintf(os.Stderr, "\n%s Re-initializing will destroy the existing database.\n\n", ui.RenderWarn("WARNING:"))
+		fmt.Fprintf(os.Stderr, "  Existing issues: %d\n\n", count)
+		fmt.Fprintf(os.Stderr, "  This action CANNOT be undone. All issues, dependencies, and\n")
+		fmt.Fprintf(os.Stderr, "  Dolt commit history will be permanently lost.\n\n")
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	store, err := newDoltStoreFromConfig(ctx, beadsDir)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = store.Close() }()
-
-	stats, err := store.GetStatistics(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if stats == nil {
-		return 0, nil
-	}
-	return stats.TotalIssues, nil
+	fmt.Fprintf(os.Stderr, "  Before proceeding, consider:\n")
+	fmt.Fprintf(os.Stderr, "    bd export > issue-export.jsonl    # Export issue records, not full DB state\n")
+	fmt.Fprintf(os.Stderr, "    bd dolt status              # Check if this is a server config issue\n\n")
 }
 
 // runInitReinitPreflight confirms the destructive local replacement while the
-// caller holds init's complete exclusive gate set.
-func runInitReinitPreflight(reinitLocal bool, prefix, destroyToken string) error {
+// caller holds init's complete exclusive gate set. The count is of the
+// database this workspace is configured for, at its configured endpoint
+// (initIdentity.Configured): that is the database a reinit destroys, or a
+// repoint stops reaching, whatever --database or the exported
+// BEADS_DOLT_SERVER_* variables name (GH#6172). The identity was resolved
+// before init waited for the gate, so a record another init changed
+// meanwhile refuses before anything is counted (initRecordChanged).
+func runInitReinitPreflight(reinitLocal bool, prefix, destroyToken string, id initIdentity) error {
 	if !reinitLocal {
 		return nil
 	}
-	count, err := countExistingIssues(prefix)
+	if initRecordChanged(id) {
+		return initRecordChangedError(id)
+	}
+	count, present, err := countConfiguredIssuesWithTimeout(id)
+	if err != nil && present && id.Repoints() {
+		// The configured database exists but its count is unknown, so
+		// there is nothing a confirmation could promise about the issues a
+		// repoint strands. Same identity keeps the historical skip: the
+		// reinit replaces the database it could not read.
+		return initRepointUnreadableError(id, err)
+	}
 	if err != nil || count == 0 {
 		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "\n%s Re-initializing will destroy the existing database.\n\n", ui.RenderWarn("WARNING:"))
-	fmt.Fprintf(os.Stderr, "  Existing issues: %d\n\n", count)
-	fmt.Fprintf(os.Stderr, "  This action CANNOT be undone. All issues, dependencies, and\n")
-	fmt.Fprintf(os.Stderr, "  Dolt commit history will be permanently lost.\n\n")
-	fmt.Fprintf(os.Stderr, "  Before proceeding, consider:\n")
-	fmt.Fprintf(os.Stderr, "    bd export > issue-export.jsonl    # Export issue records, not full DB state\n")
-	fmt.Fprintf(os.Stderr, "    bd dolt status              # Check if this is a server config issue\n\n")
+	printInitReinitWarning(id, count)
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprintf(os.Stderr, "Type 'destroy %d issues' to confirm: ", count)
 		scanner := bufio.NewScanner(os.Stdin)
@@ -3321,7 +3484,7 @@ func initModeExplicitlyRequested(cmd *cobra.Command) bool {
 //
 // It exists because those flags bypass checkExistingBeadsData entirely (see the
 // !reinitLocal gate in the init command), and the reinit path's own typed
-// confirmation keys on countExistingIssues — which returns 0 or an error in
+// confirmation keys on countConfiguredIssues — which returns 0 or an error in
 // exactly the case this guard is about, so no prompt fires either. That left
 // `bd init --force` against a lost database creating a fresh empty one with no
 // prompt and no destroy token: the precise reflex of the 2026-08-11 fleet-wide
@@ -3337,6 +3500,16 @@ func initModeExplicitlyRequested(cmd *cobra.Command) bool {
 // "already initialized" refusal that --reinit-local is legitimately meant to
 // bypass.
 func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
+	return guardMissingServerDatabaseFor(beadsDir, nil, prefix)
+}
+
+// guardMissingServerDatabaseFor is guardMissingServerDatabaseAt about the
+// database configured names: init passes its initIdentity.Configured, so the
+// witness is the workspace's own database at its own endpoint, dialed with
+// that endpoint's credentials, even after --database/--server-host/
+// --server-port were promoted into the environment (GH#6172). A nil
+// configured keeps the getters' answer (initGuardWitness).
+func guardMissingServerDatabaseFor(beadsDir string, configured *initDBRef, prefix string) error {
 	if initAllowRecreateMissing {
 		return nil
 	}
@@ -3357,9 +3530,7 @@ func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
 	if cfg.GetBackend() != configfile.BackendDolt || !cfg.IsDoltServerMode() {
 		return nil
 	}
-	host := cfg.GetDoltServerHost()
-	port := doltserver.DefaultConfig(beadsDir).Port
-	dbName := cfg.GetDoltDatabase()
+	w := initGuardWitness(beadsDir, cfg, configured)
 	doltPath := doltserver.ResolveDoltDir(beadsDir)
 
 	// TIER 1 (ADR-0004, engdocs/adr/0004-missing-database-guard-signal.md).
@@ -3382,7 +3553,7 @@ func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
 	// than the plain-`bd init` guard it backstops: a pre-GH#2372 workspace
 	// (no project_id) whose local database was lost was protected under
 	// `bd init` and waved straight through under --force.
-	if info, err := os.Stat(filepath.Join(doltPath, dbName, ".dolt")); err == nil && info.IsDir() {
+	if info, err := os.Stat(filepath.Join(doltPath, w.database, ".dolt")); err == nil && info.IsDir() {
 		return nil
 	}
 
@@ -3414,7 +3585,7 @@ func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
 		}
 	}
 
-	result := checkDatabaseOnServer(host, port, cfg.GetDoltServerUser(), cfg.GetDoltServerPassword(), dbName, cfg.GetDoltServerTLS())
+	result := w.check()
 	if result.Reachable && result.Exists && result.Err == nil {
 		// The database is there. Whatever happens next is the ordinary
 		// reinit path's business, not this guard's.
@@ -3423,17 +3594,7 @@ func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
 	// Unlike the plain-init guard, this one is reachable with an empty
 	// project_id — the pre-GH#2372 cell permitted just above only when nothing
 	// local exists. Tell the message which evidence it actually has.
-	return initGuardMissingServerDBMessage(dbName, host, port, prefix, cfg.ProjectID != "")
-}
-
-// guardMissingServerDatabase resolves the init target the same way
-// checkExistingBeadsData does, then applies guardMissingServerDatabaseAt.
-func guardMissingServerDatabase(prefix string) error {
-	beadsDir := resolveInitBeadsDir()
-	if beadsDir == "" {
-		return nil
-	}
-	return guardMissingServerDatabaseAt(beadsDir, prefix)
+	return initGuardMissingServerDBMessage(w.database, w.host, w.port, prefix, cfg.ProjectID != "")
 }
 
 func checkExistingBeadsData(prefix string) error {
@@ -3696,6 +3857,77 @@ func handleRemoteSafetyDecision(decision RemoteSafetyDecision, prefix, syncURL, 
 		}
 	}
 	return false, nil
+}
+
+// initAdoptionConsent is the inbound adoption consent one init invocation
+// holds (GH#6099): --yes for any derived URL, or an affirmative early answer
+// bound to the URL it was given for. Binding matters because the late
+// checkpoint re-probes origin after workspace writes; consent to one URL must
+// not authorize importing from another.
+type initAdoptionConsent struct {
+	assumeYes bool
+	url       string
+	// prompted records that the early prompt already disclosed the URL, so
+	// the pre-clone announcement does not repeat it.
+	prompted bool
+}
+
+func (c initAdoptionConsent) grants(syncURL string) bool {
+	return c.assumeYes || (c.url != "" && c.url == syncURL)
+}
+
+// handleInitAdoptionDecision applies the derived-origin adoption actions of
+// CheckRemoteSafety. It returns handled=false for every other action, which
+// the caller then passes to handleRemoteSafetyDecision. lateCheck marks the
+// checkpoint after workspace scaffolding, whose refusal must not claim that
+// nothing was written.
+func handleInitAdoptionDecision(decision RemoteSafetyDecision, syncURL string, lateCheck bool, consent *initAdoptionConsent) (bool, error) {
+	switch decision.Action {
+	case ActionAskAdoption:
+		ok, err := confirmInitRemoteAdoption(getRootContext(), os.Stdin, os.Stdin, os.Stderr, syncURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "\nSetup canceled.")
+			return true, errCanceled()
+		}
+		if !ok {
+			fmt.Fprintf(os.Stderr, "\n%s\n\n", refusalMessageAdoptionDeclined(syncURL))
+			return true, &exitError{Code: 1}
+		}
+		consent.url, consent.prompted = syncURL, true
+		return true, nil
+	case ActionRefuseAdoption:
+		fmt.Fprintf(os.Stderr, "\n%s\n\n", refusalMessageAdoption(syncURL, lateCheck))
+		return true, &exitError{Code: decision.ExitCode}
+	}
+	return false, nil
+}
+
+// confirmInitRemoteAdoption asks once, on out, whether to adopt the derived
+// remote's history, naming the URL and every consequence of a yes. The
+// default is NO: an empty line, EOF, invalid input or a read error does not
+// consent. Cancellation returns the context error so the caller can keep the
+// usual exit 130.
+func confirmInitRemoteAdoption(ctx context.Context, in io.Reader, closer io.Closer, out io.Writer, remoteURL string) (bool, error) {
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Git origin already has Dolt issue history, and no Dolt remote is configured.")
+	fmt.Fprintf(out, "  Derived from git origin: %s\n", remedy.PrintedValue(redactRemoteURL(remoteURL)))
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Adopting it will:")
+	fmt.Fprintln(out, "  • import that remote's entire issue history and project identity")
+	fmt.Fprintln(out, "  • add it as Dolt remote \"origin\"")
+	fmt.Fprintln(out, "  • write sync.remote into .beads/config.yaml")
+	fmt.Fprintln(out)
+	fmt.Fprint(out, "Adopt this remote's issue history? [y/N] ")
+
+	line, err := readLineWithContext(ctx, bufio.NewReader(in), closer)
+	if err != nil {
+		if isCanceled(err) {
+			return false, err
+		}
+		return false, nil
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
 }
 
 func configureInitDoltRemote(ctx context.Context, store storage.DoltStorage, syncURL string, quiet bool) {
@@ -4477,8 +4709,8 @@ func commitEmbeddedInitArtifacts(workDir string, quiet bool) {
 		}
 		return
 	}
-	gitAddCmd := initArtifactGitCommand(workDir, "add", ".beads/")
-	if _, addErr := gitAddCmd.CombinedOutput(); addErr == nil {
+	gitignoreManaged := config.GitignoreManaged(filepath.Join(workDir, ".beads"))
+	if stageInitBeadsArtifacts(workDir, gitignoreManaged) {
 		// Also stage the agents file if it exists
 		agentsFileToStage := config.SafeAgentsFile()
 		if _, statErr := os.Stat(filepath.Join(workDir, agentsFileToStage)); statErr == nil {
@@ -4505,8 +4737,9 @@ func commitEmbeddedInitArtifacts(workDir string, quiet bool) {
 				_ = codexCmd.Run()
 			}
 		}
-		// Also stage .gitignore if modified by EnsureProjectGitignore
-		if _, statErr := os.Stat(filepath.Join(workDir, ".gitignore")); statErr == nil {
+		// Also stage .gitignore if modified by EnsureProjectGitignore, which
+		// leaves it alone under gitignore.manage: false.
+		if _, statErr := os.Stat(filepath.Join(workDir, ".gitignore")); statErr == nil && gitignoreManaged {
 			giCmd := initArtifactGitCommand(workDir, "add", ".gitignore")
 			_ = giCmd.Run()
 		}
@@ -4528,6 +4761,43 @@ func commitEmbeddedInitArtifacts(workDir string, quiet bool) {
 		// Removing them WILL cause unrecoverable data corruption and data loss.
 		// Dolt manages these files itself; external interference is never safe.
 	}
+}
+
+// initTrackedBeadsFiles are the entries bd init writes under .beads for git to
+// track. The .beads/.gitignore bd writes keeps everything else there (the
+// database, locks, machine-local state) out of a whole-directory add.
+var initTrackedBeadsFiles = []string{"config.yaml", "metadata.json", "README.md", "hooks"}
+
+// initTrackedBeadsPaths returns initTrackedBeadsFiles as paths relative to the
+// repository root. bd init's commit stages these by name, instead of the whole
+// .beads directory, for a workspace that sets gitignore.manage: false: bd did
+// not write that .beads/.gitignore and cannot tell that it keeps the database
+// and the machine-local files out of git.
+func initTrackedBeadsPaths() []string {
+	paths := make([]string, 0, len(initTrackedBeadsFiles))
+	for _, name := range initTrackedBeadsFiles {
+		paths = append(paths, filepath.Join(".beads", name))
+	}
+	return paths
+}
+
+// stageInitBeadsArtifacts stages workDir/.beads for bd init's commit and
+// reports whether the commit should go ahead. Under a .beads/.gitignore bd
+// manages it adds the whole directory, and a failed add stops the commit, as it
+// always has. Otherwise it adds bd's own files by name (initTrackedBeadsPaths),
+// one at a time like the optional files: one that the repository's own ignore
+// rules exclude stays out of the commit instead of stopping it.
+func stageInitBeadsArtifacts(workDir string, gitignoreManaged bool) bool {
+	if gitignoreManaged {
+		_, err := initArtifactGitCommand(workDir, "add", ".beads/").CombinedOutput()
+		return err == nil
+	}
+	for _, path := range initTrackedBeadsPaths() {
+		if _, err := os.Stat(filepath.Join(workDir, path)); err == nil {
+			_ = initArtifactGitCommand(workDir, "add", "--", path).Run()
+		}
+	}
+	return true
 }
 
 func initArtifactGitCommand(workDir string, args ...string) *exec.Cmd {

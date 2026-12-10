@@ -1,6 +1,6 @@
 # `bd serve` operator runbook
 
-Last reviewed: 2026-08-10
+Last reviewed: 2026-11-09
 
 Freshness source: `internal/httpapi/server.go`,
 `internal/httpapi/events_watch.go`, `cmd/bd/serve.go` and
@@ -60,6 +60,37 @@ bd serve: listening on http://127.0.0.1:7777
 That is how a caller who asked for an ephemeral port discovers it — read one
 line from stdout and stop. Everything else, including the request log, goes to
 stderr, so the two can be redirected separately.
+
+### Serving BDP ([EXPERIMENTAL])
+
+`--protocol` chooses the wire: `v0` (the default), `bdp` or `both`. With
+`bdp` or `both`, bd serve also answers BDP 0.2.3, the Beads Protocol
+([design/bdp.md](design/bdp.md)), as one BDP scope at `/v-bdp`: the discovery
+document at `GET /v-bdp/` and the scope's capabilities at
+`GET /v-bdp/sys/capabilities`. `bdp` alone mounts no `/v0` operation but
+`/healthz`. Every `/v-bdp` route asks for the same bearer credential as `/v0`
+and refuses in BDP's own problem vocabulary (`resource-not-found`,
+`unauthenticated`, ...), not v0's. Every v0 operation but `watchEvents` is
+callable at `POST /v-bdp/sys/packages/asbuilt/<operationId>/-/call`, and
+runs through that operation's own `/v0` checks, `bdp` alone included: the
+answer is a BDP `Reply` whose `success` value is the v0 response body, whose
+`failure` is a 409 the operation declares, and whose `fault` carries any other
+v0 problem in its `v0` member. `POST /v-bdp/sys/packages/stdlib/reflect/-/call`
+(the standard library's `reflect`) lists those operations, after `reflect`
+itself, without running any of them. The events journal is the changefeed,
+`GET /v-bdp/sys/changes/-/pull` (BDP `pull`): a page of ChangeEvents by default, or
+the live stream with the `format: sse` header, which holds one of the
+`watchEvents` stream slots exactly as `/v0/beads/events:watch` does. The bare
+`GET /v-bdp/sys/changes` (BDP `get`) is the changefeed's descriptor, a Core
+`Channel` whose retention is the workspace's `events-journal-retain-rows`
+floor; with the journal off, it and `pull` are both 404. The request
+log books these requests under `op=bdpDiscovery`, `op=bdpGetCapabilities`,
+`op=bdpCall:sys/packages/asbuilt/<operationId>`, `op=bdpReflect`, `op=bdpGetChanges`, `op=bdpPull:/sys/changes`,
+`op=bdpUnrouted`, and `op=bdpList`, `op=bdpCreate`, `op=bdpExport`,
+`op=bdpImport`, `op=bdpPut`, `op=bdpPatch`, `op=bdpDelete` and
+`op=bdpRevisions` for the Core
+primitives bd serve does not offer, which answer `capability-not-supported`
+(405).
 
 ### Run it under a supervisor
 
@@ -153,15 +184,17 @@ authenticating reverse proxy in front is still a reasonable shape; the token
 file is what stops the origin being open if it is bypassed.
 
 **The Host allowlist is what a service deployment trips over first.** The
-DNS-rebinding check answers only to loopback spellings and the bind address, so
-a client dialing a service DNS name gets a `400` on every request. Enumerate
-the names it dials with `--allowed-host` (repeatable, matched exactly, no
-wildcards). The `event=startup` line prints the effective allowlist.
+DNS-rebinding check answers only to loopback spellings and the bind address (on
+a wildcard bind, any numeric IP literal), so a client dialing a service DNS name
+gets a `400` on every request. Enumerate the names it dials with
+`--allowed-host` (repeatable, matched exactly, no wildcards). The
+`event=startup` line prints the effective allowlist.
 
 One behavioral difference follows `--allow-non-loopback`: `limit=0` (unlimited)
-is refused on both list operations with 400 `invalid_argument` /
-`reason: "invalid_value"`, whether or not a token is configured. Clients must
-page.
+is refused on the ready, list and query operations with 400
+`invalid_argument` / `reason: "invalid_value"`, whether or not a token is
+configured. Clients must pass an explicit `limit`; only the list operation
+(`GET /v0/beads/issues`) pages, with `cursor`.
 
 The blocked listing (`GET /v0/beads/blocked`, behind `blocked.list`) is the
 exception, on every bind: like `bd blocked`, it takes no `limit` and no cursor,
@@ -189,9 +222,31 @@ ready; 503 means live but not ready, and its `code` says which kind:
 saturation. Both carry `Retry-After`; a probe should treat either as not-ready
 and retry, not as a hard failure.
 
+**In a proxied-server workspace, an idle `bd serve` lets the workspace proxy
+exit, and the next request brings it back** (releases after 1.3.4; through
+1.3.4, serve kept dialing the exited proxy's port and answered 503
+`db_unavailable` until it was restarted, gastownhall/beads#7295). The pool
+retires idle connections after 20s and the proxy exits after its own idle
+timeout (30s by default), so a quiet server routinely has no proxy. Every new
+database connection looks the proxy up first, adopting one another `bd`
+process started or starting it under the workspace's idle policy, so the
+first request after a quiet period waits for that cold start within its own
+deadline; requests that overlap it share one lookup. A lookup that fails, such
+as a cold start that overruns the proxy's 15s start deadline, answers only the
+requests waiting on it, with 503 `db_unavailable` and `Retry-After` like any
+other unreachable database, and the next request looks again. To keep the
+proxy down — `bd dolt stop`, a migration — stop `bd serve` first: a running
+server starts it again the next time it opens a database connection, for a
+request or for background work.
+
 Suggested probe settings: the readiness probe inherits the server's 60s
 whole-request deadline as its worst case, so give it a timeout well under that
-(2–5s) and let the probe's own failure threshold do the smoothing.
+(2–5s) and let the probe's own failure threshold do the smoothing. In a
+proxied-server workspace, also probe more often than the proxy's idle timeout,
+or give the probe more time than a cold start takes: a probe that times out
+during a cold start leaves the cold start running for the next probe, but a
+proxy that no request reaches exits again after its idle timeout, so with
+probes spaced further apart than that, every probe meets a cold start.
 
 **On a server started with `--auth-token-file`, the readiness probe needs the
 token and the liveness probe does not.** `/healthz` is the one auth-exempt
@@ -251,9 +306,9 @@ The shape behind those numbers:
 
 So `max_connections` on a shared server must cover roughly `22 × (number of bd
 serve processes)` plus every other `bd` process pointed at the same server,
-each of which claims its own. Idle connections are reclaimed after 5 minutes and
-recycled after an hour, so a bursty deployment settles below the worst case —
-but size for the worst case.
+each of which claims its own. Idle connections are reclaimed after 20 seconds
+and recycled after an hour, so a bursty deployment settles below the worst
+case — but size for the worst case.
 
 Those pool limits are applied only if the unit-of-work provider exposes the
 knob. If it does not, `bd serve` says so at startup with
@@ -396,7 +451,7 @@ One structured line per request on **stderr**, prefixed `bd serve: ` and a UTC
 timestamp from the standard logger:
 
 ```
-bd serve: 2026/08/01 05:17:42 event=request request_id=8f3a1c07-000042 op=listReadyWork method=GET path=/v0/beads/ready status=200 code="" duration_ms=12.480 sem_wait_ms=0.031 uow_ms=11.902 conns=1 remote_addr=127.0.0.1:54321
+bd serve: 2026/08/01 05:17:42 event=request request_id=8f3a1c07-000042 op=listReadyWork method=GET path=/v0/beads/ready status=200 code="" duration_ms=12.480 sem_wait_ms=0.031 uow_ms=0.418 conns=1 remote_addr=127.0.0.1:54321
 ```
 
 Fields, in order:
@@ -409,7 +464,7 @@ Fields, in order:
 | `code` | The problem `code`, or `""` on success. |
 | `duration_ms` | Whole request, milliseconds with three decimals. |
 | `sem_wait_ms` | Time spent waiting for a database slot. |
-| `uow_ms` | Time spent holding the unit of work. |
+| `uow_ms` | Time spent *obtaining* units of work: getting a connection from the pool (dialing one, or waiting for one, when none is idle) and starting its transaction, summed over every unit of work the request opened (each retry attempt of a write opens its own). It does not include running the queries, so a slow query shows in `duration_ms`, not here. Always `0.000` on a `db=roles` server, which opens none. |
 | `conns` | Live accepted connections at that moment — watch this climb toward 64. |
 | `remote_addr` | Which client; on loopback the port identifies the local process. |
 | `refused` | Present only when the request was refused for a specific value: the offending value. |
@@ -427,11 +482,12 @@ Other events on the same stream:
 
 | Event | When |
 |---|---|
-| `startup` | Bound address, mode, workspace, database, host allowlist, capabilities, and `auth` — `none`, or `bearer (<token file path>)`. Check `auth` after a deploy rather than inferring it from a process listing. |
+| `startup` | Bound address, mode, database source (`db=provider` or `db=roles`), workspace, beads directory, database, host allowlist, capabilities, and `auth` — `none`, or `bearer (<token file path>)`. Check `auth` after a deploy rather than inferring it from a process listing. |
 | `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. |
 | `auth_reload_error` | The token file could not be re-read. **Not** a refusal — the last-good set stays in force — but the file an operator is rotating is unreadable and nothing else says so. |
 | `limits` | The operating envelope this build compiled in. Log it, then compare against this page. |
 | `request_error` | Accompanies a ≥500, carrying the real error the body withholds. Join on `request_id`. Not emitted when the client hung up (see above). |
+| `request_refused` | Accompanies a write's 4xx whose body gives the server's own words instead of the underlying reason, such as a 400 `invalid_argument` "refused by this workspace's own validation". Carries `request_id` and the real `error`. Join on `request_id`. |
 | `pool_limits_unavailable` | The unit-of-work provider does not expose the pool knob, so the limits below are *not* applied and the pool is unbounded. Worth alerting on; it changes the connection budget. |
 | `panic` | A panicking handler: the value, the stack, and the same `request_id`. |
 | `semaphore_saturated`, `semaphore_timeout`, `conn_cap_saturated` | See [Detecting a wedge](#detecting-a-wedge). |
@@ -441,10 +497,13 @@ Other events on the same stream:
 | `events_watch_failed` | An open journal stream ended on a failure it could not report to the client, because the `200` was already sent: a read that failed (carrying the checkpoint it reached), or a stored payload that would not encode (carrying its `seq`). The client reconnects on its own; a repeated read failure names a database problem, and a repeated `seq` names one unencodable row that will end every stream that reaches it. |
 | `events_watch_unflushable` | A journal stream was refused because the response writer cannot flush. Not reachable through `bd serve`'s own server; it means something is wrapping this handler. |
 
-A 5xx body carries a fixed static detail by design, so `request_id` is the
-client's only handle on the one line that has the real error. When a user
-reports a 500, ask for the `request_id` and grep for it — the `request` line
-gives the shape, the `request_error` line gives the cause.
+A 5xx body carries a fixed static detail by design, and a refusal that
+`request_refused` accompanies gives only the server's own words, so
+`request_id` is the client's only handle on the one line that has the real
+error. When a user reports a 500, or a 4xx such as "refused by this
+workspace's own validation", ask for the `request_id` and grep for it — the
+`request` line gives the shape, the `request_error` or `request_refused` line
+gives the cause.
 
 ## Refusals to expect at startup
 
@@ -460,7 +519,7 @@ gives the shape, the `request_error` line gives the cause.
 | `--auth-token-file: token file <path>: open <path>: no such file or directory` | The token file is unreadable. Also `is a directory`, `contains no tokens`, and `is larger than 1048576 bytes; that is a mis-pointed path, not a token file`. All four are refusals at startup, never a server that binds anyway. |
 | `address already in use` | The fixed-port mutual exclusion working as intended: a second server is already on that port. |
 
-The five auth and bind refusals above are raised by `resolveServeConfig` before
+The six auth and bind refusals above are raised by `resolveServeConfig` before
 serve opens its database source or listener, independent of the workspace, so
 they read the same in every workspace mode. (The root command's
 `PersistentPreRunE` still resolves the workspace first, so a directory with no

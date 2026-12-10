@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,7 +70,7 @@ func TestMigrateUpReturnsDirtyTablesErrorForPreExistingDirtyTable(t *testing.T) 
 	// pass runs (#4566: the seed must not ride the per-step pass commits).
 	expectIgnorePatternSeed(mock, 42)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: mainSource.atLatest reads the current cursor; v42
@@ -111,6 +112,9 @@ func TestMigrateUpReturnsDirtyTablesErrorForPreExistingDirtyTable(t *testing.T) 
 	// migration 0043 touches the dirty `dependencies` table.
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 42)
+	// The ignored series is intersected before either series migrates
+	// (#5816); with no ignored cursor table its read stops at the probe.
+	expectCursorProbe(mock, "ignored_schema_migrations", false)
 
 	_, err = MigrateUp(context.Background(), db)
 	if err == nil {
@@ -164,6 +168,87 @@ func TestIgnoredPendingMigrationDirtyTablesDetectsWispDependencies(t *testing.T)
 	}
 	if len(touched) != 1 || touched[0] != "wisp_dependencies" {
 		t.Fatalf("touched = %v, want [wisp_dependencies]", touched)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+// TestMigrateUpRefusesIgnoredPendingDirtyTableBeforeMainMigrations pins the
+// #5816/#5168 refusal ordering: the ignored series' pending intersection
+// reads after the main series' preflight and refuses, typed, BEFORE any
+// numbered migration runs. The dirty `child_counters` table is untouched by
+// every pending main migration (the mocked cursor sits at 0061, and nothing
+// from 0062 on alters it) but touched by the ignored series' 0002, whose
+// DELETE runs inside a PREPARE string the raw-text scan must still attribute
+// to the table. With the ignored cursor table absent, every ignored
+// migration is pending, so the ignored intersection alone refuses — naming
+// only `child_counters` — and the pass issues no statement beyond its reads:
+// sqlmock's ordered expectations fail the next statement that is not the
+// deferred dolt_transaction_commit restoration, so met expectations prove
+// no migration write (DDL or cursor INSERT) happened before the refusal. The
+// suspend/restore pair additionally pins that the refusal unwinds through
+// the #4470 restoration.
+func TestMigrateUpRefusesIgnoredPendingDirtyTableBeforeMainMigrations(t *testing.T) {
+	failOnSwallowedAdvisory(t)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin mock connection: %v", err)
+	}
+	defer conn.Close()
+
+	cursor := eventsFlipVersion - 1
+
+	expectIgnorePatternSeedNoop(mock, cursor)
+	expectIgnoredCursorHealNoop(mock)
+	// migrationWorkNeeded: main cursor behind -> work needed (short-circuits
+	// before the ignored series is consulted).
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	expectTransactionCommitSuspend(mock, 1)
+	// dirtyBeforeAll, then committableDirtyTables: `child_counters` dirty in
+	// the working set, never staged, and never one of the ignored names.
+	expectDirtyDoltStatusRow(mock, "child_counters", false)
+	expectDirtyDoltStatusRow(mock, "child_counters", false)
+	// The pre-pass main cursor (drives the aux-rekey dirtyBefore exemption).
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	// auxRekeyExemptTables: no ignored cursor table, no local_metadata, so
+	// nothing is exempted and the dirty table stays in dirtyBefore.
+	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	for range auxRekeyPasses {
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	}
+	// Main intersection: cursor read (the flow's last read before the ignored
+	// series' own intersection below), nothing touching `child_counters`.
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	// Ignored intersection: no ignored cursor table, so its read stops at the
+	// existence probe; the pending ignored 0002 (DELETE FROM child_counters,
+	// inside a PREPARE string) refuses.
+	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	// The deferred dolt_transaction_commit restoration is the refused flow's
+	// last statement — nothing between it and the refusal wrote.
+	expectTransactionCommitRestore(mock, 1, nil)
+
+	applied, err := MigrateUp(ctx, conn)
+	if applied != 0 {
+		t.Fatalf("MigrateUp() applied = %d, want 0 (no numbered migration runs)", applied)
+	}
+	var dirtyErr *DirtyTablesError
+	if !errors.As(err, &dirtyErr) {
+		t.Fatalf("MigrateUp() error = %v (%T), want *DirtyTablesError", err, err)
+	}
+	if len(dirtyErr.Tables) != 1 || dirtyErr.Tables[0] != "child_counters" {
+		t.Fatalf("DirtyTablesError.Tables = %v, want [child_counters]", dirtyErr.Tables)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sql expectations: %v", err)
@@ -371,6 +456,116 @@ func TestEnsureIssuesRigColumnsAddsOnlyMissing(t *testing.T) {
 	}
 }
 
+// TestEnsureWispsLateColumns pins the #6080 pre-0053 repair: it probes the
+// wisps table, then each late column in order, and adds only the missing ones
+// with the exact 0023/0027 definitions. sqlmock matches calls in order and
+// fails on any unexpected exec, so each case's expectation list is the full
+// statement sequence.
+func TestEnsureWispsLateColumns(t *testing.T) {
+	tableQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES.*TABLE_NAME = \?`
+	columnQuery := `(?s)SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS.*TABLE_NAME = \? AND COLUMN_NAME = \?`
+	exactExec := func(sql string) string { return "^" + regexp.QuoteMeta(sql) + "$" }
+	count := func(n int) *sqlmock.Rows { return sqlmock.NewRows([]string{"c"}).AddRow(n) }
+	driverErr := errors.New("driver: boom")
+
+	cases := []struct {
+		name    string
+		expect  func(sqlmock.Sqlmock)
+		wantErr string
+	}{
+		{
+			// AC-5: no wisps table. 0053 skips every wisps statement then,
+			// so the repair stops after the table probe: no column probe,
+			// CREATE or ALTER.
+			name: "wisps_absent",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(0))
+			},
+		},
+		{
+			// AC-4: a fresh store, or a second call right after a repair:
+			// three probes and no ALTER.
+			name: "both_present",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "no_history").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "started_at").WillReturnRows(count(1))
+			},
+		},
+		{
+			// The 2026-04 WispsTableSchema shape, and the re-entry after a
+			// kill between the two ALTERs: only started_at is added.
+			name: "started_at_missing",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "no_history").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "started_at").WillReturnRows(count(0))
+				mock.ExpectExec(exactExec("ALTER TABLE wisps ADD COLUMN started_at DATETIME")).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+		},
+		{
+			name: "both_missing",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "no_history").WillReturnRows(count(0))
+				mock.ExpectExec(exactExec("ALTER TABLE wisps ADD COLUMN no_history TINYINT(1) DEFAULT 0")).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "started_at").WillReturnRows(count(0))
+				mock.ExpectExec(exactExec("ALTER TABLE wisps ADD COLUMN started_at DATETIME")).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+		},
+		{
+			name: "alter_error",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "no_history").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "started_at").WillReturnRows(count(0))
+				mock.ExpectExec(exactExec("ALTER TABLE wisps ADD COLUMN started_at DATETIME")).
+					WillReturnError(driverErr)
+			},
+			wantErr: "adding wisps.started_at for migration 0053",
+		},
+		{
+			name: "probe_error",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableQuery).WithArgs("wisps").WillReturnRows(count(1))
+				mock.ExpectQuery(columnQuery).WithArgs("wisps", "no_history").WillReturnError(driverErr)
+			},
+			wantErr: "checking wisps.no_history",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			failOnSwallowedAdvisory(t)
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock.New: %v", err)
+			}
+			defer db.Close()
+			tc.expect(mock)
+
+			err = ensureWispsLateColumns(context.Background(), db)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ensureWispsLateColumns: %v", err)
+				}
+			} else {
+				if !errors.Is(err, driverErr) {
+					t.Fatalf("ensureWispsLateColumns error = %v, want it to wrap %v", err, driverErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ensureWispsLateColumns error = %q, want it to contain %q", err, tc.wantErr)
+				}
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet sql expectations: %v", err)
+			}
+		})
+	}
+}
+
 func TestEnsureWispDependenciesSplitTargetsAddsMissingAndBackfills(t *testing.T) {
 	failOnSwallowedAdvisory(t)
 	db, mock, err := sqlmock.New()
@@ -508,12 +703,15 @@ func TestRunMigrationsSnapshotsDirtyTablesBeforeRepairSoRepairMutationsCommitAto
 	guardExpectAbsentTable(mock)
 
 	// 3. preMigrationRepair(53): ensureIssuesRigColumns (all present, no
-	// exec), ensureWispDependenciesSplitTargets (table absent, no-op), then
+	// exec), ensureWispsLateColumns (wisps absent, no-op),
+	// ensureWispDependenciesSplitTargets (table absent, no-op), then
 	// ensureDependenciesIDColumn actually mutating `dependencies`.
 	for _, col := range []string{"hook_bead", "role_bead", "agent_state", "last_activity", "role_type", "rig"} {
 		mock.ExpectQuery(columnQuery).WithArgs("issues", col).
 			WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
 	}
+	mock.ExpectQuery(tableQuery).WithArgs("wisps").
+		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
 	mock.ExpectQuery(tableQuery).WithArgs("wisp_dependencies").
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
 	mock.ExpectQuery(columnQuery).WithArgs("dependencies", "id").
@@ -821,9 +1019,11 @@ func newWispIsBlockedDriftDB(t *testing.T, migrationFile string, wantCursorVersi
 	mock.ExpectQuery(indexQuery).WithArgs("wisps", "idx_wisps_is_blocked").
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
 
-	body, err := IgnoredMigrationSQL(migrationFile)
+	// The body the runner executes: the frozen bytes, or for ignored/0015
+	// those bytes with its registered execution plan applied (#6520).
+	body, err := ignoredSource.plannedMigrationSQL(migrationFile)
 	if err != nil {
-		t.Fatalf("IgnoredMigrationSQL(%s): %v", migrationFile, err)
+		t.Fatalf("plannedMigrationSQL(%s): %v", migrationFile, err)
 	}
 
 	return &wispIsBlockedDriftDB{
@@ -854,7 +1054,7 @@ func (d *wispIsBlockedDriftDB) ExecContext(_ context.Context, query string, args
 		d.hasIsBlockedIndex = true
 		return execOK{}, nil
 	case d.migrationBody:
-		// The pending migration's real embedded body, byte-for-byte. A wisps
+		// The pending migration's executed body, byte-for-byte. A wisps
 		// table still missing is_blocked fails on its first statement with
 		// the same error a real engine gives; once the column exists (the
 		// repair ran first) it succeeds -- matching runMigrations' real
@@ -1224,7 +1424,7 @@ DROP TABLE IF EXISTS wisp_labels;
 DROP TABLE IF EXISTS wisps;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1257,7 +1457,7 @@ func TestMigration0056NoopsWithoutWispCommentsThroughDoltCLI(t *testing.T) {
 DROP TABLE IF EXISTS wisp_comments;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0056_add_comments_keyset_index.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0056_add_comments_keyset_index.up.sql")
 	if err != nil {
 		t.Fatalf("read 0056 migration: %v", err)
 	}
@@ -1294,7 +1494,7 @@ func TestMigration0065NoopsWithoutWispCommentsThroughDoltCLI(t *testing.T) {
 DROP TABLE IF EXISTS wisp_comments;
 DELETE FROM schema_migrations WHERE version = %d;
 `, LatestVersion())
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0065_widen_wisp_comments_text.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0065_widen_wisp_comments_text.up.sql")
 	if err != nil {
 		t.Fatalf("read 0065 migration: %v", err)
 	}
@@ -1355,7 +1555,7 @@ INSERT INTO wisp_child_counters (parent_id, last_child) VALUES (%s, 7);
 		doltSQLString(rigID), doltSQLString(targetID), doltSQLString(depid.New(sourceID, rigID)),
 		doltSQLString(sourceID), doltSQLString(rigID), doltSQLString(rigID),
 		doltSQLString(rigID), doltSQLString(rigID))
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1411,7 +1611,7 @@ VALUES (%s, %s, %s, 'blocks', NOW(), 'tester', JSON_OBJECT());
 		doltSQLString(blockerID), doltSQLString(blockedID),
 		doltSQLString(depid.New(blockedID, blockerID)), doltSQLString(blockedID), doltSQLString(blockerID))
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0047_recompute_mixed_is_blocked.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0047_recompute_mixed_is_blocked.up.sql")
 	if err != nil {
 		t.Fatalf("read 0047 migration: %v", err)
 	}
@@ -1519,7 +1719,7 @@ DELETE FROM schema_migrations WHERE version = 53;
 	repairID := depid.New(sourceID, targetID)
 	runDoltSQL(t, dir, dependenciesIDRepairSQLForTest(t, dir, sourceID, targetID, repairID))
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0053_repair_rig_wisps.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0053_repair_rig_wisps.up.sql")
 	if err != nil {
 		t.Fatalf("read 0053 migration: %v", err)
 	}
@@ -1543,7 +1743,7 @@ func TestMigration0057IsIdempotentOnAlreadyLongtextEventsThroughDoltCLI(t *testi
 	runDoltCommand(t, dir, "init", "--name", "test", "--email", "test@example.com")
 	runDoltSQL(t, dir, AllMigrationsSQL())
 
-	migrationSQL, err := mainSource.files.ReadFile("migrations/0057_events_value_columns_idempotent_longtext.up.sql")
+	migrationSQL, err := fs.ReadFile(mainSource.files, "migrations/0057_events_value_columns_idempotent_longtext.up.sql")
 	if err != nil {
 		t.Fatalf("read 0057 migration: %v", err)
 	}
@@ -1658,7 +1858,7 @@ func TestFullChainFromPreWispsAndMissingDependenciesIDConvergesThroughDoltCLI(t 
 		if f.version > seedCursor {
 			continue
 		}
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 		if err != nil {
 			t.Fatalf("read %s: %v", f.name, err)
 		}
@@ -1725,7 +1925,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 				b.WriteString(dependenciesIDRepairSQLForTest(t, dir, blockedID, blockerID, depID))
 				b.WriteString("\n")
 			}
-			data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+			data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 			if err != nil {
 				t.Fatalf("read %s: %v", f.name, err)
 			}
@@ -1772,7 +1972,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 				b.WriteString(wispArrivalSeqSQLForTest(t, dir))
 				b.WriteString("\n")
 			}
-			data, err := ignoredSource.files.ReadFile(ignoredSource.dir + "/" + f.name)
+			data, err := fs.ReadFile(ignoredSource.files, ignoredSource.dir+"/"+f.name)
 			if err != nil {
 				t.Fatalf("read ignored %s: %v", f.name, err)
 			}
@@ -1854,7 +2054,7 @@ ALTER TABLE dependencies DROP COLUMN id;
 		"0053_repair_rig_wisps.up.sql",
 		"0057_events_value_columns_idempotent_longtext.up.sql",
 	} {
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -2582,6 +2782,13 @@ func newWispsAbsentDB(t *testing.T) *wispsAbsentDB {
 	mock.ExpectQuery(`SELECT commit_hash FROM dolt_log WHERE message = \?`).
 		WithArgs(eventsFlipDropCommitMessage).
 		WillReturnRows(sqlmock.NewRows([]string{"commit_hash"}))
+	// The {ignored_schema_migrations, 32} repair's owed-key probe (no metadata
+	// table at HEAD, so no repair is owed) and its wisp-only recompute, which
+	// finds no wisps table.
+	mock.ExpectQuery(`SHOW TABLES AS OF 'HEAD' LIKE 'metadata'`).
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}))
+	mock.ExpectQuery(`SELECT id FROM wisps`).
+		WillReturnError(errors.New("Error 1146: table not found: wisps"))
 	t.Cleanup(func() {
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Errorf("wispsAbsentDB: unmet sql expectations: %v", err)
@@ -2676,8 +2883,8 @@ func TestRunMigrationsUsesProvidedSource(t *testing.T) {
 	// fail this test's own regression check for an unrelated reason.
 	// wispsAbsentDB answers both the {ignored_schema_migrations, 7} and
 	// {..., 15} repairs' probes (ensureWispIsBlockedForRecompute dispatches
-	// at both) and the {..., 31} repair's drop-commit lookup instead of
-	// dodging them.
+	// at both), the {..., 31} repair's drop-commit lookup and the {..., 32}
+	// repair's owed-key probe instead of dodging them.
 	ignored, err := runMigrations(context.Background(), newWispsAbsentDB(t), ignoredSource, 0, 39, false)
 	if err != nil {
 		t.Fatalf("runMigrations(ignoredSource): %v", err)
@@ -2744,7 +2951,7 @@ func TestIgnoredMigration0017AddsWispsDeferUntilIndexThroughDoltCLI(t *testing.T
 	runDoltCommand(t, dir, "init", "--name", "test", "--email", "test@example.com")
 	runDoltSQL(t, dir, AllMigrationsSQL())
 
-	migrationSQL, err := ignoredSource.files.ReadFile("migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
+	migrationSQL, err := fs.ReadFile(ignoredSource.files, "migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
 	if err != nil {
 		t.Fatalf("read ignored 0017 up migration: %v", err)
 	}
@@ -2776,7 +2983,7 @@ DROP TABLE IF EXISTS wisp_labels;
 DROP TABLE IF EXISTS wisps;
 `)
 
-	migrationSQL, err := ignoredSource.files.ReadFile("migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
+	migrationSQL, err := fs.ReadFile(ignoredSource.files, "migrations/ignored/0017_add_wisps_defer_until_index.up.sql")
 	if err != nil {
 		t.Fatalf("read ignored 0017 up migration: %v", err)
 	}

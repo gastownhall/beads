@@ -441,6 +441,7 @@ var versionExemptions = map[string]string{
 	"RecomputeIsBlockedForWispIDsInTx": "is_blocked is derived state",
 	"RecomputeIsBlockedAfterMergeInTx": "is_blocked is derived state",
 	"RecomputeAllIsBlockedInTx":        "is_blocked is derived state",
+	"RecomputeAllWispIsBlockedInTx":    "is_blocked is derived state",
 	"MarkIsBlockedInTx":                "is_blocked is derived state",
 	"MarkIsBlockedInTxWithResult":      "is_blocked is derived state",
 
@@ -482,6 +483,7 @@ var versionExemptions = map[string]string{
 
 	// aux tables matched via templated %s, not work-bead state
 	"ReconcileChildCounters":        "child_counters are derived CLI acceleration state",
+	"ReserveChildSuffixesInTx":      "raises the child_counters high-water mark (GH#4750): counter state, not work-bead state",
 	"GetNextChildIDTx":              "child_counters allocation, not work-bead state",
 	"RecordEventInTable":            "writes the events audit table (templated %s), not work-bead state",
 	"RecordFullEventInTable":        "writes the events audit table (templated %s), not work-bead state",
@@ -533,6 +535,7 @@ var versionNeverMints = map[string]string{
 	"RecomputeIsBlockedForWispIDsInTx": "is_blocked is derived state",
 	"RecomputeIsBlockedAfterMergeInTx": "is_blocked is derived state",
 	"RecomputeAllIsBlockedInTx":        "is_blocked is derived state",
+	"RecomputeAllWispIsBlockedInTx":    "is_blocked is derived state",
 	"MarkIsBlockedInTx":                "is_blocked is derived state",
 	"MarkIsBlockedInTxWithResult":      "is_blocked is derived state",
 	"DeleteIssueInTx":                  "delete family (Phase 3)",

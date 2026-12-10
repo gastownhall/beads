@@ -170,6 +170,16 @@ type Config struct {
 	// service DNS name, which the rebinding defense would otherwise refuse;
 	// see newHostPolicy. Empty leaves today's policy exactly as it was.
 	AllowedHosts []string
+	// RequestContext, when non-nil, is called for every routed request, after
+	// the bearer check on a route that requires one (an auth-exempt route, and
+	// every route on a server without bearer authentication, reaches it with no
+	// credential checked) and before it is dispatched to its handler. It
+	// returns the context the handler runs with. A non-nil error refuses the request:
+	// the server answers with the status and code of a *RequestRefusal found
+	// via errors.As, or 403 "request_refused" otherwise, and the handler never
+	// runs. See request_context.go for the full contract. Nil leaves every
+	// request exactly as it was.
+	RequestContext func(r *http.Request) (context.Context, error)
 	// LargeApplyCeiling bounds how long POST /v0/beads/issues:batchApply may
 	// hold a write transaction for a request over largeApplyItemThreshold
 	// items (batch_apply.go). Zero takes DefaultLargeApplyCeiling (5
@@ -190,6 +200,10 @@ type Config struct {
 	// apply's remaining deadline plus drainGrace, but a SIGKILL from outside
 	// this process does not consult it. See engdocs/SERVE_RUNBOOK.md.
 	LargeApplyCeiling time.Duration
+	// Protocol is the wire protocols this server answers (bd serve
+	// --protocol). The zero value serves /v0 alone, exactly what it served
+	// before this field existed; BDP is opt-in (bdp_serve.go).
+	Protocol ServeProtocol
 	// Provider is where every database-touching handler opens its one unit of
 	// work per request.
 	Provider uow.UnitOfWorkProvider
@@ -403,6 +417,11 @@ type Config struct {
 	// a server without this flag would answer "you are caught up" to a consumer
 	// polling a workspace that will never emit a record.
 	EventsJournalEnabled bool
+	// EventsJournalRetainRows is the workspace's events-journal-retain-rows
+	// floor: every prune keeps at least the newest this many records. BDP's
+	// changefeed descriptor advertises it as the feed's retention
+	// (bdp_changes.go). Zero, or below, promises nothing.
+	EventsJournalRetainRows int
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's
@@ -1699,29 +1718,87 @@ func (s *Server) admitLargeApply(ctx context.Context) (runCtx context.Context, r
 	return runCtx, release, nil
 }
 
-// handler builds the whole request path: the route table's registrations, the
-// catch-all that keeps unrouted paths on the same error shape, and the
-// middleware in front of both.
+// handler builds the whole request path: every registration s.mounts() lists,
+// and the middleware in front of all of them.
+//
+// This loop is the only registration on the router
+// (TestNothingIsMountedOutsideTheMountTable): a handler mounted anywhere else
+// would be invisible to every census that ranges over s.mounts().
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
+	for _, m := range s.mounts() {
+		mux.Handle(m.pattern, m.handler)
+	}
+	return s.withRequestContext(s.checkHost(mux))
+}
+
+// mount is one registration on the router: a ServeMux pattern, the handler
+// behind it, and the operations that handler answers.
+//
+// The posture each answer owes the request pipeline is declared by its route
+// row: whether it asks for the bearer credential (authExempt), compares the
+// Bd-Project-Id stamp (projectExempt) and the Bd-Wire-Revision floor
+// (wireRevisionExempt), takes a database slot (bypassSemaphore), and which op
+// its request line books. A request a mount holds but no row claims (the
+// catch-all, or a custom-method suffix no row registers) gets the unrouted
+// answer: 404 not_found, with no credential asked, no RequestContext hook run,
+// no stamp or floor compared, no slot taken and no op booked. The Host policy,
+// the request id, the response-wide headers, panic recovery and the request
+// line are not part of any posture: handler() wraps them around the whole
+// router, so no mount can opt out of them.
+type mount struct {
+	// pattern is exactly what the router registers.
+	pattern string
+	handler http.Handler
+	// rows are the operations answered here, in dispatch order: the one row
+	// for a pattern the router can spell, every row sharing a custom-method
+	// key, and none for the catch-all.
+	rows []route
+	// bdpOp names the BDP operation a mount of the BDP surface answers
+	// (bdpMounts). Such a mount has no v0 row: routeTable is v0's document.
+	// Its pipeline is bdpRoute's, the same for every BDP mount.
+	bdpOp string
+}
+
+// mounts lists every registration the router holds: one per route row the
+// router can spell, one per custom-method key the rows share, and the
+// catch-all. It builds handlers and nothing else, so a test can range over it
+// to ask what the server answers.
+func (s *Server) mounts() []mount {
+	var out []mount
+	if s.cfg.Protocol.servesBDP() {
+		out = append(out, s.bdpMounts()...)
+	}
 	// Rows carrying a customMethod SHARE a pattern, so they get one
 	// registration between them and a dispatcher in front. Collected in table
 	// order, which is the order customMethodTarget tries the suffixes in.
 	shared := map[string][]route{}
 	var sharedOrder []string
-	for _, rt := range routeTable {
+	// A BDP-only server mounts no v0 operation but liveness: /healthz answers
+	// for the process, whatever protocol it speaks, and a probe that 404s is
+	// a pod that restarts forever.
+	v0Rows := routeTable
+	if !s.cfg.Protocol.servesV0() {
+		v0Rows = nil
+		for _, rt := range routeTable {
+			if rt.op == OpHealth {
+				v0Rows = append(v0Rows, rt)
+			}
+		}
+	}
+	for _, rt := range v0Rows {
+		key := rt.method + " " + rt.pattern
 		if rt.customMethod == "" {
-			mux.Handle(rt.method+" "+rt.pattern, s.route(rt))
+			out = append(out, mount{pattern: key, handler: s.route(rt), rows: []route{rt}})
 			continue
 		}
-		key := rt.method + " " + rt.pattern
 		if _, seen := shared[key]; !seen {
 			sharedOrder = append(sharedOrder, key)
 		}
 		shared[key] = append(shared[key], rt)
 	}
 	for _, key := range sharedOrder {
-		mux.Handle(key, s.dispatchCustomMethod(shared[key]))
+		out = append(out, mount{pattern: key, handler: s.dispatchCustomMethod(shared[key]), rows: shared[key]})
 	}
 
 	// Not an operation and deliberately not in the route table: it exists so
@@ -1729,11 +1806,10 @@ func (s *Server) handler() http.Handler {
 	// net/http's text/plain default, which the document promises for EVERY
 	// non-2xx byte. A method mismatch on a known path lands here too and
 	// answers 404 rather than 405, because 405 is not in the v0 vocabulary.
-	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	out = append(out, mount{pattern: "/", handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, newResult(CodeNotFound, "no such route on this server"))
-	}))
-
-	return s.withRequestContext(s.checkHost(mux))
+	})})
+	return out
 }
 
 // reqInfo is the per-request record the log line is assembled from. Layers fill
@@ -1948,6 +2024,11 @@ func (s *Server) closeStreams() {
 // id (server_project_id), so it must sit behind the authentication gate — an
 // unauthenticated caller is turned away by the 401 before the stamp is ever
 // compared, and so learns nothing about the workspace's identity.
+//
+// Config.RequestContext, when set, runs between the credential check and the
+// stamp check for every routed request — the auth-exempt ones too, which reach
+// it with no credential checked — and the context it returns is the one every
+// later check and the handler receive.
 func (s *Server) route(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := requestInfo(r.Context())
@@ -1966,6 +2047,13 @@ func (s *Server) route(rt route) http.Handler {
 
 		if !rt.authExempt && s.auth != nil && !s.authorize(w, r, rec) {
 			return
+		}
+
+		if s.cfg.RequestContext != nil {
+			var ok bool
+			if r, ok = s.applyRequestContext(w, r, rec); !ok {
+				return
+			}
 		}
 
 		// Identity before resources: a stamp for the wrong workspace is turned
@@ -2016,6 +2104,17 @@ func (s *Server) route(rt route) http.Handler {
 // the log gets instead is the reason — which of the three client mistakes it
 // was — and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
+	if s.credentialAccepted(r, rec) {
+		return true
+	}
+	s.fail(w, r, newResult(CodeUnauthenticated, ""))
+	return false
+}
+
+// credentialAccepted verifies the request's bearer credential and logs a
+// refusal. It writes nothing: v0 (authorize) and BDP (bdpRoute) each answer a
+// refusal in their own vocabulary.
+func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) bool {
 	token, reason := bearerCredential(r.Header.Get("Authorization"))
 	if reason == "" {
 		ok, reloadErr := s.auth.Verify(token)
@@ -2033,7 +2132,6 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo)
 
 	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
 		"reason", reason, "remote_addr", r.RemoteAddr)
-	s.fail(w, r, newResult(CodeUnauthenticated, ""))
 	return false
 }
 

@@ -23,10 +23,34 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
+With no url, bd connect changes nothing and reports what this workspace is
+connected to: the url, the protocol, and for bdp the BDP version and spec
+revision the service's discovery document names (or why it could not be
+fetched, or why bd cannot speak that version). A
+workspace with no sidecar is reported as not connected, with the local
+backend it selects.
+
+--protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+service. Without --protocol, bd detects it: it tries v0 first, and when the
+url is not a bd serve but answers BDP discovery, it connects over bdp and
+says it detected it. Over bdp the handshake is BDP discovery, which follows a
+307 to the same host (a canonical url redirecting to its version's url)
+and refuses a service whose BDP major.minor is not the 0.2 bd speaks (any
+0.2 patch, pre-release or build is accepted). Connect succeeds
+whenever discovery answers: a native BDP server that offers none of bd's v0
+operations is connected to with no project pin, reported as "v0 operations:
+not offered", and bd's issue commands refuse against it. Changing the
+protocol on the same url keeps the project pin. --bdp and --v0 are short for
+--protocol bdp and --protocol v0.
+
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bdp.example.com                       # a BDP service: bdp is detected
+  bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
+  bd connect                                               # show what this workspace is connected to
   bd connect --clear                                       # forget the server, restoring the previous backend
 
 
@@ -35,16 +59,19 @@ Usage:
 
 Flags:
       --allow-plaintext            allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server
+      --bdp                        same as --protocol bdp
       --ca-file string             trust ONLY this PEM file for this server (resolved and recorded as an absolute path)
       --clear                      remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json
       --expect-project-id string   pin the workspace identity the server must present at every handshake
       --force                      allow switching a workspace that already selects a different backend
   -h, --help                       help for connect
+      --protocol string            the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected
+      --v0                         same as --protocol v0
 
 Global Flags:
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)
       --cpu-profile               Generate CPU profile for performance analysis
-      --database string           Run against a different server database for this invocation, without changing the project's configured database (proxied-server mode only)
+      --database string           Run against a different server database for this invocation, without changing the project's configured database (proxied-server mode only). Refused when it holds another beads project; a database with no beads project identity is allowed; set BEADS_SKIP_IDENTITY_CHECK=1 to override. Team-server workspaces always check identity
       --db string                 Database path (default: auto-discover .beads/*.db). In proxied-server mode, a value that isn't an existing path is treated as a database name override (see --database)
   -C, --directory string          Change to this directory before running the command (like git -C)
       --dolt-auto-commit string   Dolt auto-commit policy (off|on|batch). 'on': commit after each write. 'batch': defer commits to bd dolt commit; uncommitted changes persist in the working set until then (a live batch-mode bd process also flushes on SIGTERM/SIGHUP, except in proxied-server mode, where bd dolt commit is the only flush point). In proxied-server mode the deferral covers the writes the CLI makes on that route, including config and version metadata; explicit commit points (bd batch, bd mol bond/pour/squash, bd mol wisp create, and the wisp half of bd mol burn) still commit, and a bd serve process on the same database is unaffected. Default: on. Override via config key dolt.auto-commit

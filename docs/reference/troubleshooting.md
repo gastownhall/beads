@@ -50,6 +50,9 @@ This happens when a binary from an earlier `go install` sits in `~/go/bin/`
 ahead of a newer package-manager install. Choose one installation method
 (Homebrew recommended) and stick with it.
 
+Git hooks can select a different `bd` than your interactive shell does; see
+[Hooks run a different bd than your shell](#hooks-run-a-different-bd-than-your-shell).
+
 ### `zsh: killed bd` on macOS
 
 CGO/SQLite compatibility issue:
@@ -99,6 +102,27 @@ bd init --quiet
 # Or point bd at an existing .beads directory
 BEADS_DIR=/path/to/.beads bd list
 ```
+
+### Missing metadata.json: bd refuses to open, or picked the wrong database
+
+In releases after v1.3.4, an embedded workspace without
+`.beads/metadata.json` selects its database as described in
+[Configuration](/reference/configuration#missing-metadatajson): it uses the
+sole existing database, honors `BEADS_DOLT_SERVER_DATABASE`, and refuses when
+several databases exist and none is selected. The selection itself renames no
+database directory and writes no `metadata.json`.
+
+```bash
+# Restore the metadata from a known-good copy: a backup, or a recent
+# version if the workspace keeps the file in version control
+git checkout <good-rev> -- .beads/metadata.json
+
+# Or select one of the existing databases explicitly
+BEADS_DOLT_SERVER_DATABASE=<name> bd list
+```
+
+Do not run `bd init` over the existing databases: the refusal is a safety
+stop, and reinitializing cannot recover which database the workspace meant.
 
 ### Database locked
 
@@ -537,6 +561,56 @@ bd dolt push
 
 See [Merge Conflicts](/recovery/merge-conflicts) for the full runbook.
 
+### Push logs "conjoin of database failed" over SSH
+
+**Symptom:** `bd dolt push` to a `git+ssh://` remote prints this error and then
+reports the push complete:
+
+```
+conjoin of database failed with error: kex_exchange_identification: read: Connection reset by peer
+```
+
+The pushed data does reach the remote, but the remote's table files keep
+accumulating and `bd dolt pull` gets slower with every push.
+
+**Cause:** after a push, Dolt compacts (*conjoins*) the remote's table files.
+Older Dolt opened a separate SSH connection for each table file it conjoined,
+all at once. A burst larger than the SSH server's `MaxStartups` limit gets its
+excess connections dropped before authentication, so the compaction fails
+while the push itself succeeds, and the next compaction has even more files
+to merge. This is a known cause in affected Dolt versions, not an explanation
+for every SSH connection reset. Tracked in beads
+[#6359](https://github.com/gastownhall/beads/issues/6359) and upstream
+[dolthub/dolt#11739](https://github.com/dolthub/dolt/issues/11739); fixed by
+[dolthub/dolt#11742](https://github.com/dolthub/dolt/pull/11742) and
+[dolthub/dolt#11745](https://github.com/dolthub/dolt/pull/11745).
+
+**Fix:** upgrade the Dolt engine that runs the push. Both fixes shipped in
+Dolt 2.3.3. Which engine that is depends on how `bd` runs Dolt:
+
+- **Embedded mode**: the push runs on the Dolt engine linked into `bd`
+  itself, so only a `bd` build linking a fixed engine fixes it. The engine in
+  beads v1.3.4 predates the fix and is affected; beads `main` already links
+  Dolt 2.6.0, which carries it. Upgrading a standalone `dolt` binary does not
+  replace the embedded engine.
+- **Server mode or an external Dolt**: git-protocol pushes and pulls run
+  through the `dolt` CLI and the `dolt sql-server`, not the engine inside
+  `bd`. Install the supported version from
+  [Which Dolt version to install](/architecture/dolt#which-dolt-version-to-install)
+  for both, then restart the server on the new binary. A `dolt` already at
+  2.3.3 or newer is not affected, whatever the `bd` version. The 2.6.0
+  minimum in the `"bd requires dolt 2.6.0 or newer"` entry above does not
+  catch a `dolt` whose version `bd` cannot determine, so check
+  `dolt version` yourself.
+
+**Workaround until you can upgrade:** if you administer the SSH server the
+remote lives on, raise `MaxStartups` in its `sshd_config` and reload the SSH
+service. The reporter of #6359 got compaction working again with
+`MaxStartups 100:30:200`; treat that as one reported example, not a setting
+guaranteed to be enough, since a larger burst can still exceed it. A Git host
+you do not administer cannot be tuned this way. Upgrading remains the
+permanent fix.
+
 ## Git Hook Issues
 
 ### Hooks not running
@@ -559,15 +633,86 @@ cat .git/hooks/pre-commit
 .git/hooks/pre-commit
 ```
 
+### Hooks run a different bd than your shell
+
+**Symptom:** commits warn `beads: pre-commit export warning: exit status 1`
+(sometimes after an error such as `check wisps table … table has unknown
+fields`), or `bd hooks install` / `bd init` prints
+`⚠ Git hooks run the bd that PATH selects, a different file from this bd` or
+`⚠ Git hooks run bd from PATH, but PATH has no bd`.
+
+**Cause:** installed hooks start `bd` by name, so they run whichever `bd` the
+hook's shell finds first on `PATH`. Git, an IDE, or a GUI client can start
+hooks with a different `PATH` than your terminal, and an older `bd` there
+cannot open a database a newer `bd` wrote. The quoted `check wisps table` /
+`table has unknown fields` chain comes from older 1.0.x-era `bd` code that
+current `bd` no longer contains, so seeing it only from git means an old
+binary is being selected. A generic `Error 1105` by itself does not prove
+that; compare the selected binaries as shown below.
+
+Once the hook is running, its `bd export` and `bd import` steps run the same
+`bd` as the hook itself. The hook's first `bd` is still found on `PATH`: the
+hooks stay portable and pin no machine-specific path, so no update to `bd`
+can repair a stale `bd` the hook's `PATH` already selects. Fix the selection.
+
+**Check:** compare the `bd` you run with the one the hook shell selects:
+
+```bash
+# Your interactive bd: path and version
+command -v bd
+bd version
+
+# Every bd on PATH, in order
+type -a bd          # or: which -a bd
+
+# What a git hook's shell selects
+sh -c 'command -v bd; bd version'
+
+# The same check under git's own environment
+git -c alias.bdcheck='!command -v bd; bd version' bdcheck
+```
+
+If the paths or versions differ, the hooks run the other one.
+
+**Fix:** upgrade or remove the stale `bd` (see
+[Wrong version of bd running](#wrong-version-of-bd-running)), or put the
+directory of the `bd` you use first on the `PATH` your git client starts with.
+For a GUI client, that is the `PATH` of its login environment, not your shell
+startup file. Then run `bd hooks install` again: it prints no warning once
+`PATH` selects this `bd`, a link to it, or a launcher installed beside it (as
+an npm install's `bd` is). A wrapper script or shim in another directory, such
+as a version manager's, is a different file, so it still draws the warning
+even when it runs this `bd`; the version check above tells the two apart.
+
+**Skipped export or failed export?** The pre-commit export runs only when
+`export.auto` is on and the commit stages a path under `.beads/`. A commit of
+code alone skips it silently and leaves `.beads/issues.jsonl` unchanged; that
+is expected. A `beads: pre-commit export warning: …` line means the export did
+run and its `bd export` child failed, often because it could not open the
+database. To see which happened, run the commit with debug logging:
+
+```bash
+BD_DEBUG=1 git commit ...
+# pre-commit: skipping JSONL export — no staged .beads paths   <- skipped
+# pre-commit: exporting JSONL to …                             <- ran
+```
+
 ### Hook timeout kills chained pre-commit hooks
 
-**Symptom:** After `bd hooks install`, chained pre-commit hooks (eslint,
-prettier, ruff, etc.) stop running, with:
-`beads: hook 'pre-commit' timed out after 300s -- continuing without beads`.
+**Symptom:** After `bd hooks install`, a commit or push with chained hooks
+(eslint, prettier, ruff, etc.) fails with:
+`beads: hook 'pre-commit' timed out after 300s; chained hook <path> is not known to have passed, so the hook refuses`.
+Hooks without a gate to protect (`post-merge`, `post-checkout`,
+`prepare-commit-msg`, or a gate hook with no chained hook) instead warn
+`timed out after 300s — continuing without beads` and let git proceed.
 
 **Cause:** The beads hook shim wraps `bd hooks run` with an OS-level timeout.
 Since `bd hooks run` chains to your original hook internally, the timeout
-covers both beads' own work and your entire hook pipeline.
+covers both beads' own work and your entire hook pipeline. When the deadline
+expires on a `pre-commit` or `pre-push` hook with a chained hook, the chained
+hook's result is unknown (it may already have passed before beads hung), so the
+hook exits with the timeout helper's status (124 or 142) rather than letting an
+unchecked commit or push through.
 
 **Fix:** Increase the timeout (default 300 seconds):
 
@@ -575,6 +720,9 @@ covers both beads' own work and your entire hook pipeline.
 # Add to ~/.bashrc or ~/.zshrc
 export BEADS_HOOK_TIMEOUT=600  # 10 minutes (in seconds)
 ```
+
+To skip hooks for one operation on purpose, use `git commit --no-verify` or
+`git push --no-verify`.
 
 The value must be a positive whole number of seconds. Invalid values and zero
 warn and fall back to 300 seconds. Beads accepts `timeout` or `gtimeout` only
@@ -735,10 +883,10 @@ below.
 
 ### Storage reclaim fails with "context canceled"
 
-`bd flatten` finishes by hard-resetting `main` onto a temporary branch, as
-does the Dolt-history compaction, `bd compact`, in v1.3.2 and earlier (builds
-with the fix listed in the CHANGELOG use a soft reset, which this does not
-affect); the merge-settle path behind `bd dolt pull` / `bd sync` falls back
+In older releases `bd flatten` finishes by hard-resetting `main` onto a
+temporary branch, as does the Dolt-history compaction, `bd compact`, in v1.3.2
+and earlier (builds with the fixes listed in the CHANGELOG use a soft reset,
+which this does not affect); the merge-settle path behind `bd dolt pull` / `bd sync` falls back
 to a hard reset when it abandons a merge. On Dolt 2.3.x a few percent of freshly created databases come up with
 `CALL DOLT_RESET('--hard')` broken for the life of the server process, so on
 an affected database those commands stop with:

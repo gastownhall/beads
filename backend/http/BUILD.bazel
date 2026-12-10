@@ -14,6 +14,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//backend",
+        "//internal/config",
         "//internal/configfile",
         "//internal/gitignore",
         "//internal/httpapi/apigen",
@@ -32,9 +33,12 @@ go_test(
     srcs = [
         "attach_test.go",
         "connect_front_door_test.go",
+        "e2e_bdp_test.go",
+        "e2e_blocked_flags_policy_test.go",
         "e2e_blocked_flags_test.go",
         "e2e_blocked_test.go",
         "e2e_cli_test.go",
+        "e2e_connect_detect_test.go",
         "e2e_connect_front_door_test.go",
         "e2e_export_test.go",
         "e2e_gates_test.go",
@@ -76,6 +80,7 @@ go_test(
         "//internal/storage/backends",
         "//internal/storage/domain",
         "//internal/storage/embeddeddolt",
+        "//internal/storage/externaldeps",
         "//internal/storage/issueops",
         "//internal/testutil/bazeltest",
         "//internal/testutil/legacyworkspace",
