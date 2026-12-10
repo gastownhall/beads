@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/workapi"
+	"github.com/steveyegge/beads/issueops"
 )
 
 // TestWispIsAbandoned pins the #7236 fix: --age 0s (ageThreshold <= 0) must
@@ -198,6 +201,41 @@ func TestFindAbandonedWispsSkipsMergeRequestLabelledWisps(t *testing.T) {
 	}
 	if len(got) != 2 || skipped != 0 {
 		t.Errorf("findAbandonedWisps (unset setting) collected %d wisp(s) with %d protected-label skip(s); want both wisps and 0 skips", len(got), skipped)
+	}
+}
+
+// failingConfigReader is a molReader whose labels.protected read fails. It
+// embeds the molReader INTERFACE — like fixedWispsMolReader — so any read the
+// resolver grows besides this one panics loudly rather than answering zero,
+// and the one erroring method is the whole fake.
+type failingConfigReader struct {
+	molReader
+	err error
+}
+
+func (r failingConfigReader) GetConfig(context.Context, string) (string, error) {
+	return "", r.err
+}
+
+// TestWispGCProtectedLabelsSettingReadErrorIsSurfaced pins the wisp gc door's
+// half of the read-error contract (PR #8747): the abandoned scan's hold-back
+// set comes from resolveWispGCProtectedLabels, and a labels.protected read
+// that fails must fail the run — an unreadable setting may not read as
+// "protect nothing", or wisp gc deletes the beads the workspace named, which
+// is the ga-g2o incident one migration hiccup away. The error names the
+// setting, so the operator can tell which read failed.
+func TestWispGCProtectedLabelsSettingReadErrorIsSurfaced(t *testing.T) {
+	_, err := resolveWispGCProtectedLabels(context.Background(), failingConfigReader{
+		err: errors.New("config table is being migrated"),
+	})
+	if err == nil {
+		t.Fatal("resolveWispGCProtectedLabels swallowed the labels.protected read error; want it returned so the run fails closed")
+	}
+	if !strings.Contains(err.Error(), issueops.SettingKeyLabelsProtected) {
+		t.Errorf("error = %v, want it to name %s", err, issueops.SettingKeyLabelsProtected)
+	}
+	if !strings.Contains(err.Error(), "config table is being migrated") {
+		t.Errorf("error = %v, want it to carry the read error", err)
 	}
 }
 

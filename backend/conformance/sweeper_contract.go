@@ -881,6 +881,52 @@ func RunSweeperLimitTakesTheOldestClosedFirst(t *testing.T, ctx context.Context,
 	}
 }
 
+// RunSweeperProtectedLabelsSettingReadErrorFailsTheSweep pins that the
+// protected labels are a REQUIRED read: a sweep that cannot read the
+// workspace's labels.protected fails and deletes nothing, rather than
+// treating "unreadable" as "nothing protected" and deleting the rows the
+// setting holds back. The request RETAINS IDS deliberately — retention
+// releases the retained-type read and nothing else, so the one config read
+// this sweep owes is the protected-label one, and the broken table cannot
+// fail it for the other setting's sake. The read is broken by renaming the
+// config table for the length of one sweep, through the fixture's raw door;
+// a fixture without one skips, by name.
+func RunSweeperProtectedLabelsSettingReadErrorFailsTheSweep(t *testing.T, ctx context.Context, fixture SweeperFixture) {
+	t.Helper()
+	if fixture.Exec == nil {
+		t.Skip("fixture has no raw Exec door; the config read cannot be broken here")
+	}
+	issue := sweeperIssue(fixture, "plread", "labeled", false)
+	issue.Labels = []string{"gt:merge-request"}
+	id := sweeperSeed(t, ctx, fixture, issue, nil)
+	const hidden = "config_hidden_by_sweeper_protected_labels_contract"
+	if err := fixture.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE config RENAME TO " + hidden}}); err != nil {
+		t.Fatalf("hiding the config table: %v", err)
+	}
+	restored := false
+	restore := func() {
+		if err := fixture.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE " + hidden + " RENAME TO config"}}); err != nil {
+			t.Fatalf("restoring the config table: %v", err)
+		}
+		restored = true
+	}
+	defer func() {
+		if !restored {
+			restore()
+		}
+	}()
+
+	_, err := fixture.Sweeper.Sweep(ctx, publicops.SweepRequest{
+		Tier: publicops.SweepDurable, IDPattern: id, RetainIDs: true,
+	})
+	restore()
+	if err == nil {
+		t.Fatalf("retaining sweep with an unreadable config = nil error, want the sweep to fail")
+	}
+	t.Logf("retaining sweep with an unreadable config: %v", err)
+	sweeperAssertIssueRows(t, ctx, fixture, 1, id)
+}
+
 // --- fixture helpers -------------------------------------------------------
 
 // sweeperPattern is the glob that scopes one case's ids: a sweep is asked of a

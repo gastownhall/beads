@@ -783,6 +783,7 @@ var roleContractCases = []roleContract{
 		RunSweeperProtectsTransitiveLiveDependents,
 		RunSweeperProtectsLiveDependentsAcrossPlanes,
 		RunSweeperLimitTakesTheOldestClosedFirst,
+		RunSweeperProtectedLabelsSettingReadErrorFailsTheSweep,
 	),
 
 	roleCases("TreeWalker", "TreeWalker()", oncePerRole,
