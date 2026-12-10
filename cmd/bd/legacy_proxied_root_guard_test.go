@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/testutil"
 )
@@ -383,4 +384,48 @@ func TestLegacyProxiedRootGuardAfterOpen(t *testing.T) {
 		armLegacyProxiedRootGuardAfterOpen(t.Context(), beadsDir, managed, rootProviderOptions(false, false, false), nil)
 		assertLegacyRootArmed(t, repo, beadsDir)
 	})
+}
+
+// TestLegacyProxiedRootGuardAfterProxiedOpen pins the CLI's proxied open
+// (openCLIProxiedServerUOWProvider): after proxiedopen.Open succeeds, the
+// guard reads the topology from the workspace's own files, so a sidecar
+// naming an external server leaves the legacy root alone, as does a failed
+// open, a preview, or a topology that no longer reads.
+func TestLegacyProxiedRootGuardAfterProxiedOpen(t *testing.T) {
+	external := &configfile.ProxiedServerClientInfo{External: &configfile.ExternalDoltConfig{Host: "127.0.0.1", Port: 3307}}
+	for name, tc := range map[string]struct {
+		sidecar *configfile.ProxiedServerClientInfo
+		corrupt bool
+		opts    []uow.ProviderOption
+		openErr error
+		armed   bool
+	}{
+		"managed-local, no sidecar":     {armed: true},
+		"managed-local sidecar":         {sidecar: &configfile.ProxiedServerClientInfo{Port: 3307}, armed: true},
+		"external sidecar":              {sidecar: external},
+		"managed-local, failed open":    {openErr: errors.New("open failed")},
+		"managed-local preview":         {opts: rootProviderOptions(true, false, false)},
+		"sidecar that no longer parses": {corrupt: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, beadsDir := legacyGuardWorkspace(t, doctor.GitignoreTemplate)
+			if tc.sidecar != nil {
+				if err := configfile.SaveProxiedServerClientInfo(beadsDir, tc.sidecar); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.corrupt {
+				if err := os.WriteFile(configfile.ProxiedServerClientInfoPath(beadsDir), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := cliProxiedOptions("", assertWorkspaceIdentity, proxiedopen.RefuseFreshStore, tc.opts)
+			armLegacyProxiedRootGuardAfterProxiedOpen(t.Context(), beadsDir, o, tc.openErr)
+			if tc.armed {
+				assertLegacyRootArmed(t, repo, beadsDir)
+			} else {
+				assertLegacyRootAbsent(t, beadsDir)
+			}
+		})
+	}
 }

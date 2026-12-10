@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
@@ -113,6 +114,24 @@ func armLegacyProxiedRootGuardAfterOpen(ctx context.Context, beadsDir string, to
 		return
 	}
 	armLegacyProxiedRootGuard(ctx, beadsDir)
+}
+
+// armLegacyProxiedRootGuardAfterProxiedOpen is armLegacyProxiedRootGuardAfterOpen
+// for the CLI's proxiedopen.Open with options o, which returned openErr.
+// proxiedopen.Open does not return the topology it opened, so a successful
+// open reads it again, through the same resolveProxiedServerUOWTopology over
+// the same metadata.json and sidecar; a read that fails now only skips the
+// best-effort guard.
+func armLegacyProxiedRootGuardAfterProxiedOpen(ctx context.Context, beadsDir string, o proxiedopen.Options, openErr error) {
+	if openErr != nil {
+		return
+	}
+	topology, err := resolveProxiedServerUOWTopology(beadsDir, o.DatabaseOverride, o.Identity)
+	if err != nil {
+		debug.Logf("legacy proxied root guard: read the proxied-server topology of %s: %v\n", beadsDir, err)
+		return
+	}
+	armLegacyProxiedRootGuardAfterOpen(ctx, beadsDir, topology, o.ProviderOptions, nil)
 }
 
 // beadsGitignoreHasStandalonePattern reports whether beadsDir/.gitignore holds
