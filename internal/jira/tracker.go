@@ -126,9 +126,20 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 		const priorityPrefix = "jira.priority_map."
 		priorityMap := make(map[string]string)
 		for key, val := range allConfig {
-			if strings.HasPrefix(key, priorityPrefix) && val != "" {
-				priorityMap[strings.TrimPrefix(key, priorityPrefix)] = val
+			if val == "" {
+				continue
 			}
+			if key == strings.TrimSuffix(priorityPrefix, ".") {
+				return unsupportedPriorityMapKey(key)
+			}
+			if !strings.HasPrefix(key, priorityPrefix) {
+				continue
+			}
+			level := strings.TrimPrefix(key, priorityPrefix)
+			if !isPriorityMapLevel(level) {
+				return unsupportedPriorityMapKey(key)
+			}
+			priorityMap[level] = val
 		}
 		if len(priorityMap) > 0 {
 			t.priorityMap = priorityMap
@@ -174,6 +185,16 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 	}
 
 	return nil
+}
+
+// isPriorityMapLevel reports whether s is a bd priority level ("0"-"4"), the
+// only jira.priority_map.<n> subkeys bd looks up.
+func isPriorityMapLevel(s string) bool {
+	return len(s) == 1 && s[0] >= '0' && s[0] <= '4'
+}
+
+func unsupportedPriorityMapKey(key string) error {
+	return fmt.Errorf("%s is not a supported key: set jira.priority_map.<0-4> to a Jira priority name (bd config set jira.priority_map.2 \"P3 - Major\")", key)
 }
 
 func (t *Tracker) Validate() error {
@@ -257,7 +278,7 @@ func (t *Tracker) CreateIssue(ctx context.Context, issue *types.Issue) (*tracker
 
 	created, err := t.client.CreateIssue(ctx, fields)
 	if err != nil {
-		return nil, err
+		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.PrimaryProjectKey())
 	}
 
 	ti := jiraToTrackerIssue(created, t.priorityMap)
@@ -275,7 +296,7 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	// Fetch current state to check whether a status transition is actually needed.
 	current, err := t.client.GetIssue(ctx, externalID)
 	if err != nil {
-		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.PrimaryProjectKey())
+		return nil, err
 	}
 
 	desiredName, _ := mapper.StatusToTracker(issue.Status).(string)
