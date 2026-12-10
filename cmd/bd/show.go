@@ -422,6 +422,12 @@ var showCmd = &cobra.Command{
 				depListing{rows: len(depsWithMeta), err: depsErr},
 				depListing{rows: len(dependentsWithMeta), err: dependentsErr})
 
+			// An open child of a blocked parent is out of bd ready with no
+			// blocker of its own to show above; say which parent holds it.
+			noteInheritedBlock(ctx, issue, depsWithMeta,
+				depCountsSnapshot.deps.covers(depListing{rows: len(depsWithMeta), err: depsErr}),
+				directInheritedBlockReads(issueStore))
+
 			printRelatedSection(relatedSeen)
 
 			// Show comments

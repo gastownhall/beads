@@ -945,6 +945,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bd show` says when an open issue is held out of `bd ready` through its
+  parent.** A `blocks` edge from a parent onto an issue outside its children
+  takes the parent's open children out of `bd ready` in the same write, while
+  `bd dep add` and `bd create --parent` print their usual receipts. `bd show`
+  of such a child rendered it as open with no blocker, and only `bd blocked`
+  and `bd ready --explain` said why it was not offered. The text view now
+  prints one line on stderr that names the parent and the parent's open
+  blockers (`note: bd-1.2 is not in bd ready and has no open blocker of its
+  own: its parent bd-1 is blocked by bd-9`), on the direct and the proxied
+  route and in `bd show --watch`. It names only the blockers that hold the
+  parent's children: not one inside the parent's own subtree (a close gate on
+  its children), and not an `external:` reference, which holds the parent
+  alone. A blocker with a second parent outside that subtree is not inside
+  it, to `bd ready` and so to the notice, and is named. It prints nothing for
+  a parent with no other blocker, nothing for a parent with a `waits-for`
+  edge, whose blocker list does not say whether that gate holds, and nothing
+  for an issue with a `waits-for` edge or an edge to another project, whose
+  own blockers it cannot rule out. stdout and `--json` are unchanged, and so
+  is what bd computes.
+
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
   reference protection scans text and a child names its parent by a
