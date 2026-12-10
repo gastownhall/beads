@@ -1408,19 +1408,25 @@ func requireBatchCloserWisps(t *testing.T, fixture BatchCloserFixture) {
 // The guarded items sit between two plain ones, so an implementation that
 // aborted the batch on a guard, or skipped the guard for items after the
 // first, fails here rather than in `bd close a b c`.
+//
+// The assignee fence guards a live claim only (bd-pi6c7d): the held item is
+// in_progress under another actor, and an open item whose assignee is only a
+// name label lands beside the plain ones.
 func RunBatchCloserItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context, fixture BatchCloserFixture) {
 	t.Helper()
 	first := fixture.IssuePrefix + "-guard-first"
 	template := fixture.IssuePrefix + "-guard-template"
 	pinned := fixture.IssuePrefix + "-guard-pinned"
 	held := fixture.IssuePrefix + "-guard-held"
+	named := fixture.IssuePrefix + "-guard-named"
 	last := fixture.IssuePrefix + "-guard-last"
 	seedBatchCloserIssue(t, ctx, fixture, first)
 	seedBatchCloserIssue(t, ctx, fixture, last)
 	for _, issue := range []*types.Issue{
 		{ID: template, IsTemplate: true},
 		{ID: pinned, Status: types.StatusPinned},
-		{ID: held, Assignee: "holder"},
+		{ID: held, Status: types.StatusInProgress, Assignee: "holder"},
+		{ID: named, Assignee: "agent-x"},
 	} {
 		issue.Title, issue.Priority, issue.IssueType = issue.ID, 2, types.TypeTask
 		if issue.Status == "" {
@@ -1433,18 +1439,21 @@ func RunBatchCloserItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context
 
 	result, err := fixture.Closer.CloseBatch(ctx, publicops.CloseBatchRequest{
 		Actor: "closer",
-		Items: []publicops.BatchCloseItem{{IssueID: first}, {IssueID: template}, {IssueID: pinned}, {IssueID: held}, {IssueID: last}},
+		Items: []publicops.BatchCloseItem{{IssueID: first}, {IssueID: template}, {IssueID: pinned}, {IssueID: held}, {IssueID: named}, {IssueID: last}},
 	})
 	if err != nil {
 		t.Fatalf("CloseBatch over guarded items: %v, want per-item refusals", err)
 	}
-	if len(result.Outcomes) != 5 {
-		t.Fatalf("outcomes = %d, want 5", len(result.Outcomes))
+	if len(result.Outcomes) != 6 {
+		t.Fatalf("outcomes = %d, want 6", len(result.Outcomes))
 	}
-	for _, i := range []int{0, 4} {
+	for _, i := range []int{0, 5} {
 		if result.Outcomes[i].Err != nil || !result.Outcomes[i].Changed {
 			t.Errorf("outcome %d (%s) = %+v, want the plain item to land", i, result.Outcomes[i].IssueID, result.Outcomes[i])
 		}
+	}
+	if result.Outcomes[4].Err != nil || !result.Outcomes[4].Changed {
+		t.Errorf("outcome 4 (%s) = %+v, want the name-only item to land: an assignee that was never claimed is a label", result.Outcomes[4].IssueID, result.Outcomes[4])
 	}
 	var templateRefusal *publicops.TemplateReadOnlyError
 	if !errors.As(result.Outcomes[1].Err, &templateRefusal) || templateRefusal.IssueID != template {
@@ -1467,9 +1476,10 @@ func RunBatchCloserItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context
 	}
 	assertBatchCloserStatus(t, ctx, fixture, first, types.StatusClosed)
 	assertBatchCloserStatus(t, ctx, fixture, last, types.StatusClosed)
+	assertBatchCloserStatus(t, ctx, fixture, named, types.StatusClosed)
 	assertBatchCloserStatus(t, ctx, fixture, template, types.StatusOpen)
 	assertBatchCloserStatus(t, ctx, fixture, pinned, types.StatusPinned)
-	assertBatchCloserStatus(t, ctx, fixture, held, types.StatusOpen)
+	assertBatchCloserStatus(t, ctx, fixture, held, types.StatusInProgress)
 
 	forced, err := fixture.Closer.CloseBatch(ctx, publicops.CloseBatchRequest{
 		Actor: "closer",
