@@ -695,7 +695,9 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 
 // fetchCursor returns the time an incremental bulk pull fetches from, and
 // its stored string: <tracker>.last_full_pull, which only an unfiltered bulk
-// pull moves (#8699), or lastSync when that key is missing or unreadable.
+// pull moves (#8699), when it is strictly before lastSync; otherwise
+// (missing, unreadable, or not earlier) lastSync. The window is therefore
+// never narrower than a fetch from lastSync, whatever the stored values.
 func (e *Engine) fetchCursor(ctx context.Context, lastSync time.Time, lastSyncStr string) (time.Time, string) {
 	key := e.Tracker.ConfigPrefix() + ".last_full_pull"
 	fullStr, err := e.Store.GetLocalMetadata(ctx, key)
@@ -703,7 +705,7 @@ func (e *Engine) fetchCursor(ctx context.Context, lastSync time.Time, lastSyncSt
 		return lastSync, lastSyncStr
 	}
 	full, err := parseSyncTime(fullStr)
-	if err != nil {
+	if err != nil || !full.Before(lastSync) {
 		return lastSync, lastSyncStr
 	}
 	return full, fullStr
