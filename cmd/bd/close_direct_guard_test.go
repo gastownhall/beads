@@ -65,3 +65,42 @@ func TestCloseDirectCheckOneRemoteKeepsTemplateAndPin(t *testing.T) {
 		})
 	}
 }
+
+// TestCloseDirectCheckOneLocalKeepsHolderCheckToday pins the other half of the
+// split: a store that is not a remote backend keeps the whole pre-read, so an
+// embedded, SQL-server or proxied-server workspace refuses a non-holder's
+// close exactly as it always has, sentence included.
+func TestCloseDirectCheckOneLocalKeepsHolderCheckToday(t *testing.T) {
+	actorMu.Lock()
+	origActor, origPending := actor, actorGitFallbackPending
+	actor, actorGitFallbackPending = "local-actor", false
+	actorMu.Unlock()
+	t.Cleanup(func() {
+		actorMu.Lock()
+		actor, actorGitFallbackPending = origActor, origPending
+		actorMu.Unlock()
+	})
+
+	local := holderCheckStore{}
+	held := &types.Issue{Status: types.StatusInProgress, Assignee: "someone-else"}
+	want := (&issueops.CloseNotAssigneeError{IssueID: "tst-1", Assignee: "someone-else", Actor: "local-actor"}).Error()
+	if got := closeDirectCheckOne("tst-1", held, local, false); got != want {
+		t.Fatalf("closeDirectCheckOne local = %q, want today's sentence %q", got, want)
+	}
+}
+
+// TestReassignFenceIsServersOnlyForRemoteBackends pins the gate the reassign
+// fence's pre-read asks: only a remote backend's fence is the server's, so
+// every other workspace (embedded, SQL-server, proxied-server, unrouted nil)
+// keeps validateIssueReassignable where it always ran.
+func TestReassignFenceIsServersOnlyForRemoteBackends(t *testing.T) {
+	if reassignFenceIsServers(nil) {
+		t.Fatal("reassignFenceIsServers(nil) = true, want false")
+	}
+	if reassignFenceIsServers(holderCheckStore{}) {
+		t.Fatal("reassignFenceIsServers(local) = true, want false")
+	}
+	if !reassignFenceIsServers(holderCheckStore{remote: true}) {
+		t.Fatal("reassignFenceIsServers(remote) = false, want true")
+	}
+}
