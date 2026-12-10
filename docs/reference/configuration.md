@@ -412,8 +412,8 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 | `ado.*` | Azure DevOps integration (org, project(s), state_map, type_map) |
 | `notion.*` | Notion integration |
 | `custom.*` | User-defined / custom integrations |
-| `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync and is the conflict horizon for the next sync |
-| `<tracker>.last_full_pull` | Updated automatically only by an unfiltered bulk pull (not a selective, `--state open`/`--state closed` or push-only sync); the point the next incremental pull fetches from (falls back to `last_sync` when unset) |
+| `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
+| `<tracker>.last_full_pull` | Updated automatically after a tracker pull with no issue ids and state `all`, and `none` until a store's first such pull (which then fetches everything); incremental pulls fetch changes since it, so a pull by id, a push-only sync or a `--state open`/`closed` pull never moves the fetch window past changes it did not fetch. A pull narrowed by a flag the tracker applies itself (`--team`, `--project`, `--label`, `--milestone`, `--assignee`, or Azure DevOps's `--states`, `--types`, `--area-path` and `--iteration-path`) still moves it |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
 | `types.custom` | Comma-separated list of custom issue types |
 | `types.infra` | Infra types routed to the wisps table instead of the versioned issues table |
@@ -557,7 +557,7 @@ federation:
 
 ## Integration Configuration
 
-Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, and `<tracker>.last_full_pull` after an unfiltered bulk pull. An incremental pull fetches the changes since `last_full_pull` (or `last_sync` when it is unset), so a selective, state-filtered or push-only sync does not hide remote changes from the next full pull.
+Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, and `<tracker>.last_full_pull` after a pull with no issue ids and state `all`. Incremental pulls start from the last full pull, so a pull by id, a push-only sync or a `--state open`/`closed` pull never makes a later pull skip changes; a pull narrowed by a flag such as `--team` or `--project` still counts as a full pull. Only a full pull moves the window forward, so each run of a schedule of state-filtered pulls re-fetches every matching issue changed since the last full pull: run an unfiltered pull now and then.
 
 ### Jira
 

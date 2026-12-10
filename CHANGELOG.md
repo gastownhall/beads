@@ -1679,16 +1679,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A tracker pull no longer misses remote changes after a selective,
-  state-filtered or push-only sync** (#8699). Every sync moved
-  `<tracker>.last_sync`, and the next incremental pull fetched only the
-  changes since it, so a remote change made before `bd linear pull <id>`,
-  `--state open`/`--state closed` or a push-only sync was never pulled. An
-  unfiltered bulk pull now also records `<tracker>.last_full_pull`, and an
-  incremental pull fetches from it (falling back to `last_sync` when unset).
-  `last_sync` still moves on every sync, so the conflict checks are
-  unchanged. Thanks to @beefyhalo for the report and the fix in PR #8701.
-
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
@@ -1703,6 +1693,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier) the local check stays. A served close refusal names the holder and
   no longer names the local actor, which is not the actor the server
   compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
+
+- **A pull by id, a push-only sync or a `--state open`/`closed` pull no
+  longer hides remote changes from the next tracker pull (#8699).** Every
+  non-dry-run sync moved `<tracker>.last_sync`, and the next incremental pull
+  fetched from it, so `bd linear pull <id>`, a push, or `--state open` between
+  two full pulls skipped any remote change to other issues made in that gap
+  until it changed again. The fetch now starts from a new clone-local cursor,
+  `<tracker>.last_full_pull`, which only a pull with no issue ids and state
+  `all` advances; `last_sync` still moves on every sync for the conflict
+  guard. A store whose first sync is not a full pull fetches everything on
+  its first full pull, so the tracker's existing backlog is imported. Flags
+  that narrow the fetch inside the tracker still count as a full pull and can
+  still hide changes as before: `--team` (Linear), `--project` (Jira, GitLab,
+  Azure DevOps), `--label`, `--milestone` and `--assignee` (GitLab), and
+  Azure DevOps's `--states`, `--types`, `--area-path` and `--iteration-path`.
+  Since only a full pull advances the cursor, each run of a schedule of
+  state-filtered pulls re-fetches every matching issue changed since the last
+  full pull: run an unfiltered pull now and then. A remote change from between
+  the last full pull and the last sync that is newer than a local edit made
+  since the last full pull counts as a conflict: `--prefer-local` keeps the
+  local version, and any other strategy takes the remote change. To tell such
+  an edit from a copy a sync already pushed or pulled, bd keeps a clone-local
+  record of what each issue held when a sync last left both sides in step,
+  and an issue that still holds it takes the newer remote change under every
+  strategy, `--prefer-local` too. A sync that cannot read the cursor, or
+  cannot store its starting point the first time, stops before it changes
+  anything. Gaps opened before upgrading cannot be recovered: pull the
+  affected issues by id. Fix from #8701 by @beefyhalo.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
