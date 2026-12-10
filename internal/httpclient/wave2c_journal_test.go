@@ -234,8 +234,8 @@ func TestJournalRowKeepsThePayloadsRawAndTellsADeleteFromAMissingOne(t *testing.
 	// payload that happened to round-trip would let a re-encoding client pass.
 	const raw = `{"title":"z","id":"bd-1","row_version":9007199254740993}`
 	w := &journalWire{pages: []apigen.EventsPage{{Head: 3, Records: []eventsjournal.Record{
-		{Seq: 1, TS: "t1", Op: "create", IssueID: "bd-1", Issue: json.RawMessage(raw)},
-		{Seq: 2, TS: "t2", Op: "delete", IssueID: "bd-1", Issue: json.RawMessage("null")},
+		{Seq: 1, TS: "t1", Op: "create", IssueID: "bd-1", Actor: "alice", Issue: json.RawMessage(raw)},
+		{Seq: 2, TS: "t2", Op: "delete", IssueID: "bd-1", Actor: "bob", Issue: json.RawMessage("null")},
 		{Seq: 3, TS: "t3", Op: "dep_add", IssueID: "bd-1",
 			Issue: json.RawMessage(raw), Dep: json.RawMessage(`{"kind":"blocks"}`)},
 	}}}}
@@ -264,6 +264,11 @@ func TestJournalRowKeepsThePayloadsRawAndTellsADeleteFromAMissingOne(t *testing.
 	for i, row := range page.Rows {
 		if row.Seq != int64(i+1) || row.TS == "" || row.Op == "" || row.IssueID == "" {
 			t.Errorf("row %d lost an envelope member: %+v", i, row)
+		}
+	}
+	for i, want := range []string{"alice", "bob", ""} {
+		if got := page.Rows[i].Actor; got != want {
+			t.Errorf("row %d actor is %q, want %q: the record's actor, empty when the record has none", i, got, want)
 		}
 	}
 }

@@ -244,6 +244,54 @@ does the capability
 rule: `events.watch` appears in `/v0/beads/context`'s capabilities on every
 build, and says nothing about whether this workspace has a journal.
 
+### Audit history over HTTP
+
+`bd history <id> --events` works on a workspace attached to a `bd serve` with
+`bd connect`, with the same `--json` shape and `--limit` as a local workspace,
+and `null` for an id that names no issue. The server publishes no audit table,
+so the events are **derived**: bd rebuilds them from this journal, which
+records every committed change with the issue as the change left it and the
+actor who made it. Each event names the actor the journal recorded, events are
+listed newest first in commit order, and the closes, reopens, actors and
+assignees a history shows agree with a local history. Plain `bd history <id>`,
+which prints the issue's Dolt commit history, is refused: no HTTP operation
+serves Dolt history. A workspace whose journal is off refuses
+`bd history --events` with the `409` above.
+
+What a derived history spells differently:
+
+| Change | Local history | Over HTTP |
+|---|---|---|
+| A release (`bd unclaim`) | `unclaimed` | `status_changed`, with the same values; `updated` naming only the assignee when the issue was open and assigned |
+| A lease reclaim (`bd reclaim`) | `lease_reclaimed`, old value the previous holder, new value empty | `status_changed`, old value the previous assignee and status, new value `{"assignee":"","status":"open"}` |
+| A claim of a wisp | `claimed` | `status_changed` (a wisp holds no lease, and the lease is how a claim is recognized) |
+| A label rename | `label_renamed` | `label_removed` and `label_added` |
+| An edge made with the issue (`--parent`, `--deps`), by a molecule pour, moved by `bd update --parent`, re-added with only its metadata changed, or removed by a delete's cascade | no event | `dependency_added` or `dependency_removed` |
+| An import that rewrites the issue | no event | `updated` with the fields the import changed (`status_changed`, `closed` or `reopened` when it changes the status) |
+| A status change that unpins an issue | the status change | the status change, with `pinned` among the changed fields |
+| `due_at` or `defer_until` set by an update (`--due`, `bd defer`) | the time as given, with its offset and sub-seconds | the time as stored |
+| `bd reopen` without a reason | `reopened` with empty values | `reopened` with the changed fields before and after; from a custom status in the done category, `status_changed` (the journal cannot tell that reopen from an update of the status) |
+| A deferred issue waking when its defer time passes | `status_changed`, old value `deferred`, new value `open` | `status_changed`, with the changed fields before and after |
+| An issue rename (`bd rename`, run where the database is written directly; no HTTP operation renames) | `renamed`, the earlier events kept | `renamed`, the earlier events kept while the journal holds the old id's records, and `renamed` alone with the partial-history note once it does not. A history with a rename in it reads the journal twice. An issue with a dependency on the renamed one shows `dependency_removed` and `dependency_added` for the edge the rename re-pointed |
+| Event ids | generated ids | `<seq>.<n>`: the journal record and the event's place in it |
+| `created_at` and order | when the audit row was written; two events in one second may print in either order | when the change was committed, at whole seconds; always commit order |
+
+A derived history reaches back only as far as the journal does: the window the
+retention floors keep, and nothing from before the journal was enabled. When
+an issue's creation is older than that, `bd history --events` prints the
+events it has and a note on stderr that earlier events are not shown; an
+existing issue with nothing left in the window prints `null` with the same
+kind of note. A journal record larger than the client's 32 MiB response cap on
+its own (an issue whose text has grown past it records one on every change)
+cannot be read over HTTP: bd skips it, names no change across it, and says so
+in a note. stdout keeps the local shape either way, so a script reading it is
+unaffected, and `--quiet` leaves the notes out.
+
+`GET /v0/beads/events` has no issue filter, so each `bd history --events`
+reads the whole retained journal, a page at a time, and its cost grows with
+the journal rather than with the issue. An id that names no issue is answered
+without reading the journal.
+
 ## The record contract
 
 | Field | Type | Meaning |

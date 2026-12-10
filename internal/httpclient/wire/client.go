@@ -629,7 +629,8 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	// silently truncated into a document that happens to parse.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
 	if err != nil {
-		return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: err}
+		cut := &BodyReadError{Op: r.Op, Status: resp.StatusCode, Read: int64(len(raw)), Err: err}
+		return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: cut}
 	}
 	if int64(len(raw)) > c.maxBytes {
 		return nil, &ResponseTooLargeError{Op: r.Op, ServerURL: c.base.Redacted(), Limit: c.maxBytes}

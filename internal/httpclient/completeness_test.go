@@ -232,18 +232,21 @@ var legitimatelyUnsupported = map[string]string{
 	// at all — the same shape SetMetadata's entry has to spell out for the two
 	// metadata planes.
 	//
-	// The five methods here are the AUDIT plane: storage.DoltStorage's own
+	// The four methods here are the AUDIT plane: storage.DoltStorage's own
 	// types.Event log, read by time or by issue id. No v0 operation touches it.
 	// The DURABLE MUTATION JOURNAL is a different question with a different
 	// record type, and this client serves it — journalops.Journal is not on
 	// storage.DoltStorage, so it sits on *Store as a type assertion a caller
 	// makes rather than as an accessor, and it is out of this allowlist's
-	// denominator entirely.
+	// denominator entirely. IterEvents is not here: `bd history <id> --events`
+	// reads it, and history_events.go derives the issue's audit events from
+	// that journal. The four that stay are called by no command on an http
+	// workspace, and the three time-cursor reads would have to derive every
+	// issue's events from the whole journal.
 	"EventsSince":        "events (AUDIT plane): no wire surface for the types.Event log; the mutation JOURNAL is journalops.Journal over GET /v0/beads/events and is served",
 	"GetAllEventsSince":  "events (AUDIT plane): no wire surface; see EventsSince",
-	"GetEvents":          "events (AUDIT plane): no wire surface; see EventsSince",
+	"GetEvents":          "events (AUDIT plane): no wire surface; the per-issue read a command makes is IterEvents, which is derived from the journal (history_events.go)",
 	"IterAllEventsSince": "events (AUDIT plane): no wire surface, and streaming has no wire shape either; see EventsSince",
-	"IterEvents":         "events (AUDIT plane): no wire surface, and streaming has no wire shape either; see EventsSince",
 
 	// Dependency and blocked-set raw reads. The served dependency surface is
 	// anchored (listDependencies takes >=1 issue_id) and role-shaped; these are

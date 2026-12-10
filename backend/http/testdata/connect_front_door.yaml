@@ -999,6 +999,13 @@ commands:
         args: [history, e2e-fdalpha, '--json']
         exit: 1
         words: 'operation "History" not supported by the http backend'
+      - id: history-events-journal-off
+        class: refuses
+        note: 'bd history --events is derived from the events journal over connect, and this server runs with the journal off'
+        args: [history, e2e-fdalpha, '--events', '--json']
+        exit: 1
+        words: 'answered 409 events_journal_disabled'
+        embedded_exit: 0
   - command: bd hooks install
     class: local-only
     reason: 'manages the local git checkout''s hooks; no issue-store state'

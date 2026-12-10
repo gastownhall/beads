@@ -442,11 +442,6 @@ func (unsupportedDoltStorage) IterDependentsWithMetadata(_ context.Context, _ st
 	return
 }
 
-func (unsupportedDoltStorage) IterEvents(_ context.Context, _ string, _ int) (_ storage.Iter[types.Event], err error) {
-	err = errUnsupported("IterEvents")
-	return
-}
-
 func (unsupportedDoltStorage) IterIssueComments(_ context.Context, _ string) (_ storage.Iter[types.Comment], err error) {
 	err = errUnsupported("IterIssueComments")
 	return
@@ -717,4 +712,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (139 of 205 methods generated; 66 left to this package's hand-written set).
