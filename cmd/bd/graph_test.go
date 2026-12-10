@@ -929,3 +929,50 @@ func TestLoadGraphSubgraphMaxRowsBoundary(t *testing.T) {
 	sub, _, err := load(t, 19)
 	requireTooManyRows(t, sub, err, 20, 19, "--max-rows")
 }
+
+// TestLoadGraphSubgraphMaxRowsCountsExternalTargets pins that resolved
+// `external:` dependency targets count toward the cap, so a component whose
+// walked nodes fit but whose external targets take it over is still rejected,
+// as the old after-the-walk check rejected it.
+func TestLoadGraphSubgraphMaxRowsCountsExternalTargets(t *testing.T) {
+	ctx := context.Background()
+	newStore := func(t *testing.T) *countingGraphStore {
+		t.Helper()
+		s := newCountingGraphStore()
+		s.chain("e", 2)
+		s.add("ext-1")
+		s.dep("e1", "external:proj:ext-1")
+		// External resolution reads the package store global, not the
+		// loader's argument (graph.go resolveAndGetIssueWithRouting call).
+		orig := store
+		t.Cleanup(func() { store = orig })
+		store = s
+		return s
+	}
+
+	t.Run("ExternalTargetOverCap", func(t *testing.T) {
+		s := newStore(t)
+		sub, err := loadGraphSubgraph(ctx, s, "e0", 2, "--max-rows")
+		requireTooManyRows(t, sub, err, 3, 2, "--max-rows")
+	})
+
+	t.Run("ExternalTargetWithinCap", func(t *testing.T) {
+		s := newStore(t)
+		sub, err := loadGraphSubgraph(ctx, s, "e0", 3, "--max-rows")
+		if err != nil {
+			t.Fatalf("cap 3 over 2 walked nodes + 1 external target: %v, want accepted", err)
+		}
+		if _, ok := sub.IssueMap["ext-1"]; !ok || len(sub.Issues) != 3 {
+			t.Fatalf("issues = %v, want e0, e1 and the resolved ext-1", sub.Issues)
+		}
+		var rewritten bool
+		for _, dep := range sub.Dependencies {
+			if dep.IssueID == "e1" && dep.DependsOnID == "ext-1" {
+				rewritten = true
+			}
+		}
+		if !rewritten {
+			t.Fatalf("dependencies = %v, want e1 -> ext-1 rewritten from external:proj:ext-1", sub.Dependencies)
+		}
+	})
+}

@@ -379,8 +379,9 @@ func init() {
 // maxRows > 0 caps the connected component's node count (be-x42v, GH#8718):
 // the walk checks the count after every node it adds and stops at the first
 // node over the cap, returning *issueops.ErrTooManyRows{Found: maxRows+1}
-// and no subgraph, without reading any dependency records. maxRows <= 0
-// walks the whole component.
+// and no subgraph. A walk rejected during the BFS reads no dependency
+// records; resolved `external:` targets count as nodes too and are checked
+// as each one is added. maxRows <= 0 walks the whole component.
 func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID string, maxRows int, maxRowsSource string) (*TemplateSubgraph, error) {
 	if s == nil {
 		return nil, fmt.Errorf("no database connection")
@@ -467,6 +468,11 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 							// Rewrite dep to use the resolved issue ID
 							dep.DependsOnID = result.Issue.ID
 							result.Close()
+							// A resolved external target is a node too: check
+							// the cap after Close so the routed store is not leaked.
+							if err := issueops.EnforceMaxRowsCap(len(subgraph.Issues), maxRows, maxRowsSource); err != nil {
+								return nil, err
+							}
 						} else {
 							if result != nil {
 								result.Close()
