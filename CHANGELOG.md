@@ -3450,6 +3450,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     bd then refuses an IPv6-loopback host until a port is pinned, and
     treats `[127.0.0.1]` and `::ffff:127.0.0.1` as its own server, which
     it may start.
+- An embedded-mode open no longer waits forever for a database another
+  process or open handle holds. bd retried the open until the command was
+  interrupted, so a stuck holder hung every other command on the workspace.
+  The retries now stop after 5 minutes and the command fails with
+  `embedded open retry budget exhausted`, naming the database directory;
+  change the budget with `BEADS_EMBEDDED_OPEN_TIMEOUT` (a duration such as
+  `10m`, or bare seconds). Waiting commands do not queue for the database,
+  so on a busy workspace a budget under a minute can fail commands that are
+  only waiting their turn. A caller that sets its own deadline keeps it
+  instead. The budget stops further retries only: it does not interrupt an
+  open attempt already running.
 - `bd dolt push` and `bd dolt pull`, and the transfers of `bd sync`,
   auto-push, `bd dolt remote reset-data`, `bd federation sync` and
   `bd federation status`, no longer run the dolt CLI in a Dolt database
