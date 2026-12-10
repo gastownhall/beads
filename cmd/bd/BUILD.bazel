@@ -931,6 +931,7 @@ go_test(
         "graph_apply_thread_spawner_embedded_test.go",
         "graph_embedded_test.go",
         "graph_export_test.go",
+        "graph_max_rows_early_abort_test.go",
         "graph_proxied_integration_test.go",
         "graph_test.go",
         "graph_visual_test.go",

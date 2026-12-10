@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -668,5 +673,244 @@ func TestFilterSubgraphOpen(t *testing.T) {
 		if len(f.Dependencies) != 1 || f.Dependencies[0].Type != types.DepParentChild {
 			t.Error("expected parent-child dep to be preserved")
 		}
+	})
+}
+
+// countingGraphStore is an in-memory store for loadGraphSubgraph's row-cap
+// tests (GH#8718). It embeds the storage.DoltStorage interface after the
+// fixedCycleStore pattern (dep_cycles_test.go), so any method the loader must
+// not reach panics rather than quietly answering zero, and it counts the
+// per-node calls the walk makes so the tests can pin the O(cap) store-work
+// bound the early abort exists for.
+type countingGraphStore struct {
+	storage.DoltStorage
+
+	issues       map[string]*types.Issue
+	records      map[string][]*types.Dependency
+	dependents   map[string][]string // issueID -> IDs that depend on it
+	dependencies map[string][]string // issueID -> IDs it depends on
+
+	getDependentsCalls        int
+	getDependenciesCalls      int
+	getDependencyRecordsCalls int
+}
+
+func newCountingGraphStore() *countingGraphStore {
+	return &countingGraphStore{
+		issues:       map[string]*types.Issue{},
+		records:      map[string][]*types.Dependency{},
+		dependents:   map[string][]string{},
+		dependencies: map[string][]string{},
+	}
+}
+
+func (s *countingGraphStore) addIssue(id string) {
+	s.issues[id] = &types.Issue{
+		ID:        id,
+		Title:     "node " + id,
+		Status:    types.StatusOpen,
+		IssueType: types.TypeTask,
+		Priority:  2,
+	}
+}
+
+// addEdge records that issueID depends on target (target blocks issueID) on
+// both adjacency maps and as a dependency record.
+func (s *countingGraphStore) addEdge(issueID, target string) {
+	s.dependencies[issueID] = append(s.dependencies[issueID], target)
+	s.dependents[target] = append(s.dependents[target], issueID)
+	s.records[issueID] = append(s.records[issueID], &types.Dependency{
+		IssueID:     issueID,
+		DependsOnID: target,
+		Type:        types.DepBlocks,
+	})
+}
+
+// chain appends n issues <prefix>-0 … <prefix>-(n-1), each depending on the
+// next, and returns their IDs in order.
+func (s *countingGraphStore) chain(prefix string, n int) []string {
+	ids := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("%s-%d", prefix, i)
+		s.addIssue(id)
+		ids = append(ids, id)
+		if i > 0 {
+			s.addEdge(ids[i-1], id)
+		}
+	}
+	return ids
+}
+
+// clone returns a fresh copy: the loader rewrites Dependency.DependsOnID in
+// place, so shared pointers would leak one walk's rewrites into the next.
+func (s *countingGraphStore) cloneIssue(id string) *types.Issue {
+	c := *s.issues[id]
+	return &c
+}
+
+func (s *countingGraphStore) ExactIDLookupOnly() bool { return true }
+
+func (s *countingGraphStore) SearchIssues(_ context.Context, _ string, f types.IssueFilter) ([]*types.Issue, error) {
+	var out []*types.Issue
+	for _, id := range f.IDs {
+		if _, ok := s.issues[id]; ok {
+			out = append(out, s.cloneIssue(id))
+		}
+	}
+	return out, nil
+}
+
+func (s *countingGraphStore) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	if _, ok := s.issues[id]; ok {
+		return s.cloneIssue(id), nil
+	}
+	return nil, nil
+}
+
+func (s *countingGraphStore) GetDependents(_ context.Context, id string) ([]*types.Issue, error) {
+	s.getDependentsCalls++
+	var out []*types.Issue
+	for _, depID := range s.dependents[id] {
+		out = append(out, s.cloneIssue(depID))
+	}
+	return out, nil
+}
+
+func (s *countingGraphStore) GetDependencies(_ context.Context, id string) ([]*types.Issue, error) {
+	s.getDependenciesCalls++
+	var out []*types.Issue
+	for _, depID := range s.dependencies[id] {
+		out = append(out, s.cloneIssue(depID))
+	}
+	return out, nil
+}
+
+func (s *countingGraphStore) GetDependencyRecords(_ context.Context, id string) ([]*types.Dependency, error) {
+	s.getDependencyRecordsCalls++
+	recs := s.records[id]
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	out := make([]*types.Dependency, len(recs))
+	for i, r := range recs {
+		c := *r
+		out[i] = &c
+	}
+	return out, nil
+}
+
+// requireGraphCapError asserts err carries *issueops.ErrTooManyRows with the
+// exact Found (cap+1: where the walk stopped), Cap and Source.
+func requireGraphCapError(t *testing.T, err error, wantFound, wantCap int, wantSource string) {
+	t.Helper()
+	var capErr *issueops.ErrTooManyRows
+	if !errors.As(err, &capErr) {
+		t.Fatalf("loadGraphSubgraph error = %v, want *issueops.ErrTooManyRows", err)
+	}
+	if capErr.Found != wantFound || capErr.Cap != wantCap || capErr.Source != wantSource {
+		t.Fatalf("ErrTooManyRows = {Found: %d, Cap: %d, Source: %q}, want {Found: %d, Cap: %d, Source: %q}",
+			capErr.Found, capErr.Cap, capErr.Source, wantFound, wantCap, wantSource)
+	}
+}
+
+func TestLoadGraphSubgraphStopsAtMaxRows(t *testing.T) {
+	t.Run("ChainOverCapStopsAtCapPlusOne", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.chain("c", 200)
+
+		subgraph, err := loadGraphSubgraph(context.Background(), fake, "c-0", 20, "--max-rows")
+		requireGraphCapError(t, err, 21, 20, "--max-rows")
+		if subgraph != nil {
+			t.Fatalf("subgraph = %d issues, want nil on cap rejection", len(subgraph.Issues))
+		}
+		// Each dequeued node costs one dependents and one dependencies lookup
+		// and appends at most one node, so stopping at node cap+1 costs at
+		// most 2*cap neighbor lookups — never the 3N+1 of a full walk.
+		if calls := fake.getDependentsCalls + fake.getDependenciesCalls; calls > 2*20 {
+			t.Fatalf("neighbor lookups = %d over cap 20, want <= 2*cap = 40", calls)
+		}
+		if fake.getDependencyRecordsCalls != 0 {
+			t.Fatalf("GetDependencyRecords calls = %d, want 0 on cap rejection", fake.getDependencyRecordsCalls)
+		}
+	})
+
+	t.Run("StarOverCapStopsMidNeighborList", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.addIssue("root")
+		for i := 0; i < 200; i++ {
+			id := fmt.Sprintf("d-%d", i)
+			fake.addIssue(id)
+			fake.addEdge(id, "root")
+		}
+
+		subgraph, err := loadGraphSubgraph(context.Background(), fake, "root", 20, "--max-rows")
+		requireGraphCapError(t, err, 21, 20, "--max-rows")
+		if subgraph != nil {
+			t.Fatalf("subgraph = %d issues, want nil on cap rejection", len(subgraph.Issues))
+		}
+		if fake.getDependentsCalls != 1 {
+			t.Fatalf("GetDependents calls = %d, want 1: the walk must stop partway through one neighbor list", fake.getDependentsCalls)
+		}
+		if fake.getDependenciesCalls != 0 {
+			t.Fatalf("GetDependencies calls = %d, want 0: the walk never reaches the second direction", fake.getDependenciesCalls)
+		}
+		if fake.getDependencyRecordsCalls != 0 {
+			t.Fatalf("GetDependencyRecords calls = %d, want 0 on cap rejection", fake.getDependencyRecordsCalls)
+		}
+	})
+
+	t.Run("DependentsDirectionAloneOverflows", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.addIssue("root")
+		for i := 0; i < 30; i++ {
+			id := fmt.Sprintf("d-%d", i)
+			fake.addIssue(id)
+			fake.addEdge(id, "root")
+		}
+
+		_, err := loadGraphSubgraph(context.Background(), fake, "root", 20, "--max-rows")
+		requireGraphCapError(t, err, 21, 20, "--max-rows")
+	})
+
+	t.Run("DependenciesDirectionAloneOverflows", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.addIssue("root")
+		for i := 0; i < 30; i++ {
+			id := fmt.Sprintf("e-%d", i)
+			fake.addIssue(id)
+			fake.addEdge("root", id)
+		}
+
+		_, err := loadGraphSubgraph(context.Background(), fake, "root", 20, "--max-rows")
+		requireGraphCapError(t, err, 21, 20, "--max-rows")
+	})
+
+	t.Run("BothDirectionsCombinedOverflow", func(t *testing.T) {
+		// 15 dependents then 15 dependencies: neither direction alone
+		// reaches the cap of 20 (root+15 = 16 nodes each way), the combined
+		// walk does.
+		fake := newCountingGraphStore()
+		fake.addIssue("root")
+		for i := 0; i < 15; i++ {
+			id := fmt.Sprintf("d-%d", i)
+			fake.addIssue(id)
+			fake.addEdge(id, "root")
+		}
+		for i := 0; i < 15; i++ {
+			id := fmt.Sprintf("e-%d", i)
+			fake.addIssue(id)
+			fake.addEdge("root", id)
+		}
+
+		_, err := loadGraphSubgraph(context.Background(), fake, "root", 20, "--max-rows")
+		requireGraphCapError(t, err, 21, 20, "--max-rows")
+	})
+
+	t.Run("SourceAttributionPassesThrough", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.chain("s", 10)
+
+		_, err := loadGraphSubgraph(context.Background(), fake, "s-0", 3, "BEADS_MAX_ROWS")
+		requireGraphCapError(t, err, 4, 3, "BEADS_MAX_ROWS")
 	})
 }

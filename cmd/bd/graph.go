@@ -135,28 +135,19 @@ in total before any individual status trips it.`,
 			return HandleErrorRespectJSON("issue '%s' not found", args[0])
 		}
 
-		subgraph, err := loadGraphSubgraph(ctx, store, issueID)
-		if err != nil {
-			return HandleErrorRespectJSON("loading graph: %v", err)
-		}
-
-		// Apply the defensive row cap (be-x42v) on the connected-component
-		// node count. loadGraphSubgraph is a BFS over GetDependents/
-		// GetDependencies (per-ID lookups, no IssueFilter to thread MaxRows
-		// through), so — like `bd dep tree` — the cap is checked post-hoc
-		// against the final node set rather than during traversal.
-		graphMaxRows, graphMaxRowsSource, err := resolveMaxRows(cmd)
+		// Resolve the defensive row cap (be-x42v) before the walk so
+		// loadGraphSubgraph can stop at the first node over it (GH#8718).
+		maxRows, maxRowsSource, err := resolveMaxRows(cmd)
 		if err != nil {
 			return err
 		}
-		if graphMaxRows > 0 && len(subgraph.Issues) > graphMaxRows {
-			if capErr := handleMaxRowsError(&issueops.ErrTooManyRows{
-				Found:  len(subgraph.Issues),
-				Cap:    graphMaxRows,
-				Source: graphMaxRowsSource,
-			}); capErr != nil {
+
+		subgraph, err := loadGraphSubgraph(ctx, store, issueID, maxRows, maxRowsSource)
+		if err != nil {
+			if capErr := handleMaxRowsError(err); capErr != nil {
 				return capErr
 			}
+			return HandleErrorRespectJSON("loading graph: %v", err)
 		}
 
 		return renderGraphSingleSubgraph(out, subgraph)
@@ -375,7 +366,15 @@ func init() {
 
 // loadGraphSubgraph loads an issue and its subgraph for visualization
 // Unlike template loading, this includes ALL dependency types (not just parent-child)
-func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID string) (*TemplateSubgraph, error) {
+//
+// maxRows caps the connected-component node count (be-x42v): when maxRows > 0,
+// the walk counts nodes as it appends them and stops at the first node over
+// the cap — including one pushed past it by a resolved external: target —
+// returning *issueops.ErrTooManyRows{Found: maxRows+1} with a nil subgraph
+// before any dependency record is read, so a rejected graph costs neighbor
+// lookups for at most maxRows+1 nodes instead of a walk of the whole
+// component (GH#8718). maxRows <= 0 disables the cap.
+func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID string, maxRows int, maxRowsSource string) (*TemplateSubgraph, error) {
 	if s == nil {
 		return nil, fmt.Errorf("no database connection")
 	}
@@ -400,6 +399,19 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 	queue := []string{root.ID}
 	visited := map[string]bool{root.ID: true}
 
+	// addNode records a newly discovered issue and enforces the row cap after
+	// every append, before any further store call, so the walk stops at the
+	// first node over the cap. Mirrors addNeighbors in
+	// graph_proxied_server.go. The root needs no check: one node cannot
+	// exceed a cap of 1 or more.
+	addNode := func(issue *types.Issue) error {
+		visited[issue.ID] = true
+		subgraph.Issues = append(subgraph.Issues, issue)
+		subgraph.IssueMap[issue.ID] = issue
+		queue = append(queue, issue.ID)
+		return issueops.EnforceMaxRowsCap(len(subgraph.Issues), maxRows, maxRowsSource)
+	}
+
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
@@ -410,11 +422,11 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 			continue
 		}
 		for _, dep := range dependents {
-			if !visited[dep.ID] {
-				visited[dep.ID] = true
-				subgraph.Issues = append(subgraph.Issues, dep)
-				subgraph.IssueMap[dep.ID] = dep
-				queue = append(queue, dep.ID)
+			if visited[dep.ID] {
+				continue
+			}
+			if err := addNode(dep); err != nil {
+				return nil, err
 			}
 		}
 
@@ -424,11 +436,11 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 			continue
 		}
 		for _, dep := range dependencies {
-			if !visited[dep.ID] {
-				visited[dep.ID] = true
-				subgraph.Issues = append(subgraph.Issues, dep)
-				subgraph.IssueMap[dep.ID] = dep
-				queue = append(queue, dep.ID)
+			if visited[dep.ID] {
+				continue
+			}
+			if err := addNode(dep); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -453,6 +465,12 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 							// Rewrite dep to use the resolved issue ID
 							dep.DependsOnID = result.Issue.ID
 							result.Close()
+							// After Close, so a routed store is never leaked.
+							// Resolved targets count against the cap like
+							// walked nodes (no enqueue: they are terminal).
+							if err := issueops.EnforceMaxRowsCap(len(subgraph.Issues), maxRows, maxRowsSource); err != nil {
+								return nil, err
+							}
 						} else {
 							if result != nil {
 								result.Close()
