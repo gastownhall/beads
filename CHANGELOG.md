@@ -1622,6 +1622,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd jira` now names the fix when Jira rejects a priority.** A push to a
+  company-managed project whose priority scheme offers only `P1 … P5`-style
+  names rejected beads' generic `Highest`/`High`/`Medium`/`Low`/`Lowest`
+  defaults with a bare `400` and no remedy. The rejection now says which
+  name was sent, for which project, and which `jira.priority_map.<n>` key to
+  set, and `bd jira --help` documents the five-level mapping example.
+  Malformed `jira.priority_map` keys — a bare key, or a subkey other than
+  `0`-`4` — now fail tracker startup with the supported form instead of
+  being silently ignored. When one Jira name is mapped to several beads
+  levels, a pull now resolves it to the lowest-numbered (most severe) level
+  every time, instead of a random one. (#8700)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

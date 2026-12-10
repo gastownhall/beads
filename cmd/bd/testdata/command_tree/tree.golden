@@ -4010,6 +4010,20 @@ bd jira
     |   JIRA_USERNAME   - Jira username/email
     |   JIRA_PROJECTS   - Comma-separated project keys
     |
+    | Priority mapping:
+    |   A push sends each beads priority (0-4) as a Jira priority name. The default
+    |   names are Highest, High, Medium, Low and Lowest; company-managed projects
+    |   often use a P1-P5 scheme instead and reject those defaults. Map each level
+    |   to a name the target project's priority scheme offers:
+    |     bd config set jira.priority_map.0 "P1 - Blocker"
+    |     bd config set jira.priority_map.1 "P2 - Critical"
+    |     bd config set jira.priority_map.2 "P3 - Major"
+    |     bd config set jira.priority_map.3 "P4 - Minor"
+    |     bd config set jira.priority_map.4 "P5 - Trivial"
+    |   Levels without a jira.priority_map.<n> entry keep the default names above.
+    |   A pull reverses the map; a name mapped to several levels pulls back to the
+    |   lowest-numbered (most severe) level.
+    |
     | Examples:
     |   bd jira sync --pull         # Import issues from Jira
     |   bd jira sync --push         # Export issues to Jira
