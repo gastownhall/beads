@@ -69,12 +69,15 @@ exports_files(
 )
 
 # //scripts:android_release_docs_test: the docs describing the android/arm64
-# cgo release build.
+# cgo release build. //scripts:windows_path_advice_test: the Windows installer
+# and the docs that give Windows PATH advice (#8706).
 exports_files(
     [
         "CHANGELOG.md",
         "RELEASING.md",
         "docs/getting-started/installation.md",
+        "docs/reference/troubleshooting.md",
+        "install.ps1",
     ],
     visibility = ["//scripts:__pkg__"],
 )

@@ -7,11 +7,223 @@ $ErrorActionPreference = "Stop"
 
 $Script:SkipGoInstall = $env:BEADS_INSTALL_SKIP_GOINSTALL -eq "1"
 $Script:SourceOverride = $env:BEADS_INSTALL_SOURCE
+$Script:NoModifyPath = $env:BEADS_INSTALL_NO_MODIFY_PATH -eq "1"
 
 function Write-Info($Message)    { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success($Message) { Write-Host "==> $Message" -ForegroundColor Green }
 function Write-WarningMsg($Message) { Write-Warning $Message }
 function Write-Err($Message)     { Write-Host "Error: $Message" -ForegroundColor Red }
+
+# PATH handling (#8706). Never print a setx command for PATH ("$Env:PATH;<dir>"): setx cuts
+# values at 1024 characters, which drops a directory appended last, and
+# $Env:PATH is the expanded machine + user PATH, so it would also copy system
+# entries into the user PATH and freeze every %VAR% entry. Ensure-DirOnPath
+# appends the directory to the raw user PATH in the registry instead.
+
+# ConvertTo-PathListKey normalizes a PATH entry for comparison: trimmed, one
+# pair of surrounding double quotes removed, %VAR% references expanded, '/' as
+# '\' and one trailing '\' dropped (except from a drive root such as C:\).
+# Relative entries are not resolved, so '.' never matches an install
+# directory; a miss only costs a harmless duplicate entry.
+function ConvertTo-PathListKey {
+    param([AllowNull()][AllowEmptyString()][string]$Entry)
+
+    if (-not $Entry) { return "" }
+    $value = $Entry.Trim()
+    if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
+        $value = $value.Substring(1, $value.Length - 2).Trim()
+    }
+    $value = [Environment]::ExpandEnvironmentVariables($value).Replace('/', '\')
+    $isDriveRoot = $value.Length -eq 3 -and $value[1] -eq ':'
+    if ($value.Length -gt 1 -and $value.EndsWith('\') -and -not $isDriveRoot) {
+        $value = $value.Substring(0, $value.Length - 1)
+    }
+    return $value
+}
+
+# Test-PathListContainsDir reports whether a ';'-separated PATH list holds Dir,
+# comparing normalized entries case-insensitively.
+function Test-PathListContainsDir {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$PathList,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Dir
+    )
+
+    if (-not $PathList) { return $false }
+    $want = ConvertTo-PathListKey -Entry $Dir
+    if (-not $want) { return $false }
+    foreach ($entry in $PathList.Split(';')) {
+        $have = ConvertTo-PathListKey -Entry $entry
+        if ($have -and [string]::Equals($have, $want, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# Get-RawUserPath returns HKCU\<SubKey>\Path without expanding %VAR%
+# references, or $null when it is absent or not a string.
+function Get-RawUserPath {
+    param([string]$SubKey = "Environment")
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($SubKey)
+    if ($null -eq $key) { return $null }
+    try {
+        $value = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } finally {
+        $key.Close()
+    }
+    if ($value -is [string]) { return $value }
+    return $null
+}
+
+# Join-PathListEntry appends Dir to a ';'-separated PATH list and changes
+# nothing else in it.
+function Join-PathListEntry {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$PathList,
+        [Parameter(Mandatory)][string]$Dir
+    )
+
+    if (-not $PathList) { return $Dir }
+    if ($PathList.EndsWith(';')) { return $PathList + $Dir }
+    return $PathList + ';' + $Dir
+}
+
+# Add-DirToUserPath appends Dir to the raw user PATH (HKCU\Environment\Path),
+# read without expanding %VAR% references and written back with its value kind,
+# with no length cap. Returns $true after a write and $false when Dir is
+# already there. -SubKey exists for tests, which point it at a scratch key.
+function Add-DirToUserPath {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+    if ($null -eq $key) { throw "could not open HKCU\$SubKey for writing" }
+    try {
+        $current = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($null -ne $current) {
+            $kind = $key.GetValueKind("Path")
+            if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                throw "HKCU\$SubKey\Path is a $kind value, not a string; leaving it unchanged"
+            }
+        }
+        if (Test-PathListContainsDir -PathList ([string]$current) -Dir $Dir) { return $false }
+        $key.SetValue("Path", (Join-PathListEntry -PathList ([string]$current) -Dir $Dir), $kind)
+    } finally {
+        $key.Close()
+    }
+
+    # Tell running programs (Explorer, so new terminals) that the environment
+    # changed: .NET broadcasts WM_SETTINGCHANGE on every User-target write, so
+    # set and delete a throwaway variable. The value is already written, so a
+    # failure here only means new terminals may need a sign-out to see it.
+    try {
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", "1", "User")
+        [Environment]::SetEnvironmentVariable("BEADS_INSTALL_PATH_REFRESH", [NullString]::Value, "User")
+    } catch {
+        Write-Info "If new terminals do not find bd, sign out and back in."
+    }
+    return $true
+}
+
+# Format-ManualPathCommand returns a one-line PowerShell command that appends
+# Dir to the raw user PATH and changes nothing else in it: it reads the value
+# without expanding %VAR% references and writes it back as REG_EXPAND_SZ.
+# Set-ItemProperty does not tell Explorer, so the command then sets and
+# deletes the throwaway variable Add-DirToUserPath uses, and terminals started
+# from Start or the taskbar find bd too.
+function Format-ManualPathCommand {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$RegistryPath = "HKCU:\Environment"
+    )
+
+    # Doubles every character PowerShell reads as a single quote: ' and the
+    # typographic U+2018-U+201B, which a plain Replace("'", "''") misses.
+    $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
+    $refresh = "[Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', [NullString]::Value, 'User')"
+    return "Set-ItemProperty -Path $RegistryPath -Name Path -Type ExpandString -Value ((Get-Item $RegistryPath).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ';$quoted'); $refresh"
+}
+
+function Write-ManualPathInstructions {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    Write-Host "To add it to your user PATH yourself, run this in PowerShell, then open a new terminal:" -ForegroundColor Yellow
+    Write-Host ("  " + (Format-ManualPathCommand -Dir $Dir -RegistryPath "HKCU:\$SubKey")) -ForegroundColor Yellow
+}
+
+# Ensure-DirOnPath puts a directory bd was installed to on the user PATH and
+# on this session's PATH, so Verify-Install (and, under `irm | iex`, the
+# user's shell) finds bd right away. With BEADS_INSTALL_NO_MODIFY_PATH=1 it
+# changes neither and prints the command to run instead.
+#
+# It never throws: bd is already installed when it runs, and a throw would
+# turn that into Install-FromRelease's "Failed to install from releases"
+# fallback, or end the script elsewhere. Every failure is a warning.
+function Ensure-DirOnPath {
+    param(
+        [AllowEmptyString()][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    try {
+        # A ';' would split into several PATH entries and a '"' cannot be
+        # quoted inside one (a multi-entry GOPATH is the realistic source).
+        if (-not $Dir -or $Dir.Contains(';') -or $Dir.Contains('"')) {
+            Write-WarningMsg "Not adding '$Dir' to PATH: a PATH entry cannot be empty or contain ';' or '`"'. Add the directory holding bd.exe to your PATH yourself."
+            return
+        }
+
+        # Two questions, which the old process-only check conflated: is Dir on
+        # the PATH new terminals get (user or machine), and is it on this one's.
+        $persisted = $false
+        try {
+            $persisted = (Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir) -or
+                (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $Dir)
+        } catch {
+            # Unreadable: Add-DirToUserPath below reports the real error.
+            $persisted = $false
+        }
+        $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
+
+        if ($Script:NoModifyPath) {
+            if (-not $persisted) {
+                Write-WarningMsg "$Dir is not on your PATH; leaving PATH unchanged (BEADS_INSTALL_NO_MODIFY_PATH=1)."
+                Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+            } elseif (-not $inSession) {
+                Write-Info "$Dir is on your PATH; open a new terminal to use bd."
+            }
+            return
+        }
+
+        if (-not $persisted) {
+            try {
+                if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
+                    Write-Success "Added $Dir to your user PATH; new terminals will find bd."
+                }
+            } catch {
+                Write-WarningMsg "Could not add $Dir to your user PATH: $($_.Exception.Message)"
+                Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+            }
+        }
+        # Even when the registry write failed, so Verify-Install finds bd.
+        if (-not $inSession) {
+            $env:Path = Join-PathListEntry -PathList $env:Path -Dir $Dir
+        }
+    } catch {
+        try {
+            Write-WarningMsg "Could not update PATH for ${Dir}: $($_.Exception.Message)"
+            Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+        } catch {
+            # Nothing left to report through; the install itself succeeded.
+        }
+    }
+}
 
 # Create 'beads' alias (copy of bd.exe)
 # On Windows, symlinks require admin privileges, so we create a copy instead
@@ -112,10 +324,7 @@ function Install-WithGo {
         Create-BeadsAlias -BinDir $binDir
     }
 
-    $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-    if (-not ($pathEntries -contains $binDir)) {
-        Write-WarningMsg "$binDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$binDir`""
-    }
+    Ensure-DirOnPath -Dir $binDir
 
     return $true
 }
@@ -243,10 +452,7 @@ function Install-FromRelease {
 
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } catch {
         Write-WarningMsg "Failed to install from releases: $_"
         return $false
@@ -315,10 +521,7 @@ function Install-FromSource {
         # Record where we installed the binary when building from source
         $Script:LastInstallPath = Join-Path $installDir "bd.exe"
 
-        $pathEntries = [Environment]::GetEnvironmentVariable("PATH", "Process").Split([IO.Path]::PathSeparator) | ForEach-Object { $_.Trim() }
-        if (-not ($pathEntries -contains $installDir)) {
-            Write-WarningMsg "$installDir is not in your PATH. Add it with:`n  setx PATH `"$Env:PATH;$installDir`""
-        }
+        Ensure-DirOnPath -Dir $installDir
     } finally {
         Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
