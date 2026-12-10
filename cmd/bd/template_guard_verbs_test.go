@@ -18,11 +18,11 @@ import (
 // guard, if any, each verb's route runs. Today the role's close guards refuse
 // close on both routes; the CLI pre-read (validateIssueUpdatable) refuses
 // priority and note on both, and tag directly, where the proxied tag is
-// refused by issueops.Lifecycle.Update; defer, undefer, relate and reopen
-// reach writes with no template guard on both routes, and duplicate and
-// supersede do directly, while the proxied front door refuses them for every
-// target (proxy.transform.unsupported). bd update, assign,
-// label and set-state are pinned elsewhere (the
+// refused by issueops.Lifecycle.Update; defer, undefer, relate, reopen,
+// duplicate and supersede reach writes with no template guard on both routes
+// (the proxied front door refused the last two for every target,
+// proxy.transform.unsupported, until it ran them through the unit of work).
+// bd update, assign, label and set-state are pinned elsewhere (the
 // template_label_edits_pass_update_and_assign_refuse subtests of
 // TestEmbeddedLabelEditReportsListAndTemplate and TestProxiedServerLabelC)
 // and are not repeated here.
@@ -53,7 +53,9 @@ const (
 	templateGuardRefuses templateGuardVerdict = "refuses"
 	// templateGuardUnsupported: exit 1 with the proxied front door's
 	// capability-gate refusal (proxy.transform.unsupported), which every
-	// target gets; the template exactly as it was.
+	// target gets; the template exactly as it was. No cell records it today:
+	// it stays for the next verb a route gates, and
+	// TestTemplateGuardJudgeCatchesWrongOutcomes keeps it honest.
 	templateGuardUnsupported templateGuardVerdict = "unsupported"
 )
 
@@ -68,9 +70,13 @@ type templateGuardVerb struct {
 	args func(target, peer string) []string
 	// landed reports whether the verb's own write is visible on the target.
 	landed func(after templateGuardShown, peer string) bool
-	// unsupported is the capability gate's message, for a templateGuardUnsupported cell.
+	// unsupported is the capability gate's message, for a templateGuardUnsupported
+	// cell. duplicate keeps the message the proxied gate gave it, which the
+	// judge's own test reads.
 	unsupported string
-	// want is today's verdict per route (recorded on origin/main 473aa09fa1).
+	// want is today's verdict per route (recorded on origin/main 473aa09fa1;
+	// the proxied duplicate and supersede cells since the proxied unit of work
+	// ran those two verbs).
 	want map[templateGuardRoute]templateGuardVerdict
 }
 
@@ -113,7 +119,7 @@ var templateGuardVerbs = []templateGuardVerb{
 			return after.Status == types.StatusClosed && after.hasDep(peer, types.DepDuplicates)
 		},
 		unsupported: "duplicate --of is not supported in proxied-server mode",
-		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardUnsupported},
+		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardWrites},
 	},
 	{
 		name: "supersede",
@@ -121,8 +127,7 @@ var templateGuardVerbs = []templateGuardVerb{
 		landed: func(after templateGuardShown, peer string) bool {
 			return after.Status == types.StatusClosed && after.hasDep(peer, types.DepSupersedes)
 		},
-		unsupported: "supersede --with is not supported in proxied-server mode",
-		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardUnsupported},
+		want: map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardWrites},
 	},
 	{
 		name:   "relate",
@@ -343,9 +348,9 @@ func TestTemplateGuardJudgeCatchesWrongOutcomes(t *testing.T) {
 			outcome: templateGuardOutcome{code: 0, output: refusal, before: open, after: open}},
 		{name: "priority refuses in other words", row: "priority", want: templateGuardRefuses, fails: true,
 			outcome: templateGuardOutcome{code: 1, output: "Error: something else", before: open, after: open}},
-		{name: "duplicate unsupported, as recorded", row: "duplicate", want: templateGuardUnsupported,
+		{name: "an unsupported verdict passes on the gate's refusal", row: "duplicate", want: templateGuardUnsupported,
 			outcome: templateGuardOutcome{code: 1, output: "Error: duplicate --of is not supported in proxied-server mode", before: open, after: open}},
-		{name: "duplicate becomes supported", row: "duplicate", want: templateGuardUnsupported, fails: true,
+		{name: "an unsupported verdict fails once the verb is supported", row: "duplicate", want: templateGuardUnsupported, fails: true,
 			outcome: templateGuardOutcome{code: 0, before: open, after: open}},
 		{name: "a verb clears is_template", row: "defer", want: templateGuardWrites, fails: true,
 			outcome: templateGuardOutcome{code: 0, before: open, after: templateGuardShown{Status: types.StatusDeferred, Priority: 2}}},
