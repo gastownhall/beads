@@ -515,6 +515,49 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 				t.Fatalf("ServerPassword = %q, want empty: no entry names %s:%d", cfg.ServerPassword, host, 3307)
 			}
 		}},
+		// AC-5: embedded and proxied-server init never read the credentials
+		// file. The proof of "never read": BEADS_CREDENTIALS_FILE points at
+		// a world-readable (0644) copy holding the right entry, which
+		// warnIfInsecurePermissions would flag on stderr the moment the
+		// file is opened — and stderr stays silent.
+		{name: "embedded and proxied init never read the file", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 3307)
+			worldReadable := filepath.Join(t.TempDir(), "credentials")
+			if err := os.WriteFile(worldReadable, []byte(
+				fmt.Sprintf("[%s:%d]\npassword=leaked\n", host, 3307)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BEADS_CREDENTIALS_FILE", worldReadable)
+
+			stderr := captureStderr(t, func() {
+				cfg := &dolt.Config{ServerHost: host, ServerPort: 3307,
+					ServerPortSource: doltserver.PortSourceCallerExplicit}
+				applyInitServerPassword(cfg, host)
+				if cfg.ServerPassword != "" {
+					t.Errorf("embedded: ServerPassword = %q, want empty", cfg.ServerPassword)
+				}
+				proxied := &dolt.Config{ServerMode: true, ProxiedServer: true, ServerHost: host,
+					ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit}
+				applyInitServerPassword(proxied, host)
+				if proxied.ServerPassword != "" {
+					t.Errorf("proxied: ServerPassword = %q, want empty", proxied.ServerPassword)
+				}
+			})
+			if strings.Contains(stderr, "WARNING") {
+				t.Fatalf("the credentials file was read: %s", stderr)
+			}
+		}},
+		// An unresolved port (0) has no [host:port] to key on: no lookup,
+		// no panic; New still fills BEADS_DOLT_PASSWORD itself.
+		{name: "unresolved port stays empty", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 3307)
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host,
+				ServerPortSource: doltserver.PortSourceUnset}
+			applyInitServerPassword(cfg, host)
+			if cfg.ServerPassword != "" {
+				t.Fatalf("ServerPassword = %q, want empty for an unresolved port", cfg.ServerPassword)
+			}
+		}},
 		// A bracketed IPv6 host finds its entry: both spellings of the
 		// section key name the server it dials (CredentialsSectionKeys).
 		{name: "bracketed IPv6 host", run: func(t *testing.T) {
