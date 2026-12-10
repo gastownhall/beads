@@ -2354,32 +2354,6 @@ func validateYamlConfigValue(key, value string) error {
 	return nil
 }
 
-// yamlValueFromBytes reads a dotted key out of YAML bytes, accepting both the
-// flat dotted form and the nested form. Split out of readYamlValueAtPath so
-// the machine-local migration can ask the same question of content it already
-// holds in memory.
-func yamlValueFromBytes(data []byte, key string) (string, bool) {
-	var root map[string]interface{}
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return "", false
-	}
-	if raw, ok := root[key]; ok { // flat dotted form
-		return yamlScalarString(raw)
-	}
-	var node interface{} = root // nested form
-	for _, part := range strings.Split(key, ".") {
-		m, ok := node.(map[string]interface{})
-		if !ok {
-			return "", false
-		}
-		node, ok = m[part]
-		if !ok {
-			return "", false
-		}
-	}
-	return yamlScalarString(node)
-}
-
 // commentOutYamlKeyAnyForm comments out a dotted key written in EITHER the
 // flat form (`dolt.mode: server`) or the nested form (`dolt:` with an indented
 // `mode: server`). bd's own writer has produced both — updateYamlKey appends

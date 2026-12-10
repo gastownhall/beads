@@ -527,7 +527,11 @@ func yamlValueInContent(content, key string) (string, bool) {
 	if strings.TrimSpace(content) == "" {
 		return "", false
 	}
-	return yamlValueFromBytes([]byte(content), key)
+	// YamlValueFromBytes is the reader readYamlValueAtPath uses, so the
+	// migration and every file read agree on both spellings. Its error (content
+	// that is not a YAML mapping) reads as absent here, as it does there.
+	value, present, _ := YamlValueFromBytes([]byte(content), key)
+	return value, present
 }
 
 // MachineLocalYamlValue reads a key from the project's config.local.yaml ONLY,
