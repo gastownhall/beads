@@ -113,11 +113,15 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	dataDir := absDataDir(dir)
 	if err := db.PingContext(ctx); err != nil {
 		if errors.Is(err, nbs.ErrDatabaseLocked) {
+			// Measure the wait before counting this process's handles, so a
+			// handle that predates the wait is never younger than the wait
+			// (LockTimeoutError.waitedOnSelf compares the two).
+			waited := time.Since(start)
 			selfHandles, selfOldest := openHandles.snapshot(dataDir)
 			err = &LockTimeoutError{
 				DataDir:  dataDir,
 				LockPath: lockPathFor(dataDir, database, err),
-				Waited:   time.Since(start),
+				Waited:   waited,
 				Limit:    limit,
 				// The driver returns its last open error even when ctx
 				// ended the wait, so check ctx here.

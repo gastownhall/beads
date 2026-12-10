@@ -65,11 +65,16 @@ how long it waited, and the likely holder:
   ```
 
   If the holder is legitimately busy, retry later or raise
-  `BEADS_LOCK_TIMEOUT` (for example `BEADS_LOCK_TIMEOUT=5m`).
-- **This process already holds another handle on the data directory.** The
-  error names this command's pid and the age of the handle it already holds.
-  The command waited on itself, which is a bd bug: report it with the full
-  error at https://github.com/gastownhall/beads/issues.
+  `BEADS_LOCK_TIMEOUT` (for example `BEADS_LOCK_TIMEOUT=5m`). When another
+  handle of the same command took the lock during the wait, the error also
+  names this command's pid.
+- **This process held another handle on the data directory for the whole
+  wait.** The error names this command's pid and the age of the handle it
+  already holds. Work in one process takes turns on the lock, so other work
+  in the same process may still have been using the database: retry once it
+  is done, or raise `BEADS_LOCK_TIMEOUT`. If nothing else in the process was
+  using it, the open was likely nested or leaked, which is a bd bug: report
+  it with the full error at https://github.com/gastownhall/beads/issues.
 
 Never delete files inside `.dolt/` (including `noms/LOCK`) to clear a lock.
 Lock files are part of the engine's on-disk format; deleting engine internals

@@ -480,11 +480,11 @@ const notInstalledError = "Dolt server unreachable at 127.0.0.1:3307 and auto-st
 
 // TestErrorPrintersSpellMessages pins the error printers every bd command
 // reports through (HandleError and its family, the capability refusal, the
-// warning printer, and the writer cobra's own "Error:" line goes to): a
-// message with a value a cloned repository set in it, such as a dial error
-// that repeats metadata.json's host, reaches the terminal with each control
-// character spelled as an escape, and an ordinary message of bd's own,
-// multi-line or not, reaches it exactly as written.
+// warning printer, the embedded lock-timeout printer, and the writer cobra's
+// own "Error:" line goes to): a message with a value a cloned repository set
+// in it, such as a dial error that repeats metadata.json's host, reaches the
+// terminal with each control character spelled as an escape, and an ordinary
+// message of bd's own, multi-line or not, reaches it exactly as written.
 func TestErrorPrintersSpellMessages(t *testing.T) {
 	printers := []struct {
 		name  string
@@ -507,6 +507,9 @@ func TestErrorPrintersSpellMessages(t *testing.T) {
 		}},
 		{"WarnError", func(msg string) string {
 			return captureStderr(t, func() { WarnError("%s", msg) })
+		}},
+		{"renderLockTimeout", func(msg string) string {
+			return captureStderr(t, func() { renderLockTimeout(&embeddeddolt.LockTimeoutError{Err: errors.New(msg)}) })
 		}},
 		{"cobra error line", func(msg string) string {
 			var buf strings.Builder

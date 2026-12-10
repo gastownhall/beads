@@ -110,5 +110,13 @@ func TestEmbeddedReadonlyShowLockTimeoutNamesLock(t *testing.T) {
 		if got, _ := locked["limit_seconds"].(float64); got != 2 {
 			t.Errorf("database_locked.limit_seconds = %v, want 2", locked["limit_seconds"])
 		}
+		// The pid bd reports is its own, the waiter's: the holder is another
+		// process here, which bd cannot see, so no field may read as its pid.
+		if got, _ := locked["waiter_pid"].(float64); got <= 0 {
+			t.Errorf("database_locked.waiter_pid = %v, want the waiting bd's pid", locked["waiter_pid"])
+		}
+		if _, ok := locked["pid"]; ok {
+			t.Errorf("database_locked has a bare pid field, which reads as the holder's:\n%s", stderr)
+		}
 	})
 }

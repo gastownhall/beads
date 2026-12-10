@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dolthub/dolt/go/store/nbs"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
@@ -66,10 +68,17 @@ func holdOpenSQL(t *testing.T, dir, database string) {
 // a backstop so a regression fails instead of hanging the test binary.
 func openWhileLocked(t *testing.T, dir string) (time.Duration, error) {
 	t.Helper()
+	return openDatabaseWhileLocked(t, dir, "beads")
+}
+
+// openDatabaseWhileLocked is openWhileLocked for an open that selects
+// database, "" for none.
+func openDatabaseWhileLocked(t *testing.T, dir, database string) (time.Duration, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, cleanup, err := OpenSQL(ctx, dir, "beads", "")
+	_, cleanup, err := OpenSQL(ctx, dir, database, "")
 	elapsed := time.Since(start)
 	if err == nil {
 		_ = cleanup()
@@ -111,6 +120,12 @@ func requireLockTimeoutError(t *testing.T, err error) *LockTimeoutError {
 // TestEmbeddedOpenSQLLockTimeoutErrorIsTyped pins the error a bounded wait
 // ends in: typed, still the driver's lock error underneath, and naming the
 // absolute LOCK path, the time waited and the knob with its effective value.
+// An open that selects no database, as every ordinary command's first open
+// does (newStore → initSchema → OpenSQL(ctx, dir, "", "")), names the same
+// LOCK: the engine loads every database in the data directory, and only its
+// `failed to load database "beads"` error says which one was locked
+// (lockPathFor), so a Dolt bump that rewords that error fails here instead of
+// printing `fuser -v <data dir>`, which finds nothing.
 func TestEmbeddedOpenSQLLockTimeoutErrorIsTyped(t *testing.T) {
 	requireEmbeddedDoltForLockWait(t)
 	dir := newLockWaitDataDir(t)
@@ -150,6 +165,11 @@ func TestEmbeddedOpenSQLLockTimeoutErrorIsTyped(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error message missing %q:\n%s", want, msg)
 		}
+	}
+
+	_, err = openDatabaseWhileLocked(t, dir, "")
+	if noDatabase := requireLockTimeoutError(t, err); noDatabase.LockPath != wantLock {
+		t.Errorf("open of no database: LockPath = %q, want %q, the LOCK of the database the engine could not load: %v", noDatabase.LockPath, wantLock, err)
 	}
 }
 
@@ -223,10 +243,17 @@ func TestEmbeddedOpenSQLLockOtherHolderNamesHostTools(t *testing.T) {
 		t.Fatalf("SelfHandles = %d, want 0 (no handle of this process is open): %v", lte.SelfHandles, err)
 	}
 	msg := lte.Error()
-	for _, want := range []string{"Another process holds the lock", "lslocks", "fuser -v " + lte.LockPath, "BEADS_LOCK_TIMEOUT"} {
+	// The command pastes the LOCK path as one shell word (bare for a plain
+	// temp path, quoted otherwise) at the end of its line;
+	// TestLockTimeoutErrorQuotesLockPath pins the quoting itself.
+	lockArg, note := remedy.CommandArg(runtime.GOOS, lte.LockPath, "<LOCK>")
+	for _, want := range []string{"Another process holds the lock", "lslocks", "fuser -v " + lockArg, "BEADS_LOCK_TIMEOUT"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error message missing %q:\n%s", want, msg)
 		}
+	}
+	if !endsALine(msg, "run: fuser -v "+lockArg+note) {
+		t.Errorf("error message does not end a line with the paste-ready fuser command:\n%s", msg)
 	}
 }
 
@@ -323,7 +350,11 @@ func TestEmbeddedOpenSQLHandleRegistryNoLeak(t *testing.T) {
 
 // TestEmbeddedOpenSQLLockZeroMeansNoWait pins BEADS_LOCK_TIMEOUT=0 on the
 // engine: one attempt, a prompt typed failure, and never the driver's silent
-// read-only fallback (which a nil BackOff would select).
+// read-only fallback (which a nil BackOff would select). The holder is an
+// older handle of this process, as another goroutine's running transaction
+// would be, so the wait is a self-wait, and the error reads it as that other
+// work (and offers the bound) or, if nothing else was running, likely a
+// nested or leaked open, not certainly a bd bug.
 func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
 	requireEmbeddedDoltForLockWait(t)
 	dir := newLockWaitDataDir(t)
@@ -337,6 +368,15 @@ func TestEmbeddedOpenSQLLockZeroMeansNoWait(t *testing.T) {
 	}
 	if elapsed >= 5*time.Second {
 		t.Fatalf("OpenSQL with %s=0 took %s; want a single attempt (< 5s)", lockWaitEnv, elapsed)
+	}
+	if !lte.waitedOnSelf() {
+		t.Fatalf("SelfHandles = %d, SelfOldest = %s, Waited = %s: want a self-wait (the holder handle predates the wait)", lte.SelfHandles, lte.SelfOldest, lte.Waited)
+	}
+	msg := lte.Error()
+	for _, want := range []string{"other work in this process", "set " + lockWaitEnv + " to wait longer", "likely nested or leaked"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message missing %q:\n%s", want, msg)
+		}
 	}
 }
 

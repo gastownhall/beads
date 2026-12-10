@@ -1706,11 +1706,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text and adds the LOCK path, how long the command waited, the bound, and
   either "another process holds the lock" with the `lslocks`/`fuser -v`
   commands that find it from the host (a holder in another container is
-  invisible from inside this one), or, when this same process already holds
-  another handle on the data directory, its pid and that handle's age (a bd
-  bug to report). With `--json` the error carries a `database_locked` object
-  (`lock_path`, `data_dir`, `waited_seconds`, `limit_seconds`,
-  `self_handles`). Read-only commands still take the exclusive lock while
+  invisible from inside this one; a handle this process took during the
+  wait is named beside them), or, when this same process held another
+  handle on the data directory for the whole wait, its pid and that handle's
+  age (other work in that process still using the database, or, when
+  nothing else was, likely a nested or leaked open, a bd bug to report).
+  When the wait fails while the command opens its database, `--json` prints
+  the error as one object with a `database_locked` member (`lock_path`,
+  `data_dir`, `waited_seconds`, `limit_seconds`, `canceled`, `waiter_pid`,
+  `self_handles`); `waiter_pid` is the pid of the command that waited, not
+  of the holder. Read-only commands still take the exclusive lock while
   they run; a lock-free read-only open needs support in the Dolt driver.
   (#8682)
 
