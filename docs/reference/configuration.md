@@ -412,7 +412,8 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 | `ado.*` | Azure DevOps integration (org, project(s), state_map, type_map) |
 | `notion.*` | Notion integration |
 | `custom.*` | User-defined / custom integrations |
-| `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
+| `<tracker>.last_sync` | Updated automatically after each tracker sync; the conflict horizon for the next sync |
+| `<tracker>.last_full_pull` | Updated automatically only by an unfiltered bulk pull (not a selective, `--state open`/`--state closed` or push-only sync); the point the next incremental pull fetches from (falls back to `last_sync` when unset) |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
 | `types.custom` | Comma-separated list of custom issue types |
 | `types.infra` | Infra types routed to the wisps table instead of the versioned issues table |
@@ -556,7 +557,7 @@ federation:
 
 ## Integration Configuration
 
-Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, enabling incremental syncs.
+Tracker settings are project-level config under the tracker's namespace; secrets (`jira.api_token`, `linear.api_key`, `github.token`, `gitlab.token`, `ado.pat`, `notion.token`) are YAML-routed and better supplied as environment variables. Every tracker records `<tracker>.last_sync` automatically after a sync, and `<tracker>.last_full_pull` after an unfiltered bulk pull. An incremental pull fetches the changes since `last_full_pull` (or `last_sync` when it is unset), so a selective, state-filtered or push-only sync does not hide remote changes from the next full pull.
 
 ### Jira
 

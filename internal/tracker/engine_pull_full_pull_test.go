@@ -174,3 +174,40 @@ func TestEngineSyncMovesLastFullPullOnlyOnFullPull(t *testing.T) {
 		})
 	}
 }
+
+// TestEnginePullFetchesSinceLastFullPull pins #8699: a full pull fetches
+// from the last full pull, not from the last sync of any kind, and the rows
+// the wider window returns keep the overlap rules for local edits.
+func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
+	ctx := context.Background()
+	selectiveBD2 := SyncOptions{Pull: true, IssueIDs: []string{"bd-2"}}
+
+	// AC-1: EXT-1 was renamed after the last full pull and well before a
+	// selective pull of bd-2; the next full pull still fetches and applies it.
+	t.Run("renamed_after_last_full_pull", func(t *testing.T) {
+		f := newFullPullFixture()
+		engine := NewEngine(f.mock, f.store, "sync")
+
+		if _, err := engine.Sync(ctx, selectiveBD2); err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		if _, lastFullPull := f.cursors(); lastFullPull != f.t0.Format(time.RFC3339) {
+			t.Fatalf("last_full_pull after a selective pull = %q, want %s", lastFullPull, f.t0.Format(time.RFC3339))
+		}
+
+		result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+		if err != nil {
+			t.Fatalf("full pull: %v", err)
+		}
+		want := f.t0.Add(-pullFetchOverlap)
+		if *f.since == nil || !(*f.since).Equal(want) {
+			t.Fatalf("FetchOptions.Since = %v, want %s (last full pull minus overlap)", *f.since, want.Format(time.RFC3339))
+		}
+		if f.bd1.Title != "renamed remotely" {
+			t.Fatalf("local title = %q, want %q", f.bd1.Title, "renamed remotely")
+		}
+		if lastSync, lastFullPull := f.cursors(); lastSync != result.LastSync || lastFullPull != result.LastSync {
+			t.Fatalf("last_sync/last_full_pull = %q/%q, want both %q", lastSync, lastFullPull, result.LastSync)
+		}
+	})
+}

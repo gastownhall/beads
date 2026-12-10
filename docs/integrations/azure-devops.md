@@ -110,7 +110,7 @@ SELECT [System.Id] FROM WorkItems WHERE
 
 An incremental pull also adds `[System.ChangedDate] >= 'YYYY-MM-DD'`. WIQL
 compares that field with a date-only literal, so the window is the whole UTC
-day of the last sync, and items changed earlier that day are fetched again.
+day of the last full pull, and items changed earlier that day are fetched again.
 
 ## Default Mappings
 
