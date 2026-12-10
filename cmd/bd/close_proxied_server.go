@@ -182,6 +182,8 @@ func runCloseProxiedServer(cmd *cobra.Command, ctx context.Context, args []strin
 	var claimedNextIssue *types.Issue
 	if result.ClaimedNext != nil {
 		claimedNextIssue = result.ClaimedNext.Issue
+		// After the close rows above, as on the direct route (GH#6146).
+		audit.LogClaimed(claimedNextIssue.ID, currentActor(), string(claimedNextIssue.Status), claimedNextIssue.Assignee)
 	}
 
 	for _, o := range outcomes {
@@ -244,7 +246,7 @@ func gatherCloseProxiedInput(cmd *cobra.Command) closeProxiedInput {
 	in.claimNext, _ = cmd.Flags().GetBool("claim-next")
 	in.session, _ = cmd.Flags().GetString("session")
 	if in.session == "" {
-		in.session = os.Getenv("CLAUDE_SESSION_ID")
+		in.session, _ = ambientSession()
 	}
 	in.jsonOut, _ = cmd.Flags().GetBool("json")
 	return in

@@ -109,7 +109,7 @@ func armLegacyProxiedRootGuard(ctx context.Context, beadsDir string) {
 // (opts carry uow.WithPreview: --dry-run, --inspect) writes nothing before its
 // command runs; the next ordinary open arms it.
 func armLegacyProxiedRootGuardAfterOpen(ctx context.Context, beadsDir string, topology sqlServerUOWTopology, opts []uow.ProviderOption, openErr error) {
-	if openErr != nil || topology.external != nil || uow.OpensForPreview(opts...) {
+	if openErr != nil || topology.External != nil || uow.OpensForPreview(opts...) {
 		return
 	}
 	armLegacyProxiedRootGuard(ctx, beadsDir)

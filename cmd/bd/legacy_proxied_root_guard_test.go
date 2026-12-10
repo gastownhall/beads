@@ -352,7 +352,7 @@ func errString(err error) string {
 // external topology, a failed open or a --dry-run/--inspect preview leaves the
 // legacy root alone, and the next ordinary open arms it.
 func TestLegacyProxiedRootGuardAfterOpen(t *testing.T) {
-	managed := sqlServerUOWTopology{database: "beads"}
+	managed := sqlServerUOWTopology{Database: "beads"}
 	for name, tc := range map[string]struct {
 		topology sqlServerUOWTopology
 		opts     []uow.ProviderOption
@@ -363,7 +363,7 @@ func TestLegacyProxiedRootGuardAfterOpen(t *testing.T) {
 		"managed-local read-only success": {topology: managed, opts: rootProviderOptions(false, true, false), armed: true},
 		"managed-local preview success":   {topology: managed, opts: rootProviderOptions(true, true, false)},
 		"managed-local failure":           {topology: managed, openErr: errors.New("open failed")},
-		"external success":                {topology: sqlServerUOWTopology{database: "beads", external: &configfile.ExternalDoltConfig{}}},
+		"external success":                {topology: sqlServerUOWTopology{Database: "beads", External: &configfile.ExternalDoltConfig{}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo, beadsDir := legacyGuardWorkspace(t, doctor.GitignoreTemplate)
