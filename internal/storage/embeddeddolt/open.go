@@ -76,21 +76,36 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
 
+	// cleanup runs its body exactly once, however many times a caller
+	// invokes it: a repeated or stale cleanup returns the first result and
+	// never releases the handle's registry entry twice or re-closes a
+	// connector whose second Close is benign only by the driver's accident.
+	var (
+		closeOnce sync.Once
+		closeErr  error
+		release   func() // set once the handle is registered
+	)
 	cleanup := func() error {
-		dbErr := db.Close()
-		connErr := connector.Close()
-		// connector.Close → engine.Close → BackgroundThreads.Shutdown
-		// always returns context.Canceled because Shutdown cancels its
-		// own parent context then returns parentCtx.Err().  This is
-		// a spurious error from a clean shutdown; filter it from each
-		// result individually so real close errors are still surfaced.
-		if errors.Is(dbErr, context.Canceled) {
-			dbErr = nil
-		}
-		if errors.Is(connErr, context.Canceled) {
-			connErr = nil
-		}
-		return errors.Join(dbErr, connErr)
+		closeOnce.Do(func() {
+			if release != nil {
+				release()
+			}
+			dbErr := db.Close()
+			connErr := connector.Close()
+			// connector.Close → engine.Close → BackgroundThreads.Shutdown
+			// always returns context.Canceled because Shutdown cancels its
+			// own parent context then returns parentCtx.Err().  This is
+			// a spurious error from a clean shutdown; filter it from each
+			// result individually so real close errors are still surfaced.
+			if errors.Is(dbErr, context.Canceled) {
+				dbErr = nil
+			}
+			if errors.Is(connErr, context.Canceled) {
+				connErr = nil
+			}
+			closeErr = errors.Join(dbErr, connErr)
+		})
+		return closeErr
 	}
 
 	// The driver opens the engine, and so takes the LOCK, on first use.
@@ -120,12 +135,7 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	// The handle now holds the LOCK of every database under dataDir. Count it
 	// until its cleanup runs (once, however often cleanup is called), so a
 	// later open in this process that times out can say it waited on itself.
-	release := openHandles.register(dataDir)
-	closeHandle := cleanup
-	cleanup = func() error {
-		release()
-		return closeHandle()
-	}
+	release = openHandles.register(dataDir)
 
 	if strings.TrimSpace(database) != "" {
 		if !validIdentifier.MatchString(database) {
