@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1560,5 +1561,60 @@ func TestNonPriorityFieldRejectionKeepsJiraError(t *testing.T) {
 	}
 	if got := apiErr.FieldErrors["customfield_10042"]; got == "" {
 		t.Errorf("FieldErrors should carry the rejected field, got %v", apiErr.FieldErrors)
+	}
+}
+
+// A rejected priority on an update names the sent name, the bd priority
+// level, the project, and the jira.priority_map.<n> key that fixes it — with
+// no priority_map configured, the sent name is the default one. No further
+// request may follow the rejected PUT (gastownhall/beads#8700).
+func TestUpdateIssuePriorityRejectionNamesMapKey(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errorMessages":[],"errors":{"priority":"The priority selected is invalid."}}`))
+	}))
+	defer srv.Close()
+
+	// The primary project key differs from the updated issue's key, so the
+	// hint proves it names the project the write targeted.
+	tr := &Tracker{
+		client:      newTestClient(srv.URL, "3"),
+		store:       &configStore{data: map[string]string{}},
+		projectKeys: []string{"OTHER"},
+		apiVersion:  "3",
+	}
+	issue := &types.Issue{ID: "wat-k55", Title: "Rejected update priority", Priority: 2}
+
+	_, err := tr.UpdateIssue(context.Background(), "QAA-77", issue)
+	if err == nil {
+		t.Fatal("expected error for priority rejection")
+	}
+	for _, want := range []string{
+		`"Medium"`,
+		"bd priority 2",
+		"default name",
+		"jira.priority_map.2",
+		"QAA",
+		"The priority selected is invalid.",
+		"jira API returned 400",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error is missing %q:\n%s", want, err.Error())
+		}
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Errorf("errors.As should still find the *APIError through the hint, got %T", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 1 || requests[0] != "PUT /rest/api/3/issue/QAA-77" {
+		t.Errorf("requests = %v, want only the rejected PUT (no GET or transition may follow)", requests)
 	}
 }

@@ -3,7 +3,9 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -267,7 +269,7 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	fields := mapper.IssueToTracker(issue)
 
 	if err := t.client.UpdateIssue(ctx, externalID, fields); err != nil {
-		return nil, err
+		return nil, t.wrapPriorityRejection(err, projectKeyFromIssueKey(externalID, t.PrimaryProjectKey()), issue.Priority, sentPriorityName(fields))
 	}
 
 	// Fetch current state to check whether a status transition is actually needed.
@@ -296,6 +298,51 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 
 	ti := jiraToTrackerIssue(current, t.priorityMap)
 	return &ti, nil
+}
+
+// sentPriorityName returns the Jira priority name an outgoing payload
+// carries, for the priority-rejection hint.
+func sentPriorityName(fields map[string]interface{}) string {
+	if pr, ok := fields["priority"].(map[string]string); ok {
+		return pr["name"]
+	}
+	return ""
+}
+
+// projectKeyFromIssueKey returns the project prefix of a Jira issue key
+// ("QAA-77" → "QAA"), or fallback when the key carries none.
+func projectKeyFromIssueKey(key, fallback string) string {
+	if idx := strings.LastIndex(key, "-"); idx > 0 {
+		return key[:idx]
+	}
+	return fallback
+}
+
+// wrapPriorityRejection decorates a 400 whose errors name the priority field
+// with the config key that fixes it (gastownhall/beads#8700): the name that
+// was sent, the bd priority level it came from, the project that rejected
+// it, and the jira.priority_map.<n> key to set. The wording stays
+// conditional because Jira reports the same field key when priority is not
+// on the project's screen. Any other error is returned unchanged; the
+// original stays wrapped (%w), so its text and errors.As survive.
+func (t *Tracker) wrapPriorityRejection(err error, projectKey string, beadsPriority int, sentName string) error {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.FieldErrors["priority"] == "" {
+		return err
+	}
+	if sentName == "" {
+		sentName, _ = t.FieldMapper().PriorityToTracker(beadsPriority).(string)
+	}
+	if projectKey == "" {
+		projectKey = t.PrimaryProjectKey()
+	}
+	key := strconv.Itoa(beadsPriority)
+	source := fmt.Sprintf("default name; jira.priority_map.%s is not set", key)
+	if _, ok := t.priorityMap[key]; ok {
+		source = fmt.Sprintf("from jira.priority_map.%s", key)
+	}
+	return fmt.Errorf("Jira rejected priority %q (bd priority %d, %s) for project %s; if %s's priority scheme lacks that name, set jira.priority_map.%s to one it offers: %w",
+		sentName, beadsPriority, source, projectKey, projectKey, key, err)
 }
 
 // applyTransition finds and applies the Jira workflow transition matching the given beads status.
