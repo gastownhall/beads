@@ -1,0 +1,178 @@
+//go:build cgo
+
+package main
+
+// A bead whose assignee was set by name only — `bd create -a agent-x` on a
+// row that was never claimed — is a label, not a live claim, so the be-035
+// close fence (bd-pi6c7d) must not refuse another actor's unforced close of
+// it. These cases run the real bd binary over a local workspace; the served
+// twin behind a subject-stamping gateway is
+// TestCloseNameOnlyAssigneeIsALabelServed below.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// runNameLabelBD runs the bd binary and returns its stdout, stderr and exit
+// error, so a case can assert a refusal without stopping the test.
+func runNameLabelBD(t *testing.T, binPath, workDir string, args ...string) (string, string, error) {
+	t.Helper()
+	// 2m, not 30s: a -race bd under a loaded CI host has taken >30s for one
+	// command (see runBDStdout).
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(),
+		"HOME="+t.TempDir(),
+		"XDG_CONFIG_HOME="+t.TempDir(),
+		"BEADS_TEST_IGNORE_REPO_CONFIG=1",
+		"BEADS_DIR=",
+		"BEADS_DB=",
+		"LINEAR_API_KEY=",
+	)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	return outBuf.String(), errBuf.String(), err
+}
+
+// nameLabelCreate creates a bead whose assignee is a plain name (never
+// claimed) and returns its id.
+func nameLabelCreate(t *testing.T, binPath, workDir, title, assignee string) string {
+	t.Helper()
+	out, stderr, err := runNameLabelBD(t, binPath, workDir, "create", title, "--type", "task", "--assignee", assignee, "--actor", "alice", "--json")
+	if err != nil {
+		t.Fatalf("bd create --assignee %s: %v\nstdout:\n%s\nstderr:\n%s", assignee, err, out, stderr)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &created); err != nil || created.ID == "" {
+		t.Fatalf("parse create --json: %v\n%s", err, out)
+	}
+	return created.ID
+}
+
+// nameLabelRow reads one bead's status and assignee through `bd show --json`.
+func nameLabelRow(t *testing.T, binPath, workDir, id string) (status, assignee string) {
+	t.Helper()
+	out, stderr, err := runNameLabelBD(t, binPath, workDir, "show", id, "--json")
+	if err != nil {
+		t.Fatalf("bd show %s: %v\nstdout:\n%s\nstderr:\n%s", id, err, out, stderr)
+	}
+	var rows []struct {
+		Status   string `json:"status"`
+		Assignee string `json:"assignee"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("parse show %s --json: %v\n%s", id, err, out)
+	}
+	return rows[0].Status, rows[0].Assignee
+}
+
+// TestCloseNameOnlyAssigneeIsALabelEmbedded pins the fence on the direct
+// route: bob closes alice's name-only bead unforced, alice's claimed bead
+// refuses bob (and --force closes it), and a batch closes the name-only bead
+// while leaving the claim in_progress.
+func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
+	bin := buildBDUnderTest(t)
+	workDir := t.TempDir()
+	initBeadsWorkspace(t, bin, workDir)
+
+	// The name-only bead: alice labelled it agent-x; it is still open.
+	named := nameLabelCreate(t, bin, workDir, "Name label close", "agent-x")
+	if status, assignee := nameLabelRow(t, bin, workDir, named); status != "open" || assignee != "agent-x" {
+		t.Fatalf("seed %s = %s/%q, want open/agent-x", named, status, assignee)
+	}
+
+	// Bob closes it unforced.
+	if _, stderr, err := runNameLabelBD(t, bin, workDir, "close", named, "--actor", "bob", "--reason", "label"); err != nil {
+		t.Fatalf("bob's unforced close of the name-only bead failed: %v\nstderr:\n%s", err, stderr)
+	}
+	if status, assignee := nameLabelRow(t, bin, workDir, named); status != "closed" {
+		t.Errorf("name-only bead %s status = %s, want closed", named, status)
+	} else if assignee != "agent-x" {
+		t.Errorf("closed bead %s assignee = %q, want the label to survive the close", named, assignee)
+	}
+
+	// The claimed bead: alice took it, so it is in_progress under alice.
+	claimedOut, stderr, err := runNameLabelBD(t, bin, workDir, "create", "Claimed close", "--type", "task", "--actor", "alice", "--json")
+	if err != nil {
+		t.Fatalf("bd create: %v\nstdout:\n%s\nstderr:\n%s", err, claimedOut, stderr)
+	}
+	var claimedCreated struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(claimedOut)), &claimedCreated); err != nil || claimedCreated.ID == "" {
+		t.Fatalf("parse create --json: %v\n%s", err, claimedOut)
+	}
+	held := claimedCreated.ID
+	if _, stderr, err := runNameLabelBD(t, bin, workDir, "update", held, "--claim", "--actor", "alice"); err != nil {
+		t.Fatalf("alice's claim of %s failed: %v\nstderr:\n%s", held, err, stderr)
+	}
+	if status, assignee := nameLabelRow(t, bin, workDir, held); status != "in_progress" || assignee != "alice" {
+		t.Fatalf("claimed %s = %s/%q, want in_progress/alice", held, status, assignee)
+	}
+
+	// Bob's unforced close refuses with the fence's own sentence, and the
+	// claim is untouched.
+	_, stderr, err = runNameLabelBD(t, bin, workDir, "close", held, "--actor", "bob")
+	if err == nil {
+		t.Fatalf("bob's unforced close of alice's claim succeeded; want the fence's refusal")
+	}
+	if want := `cannot close ` + held + `: assignee is "alice", actor is "bob"; reclaim or use --force to override`; !strings.Contains(stderr, want) {
+		t.Errorf("refusal stderr = %q, want it to carry %q", stderr, want)
+	}
+	if status, _ := nameLabelRow(t, bin, workDir, held); status != "in_progress" {
+		t.Errorf("refused bead %s status = %s, want in_progress", held, status)
+	}
+
+	// --force closes the claim.
+	if _, stderr, err := runNameLabelBD(t, bin, workDir, "close", held, "--force", "--actor", "bob"); err != nil {
+		t.Fatalf("forced close of the claim failed: %v\nstderr:\n%s", err, stderr)
+	}
+	if status, _ := nameLabelRow(t, bin, workDir, held); status != "closed" {
+		t.Errorf("forced bead %s status = %s, want closed", held, status)
+	}
+
+	// A batch with one of each: the name-only bead closes, the claim refuses,
+	// and the command exits 1.
+	named2 := nameLabelCreate(t, bin, workDir, "Name label batch", "agent-x")
+	held2Out, stderr, err := runNameLabelBD(t, bin, workDir, "create", "Claimed batch", "--type", "task", "--actor", "alice", "--json")
+	if err != nil {
+		t.Fatalf("bd create: %v\nstdout:\n%s\nstderr:\n%s", err, held2Out, stderr)
+	}
+	var held2Created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(held2Out)), &held2Created); err != nil || held2Created.ID == "" {
+		t.Fatalf("parse create --json: %v\n%s", err, held2Out)
+	}
+	held2 := held2Created.ID
+	if _, stderr, err := runNameLabelBD(t, bin, workDir, "update", held2, "--claim", "--actor", "alice"); err != nil {
+		t.Fatalf("alice's claim of %s failed: %v\nstderr:\n%s", held2, err, stderr)
+	}
+
+	_, stderr, err = runNameLabelBD(t, bin, workDir, "close", named2, held2, "--actor", "bob")
+	if err == nil {
+		t.Fatalf("batch close over a name-only bead and a claim exited 0; want 1")
+	}
+	if !strings.Contains(stderr, `assignee is "alice"`) {
+		t.Errorf("batch stderr = %q, want the per-id refusal naming alice", stderr)
+	}
+	if status, _ := nameLabelRow(t, bin, workDir, named2); status != "closed" {
+		t.Errorf("batch name-only bead %s status = %s, want closed", named2, status)
+	}
+	if status, _ := nameLabelRow(t, bin, workDir, held2); status != "in_progress" {
+		t.Errorf("batch claim %s status = %s, want in_progress", held2, status)
+	}
+}
