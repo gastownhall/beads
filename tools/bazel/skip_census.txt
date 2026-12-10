@@ -286,6 +286,7 @@
 //internal/storage/uow:uow_dolt_test TestRetentionContract/RemovalNeverReassignsASurvivingAddress nil-hook Remove
 //internal/storage/uow:uow_dolt_test TestRetentionContract/RemovalReasonIsRetentionErasureOrReorganizationDistinctly nil-hook Remove
 //internal/storage/uow:uow_dolt_test TestRetentionContract/RemovalReportsTheSurvivingRetainedWindow nil-hook Remove
+//internal/storage/versioncontrolops:versioncontrolops_dolt_test TestDirToFileURLWindowsDrivePathCanonical other
 //internal/testutil:testutil_dolt_test TestDoltServerFingerprint/container other
 //internal/testutil:testutil_dolt_test TestSweepStaleDoltContainers other
 //tests/regression:regression_test TestCreateWithDepsExplicitBlocks other
