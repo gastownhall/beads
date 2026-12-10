@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +227,101 @@ func TestReimportIssuePreservesLabels(t *testing.T) {
 	}
 	if len(local.Labels) != 1 || local.Labels[0] != "keep-local-label" {
 		t.Fatalf("reimport changed local labels: %v", local.Labels)
+	}
+}
+
+// createFailStore is a pullFailureStore whose CreateIssue refuses every
+// issue, so a pull reaches its create branch and fails there.
+type createFailStore struct {
+	*pullFailureStore
+}
+
+func (s *createFailStore) CreateIssue(context.Context, *types.Issue, string) error {
+	return errors.New("store refused create")
+}
+
+// TestEngineSyncCountsFailedPullCreate pins that a pull which cannot create
+// the local issue for a fetched tracker issue counts the drop, so a caller
+// reading Stats.Errors does not report the sync as complete.
+func TestEngineSyncCountsFailedPullCreate(t *testing.T) {
+	ctx := context.Background()
+	store := &createFailStore{pullFailureStore: &pullFailureStore{
+		pureTestStore: newPureTestStore(),
+		tx:            &pullTestTransaction{issue: &types.Issue{}},
+	}}
+	mock := newMockTracker("test")
+	mock.issues = []TrackerIssue{{
+		ID: "EXT-NEW", Identifier: "EXT-NEW", URL: "https://test.test/EXT-NEW",
+		Title: "new remote issue", UpdatedAt: time.Now().UTC(),
+	}}
+	mock.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			Title: ti.Title, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+		}}
+	}}
+	engine := NewEngine(mock, store, "sync")
+
+	result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if result.PullStats.Errors != 1 || result.Stats.Errors != 1 {
+		t.Errorf("PullStats.Errors = %d, Stats.Errors = %d, want 1 and 1",
+			result.PullStats.Errors, result.Stats.Errors)
+	}
+	if result.PullStats.Created != 0 {
+		t.Errorf("PullStats.Created = %d, want 0", result.PullStats.Created)
+	}
+	named := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "EXT-NEW") {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("warnings = %q, want one naming EXT-NEW", result.Warnings)
+	}
+}
+
+// TestEngineSyncCountsFailedPushUpdate pins the drop #8700 reported: a push
+// whose tracker refuses the update of a linked, locally edited issue (Jira's
+// 400 on a priority name its scheme lacks) counts the issue in Stats.Errors
+// and names it in a warning, so a caller reading Stats.Errors does not
+// report the sync as complete.
+func TestEngineSyncCountsFailedPushUpdate(t *testing.T) {
+	ctx := context.Background()
+	store := newPureTestStore(&types.Issue{
+		ID: "bd-edited", Title: "edited locally", Status: types.StatusOpen, IssueType: types.TypeTask, Priority: 2,
+		ExternalRef: strPtr("https://test.test/EXT-7"),
+		UpdatedAt:   time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC),
+	})
+	mock := newMockTracker("test")
+	mock.issues = []TrackerIssue{{
+		ID: "EXT-7", Identifier: "EXT-7", URL: "https://test.test/EXT-7",
+		Title: "remote", UpdatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}}
+	mock.updateErr = errors.New(`api returned 400: {"priority":"The priority selected is invalid."}`)
+	engine := NewEngine(mock, store, "sync")
+
+	result, err := engine.Sync(ctx, SyncOptions{Push: true})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if result.PushStats.Errors != 1 || result.Stats.Errors != 1 {
+		t.Errorf("PushStats.Errors = %d, Stats.Errors = %d, want 1 and 1",
+			result.PushStats.Errors, result.Stats.Errors)
+	}
+	if result.PushStats.Updated != 0 || result.PushStats.Skipped != 0 {
+		t.Errorf("PushStats.Updated = %d, Skipped = %d, want 0 and 0",
+			result.PushStats.Updated, result.PushStats.Skipped)
+	}
+	named := false
+	for _, w := range result.Warnings {
+		if strings.Contains(w, "bd-edited") && strings.Contains(w, "The priority selected is invalid") {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("warnings = %q, want one naming bd-edited and the refusal", result.Warnings)
 	}
 }

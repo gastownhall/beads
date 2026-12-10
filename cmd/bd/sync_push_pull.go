@@ -383,8 +383,7 @@ func runJiraPush(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return HandleError("sync failed: %v", err)
 	}
-	outputSyncResult(result, dryRun)
-	return nil
+	return finishJiraTargetedSync("push", result, dryRun)
 }
 
 func runJiraPull(cmd *cobra.Command, args []string) error {
@@ -430,8 +429,22 @@ func runJiraPull(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return HandleError("sync failed: %v", err)
 	}
+	return finishJiraTargetedSync("pull", result, dryRun)
+}
+
+// finishJiraTargetedSync prints the outcome of a `bd jira push`/`pull` run
+// whose engine returned no error and exits 1 when the run dropped any issue;
+// the engine's live Warning lines already name each failed issue.
+func finishJiraTargetedSync(op string, result *tracker.SyncResult, dryRun bool) error {
+	msg, failed := markJiraSyncFailure(op, result)
 	outputSyncResult(result, dryRun)
-	return nil
+	if !failed {
+		return nil
+	}
+	if jsonOutput {
+		return SilentExit()
+	}
+	return HandleError("%s", msg)
 }
 
 // --- Linear implementations ---

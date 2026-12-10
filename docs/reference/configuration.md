@@ -5,7 +5,7 @@ description: Complete reference for bd configuration across config.yaml and data
 
 Complete configuration reference for beads.
 
-Last reviewed: 2026-11-23
+Last reviewed: 2026-12-09
 
 Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `internal/configfile/`, and `internal/endpointtrust/`.
 
@@ -405,7 +405,7 @@ These are written to the Dolt database by `bd config set` and have no env var ov
 
 | Namespace | Purpose |
 |---|---|
-| `jira.*` | Jira integration (URL, project(s), status_map, type_map, custom_fields) |
+| `jira.*` | Jira integration (URL, project(s), status_map, type_map, priority_map, custom_fields) |
 | `linear.*` | Linear integration (team_id(s), priority_map, state_map, label_type_map, relation_map) |
 | `github.*` | GitHub integration (org, repo, label_map) |
 | `gitlab.*` | GitLab integration |
@@ -576,12 +576,19 @@ bd config set jira.type_map.bug "Bug"
 bd config set jira.type_map.feature "Story"
 bd config set jira.type_map.task "Task"
 
+# Map bd priorities (0-4) to the project's Jira priority names (push and pull)
+bd config set jira.priority_map.0 "P1 - Blocker"
+bd config set jira.priority_map.1 "P2 - Critical"
+bd config set jira.priority_map.2 "P3 - Medium"
+bd config set jira.priority_map.3 "P4 - Low"
+bd config set jira.priority_map.4 "P5 - Trivial"
+
 # Set Jira custom fields on pushed issues
 bd config set jira.custom_fields.customfield_10042 '{"value":"AI Platform"}'
 bd config set jira.custom_fields.Story.customfield_10042 '{"value":"AI Platform"}'
 ```
 
-`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. See [bd jira](/cli-reference/jira).
+`jira.custom_fields.<field>` applies to every issue pushed to Jira. `jira.custom_fields.<JiraType>.<field>` applies only when the mapped Jira issue type matches `<JiraType>`; per-type fields override global fields with the same field key. Values beginning with `{` or `[` are sent as JSON (useful for select-like fields); other values are sent as strings. `jira.priority_map.<0-4>` applies in both directions: push sends the name set for a bead's priority, and pull maps a Jira priority name back to the priority it is set for. A priority with no key pushes the default name (`Highest`, `High`, `Medium`, `Low`, `Lowest` for 0-4), and a pulled name that is neither set nor a default name becomes priority 2, which a later push sends back as priority 2's name. On a project whose priority scheme lacks the default names, set all five keys, each to a different name from that scheme. Names are not checked against the scheme; a name Jira rejects fails that issue's push. `jira.url`, `jira.project`/`jira.projects`, and `jira.api_token` fall back to the `JIRA_URL`, `JIRA_PROJECT`/`JIRA_PROJECTS`, and `JIRA_API_TOKEN` environment variables. `bd jira sync`, `bd jira push` and `bd jira pull` exit 1 — and under `--json` report `"success": false` — when any issue failed to sync. See [bd jira](/cli-reference/jira).
 
 ### Linear
 
