@@ -28,8 +28,8 @@ import (
 // `bd label remove`, `bd update --assignee`, `bd update --status blocked`,
 // `bd update --status open` and `bd close --force` — each naming one actor.
 // Then it reads GET /v0/beads/events as RAW JSON, the way an external journal
-// consumer does: this client's own journal decode drops every record's actor
-// (B14, internal/httpclient/journal.go journalRow).
+// consumer does, so the served property is held apart from this client's own
+// journal decode (TestServedJournalContract holds that half).
 //
 // Every record in each command's window must carry the request's actor. On
 // the subject (E_A) alone, the record that used to fail is its own derived
