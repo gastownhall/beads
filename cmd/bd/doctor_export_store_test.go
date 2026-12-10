@@ -87,11 +87,16 @@ func TestCollectExportCoverageReadsStoreAndFile(t *testing.T) {
 }
 
 // runDoctorExportCheckInProcess runs `bd doctor --check=export --json` with
-// args through runInUserGlobalHome. It restores the maintenance opt-out the
-// check sets, which a later test calling PersistentPostRunE directly would
-// otherwise inherit.
+// args through runInUserGlobalHome. It creates home first: with
+// DOLT_ROOT_PATH unset the embedded engine stats HOME and drops the
+// database when the home is missing (GH#8755). It restores the maintenance
+// opt-out the check sets, which a later test calling PersistentPostRunE
+// directly would otherwise inherit.
 func runDoctorExportCheckInProcess(t *testing.T, home, dir string, env map[string]string, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	original := commandSkipsPostRunMaintenance.Load()
 	t.Cleanup(func() { commandSkipsPostRunMaintenance.Store(original) })
 	return runInUserGlobalHome(t, home, dir, env, append([]string{"doctor", "--check=export", "--json"}, args...)...)
@@ -230,4 +235,29 @@ func TestDoctorExportCheckRefusesAWorkspaceWithNoDatabase(t *testing.T) {
 		wantRefused(t, exit, stdout, stderr)
 		assertFixtureWorkspaceUntouched(t, filepath.Join(workspace, ".beads"))
 	})
+}
+
+// TestDoctorExportCheckSelectedWorkspaceWithoutDoltRootPath reproduces
+// GH#8755: the "BEADS_DIR is not named .beads" subtest of
+// TestDoctorExportCheckTargetsTheSelectedWorkspace run as the macOS `Main`
+// lane runs it, with plain `go test` and no DOLT_ROOT_PATH. The Bazel test
+// wrapper exports DOLT_ROOT_PATH, so dolt never looks at HOME; without it
+// dolt resolves its root from HOME, which the subtest never creates.
+func TestDoctorExportCheckSelectedWorkspaceWithoutDoltRootPath(t *testing.T) {
+	root := exportCheckScratch(t)
+	selected := filepath.Join(root, "selected-store")
+	newFixtureWorkspace(t, selected)
+	seedExportCheckDatabase(t, selected)
+	exit, stdout, stderr := runDoctorExportCheckInProcess(t, filepath.Join(root, "home"), root,
+		map[string]string{"BEADS_DIR": selected, "DOLT_ROOT_PATH": ""})
+	if exit != 0 {
+		t.Fatalf("exit %d, want 0\nstdout:\n%s\nstderr:\n%s", exit, stdout, stderr)
+	}
+	var result exportCoverageResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("stdout is not the check's JSON: %v\n%s", err, stdout)
+	}
+	if want := filepath.Join(selected, "issues.jsonl"); result.Check != "export" || result.Path != want {
+		t.Fatalf("result = %+v, want the export check of %s", result, want)
+	}
 }
