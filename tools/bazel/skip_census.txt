@@ -27,30 +27,30 @@
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-purge-dry-run other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/gc-reclaim other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart1/list-filter-exclude-type-no-parent other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart1/mc-gate-check-timer-resolves other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart1/mc-gate-add-waiter other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart1/mc-mol-squash-root other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/gc-blocked-flags-raw other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/gc-heartbeat other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/gc-polecat-closed-after other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/list-filter-updated-after other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-gate-add-waiter other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-list-title other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-promote other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-search other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart2/mc-update-await-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-blocked-parent other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-delete-cascade other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/gc-heartbeat-non-holder other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-gate-create-timer other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-list-id other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-mol-burn other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart3/mc-update-await-id other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart3/wf-session-cleanup other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-blocked other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-close-claim-next WAITING ON donnabox fixes-b B10
+//backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-close-claim-next other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-heartbeat-closed other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-list-on-boot other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-polecat-title-contains other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/gc-update-claim-wisp other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/list-filter-priority-range other
-//backend/http/corpus:corpus_served_test TestServedCorpusPart4/mc-gate-create-timer other
+//backend/http/corpus:corpus_served_test TestServedCorpusPart4/mc-gate-check-timer-resolves other
 //backend/http/corpus:corpus_served_test TestServedCorpusPart4/mc-update-meta-status-closed other
 //cmd/bd/doctor/fix:fix_dolt_test TestGitHooksWithExistingHooks_E2E other
 //cmd/bd/doctor/fix:fix_dolt_test TestGitHooks_E2E other
@@ -91,13 +91,6 @@
 //cmd/bd:bd_proxied_test * env-gate BEADS_TEST_PROXIED_LOCAL
 //cmd/bd:bd_proxied_test TestProxiedServerReadyWisp/mol_on_wisp_molecule_currently_errors other
 //cmd/bd:bd_proxied_test TestServerModeReadRefusesASchemaItsReadsCannotQuery other
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserAllIdempotentBatchLandsNothing KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserClaimNextHydratesWhenSomethingClosed KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserClaimNextIsNilWhenNothingClosed KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserClaimNextIsNilWhenTheFrontIsEmpty KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserClaimNextSeesAnUnblockingFromItsOwnBatch KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserDoesNotMutateTheCallerRequest KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_provider_test TestServedBatchCloserWispItemClosesAndEarnsTheClaim KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
 //internal/httpclient:httpclient_served_provider_test TestServedDeleterGuardsADurableNamedWithAWispDependent KNOWN DIVERGENCE L-delete-dependents
 //internal/httpclient:httpclient_served_provider_test TestServedDeleterGuardsAWispNamedWithADurableDependent KNOWN DIVERGENCE L-delete-dependents
 //internal/httpclient:httpclient_served_provider_test TestServedDeleterRefusesAnAbsentID KNOWN DIVERGENCE L-delete-notfound
@@ -124,13 +117,6 @@
 //internal/httpclient:httpclient_served_test TestExpectedRevisionContract/RefusalReportsTheRefusingVersionsChangeAttribution nil-hook CompareAndSetVersion
 //internal/httpclient:httpclient_served_test TestServedBatchApplyRefusesAMetadataRefNoItemDeclares KNOWN DIVERGENCE L-apply-ref
 //internal/httpclient:httpclient_served_test TestServedBatchApplySplicesTheMetadataOfATemplateItCreates KNOWN DIVERGENCE W-CreateItem.Issue
-//internal/httpclient:httpclient_served_test TestServedBatchCloserAllIdempotentBatchLandsNothing KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserClaimNextHydratesWhenSomethingClosed KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserClaimNextIsNilWhenNothingClosed KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserClaimNextIsNilWhenTheFrontIsEmpty KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserClaimNextSeesAnUnblockingFromItsOwnBatch KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserDoesNotMutateTheCallerRequest KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
-//internal/httpclient:httpclient_served_test TestServedBatchCloserWispItemClosesAndEarnsTheClaim KNOWN DIVERGENCE W-CloseBatchRequest.ClaimNext
 //internal/httpclient:httpclient_served_test TestServedBatchCreatorAcceptsAForeignEdgeTarget KNOWN DIVERGENCE W-BatchCreateItem.Issue
 //internal/httpclient:httpclient_served_test TestServedBatchCreatorDoesNotMutateTheCallerRequest KNOWN DIVERGENCE W-CreateBatchRequest.Provenance
 //internal/httpclient:httpclient_served_test TestServedBatchCreatorEchoesSubSecondTimestamps KNOWN DIVERGENCE W-BatchCreateItem.Issue
@@ -170,6 +156,7 @@
 //internal/httpclient:httpclient_served_test TestServedJournalContract/ArrivalOrdersABatchByItem nil-hook JournalArrivalHooks.CreateWispBatch
 //internal/httpclient:httpclient_served_test TestServedJournalContract/ArrivalReimportKeepsTheStamp nil-hook JournalArrivalHooks.Import
 //internal/httpclient:httpclient_served_test TestServedJournalContract/ArrivalRenameKeepsTheStamp nil-hook JournalArrivalHooks.Rename
+//internal/httpclient:httpclient_served_test TestServedJournalContract/DerivedRecordsCarryTheCausingActor WAITING ON donnabox fixes-b B14
 //internal/httpclient:httpclient_served_test TestServedJournalContract/EveryMutationKindRecordsItsActor WAITING ON donnabox fixes-b B14
 //internal/httpclient:httpclient_served_test TestServedLifecycleCreateEchoesSubSecondTimestamps KNOWN DIVERGENCE W-CreateRequest.Issue
 //internal/httpclient:httpclient_served_test TestServedLifecycleCreateRefusesAForeignIDPrefix KNOWN DIVERGENCE L-create-prefix
@@ -219,9 +206,6 @@
 //internal/storage/dolt:dolt_server_full_test TestJoinIterPanic_Spike/multi_column_filter_with_type_subquery other
 //internal/storage/dolt:dolt_server_full_test TestProductionPortReasons_BlindWithoutBeadsDir other
 //internal/storage/dolt:dolt_server_full_test TestPullAutoResolveSkipsNonMetadataConflicts other
-//internal/storage/dolt:dolt_server_full_test TestPullWithAutoResolve_BranchTrackingFallback other
-//internal/storage/dolt:dolt_server_full_test TestPullWithAutoResolve_BranchTrackingFallbackSuccess other
-//internal/storage/dolt:dolt_server_full_test TestPullWithAutoResolve_BranchTrackingSuccess other
 //internal/storage/dolt:dolt_server_full_test TestRetentionContract/ADestructiveOperationEnumeratesAffectedAddressesFirst nil-hook Remove
 //internal/storage/dolt:dolt_server_full_test TestRetentionContract/AHoldPreventsRemovalAndReportsInRetainedBounds nil-hook Hold
 //internal/storage/dolt:dolt_server_full_test TestRetentionContract/AStoreThatRemovesStateStillAnswersGoneDurably nil-hook Remove
