@@ -32,6 +32,7 @@ var (
 	ErrNotInitialized    = issueops.ErrNotInitialized
 	ErrPrefixMismatch    = issueops.ErrPrefixMismatch
 	ErrCloseBlocked      = issueops.ErrCloseBlocked
+	ErrClaimBlocked      = issueops.ErrClaimBlocked
 	ErrCloseOpenChildren = issueops.ErrCloseOpenChildren
 	ErrAlreadyExists     = issueops.ErrAlreadyExists
 	// ErrIdempotencyExpired matches a create refused because a retaining
@@ -418,6 +419,16 @@ type Storage interface {
 	MoleculeStepper() (issueops.MoleculeStepper, error)
 
 	// Issue CRUD
+
+	// CreateIssue and CreateIssues write back to the caller's structs the IDs
+	// they fill: a minted issue.ID for an empty one and a fresh comment's ID.
+	// CreateIssues also backfills each dependency's empty IssueID from its
+	// owning issue; CreateIssue does not persist Dependencies. On success the
+	// fields hold the created rows' IDs. When the create fails and its
+	// transaction rolled back, every one of those fields the caller left
+	// empty is empty again, so retrying the same struct mints afresh; an
+	// error wrapping ErrCommitIndeterminate keeps them, since the rows may
+	// exist. Caller-supplied IDs are never changed.
 	CreateIssue(ctx context.Context, issue *types.Issue, actor string) error
 	CreateIssues(ctx context.Context, issues []*types.Issue, actor string) error
 	GetIssue(ctx context.Context, id string) (*types.Issue, error)
@@ -883,11 +894,13 @@ type BlockedRecomputer interface {
 	RecomputeAllBlocked(ctx context.Context) (int, error)
 }
 
-// StateHasher returns a hash covering committed history plus the working set.
-// Unlike GetCurrentCommit (HEAD only), the hash moves on uncommitted writes.
-// Change detection against a SQL server must use this when available: server
-// mode runs with dolt auto-commit off, so writes sit in the working set and
-// HEAD does not advance.
+// StateHasher returns a hash of the working root (DOLT_HASHOF_DB()). Unlike
+// GetCurrentCommit (HEAD only), the hash moves on uncommitted writes, and it
+// stays put across reads and across a commit that leaves the working data as
+// it was. Change detection must use this when available: server mode runs
+// with dolt auto-commit off, and embedded batch or off auto-commit leaves
+// writes in the working set too, so HEAD does not advance. The server store
+// falls back to HEAD on servers that predate DOLT_HASHOF_DB.
 // Callers should type-assert to this interface and fall back to
 // GetCurrentCommit when the store does not implement it.
 type StateHasher interface {
@@ -1161,19 +1174,16 @@ type RemoteBackendStore interface {
 }
 
 // CallerAttributionLimitedStore is implemented by a DoltStorage whose write
-// transport cannot carry two caller-authored attribution members:
+// transport cannot carry a caller-authored history entry's Provenance label
+// (UpdateRequest.Provenance, ReopenRequest.Provenance), because the serving
+// process labels the entries it writes itself.
 //
-//   - a history entry's Provenance label (UpdateRequest.Provenance,
-//     ReopenRequest.Provenance), because the serving process labels the
-//     entries it writes itself;
-//   - a patch's ClosedBySession, which only the close operation carries.
-//
-// Its role implementations refuse those members rather than drop them, since a
-// library caller may mean them. A front door that knows its own value is
-// derivable or advisory — `bd reopen`'s fixed "bd: reopen <id>" label, the
-// ambient CLAUDE_SESSION_ID on `bd update -s closed` — omits it for such a
-// store instead of failing the write; cmd/bd/remote_backend.go records
-// which members it omits and why.
+// Its role implementations refuse that member rather than drop it, since a
+// library caller may mean it. A front door that knows its own value is
+// derivable — `bd reopen`'s fixed "bd: reopen <id>" label — omits it for such
+// a store instead of failing the write; cmd/bd/remote_backend.go records
+// which members it omits and why. A patch's ClosedBySession is no longer
+// part of this: it is negotiated per server (ClosedBySessionPatchProber).
 type CallerAttributionLimitedStore interface {
 	CallerAttributionLimited() bool
 }
@@ -1237,6 +1247,21 @@ type MoleculeAutoCloseProber interface {
 	ServesMoleculeAutoClose(ctx context.Context) (bool, error)
 }
 
+// BlockedColumnProber is implemented by a DoltStorage whose blocked flag comes
+// from a server: httpclient.Store, whose server advertises
+// dependencies.blocking.isBlockedColumn when it can answer the stored
+// is_blocked column (issueops.BlockingRequest.IsBlockedColumn) rather than the
+// external-dependency policy's flag. Every local backend answers the column
+// directly and does not implement this.
+//
+// It matters only against a server that applies the policy itself
+// (ExternalDependencyPolicyProber): there the plain flag is the policy's, and
+// a caller that wants the column asks for it, which a server answering false
+// cannot serve.
+type BlockedColumnProber interface {
+	ServesBlockedColumn(ctx context.Context) (bool, error)
+}
+
 // ServesMoleculeAutoClose reports whether closes through s may set
 // issueops.CloseRequest.AutoCloseMolecule (MoleculeAutoCloseProber, looked up
 // through every decorator). A store that does not implement the prober runs
@@ -1277,6 +1302,59 @@ func ServesMoleculeAdvance(ctx context.Context, s DoltStorage) (bool, error) {
 		return true, nil
 	}
 	return prober.ServesMoleculeAdvance(ctx)
+}
+
+// LabelPrefixPatchProber is implemented by a DoltStorage whose updates may not
+// accept issueops.LabelPatch.RemovePrefixes — today exactly httpclient.Store,
+// whose server advertises it with issues.update.labelPrefixes. Every local
+// backend evaluates the prefix removal in the update's own transaction and
+// does not implement this.
+type LabelPrefixPatchProber interface {
+	ServesLabelPrefixPatch(ctx context.Context) (bool, error)
+}
+
+// ServesLabelPrefixPatch reports whether updates through s may carry
+// issueops.LabelPatch.RemovePrefixes (LabelPrefixPatchProber, looked up
+// through every decorator). A store that does not implement the prober
+// evaluates it itself and is answered true. A probe that fails returns its
+// error.
+//
+// `bd set-state` asks BEFORE it writes its state-change event: the label patch
+// is a second write after the event commits, so a refusal learned only then
+// would leave an event behind for a change that never happened. That is also
+// why a failed probe is not answered true.
+func ServesLabelPrefixPatch(ctx context.Context, s DoltStorage) (bool, error) {
+	prober, ok := UnwrapStore(s).(LabelPrefixPatchProber)
+	if !ok {
+		return true, nil
+	}
+	return prober.ServesLabelPrefixPatch(ctx)
+}
+
+// ClosedBySessionPatchProber is implemented by a DoltStorage whose updates
+// may not accept issueops.IssuePatch.ClosedBySession — today exactly
+// httpclient.Store, whose server advertises it with
+// issues.update.closedBySession. Every local backend writes the column in
+// the update's own transaction and does not implement this.
+type ClosedBySessionPatchProber interface {
+	ServesClosedBySessionPatch(ctx context.Context) (bool, error)
+}
+
+// ServesClosedBySessionPatch reports whether updates through s may carry
+// issueops.IssuePatch.ClosedBySession (ClosedBySessionPatchProber, looked up
+// through every decorator). A store that does not implement the prober
+// writes it itself and is answered true. A probe that fails returns its
+// error.
+//
+// `bd update --status closed` asks before it builds the patch: told false,
+// it omits the session (attribution only) and says so on stderr rather than
+// sending a member an older server answers with a 400.
+func ServesClosedBySessionPatch(ctx context.Context, s DoltStorage) (bool, error) {
+	prober, ok := UnwrapStore(s).(ClosedBySessionPatchProber)
+	if !ok {
+		return true, nil
+	}
+	return prober.ServesClosedBySessionPatch(ctx)
 }
 
 // ExcludeIDsUnsupportedStore is implemented by a DoltStorage whose ready-work
