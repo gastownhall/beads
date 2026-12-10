@@ -553,3 +553,25 @@ func TestCreateProxiedSingleRefusesMissingDepTarget(t *testing.T) {
 		}
 	})
 }
+
+// TestCreateProxiedSingleResolvesBareHashDepTarget pins that the proxied route
+// hands the role a full id for a bare-hash --deps target, as the direct route
+// does (GH#5005), and that the read unit of work it resolves in is closed
+// before the create opens its own. Unresolved, the role files the bare hash
+// (no prefix) as an external edge.
+func TestCreateProxiedSingleResolvesBareHashDepTarget(t *testing.T) {
+	p, stderr, err := runProxiedCreateWithDeps(t, []string{"mf-abc123"}, "related:abc123")
+	if err != nil {
+		t.Fatalf("create --deps related:abc123: %v\nstderr: %s", err, stderr)
+	}
+	if len(p.creates) != 1 {
+		t.Fatalf("Create called %d times, want 1", len(p.creates))
+	}
+	deps := p.creates[0].Dependencies
+	if len(deps) != 1 || deps[0].TargetID != "mf-abc123" || deps[0].Type != types.DepRelated {
+		t.Errorf("Create got dependencies %+v, want one related edge to mf-abc123", deps)
+	}
+	if got := strings.Join(p.events, ","); got != "open,close,create" {
+		t.Errorf("events = %q, want open,close,create: resolution's unit of work closes before the write", got)
+	}
+}

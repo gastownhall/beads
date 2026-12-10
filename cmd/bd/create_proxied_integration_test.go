@@ -386,6 +386,48 @@ A new feature
 			}
 		}
 	})
+
+	// A bare hash names the workspace's own issue: the edge is stored against
+	// the full id, never as an external edge to the bare token (GH#5005 on
+	// this route), and a discovered-from parent named that way still passes on
+	// its source repo.
+	t.Run("deps_bare_hash_resolves", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		parent := bdProxiedCreate(t, bd, p.dir, "Parent")
+		hash := strings.TrimPrefix(parent.ID, "mf-")
+		if hash == parent.ID {
+			t.Fatalf("parent id %q does not carry the mf- prefix", parent.ID)
+		}
+		db := openProxiedDB(t, p)
+		if _, err := db.ExecContext(context.Background(),
+			"UPDATE issues SET source_repo = ? WHERE id = ?", "/path/to/repo", parent.ID); err != nil {
+			t.Fatalf("set parent source_repo: %v", err)
+		}
+
+		related := bdProxiedCreate(t, bd, p.dir, "Related by hash", "--deps", "related:"+hash)
+		assertProxiedDepExistsWithType(t, db, related.ID, parent.ID, "related")
+		discovered := bdProxiedCreate(t, bd, p.dir, "Discovered by hash", "--deps", "discovered-from:"+hash)
+		assertProxiedDepExistsWithType(t, db, discovered.ID, parent.ID, "discovered-from")
+
+		var bare int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM dependencies WHERE COALESCE(depends_on_issue_id, depends_on_wisp_id, depends_on_external) = ?",
+			hash).Scan(&bare); err != nil {
+			t.Fatalf("count bare-hash edges: %v", err)
+		}
+		if bare != 0 {
+			t.Errorf("%d dependency rows store the bare hash %q, want 0", bare, hash)
+		}
+		var sourceRepo string
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COALESCE(source_repo, '') FROM issues WHERE id = ?", discovered.ID).Scan(&sourceRepo); err != nil {
+			t.Fatalf("query source_repo: %v", err)
+		}
+		if sourceRepo != "/path/to/repo" {
+			t.Errorf("discovered-from:<hash> source_repo = %q, want the parent's /path/to/repo", sourceRepo)
+		}
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split
