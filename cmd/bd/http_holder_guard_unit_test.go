@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,24 +12,14 @@ import (
 )
 
 // holderGuardRemoteStore is a network client of a remote bd serve, as far as
-// storeIsRemoteBackend can tell.
+// storeIsRemoteBackend can tell. Which serve is behind it does not matter to
+// the pre-read: a serve old enough to lack the in-close guard (older than
+// v1.4.0) keeps no holder rule on this route — the accepted, CHANGELOG'd
+// trade-off of leaving the identity question to the server that resolves the
+// actor.
 type holderGuardRemoteStore struct{ storage.DoltStorage }
 
 func (holderGuardRemoteStore) IsRemoteBackendStore() bool { return true }
-
-// A guarded serve advertises issues.close.autoCloseMolecule (#7513, after #7425).
-func (holderGuardRemoteStore) ServesMoleculeAutoClose(context.Context) (bool, error) {
-	return true, nil
-}
-
-// holderGuardOldRemoteStore is a remote serve that predates the in-close guard
-// (bd serve <= 1.3.x, bd-enterprise 5464806e): it advertises no such token.
-type holderGuardOldRemoteStore struct{ storage.DoltStorage }
-
-func (holderGuardOldRemoteStore) IsRemoteBackendStore() bool { return true }
-func (holderGuardOldRemoteStore) ServesMoleculeAutoClose(context.Context) (bool, error) {
-	return false, nil
-}
 
 func TestCloseDirectGuardLeavesTheAssigneeToTheServer(t *testing.T) {
 	actorMu.Lock()
@@ -50,10 +39,6 @@ func TestCloseDirectGuardLeavesTheAssigneeToTheServer(t *testing.T) {
 	}
 	if err := closeDirectGuard("bd-1", held, holderGuardRemoteStore{}, false); err != nil {
 		t.Errorf("remote store: closeDirectGuard = %v, want nil (the server decides)", err)
-	}
-
-	if err := closeDirectGuard("bd-1", held, holderGuardOldRemoteStore{}, false); !errors.As(err, &notAssignee) {
-		t.Errorf("unguarded remote serve: closeDirectGuard = %v, want *CloseNotAssigneeError (kept local)", err)
 	}
 
 	// Template and pin are not identity questions: still refused locally.

@@ -399,6 +399,8 @@ For most developers no configuration is needed — issue authorship matches comm
 export BEADS_ACTOR="my-github-handle"
 ```
 
+On an `http` workspace (`bd connect`), the server decides which actor a write belongs to: a hosted gateway overwrites each write's actor with the caller's verified subject, so a claim's assignee is that subject, not the local actor resolved above. The holder checks of `bd close`, `bd update --assignee` and `bd assign` therefore run on the server, and its refusals name the holder; the template and pin checks of `bd close` still run locally. A served close refusal does not echo the local actor, because the server did not compare it.
+
 ## Project-Level Settings (Database)
 
 These are written to the Dolt database by `bd config set` and have no env var override, with one exception: `versioned-history.enabled` also honors `BD_VERSIONED_HISTORY_ENABLED` (see [Versioned Issue History](#versioned-issue-history)). Common namespaces:

@@ -57,11 +57,38 @@ func enforceCloseGuardsInTx(ctx context.Context, tx DBTX, id, targetColumn, acto
 // close is about to write, inside the close transaction, which is the
 // authority; `bd close` also applies it to its resolved pre-image ahead of its
 // own gate-satisfaction check, so a refusal that trips both reads the guard's
-// sentence, as it always has.
+// sentence, as it always has — except on a remote backend, where `bd close`
+// runs only the non-holder half (CheckClosableExceptHolder), because the
+// actor the server resolves for the request there is not the local actor the
+// assignee clause would compare against.
 //
 // The caller decides whether to guard at all: an already-closed target is an
 // idempotent re-close with no state change to guard (ga-ktn9pe.4.8).
 func CheckClosable(id string, issue *types.Issue, actor string, force bool) error {
+	if issue == nil {
+		return nil
+	}
+	if err := CheckClosableExceptHolder(id, issue, force); err != nil || force {
+		// force bypasses the pin and the assignee fence and nothing else
+		// (the template refusal is unconditional, inside ExceptHolder).
+		return err
+	}
+	if issue.Assignee != "" && !actorMatches(issue.Assignee, actor) {
+		return &publicops.CloseNotAssigneeError{IssueID: id, Assignee: issue.Assignee, Actor: actor}
+	}
+	return nil
+}
+
+// CheckClosableExceptHolder is CheckClosable without its identity clause:
+// template read-only (*TemplateReadOnlyError, no bypass), then — unless force —
+// the pin (*PinnedError, either spelling). It is the half of the guards `bd
+// close` keeps as its pre-read on a store that is a network client of a
+// remote bd serve: there the server decides who the actor of a write is (a
+// hosted gateway stamps the caller's verified subject, the same subject a
+// claim stamped as the assignee), so the assignee clause's local comparison
+// would refuse the holder's own close. The server applies that clause itself,
+// inside the close transaction, against the actor it resolved.
+func CheckClosableExceptHolder(id string, issue *types.Issue, force bool) error {
 	if issue == nil {
 		return nil
 	}
@@ -75,9 +102,6 @@ func CheckClosable(id string, issue *types.Issue, actor string, force bool) erro
 	// status, Gas City by the column. See validation.NotPinned.
 	if issue.Pinned || issue.Status == types.StatusPinned {
 		return &publicops.PinnedError{IssueID: id}
-	}
-	if issue.Assignee != "" && !actorMatches(issue.Assignee, actor) {
-		return &publicops.CloseNotAssigneeError{IssueID: id, Assignee: issue.Assignee, Actor: actor}
 	}
 	return nil
 }

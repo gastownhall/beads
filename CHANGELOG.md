@@ -1685,14 +1685,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`sp_...`), while bd's own actor is `BEADS_ACTOR`, git's user, `$USER` or
   `unknown`. `bd close`, `bd update --assignee` and `bd assign` compared the
   two before asking the server and refused the holder, e.g. `cannot close X:
-  assignee is "sp_...", actor is "unknown"`. On a remote backend `bd update
-  --assignee` and `bd assign` now leave the reassign fence to the server and
-  print its refusal naming the holder. `bd close` leaves the assignee check to
-  a server that enforces it inside the close (one advertising
-  `issues.close.autoCloseMolecule`); against an older `bd serve` (1.3.x and
-  earlier) the local check stays. A served close refusal names the holder and
-  no longer names the local actor, which is not the actor the server
-  compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
+  assignee is "sp_...", actor is "unknown"`. On a remote backend those holder
+  checks are now the server's, and its refusals print the same sentences
+  naming the holder; the template and pin checks of `bd close` still run
+  locally. A `bd serve` older than v1.4.0 has no in-transaction close guard:
+  through `bd connect`, such a server now accepts a non-holder's close —
+  upgrade the server to keep that guard. A served close refusal names the
+  holder and no longer names the local actor, which is not the actor the
+  server compared. Embedded, SQL-server and proxied-server workspaces are
+  unchanged.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"

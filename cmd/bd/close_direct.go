@@ -105,39 +105,16 @@ func closeDirectCheckOne(id string, issue *types.Issue, st storage.DoltStorage, 
 // assignee), which this process cannot know: comparing the holder with the
 // local actor instead (BEADS_ACTOR, git, $USER, "unknown") refused the
 // holder's own close. The server's refusal names the holder and prints it
-// (closeServedNotAssigneeRefusal). Only a serve that enforces the guard
-// inside the close gets this (closeAssigneeGuardIsServers); an older one keeps
-// the local check. Template and pin are not identity questions and are still
-// answered here.
+// (closeServedNotAssigneeRefusal). A serve old enough to lack the in-close
+// guard (older than v1.4.0) keeps no holder rule on this route either; that
+// trade-off is accepted and documented in the CHANGELOG. Template and pin are
+// not identity questions and are still answered here.
 func closeDirectGuard(id string, issue *types.Issue, st storage.DoltStorage, force bool) error {
-	err := storeissueops.CheckClosable(id, issue, currentActor(), force)
-	var notAssignee *issueops.CloseNotAssigneeError
-	if errors.As(err, &notAssignee) && closeAssigneeGuardIsServers(st) {
-		return nil
+	if storeIsRemoteBackend(st) {
+		// The server resolves the actor; the holder check is its.
+		return storeissueops.CheckClosableExceptHolder(id, issue, force)
 	}
-	return err
-}
-
-// closeAssigneeGuardIsServers reports whether the close assignee guard on st is
-// the server's alone: st is a network client of a remote bd serve AND that
-// serve enforces the guard inside the close (#7425). No capability names the
-// guard, so this reads issues.close.autoCloseMolecule (#7513), which every
-// guarded serve advertises and no unguarded one does (bd serve <= 1.3.x,
-// bd-enterprise 5464806e); the gateway relays it. Fails closed.
-func closeAssigneeGuardIsServers(st storage.DoltStorage) bool {
-	if !storeIsRemoteBackend(st) {
-		return false
-	}
-	prober, ok := storage.UnwrapStore(st).(storage.MoleculeAutoCloseProber)
-	if !ok {
-		return false
-	}
-	ctx := rootCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	served, err := prober.ServesMoleculeAutoClose(ctx)
-	return err == nil && served
+	return storeissueops.CheckClosable(id, issue, currentActor(), force)
 }
 
 // closeServedNotAssigneeRefusal prints a served not_assignee refusal without
