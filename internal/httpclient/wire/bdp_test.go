@@ -554,6 +554,34 @@ func TestBDPPrimitivesCarryNoBdHeaders(t *testing.T) {
 	}
 }
 
+// TestBDPCoreCapabilitiesReadsShowAsGet: Core renamed get to show
+// (gastownhall/bdp#806). A service that advertises only core.show offers
+// get, with show's members; when it advertises both, show's members win.
+func TestBDPCoreCapabilitiesReadsShowAsGet(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantGet string
+	}{
+		{"show only", `{"show":{"selector":true},"list":{}}`, `{"selector":true}`},
+		{"get only", `{"get":{"selector":false}}`, `{"selector":false}`},
+		{"both", `{"get":{"selector":false},"show":{"selector":true}}`, `{"selector":true}`},
+		{"neither", `{"list":{}}`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["get"]); got != tc.wantGet {
+				t.Errorf("core[get] = %q, want %q", got, tc.wantGet)
+			}
+		})
+	}
+}
+
 func TestBDPProtocolOption(t *testing.T) {
 	base, _ := url.Parse("http://127.0.0.1:1")
 	if _, err := New(base, nil, Options{Protocol: "grpc"}); err == nil {

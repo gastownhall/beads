@@ -387,5 +387,13 @@ func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessa
 	if err := json.Unmarshal(res.body, &caps); err != nil {
 		return nil, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
 	}
+	// Core renamed the primitive get to show (gastownhall/bdp#806): a
+	// service on the new text advertises core.show, one on the old text
+	// core.get, with the same members. The rest of bd asks for "get", so
+	// bd files show's entry under get. show is the normative name, so when
+	// a service advertises both, show's members are the ones bd reads.
+	if show, ok := caps.Body.Core["show"]; ok {
+		caps.Body.Core["get"] = show
+	}
 	return caps.Body.Core, nil
 }
