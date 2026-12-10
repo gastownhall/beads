@@ -704,6 +704,57 @@ func reportWispProtectedLabelSkips(n int) {
 	fmt.Println(line)
 }
 
+// wispClosedSkips counts what closed mode held back, by reason.
+type wispClosedSkips struct {
+	pinned         int
+	infra          int
+	protectedLabel int
+}
+
+// filterClosedWispCandidates is closed mode's one hold-back, shared by the
+// direct (runWispPurgeClosed) and proxied-server
+// (runWispPurgeClosedProxiedServer) routes: it drops pinned rows, rows of a
+// configured infra type and rows carrying a label labels.protected names, in
+// that order, so a pinned row that is also labeled counts as pinned.
+func filterClosedWispCandidates(ctx context.Context, issues []*types.Issue, isInfra func(context.Context, types.IssueType) bool, protected workapi.ProtectedLabels) ([]*types.Issue, wispClosedSkips) {
+	var skips wispClosedSkips
+	kept := make([]*types.Issue, 0, len(issues))
+	for _, issue := range issues {
+		switch {
+		case issue.Pinned:
+			skips.pinned++
+		case isInfra(ctx, issue.IssueType):
+			skips.infra++
+		case protected.Holds(issue):
+			skips.protectedLabel++
+		default:
+			kept = append(kept, issue)
+		}
+	}
+	return kept, skips
+}
+
+// report prints the hold-back lines: pinned and infra in text mode only, as
+// before; the protected-label line by reportWispProtectedLabelSkips.
+func (s wispClosedSkips) report() {
+	if s.pinned > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", s.pinned)
+	}
+	if s.infra > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", s.infra)
+	}
+	reportWispProtectedLabelSkips(s.protectedLabel)
+}
+
+// withProtectedLabelSkipped adds protected_label_skipped to a closed-mode
+// JSON answer when n > 0, so an unset setting leaves the shape unchanged.
+func withProtectedLabelSkipped(answer map[string]interface{}, n int) map[string]interface{} {
+	if n > 0 {
+		answer["protected_label_skipped"] = n
+	}
+	return answer
+}
+
 // protectedWispStatuses returns the statuses whose category means a wisp is
 // live work rather than abandoned, so age-based GC must never reclaim it.
 //
@@ -1027,38 +1078,22 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 		Limit:        wispPurgeScanLimit,
 	}
 
+	protected, err := readWispGCProtectedLabels(ctx, store)
+	if err != nil {
+		return HandleError("%v", err)
+	}
 	closedIssues, err := store.SearchIssues(ctx, "", filter)
 	if err != nil {
 		return HandleError("listing closed wisps: %v", err)
 	}
 	scanCapped := len(closedIssues) >= wispPurgeScanLimit
 
-	// Filter out pinned and infra issues (protected from cleanup)
-	pinnedCount := 0
-	infraCount := 0
-	filtered := make([]*types.Issue, 0, len(closedIssues))
-	for _, issue := range closedIssues {
-		if issue.Pinned {
-			pinnedCount++
-			continue
-		}
-		if store.IsInfraTypeCtx(ctx, issue.IssueType) {
-			infraCount++
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	closedIssues = filtered
-
-	if pinnedCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", pinnedCount)
-	}
-	if infraCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
-	}
+	// Hold back pinned, infra and protected-label rows (protected from cleanup).
+	closedIssues, skips := filterClosedWispCandidates(ctx, closedIssues, store.IsInfraTypeCtx, protected)
+	skips.report()
 
 	if len(closedIssues) == 0 {
-		return renderNoClosedWisps(force && !dryRun && scanCapped)
+		return renderNoClosedWisps(force && !dryRun && scanCapped, skips.protectedLabel)
 	}
 
 	ids := make([]string, len(closedIssues))
@@ -1068,10 +1103,10 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 
 	if !force && !dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			return outputJSON(withProtectedLabelSkipped(map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}, skips.protectedLabel))
 		}
 		fmt.Printf("Found %d closed wisp(s) to delete\n", len(ids))
 		fmt.Printf("\nUse --force to proceed, or --dry-run for detailed preview.\n")
@@ -1106,7 +1141,7 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	if err != nil {
 		return HandleError("%v", err)
 	}
-	if err := renderWispPurgeOutcome(outcome, scanCapped, true); err != nil {
+	if err := renderWispPurgeOutcome(outcome, scanCapped, true, skips.protectedLabel); err != nil {
 		return err
 	}
 	if !jsonOutput {
@@ -1128,12 +1163,12 @@ var wispPurgeCappedHint = fmt.Sprintf("candidate scan reached the %d-wisp limit;
 // renderNoClosedWisps prints the empty-selection answer. capped is set only
 // for a forced run whose full scan held nothing deletable (every row pinned or
 // infra), which is not the same as nothing being left.
-func renderNoClosedWisps(capped bool) error {
+func renderNoClosedWisps(capped bool, labelHeld int) error {
 	if jsonOutput {
-		answer := map[string]interface{}{
+		answer := withProtectedLabelSkipped(map[string]interface{}{
 			"deleted_count": 0,
 			"message":       "No closed wisps to delete",
-		}
+		}, labelHeld)
 		if capped {
 			answer["candidates_capped"] = true
 			answer["hint"] = wispPurgeCappedHint
@@ -1300,9 +1335,9 @@ func purgeClosedWispsDirect(ctx context.Context, ids []string) (wispPurgeOutcome
 // already-reported exit: under --json all of it is one stdout object
 // (remaining_count, error and hint beside the success keys), so a caller that
 // reads one JSON value still gets the progress.
-func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool) error {
+func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool, labelHeld int) error {
 	if jsonOutput {
-		answer := map[string]interface{}{
+		answer := withProtectedLabelSkipped(map[string]interface{}{
 			"deleted":              out.confirmed,
 			"deleted_count":        out.deleted,
 			"dependencies_removed": out.dependencies,
@@ -1311,7 +1346,7 @@ func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs boo
 			"references_updated":   out.referencesUpdated,
 			"orphaned_issues":      out.orphaned,
 			"candidates_capped":    scanCapped,
-		}
+		}, labelHeld)
 		if withDeletedIDs {
 			answer["deleted_ids"] = out.deletedIDs
 		}

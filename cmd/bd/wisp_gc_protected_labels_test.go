@@ -533,3 +533,81 @@ func TestUOWMolReaderGetIssuesByIDsFailsOnALabelReadError(t *testing.T) {
 		t.Errorf("deleted %v, want only the parent %s", got, parent.ID)
 	}
 }
+
+// TestWispClosedFilterHoldsBackProtectedLabels is closed mode's shared
+// hold-back: pinned, then infra, then a protected label; a pinned row that is
+// also labelled counts as pinned.
+func TestWispClosedFilterHoldsBackProtectedLabels(t *testing.T) {
+	rows := []*types.Issue{
+		{ID: "w-plain", IssueType: types.TypeTask},
+		{ID: "w-mr", IssueType: types.TypeTask, Labels: []string{"x", mrLabel}},
+		{ID: "w-pinned-mr", IssueType: types.TypeTask, Pinned: true, Labels: []string{mrLabel}},
+		{ID: "w-agent", IssueType: "agent"},
+		{ID: "w-other", IssueType: types.TypeTask, Labels: []string{"gt:other"}},
+	}
+	isInfra := func(_ context.Context, t types.IssueType) bool { return t == "agent" }
+
+	kept, skips := filterClosedWispCandidates(context.Background(), rows, isInfra, mrProtected())
+	if ids := sortedIssueIDs(kept); !slices.Equal(ids, []string{"w-other", "w-plain"}) {
+		t.Errorf("kept %v, want w-other and w-plain", ids)
+	}
+	if want := (wispClosedSkips{pinned: 1, infra: 1, protectedLabel: 1}); skips != want {
+		t.Errorf("skips = %+v, want %+v", skips, want)
+	}
+
+	kept, skips = filterClosedWispCandidates(context.Background(), rows, isInfra, nil)
+	if len(kept) != 3 || skips.protectedLabel != 0 {
+		t.Errorf("with no setting: kept %v, skips %+v; want the labelled row kept", sortedIssueIDs(kept), skips)
+	}
+}
+
+// TestWispGCClosedAndAllHoldBackProtectedLabel is AC-3: `--closed --force`
+// and `--all --force` on both routes delete the unlabelled closed wisp, keep
+// the gt:merge-request one, and report the hold-back.
+func TestWispGCClosedAndAllHoldBackProtectedLabel(t *testing.T) {
+	for _, route := range []string{"direct", "proxied"} {
+		for _, mode := range []string{"--closed", "--all"} {
+			t.Run(route+mode, func(t *testing.T) {
+				now := time.Now().UTC()
+				mr := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true,
+					Labels: []string{mrLabel}, UpdatedAt: now.Add(-2 * time.Hour)}
+				plain := &types.Issue{ID: "fx-wisp-plain", Title: "plain", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true,
+					UpdatedAt: now.Add(-2 * time.Hour)}
+				s := newWispGCStubStore(mr, plain)
+				s.config[issueops.SettingKeyLabelsProtected] = mrLabel
+				if route == "direct" {
+					useWispGCStub(t, s, true)
+				} else {
+					useWispGCProxiedStub(t, s, true)
+				}
+				stdout, stderr, err := captureWispGC(t, func() error {
+					if route == "direct" {
+						return runWispGC(newWispGCTestCmd(t, mode, "--force"), nil)
+					}
+					return runWispGCProxiedServer(context.Background(), false, time.Hour, mode == "--all", mode == "--closed", true, nil)
+				})
+				if err != nil {
+					t.Fatalf("wisp gc %s: %v\nstdout:\n%s\nstderr:\n%s", mode, err, stdout, stderr)
+				}
+				if got := deletedIDs(s.deleter); !slices.Equal(got, []string{plain.ID}) {
+					t.Errorf("deleted %v, want only %s", got, plain.ID)
+				}
+				if !strings.Contains(stderr, "Skipping 1 wisp(s) carrying a protected label") {
+					t.Errorf("stderr lacks the protected-label skip line:\n%s", stderr)
+				}
+				obj := decodeSingleJSONObject(t, stdout)
+				_, has := obj["protected_label_skipped"]
+				if route == "direct" && mode == "--all" {
+					// The abandoned real delete prints bd delete's shape, unchanged.
+					if has {
+						t.Errorf("the deleteBatch JSON shape grew protected_label_skipped: %v", obj)
+					}
+					return
+				}
+				if got, _ := obj["protected_label_skipped"].(float64); got != 1 {
+					t.Errorf("protected_label_skipped = %v, want 1 in %v", obj["protected_label_skipped"], obj)
+				}
+			})
+		}
+	}
+}
