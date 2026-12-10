@@ -659,6 +659,19 @@ func TestCreateProxiedSingleResolvesDepTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("deps_present_foreign_prefix_target_accepted", func(t *testing.T) {
+		p, _ := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t, "related:zz-real") })
+		if err != nil {
+			t.Fatalf("bd create --deps related:zz-real failed: %v\n%s", err, stderr)
+		}
+		deps := p.lifecycle.requests[0].Dependencies
+		if len(deps) != 1 || deps[0].TargetID != "zz-real" {
+			t.Errorf("request dependencies = %+v, want one edge to zz-real unchanged", deps)
+		}
+	})
+
 	t.Run("deps_flag_absent_opens_no_unit_of_work", func(t *testing.T) {
 		p, _ := withCreateDepsRoleProvider(t, known)
 		var err error

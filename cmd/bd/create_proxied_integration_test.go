@@ -426,6 +426,18 @@ A new feature
 		}
 		assertProxiedDepExists(t, db, child.ID, parent.ID)
 	})
+
+	t.Run("deps_present_foreign_prefix_target_accepted", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "fp")
+		foreign := bdProxiedCreate(t, bd, p.dir, "Foreign-prefix parent", "--id", "zz-real", "--force")
+		if foreign.ID != "zz-real" {
+			t.Fatalf("foreign-prefix issue created as %s, want zz-real", foreign.ID)
+		}
+		child := bdProxiedCreate(t, bd, p.dir, "Child work", "--deps", "related:zz-real")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExists(t, db, child.ID, "zz-real")
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split
