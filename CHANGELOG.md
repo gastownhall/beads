@@ -1673,10 +1673,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`bd create --deps` on a proxied-server workspace resolves its targets the
   way the direct route does (#8693).** A bare hash becomes the full id, and a
-  target that does not exist, including one with another repository's prefix,
-  is refused with `resolving --deps target "<id>": no issue found matching
-  "<id>"` before anything is written. It used to exit 0 and store a missing
-  foreign-prefix target as a dangling external edge.
+  target this database does not hold is refused with `resolving --deps target
+  "<id>": no issue found matching "<id>"` before anything is written. That
+  includes an issue in another rig: on both routes, `--deps` looks targets up
+  only in this database. The proxied route used to exit 0 and store any such
+  foreign-prefix target as an external edge, dangling when the issue did not
+  exist. To depend on an issue in another rig, create the issue, then run
+  `bd dep add <new-id> <other-rig-id>`, which stores the cross-rig edge.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
