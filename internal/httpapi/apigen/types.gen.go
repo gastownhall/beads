@@ -696,17 +696,20 @@ type ApplyItemResult struct {
 // ApplyItemResultKind Echoes the item's kind, so a caller walking the results does not have to walk the request alongside them.
 type ApplyItemResultKind string
 
-// ApplyLabelPatch An ordered label edit: `replace` first, then `add`, then `remove`, so REMOVAL WINS when the same label appears in more than one member.
+// ApplyLabelPatch An ordered label edit: `replace` first, then `remove_prefixes`, then `add`, then `remove`, so REMOVAL WINS when the same label appears in more than one member.
 //
 // It is the full patch rather than `IssuePatchBody.labels`' complete replacement because a plan edits a set it did not compose: replacing would mean reading the labels back first, and the read this operation exists to avoid is exactly that one.
 //
 // Repetition is free in both directions — a label named twice in one member is applied once, and removing a label the issue does not carry is a no-op. An EMPTY-STRING entry is dropped rather than refused: a label row holding "" renders as nothing and matches nothing, so refusing the whole request for one stray entry would fail an otherwise-good edit.
 type ApplyLabelPatch struct {
-	// Add Labels to add after any replacement.
+	// Add Labels to add after any replacement and prefix removal.
 	Add *[]string `json:"add,omitempty"`
 
 	// Remove Labels to remove after replacement and addition.
 	Remove *[]string `json:"remove,omitempty"`
+
+	// RemovePrefixes Removes every label that starts with one of these strings, applied after `replace` and before `add`, so `remove_prefixes: ["state:"]` with `add: ["state:b"]` leaves exactly `state:b` in that dimension however many values it held. Matching is a literal string prefix: `%` and `_` match only themselves. An empty prefix is dropped rather than matching every label. Requires the behavior token `issues.update.labelPrefixes`: a server that predates the member answers it with a `400` naming it unknown, so a client that does not see the token refuses the plan before the dial.
+	RemovePrefixes *[]string `json:"remove_prefixes,omitempty"`
 
 	// Replace The complete starting label set. An empty array CLEARS every label; omitting the member leaves the current set as the starting point.
 	Replace *[]string `json:"replace,omitempty"`
@@ -771,7 +774,7 @@ type ApplyPatchBody struct {
 	// IssueType The issue type, from this workspace's own configured vocabulary. A type outside it is refused by the ROLE and reaches the client as a `400`.
 	IssueType *string `json:"issue_type,omitempty"`
 
-	// Labels An ordered label edit: `replace` first, then `add`, then `remove`, so REMOVAL WINS when the same label appears in more than one member.
+	// Labels An ordered label edit: `replace` first, then `remove_prefixes`, then `add`, then `remove`, so REMOVAL WINS when the same label appears in more than one member.
 	//
 	// It is the full patch rather than `IssuePatchBody.labels`' complete replacement because a plan edits a set it did not compose: replacing would mean reading the labels back first, and the read this operation exists to avoid is exactly that one.
 	//
@@ -868,6 +871,13 @@ type BatchCloseRequest struct {
 	// Close each item's molecule root when the batch completed it: `CloseIssueRequest.auto_close_molecule` for every item that closed or was already closed, run after all the closes inside the same transaction. A batch that closes several steps of one molecule decides its root once, and the root it closed, or its refusal, is reported on the outcome of the first successful item under that root.
 	AutoCloseMolecule *bool `json:"auto_close_molecule,omitempty"`
 
+	// ClaimNext When present, claim the next ready issue after the closes land, in the SAME transaction, and ONLY when at least one item actually closed — a batch whose items were all already closed or refused mutated nothing and earns no claim. The claimed row is returned in `claimed_next`. Absent skips it entirely. The claim is made for `actor`, as `POST /v0/beads/issues:claimNext` makes one.
+	//
+	// Behind the `issues.batchClose.claimNext` behavior token: a server that does not advertise it answers `unknown_parameter` for this member, and a client checks the token before sending one.
+	//
+	// The atomicity is why it is a member of this body: `bd close <ids> --claim-next` has to land the claim inside the closes' transaction, and a second request cannot. The filter is `listReadyWork`'s vocabulary spelled as an object, decoded by the same function the query string goes through, so the two front doors admit the same members and refuse the same malformed values. A malformed `claim_next` is a `400` naming `claim_next.<member>`, and the batch never ran. So is a filter the store refuses: a `metadata_field` or `has_metadata_key` key the query layer cannot spell, or a `label_regex` the database cannot compile. The database compiles `label_regex` only when the claim's scan runs, inside the closes' transaction, which then rolls back. A batch that closes nothing runs no scan, so there a pattern the database cannot compile is not refused.
+	ClaimNext *ClaimNextFilter `json:"claim_next,omitempty"`
+
 	// Force Bypass close policy — the open-children refusal and the live-blocker refusal — and the pin and the assignee guard for EVERY item, and nothing else. It never bypasses the template guard or validation, and it never bypasses existence: an id that names nothing refuses whether or not this is set. It is request-wide because the flag that spells it is.
 	Force *bool `json:"force,omitempty"`
 
@@ -882,6 +892,9 @@ type BatchCloseRequest struct {
 
 // BatchCloseResponse defines model for BatchCloseResponse.
 type BatchCloseResponse struct {
+	// ClaimedNext Behind the `issues.batchClose.claimNext` behavior token. The row a requested `claim_next` won, hydrated with its counts in the same transaction that committed the closes. Present only when `claim_next` was sent, at least one item actually closed, and a ready issue was eligible; absent otherwise, and the absence is the whole signal — `ClaimNextResponse.claimed`'s rule.
+	ClaimedNext *IssueWithCounts `json:"claimed_next,omitempty"`
+
 	// Outcomes Exactly one entry per requested item, in REQUEST ORDER — including for items that refused, so a client walks this against its own argument list without matching ids back up.
 	Outcomes []CloseOutcome `json:"outcomes"`
 }
@@ -993,6 +1006,54 @@ type BlockingAnnotations struct {
 
 // BondRef A constituent of a compound molecule.
 type BondRef = types.BondRef
+
+// ClaimNextFilter The filter that chooses `BatchCloseRequest.claim_next`'s issue. Its members are `GET /v0/beads/ready`'s filter vocabulary BY REFERENCE — every member here has the meaning the `listReadyWork` parameter of the same name documents, and a value this server cannot decode is refused the same way that operation refuses it. It excludes `limit`, the page bound a claim has no use for, and `sort`: this server takes the ready front in `priority` order, the order `bd close --claim-next` claims in on every local backend. An unknown member is a `400`.
+type ClaimNextFilter struct {
+	// Assignee As `listReadyWork`'s `assignee` parameter.
+	Assignee *string `json:"assignee,omitempty"`
+
+	// ExcludeLabel As `listReadyWork`'s `exclude_label` parameter.
+	ExcludeLabel *[]string `json:"exclude_label,omitempty"`
+
+	// ExcludeType As `listReadyWork`'s `exclude_type` parameter.
+	ExcludeType *[]string `json:"exclude_type,omitempty"`
+
+	// HasMetadataKey As `listReadyWork`'s `has_metadata_key` parameter.
+	HasMetadataKey *string `json:"has_metadata_key,omitempty"`
+
+	// IncludeDeferred As `listReadyWork`'s `include_deferred` parameter.
+	IncludeDeferred *bool `json:"include_deferred,omitempty"`
+
+	// IncludeEphemeral As `listReadyWork`'s `include_ephemeral` parameter.
+	IncludeEphemeral *bool `json:"include_ephemeral,omitempty"`
+
+	// Label As `listReadyWork`'s `label` parameter.
+	Label *[]string `json:"label,omitempty"`
+
+	// LabelAny As `listReadyWork`'s `label_any` parameter.
+	LabelAny *[]string `json:"label_any,omitempty"`
+
+	// LabelPattern As `listReadyWork`'s `label_pattern` parameter.
+	LabelPattern *string `json:"label_pattern,omitempty"`
+
+	// LabelRegex As `listReadyWork`'s `label_regex` parameter.
+	LabelRegex *string `json:"label_regex,omitempty"`
+
+	// MetadataField As `listReadyWork`'s `metadata_field` parameter: `key=value` equality, split on the first `=`. An invalid key is a `400`.
+	MetadataField *[]string `json:"metadata_field,omitempty"`
+
+	// Parent As `listReadyWork`'s `parent` parameter.
+	Parent *string `json:"parent,omitempty"`
+
+	// Priority As `listReadyWork`'s `priority` parameter.
+	Priority *int `json:"priority,omitempty"`
+
+	// Type As `listReadyWork`'s `type` parameter.
+	Type *string `json:"type,omitempty"`
+
+	// Unassigned As `listReadyWork`'s `unassigned` parameter.
+	Unassigned *bool `json:"unassigned,omitempty"`
+}
 
 // ClaimNextRequest defines model for ClaimNextRequest.
 type ClaimNextRequest struct {
@@ -1185,7 +1246,7 @@ type ContextResponse struct {
 	// OPTIONAL, and absent means only that this server does not disclose its filesystem layout — never that it has no workspace. A client MUST NOT require it, MUST NOT treat absence as an error, and has no use for the value beyond display: it is a path on the SERVER's filesystem, which the client cannot open. Identify the workspace by `project_id` and `database`, which are required.
 	BeadsDir *string `json:"beads_dir,omitempty"`
 
-	// Capabilities The tokens this server advertises: the OPERATIONS it implements, derived from its route table, and the server-wide BEHAVIORS it enforces. v0's operation vocabulary is `ready.list`, `ready.count`, `blocked.list`, `issues.list`, `issues.query`, `issues.count`, `issues.get`, `issues.related`, `issues.create`, `issues.addComment`, `issues.batchClose`, `issues.claim`, `issues.claimNext`, `issues.release`, `issues.heartbeat`, `issues.close`, `issues.reopen`, `issues.update`, `issues.sweep`, `issues.delete`, `issues.batchGet`, `issues.reclaim`, `issues.batchCreate`, `issues.batchApply`, `stats.get`, `config.list`, `config.get`, `config.set`, `config.unset`, `dependencies.cycles`, `dependencies.list`, `dependencies.count`, `dependencies.blocking`, `dependencies.tree`, `dependencies.add`, `dependencies.remove`, `memories.list`, `memories.get`, `memories.remember`, `memories.forget`, `events.list`, `events.watch`, `issues.casMetadata`, `issues.advanceMolecule`; the behavior tokens are `project.enforce`, which announces that a `Bd-Project-Id` stamp for the wrong workspace is refused here rather than silently ignored, `issues.batchApplyLarge`, which announces that `POST /v0/beads/issues:batchApply` accepts the RAISED envelope — up to 1000 items (`ApplyBatchRequest.items.maxItems`), a 16 MiB body, and (for a request over 100 items) a run budget that EXTENDS to an operator-configured ceiling (`bd serve --large-apply-ceiling`, 5 minutes by default) — rather than the original 100-item, 4 MiB bound. The ceiling is a flat whole-run budget, not a value scaled by item count: a 101-item request and a 1000-item request both get the same extended budget. A request at or under 100 items is unaffected either way and keeps the server's ordinary deadline exactly as before. A client that checks for this token before sending a plan over 100 items learns whether THIS server accepts it without paying for a round trip an older server would refuse anyway, and `issues.list.sort`, which announces that `GET /v0/beads/issues` accepts the `sort` query parameter (two closed, pageable total orders — see that parameter) rather than silently answering `unknown_parameter`, and `issues.count.scope`, which announces that `GET /v0/beads/issues:count` accepts `parent`, `no_parent`, `exclude_type`, and `exclude_status` (see those parameters) rather than silently answering `unknown_parameter` for all four, `issues.sweep.wispsPlane`, which announces that `POST /v0/beads/issues:sweep` accepts the `wisps-plane` value of `tier` rather than silently answering `invalid_value`, `issues.sweep.liveDependents`, which announces that the same operation accepts `protect_live_dependents` and answers `skipped.live_dependent` rather than silently answering `unknown_parameter`, `issues.sweep.limit`, which announces that it accepts `limit` and answers `remaining` rather than silently answering `unknown_parameter`, `issues.sweep.retainIds`, which announces that the same operation accepts `retain_ids` and answers `retain_ids` rather than silently answering `unknown_parameter` — and, with it, that EVERY create on this surface refuses an id a retaining sweep retired with `410` `idempotency_expired` rather than re-creating it, `issues.sweep.retainedTypes`, which announces that the same operation holds back every candidate whose issue type the workspace's types.retained setting names unless the request sets `retain_ids`, and answers `skipped.retention_required` — an older server deletes those beads without retiring their ids, `issues.batchApply.depAddLineage`, which announces that a `dep_add` item on `POST /v0/beads/issues:batchApply` accepts `has_spawner` and `thread_id` (see `ApplyDepAddItem`) rather than a `400` naming the member unknown, and `issues.update.allowTemplate`, which announces that `PATCH /v0/beads/issues/{id}` accepts `allow_template` (see `UpdateIssueRequest`) rather than a `400` naming the member unknown, and `issues.update.persistence`, which announces that `PATCH /v0/beads/issues/{id}` accepts a `persistence` member in its `patch` (see `IssuePatchBody`), the plane move behind `bd promote`, rather than a `400` naming the member unknown, and `issues.create.defaultPriority`, which announces that a create (`POST /v0/beads/issues`, `issues:batchCreate` and `issues:batchApply` create items) with no `priority` member stores the default P2 rather than P0, and `issues.close.autoCloseMolecule`, which announces that `POST /v0/beads/issues/{id}:close` and `POST /v0/beads/issues:batchClose` accept `auto_close_molecule` and answer `auto_closed_molecule` and `molecule_auto_close_refusal` rather than a `400` naming the member unknown, `issues.list.search`, which announces that `GET /v0/beads/issues` accepts `q`, `bd search`'s free text (see that parameter), rather than silently answering `unknown_parameter`, `issues.list.noAssignee`, `issues.list.title` and `issues.list.ids`, which announce that `GET /v0/beads/issues` accepts `no_assignee`, `title` and the repeatable `id` respectively (`bd list --no-assignee`, `--title` and `--id`; see those parameters) rather than answering `unknown_parameter`, `dependencies.blocking.isBlocked`, which announces that `GET /v0/beads/dependencies/blocking` accepts `is_blocked` and answers each item's stored, transitive `is_blocked` flag (see that parameter) rather than silently answering `unknown_parameter`, and `issues.update.claim`, which announces that `PATCH /v0/beads/issues/{id}` accepts `claim` (see `UpdateIssueRequest`) and resolves the claimed id on both planes, so a wisp is claimable there, rather than a `400` naming the member unknown, and `issues.create.gates`, which announces that `POST /v0/beads/issues` and `issues:batchApply` create items accept the gate members `await_type`, `await_id`, `timeout` and `waiters` (see `CreateIssueRequest`), and `issues.update.gates`, which announces that `PATCH /v0/beads/issues/{id}`'s `patch` and an `issues:batchApply` update item's `patch` accept `await_id` and `waiters` (see `IssuePatchBody`), each rather than a `400` naming the member unknown, and `issues.list.filters`, which announces that `GET /v0/beads/issues` accepts the rest of `bd list`'s filter vocabulary (the updated, closed, defer and due bounds, the priority range, the text, external-ref, label-pattern, label-regex and spec matches, and the empty-description, no-labels, no-parent, exclude-type, exclude-status, pinned, no-pinned, deferred, overdue, mol-type and wisp-type filters; see those parameters) rather than answering `unknown_parameter`, and `issues.arrivalSeq`, which announces that every Issue-shaped schema carries `arrival_seq`, the commit-ordered create sequence storage stamps on a wisp-plane record (see `Issue.arrival_seq`; build-level like the others — records are stamped only while the workspace journals, which `GET /v0/beads/events` reports by answering `409 events_journal_disabled` when it does not), and `issues.delete.containmentCascade`, which announces that `issues:delete`'s `cascade` deletes only the named beads' parent-child descendants and orphans every other dependent (see `DeleteIssuesRequest.cascade`; a server without it deletes every transitive dependent, so a client refuses to send `cascade` to one). One behavior token is CONDITIONAL rather than build-level: `policy.external_dependencies` announces that this server's ready, blocked-listing, claim, claim-next, close, blocking and dependency-tree operations already apply bd's external-dependency policy (an issue blocked by an unsatisfied `external:<project>:<capability>` dependency is neither ready, claimable nor closable without force, and the blocked listing lists it with that dependency in its `blocked_by`). A server advertises it only when it enforces that policy; a client that sees it must not apply the policy again, and a client that does not see it applies the policy itself. The list grows additively, and an operation never appears here unless it is fully implemented. This is how a client checks for an operation or a behavior — never the version string.
+	// Capabilities The tokens this server advertises: the OPERATIONS it implements, derived from its route table, and the server-wide BEHAVIORS it enforces. v0's operation vocabulary is `ready.list`, `ready.count`, `blocked.list`, `issues.list`, `issues.query`, `issues.count`, `issues.get`, `issues.related`, `issues.create`, `issues.addComment`, `issues.batchClose`, `issues.claim`, `issues.claimNext`, `issues.release`, `issues.heartbeat`, `issues.close`, `issues.reopen`, `issues.update`, `issues.sweep`, `issues.delete`, `issues.batchGet`, `issues.reclaim`, `issues.batchCreate`, `issues.batchApply`, `stats.get`, `config.list`, `config.get`, `config.set`, `config.unset`, `dependencies.cycles`, `dependencies.list`, `dependencies.count`, `dependencies.blocking`, `dependencies.tree`, `dependencies.add`, `dependencies.remove`, `memories.list`, `memories.get`, `memories.remember`, `memories.forget`, `events.list`, `events.watch`, `issues.casMetadata`, `issues.advanceMolecule`; the behavior tokens are `project.enforce`, which announces that a `Bd-Project-Id` stamp for the wrong workspace is refused here rather than silently ignored, `issues.batchApplyLarge`, which announces that `POST /v0/beads/issues:batchApply` accepts the RAISED envelope — up to 1000 items (`ApplyBatchRequest.items.maxItems`), a 16 MiB body, and (for a request over 100 items) a run budget that EXTENDS to an operator-configured ceiling (`bd serve --large-apply-ceiling`, 5 minutes by default) — rather than the original 100-item, 4 MiB bound. The ceiling is a flat whole-run budget, not a value scaled by item count: a 101-item request and a 1000-item request both get the same extended budget. A request at or under 100 items is unaffected either way and keeps the server's ordinary deadline exactly as before. A client that checks for this token before sending a plan over 100 items learns whether THIS server accepts it without paying for a round trip an older server would refuse anyway, and `issues.list.sort`, which announces that `GET /v0/beads/issues` accepts the `sort` query parameter (two closed, pageable total orders — see that parameter) rather than silently answering `unknown_parameter`, and `issues.count.scope`, which announces that `GET /v0/beads/issues:count` accepts `parent`, `no_parent`, `exclude_type`, and `exclude_status` (see those parameters) rather than silently answering `unknown_parameter` for all four, `issues.sweep.wispsPlane`, which announces that `POST /v0/beads/issues:sweep` accepts the `wisps-plane` value of `tier` rather than silently answering `invalid_value`, `issues.sweep.liveDependents`, which announces that the same operation accepts `protect_live_dependents` and answers `skipped.live_dependent` rather than silently answering `unknown_parameter`, `issues.sweep.limit`, which announces that it accepts `limit` and answers `remaining` rather than silently answering `unknown_parameter`, `issues.sweep.retainIds`, which announces that the same operation accepts `retain_ids` and answers `retain_ids` rather than silently answering `unknown_parameter` — and, with it, that EVERY create on this surface refuses an id a retaining sweep retired with `410` `idempotency_expired` rather than re-creating it, `issues.sweep.retainedTypes`, which announces that the same operation holds back every candidate whose issue type the workspace's types.retained setting names unless the request sets `retain_ids`, and answers `skipped.retention_required` — an older server deletes those beads without retiring their ids, `issues.batchApply.depAddLineage`, which announces that a `dep_add` item on `POST /v0/beads/issues:batchApply` accepts `has_spawner` and `thread_id` (see `ApplyDepAddItem`) rather than a `400` naming the member unknown, and `issues.update.allowTemplate`, which announces that `PATCH /v0/beads/issues/{id}` accepts `allow_template` (see `UpdateIssueRequest`) rather than a `400` naming the member unknown, and `issues.update.persistence`, which announces that `PATCH /v0/beads/issues/{id}` accepts a `persistence` member in its `patch` (see `IssuePatchBody`), the plane move behind `bd promote`, rather than a `400` naming the member unknown, and `issues.create.defaultPriority`, which announces that a create (`POST /v0/beads/issues`, `issues:batchCreate` and `issues:batchApply` create items) with no `priority` member stores the default P2 rather than P0, and `issues.close.autoCloseMolecule`, which announces that `POST /v0/beads/issues/{id}:close` and `POST /v0/beads/issues:batchClose` accept `auto_close_molecule` and answer `auto_closed_molecule` and `molecule_auto_close_refusal` rather than a `400` naming the member unknown, `issues.batchClose.claimNext`, which announces that `POST /v0/beads/issues:batchClose` accepts `claim_next` and answers `claimed_next` rather than a `400` naming the member unknown, `issues.list.search`, which announces that `GET /v0/beads/issues` accepts `q`, `bd search`'s free text (see that parameter), rather than silently answering `unknown_parameter`, `issues.list.noAssignee`, `issues.list.title` and `issues.list.ids`, which announce that `GET /v0/beads/issues` accepts `no_assignee`, `title` and the repeatable `id` respectively (`bd list --no-assignee`, `--title` and `--id`; see those parameters) rather than answering `unknown_parameter`, `dependencies.blocking.isBlocked`, which announces that `GET /v0/beads/dependencies/blocking` accepts `is_blocked` and answers each item's stored, transitive `is_blocked` flag (see that parameter) rather than silently answering `unknown_parameter`, and `issues.update.claim`, which announces that `PATCH /v0/beads/issues/{id}` accepts `claim` (see `UpdateIssueRequest`) and resolves the claimed id on both planes, so a wisp is claimable there, rather than a `400` naming the member unknown, and `issues.create.gates`, which announces that `POST /v0/beads/issues` and `issues:batchApply` create items accept the gate members `await_type`, `await_id`, `timeout` and `waiters` (see `CreateIssueRequest`), and `issues.update.gates`, which announces that `PATCH /v0/beads/issues/{id}`'s `patch` and an `issues:batchApply` update item's `patch` accept `await_id` and `waiters` (see `IssuePatchBody`), each rather than a `400` naming the member unknown, and `issues.list.filters`, which announces that `GET /v0/beads/issues` accepts the rest of `bd list`'s filter vocabulary (the updated, closed, defer and due bounds, the priority range, the text, external-ref, label-pattern, label-regex and spec matches, and the empty-description, no-labels, no-parent, exclude-type, exclude-status, pinned, no-pinned, deferred, overdue, mol-type and wisp-type filters; see those parameters) rather than answering `unknown_parameter`, and `issues.arrivalSeq`, which announces that every Issue-shaped schema carries `arrival_seq`, the commit-ordered create sequence storage stamps on a wisp-plane record (see `Issue.arrival_seq`; build-level like the others — records are stamped only while the workspace journals, which `GET /v0/beads/events` reports by answering `409 events_journal_disabled` when it does not), and `issues.delete.containmentCascade`, which announces that `issues:delete`'s `cascade` deletes only the named beads' parent-child descendants and orphans every other dependent (see `DeleteIssuesRequest.cascade`; a server without it deletes every transitive dependent, so a client refuses to send `cascade` to one), and `issues.update.forceClaimBlocked`, which announces that `PATCH /v0/beads/issues/{id}` refuses a `claim` of an issue with a live local blocker — `409 not_claimable` naming `claim` with the blockers in the problem's `blockers` member — and accepts `force_claim_blocked` as that refusal's bypass (see `UpdateIssueRequest`) rather than a `400` naming the member unknown, and `issues.update.labelPrefixes`, which announces that `PATCH /v0/beads/issues/{id}`'s `patch` accepts `remove_label_prefixes` and an `issues:batchApply` update item's label patch accepts `remove_prefixes` (see `IssuePatchBody` and `ApplyLabelPatch`), rather than a `400` naming the member unknown, and `issues.update.closedBySession`, which announces that `PATCH /v0/beads/issues/{id}`'s `patch` accepts `closed_by_session` (see `IssuePatchBody`) rather than a `400` naming the member unknown, and `dependencies.blocking.isBlockedColumn`, which announces that `GET /v0/beads/dependencies/blocking` accepts `is_blocked_column` and answers each `is_blocked` as the stored column rather than the external-dependency policy's flag (see that parameter) rather than answering `unknown_parameter`. One behavior token is CONDITIONAL rather than build-level: `policy.external_dependencies` announces that this server's ready, blocked-listing, claim, claim-next, close, blocking and dependency-tree operations already apply bd's external-dependency policy (an issue blocked by an unsatisfied `external:<project>:<capability>` dependency is neither ready, claimable nor closable without force, and the blocked listing lists it with that dependency in its `blocked_by`). A server advertises it only when it enforces that policy; a client that sees it must not apply the policy again, and a client that does not see it applies the policy itself. The list grows additively, and an operation never appears here unless it is fully implemented. This is how a client checks for an operation or a behavior — never the version string.
 	//
 	// THIS LIST IS BUILD-LEVEL, NOT WORKSPACE-LEVEL, apart from the conditional `policy.external_dependencies` above, which depends on how this server composed its roles rather than on the build. It says which operations this binary serves, and for every entry but two that is the whole answer. `events.list` and `events.watch` are the exceptions: the durable events journal is a per-workspace setting that is OFF by default, so a server that advertises them may still refuse every request to both with 409 `events_journal_disabled` — correctly, because the operations exist and the workspace has no journal. A consumer of either MUST treat the capability as "this server speaks it" and the 409 as "not on this workspace", and must not read the capability as a promise that records will arrive.
 	Capabilities []string `json:"capabilities"`
@@ -1648,6 +1709,9 @@ type IssuePatchBody struct {
 	// AwaitId Replaces the gate's condition identifier; the empty string clears it. Not nullable. At most 255 characters, the stored column's width; a longer value is a `400` naming this member. Requires the behavior token `issues.update.gates`.
 	AwaitId *string `json:"await_id,omitempty"`
 
+	// ClosedBySession The working session that closed the issue, read back as the issue's `closed_by_session` — what `bd update --status closed` records from `--session` or the caller's ambient session. A PLAIN write, as the direct route's update makes it: it is not first-close-wins (that is `{id}:close`'s `session`) and it is not restricted to a patch that also closes; bd itself sends it only beside a `status` in the done category. Not nullable; the same bounds as close's `session` (the column's width, no control characters), and a value past them is a `400` naming this member. Requires the behavior token `issues.update.closedBySession`: a server that predates the member answers it with a `400` naming it unknown, so a client that does not see the token must not send it (bd omits the session and says so on stderr).
+	ClosedBySession *string `json:"closed_by_session,omitempty"`
+
 	// DeferUntil RFC 3339. Explicit `null` CLEARS the deferral.
 	DeferUntil  *time.Time `json:"defer_until,omitempty"`
 	Description *string    `json:"description,omitempty"`
@@ -1667,7 +1731,7 @@ type IssuePatchBody struct {
 
 	// Labels COMPLETE REPLACEMENT of the label set. An empty array clears every label.
 	//
-	// It is the REPLACE half of the same ordered edit `ApplyPatchBody` spells as `labels.replace`, and `add_labels`/`remove_labels` are the other two. All three may travel together and are applied in that order — replace, then add, then remove — so REMOVAL WINS when one label appears in more than one of them. That is the role's own algebra, not this operation's arrangement of it.
+	// It is the REPLACE half of the same ordered edit `ApplyPatchBody` spells as `labels.replace`, and `remove_label_prefixes`, `add_labels` and `remove_labels` are the others. All of them may travel together and are applied in that order — replace, then prefix removal, then add, then remove — so REMOVAL WINS when one label appears in more than one of them. That is the role's own algebra, not this operation's arrangement of it.
 	//
 	// THE SHAPE DIFFERS FROM `ApplyPatchBody`'s, which nests the three under one `labels` object, and the difference is historical rather than meaningful. This member shipped as a bare array; nesting it now would RE-TYPE a published member, which is the one kind of change this document has no additive route for. Two flat siblings is the shape that could be added — and it is the shape `notes` and `append_notes` already use for the same replace/increment pair.
 	Labels *[]string `json:"labels,omitempty"`
@@ -1690,6 +1754,9 @@ type IssuePatchBody struct {
 	// A PLANE MOVE IS AN AGGREGATE MIGRATION, not a field write, and it is applied LAST, after every other member of the patch, so the edit and the move commit together or not at all. Advertised by the `issues.update.persistence` capability token; a server that predates the member refuses it as an unknown parameter, and a client that does not see the token refuses the move before the dial rather than sending it.
 	Persistence *string `json:"persistence,omitempty"`
 	Priority    *int    `json:"priority,omitempty"`
+
+	// RemoveLabelPrefixes Removes every label that starts with one of these strings, applied after `labels` and before `add_labels`, so `remove_label_prefixes: ["state:"]` with `add_labels: ["state:b"]` leaves exactly `state:b` in that dimension however many values it held. Matching is a literal string prefix: `%` and `_` match only themselves. An empty prefix is dropped rather than matching every label, and the whole patch is evaluated against the issue's labels in the update's own transaction, so a result equal to the current set changes no labels. Requires the behavior token `issues.update.labelPrefixes`: a server that predates the member answers it with a `400` naming it unknown, so a client that does not see the token refuses the update before the dial.
+	RemoveLabelPrefixes *[]string `json:"remove_label_prefixes,omitempty"`
 
 	// RemoveLabels Labels to remove, applied AFTER `labels` and `add_labels`, so REMOVAL WINS over both.
 	//
@@ -1790,9 +1857,9 @@ type Problem struct {
 	// BlockerIsAncestor With `dependency_cycle`, hierarchy refusal only: true when `blocker_id` is an ANCESTOR of `issue_id` (which cannot close until its descendants finish, so the gate would never clear), false when it is a DESCENDANT (waiting on your own subtree is a close gate, not a blocks edge — use a waits-for gate over the children). Both polarities are reported; this member is never omitted to mean false. See `issue_id`.
 	BlockerIsAncestor *bool `json:"blocker_is_ancestor,omitempty"`
 
-	// Blockers With `not_closable`, and ONLY on the live-blocker refusal: the live blockers that refused the close, in the order the refusing check reported them, read from the refusal's typed list rather than parsed out of any message. Never present together with `open_children`.
+	// Blockers With `not_closable`, ONLY on the live-blocker refusal, and with `not_claimable`, ONLY on a claim refused for a live local blocker (the refusal `force_claim_blocked` bypasses): the live blockers that refused the close or the claim, in the order the refusing check reported them, read from the refusal's typed list rather than parsed out of any message. Never present together with `open_children` or `issue_status`.
 	//
-	// A client renders the direct CLI's sentence from it: `cannot close blocked issue: <id> is blocked by [<b1> <b2> …]`, each blocker spelled `id` when its `type` is absent or `blocks` and `id (type)` otherwise — the sentence `detail` already begins with when this member is present.
+	// A client renders the direct CLI's sentence from it: `cannot close blocked issue: <id> is blocked by [<b1> <b2> …]` (`cannot claim blocked issue: …` for the claim), each blocker spelled `id` when its `type` is absent or `blocks` and `id (type)` otherwise — the sentence `detail` already begins with when this member is present.
 	//
 	// IT IS OPTIONAL. A refusal that could not name its blockers omits it and keeps the generic `detail`; absence means "this refusal did not name them", never "nothing blocks it". Re-read the issue's dependencies then.
 	Blockers *[]Blocker `json:"blockers,omitempty"`
@@ -1838,7 +1905,7 @@ type Problem struct {
 	// The conflicting hierarchy may exist only inside the rolled-back batch, so no read after the fact can recover it: the refusing transaction is the only place this member can come from.
 	IssueId *string `json:"issue_id,omitempty"`
 
-	// IssueStatus With `already_claimed` or `not_claimable`: the issue's status at the moment of refusal.
+	// IssueStatus With `already_claimed` or `not_claimable`: the issue's status at the moment of refusal. Absent on the `not_claimable` that carries `blockers`, a claim refused for a live local blocker.
 	IssueStatus *string `json:"issue_status,omitempty"`
 
 	// ItemIndex On a batch operation whose items are heterogeneous: the position in `items` of the item that earned the refusal, read from the role's own typed error rather than parsed out of `detail`.
@@ -1941,6 +2008,9 @@ type ReclaimIssuesRequest struct {
 	// Assignees Only leases held by one of these owners are eligible.
 	Assignees *[]string `json:"assignees,omitempty"`
 
+	// DryRun Report which leases the sweep would revert and change nothing. The refusals, the scope and the replica guard are the same ones the real sweep applies, computed against the same snapshot, and nothing is recorded in history either. Absent means `false`.
+	DryRun *bool `json:"dry_run,omitempty"`
+
 	// ExcludeLabels An issue carrying ANY of these labels is never eligible.
 	ExcludeLabels *[]string `json:"exclude_labels,omitempty"`
 
@@ -1957,9 +2027,12 @@ type ReclaimIssuesRequest struct {
 	OlderThanSeconds *float64 `json:"older_than_seconds,omitempty"`
 }
 
-// ReclaimIssuesResult Every row the sweep reverted, in the order the sweep found them.
+// ReclaimIssuesResult Every row the sweep reverted, in the order the sweep found them; under `dry_run`, every row it would revert.
 type ReclaimIssuesResult struct {
-	// Reclaimed One entry per reverted row. Empty array (never null) when nothing was stale in scope.
+	// DryRun Echoes the request, so a result carries whether its rows were reverted or would be.
+	DryRun bool `json:"dry_run"`
+
+	// Reclaimed One entry per reverted row (under `dry_run`, per row that would be reverted, each with an empty `revision`). Empty array (never null) when nothing was stale in scope.
 	Reclaimed []ReclaimedLease `json:"reclaimed"`
 }
 
@@ -2307,7 +2380,7 @@ type UpdateIssueRequest struct {
 	// AllowTemplate The caller edits a template deliberately, so the template read-only refusal (`409 template_read_only`) stands down for this request. `bd label` and `bd set-state` send it: they have always written to templates. It bypasses nothing else, and has no effect on an issue that is not a template. Advertised by the `issues.update.allowTemplate` capability token; a server that predates the member refuses it as an unknown parameter, and such a server never applies the template guard either.
 	AllowTemplate *bool `json:"allow_template,omitempty"`
 
-	// Claim Claims the issue for `actor` in the same transaction as `patch`: `bd update <id> --claim`, served by the same role. The claim sets `assignee` to `actor` and `status` to `in_progress`, then the patch applies, so a `patch.assignee` or `patch.status` overrides the claim's value. Eligibility is `{id}:claim`'s: a claimable status, and unassigned, already held by `actor`, or held by a configured claim pool. Held by `actor` and `in_progress` already is an idempotent success. A refusal is `409 already_claimed` or `409 not_claimable` naming `claim`, and writes nothing — the patch included. With `claim: true` the `patch` may be empty. It must not be combined with `expected_assignee`, `expected_status` or `force_assignee_transfer`; a request that does is a `400` naming `claim`. The id resolves on both planes, so a wisp is claimable here (where `{id}:claim` answers it `404`); a wisp claim takes no lease. Advertised by the behavior token `issues.update.claim`.
+	// Claim Claims the issue for `actor` in the same transaction as `patch`: `bd update <id> --claim`, served by the same role. The claim sets `assignee` to `actor` and `status` to `in_progress`, then the patch applies, so a `patch.assignee` or `patch.status` overrides the claim's value. Eligibility is `{id}:claim`'s — a claimable status, and unassigned, already held by `actor`, or held by a configured claim pool — plus one refusal `{id}:claim` does not make: an issue with a live local blocker (see `force_claim_blocked`). Held by `actor` and `in_progress` already is an idempotent success, blocker or not. A refusal is `409 already_claimed`, `409 not_claimable`, or `409 not_claimable` with a `blockers` member, naming `claim`, and writes nothing — the patch included. With `claim: true` the `patch` may be empty. It must not be combined with `expected_assignee`, `expected_status` or `force_assignee_transfer`; a request that does is a `400` naming `claim`. The id resolves on both planes, so a wisp is claimable here (where `{id}:claim` answers it `404`); a wisp claim takes no lease. Advertised by the behavior token `issues.update.claim`.
 	Claim *bool `json:"claim,omitempty"`
 
 	// ExpectedAssignee Requires the issue's assignee to equal this value before the patch. A match AUTHORIZES the requested `patch.assignee` transfer: this compare-and-set replaces the ordinary anti-steal fence, so it must not be combined with `force_assignee_transfer`. A miss refuses the whole request with `409 precondition_failed`.
@@ -2327,6 +2400,9 @@ type UpdateIssueRequest struct {
 
 	// ForceAssigneeTransfer Bypasses ONLY a genuine transfer away from a live foreign in-progress owner. Reasserting the exact current assignee is idempotent and needs no force. It requires `patch.assignee` — a request setting it without one is a `400` — and it must be false when `expected_assignee` is sent.
 	ForceAssigneeTransfer *bool `json:"force_assignee_transfer,omitempty"`
+
+	// ForceClaimBlocked Bypasses ONLY the live local-blocker refusal on `claim`: a claim of an issue that has a live blocker (a blocks/waits-for/conditional-blocks edge from a live issue or wisp) is otherwise refused with `409 not_claimable` naming `claim`, with the blockers in the problem's `blockers` member. It requires `claim: true` — a request setting it without one is a `400` — and it bypasses nothing else: not `already_claimed`, not a non-claimable status, and not the EXTERNAL claim refusals (`bd close`'s external-dependency policy, which `force_close_policy` does not bypass either). An issue with a stale `is_blocked` flag and no live blocker is never refused. Advertised by the behavior token `issues.update.forceClaimBlocked`.
+	ForceClaimBlocked *bool `json:"force_claim_blocked,omitempty"`
 
 	// ForceClosePolicy Bypasses ONLY close policy — the open-children refusal and the live blocker refusal — for a `patch.status` that crosses into the workspace's done category. It has no effect without such a status change, and it never bypasses validation, the preconditions above, or the assignee fence.
 	ForceClosePolicy *bool `json:"force_close_policy,omitempty"`
@@ -2427,7 +2503,12 @@ type ListBlockingAnnotationsParams struct {
 	IssueId []string `form:"issue_id" json:"issue_id"`
 
 	// IsBlocked `true` adds each item's `is_blocked`: the issue's stored, TRANSITIVE readiness flag — the column the ready set filters on, which a child inherits from a blocked parent and which `waits-for` and `conditional-blocks` gates set — rather than the two-edge-type, direct `blocked_by` summary. It is the batched readiness projection a client cache needs to answer readiness with the server's own predicate. An id that names no row in either plane gets no `is_blocked` member. Absent or `false` answers exactly as before. Behind the `dependencies.blocking.isBlocked` capability token; a server that predates it answers `400` with `param: "is_blocked"` and `reason: "unknown_parameter"`.
+	//
+	// A server that applies the external-dependency policy (it advertises `policy.external_dependencies`) answers the POLICY's flag: an unsatisfied `external:` blocker sets it as well, as it keeps the issue out of the ready set. `is_blocked_column` asks for the column alone.
 	IsBlocked *bool `form:"is_blocked,omitempty" json:"is_blocked,omitempty"`
+
+	// IsBlockedColumn `true` makes each `is_blocked` the issue's stored is_blocked column ITSELF rather than the external-dependency policy's flag: an unsatisfied `external:` blocker, which the column never records, does not set it. `blocked_by` is unaffected and stays the decoration this operation answers. On a server that does not apply the policy the column is what `is_blocked` answers already, and this changes nothing. It qualifies `is_blocked`: sent without `is_blocked=true` it is a `400` `invalid_argument` with `param: "is_blocked_column"`, `reason: "invalid_value"`. Absent or `false` answers exactly as before. Behind the `dependencies.blocking.isBlockedColumn` capability token; a server that predates it answers `400` with `param: "is_blocked_column"` and `reason: "unknown_parameter"`, so a client sends it only to a server that advertises the token.
+	IsBlockedColumn *bool `form:"is_blocked_column,omitempty" json:"is_blocked_column,omitempty"`
 }
 
 // GetDependencyTreeParams defines parameters for GetDependencyTree.
