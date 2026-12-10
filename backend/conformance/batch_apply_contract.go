@@ -2590,19 +2590,26 @@ func RunBatchApplySplicesTheMetadataOfATemplateItCreates(t *testing.T, ctx conte
 // guard's typed error, and the request is all or nothing, so the create item
 // ahead of it does not land.
 //
-// The assignee case is AS-MODIFIED: the holder is set by an update item of the
-// same request, so a guard that read the row before the request began — or not
-// at all — closes it.
+// The assignee case is AS-MODIFIED: the claim (assignee and in_progress) is set
+// by an update item of the same request, so a guard that read the row before
+// the request began — or not at all — closes it.
+//
+// The assignee fence guards a live claim only (bd-pi6c7d): an update item that
+// sets the assignee and nothing else leaves a name label on an open bead, and
+// the close item behind it closes that bead unforced, the whole request
+// landing.
 func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
 	t.Helper()
 	template := fixture.IssuePrefix + "-closeguard-template"
 	pinned := fixture.IssuePrefix + "-closeguard-pinned"
 	held := fixture.IssuePrefix + "-closeguard-held"
+	named := fixture.IssuePrefix + "-closeguard-named"
 	bystander := fixture.IssuePrefix + "-closeguard-bystander"
 	for _, issue := range []*types.Issue{
 		{ID: template, IsTemplate: true},
 		{ID: pinned, Pinned: true},
 		{ID: held},
+		{ID: named},
 	} {
 		issue.Title, issue.Status, issue.Priority, issue.IssueType = issue.ID, types.StatusOpen, 2, types.TypeTask
 		if err := fixture.CreateIssue(ctx, issue, "seed"); err != nil {
@@ -2645,11 +2652,14 @@ func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Con
 			t.Errorf("pinned close item = %v, want *PinnedError naming %s", err, pinned)
 		}
 	})
-	assign := batchApplyUpdate(publicops.Ref{ID: held}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "holder"}})
+	assign := batchApplyUpdate(publicops.Ref{ID: held}, publicops.IssuePatch{
+		Assignee: publicops.Field[string]{Set: true, Value: "holder"},
+		Status:   publicops.Field[types.Status]{Set: true, Value: types.StatusInProgress},
+	})
 	refused("held close item", plan(held, false, assign), func(err error) {
 		var refusal *publicops.CloseNotAssigneeError
 		if !errors.As(err, &refusal) {
-			t.Errorf("close item on a bead an earlier item assigned away = %v, want *CloseNotAssigneeError", err)
+			t.Errorf("close item on a bead an earlier item claimed for another actor = %v, want *CloseNotAssigneeError", err)
 			return
 		}
 		if refusal.IssueID != held || refusal.Assignee != "holder" || refusal.Actor != "apply-closer" {
@@ -2674,6 +2684,19 @@ func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Con
 			t.Errorf("%s status under the item's Force = %q, want %q", id, got, types.StatusClosed)
 		}
 	}
+
+	// An update item that sets only the assignee leaves a name label on an
+	// open bead, not a claim: the unforced close item behind it closes the
+	// bead, and the whole request — the bystander create too — lands.
+	label := batchApplyUpdate(publicops.Ref{ID: named}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "agent-x"}})
+	batchApplyMust(t, ctx, fixture, plan(named, false, label))
+	if got := batchApplyColumn(t, ctx, fixture, "status", named); got != string(types.StatusClosed) {
+		t.Errorf("%s status after an unforced close behind an assignee-only update = %q, want %q", named, got, types.StatusClosed)
+	}
+	if got := batchApplyColumn(t, ctx, fixture, "assignee", named); got != "agent-x" {
+		t.Errorf("%s assignee after the request = %q, want the update item's agent-x", named, got)
+	}
+	assertBatchApplyRowCount(t, ctx, fixture, "issues", bystander, 1)
 }
 
 // RunBatchApplyRefusesADottedChildGatedOnItsOwnParent pins the dotted-id
