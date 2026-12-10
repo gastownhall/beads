@@ -1974,7 +1974,8 @@ func (c *lifecycleCloseReopenEventCounter) assertNoneAdded(t *testing.T, label s
 // The controls are load-bearing too: an unassigned issue and one held by the
 // closing actor under a different spelling both close unforced, so a guard
 // that refused every assigned row, or compared verbatim, fails here. A wisp
-// case proves the guard reads the plane the close writes. A pinned issue with
+// case (a live claim on the ephemeral plane) proves the guard reads the plane
+// the close writes. A pinned issue with
 // an open child reads the PIN's refusal, pinning the order (guards before
 // policy). And a forced close of a boolean-pinned issue leaves the pin set, so
 // the plain retry must stay the idempotent no-op (ga-ktn9pe.4.8) rather than
@@ -2005,7 +2006,10 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	seed(&types.Issue{ID: template, IsTemplate: true})
 	seed(&types.Issue{ID: statusPinned, Status: types.StatusPinned})
 	seed(&types.Issue{ID: flagPinned, Pinned: true})
-	seed(&types.Issue{ID: held, Assignee: "holder"})
+	// The held row is a live claim (bd-pi6c7d): an assignee on an in_progress
+	// row refuses another actor's close; the same name on an open row is only
+	// a label.
+	seed(&types.Issue{ID: held, Status: types.StatusInProgress, Assignee: "holder"})
 	seed(&types.Issue{ID: respelled, Assignee: "gastown.closer"})
 	seed(&types.Issue{ID: unassigned})
 	seed(&types.Issue{ID: pinnedParent, Pinned: true})
@@ -2055,7 +2059,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		})
 	}
 
-	// Another actor's bead refuses unforced, naming holder and actor.
+	// Another actor's live claim refuses unforced, naming holder and actor.
 	refuses(held, false, "assignee", func(err error) {
 		var refusal *publicops.CloseNotAssigneeError
 		if !errors.As(err, &refusal) {
@@ -2113,9 +2117,10 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 		t.Errorf("plain re-close of %s reported Changed = true, want the no-op", flagPinned)
 	}
 
-	// The guard reads the plane the close writes.
+	// The guard reads the plane the close writes (the wisp is a live claim:
+	// in_progress under holder).
 	if err := fixture.CreateWisp(ctx, &types.Issue{
-		ID: wisp, Title: wisp, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Assignee: "holder", Ephemeral: true,
+		ID: wisp, Title: wisp, Status: types.StatusInProgress, Priority: 2, IssueType: types.TypeTask, Assignee: "holder", Ephemeral: true,
 	}, "seed"); err != nil {
 		t.Fatalf("seed wisp %s: %v", wisp, err)
 	}
@@ -2126,7 +2131,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	if err := fixture.QueryScalar(ctx, "SELECT status FROM wisps WHERE id = ?", []any{wisp}, &status); err != nil {
 		t.Fatalf("read wisp %s status: %v", wisp, err)
 	}
-	if types.Status(status) != types.StatusOpen {
-		t.Errorf("wisp %s status after the refusal = %q, want it still open", wisp, status)
+	if types.Status(status) != types.StatusInProgress {
+		t.Errorf("wisp %s status after the refusal = %q, want it still in_progress", wisp, status)
 	}
 }

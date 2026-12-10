@@ -1420,7 +1420,9 @@ func RunBatchCloserItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context
 	for _, issue := range []*types.Issue{
 		{ID: template, IsTemplate: true},
 		{ID: pinned, Status: types.StatusPinned},
-		{ID: held, Assignee: "holder"},
+		// A live claim (bd-pi6c7d): the fence refuses the holder's row on
+		// in_progress, not any row that merely wears a name.
+		{ID: held, Status: types.StatusInProgress, Assignee: "holder"},
 	} {
 		issue.Title, issue.Priority, issue.IssueType = issue.ID, 2, types.TypeTask
 		if issue.Status == "" {
@@ -1469,7 +1471,7 @@ func RunBatchCloserItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context
 	assertBatchCloserStatus(t, ctx, fixture, last, types.StatusClosed)
 	assertBatchCloserStatus(t, ctx, fixture, template, types.StatusOpen)
 	assertBatchCloserStatus(t, ctx, fixture, pinned, types.StatusPinned)
-	assertBatchCloserStatus(t, ctx, fixture, held, types.StatusOpen)
+	assertBatchCloserStatus(t, ctx, fixture, held, types.StatusInProgress)
 
 	forced, err := fixture.Closer.CloseBatch(ctx, publicops.CloseBatchRequest{
 		Actor: "closer",

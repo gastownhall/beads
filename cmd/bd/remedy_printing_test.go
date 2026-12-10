@@ -1551,12 +1551,14 @@ func TestEmbeddedRemedyPrinting_closeContinue(t *testing.T) {
 			requireNoTerminalControl(t, "bd close --continue", got)
 		})
 	}
-	// The same molecules in a workspace of their own, each root assigned to
-	// alice, so bob's close of the last step leaves the root open.
+	// The same molecules in a workspace of their own, each root claimed by
+	// alice (a live claim, so the fence refuses bob's auto-close; bd-pi6c7d),
+	// so bob's close of the last step leaves the root claimed.
 	refusing, _, _ := bdInit(t, bd, "--prefix", "rpc")
 	for _, root := range closeContinueRoots {
 		t.Run(strconv.Quote(root.id)+", refused auto-close", func(t *testing.T) {
 			bdCreate(t, bd, refusing, "Mol", "--type", "epic", "--labels", "template", "--id", root.id, "--assignee", "alice")
+			bdUpdate(t, bd, refusing, root.id, "--actor", "alice", "--claim")
 			step := bdCreate(t, bd, refusing, "Step", "--type", "task", "--parent", root.id)
 			stdout, stderr, exit := bdRunStreams(t, bd, refusing, "close", step.ID, "--continue", "--actor", "bob")
 			if exit != 0 {

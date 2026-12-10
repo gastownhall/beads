@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 
 	"github.com/steveyegge/beads/internal/types"
 	publicops "github.com/steveyegge/beads/issueops"
@@ -30,7 +31,9 @@ type closeGuardRow struct {
 // Order is the historical one: template first (no bypass), then the pin, then
 // the assignee — so a request that trips more than one reads the refusal bd
 // always printed for it. force bypasses the pin and the assignee and nothing
-// else.
+// else. The assignee fence guards a live claim only (in_progress or hooked);
+// an assignee on any other status is a name label and does not refuse
+// (bd-pi6c7d).
 //
 // The caller runs this only for a target that is not already literally closed:
 // a re-close has no state change to guard, and it stays the idempotent no-op it
@@ -52,7 +55,9 @@ func enforceCloseGuardsInTx(ctx context.Context, tx DBTX, id, targetColumn, acto
 // CheckClosable is the close guards' one decision over an issue's pre-image:
 // template read-only (*TemplateReadOnlyError, no bypass), then — unless force —
 // the pin (*PinnedError, either spelling) and the assignee authority fence
-// (*CloseNotAssigneeError; an unassigned issue is closable by anyone). A nil
+// (*CloseNotAssigneeError, over a live claim only — an assignee on a status
+// outside publicops.CurrentIssueStatuses is a name label, and an unassigned
+// issue is closable by anyone). A nil
 // issue passes. It is pure: enforceCloseGuardsInTx applies it to the row the
 // close is about to write, inside the close transaction, which is the
 // authority; `bd close` also applies it to its resolved pre-image ahead of its
@@ -76,10 +81,25 @@ func CheckClosable(id string, issue *types.Issue, actor string, force bool) erro
 	if issue.Pinned || issue.Status == types.StatusPinned {
 		return &publicops.PinnedError{IssueID: id}
 	}
-	if issue.Assignee != "" && !actorMatches(issue.Assignee, actor) {
+	if holdsLiveClaim(issue) && !actorMatches(issue.Assignee, actor) {
 		return &publicops.CloseNotAssigneeError{IssueID: id, Assignee: issue.Assignee, Actor: actor}
 	}
 	return nil
+}
+
+// holdsLiveClaim reports whether the issue's assignee is a live claim rather
+// than a name label: `bd create -a agent-x` and `bd assign` write the assignee
+// on an open row, and behind a gateway that stamps the caller's verified
+// subject as actor no stamped subject ever equals such a plain name, so a
+// fence over every assigned row made the bead unclosable for everyone but its
+// label (OPS-1413). A live claim is the assignee on a status
+// `bd show --current` counts as the actor's current work —
+// publicops.CurrentIssueStatuses, in_progress and hooked — the same set the
+// reassign fence (AuthorizeAssigneeTransferWithPools) already draws its line
+// at. An assignee on any other status (open, blocked, deferred, the empty
+// status of a wisp row, a custom status) is a label and does not refuse.
+func holdsLiveClaim(issue *types.Issue) bool {
+	return issue.Assignee != "" && slices.Contains(publicops.CurrentIssueStatuses, issue.Status)
 }
 
 //nolint:gosec // G201: table is one of two hardcoded identifiers chosen from targetColumn.

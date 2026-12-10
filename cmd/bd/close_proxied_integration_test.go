@@ -931,7 +931,8 @@ func TestProxiedServerClose2B(t *testing.T) {
 		}
 	})
 
-	// The same molecules with each root assigned to alice: bob's close of the
+	// The same molecules with each root claimed by alice (a live claim, so
+	// the fence refuses bob's auto-close; bd-pi6c7d): bob's close of the
 	// last step completes the molecule but its root refuses the auto-close,
 	// and the warning bd close prints above the hint cannot redraw it.
 	t.Run("continue_refused_auto_close_warns_escaped", func(t *testing.T) {
@@ -939,6 +940,7 @@ func TestProxiedServerClose2B(t *testing.T) {
 		p := newSharedProxiedProject(t, bd, "rpc")
 		for _, root := range closeContinueRoots {
 			bdProxiedCreate(t, bd, p.dir, "Mol", "-t", "epic", "--labels", "template", "--id", root.id, "--assignee", "alice")
+			bdProxiedUpdate(t, bd, p.dir, root.id, "--actor", "alice", "--claim")
 			step := bdProxiedCreate(t, bd, p.dir, "Step", "--parent", root.id)
 			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "close", step.ID, "--continue", "--actor", "bob")
 			if err != nil {
@@ -984,12 +986,13 @@ func TestProxiedServerClose2B(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "jmar")
 		root := bdProxiedCreate(t, bd, p.dir, "Molecule root", "-t", "epic", "--labels", "template", "--assignee", "someone-else")
+		bdProxiedUpdate(t, bd, p.dir, root.ID, "--actor", "someone-else", "--claim")
 		s1 := bdProxiedCreate(t, bd, p.dir, "Step 1", "--parent", root.ID)
 		out := bdProxiedClose(t, bd, p.dir, "--actor", "json-closer", "--json", s1.ID)
 		requireCloseJSONReportsMoleculeRefusal(t, out, s1.ID, root.ID,
 			&issueops.CloseNotAssigneeError{IssueID: root.ID, Assignee: "someone-else", Actor: "json-closer"})
-		if got := readStatus(t, openProxiedDB(t, p), root.ID); got != types.StatusOpen {
-			t.Errorf("a root assigned to another actor must stay open, got %q", got)
+		if got := readStatus(t, openProxiedDB(t, p), root.ID); got != types.StatusInProgress {
+			t.Errorf("a root claimed by another actor must stay in_progress, got %q", got)
 		}
 	})
 

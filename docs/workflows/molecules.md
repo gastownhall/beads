@@ -209,8 +209,10 @@ Not every root closes this way:
 | Any other epic | Stays open as close-eligible work: close it yourself, or sweep with `bd epic close-eligible` |
 
 A root that `bd close` would refuse on its own stays open too — for example,
-it has an open blocker, it is pinned, or it is assigned to someone else. The
-step still closes, and a warning names the root and the reason:
+it has an open blocker, it is pinned, or another actor has claimed it. The
+step still closes, and a warning names the root and the reason (here bob has
+claimed the root, so it is `in_progress` — an assignee on an open root is only
+a label and auto-closes):
 
 ```bash
 bd close bd-abc.2

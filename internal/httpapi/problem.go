@@ -166,8 +166,12 @@ const (
 	// reads "no `open_children`" as a live blocker, and a pin is not one.
 	CodeIssuePinned Code = "issue_pinned"
 	// CodeNotAssignee is an unforced close by an actor who is not the issue's
-	// assignee (be-035): an unassigned issue is closable by anyone, an
-	// assigned one by its holder, compared separator-insensitively. `force` is
+	// holder (be-035): the fence covers a live claim only (an assignee on a
+	// status in issueops.CurrentIssueStatuses — in_progress or hooked), so an
+	// unassigned issue is closable by anyone and so is one whose assignee is
+	// a name label on an open, blocked, deferred or custom-status row; a live
+	// claim is closable by its holder, compared separator-insensitively.
+	// `force` is
 	// the bypass. The holder the refusing transaction observed travels in the
 	// `assignee` member, so a client names it without reading `detail`; the
 	// closing actor is the one the request sent.

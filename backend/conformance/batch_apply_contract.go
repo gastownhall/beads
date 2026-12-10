@@ -2645,7 +2645,12 @@ func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Con
 			t.Errorf("pinned close item = %v, want *PinnedError naming %s", err, pinned)
 		}
 	})
-	assign := batchApplyUpdate(publicops.Ref{ID: held}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "holder"}})
+	// The update item claims the bead (bd-pi6c7d): an assignee alone is a
+	// label on an open row, so the fence needs the status with it.
+	assign := batchApplyUpdate(publicops.Ref{ID: held}, publicops.IssuePatch{
+		Assignee: publicops.Field[string]{Set: true, Value: "holder"},
+		Status:   publicops.Field[publicops.Status]{Set: true, Value: types.StatusInProgress},
+	})
 	refused("held close item", plan(held, false, assign), func(err error) {
 		var refusal *publicops.CloseNotAssigneeError
 		if !errors.As(err, &refusal) {

@@ -1611,6 +1611,7 @@ func TestParityClosePartialFailureExitsOne(t *testing.T) {
 	env.seed("test-cls4", "Closable", nil)
 	env.seed("test-cls5", "Owned by another actor", func(i *types.Issue) {
 		i.Assignee = "someone-else"
+		i.Status = types.StatusInProgress
 	})
 
 	env.setFlags(closeCmd, nil)
@@ -1644,6 +1645,7 @@ func TestParityCloseNothingSettledExits1(t *testing.T) {
 	env := newParityEnv(t)
 	env.seed("test-cls6", "Owned by another actor", func(i *types.Issue) {
 		i.Assignee = "someone-else"
+		i.Status = types.StatusInProgress
 	})
 
 	env.setFlags(closeCmd, nil)
@@ -1681,6 +1683,7 @@ func TestParityCloseJSONFailureReport(t *testing.T) {
 	env := newParityEnv(t)
 	env.seed("test-clsjf", "Owned by another actor", func(i *types.Issue) {
 		i.Assignee = "someone-else"
+		i.Status = types.StatusInProgress
 	})
 
 	jsonOutput = true

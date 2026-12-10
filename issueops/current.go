@@ -9,7 +9,10 @@ import (
 )
 
 // CurrentIssueStatuses is the order FindCurrentIssue looks in: the actor's
-// in-progress work first, then work hooked to it.
+// in-progress work first, then work hooked to it. It is also the close fence's
+// live-claim set (storage issueops CheckClosable): an assignee on one of these
+// statuses is a live claim that refuses another actor's unforced close, while
+// an assignee on any other status is a name label.
 var CurrentIssueStatuses = []types.Status{types.StatusInProgress, types.StatusHooked}
 
 // FindCurrentIssue answers `bd show --current`'s question — which issue is
