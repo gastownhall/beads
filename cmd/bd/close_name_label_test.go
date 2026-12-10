@@ -13,9 +13,12 @@ package main
 // a live claim only (in_progress or hooked), on the local, proxied and served
 // routes alike.
 //
-// These cases run the real bd binary against a local embedded workspace.
+// These cases run the real bd binary: once against a local embedded
+// workspace, and once through `bd connect` workspaces behind the
+// subject-stamping gateway double of http_holder_guard_test.go.
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -94,6 +97,105 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 		}
 		if got := bdShow(t, bd, dir, held); got.Status != types.StatusInProgress || got.Assignee != "alice" {
 			t.Errorf("claim %s after the batch = %s/%q, want in_progress/alice", held, got.Status, got.Assignee)
+		}
+	})
+}
+
+func TestCloseNameOnlyAssigneeIsALabelServed(t *testing.T) {
+	bd := buildEmbeddedBD(t)
+	upstream := holderGuardServe(t)
+
+	const (
+		aliceSubject = "sp_alice-0001"
+		bobSubject   = "sp_bob-0002"
+	)
+	// Neither local actor is the subject its gateway stamps, and neither
+	// subject is the plain name the beads are labelled with.
+	alice := newHolderGuardClient(t, bd, upstream, "alice", aliceSubject, "local-alice")
+	bob := newHolderGuardClient(t, bd, upstream, "bob", bobSubject, "local-bob")
+
+	named := func(t *testing.T, title string) string {
+		t.Helper()
+		out := alice.mustRun(t, bd, "create", title, "--type", "task", "-a", "agent-x", "--json")
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &created); err != nil || created.ID == "" {
+			t.Fatalf("parse create: %v\n%s", err, out)
+		}
+		if status, assignee := alice.row(t, bd, created.ID); status != "open" || assignee != "agent-x" {
+			t.Fatalf("created %s = %s/%q, want open/agent-x", created.ID, status, assignee)
+		}
+		return created.ID
+	}
+	claimed := func(t *testing.T, title string) string {
+		t.Helper()
+		id := alice.create(t, bd, title)
+		alice.mustRun(t, bd, "update", id, "--claim", "--json")
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Fatalf("claimed %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+		return id
+	}
+
+	t.Run("name-only bead closes for another workspace", func(t *testing.T) {
+		id := named(t, "labelled for agent-x")
+		stdout, stderr, err := bob.run(t, bd, "close", id, "--reason", "done")
+		if err != nil {
+			t.Fatalf("bob's close of %s (assignee agent-x, never claimed): %v\nstdout:\n%s\nstderr:\n%s", id, err, stdout, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "closed" || assignee != "agent-x" {
+			t.Errorf("after bob's close %s = %s/%q, want closed and still labelled agent-x", id, status, assignee)
+		}
+	})
+
+	t.Run("the creator closes its own name-only bead", func(t *testing.T) {
+		id := named(t, "creator closes")
+		stdout, stderr, err := alice.run(t, bd, "close", id, "--reason", "done")
+		if err != nil {
+			t.Fatalf("alice's close of her own name-only %s: %v\nstdout:\n%s\nstderr:\n%s", id, err, stdout, stderr)
+		}
+		if status, _ := alice.row(t, bd, id); status != "closed" {
+			t.Errorf("after alice's close %s is %s, want closed", id, status)
+		}
+	})
+
+	t.Run("claimed bead refuses another workspace until forced", func(t *testing.T) {
+		id := claimed(t, "claimed by alice")
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "close", id, "--reason", "not mine")
+		if err == nil {
+			t.Fatalf("bob's close of alice's claim %s succeeded\nstdout:\n%s\nstderr:\n%s", id, stdout, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, ":batchClose") && !bob.gateway.sawWrite(mark, ":close") {
+			t.Errorf("bob's close never reached the server\nstderr:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+			t.Errorf("the refusal does not name the holder %q:\n%s", aliceSubject, stderr)
+		}
+		if status, _ := alice.row(t, bd, id); status != "in_progress" {
+			t.Errorf("after the refused close %s is %s, want in_progress", id, status)
+		}
+		bob.mustRun(t, bd, "close", id, "--reason", "taking over", "--force")
+		if status, _ := alice.row(t, bd, id); status != "closed" {
+			t.Errorf("after bob's forced close %s is %s, want closed", id, status)
+		}
+	})
+
+	t.Run("batch closes the label and refuses the claim", func(t *testing.T) {
+		label, held := named(t, "batch label"), claimed(t, "batch claim")
+		stdout, stderr, err := bob.run(t, bd, "close", label, held, "--reason", "sweep")
+		if err == nil {
+			t.Fatalf("bob's batch close succeeded although %s is alice's claim\nstdout:\n%s\nstderr:\n%s", held, stdout, stderr)
+		}
+		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+			t.Errorf("the refusal does not name the holder %q:\n%s", aliceSubject, stderr)
+		}
+		if status, _ := alice.row(t, bd, label); status != "closed" {
+			t.Errorf("name-only %s after the batch is %s, want closed", label, status)
+		}
+		if status, assignee := alice.row(t, bd, held); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("claim %s after the batch = %s/%q, want in_progress/%q", held, status, assignee, aliceSubject)
 		}
 	})
 }
