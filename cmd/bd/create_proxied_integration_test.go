@@ -357,6 +357,35 @@ A new feature
 			t.Errorf("source_repo: got %q, want %q", sourceRepo, "/path/to/repo")
 		}
 	})
+
+	// GH#8693: a missing --deps target is refused like the direct route
+	// refuses it, whatever its prefix. Before the fix the proxied route sent
+	// a foreign-prefix target to the role unresolved, which filed it as an
+	// FK-free external edge and exited 0.
+	t.Run("deps_missing_foreign_prefix_target_refused", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		for _, dep := range []string{"related:zz-gone", "discovered-from:zz-gone"} {
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "create", "x", "--deps", dep)
+			if err == nil {
+				t.Errorf("bd create --deps %s exited 0; want a refusal\nstdout:\n%s", dep, stdout)
+			}
+			const want = `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+			if !strings.Contains(stderr, want) {
+				t.Errorf("bd create --deps %s stderr = %q, want it to contain %q", dep, stderr, want)
+			}
+		}
+		db := openProxiedDB(t, p)
+		for _, table := range []string{"issues", "dependencies"} {
+			var count int
+			if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil {
+				t.Fatalf("count %s: %v", table, err)
+			}
+			if count != 0 {
+				t.Errorf("refused creates left %d %s rows, want 0", count, table)
+			}
+		}
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split
