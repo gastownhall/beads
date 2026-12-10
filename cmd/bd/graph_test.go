@@ -873,3 +873,56 @@ func TestLoadGraphSubgraphStopsAtMaxRows(t *testing.T) {
 		requireTooManyRows(t, sub, err, 4, 3, "BEADS_MAX_ROWS")
 	})
 }
+
+func graphSubgraphShape(sub *TemplateSubgraph) (issues, deps []string) {
+	for _, issue := range sub.Issues {
+		issues = append(issues, issue.ID)
+	}
+	for _, dep := range sub.Dependencies {
+		deps = append(deps, dep.IssueID+"->"+dep.DependsOnID)
+	}
+	return issues, deps
+}
+
+// TestLoadGraphSubgraphMaxRowsBoundary pins that the cap changes nothing for a
+// component that fits: a component of exactly N nodes is accepted under cap N
+// with the same issues and dependencies as an uncapped walk, and cap N-1
+// rejects it with Found N.
+func TestLoadGraphSubgraphMaxRowsBoundary(t *testing.T) {
+	ctx := context.Background()
+	load := func(t *testing.T, maxRows int) (*TemplateSubgraph, *countingGraphStore, error) {
+		t.Helper()
+		s := newCountingGraphStore()
+		s.chain("c", 20)
+		sub, err := loadGraphSubgraph(ctx, s, "c0", maxRows, "--max-rows")
+		return sub, s, err
+	}
+
+	uncapped, us, err := load(t, 0)
+	if err != nil {
+		t.Fatalf("cap 0 (disabled): %v", err)
+	}
+	atCap, as, err := load(t, 20)
+	if err != nil {
+		t.Fatalf("cap 20 over a 20-node component: %v, want accepted", err)
+	}
+	for name, got := range map[string]struct {
+		sub *TemplateSubgraph
+		s   *countingGraphStore
+	}{"cap 0": {uncapped, us}, "cap 20": {atCap, as}} {
+		if len(got.sub.Issues) != 20 || len(got.sub.Dependencies) != 19 {
+			t.Errorf("%s: %d issues, %d dependencies; want 20, 19", name, len(got.sub.Issues), len(got.sub.Dependencies))
+		}
+		if got.s.getDependencyRecords != 20 {
+			t.Errorf("%s: GetDependencyRecords calls = %d, want 20", name, got.s.getDependencyRecords)
+		}
+	}
+	ui, ud := graphSubgraphShape(uncapped)
+	ai, ad := graphSubgraphShape(atCap)
+	if fmt.Sprint(ui) != fmt.Sprint(ai) || fmt.Sprint(ud) != fmt.Sprint(ad) {
+		t.Errorf("cap 20 result differs from uncapped:\n issues %v vs %v\n deps %v vs %v", ai, ui, ad, ud)
+	}
+
+	sub, _, err := load(t, 19)
+	requireTooManyRows(t, sub, err, 20, 19, "--max-rows")
+}
