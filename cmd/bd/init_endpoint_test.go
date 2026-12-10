@@ -471,6 +471,18 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 				t.Fatalf("ServerPassword = %q, want the credentials entry %q", cfg.ServerPassword, want)
 			}
 		}},
+		// AC-2: BEADS_DOLT_PASSWORD outranks the credentials file, as in
+		// ServerPasswordFor and every later command.
+		{name: "BEADS_DOLT_PASSWORD over the credentials entry", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 3307)
+			t.Setenv("BEADS_DOLT_PASSWORD", "env-pw")
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host, ServerPort: 3307,
+				ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(cfg, host)
+			if cfg.ServerPassword != "env-pw" {
+				t.Fatalf("ServerPassword = %q, want the BEADS_DOLT_PASSWORD one", cfg.ServerPassword)
+			}
+		}},
 		// A bracketed IPv6 host finds its entry: both spellings of the
 		// section key name the server it dials (CredentialsSectionKeys).
 		{name: "bracketed IPv6 host", run: func(t *testing.T) {
