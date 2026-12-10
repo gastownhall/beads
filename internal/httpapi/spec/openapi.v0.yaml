@@ -4118,10 +4118,12 @@ paths:
         answers to three guards, in this order. A template refuses with
         `409` / `template_read_only` and has no bypass. A pinned issue (the
         `pinned` flag or the `pinned` status) refuses with `409` /
-        `issue_pinned`. An issue assigned to someone other than `actor`
-        (compared separator-insensitively; an unassigned issue is closable by
-        anyone) refuses with `409` / `not_assignee`, carrying the holder in
-        `assignee`. `force` bypasses the pin and the assignee guard. They are
+        `issue_pinned`. An issue claimed by someone other than `actor` — its
+        `assignee` set and its status `in_progress` or `hooked`; compared
+        separator-insensitively — refuses with `409` / `not_assignee`,
+        carrying the holder in `assignee`. An unassigned issue, and one whose
+        `assignee` is a name on an issue in any other status (a label, not a
+        claim), is closable by anyone. `force` bypasses the pin and the assignee guard. They are
         the guards `bd close` applies, and they are the ROLE's, so every close
         operation — this one, `POST /v0/beads/issues:batchClose` and a
         `close` item of `POST /v0/beads/issues:batchApply` — applies them
@@ -13163,7 +13165,7 @@ components:
             OPT-IN, because an orchestrator may run its own molecule
             lifecycle. A root that its close policy refuses (a live blocker)
             or a close guard refuses (a template, a pinned root, a root
-            assigned to another actor) stays open, is named in
+            another actor has claimed) stays open, is named in
             `molecule_auto_close_refusal`, and never fails this close. Any
             other failure of the root close, such as a storage error, fails
             this close with it.
@@ -13219,8 +13221,8 @@ components:
             With `issues.close.autoCloseMolecule` and `auto_close_molecule`:
             why the molecule root this close completed stayed open — the
             root's own close policy refused it (a live blocker on the root),
-            or a close guard did (a template, a pinned root, a root assigned
-            to another actor). Prose; absent when nothing was refused. `auto_closed_molecule`,
+            or a close guard did (a template, a pinned root, a root another
+            actor has claimed). Prose; absent when nothing was refused. `auto_closed_molecule`,
             beside it, is the root the close also closed, absent when none
             was.
     ReopenIssueRequest:

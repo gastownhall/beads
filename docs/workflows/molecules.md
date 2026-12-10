@@ -209,7 +209,9 @@ Not every root closes this way:
 | Any other epic | Stays open as close-eligible work: close it yourself, or sweep with `bd epic close-eligible` |
 
 A root that `bd close` would refuse on its own stays open too — for example,
-it has an open blocker, it is pinned, or it is assigned to someone else. The
+it has an open blocker, it is pinned, or someone else has claimed it (it is
+assigned and `in_progress` or `hooked`; an assignee on a bead in any other
+status is only a label and does not keep the root open). The
 step still closes, and a warning names the root and the reason:
 
 ```bash

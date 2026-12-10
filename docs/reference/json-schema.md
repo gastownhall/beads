@@ -322,8 +322,8 @@ only when that close completed a molecule (see
 - `auto_closed_molecule` (object, optional): The molecule root the close also
   closed, as an issue object whose `close_reason` is `all steps complete`
 - `molecule_auto_close_refusal` (string, optional): Why the molecule root
-  stayed open — for example an open blocker on the root, or a root assigned
-  to someone else. Human-readable prose; the step's close itself succeeded
+  stayed open — for example an open blocker on the root, or a root someone
+  else has claimed. Human-readable prose; the step's close itself succeeded
 
 When one command closes several steps of the same molecule, only the first
 of their entries carries these members.
