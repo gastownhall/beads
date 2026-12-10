@@ -1358,7 +1358,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a direct close would refuse stays open and is reported while the step's
   close stands: one its close policy refuses (such as a live blocker), and
   now also one a close guard refuses (a template, a pinned root, a root
-  another actor holds). Any other failure of the root close (such as a
+  another actor has claimed). Any other failure of the root close (such as a
   storage error) now fails the step's close with it, where the CLI used to
   close the root afterwards and only warn.
   Two closes that finish a molecule's last steps at the same time no
@@ -1516,12 +1516,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `bd serve` (`POST /v0/beads/issues/{id}:close`), `issues:batchClose`,
   a `close` item of `issues:batchApply`, or a library caller of
   `issueops.Lifecycle.Close`, `BatchCloser` or `BatchApplier` closed a
-  template, a pinned issue, or a bead another actor holds that `bd close`
+  template, a pinned issue, or a bead another actor has claimed that `bd close`
   refused. They now live in the role, inside the close's own transaction, on
   every backend: a template refuses with `*issueops.TemplateReadOnlyError` (no
   bypass), and unless `Force` is set a pinned issue refuses with
-  `*issueops.PinnedError` and another actor's bead with
-  `*issueops.CloseNotAssigneeError` (matching `ErrNotOwner`). Over HTTP they
+  `*issueops.PinnedError` and a bead another actor has claimed (status
+  `in_progress` or `hooked`) with `*issueops.CloseNotAssigneeError` (matching
+  `ErrNotOwner`); an assignee on any other status is a label and does not
+  fence the close. Over HTTP they
   are `409` `template_read_only`, `issue_pinned` and `not_assignee` (the
   holder in `assignee`, also on a batch-close outcome), and the client
   rebuilds the same typed errors. `bd close` prints the same lines and exits
@@ -1534,8 +1536,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses. A status update into the done category (`bd update -s closed`, a
   `PATCH` whose `status` is done, an `update` item of `issues:batchApply`)
   answers to close policy only, as before, so it still closes a pinned issue
-  or another actor's bead. Migration: HTTP and library callers that close
-  pinned issues or beads another actor holds must send `force` (`Force` on the
+  or a bead another actor has claimed. Migration: HTTP and library callers
+  that close pinned issues or beads another actor has claimed must send `force` (`Force` on the
   request), or reclaim the bead first; the close operations never close a
   template, forced or not (pour it instead).
 - **BREAKING (out-of-tree storage backends): a create without a priority now
@@ -1678,6 +1680,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **A bead that is only assigned to someone can be closed by anyone.** The
+  close guard's assignee fence refused every assigned bead to every other
+  actor, whatever its status, so a bead created with `bd create -a agent-x`
+  or given a name with `bd assign`, which claims nothing and stays open,
+  needed `--force` from anyone but that name. Behind a gateway that stamps
+  each write's actor with the caller's verified subject (`bd connect`), no
+  subject ever equals a plain name, so nobody could close it at all. The
+  fence now guards a live claim only (status `in_progress` or `hooked`), on
+  `bd close`, `bd serve`'s close, batch close and batch apply, and a
+  molecule root's auto-close alike; the close leaves the assignee in place.
+  A claimed bead still refuses another actor with `not_assignee` until
+  `--force` (`Force`), and the template and pin guards are unchanged.
 
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
