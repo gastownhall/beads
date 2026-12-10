@@ -50,6 +50,11 @@ Without --retain-ids, closed beads whose type the workspace's types.retained
 setting names are skipped and reported (retention_required under --json):
 their ids are idempotency keys, so only a retaining sweep may delete them.
 
+Beads carrying a label the workspace's labels.protected setting names are
+skipped and reported whatever the flags (protected_label_skipped under
+--json): the label marks a bead an orchestration still reads, so no flag
+releases that hold-back.
+
 For full Dolt storage reclaim after deleting many rows, follow with ` + "`bd flatten`" + `
 so history can be collapsed and old chunks can be garbage-collected.
 

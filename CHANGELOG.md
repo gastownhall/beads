@@ -1679,6 +1679,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`labels.protected` holds labelled beads back from every bulk cleanup
+  door.** No bulk cleanup path checked labels: an unscoped `bd mol wisp gc
+  --force` deleted a live `gt:merge-request` wisp and a close-then-purge
+  deleted a closed one, and wisps carry no history, so nothing came back
+  (incident ga-g2o). A new workspace setting names the labels an
+  orchestration still needs — `bd config set labels.protected
+  gt:merge-request`, or a JSON array / comma list — and every door that
+  ran unguarded now skips and counts beads carrying one: the wisp gc age
+  scan, its cascade and `--closed`/`--all` (direct and proxied-server),
+  `bd purge`/`bd prune` sweeps with or without `--retain-ids`, and `bd gc`'s
+  decay. No flag releases the hold-back; matching is exact; a run that
+  cannot read the setting fails and deletes nothing; a workspace that never
+  sets it deletes exactly what it deleted before (`protected_label_skipped`
+  under `--json`, present only when something was kept). A served sweep
+  advertises `issues.sweep.protectedLabels`, and a client sweeping a server
+  too old to honor the setting refuses before dialing. `bd admin cleanup`
+  and the stale-closed-issues `bd doctor --fix` do not consult it yet.
+  (#8747, ga-g2o; designed with the tests of @ByteCreation)
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

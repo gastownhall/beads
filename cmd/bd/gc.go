@@ -30,7 +30,8 @@ var gcCmd = &cobra.Command{
 Runs three phases in sequence:
   1. DECAY   — Delete closed issues older than N days (default 90), except
                those of a type the workspace's types.retained setting names
-               (only bd prune/purge --retain-ids deletes those)
+               (only bd prune/purge --retain-ids deletes those) or carrying
+               a label its labels.protected setting names
   2. COMPACT — Squash old Dolt commits into fewer commits (bd compact)
   3. GC      — Run Dolt garbage collection to reclaim disk space
 

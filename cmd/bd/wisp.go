@@ -630,6 +630,11 @@ included even without --all, but only if they too haven't been updated in
 spared and loses its edge to the deleted wisp: an open one is collected once
 it ages out, a closed one only by --all, --closed or 'bd purge'.
 
+A wisp carrying a label the workspace's labels.protected setting names is
+never reclaimed here — not by the age scan, not as a dependent, not by
+--closed or --all — and the run reports how many it kept
+(protected_label_skipped under --json). No flag releases that hold-back.
+
 Abandoned wisps are deleted without creating a digest. Use 'bd mol squash'
 if you want to preserve a summary before garbage collection.
 

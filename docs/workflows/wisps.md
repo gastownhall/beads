@@ -210,6 +210,72 @@ until the sweep commits. Its reach grows with its size, so keep large sweeps
 in batches of about 100 rows: `bd purge --limit 100`, repeated until nothing
 remains. `bd prune` has no `--limit`; narrow it with `--older-than` instead.
 
+### Keeping labelled beads out of the cleanup doors
+
+`types.retained` keys on an issue TYPE; an orchestration that keys on a
+LABEL needs the workspace setting `labels.protected`. Gastown's rigs mark
+each wisp that tracks a merge request with `gt:merge-request`, and the
+incident that named this setting (ga-g2o) was an unscoped `bd mol wisp gc
+--force` deleting those wisps — wisps are not versioned, so nothing came
+back. Name the labels your orchestration still needs:
+
+```bash
+bd config set labels.protected gt:merge-request
+# or a list, as JSON or comma-separated:
+bd config set labels.protected '["gt:merge-request","ops"]'
+```
+
+**Which commands honor it.** Every bulk cleanup door that consults no
+retention policy of its own:
+
+- `bd mol wisp gc` — the abandoned scan, the cascade that follows an
+  abandoned parent, and `--closed`/`--all`, on the direct and the
+  proxied-server routes;
+- `bd prune` and `bd purge` (including `--wisps-plane`), with or without
+  `--retain-ids`, their `--dry-run` previews, and
+  `POST /v0/beads/issues:sweep`;
+- the decay phase of `bd gc`, on both routes.
+
+Each reports what it kept (`Skipping N wisp(s) carrying a protected label
+(labels.protected)`; `protected_label_skipped` under `--json`, present
+only when it kept something).
+
+**What it means.**
+
+- No flag releases the hold-back. `--retain-ids` releases the
+  `types.retained` protection because a retaining sweep retires what it
+  deletes; it releases nothing here, because the label protects a bead the
+  workspace still reads, not its id.
+- A labelled bead protects itself only. Its parent, its dependents and its
+  unlabeled_tmp neighbours go as before; a protected dependent of a deleted
+  parent is detached, as a pinned one is.
+- It applies to any bead the doors above select, open or closed — the wisp
+  gc scan is the door that deletes OPEN labelled beads, which is what made
+  ga-g2o possible.
+- Like `types.retained`, it is read from the workspace database, never from
+  `config.yaml`; if bd cannot read it, the command fails and deletes
+  nothing.
+- Matching is exact — no aliases, no case folding — because a label is an
+  arbitrary string its owner spells deliberately. `bd config set` refuses
+  a value whose syntax would read as something other than what you wrote
+  (a bracketed list that is not JSON, a name with a quote or bracket in
+  it, a non-blank value that names no label); `[]` protects nothing, and
+  an empty value unsets the key.
+
+**What it does not cover, by design.** `bd admin cleanup` and the
+stale-closed-issues `bd doctor --fix` do not consult it yet (a follow-up
+extends it to them; until then the `types.retained` protections below are
+the ones they honor). The named deletes (`bd delete`, `bd mol burn`,
+`bd mol squash`, `bd cook --force`), the doctor pollution heuristics and
+`bd sql` bypass it, as they bypass `types.retained`.
+
+Over HTTP, a server that honors the setting advertises
+`issues.sweep.protectedLabels`. Against an older server, which would
+delete those beads with no signal, bd refuses the sweep before sending
+anything: remove the labels or the setting entries, or upgrade the server.
+And as with `types.retained`, a bd that predates the setting ignores it —
+upgrade every bd that runs these commands on the workspace.
+
 ## Forcing a Phase
 
 `bd mol bond` accepts phase overrides when combining work:
