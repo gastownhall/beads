@@ -210,6 +210,40 @@ func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
 			t.Fatalf("last_sync/last_full_pull = %q/%q, want both %q", lastSync, lastFullPull, result.LastSync)
 		}
 	})
+
+	// AC-4: bd-1 was edited locally after EXT-1's last change; a selective
+	// pull then moved last_sync past that edit. The bidirectional sync's
+	// wider fetch returns the older EXT-1, which must not replace the edit,
+	// and the push sends the edit.
+	t.Run("older_remote_keeps_unpushed_local_edit", func(t *testing.T) {
+		f := newFullPullFixture()
+		f.bd1.Title = "edited locally"
+		f.bd1.UpdatedAt = time.Now().UTC().Add(-30 * time.Minute)
+		engine := NewEngine(f.mock, f.store, "sync")
+		engine.PushHooks = overlapTitleHooks
+
+		if _, err := engine.Sync(ctx, selectiveBD2); err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true, Push: true}); err != nil {
+			t.Fatalf("bidirectional sync: %v", err)
+		}
+		want := f.t0.Add(-pullFetchOverlap)
+		if *f.since == nil || !(*f.since).Equal(want) {
+			t.Fatalf("FetchOptions.Since = %v, want %s (last full pull minus overlap)", *f.since, want.Format(time.RFC3339))
+		}
+		if f.bd1.Title != "edited locally" || f.store.updates["bd-1"] != 0 {
+			t.Fatalf("local title = %q after %d pull write(s), want %q and none", f.bd1.Title, f.store.updates["bd-1"], "edited locally")
+		}
+		pushed := ""
+		if issue := f.mock.updated["EXT-1"]; issue != nil {
+			pushed = issue.Title
+		}
+		if pushed != "edited locally" {
+			t.Fatalf("title pushed to EXT-1 = %q, want %q", pushed, "edited locally")
+		}
+	})
+
 }
 
 // TestEnginePullFetchCursorFallsBackToLastSync pins AC-3 of #8699: when
