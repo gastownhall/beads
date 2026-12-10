@@ -533,6 +533,22 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			credHosts: []string{"::1"}, credPorts: []int{3307},
 			want: "::1-3307",
 		},
+		{
+			// The entry matches, so a lookup would have filled it: an
+			// embedded store dials no server and takes no password.
+			name:      "embedded init reads no credentials",
+			cfg:       dolt.Config{ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			want: "",
+		},
+		{
+			name:      "proxied-server init reads no credentials",
+			cfg:       dolt.Config{ServerMode: true, ProxiedServer: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			want: "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpointCredentialsEnv(t, tc.credHosts, tc.credPorts...)
@@ -554,4 +570,44 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			}
 		})
 	}
+
+	// AC-5's "never read": BEADS_CREDENTIALS_FILE points at a world-readable
+	// (0644) copy holding the matching entry, which warnIfInsecurePermissions
+	// flags on stderr every time the file is opened, and stderr stays
+	// silent. A subtest of its own: the table loop's endpointCredentialsEnv
+	// rewrites BEADS_CREDENTIALS_FILE.
+	t.Run("embedded and proxied init never read the file", func(t *testing.T) {
+		endpointCredentialsEnv(t, []string{host}, 3307)
+		worldReadable := filepath.Join(t.TempDir(), "credentials")
+		if err := os.WriteFile(worldReadable, []byte(
+			fmt.Sprintf("[%s:%d]\npassword=leaked\n", host, 3307)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// WriteFile's mode is subject to the umask; a 077 umask would make
+		// the copy private and the silence vacuous.
+		if err := os.Chmod(worldReadable, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("BEADS_CREDENTIALS_FILE", worldReadable)
+
+		var embeddedPW, proxiedPW string
+		stderr := captureStderr(t, func() {
+			embedded := &dolt.Config{ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(embedded, host)
+			embeddedPW = embedded.ServerPassword
+			proxied := &dolt.Config{ServerMode: true, ProxiedServer: true,
+				ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(proxied, host)
+			proxiedPW = proxied.ServerPassword
+		})
+		if embeddedPW != "" {
+			t.Errorf("embedded: ServerPassword = %q, want empty", embeddedPW)
+		}
+		if proxiedPW != "" {
+			t.Errorf("proxied: ServerPassword = %q, want empty", proxiedPW)
+		}
+		if strings.Contains(stderr, "WARNING") {
+			t.Fatalf("the credentials file was read: %s", stderr)
+		}
+	})
 }
