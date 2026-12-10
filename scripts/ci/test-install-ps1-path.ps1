@@ -498,6 +498,117 @@ Invoke-Case "AC-3 the opt-out says nothing when the directory is already on the 
     if (@($lines | Where-Object { $_.Contains("Set-ItemProperty") }).Count -ne 0) { throw "printed a PATH command for a directory already on the PATH" }
 }
 
+# AC-4: when the user PATH cannot be updated the install still succeeds, the
+# stored value is unchanged, and a warning gives the reason and the command.
+
+# Get-WarningLines returns the lines that match Pattern. PowerShell unrolls a
+# returned array, so one match arrives as a bare string and none as $null, and
+# StrictMode refuses .Count on either: wrap every call in @(...) to count.
+function Get-WarningLines {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Lines, [Parameter(Mandatory)][string]$Pattern)
+    return @($Lines | Where-Object { $_ -match $Pattern })
+}
+
+Invoke-Case "AC-4 a non-string Path value is left unchanged, with a warning, the command and the session updated" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 42 -Kind ([Microsoft.Win32.RegistryValueKind]::DWord)
+    $before = $env:Path
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+    $got = Get-ScratchPath -SubKey $sub
+    if ($null -eq $got -or $got.Kind -ne "DWord" -or $got.Value -ne 42) { throw "the DWord Path value changed" }
+    Assert-Broadcasts -Want 0
+    if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .* not a string').Count -ne 1) { throw "no warning naming the value kind: $($lines -join ' | ')" }
+    [void](Get-PrintedPathCommand -Lines $lines)
+    if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH did not gain $dir" }
+}
+
+Invoke-Case "AC-4 a directory containing ';' is added nowhere" {
+    param($sub)
+    $dir = "C:\beads-path-test-a;C:\beads-path-test-b\bin"
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $before = $env:Path
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+    Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
+    if ($env:Path -cne $before) { throw "session PATH changed" }
+    if (@(Get-WarningLines -Lines $lines -Pattern "cannot be empty or contain ';'").Count -ne 1) { throw "no warning for the ';': $($lines -join ' | ')" }
+    Assert-Broadcasts -Want 0
+}
+
+Invoke-Case "AC-4 a directory containing a double quote or an empty one is added nowhere" {
+    param($sub)
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $before = $env:Path
+    foreach ($dir in @('C:\beads "path" test\bin', '')) {
+        $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+        if (@(Get-WarningLines -Lines $lines -Pattern "cannot be empty or contain").Count -ne 1) { throw "no warning for [$dir]: $($lines -join ' | ')" }
+    }
+    Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
+    if ($env:Path -cne $before) { throw "session PATH changed" }
+    Assert-Broadcasts -Want 0
+}
+
+Invoke-Case "AC-4 a registry write that throws becomes a warning with the command; the session is updated" {
+    param($sub)
+    function Add-DirToUserPath { param($Dir, $SubKey) throw "simulated registry failure" }
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $before = $env:Path
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+    Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
+    Assert-Broadcasts -Want 0
+    if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
+    [void](Get-PrintedPathCommand -Lines $lines)
+    if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH did not gain $dir" }
+}
+
+Invoke-Case "AC-4 Install-FromRelease succeeds offline when the user PATH cannot be written" {
+    param($sub)
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ("beads-path-test-" + [guid]::NewGuid().ToString("N"))
+    $savedLocalAppData = $env:LOCALAPPDATA
+    try {
+        $payload = Join-Path $work "payload"
+        [void](New-Item -ItemType Directory -Path $payload -Force)
+        Set-Content -LiteralPath (Join-Path $payload "bd.exe") -Value "not a real bd"
+        $zip = Join-Path $work "release.zip"
+        Compress-Archive -Path (Join-Path $payload "bd.exe") -DestinationPath $zip
+        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $names = @("beads_9.9.9_windows_amd64.zip", "beads_9.9.9_windows_arm64.zip")
+        $sums = Join-Path $work "checksums.txt"
+        Set-Content -LiteralPath $sums -Value (($names | ForEach-Object { "$hash  $_" }) -join "`n")
+        $assets = @($names + "checksums.txt" | ForEach-Object {
+            [pscustomobject]@{ name = $_; browser_download_url = "https://example.invalid/$_" }
+        })
+        $release = [pscustomobject]@{ tag_name = "v9.9.9"; assets = $assets }
+
+        # Stubs, found before the cmdlets by dynamic scoping.
+        function Invoke-RestMethod { param($Uri, $Headers) return $release }
+        function Invoke-WebRequest {
+            param($Uri, $OutFile)
+            if ($Uri.EndsWith("/checksums.txt")) { Copy-Item -LiteralPath $sums -Destination $OutFile -Force }
+            else { Copy-Item -LiteralPath $zip -Destination $OutFile -Force }
+        }
+        function Add-DirToUserPath { param($Dir, $SubKey) throw "simulated registry failure" }
+
+        $env:LOCALAPPDATA = Join-Path $work "LocalAppData"
+        $installDir = Join-Path $env:LOCALAPPDATA "Programs\bd"
+        $lines = New-Object System.Collections.Generic.List[string]
+        $results = New-Object System.Collections.Generic.List[object]
+        foreach ($record in @(Install-FromRelease *>&1)) {
+            if ($record -is [bool]) { $results.Add($record) } else { $lines.Add([string]$record) }
+        }
+        if ($results.Count -ne 1 -or $results[0] -ne $true) { throw "Install-FromRelease returned [$($results -join ', ')]; want `$true. Output: $($lines -join ' | ')" }
+        if (-not (Test-Path -LiteralPath (Join-Path $installDir "bd.exe"))) { throw "bd.exe is not in $installDir" }
+        if (@(Get-WarningLines -Lines $lines -Pattern 'Failed to install from releases').Count -ne 0) { throw "the PATH failure became a release-install failure" }
+        if (@(Get-WarningLines -Lines $lines -Pattern 'Could not add .*simulated registry failure').Count -ne 1) { throw "no warning with the reason: $($lines -join ' | ')" }
+        [void](Get-PrintedPathCommand -Lines $lines)
+        if (-not (Test-PathListContainsDir -PathList $env:Path -Dir $installDir)) { throw "session PATH did not gain $installDir" }
+    } finally {
+        $env:LOCALAPPDATA = $savedLocalAppData
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
 Write-Host ("PSEdition {0}: {1} passed, {2} failed" -f $edition, $Script:Passed, $Script:Failed)
