@@ -960,6 +960,59 @@ func TestLoadGraphSubgraphStopsAtMaxRows(t *testing.T) {
 		_, err := loadGraphSubgraph(context.Background(), fake, "o-0", 19, "--max-rows")
 		requireGraphCapError(t, err, 20, 19, "--max-rows")
 	})
+
+	// externalFixture builds a two-node chain (x-0 depends on x-1) whose tail
+	// also depends on external:proj:ext-1, resolvable through the fake.
+	externalFixture := func(t *testing.T) *countingGraphStore {
+		t.Helper()
+		fake := newCountingGraphStore()
+		fake.chain("x", 2)
+		fake.addIssue("ext-1")
+		fake.records["x-1"] = append(fake.records["x-1"], &types.Dependency{
+			IssueID:     "x-1",
+			DependsOnID: "external:proj:ext-1",
+			Type:        types.DepBlocks,
+		})
+		// External resolution reads the package `store` global, not the
+		// loader's s parameter — install the fake there for the subtest.
+		orig := store
+		t.Cleanup(func() { store = orig })
+		store = fake
+		return fake
+	}
+
+	t.Run("ExternalTargetOverCap", func(t *testing.T) {
+		fake := externalFixture(t)
+
+		// The local walk fits the cap of 2 (x-0, x-1); the resolved
+		// external: target is the node that pushes past it.
+		subgraph, err := loadGraphSubgraph(context.Background(), fake, "x-0", 2, "--max-rows")
+		requireGraphCapError(t, err, 3, 2, "--max-rows")
+		if subgraph != nil {
+			t.Fatalf("subgraph = %d issues, want nil on cap rejection", len(subgraph.Issues))
+		}
+	})
+
+	t.Run("ExternalTargetAtCapAccepted", func(t *testing.T) {
+		fake := externalFixture(t)
+
+		subgraph, err := loadGraphSubgraph(context.Background(), fake, "x-0", 3, "--max-rows")
+		if err != nil {
+			t.Fatalf("component incl. resolved external target within cap rejected: %v", err)
+		}
+		if _, ok := subgraph.IssueMap["ext-1"]; !ok {
+			t.Fatalf("resolved external target ext-1 missing from Issues: %v", graphCapIssueIDs(subgraph))
+		}
+		var rewritten bool
+		for _, pair := range graphCapDepPairs(subgraph) {
+			if pair == "x-1->ext-1" {
+				rewritten = true
+			}
+		}
+		if !rewritten {
+			t.Fatalf("external:proj:ext-1 dependency not rewritten to the resolved ID: %v", graphCapDepPairs(subgraph))
+		}
+	})
 }
 
 // graphCapIssueIDs renders a subgraph's issue IDs in walk order.
