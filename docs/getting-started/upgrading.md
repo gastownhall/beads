@@ -27,6 +27,7 @@ bd info --whats-new
    `bd dolt commit`
    `bd dolt push`
 2. Back up **with that same current binary**, before installing:
+   `mkdir -p .beads/backup`
    `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`
 3. Upgrade using the command that matches your install method.
 4. After upgrading:
@@ -165,6 +166,7 @@ gate refuses `bd dolt push` and `bd dolt pull` too.
 ```bash
 # with your CURRENT bd:
 bd dolt push                                                   # remote-backed stores only
+mkdir -p .beads/backup
 bd export --all -o .beads/backup/pre-1.3.0-$(date +%Y%m%d).jsonl
 ```
 
@@ -310,6 +312,7 @@ the shape the previous migrations left behind; real databases sometimes drift
 cheap, issue-complete, and importable by any bd version:
 
 ```bash
+mkdir -p .beads/backup
 bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl
 ```
 
@@ -321,7 +324,8 @@ also copy the `.beads` directory (or `dolt backup` in server mode) while no
 
 ```bash
 bd dolt push                              # 1. CURRENT binary: publish all local work
-bd export --all -o .beads/backup/pre-migrate.jsonl   # 2. backup (see above)
+mkdir -p .beads/backup                    # 2. backup (see above)
+bd export --all -o .beads/backup/pre-migrate.jsonl
 # 3. install the new binary (see Upgrading above)
 bd migrate schema                         # 4. migrate as the designated migrator
 bd dolt push                              # 5. publish the migrated schema

@@ -850,6 +850,7 @@ go_test(
         "export_embedded_test.go",
         "export_exclude_owner_test.go",
         "export_max_rows_gate_test.go",
+        "export_output_dir_test.go",
         "export_proxied_integration_test.go",
         "export_relation_errors_test.go",
         "export_source_loader_error_test.go",

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -121,6 +122,9 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 	var w io.Writer
 	var aw *atomicfile.Writer
 	if exportOutput != "" {
+		if err := os.MkdirAll(filepath.Dir(exportOutput), 0o755); err != nil {
+			return HandleErrorRespectJSON("failed to create output directory: %v", err)
+		}
 		var err error
 		aw, err = atomicfile.Create(exportOutput, 0o644)
 		if err != nil {

@@ -471,6 +471,7 @@ Upgrade checklist:
    `bd dolt commit`
    `bd dolt push`
 2. Back up before migration:
+   `mkdir -p .beads/backup`
    `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`
 3. Upgrade using the command for your install method below.
 4. After upgrading:
