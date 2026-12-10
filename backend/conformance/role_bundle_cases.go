@@ -111,6 +111,29 @@ var roleContractCases = []roleContract{
 		RunBatchCreatorAppliesTheDefaultPriority,
 	),
 
+	roleCases("BatchGetter", "BatchGetter()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *BatchGetterFixture { return b.BatchGetter },
+		RunBatchGetterFindsRequestedIssues,
+		RunBatchGetterReportsMissingIDs,
+		RunBatchGetterCollapsesRepeatedIDs,
+		RunBatchGetterAnswersInRequestOrder,
+		RunBatchGetterResolvesIDsExactly,
+		RunBatchGetterAnswersAnEmptyRequest,
+		RunBatchGetterRefusesAnUnusableRequest,
+		RunBatchGetterRefusesOverTheCap,
+		RunBatchGetterAcceptsExactlyTheCap,
+		RunBatchGetterHydratesLabels,
+		RunBatchGetterLeavesTheRequestAlone,
+		RunBatchGetterSharesOneReadStructurally,
+		RunBatchGetterCrossesBothPlanes,
+		RunBatchGetterWritesNothing,
+	),
+
+	roleCases("BlockedLister", "BlockedLister()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *BlockedListerFixture { return b.BlockedLister },
+		RunBlockedLister,
+	),
+
 	roleCases("BlockingAnnotator", "BlockingAnnotator()", oncePerRole,
 		func(b RoleContractBundle) func(t *testing.T) *BlockingAnnotatorFixture { return b.BlockingAnnotator },
 		RunBlockingAnnotatorAnswersOnePerIDInRequestOrder,
@@ -317,14 +340,15 @@ var roleContractCases = []roleContract{
 		RunDependencyEditorRefusesADottedChildGatedOnItsOwnParent,
 	),
 
-	// The accessor named here is not an accessor at all, alone among these
-	// rows except Journal: storage.VersionedHistoryConfigurer is reached by
-	// TYPE ASSERTION, either on a store (the dolt and embedded-dolt legs) or
-	// on a unit-of-work provider (the uow leg), because enabling dual-write
-	// history is engine configuration rather than an issue-shaped operation
-	// storage.Storage publishes. A backend that does not implement Phase 2's
-	// dual-write mechanism leaves this field nil; see
-	// dualwrite_history_contract.go's header.
+	// The accessor named here is not an accessor at all, as on the
+	// ParticipationGeneration row below and the Journal row:
+	// storage.VersionedHistoryConfigurer is reached by TYPE ASSERTION, either
+	// on a store (the dolt and embedded-dolt legs) or on a unit-of-work
+	// provider (the uow leg), because enabling dual-write history is engine
+	// configuration rather than an issue-shaped operation storage.Storage
+	// publishes. A backend that does not implement Phase 2's dual-write
+	// mechanism leaves this field nil; see dualwrite_history_contract.go's
+	// header.
 	roleCases("DualWrite", "the storage.VersionedHistoryConfigurer type assertion", oncePerRole,
 		func(b RoleContractBundle) func(t *testing.T) *DualWriteFixture { return b.DualWrite },
 		RunDualWriteMintsOneVersionRowPerAcceptedMutation,
@@ -333,6 +357,35 @@ var roleContractCases = []roleContract{
 		RunDualWriteCurrentRevisionMatchesTheNewVersionRow,
 		RunDualWriteFlagOffProducesNoVersionRows,
 		RunDualWriteNoOpMutationLeavesThePriorVersionRowUnperturbed,
+	),
+
+	// The same type assertion as DualWrite's: this contract pins the write
+	// fence on that same dual-write mechanism (design §16.2b), so a backend
+	// without the mechanism leaves this field nil too. One with it may still
+	// leave four of the fixture's closures nil; each skips the one case that
+	// needs it (see ParticipationGenerationFixture).
+	roleCases("ParticipationGeneration", "the storage.VersionedHistoryConfigurer type assertion", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *ParticipationGenerationFixture {
+			return b.ParticipationGeneration
+		},
+		RunParticipationGenerationCreateWithFlagOnStampsAValue,
+		RunParticipationGenerationCreateWithFlagOffLeavesLegacyNull,
+		RunParticipationGenerationSkipsUpdateOnLegacyRecord,
+		RunParticipationGenerationProceedsForPromotedRecord,
+		RunParticipationGenerationFlagOffSkipsUpdateOnParticipatingRecord,
+		RunParticipationGenerationWispPromotionBeginsHistory,
+		RunParticipationGenerationWispPersistenceMoveBeginsHistory,
+		RunParticipationGenerationDemotedLegacyRowStaysLegacyAcrossPromotion,
+		RunParticipationGenerationDemotedLegacyRowStaysLegacyAcrossPersistenceMove,
+		RunParticipationGenerationDemotedParticipatingRowKeepsItsHistoryAcrossPromotion,
+		RunParticipationGenerationDemotedParticipatingRowKeepsItsHistoryAcrossPersistenceMove,
+		RunParticipationGenerationWispFlagClearMintsNothing,
+		RunParticipationGenerationWispRootSquashMintsNothing,
+		RunParticipationGenerationUnflaggedWispCreateMintsNothing,
+		RunParticipationGenerationNoHistoryIssueCreateDeclaresParticipation,
+		RunParticipationGenerationLegacyNoHistoryIssueStaysLegacy,
+		RunParticipationGenerationFenceIgnoresSchemaSkewHatch,
+		RunParticipationGenerationReadReportsExactlyTheParticipatingRows,
 	),
 
 	roleCases("EdgeReader", "EdgeReader()", oncePerRole,
@@ -369,6 +422,28 @@ var roleContractCases = []roleContract{
 		RunGraphCounterRefusesAnUnusableRequest,
 		RunGraphCounterLeavesTheRequestAlone,
 		RunGraphCounterWritesNothing,
+	),
+
+	roleCases("Heartbeater", "Heartbeater()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *HeartbeaterFixture { return b.Heartbeater },
+		RunHeartbeaterRefreshesTheHoldersLease,
+		RunHeartbeaterASameSecondHeartbeatIsNotARearm,
+		RunHeartbeaterChangesNothingOnTheRow,
+		RunHeartbeaterAGuardedWriteWithThePreHeartbeatRevisionStillWins,
+		RunHeartbeaterRefusesAForeignHolder,
+		RunHeartbeaterCommitsOnlyItsOwnTables,
+		RunHeartbeaterRefusesAnOrphanedLeaseOnAReleasedIssue,
+		RunHeartbeaterRefusesAnOrphanedLeaseOnAClosedIssue,
+		RunHeartbeaterRefusesAnOrphanedLeaseOnAnIssueSomeoneElseHolds,
+		RunHeartbeaterRefusesAfterClose,
+		RunHeartbeaterRefusesAfterRelease,
+		RunHeartbeaterRefusesAfterReclaim,
+		RunHeartbeaterRefusesAfterStatusMovedOffInProgress,
+		RunHeartbeaterRefusesAWisp,
+		RunHeartbeaterRearmsAHandDoledClaim,
+		RunHeartbeaterAnswersNotFoundForAnAbsentID,
+		RunHeartbeaterRefusesABlankOrOverLongActor,
+		RunHeartbeaterDoesNotMutateTheRequest,
 	),
 
 	roleCases("IDRetention", "Sweeper(), Lifecycle(), Reader(), BatchApplier(), BatchCreator(), Importer(), WorkspaceConfig()", oncePerRole,
@@ -447,13 +522,14 @@ var roleContractCases = []roleContract{
 		RunIssueOperationsCreateParentChildRecomputesWaitsForClosure,
 	),
 
-	// The accessor named here is not an accessor at all, alone among these
-	// rows. journalops.Journal is reached by TYPE ASSERTION on a store —
-	// `bd serve` does exactly that (cmd/bd/serve.go, serveJournalCursor) — or
-	// through uow.EventsJournalCursorSource on a unit-of-work provider, because
-	// the journal is engine state on a dolt_ignored table that
-	// storage.DoltStorage does not publish. A backend that cannot read it
-	// leaves this field nil; see journal_contract.go's header.
+	// The accessor named here is not an accessor at all, as on the DualWrite
+	// and ParticipationGeneration rows. journalops.Journal is reached by TYPE
+	// ASSERTION on a store — `bd serve` does exactly that (cmd/bd/serve.go,
+	// serveJournalCursor) — or through uow.EventsJournalCursorSource on a
+	// unit-of-work provider, because the journal is engine state on a
+	// dolt_ignored table that storage.DoltStorage does not publish. A backend
+	// that cannot read it leaves this field nil; see journal_contract.go's
+	// header.
 	roleCases("Journal", "the storage.EventsJournalCursor type assertion (or uow.EventsJournalCursor())", oncePerRole,
 		func(b RoleContractBundle) func(t *testing.T) *JournalFixture { return b.Journal },
 		RunJournalPagesAreSeqAscendingAndSinceExclusive,
@@ -480,6 +556,26 @@ var roleContractCases = []roleContract{
 		RunJournalEveryMutationKindRecordsItsActor,
 		RunJournalDerivedRecordsCarryTheCausingActor,
 		RunJournalEveryMutationKindLandsARow,
+	),
+
+	roleCases("LeaseReclaimer", "LeaseReclaimer()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *LeaseReclaimerFixture { return b.LeaseReclaimer },
+		RunLeaseReclaimerRevertsAStaleLease,
+		RunLeaseReclaimerMintsARevisionThatFencesTheFormerHolder,
+		RunLeaseReclaimerLeavesALiveLeaseAlone,
+		RunLeaseReclaimerHonorsTheGraceWindow,
+		RunLeaseReclaimerScopesToTheNamedIDs,
+		RunLeaseReclaimerAnswersAnAbsentIDWithAnEmptyResult,
+		RunLeaseReclaimerScopesToAssigneesAndLabels,
+		RunLeaseReclaimerAttributesTheRecoveryEvent,
+		RunLeaseReclaimerFiresOnUpdateOncePerReclaimedRow,
+		RunLeaseReclaimerRefusesAMalformedRequest,
+		RunLeaseReclaimerRefusesABlankScopeEntry,
+		RunLeaseReclaimerAcceptsExactlyTheCap,
+		RunLeaseReclaimerDoesNotMutateTheCallerRequest,
+		RunLeaseReclaimerDryRunNamesTheRowsAndChangesNothing,
+		RunLeaseReclaimerDryRunRefusesWhereTheSweepRefuses,
+		RunLeaseReclaimerDryRunFiresNoHook,
 	),
 
 	roleCases("LifecycleCloseReopen", "IssueLifecycle()", oncePerRole,
@@ -606,6 +702,21 @@ var roleContractCases = []roleContract{
 		RunMetadataCASHistoryEntryNamesTheActor,
 		RunMetadataCASARefusedSwapRecordsNoHistory,
 		RunMetadataCASDoesNotMutateTheCallerRequest,
+	),
+
+	roleCases("Molecule", "MoleculeStepper(), IssueLifecycle() and BatchCloser()", oncePerRole,
+		func(b RoleContractBundle) func(t *testing.T) *MoleculeFixture { return b.Molecule },
+		RunMoleculeCloseAutoClosesTheCompletedRoot,
+		RunMoleculeAutoCloseIsOptInAndRuleBound,
+		RunMoleculeRecloseHealsAStrandedRoot,
+		RunMoleculeBatchCloseAutoClosesTheRootOnce,
+		RunMoleculeRefusedRootKeepsTheStepClose,
+		RunMoleculeGuardedRootKeepsTheStepClose,
+		RunMoleculeStepperClaimsTheNextReadyStepForTheActor,
+		RunMoleculeStepperNeverTakesAStepAnotherActorHolds,
+		RunMoleculeStepperAnswersCompleteAndOutsideAMolecule,
+		RunMoleculeStepperClaimsAWispStep,
+		RunMoleculeStepperClaimsAStepBlockedFromOutsideTheMolecule,
 	),
 
 	roleCases("Querier", "Querier()", oncePerRole,
