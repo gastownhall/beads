@@ -249,6 +249,19 @@ func installCodexInstructions(env codexEnv, global bool) error {
 		return err
 	}
 
+	if hasManagedBeadsIntegrationSection(current) {
+		if cleaned, removed := removeCodexManagedSection(current); removed {
+			if err := env.writeFile(path, []byte(cleaned)); err != nil {
+				_, _ = fmt.Fprintf(env.stderr, "Error: write %s: %v\n", path, err)
+				return err
+			}
+			_, _ = fmt.Fprintf(env.stdout, "✓ Removed duplicate Codex instructions section from %s (managed beads section already present)\n", path)
+		} else {
+			_, _ = fmt.Fprintf(env.stdout, "✓ %s already has a managed beads section; skipping duplicate Codex section\n", path)
+		}
+		return nil
+	}
+
 	next := upsertCodexManagedSection(current)
 	if err := env.writeFile(path, []byte(next)); err != nil {
 		_, _ = fmt.Fprintf(env.stderr, "Error: write %s: %v\n", path, err)
@@ -274,7 +287,18 @@ func checkCodexInstructions(env codexEnv, global bool) error {
 		return err
 	}
 
-	section, ok := extractCodexManagedSection(string(data))
+	content := string(data)
+	if hasManagedBeadsIntegrationSection(content) {
+		if _, hasCodex := extractCodexManagedSection(content); hasCodex {
+			_, _ = fmt.Fprintf(env.stdout, "⚠ Codex instructions duplicate an existing managed beads section: %s\n", path)
+			_, _ = fmt.Fprintf(env.stdout, "  Run: %s\n", codexSetupCommand(global))
+			return errCodexInstructionsStale
+		}
+		_, _ = fmt.Fprintf(env.stdout, "✓ Codex instructions satisfied by managed beads section: %s\n", path)
+		return nil
+	}
+
+	section, ok := extractCodexManagedSection(content)
 	if !ok {
 		_, _ = fmt.Fprintf(env.stdout, "⚠ Codex instructions exist but no beads section found: %s\n", path)
 		_, _ = fmt.Fprintf(env.stdout, "  Run: %s\n", codexSetupCommand(global))
@@ -344,6 +368,15 @@ func extractCodexManagedSection(content string) (string, bool) {
 	return content[start:end], true
 }
 
+func hasManagedBeadsIntegrationSection(content string) bool {
+	start := findBeginMarker(content)
+	if start == -1 {
+		return false
+	}
+	end := strings.Index(content, agentsEndMarker)
+	return end != -1 && start < end
+}
+
 func removeCodexManagedSection(content string) (string, bool) {
 	start := strings.Index(content, codexBeginMarker)
 	end := strings.Index(content, codexEndMarker)
@@ -354,7 +387,12 @@ func removeCodexManagedSection(content string) (string, bool) {
 	if end < len(content) && content[end] == '\n' {
 		end++
 	}
-	return content[:start] + content[end:], true
+	before := content[:start]
+	after := content[end:]
+	if strings.HasSuffix(before, "\n\n") && (after == "" || strings.HasPrefix(after, "\n")) {
+		before = strings.TrimSuffix(before, "\n")
+	}
+	return before + after, true
 }
 
 func installCodexNativeHooks(env codexEnv, global bool) error {

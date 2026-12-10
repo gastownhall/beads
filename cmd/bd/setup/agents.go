@@ -164,7 +164,12 @@ func installAgents(env agentsEnv, integration agentsIntegration) error {
 
 	beadsSection := agents.RenderSectionWithOpts(profile, opts)
 
-	if currentContent != "" {
+	cleanedContent, removedCodex := removeCodexManagedSection(currentContent)
+	if removedCodex {
+		currentContent = cleanedContent
+	}
+
+	if strings.TrimSpace(currentContent) != "" {
 		if lifted, ok := liftBeadsSectionBelow(currentContent, env.insertBefore); ok {
 			// Updated where it stands, the section would go on collecting
 			// what the file's owner adds below insertBefore.
@@ -179,7 +184,7 @@ func installAgents(env agentsEnv, integration agentsIntegration) error {
 			case err != nil:
 				_, _ = fmt.Fprintf(env.stderr, "Error: failed to update beads section in %s: %v\n", env.agentsPath, err)
 				return err
-			case !changed:
+			case !changed && !removedCodex:
 				_, _ = fmt.Fprintf(env.stdout, "✓ %s already has the current beads section\n", agentsFile)
 			default:
 				if err := atomicWriteFile(env.agentsPath, []byte(newContent)); err != nil {
