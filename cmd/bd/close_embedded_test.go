@@ -749,14 +749,14 @@ func TestEmbeddedCloseJSONReportsMoleculeAutoClose(t *testing.T) {
 
 	t.Run("refused_root_reported", func(t *testing.T) {
 		dir, _, _ := bdInit(t, bd, "--prefix", "jr")
-		root := bdCreate(t, bd, dir, "JSON held molecule root", "--type", "epic", "--labels", "template", "--assignee", "someone-else")
+		root := bdCreate(t, bd, dir, "JSON held molecule root", "--type", "epic", "--labels", "template", "--assignee", "someone-else", "--status", "in_progress")
 		step := bdCreate(t, bd, dir, "JSON held molecule step", "--type", "task", "--parent", root.ID)
 
 		out := bdClose(t, bd, dir, "--actor", "json-closer", "--json", step.ID)
 		requireCloseJSONReportsMoleculeRefusal(t, out, step.ID, root.ID,
 			&issueops.CloseNotAssigneeError{IssueID: root.ID, Assignee: "someone-else", Actor: "json-closer"})
-		if got := bdShow(t, bd, dir, root.ID); got.Status != types.StatusOpen {
-			t.Errorf("a root assigned to another actor must stay open, got %s", got.Status)
+		if got := bdShow(t, bd, dir, root.ID); got.Status != types.StatusInProgress {
+			t.Errorf("a root another actor has claimed must stay in_progress, got %s", got.Status)
 		}
 	})
 }

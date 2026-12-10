@@ -355,7 +355,7 @@ func TestCloseBeadGateGetter_RouteSelection(t *testing.T) {
 // TestCloseCheckOne_CloseGuardsOutrankGateSatisfaction pins `bd close`'s
 // refusal order on the direct preflight route (closeDirectCheckOne): the close
 // guards (storeissueops.CheckClosable, the role's own rule) answer before gate
-// satisfaction, so a pinned, held or template gate whose condition is unmet
+// satisfaction, so a pinned, claimed or template gate whose condition is unmet
 // prints the guard's sentence, as it always has. Force waives the pin and the
 // holder (and the gate check with them) but never the template, and a row
 // already closed skips the guards (ga-ktn9pe.4.8). closeProxiedCheckOne makes
@@ -400,8 +400,11 @@ func TestCloseCheckOne_CloseGuardsOutrankGateSatisfaction(t *testing.T) {
 			"cannot modify template bd-g1: templates are read-only; use 'bd mol pour' to create a work item"},
 		{"forced template", gate(func(i *types.Issue) { i.IsTemplate = true }), true,
 			"cannot modify template bd-g1: templates are read-only; use 'bd mol pour' to create a work item"},
-		{"held", gate(func(i *types.Issue) { i.Assignee = "bob" }), false,
+		{"held", gate(func(i *types.Issue) { i.Assignee, i.Status = "bob", types.StatusInProgress }), false,
 			`cannot close bd-g1: assignee is "bob", actor is "alice"; reclaim or use --force to override`},
+		// A name-only assignee on an open gate is a label, not a claim
+		// (bd-pi6c7d): no guard holds, so the gate's own refusal answers.
+		{"named", gate(func(i *types.Issue) { i.Assignee = "bob" }), false, gateRefusal},
 		{"unguarded gate", gate(func(*types.Issue) {}), false, gateRefusal},
 		{"forced pin", gate(func(i *types.Issue) { i.Pinned = true; i.Assignee = "bob" }), true, ""},
 	}
