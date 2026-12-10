@@ -134,3 +134,52 @@ func TestInstallPS1MatchesPathEntriesTheWayWindowsReadsThem(t *testing.T) {
 		}
 	}
 }
+
+// TestInstallPS1NoModifyPathOptOutPrintsARegistrySafeCommand pins AC-3: with
+// BEADS_INSTALL_NO_MODIFY_PATH=1 the PATH step changes neither the registry
+// nor the session PATH, and prints one command that appends only the
+// directory to the raw user PATH as REG_EXPAND_SZ — a line without setx and
+// without $env:Path, with the directory escaped for a quote in its name.
+func TestInstallPS1NoModifyPathOptOutPrintsARegistrySafeCommand(t *testing.T) {
+	script := readWindowsPathAdviceFile(t, "install.ps1")
+
+	if !strings.Contains(script, `$Script:NoModifyPath = $env:BEADS_INSTALL_NO_MODIFY_PATH -eq "1"`) {
+		t.Error("install.ps1 does not read BEADS_INSTALL_NO_MODIFY_PATH next to the other BEADS_INSTALL_* switches")
+	}
+
+	ensure := powershellFunctionBody(script, "Ensure-DirOnPath")
+	optOut := strings.Index(ensure, "if ($Script:NoModifyPath) {")
+	if optOut < 0 {
+		t.Fatal("Ensure-DirOnPath has no BEADS_INSTALL_NO_MODIFY_PATH branch")
+	}
+	optReturn := strings.Index(ensure[optOut:], "return")
+	if optReturn < 0 {
+		t.Fatal("the BEADS_INSTALL_NO_MODIFY_PATH branch does not return")
+	}
+	if write := strings.Index(ensure, "Add-DirToUserPath -Dir $Dir"); write >= 0 && write < optOut+optReturn {
+		t.Error("the registry write must sit after the opt-out branch returns, so the opt-out writes nothing")
+	}
+	if !strings.Contains(ensure, "Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey") {
+		t.Error("the opt-out must print the manual command when the directory is not persisted")
+	}
+
+	manual := powershellFunctionBody(script, "Format-ManualPathCommand")
+	for _, want := range []string{
+		"EscapeSingleQuotedStringContent",
+		"-Type ExpandString",
+		"DoNotExpandEnvironmentNames",
+		"BEADS_INSTALL_PATH_REFRESH",
+	} {
+		if !strings.Contains(manual, want) {
+			t.Errorf("Format-ManualPathCommand lost %q", want)
+		}
+	}
+	for _, banned := range []string{"setx", "$env:Path"} {
+		if strings.Contains(manual, banned) {
+			t.Errorf("Format-ManualPathCommand must not contain %q", banned)
+		}
+	}
+	if powershellFunctionBody(script, "Write-ManualPathInstructions") == "" {
+		t.Error("install.ps1 defines no Write-ManualPathInstructions function")
+	}
+}

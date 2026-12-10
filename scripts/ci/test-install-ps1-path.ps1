@@ -375,6 +375,80 @@ Invoke-Case "AC-2 a relative '.' entry does not count as present, even from the 
     }
 }
 
+# AC-3: with BEADS_INSTALL_NO_MODIFY_PATH=1 nothing changes, and the printed
+# command appends the directory without touching the other entries.
+
+# Invoke-Captured runs Body and returns every record it wrote (output,
+# warnings, Write-Host) as text, one string per record.
+function Invoke-Captured {
+    param([Parameter(Mandatory)][scriptblock]$Body)
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($record in @(& $Body *>&1)) { $lines.Add([string]$record) }
+    return ,$lines.ToArray()
+}
+
+function Get-PrintedPathCommand {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Lines)
+
+    $commands = @($Lines | Where-Object { $_.TrimStart().StartsWith("Set-ItemProperty ") })
+    if ($commands.Count -ne 1) { throw "want one printed Set-ItemProperty command, got $($commands.Count) in: $($Lines -join ' | ')" }
+    return $commands[0].Trim()
+}
+
+function Test-OptOutPrintsWorkingCommand {
+    param([Parameter(Mandatory)][string]$SubKey, [Parameter(Mandatory)][string]$Dir)
+
+    $old = '%USERPROFILE%\a;%SystemRoot%\b;C:\c'
+    Set-ScratchPath -SubKey $SubKey -Value $old -Kind $ExpandString
+    $session = $env:Path
+    $Script:NoModifyPath = $true
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $Dir -SubKey $SubKey }
+    Assert-ScratchPath -SubKey $SubKey -Value $old -Kind "ExpandString"
+    if ($env:Path -cne $session) { throw "session PATH changed under the opt-out" }
+    $text = $lines -join "`n"
+    if (-not $text.Contains($Dir)) { throw "output does not name ${Dir}: $text" }
+    if ($text -match '(?i)\bsetx\b') { throw "output mentions setx: $text" }
+
+    $command = Get-PrintedPathCommand -Lines $lines
+    $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
+    if (-not $command.Contains("';$quoted')")) { throw "printed command does not quote ${Dir} with every single quote doubled: $command" }
+    if (-not $command.Contains("SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH'")) { throw "printed command does not broadcast the change: $command" }
+    Invoke-Expression $command
+    Assert-ScratchPath -SubKey $SubKey -Value "$old;$Dir" -Kind "ExpandString"
+    Assert-NoRefreshVariable
+}
+
+Invoke-Case "AC-3 the opt-out changes nothing and prints a command that appends only the directory" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir)
+}
+
+Invoke-Case "AC-3 the printed command quotes a directory containing a single quote" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir -Leaf "o'bd")
+}
+
+# PowerShell also reads U+2018-U+201B as single quotes (C:\Users\O<U+2019>Brien).
+# Built from char codes: Windows PowerShell 5.1 reads this BOM-less file in
+# the ANSI code page, so the script stays ASCII.
+Invoke-Case "AC-3 the printed command quotes a directory containing a typographic single quote" {
+    param($sub)
+    Test-OptOutPrintsWorkingCommand -SubKey $sub -Dir (New-TestDir -Leaf ("o" + [char]0x2019 + "b" + [char]0x2018 + "d"))
+}
+
+Invoke-Case "AC-3 the opt-out says nothing when the directory is already on the PATH" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind $ExpandString
+    $session = $env:Path
+    $Script:NoModifyPath = $true
+    $lines = Invoke-Captured { Ensure-DirOnPath -Dir $dir -SubKey $sub }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    if ($env:Path -cne $session) { throw "session PATH changed under the opt-out" }
+    if (@($lines | Where-Object { $_.Contains("Set-ItemProperty") }).Count -ne 0) { throw "printed a PATH command for a directory already on the PATH" }
+}
+
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
 Write-Host ("PSEdition {0}: {1} passed, {2} failed" -f $edition, $Script:Passed, $Script:Failed)
