@@ -269,7 +269,8 @@ func RunMoleculeRefusedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 // is unforced, so a root a direct close would refuse — claimed by someone
 // other than Actor, pinned, or a template — stays open and is reported in the
 // guard's own sentence, on a single close and on a batch, and the step's close
-// (and a batch's other items) stand.
+// (and a batch's other items) stand. A root that only wears a name label
+// auto-closes with the step (bd-pi6c7d).
 func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, fixture MoleculeFixture) {
 	t.Helper()
 	s := moleculeSeed{t, ctx, fixture}
@@ -361,6 +362,33 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 				t.Errorf("%s: guarded root %s status = %s, want %s", name, root, status, guard.wantRootStatus)
 			}
 		}
+	}
+
+	// A root that only wears a name (bd-pi6c7d): the auto-close is unforced,
+	// but an open row's assignee is a label, not a claim, so the root
+	// auto-closes with the step.
+	named := fixture.IssuePrefix + "-guarded-named"
+	namedLast := named + ".2"
+	namedRoot := &types.Issue{ID: named, Title: "molecule " + named, IssueType: types.TypeMolecule, Status: types.StatusOpen, Priority: 2, Assignee: "someone-else"}
+	if err := fixture.CreateIssue(ctx, namedRoot, moleculeActor); err != nil {
+		t.Fatalf("named: seed %s: %v", named, err)
+	}
+	s.issue(named+".1", types.TypeTask, types.StatusClosed, false)
+	s.issue(namedLast, types.TypeTask, types.StatusOpen, false)
+	s.edge(named+".1", named, types.DepParentChild)
+	s.edge(namedLast, named, types.DepParentChild)
+	namedRes := s.closeStep(namedLast, true)
+	if namedRes.AutoClosedMolecule == nil || namedRes.AutoClosedMolecule.ID != named {
+		t.Errorf("named: AutoClosedMolecule = %#v, want the name-only root %s (refusal %q)", namedRes.AutoClosedMolecule, named, namedRes.MoleculeAutoCloseRefusal)
+	}
+	if namedRes.MoleculeAutoCloseRefusal != "" {
+		t.Errorf("named: MoleculeAutoCloseRefusal = %q, want none for a name-only root", namedRes.MoleculeAutoCloseRefusal)
+	}
+	if status, _ := s.row(namedLast); status != string(types.StatusClosed) {
+		t.Errorf("named: step %s status = %s, want closed", namedLast, status)
+	}
+	if status, _ := s.row(named); status != string(types.StatusClosed) {
+		t.Errorf("named: root %s status = %s, want closed (a name label does not refuse the auto-close)", named, status)
 	}
 }
 
