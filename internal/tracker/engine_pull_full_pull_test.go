@@ -181,3 +181,43 @@ func TestEngineSyncMovesLastFullPullOnlyOnFullPull(t *testing.T) {
 		})
 	}
 }
+
+// TestEnginePullFetchCursorFallsBackToLastSync pins the fallback: with no
+// usable last_full_pull (missing, unparseable, or not before last_sync) a
+// full pull fetches since last_sync exactly as before the cursor existed,
+// and a missing key is backfilled by the full pull.
+func TestEnginePullFetchCursorFallsBackToLastSync(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name         string
+		lastFullPull func(l time.Time) string // nil means the key is absent
+	}{
+		{name: "missing"},
+		{name: "unparseable", lastFullPull: func(time.Time) string { return "garbage" }},
+		{name: "not before last_sync", lastFullPull: func(l time.Time) string { return l.Add(time.Hour).Format(time.RFC3339) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			fx := newFullPullFixture()
+			fx.store.localMetadata["test.last_sync"] = l.Format(time.RFC3339)
+			delete(fx.store.localMetadata, "test.last_full_pull")
+			if test.lastFullPull != nil {
+				fx.store.localMetadata["test.last_full_pull"] = test.lastFullPull(l)
+			}
+
+			result, err := NewEngine(fx.mock, fx.store, "sync").Sync(ctx, SyncOptions{Pull: true})
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			want := l.Add(-pullFetchOverlap)
+			if *fx.since == nil || !(*fx.since).Equal(want) {
+				t.Fatalf("full pull fetched Since = %v, want %s (last_sync minus overlap)", *fx.since, want.Format(time.RFC3339))
+			}
+			if test.lastFullPull == nil {
+				if got := fx.store.localMetadata["test.last_full_pull"]; got != result.LastSync {
+					t.Fatalf("last_full_pull after first full pull = %q, want the backfilled %q", got, result.LastSync)
+				}
+			}
+		})
+	}
+}
