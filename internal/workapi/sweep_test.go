@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func TestFilterSweepCandidatesRechecksClosedAtCutoff(t *testing.T) {
 		nil,
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff)
+	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff, nil)
 
 	if len(filtered) != 1 || filtered[0].ID != "old-closed" {
 		t.Fatalf("filtered IDs = %v, want only old-closed", sweepCandidateIDs(filtered))
@@ -158,7 +159,7 @@ func TestFilterSweepCandidatesWithoutCutoffStillRequiresClosedAt(t *testing.T) {
 		{ID: "closed-missing-time", Status: types.StatusClosed},
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "", nil)
+	filtered, skips := FilterSweepCandidates(candidates, "", nil, nil)
 
 	if len(filtered) != 1 || filtered[0].ID != "closed" {
 		t.Fatalf("filtered IDs = %v, want only closed", sweepCandidateIDs(filtered))
@@ -182,13 +183,48 @@ func TestFilterSweepCandidatesNarrowsByPatternBeforeProtecting(t *testing.T) {
 		{ID: "other-pinned", Status: types.StatusClosed, ClosedAt: &closedAt, Pinned: true},
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "keep-*", nil)
+	filtered, skips := FilterSweepCandidates(candidates, "keep-*", nil, nil)
 
 	if len(filtered) != 1 || filtered[0].ID != "keep-1" {
 		t.Fatalf("filtered IDs = %v, want only keep-1", sweepCandidateIDs(filtered))
 	}
 	if skips.Pinned != 1 {
 		t.Fatalf("skips.Pinned = %d, want 1 — only the pinned row the pattern ADMITTED is a protection", skips.Pinned)
+	}
+}
+
+// TestFilterSweepCandidatesSkipsMRLabelled pins the labels.protected
+// hold-back in the shared recheck: a candidate carrying a protected label —
+// alone or among other labels, closed or still live — is held back and
+// counted in ProtectedLabel; a plain closed row is kept; a row that is both
+// pinned and labeled counts as Pinned; a label the set does not name holds
+// nothing; and an empty set holds nothing back.
+func TestFilterSweepCandidatesSkipsMRLabelled(t *testing.T) {
+	closedAt := time.Date(2026, 4, 26, 18, 30, 18, 0, time.UTC)
+	cutoff := closedAt.Add(time.Hour)
+	candidates := []*types.Issue{
+		{ID: "mr-closed", Status: types.StatusClosed, ClosedAt: &closedAt, Labels: []string{"gt:merge-request"}},
+		{ID: "mr-mixed", Status: types.StatusClosed, ClosedAt: &closedAt, Labels: []string{"area:cli", "gt:merge-request"}},
+		{ID: "mr-live", Status: types.StatusOpen, Labels: []string{"gt:merge-request"}},
+		{ID: "mr-pinned", Status: types.StatusClosed, ClosedAt: &closedAt, Pinned: true, Labels: []string{"gt:merge-request"}},
+		{ID: "other-label", Status: types.StatusClosed, ClosedAt: &closedAt, Labels: []string{"gt:other"}},
+		{ID: "plain", Status: types.StatusClosed, ClosedAt: &closedAt},
+	}
+
+	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff, ProtectedLabelsFromSetting(`["gt:merge-request","unused"]`))
+	if got, want := sweepCandidateIDs(filtered), []string{"other-label", "plain"}; !slices.Equal(got, want) {
+		t.Fatalf("filtered IDs = %v, want %v", got, want)
+	}
+	if skips.ProtectedLabel != 3 || skips.Pinned != 1 || skips.NotClosed != 0 {
+		t.Errorf("skips = %+v; want ProtectedLabel 3 (closed, mixed and live), Pinned 1 (pinned wins), NotClosed 0", skips)
+	}
+
+	filtered, skips = FilterSweepCandidates(candidates, "", &cutoff, ProtectedLabelsFromSetting(""))
+	if got, want := sweepCandidateIDs(filtered), []string{"mr-closed", "mr-mixed", "other-label", "plain"}; !slices.Equal(got, want) {
+		t.Errorf("unset setting: filtered IDs = %v, want %v", got, want)
+	}
+	if skips.ProtectedLabel != 0 || skips.NotClosed != 1 {
+		t.Errorf("unset setting: skips = %+v; want ProtectedLabel 0 and the live row counted as NotClosed", skips)
 	}
 }
 

@@ -31,7 +31,7 @@ type closedDeletionCandidateStats = issueops.SweepSkips
 // candidates and reports what it held back. `bd gc` matches no glob, so it
 // passes the empty pattern, which admits everything.
 func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time) ([]*types.Issue, closedDeletionCandidateStats) {
-	return workapi.FilterSweepCandidates(issues, "", cutoff)
+	return workapi.FilterSweepCandidates(issues, "", cutoff, nil)
 }
 
 func warnClosedDeletionSafetySkips(stats closedDeletionCandidateStats) {

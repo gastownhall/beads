@@ -143,7 +143,14 @@ func MatchesSweepPattern(pattern, id string) bool {
 //
 // cutoff is the request's ClosedBefore; a nil cutoff performs the presence
 // checks and skips the comparison.
-func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time) ([]*types.Issue, issueops.SweepSkips) {
+//
+// protected is the workspace's labels.protected set, checked right after
+// the pinned flag (a row that is both counts as Pinned). EVERY CALLER MUST
+// READ THE SETTING and pass it: a nil set compiles and protects nothing. The
+// callers are the two Sweeper bodies (issueops.SweepInTx, the uow sweeper)
+// and bd gc's decay (filterClosedDeletionCandidates). The rows must carry
+// their labels (see ProtectedLabels.Holds).
+func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time, protected ProtectedLabels) ([]*types.Issue, issueops.SweepSkips) {
 	kept := make([]*types.Issue, 0, len(issues))
 	var skips issueops.SweepSkips
 
@@ -158,6 +165,8 @@ func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.T
 		switch {
 		case issue.Pinned:
 			skips.Pinned++
+		case protected.Holds(issue):
+			skips.ProtectedLabel++
 		case issue.Status != types.StatusClosed:
 			skips.NotClosed++
 		case issue.ClosedAt == nil:

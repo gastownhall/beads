@@ -398,6 +398,7 @@ var roleContractCases = []roleContract{
 		RunIDRetentionAPlainSweepSkipsARetainedType,
 		RunIDRetentionARetainedTypeIsHeldBackBeforeTheProtectionsAndTheLimit,
 		RunIDRetentionARetainedTypeReadErrorFailsTheSweep,
+		RunIDRetentionAProtectedLabelHoldsBackEverySweep,
 	),
 
 	// The accessor named here is NOT a storage.DoltStorage one, alone among
