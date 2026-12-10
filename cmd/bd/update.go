@@ -525,8 +525,11 @@ pointless).`,
 			// canonical "already claimed" copy before any field update runs),
 			// and an assignee edit that rides a WON claim only ever touches
 			// the actor's own fresh claim. A policy refusal, so it exits 1,
-			// not 13.
-			if newAssignee, ok := updates["assignee"].(string); ok && ifAssignee == nil && !claimFlag && !ifRevisionAlreadyStale(issue, ifRevision) {
+			// not 13. On an http workspace the fence is the server's
+			// (reassignFenceIsServers): its refusal is printed below.
+			newAssignee, reassigns := updates["assignee"].(string)
+			reassigns = reassigns && ifAssignee == nil && !claimFlag
+			if reassigns && !reassignFenceIsServers(issueStore) && !ifRevisionAlreadyStale(issue, ifRevision) {
 				if err := validateIssueReassignable(id, issue, currentActor(), newAssignee,
 					storeClaimPoolAliases(ctx, issueStore), forceFlag); err != nil {
 					fmt.Fprintf(os.Stderr, "%s\n", err)
@@ -624,6 +627,9 @@ pointless).`,
 				}
 				failureText := fmt.Sprintf("updating issue: %v", updateErr)
 				if refusal, ok := templateReadOnlyRefusal(id, updateErr); ok {
+					failureText = refusal.Error()
+					fmt.Fprintf(os.Stderr, "%s\n", refusal)
+				} else if refusal := reassignServerRefusal(reassigns, issueStore, id, issue, updateErr); refusal != nil {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
 				} else if errors.Is(updateErr, issueops.ErrNotesOverwrite) {

@@ -231,6 +231,11 @@ in the molecule for you; add --no-auto to only show it.`,
 				continue
 			}
 			if res.Err != nil {
+				if refusal, ok := closeServedNotAssigneeRefusal(results[i].Store, res.Err); ok {
+					fmt.Fprintln(os.Stderr, refusal)
+					failures = append(failures, closeIDFailure{ID: id, Error: refusal})
+					continue
+				}
 				fmt.Fprintln(os.Stderr, closeDirectRefusal(id, res.Err))
 				// The typed error, not the decorated display line: the --force
 				// hint closeDirectRefusal appends is advice for a human reader,
