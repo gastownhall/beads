@@ -1,0 +1,338 @@
+# Behavior tests for install.ps1's PATH handling (#8706): Ensure-DirOnPath
+# and its helpers. Windows only. Run it under both editions:
+#
+#   powershell.exe -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Desktop
+#   pwsh -NoProfile -File scripts/ci/test-install-ps1-path.ps1 -ExpectEdition Core
+#
+# Every case counts calls to Send-EnvironmentChange (the WM_SETTINGCHANGE
+# broadcast) through a shadowing function, so a missing or extra broadcast
+# fails; cases marked -RealBroadcast also run the real one, which sets and
+# deletes BEADS_INSTALL_PATH_REFRESH in the real HKCU\Environment and
+# notifies running programs, as the installer does.
+#
+# It loads only install.ps1's top-level function definitions, so the
+# installer never runs and nothing is downloaded or installed. Each case gets
+# its own scratch key, HKCU\Software\beads-install-ps1-test\<guid>, which
+# stands in for HKCU\Environment and is removed afterwards; $env:Path is
+# restored after every case. A plain assertion script, not Pester: Windows
+# PowerShell 5.1 ships Pester 3.4 and PowerShell 7 Pester 5.
+#
+# It prints one PASS/FAIL line per case and exits non-zero on any failure,
+# when no case ran, off Windows, or when -ExpectEdition names another
+# edition than the one running it (so a CI step cannot test the wrong shell).
+param(
+    [ValidateSet("Desktop", "Core")][string]$ExpectEdition,
+    [string]$InstallScript
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+# PSEdition is absent before 5.1, which only Desktop shipped. Not
+# $IsWindows: 5.1 does not define it, and reading it there fails under
+# StrictMode.
+$edition = "Desktop"
+if ($PSVersionTable.ContainsKey("PSEdition")) { $edition = [string]$PSVersionTable["PSEdition"] }
+Write-Host "PSEdition: $edition, PSVersion: $($PSVersionTable["PSVersion"])"
+if ($ExpectEdition -and $edition -ne $ExpectEdition) {
+    Write-Host "FAIL: expected PSEdition $ExpectEdition, running $edition"
+    exit 1
+}
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    Write-Host "FAIL: install.ps1's PATH handling needs the Windows registry; this is $([Environment]::OSVersion.Platform)"
+    exit 1
+}
+
+if (-not $InstallScript) {
+    $InstallScript = Join-Path $PSScriptRoot "..\..\install.ps1"
+}
+$InstallScript = (Resolve-Path -LiteralPath $InstallScript).ProviderPath
+
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($InstallScript, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors -and $parseErrors.Count -gt 0) {
+    foreach ($e in $parseErrors) {
+        Write-Host "FAIL: parse ${InstallScript}:$($e.Extent.StartLineNumber): $($e.Message)"
+    }
+    exit 1
+}
+
+# Define install.ps1's functions here, in the script scope, so their
+# $Script: variables are this script's.
+$Script:NoModifyPath = $false
+$Script:SkipGoInstall = $false
+foreach ($statement in $ast.EndBlock.Statements) {
+    if ($statement -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($statement.Extent.Text))
+    }
+}
+
+$Script:Passed = 0
+$Script:Failed = 0
+$ScratchRoot = "Software\beads-install-ps1-test"
+
+# Count broadcasts: a shadowing Send-EnvironmentChange, defined in
+# Invoke-Case's scope, is found first by every function the case calls.
+$Script:RealSendEnvironmentChange = ${function:Send-EnvironmentChange}
+$Script:Broadcasts = 0
+$Script:CallRealBroadcast = $false
+
+function Invoke-Case {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][scriptblock]$Body,
+        [switch]$RealBroadcast
+    )
+
+    $savedPath = $env:Path
+    $savedNoModify = $Script:NoModifyPath
+    $sub = $ScratchRoot + "\" + [guid]::NewGuid().ToString("N")
+    $Script:Broadcasts = 0
+    $Script:CallRealBroadcast = [bool]$RealBroadcast
+    function Send-EnvironmentChange {
+        $Script:Broadcasts++
+        if ($Script:CallRealBroadcast) { & $Script:RealSendEnvironmentChange }
+    }
+    try {
+        [void](& $Body $sub)
+        $Script:Passed++
+        Write-Host "PASS: $Name"
+    } catch {
+        $Script:Failed++
+        Write-Host "FAIL: ${Name}: $_"
+    } finally {
+        $env:Path = $savedPath
+        $Script:NoModifyPath = $savedNoModify
+        try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($sub, $false) } catch { }
+    }
+}
+
+function New-TestDir {
+    param([string]$Leaf = "bd")
+    return Join-Path ([System.IO.Path]::GetTempPath()) ("beads-path-test-" + [guid]::NewGuid().ToString("N") + "\" + $Leaf)
+}
+
+function Set-ScratchPath {
+    param(
+        [Parameter(Mandatory)][string]$SubKey,
+        [Parameter(Mandatory)]$Value,
+        [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind
+    )
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+    try { $key.SetValue("Path", $Value, $Kind) } finally { $key.Close() }
+}
+
+# Get-ScratchPath returns the raw Path value and its kind, or $null when the
+# key or the value is absent.
+function Get-ScratchPath {
+    param([Parameter(Mandatory)][string]$SubKey)
+
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($SubKey)
+    if ($null -eq $key) { return $null }
+    try {
+        $value = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value) { return $null }
+        return [pscustomobject]@{ Value = $value; Kind = [string]$key.GetValueKind("Path") }
+    } finally {
+        $key.Close()
+    }
+}
+
+function Assert-Broadcasts {
+    param([Parameter(Mandatory)][int]$Want)
+
+    if ($Script:Broadcasts -ne $Want) { throw "sent $($Script:Broadcasts) environment-change broadcast(s); want $Want" }
+}
+
+function Assert-ScratchPath {
+    param(
+        [Parameter(Mandatory)][string]$SubKey,
+        [Parameter(Mandatory)][string]$Value,
+        [Parameter(Mandatory)][string]$Kind
+    )
+
+    $got = Get-ScratchPath -SubKey $SubKey
+    if ($null -eq $got) { throw "Path value is absent; want [$Value] ($Kind)" }
+    if (-not ($got.Value -is [string]) -or $got.Value -cne $Value) { throw "Path value is [$($got.Value)]; want [$Value]" }
+    if ($got.Kind -ne $Kind) { throw "Path kind is $($got.Kind); want $Kind" }
+}
+
+$ExpandString = [Microsoft.Win32.RegistryValueKind]::ExpandString
+$RegString = [Microsoft.Win32.RegistryValueKind]::String
+
+# AC-1: the stored value is the old raw value plus ;<dir>, nothing else, in
+# the same value kind; one broadcast is sent; the session PATH gains <dir>.
+
+Invoke-Case "AC-1 appends to a REG_EXPAND_SZ value and keeps %VAR% and the kind" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a;C:\b' -Kind $ExpandString
+    $before = $env:Path
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH is [$env:Path]; want the old value plus ;$dir" }
+    Assert-ScratchPath -SubKey $sub -Value "%USERPROFILE%\a;C:\b;$dir" -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+Invoke-Case "AC-1 keeps a 4,000-character value whole" {
+    param($sub)
+    $dir = New-TestDir
+    $entries = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    while (($entries -join ';').Length -lt 4000) {
+        $entries.Add(('C:\beads-long-entry-{0:D4}' -f $i))
+        $i++
+    }
+    $old = $entries -join ';'
+    Set-ScratchPath -SubKey $sub -Value $old -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "$old;$dir" -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+Invoke-Case "AC-1 does not write ';;' after a trailing ';'" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b;' -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+Invoke-Case "AC-1 creates an absent value as REG_EXPAND_SZ holding only the directory" {
+    param($sub)
+    $dir = New-TestDir
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($sub).Close()
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value $dir -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+Invoke-Case "AC-1 keeps a REG_SZ value REG_SZ" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $RegString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "String"
+    Assert-Broadcasts -Want 1
+}
+
+# AC-1, session side: the session PATH gains the directory once; the real
+# broadcast leaves no variable behind.
+
+function Get-PathListCount {
+    param([string]$PathList, [Parameter(Mandatory)][string]$Dir)
+
+    $n = 0
+    foreach ($entry in ([string]$PathList).Split(';')) {
+        if ([string]::Equals($entry, $Dir, [StringComparison]::OrdinalIgnoreCase)) { $n++ }
+    }
+    return $n
+}
+
+function Assert-NoRefreshVariable {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    if ($null -eq $key) { return }
+    try {
+        if ($null -ne $key.GetValue("BEADS_INSTALL_PATH_REFRESH", $null)) {
+            throw "HKCU\Environment\BEADS_INSTALL_PATH_REFRESH was left behind"
+        }
+    } finally {
+        $key.Close()
+    }
+}
+
+Invoke-Case -RealBroadcast "AC-1 adds the directory to the session PATH once and leaves no broadcast variable" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $before = $env:Path
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH is [$env:Path]; want the old value plus ;$dir" }
+    if (-not $env:Path.EndsWith($dir)) { throw "session PATH does not end with $dir" }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    Assert-NoRefreshVariable
+    Assert-Broadcasts -Want 1
+
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    if ((Get-PathListCount -PathList $env:Path -Dir $dir) -ne 1) { throw "session PATH holds $dir more than once after a second run" }
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+Invoke-Case "AC-1 the session PATH finds a bd.exe in the directory" {
+    param($sub)
+    $dir = New-TestDir
+    [void](New-Item -ItemType Directory -Path $dir -Force)
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot "System32\where.exe") -Destination (Join-Path $dir "bd-path-probe.exe")
+    try {
+        Ensure-DirOnPath -Dir $dir -SubKey $sub
+        $cmd = Get-Command bd-path-probe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $cmd) { throw "bd-path-probe.exe in $dir is not found on the session PATH" }
+        if ([System.IO.Path]::GetDirectoryName($cmd.Path) -ne $dir) { throw "found $($cmd.Path), not the copy in $dir" }
+    } finally {
+        Remove-Item -LiteralPath (Split-Path $dir -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Install-WithGo reaches its PATH step only when go install left a bd.exe:
+# a stub go reports GOBIN, and Ensure-DirOnPath is pointed at the scratch key.
+
+function Invoke-InstallWithGo {
+    param([Parameter(Mandatory)][string]$BinDir, [Parameter(Mandatory)][string]$SubKey)
+
+    $realEnsure = ${function:Ensure-DirOnPath}
+    function Ensure-DirOnPath { param([AllowEmptyString()][string]$Dir) & $realEnsure -Dir $Dir -SubKey $SubKey }
+    function go {
+        $global:LASTEXITCODE = 0
+        if (($args -join ' ') -eq 'env GOBIN') { return $BinDir }
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $results = New-Object System.Collections.Generic.List[object]
+    foreach ($record in @(Install-WithGo *>&1)) {
+        if ($record -is [bool]) { $results.Add($record) } else { $lines.Add([string]$record) }
+    }
+    if ($results.Count -ne 1 -or $results[0] -ne $true) { throw "Install-WithGo returned [$($results -join ', ')]; want `$true. Output: $($lines -join ' | ')" }
+    return ,$lines.ToArray()
+}
+
+Invoke-Case "AC-1 Install-WithGo puts a GOBIN holding bd.exe on the user and session PATH" {
+    param($sub)
+    $dir = New-TestDir -Leaf "bin"
+    [void](New-Item -ItemType Directory -Path $dir -Force)
+    try {
+        Set-Content -LiteralPath (Join-Path $dir "bd.exe") -Value "not a real bd"
+        Set-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a' -Kind $ExpandString
+        $before = $env:Path
+        [void](Invoke-InstallWithGo -BinDir $dir -SubKey $sub)
+        Assert-ScratchPath -SubKey $sub -Value "%USERPROFILE%\a;$dir" -Kind "ExpandString"
+        Assert-Broadcasts -Want 1
+        if ($env:Path -cne (Join-PathListEntry -PathList $before -Dir $dir)) { throw "session PATH did not gain $dir" }
+    } finally {
+        Remove-Item -LiteralPath (Split-Path $dir -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Case "AC-1 Install-WithGo leaves PATH alone when GOBIN holds no bd.exe" {
+    param($sub)
+    $dir = New-TestDir -Leaf "bin"
+    Set-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a' -Kind $ExpandString
+    $before = $env:Path
+    $lines = Invoke-InstallWithGo -BinDir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a' -Kind "ExpandString"
+    Assert-Broadcasts -Want 0
+    if ($env:Path -cne $before) { throw "session PATH changed to [$env:Path]" }
+    if (@($lines | Where-Object { $_ -match 'bd\.exe not found' }).Count -ne 1) { throw "no 'bd.exe not found' warning: $($lines -join ' | ')" }
+}
+
+try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
+
+Write-Host ("PSEdition {0}: {1} passed, {2} failed" -f $edition, $Script:Passed, $Script:Failed)
+if ($Script:Passed + $Script:Failed -eq 0) {
+    Write-Host "FAIL: no case ran"
+    exit 1
+}
+if ($Script:Failed -gt 0) { exit 1 }
+exit 0
