@@ -1622,6 +1622,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The HTTP client's events journal keeps each record's actor.** Reading
+  `GET /v0/beads/events` through `internal/httpclient` (the
+  `journalops.Journal` role on an HTTP workspace) dropped the `actor` the
+  server publishes on every record, so every row read as made by no one. The
+  row now carries it, and the served journal contract's two actor cases, which
+  were skipped on this bug, run. (#8753)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
