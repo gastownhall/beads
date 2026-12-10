@@ -285,10 +285,11 @@ func TestEmbeddedMaxRowsGraph(t *testing.T) {
 	})
 
 	// be-x42v.4 follow-up (review SHOULD-FIX 7): `bd graph <issue>` without
-	// --all never resolved the cap at all before the fix — loadGraphSubgraph
+	// --all never resolved the cap at all before the fix. loadGraphSubgraph
 	// is a BFS over per-ID GetDependents/GetDependencies lookups with no
-	// IssueFilter to thread MaxRows through, so this checks the final
-	// connected-component node count post-hoc, mirroring dep tree.
+	// IssueFilter to thread MaxRows through, so it counts the connected
+	// component's nodes as it walks and stops at the first one over the cap
+	// (GH#8718): the error reports cap+1, not the component's size.
 	t.Run("GraphSingleIssueMaxRows_NodeCount_Exits2", func(t *testing.T) {
 		dir, _, _ := bdInit(t, bd, "--prefix", "mrgs")
 		root := bdCreate(t, bd, dir, "Graph root", "--type", "task")
@@ -307,6 +308,16 @@ func TestEmbeddedMaxRowsGraph(t *testing.T) {
 		}
 		if !strings.Contains(out, "--max-rows=2") {
 			t.Errorf("stderr missing source --max-rows=2:\n%s", out)
+		}
+		// The walk stops at node 3 of 6, so the count is cap+1 (GH#8718).
+		for _, want := range []string{
+			"Error: too many rows: 3 found, --max-rows=2 exceeded.",
+			"Refine the query (add filters, set --limit), or raise the cap with",
+			"--max-rows N or BEADS_MAX_ROWS=N.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stderr missing %q:\n%s", want, out)
+			}
 		}
 	})
 

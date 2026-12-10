@@ -135,28 +135,19 @@ in total before any individual status trips it.`,
 			return HandleErrorRespectJSON("issue '%s' not found", args[0])
 		}
 
-		subgraph, err := loadGraphSubgraph(ctx, store, issueID, 0, "")
-		if err != nil {
-			return HandleErrorRespectJSON("loading graph: %v", err)
-		}
-
-		// Apply the defensive row cap (be-x42v) on the connected-component
-		// node count. loadGraphSubgraph is a BFS over GetDependents/
-		// GetDependencies (per-ID lookups, no IssueFilter to thread MaxRows
-		// through), so — like `bd dep tree` — the cap is checked post-hoc
-		// against the final node set rather than during traversal.
-		graphMaxRows, graphMaxRowsSource, err := resolveMaxRows(cmd)
+		// The defensive row cap (be-x42v) bounds the connected-component
+		// walk itself: loadGraphSubgraph stops at the first node over the
+		// cap (GH#8718).
+		maxRows, maxRowsSource, err := resolveMaxRows(cmd)
 		if err != nil {
 			return err
 		}
-		if graphMaxRows > 0 && len(subgraph.Issues) > graphMaxRows {
-			if capErr := handleMaxRowsError(&issueops.ErrTooManyRows{
-				Found:  len(subgraph.Issues),
-				Cap:    graphMaxRows,
-				Source: graphMaxRowsSource,
-			}); capErr != nil {
+		subgraph, err := loadGraphSubgraph(ctx, store, issueID, maxRows, maxRowsSource)
+		if err != nil {
+			if capErr := handleMaxRowsError(err); capErr != nil {
 				return capErr
 			}
+			return HandleErrorRespectJSON("loading graph: %v", err)
 		}
 
 		return renderGraphSingleSubgraph(out, subgraph)
