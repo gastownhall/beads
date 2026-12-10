@@ -34,6 +34,8 @@ func TestCheckClosable(t *testing.T) {
 		{"hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
 		{"forced held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
 		{"own", &types.Issue{Status: types.StatusInProgress, Assignee: "alice"}, "alice", false, nil},
+		{"own hooked", &types.Issue{Status: types.StatusHooked, Assignee: "alice"}, "alice", false, nil},
+		{"in_progress unassigned", &types.Issue{Status: types.StatusInProgress}, "alice", false, nil},
 		{"unassigned", &types.Issue{}, "alice", false, nil},
 		// OPS-1413, names are labels: an assignee on a bead nobody holds a
 		// live claim on is a label, not a lock — anyone closes it unforced.

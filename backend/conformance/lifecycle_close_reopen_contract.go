@@ -1974,13 +1974,14 @@ func (c *lifecycleCloseReopenEventCounter) assertNoneAdded(t *testing.T, label s
 // The assignee fence guards a LIVE claim only (OPS-1413, names are labels):
 // the held rows are in_progress, and an open row that merely names another
 // actor as its assignee — `bd create -a agent-x`, never claimed — closes
-// unforced for anyone, as does a hooked row's own holder.
+// unforced for anyone. A hooked row is a live claim too: another actor is
+// refused, and its own holder closes it unforced.
 //
-// The controls are load-bearing too: an unassigned issue, a name-only issue,
-// and one held by the closing actor under a different spelling all close
-// unforced, so a guard that refused every assigned row, or compared verbatim,
-// fails here. A wisp
-// case proves the guard reads the plane the close writes. A pinned issue with
+// The controls are load-bearing too: an unassigned issue, a name-only issue, a
+// hooked issue held by the closing actor, and one held by the closing actor
+// under a different spelling all close unforced, so a guard that refused every
+// assigned row, or compared verbatim, fails here. A wisp case proves the guard
+// reads the plane the close writes. A pinned issue with
 // an open child reads the PIN's refusal, pinning the order (guards before
 // policy). And a forced close of a boolean-pinned issue leaves the pin set, so
 // the plain retry must stay the idempotent no-op (ga-ktn9pe.4.8) rather than
@@ -1993,6 +1994,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	flagPinned := fixture.IssuePrefix + "-lcg-flag-pinned"
 	held := fixture.IssuePrefix + "-lcg-held"
 	hooked := fixture.IssuePrefix + "-lcg-hooked"
+	hookedOwn := fixture.IssuePrefix + "-lcg-hooked-own"
 	nameOnly := fixture.IssuePrefix + "-lcg-name-only"
 	respelled := fixture.IssuePrefix + "-lcg-respelled"
 	unassigned := fixture.IssuePrefix + "-lcg-unassigned"
@@ -2015,6 +2017,7 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	seed(&types.Issue{ID: flagPinned, Pinned: true})
 	seed(&types.Issue{ID: held, Status: types.StatusInProgress, Assignee: "holder"})
 	seed(&types.Issue{ID: hooked, Status: types.StatusHooked, Assignee: "holder"})
+	seed(&types.Issue{ID: hookedOwn, Status: types.StatusHooked, Assignee: "closer"})
 	seed(&types.Issue{ID: nameOnly, Assignee: "holder"})
 	seed(&types.Issue{ID: respelled, Status: types.StatusInProgress, Assignee: "gastown.closer"})
 	seed(&types.Issue{ID: unassigned})
@@ -2099,9 +2102,9 @@ func RunLifecycleCloseEnforcesTheCloseGuards(t *testing.T, ctx context.Context, 
 	})
 
 	// The controls: an unassigned bead, a name-only bead (assigned, never
-	// claimed: OPS-1413), and the actor's own claim under another spelling of
-	// its identity close unforced.
-	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {nameOnly, "closer"}, {respelled, "gastown_closer"}} {
+	// claimed: OPS-1413), the actor's own hooked bead, and the actor's own
+	// claim under another spelling of its identity close unforced.
+	for _, tc := range []struct{ id, actor string }{{unassigned, "closer"}, {nameOnly, "closer"}, {hookedOwn, "closer"}, {respelled, "gastown_closer"}} {
 		result, err := fixture.Lifecycle.Close(ctx, publicops.CloseRequest{Actor: tc.actor, IssueID: tc.id})
 		if err != nil {
 			t.Fatalf("unforced close of %s by %s: %v, want it to land", tc.id, tc.actor, err)

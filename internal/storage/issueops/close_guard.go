@@ -54,11 +54,12 @@ func enforceCloseGuardsInTx(ctx context.Context, tx DBTX, id, targetColumn, acto
 // the pin (*PinnedError, either spelling) and the assignee authority fence
 // (*CloseNotAssigneeError). The fence guards a live claim only (see
 // holdsLiveClaim): an unassigned issue, and one whose assignee is just a name
-// nobody has claimed under, are closable by anyone. A nil issue passes. It is pure: enforceCloseGuardsInTx applies it to the row the
-// close is about to write, inside the close transaction, which is the
-// authority; `bd close` also applies it to its resolved pre-image ahead of its
-// own gate-satisfaction check, so a refusal that trips both reads the guard's
-// sentence, as it always has.
+// nobody has claimed under, are closable by anyone. A nil issue passes. It is
+// pure: enforceCloseGuardsInTx applies it to the row the close is about to
+// write, inside the close transaction, which is the authority; `bd close` also
+// applies it to its resolved pre-image ahead of its own gate-satisfaction
+// check, so a refusal that trips both reads the guard's sentence, as it always
+// has.
 //
 // The caller decides whether to guard at all: an already-closed target is an
 // idempotent re-close with no state change to guard (ga-ktn9pe.4.8).
@@ -94,8 +95,10 @@ func CheckClosable(id string, issue *types.Issue, actor string, force bool) erro
 // Cloud), no actor ever equals a plain name, so fencing on it left the bead
 // closable by nobody without --force. Only a claim (`bd update --claim`, the
 // ready claimer, a hook) makes the assignee the holder whose close the fence
-// guards. The reassign fence (AuthorizeAssigneeTransferWithPools) draws the
-// same line at in_progress.
+// guards. The reassign fence (AuthorizeAssigneeTransferWithPools) covers
+// in_progress only; this close fence also covers hooked, which it fenced
+// before OPS-1413 and still does. A claim its holder parks in any other status
+// (blocked, deferred, a custom wip status) is no longer fenced here.
 func holdsLiveClaim(issue *types.Issue) bool {
 	if issue.Assignee == "" {
 		return false
