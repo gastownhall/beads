@@ -11,7 +11,8 @@ import (
 
 // TestCheckClosable pins the close guards' one decision: template first (no
 // bypass), then — unless force — the pin (both spellings) and the assignee
-// fence (separator-insensitive; unassigned is anyone's).
+// fence, which guards a live claim only (in_progress or hooked;
+// separator-insensitive; unassigned and name-only beads are anyone's).
 func TestCheckClosable(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -29,10 +30,18 @@ func TestCheckClosable(t *testing.T) {
 		{"pinned status", &types.Issue{Status: types.StatusPinned}, "alice", false, publicops.ErrPinned},
 		{"forced pin", &types.Issue{Pinned: true}, "alice", true, nil},
 		{"pin outranks holder", &types.Issue{Pinned: true, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
-		{"held", &types.Issue{Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
-		{"forced held", &types.Issue{Assignee: "bob"}, "alice", true, nil},
-		{"own", &types.Issue{Assignee: "alice"}, "alice", false, nil},
+		{"held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
+		{"hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
+		{"forced held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
+		{"own", &types.Issue{Status: types.StatusInProgress, Assignee: "alice"}, "alice", false, nil},
 		{"unassigned", &types.Issue{}, "alice", false, nil},
+		// OPS-1413, names are labels: an assignee on a bead nobody holds a
+		// live claim on is a label, not a lock — anyone closes it unforced.
+		{"name-only open", &types.Issue{Status: types.StatusOpen, Assignee: "bob"}, "alice", false, nil},
+		{"name-only blocked", &types.Issue{Status: types.StatusBlocked, Assignee: "bob"}, "alice", false, nil},
+		{"name-only deferred", &types.Issue{Status: types.StatusDeferred, Assignee: "bob"}, "alice", false, nil},
+		{"name-only no status", &types.Issue{Assignee: "bob"}, "alice", false, nil},
+		{"pin outranks name-only", &types.Issue{Pinned: true, Status: types.StatusOpen, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,7 +58,7 @@ func TestCheckClosable(t *testing.T) {
 		})
 	}
 	var held *publicops.CloseNotAssigneeError
-	if err := CheckClosable("bd-1", &types.Issue{Assignee: "bob"}, "alice", false); !errors.As(err, &held) ||
+	if err := CheckClosable("bd-1", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false); !errors.As(err, &held) ||
 		held.IssueID != "bd-1" || held.Assignee != "bob" || held.Actor != "alice" {
 		t.Fatalf("held refusal = %#v", err)
 	}
