@@ -52,6 +52,52 @@ const (
 // issues.sweep.retainedTypes.)
 const SettingKeyTypesRetained = "types.retained"
 
+// SettingKeyLabelsProtected names the labels whose beads every bulk cleanup
+// door holds back, live and closed alike. It is the label-shaped sibling of
+// SettingKeyTypesRetained, added for the incident where an unscoped
+// `bd mol wisp gc --force` destroyed live merge-request wisps (ga-g2o, PR
+// #8747): beads core must not hard-code another product's label, so the
+// MECHANISM is generic and each workspace names the labels its orchestration
+// still needs — gastown sets this to gt:merge-request at rig setup.
+//
+// Its value is a list of label names, in the JSON-array or comma-separated
+// form types.custom takes. Entries are trimmed and matched EXACTLY against
+// stored labels; there is no alias or case canonicalization, because a label
+// is an arbitrary string an orchestrator owns, not a typed vocabulary bd
+// normalizes. A write is checked for syntax only
+// (workapi.ValidateProtectedLabelsValue). Unknown label names are accepted
+// and match nothing. The setting is read from the workspace database only —
+// never from config.yaml — for the same reason types.retained is: one rule
+// for every client of a shared workspace.
+//
+// THE DOORS THAT HONOR IT hold a matching bead back and count it:
+//   - `bd purge` and `bd prune`, through the shared sweep recheck
+//     (issueops.SweepSkips.ProtectedLabel);
+//   - `bd gc`'s decay phase, on both routes;
+//   - `bd mol wisp gc` — the abandoned scan, its cascade, and `--closed` /
+//     `--all`, on the direct and the proxied-server route.
+//
+// NOT YET HONORING IT: `bd admin cleanup` and the stale-closed `bd doctor`
+// check and fix, whose protection is the follow-up bead filed with this
+// change (see the CHANGELOG entry for PR #8747).
+//
+// UNLIKE types.retained, NO REQUEST FIELD RELEASES IT: not --retain-ids, not
+// --all, not --force, not --age, not a Limit. A protected row leaves only by
+// removing its label, changing this setting, or `bd delete <id>` — the door
+// that names what it deletes. A protected row never consumes a sweep's
+// Limit and is never retired by one.
+//
+// Protection is per row: a protected child never protects its parent, and a
+// protected parent never protects its children.
+//
+// AN OLDER BD IGNORES IT, as types.retained's doc describes for that setting:
+// a bd from before this setting runs the doors above with no hold-back, and a
+// `bd dolt push` carries such deletes to every clone. A current client also
+// refuses a sweep over `bd connect` against an older server that lacks the
+// issues.sweep.protectedLabels capability when this setting names a label
+// (httpclient's refuseUnservedSweep).
+const SettingKeyLabelsProtected = "labels.protected"
+
 // GetSettingRequest names one stored setting.
 type GetSettingRequest struct {
 	// Key is the setting's name, used verbatim: there is no namespace

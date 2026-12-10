@@ -122,6 +122,14 @@ func ValidateSettingWrite(key, value string) (string, error) {
 			return "", fmt.Errorf("%w: invalid %s value: %v", issueops.ErrValidation, key, err)
 		}
 	}
+	// labels.protected is a safety setting of the same kind, read leniently by
+	// every bulk cleanup door, so its value is syntax-checked on the same
+	// terms (ValidateProtectedLabelsValue).
+	if key == issueops.SettingKeyLabelsProtected {
+		if err := ValidateProtectedLabelsValue(value); err != nil {
+			return "", fmt.Errorf("%w: invalid %s value: %v", issueops.ErrValidation, key, err)
+		}
+	}
 	return value, nil
 }
 

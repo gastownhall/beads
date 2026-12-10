@@ -141,7 +141,15 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return err
 	}
 	r := uowMolReader{uw: uw}
-	abandoned, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes)
+	// The hold-back setting is read inside the same read unit of work the scan
+	// uses, and a read error aborts the run before anything is selected or
+	// deleted — the direct route's mirror (PR #8747).
+	protected, err := resolveWispGCProtectedLabels(ctx, r)
+	if err != nil {
+		uw.Close(ctx)
+		return HandleError("%v", err)
+	}
+	abandoned, protectedSkipped, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes, protected)
 	uw.Close(ctx)
 	if err != nil && abandoned == nil {
 		return HandleError("%v", err)
@@ -151,20 +159,22 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 	}
 
 	if len(abandoned) == 0 {
+		reportWispGCProtectedSkipped(protectedSkipped, false)
 		if jsonOutput {
-			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun})
+			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun, ProtectedLabelSkipped: protectedSkipped})
 		}
 		fmt.Println("No abandoned wisps found")
 		return nil
 	}
 
 	if dryRun {
+		reportWispGCProtectedSkipped(protectedSkipped, false)
 		if jsonOutput {
 			ids := make([]string, len(abandoned))
 			for i, o := range abandoned {
 				ids[i] = o.ID
 			}
-			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true})
+			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true, ProtectedLabelSkipped: protectedSkipped})
 		}
 		fmt.Printf("Dry run: would clean %d abandoned wisp(s):\n\n", len(abandoned))
 		for _, issue := range abandoned {
@@ -200,6 +210,10 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return HandleError("%v", err)
 	}
 
+	// The held-back count goes to the stderr line only on this path: the JSON
+	// shape below mirrors `bd delete`'s, and this change does not alter it
+	// (PR #8747). Mirrors runWispGC's direct route.
+	reportWispGCProtectedSkipped(protectedSkipped, true)
 	return renderWispGCDeleteResult(ids, res)
 }
 

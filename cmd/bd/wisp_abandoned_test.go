@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 )
 
 // TestWispIsAbandoned pins the #7236 fix: --age 0s (ageThreshold <= 0) must
@@ -126,7 +129,7 @@ func TestFindAbandonedWispsAgesAtStoragePrecision(t *testing.T) {
 		{base.Add(1500 * time.Millisecond), time.Second, 0},
 	} {
 		wispGCNow = func() time.Time { return tc.now }
-		got, err := findAbandonedWisps(context.Background(), fixedWispsMolReader{wisps: []*types.Issue{wisp}}, false, tc.threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), fixedWispsMolReader{wisps: []*types.Issue{wisp}}, false, tc.threshold, nil, workapi.ProtectedLabels{})
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %s): %v", tc.threshold, err)
 		}
@@ -134,5 +137,88 @@ func TestFindAbandonedWispsAgesAtStoragePrecision(t *testing.T) {
 			t.Errorf("findAbandonedWisps(--age %s) at %s, updated_at 12:00:01: got %d wisps, want %d",
 				tc.threshold, tc.now.Format("15:04:05.000"), len(got), tc.want)
 		}
+	}
+}
+
+// TestFindAbandonedWispsSkipsMergeRequestLabelledWisps is the ga-g2o
+// reproduction, adopted for the labels.protected design: a wisp carrying
+// gt:merge-request — the label gastown's rig setup names in the workspace's
+// labels.protected — is held back from the abandoned scan, however old it is,
+// and counted, while an unlabeled_tmp wisp of the same age is still collected.
+// No flag of wisp gc releases the hold-back; the test pins the scan itself,
+// which every route (direct and proxied-server) selects through.
+func TestFindAbandonedWispsSkipsMergeRequestLabelledWisps(t *testing.T) {
+	old := wispGCNow
+	t.Cleanup(func() { wispGCNow = old })
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	wispGCNow = func() time.Time { return now }
+
+	labeled := &types.Issue{
+		ID:        "gc-mr",
+		Status:    types.StatusOpen,
+		IssueType: types.TypeTask,
+		Ephemeral: true,
+		Labels:    []string{"gt:merge-request"},
+		UpdatedAt: now.Add(-48 * time.Hour),
+	}
+	plain := &types.Issue{
+		ID:        "gc-plain",
+		Status:    types.StatusOpen,
+		IssueType: types.TypeTask,
+		Ephemeral: true,
+		UpdatedAt: now.Add(-48 * time.Hour),
+	}
+
+	r := fixedWispsMolReader{wisps: []*types.Issue{labeled, plain}}
+	got, skipped, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil,
+		workapi.ProtectedLabelsFromSetting(`["gt:merge-request"]`))
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	collected := make(map[string]bool, len(got))
+	for _, issue := range got {
+		collected[issue.ID] = true
+	}
+	if collected[labeled.ID] {
+		t.Errorf("labeled wisp %q was collected: a wisp carrying a labels.protected label must be held back from the abandoned scan, however old it is (ga-g2o); collected=%v",
+			labeled.ID, collected)
+	}
+	if !collected[plain.ID] {
+		t.Errorf("unlabeled_tmp wisp %q of the same age must still be collected; collected=%v", plain.ID, collected)
+	}
+	if skipped != 1 {
+		t.Errorf("findAbandonedWisps reported %d protected-label skip(s), want 1", skipped)
+	}
+
+	// The unset setting behaves exactly as before the mechanism existed: the
+	// labeled wisp goes with its age cohort.
+	got, skipped, err = findAbandonedWisps(context.Background(), r, false, time.Hour, nil, workapi.ProtectedLabels{})
+	if err != nil {
+		t.Fatalf("findAbandonedWisps (unset setting): %v", err)
+	}
+	if len(got) != 2 || skipped != 0 {
+		t.Errorf("findAbandonedWisps (unset setting) collected %d wisp(s) with %d protected-label skip(s); want both wisps and 0 skips", len(got), skipped)
+	}
+}
+
+// TestWispGCResultProtectedLabelSkippedMemberIsOptional pins the wire shape:
+// protected_label_skipped rides the wisp gc JSON result only when the count
+// is non-zero, so a run against a workspace that never set labels.protected
+// answers with the memberless shape it always had.
+func TestWispGCResultProtectedLabelSkippedMemberIsOptional(t *testing.T) {
+	b, err := json.Marshal(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: true})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if bytes.Contains(b, []byte("protected_label_skipped")) {
+		t.Errorf("zero-count result carries the member: %s", b)
+	}
+
+	b, err = json.Marshal(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: true, ProtectedLabelSkipped: 2})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !bytes.Contains(b, []byte(`"protected_label_skipped":2`)) {
+		t.Errorf("non-zero count missing from the result: %s", b)
 	}
 }
