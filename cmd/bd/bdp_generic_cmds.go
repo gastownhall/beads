@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -120,14 +121,28 @@ func bdpKVClear(ctx context.Context, key string) (handled bool, err error) {
 	return true, ws.print(func() error { return printKVClearResult(key) })
 }
 
-// bdpKVList is bd kv list: stdlib/kv/list, or a list of every entry. The
-// prefix is applied here either way, as natively.
+// bdpKVList is bd kv list: one list of the entries that are set, or
+// stdlib/kv/list. The list answers it by itself where the service can
+// leave out the cleared entries (the empty value, which is "not set") and,
+// with --prefix, can match the entries' ids against a glob. The prefix is
+// applied here as well, as natively, on the operation's answer.
 func bdpKVList(ctx context.Context, prefix string) (handled bool, err error) {
 	ws, err := openBDPWorkspace("kv list")
 	if ws == nil {
 		return err != nil, err
 	}
-	c, err := ws.pick(ctx, "stdlib", "kv/list", "list")
+	c, err := ws.pick(ctx, "stdlib", "kv/list", "list", bdpListsType(bdproute.TypeKvEntry), func(pr bdproute.Profile) string {
+		_, globbable := bdproute.KVPrefixCondition(prefix)
+		switch {
+		case prefix != "" && !globbable:
+			return "--prefix holds a glob metacharacter (* ? [ ] \\), and Core gives a glob no escape"
+		case prefix != "" && !pr.Advertises("list.conditions.matches"):
+			return "--prefix narrows the entries by key, which needs list.conditions.matches, which this service does not advertise"
+		case !pr.Advertises("list.conditions.compare"):
+			return "leaving out the cleared entries needs list.conditions.compare, which this service does not advertise"
+		}
+		return ""
+	})
 	if err != nil {
 		return true, err
 	}
@@ -149,6 +164,12 @@ func bdpKVList(ctx context.Context, prefix string) (handled bool, err error) {
 		if err != nil {
 			return true, err
 		}
+		if prefix != "" {
+			// The fit check above made sure the prefix has a glob.
+			byKey, _ := bdproute.KVPrefixCondition(prefix)
+			where = append(where, byKey)
+		}
+		where = append(where, bdproute.Condition{"kind": "compare", "field": []string{"body", "value"}, "op": "ne", "value": ""})
 		entries, err := ws.listAll(ctx, where)
 		if err != nil {
 			return true, err
@@ -322,15 +343,22 @@ func bdpRecall(ctx context.Context, key string) (handled bool, err error) {
 	return true, ws.print(func() error { return printRecallResult(key, value, found) })
 }
 
-// bdpMemories is bd memories: memory/memories, or a list of every memory.
-// The search is applied here by the native rule, so it is the same on
-// every service.
+// bdpMemories is bd memories: a list of every memory, or memory/memories.
+// The list answers it by itself only with no search: the native search
+// matches the key or the text, case-folded, which a flat conjunction of
+// list conditions cannot say. With one it is the operation, which takes
+// the search as its searchText and does the narrowing.
 func bdpMemories(ctx context.Context, search string) (handled bool, err error) {
 	ws, err := openBDPWorkspace("memories")
 	if ws == nil {
 		return err != nil, err
 	}
-	c, err := ws.pick(ctx, "memory", "memories", "list")
+	c, err := ws.pick(ctx, "memory", "memories", "list", bdpListsType(bdproute.TypeMemory), func(bdproute.Profile) string {
+		if search != "" {
+			return "the search narrows the memories by the native rule, which bd would apply on its side"
+		}
+		return ""
+	})
 	if err != nil {
 		return true, err
 	}
@@ -343,7 +371,11 @@ func bdpMemories(ctx context.Context, search string) (handled bool, err error) {
 			} `json:"ref"`
 			Title string `json:"title"`
 		}
-		if _, err := ws.call(ctx, c.Operation, nil, &rows); err != nil {
+		var args []wire.CallArgument
+		if search != "" {
+			args = append(args, arg("searchText", search))
+		}
+		if _, err := ws.call(ctx, c.Operation, args, &rows); err != nil {
 			return true, err
 		}
 		for _, row := range rows {
@@ -362,15 +394,14 @@ func bdpMemories(ctx context.Context, search string) (handled bool, err error) {
 			all[r.ID.ID] = r.text("body")
 		}
 	}
-	return true, ws.print(func() error {
-		return printMemoriesResult(memoryapi.FilterMemories(all, search), strings.ToLower(search))
-	})
+	return true, ws.print(func() error { return printMemoriesResult(all, strings.ToLower(search)) })
 }
 
-// bdpForget is bd forget: memory/forget, or a delete at the key that the
-// service applies only if the resource there is a memory. A key is a
+// bdpForget is bd forget: a delete at the key that the service applies
+// only if the resource there is a memory, or memory/forget. A key is a
 // resource id, so without that guard a mistyped key would delete whatever
-// else has the id; a service that cannot take the guard is refused.
+// else has the id: the delete fits only where the service takes the guard,
+// and a service that offers neither is refused.
 func bdpForget(ctx context.Context, key string) (handled bool, err error) {
 	ws, err := openBDPWorkspace("forget")
 	if ws == nil {
@@ -379,7 +410,12 @@ func bdpForget(ctx context.Context, key string) (handled bool, err error) {
 	if err := memoryID(key); err != nil {
 		return true, bdpLocalError("%v", err)
 	}
-	c, err := ws.pick(ctx, "memory", "forget", "delete")
+	c, err := ws.pick(ctx, "memory", "forget", "delete", bdpListsType(bdproute.TypeMemory), func(pr bdproute.Profile) string {
+		if !pr.Advertises("delete.precondition") {
+			return "it needs delete.precondition so the delete applies only to a memory, which this service does not advertise"
+		}
+		return ""
+	})
 	if err != nil {
 		return true, err
 	}
@@ -392,12 +428,6 @@ func bdpForget(ctx context.Context, key string) (handled bool, err error) {
 			return true, ws.print(func() error { return printForgetNotFound(key) })
 		}
 		return true, ws.print(func() error { return printForgetResult(key, "", nil) })
-	}
-	if !ws.profile.Advertises("delete.precondition") {
-		ws.refresh(ctx)
-	}
-	if !ws.profile.Advertises("delete.precondition") {
-		return true, ws.refuse("it needs the operation memory/forget, or delete.precondition so the delete applies only to a memory; this service offers neither")
 	}
 	where, err := ws.annotationFilter(ctx, bdproute.TypeMemory, "")
 	if err != nil {
@@ -616,19 +646,39 @@ func bdpLabelList(ctx context.Context, issueID string) (handled bool, err error)
 	return true, ws.print(func() error { return printLabelList(issueID, names) })
 }
 
-// bdpLabelListAll is bd label list-all: every label, counted by name.
+// bdpLabelListAll is bd label list-all: every label, counted by name. That
+// is a count grouped by name, which no primitive answers by itself (a list
+// would leave the counting to bd; gastownhall/bdp#810 decision 1). Under
+// the grouped count's trial it is one call of the standard library's
+// count, as bd count --by-* is; otherwise it is refused. Labels are under
+// design in gastownhall/bdp#817.
 func bdpLabelListAll(ctx context.Context) (handled bool, err error) {
 	ws, err := openBDPWorkspace("label list-all")
 	if ws == nil {
 		return err != nil, err
 	}
-	names, err := ws.labelNames(ctx, "")
+	if !bdpCountGroupByOn() {
+		return true, ws.refuse(fmt.Sprintf("it counts every label by name: a list would leave the counting to bd, and the standard library's count takes no groupBy yet (gastownhall/bdp#810, gap 1). The setting %s=on sends one as a trial, to a service that takes it", bdpCountGroupByKey))
+	}
+	where, err := bdproute.AnnotationQuery(ws.profile, bdproute.TypeLabel)
+	var needs *bdproute.NeedsError
+	if errors.As(err, &needs) && ws.refresh(ctx) {
+		where, err = bdproute.AnnotationQuery(ws.profile, bdproute.TypeLabel)
+	}
+	switch {
+	case errors.As(err, &needs):
+		return true, ws.refuse(needs.Error())
+	case err != nil:
+		return true, bdpLocalError("%v", err)
+	}
+	op, err := ws.needOperation(ctx, bdproute.CountOperation, ": a list would leave the counting to bd")
 	if err != nil {
 		return true, err
 	}
-	counts := map[string]int{}
-	for _, name := range names {
-		counts[name]++
+	args := []wire.CallArgument{arg("where", where), arg("groupBy", []string{"body", "name"})}
+	_, counts, err := ws.groupedCount(ctx, op, args, "label")
+	if err != nil {
+		return true, err
 	}
 	return true, ws.print(func() error { return printLabelListAll(counts) })
 }

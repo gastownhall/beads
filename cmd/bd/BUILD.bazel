@@ -628,6 +628,7 @@ go_test(
         "batch_embedded_test.go",
         "batch_parity_test.go",
         "batch_test.go",
+        "bdp_carrier_test.go",
         "bdp_classes_test.go",
         "bdp_explain_test.go",
         "bdp_format_test.go",

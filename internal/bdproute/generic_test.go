@@ -127,8 +127,10 @@ func TestPickCarrier(t *testing.T) {
 		refusal   string
 	}{
 		{"no family: the primitive", plain, "stdlib", "kv/get", "get", Carrier{Primitive: "get"}, ""},
-		{"the family, by path", path, "stdlib", "kv/get", "get", Carrier{Operation: "stdlib/kv/get"}, ""},
-		{"the family, by name", name, "stdlib", "kv/get", "get", Carrier{Operation: "stdlib/kvGet"}, ""},
+		{"both offered: the primitive first", path, "stdlib", "kv/get", "get", Carrier{Primitive: "get"}, ""},
+		{"the family, by path, where the primitive does not fit", path, "stdlib", "kv/get", "", Carrier{Operation: "stdlib/kv/get"}, ""},
+		{"the family, by name, where the primitive does not fit", name, "stdlib", "kv/get", "", Carrier{Operation: "stdlib/kvGet"}, ""},
+		{"the family, where the primitive is not offered", path, "stdlib", "kv/get", "put", Carrier{Operation: "stdlib/kv/get"}, ""},
 		{"the family reflected with no call: the primitive", nocall, "stdlib", "kv/get", "get", Carrier{Primitive: "get"}, ""},
 		{"a memory operation", path, "memory", "remember", "put", Carrier{Operation: "memory/remember"}, ""},
 		{"a memory operation is not a stdlib one", path, "stdlib", "remember", "", Carrier{}, "stdlib/remember"},
