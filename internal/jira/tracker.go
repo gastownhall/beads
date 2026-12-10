@@ -124,11 +124,21 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 		}
 
 		const priorityPrefix = "jira.priority_map."
+		const barePriorityKey = "jira.priority_map"
 		priorityMap := make(map[string]string)
 		for key, val := range allConfig {
-			if strings.HasPrefix(key, priorityPrefix) && val != "" {
-				priorityMap[strings.TrimPrefix(key, priorityPrefix)] = val
+			if val == "" || (key != barePriorityKey && !strings.HasPrefix(key, priorityPrefix)) {
+				continue
 			}
+			// Refuse malformed keys instead of silently ignoring them: a
+			// bare jira.priority_map or a subkey other than 0-4 is never
+			// read back, and the working subkey form is easy to miss
+			// (gastownhall/beads#8700). A partial map stays valid.
+			subkey := strings.TrimPrefix(key, priorityPrefix)
+			if !validPriorityMapLevel(subkey) {
+				return fmt.Errorf("%s is not a supported key: set jira.priority_map.<0-4> to a Jira priority name (bd config set jira.priority_map.2 %q)", key, "P3 - Major")
+			}
+			priorityMap[subkey] = val
 		}
 		if len(priorityMap) > 0 {
 			t.priorityMap = priorityMap
@@ -492,6 +502,12 @@ func jiraToTrackerIssue(ji *Issue, priorityMap map[string]string) tracker.Tracke
 	}
 
 	return ti
+}
+
+// validPriorityMapLevel reports whether subkey is one of the five beads
+// priority levels ("0"-"4") the jira.priority_map accepts.
+func validPriorityMapLevel(subkey string) bool {
+	return len(subkey) == 1 && subkey[0] >= '0' && subkey[0] <= '4'
 }
 
 // jiraPriorityToNumeric converts a Jira priority name to a numeric value (0=highest, 4=lowest).

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1655,5 +1656,68 @@ func TestCreateIssuePriorityRejectionNamesMapKey(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Errorf("errors.As should still find the *APIError through the hint, got %T", err)
+	}
+}
+
+// Init refuses malformed jira.priority_map keys before any HTTP request:
+// the bare key, and subkeys outside 0-4. A partial map (only some of 0-4)
+// still loads (gastownhall/beads#8700).
+func TestInitRejectsMalformedPriorityMapKeys(t *testing.T) {
+	setupEndpointTrustWorkspace(t)
+	t.Setenv("JIRA_API_TOKEN", "token123")
+
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	// The private env match lets endpoint trust accept the loopback URL.
+	t.Setenv("JIRA_URL", srv.URL)
+
+	for _, key := range []string{
+		"jira.priority_map",
+		"jira.priority_map.5",
+		"jira.priority_map.-1",
+		"jira.priority_map.P1",
+		"jira.priority_map.QAA.2",
+	} {
+		store := &configStore{data: map[string]string{
+			"jira.url":     srv.URL,
+			"jira.project": "PROJ",
+			key:            "P1 - Blocker",
+		}}
+		tr := &Tracker{}
+		err := tr.Init(context.Background(), store)
+		if err == nil {
+			t.Errorf("%s: Init should fail on a malformed priority-map key", key)
+			continue
+		}
+		if !strings.Contains(err.Error(), key) {
+			t.Errorf("%s: Init error should name the offending key: %v", key, err)
+		}
+		if !strings.Contains(err.Error(), "jira.priority_map.<0-4>") {
+			t.Errorf("%s: Init error should name the supported form: %v", key, err)
+		}
+	}
+
+	if got := atomic.LoadInt32(&requests); got != 0 {
+		t.Errorf("Init made %d HTTP request(s); a malformed key must fail before any request", got)
+	}
+
+	// A partial map loads as before.
+	store := &configStore{data: map[string]string{
+		"jira.url":            "https://example.atlassian.net",
+		"jira.project":        "PROJ",
+		"jira.priority_map.1": "P2 - Critical",
+	}}
+	t.Setenv("JIRA_URL", "https://example.atlassian.net")
+	tr := &Tracker{}
+	if err := tr.Init(context.Background(), store); err != nil {
+		t.Fatalf("Init with a partial priority map should succeed: %v", err)
+	}
+	if tr.priorityMap["1"] != "P2 - Critical" {
+		t.Errorf("priorityMap[\"1\"] = %q, want the configured name", tr.priorityMap["1"])
 	}
 }
