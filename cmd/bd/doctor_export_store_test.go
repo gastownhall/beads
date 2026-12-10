@@ -89,14 +89,19 @@ func TestCollectExportCoverageReadsStoreAndFile(t *testing.T) {
 // runDoctorExportCheckInProcess runs `bd doctor --check=export --json` with
 // args through runInUserGlobalHome. It creates home first: with
 // DOLT_ROOT_PATH unset the embedded engine stats HOME and drops the
-// database when the home is missing (GH#8755). It restores the maintenance
-// opt-out the check sets, which a later test calling PersistentPostRunE
-// directly would otherwise inherit.
+// database when the home is missing (GH#8755). It also clears
+// DOLT_ROOT_PATH, which the Bazel and pr-core test wrappers export, so every
+// lane resolves home the way bd does for a user and a missing home fails
+// here instead of only on Main's macOS job; t.Setenv restores the wrapper's
+// value at cleanup. It restores the maintenance opt-out the check sets,
+// which a later test calling PersistentPostRunE directly would otherwise
+// inherit.
 func runDoctorExportCheckInProcess(t *testing.T, home, dir string, env map[string]string, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DOLT_ROOT_PATH", "")
 	original := commandSkipsPostRunMaintenance.Load()
 	t.Cleanup(func() { commandSkipsPostRunMaintenance.Store(original) })
 	return runInUserGlobalHome(t, home, dir, env, append([]string{"doctor", "--check=export", "--json"}, args...)...)
