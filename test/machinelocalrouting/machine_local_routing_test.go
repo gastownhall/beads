@@ -1,11 +1,16 @@
-package main
+// Package machinelocalrouting holds the repository-wide guard that no literal
+// config writer puts a machine-local key (config.MachineLocalKeys) in the
+// tracked .beads/config.yaml. It is its own package, and its own Bazel target
+// whose data is //:repo_go_srcs, so the scan reads every production Go file
+// under `bazel test` as well as under `go test`, while the cmd/bd test targets
+// do not re-run for every Go change in the repository.
+package machinelocalrouting
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -13,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 // literalConfigWriters are the writers that write exactly where they are told.
@@ -52,7 +58,10 @@ var literalConfigWriters = map[string]bool{
 // silently brought the tracked `true` back to life. Nothing reports an error at
 // any step.
 func TestNoLiteralWriterWritesAMachineLocalKey(t *testing.T) {
-	root := repoRootForRoutingScan(t)
+	// Under `go test` this is the module root; under `bazel test` it is the
+	// runfiles tree, which holds every non-test .go file of the repository
+	// (//:repo_go_srcs, this target's data) and nothing else the scan reads.
+	root := bazeltest.RepoRoot(t)
 
 	type site struct {
 		where  string
@@ -155,44 +164,5 @@ func TestMachineLocalRegistryIsCoveredByTheRoutingScan(t *testing.T) {
 		if !config.IsMachineLocalKey(key) {
 			t.Errorf("IsMachineLocalKey(%q) is false for a key in the registry", key)
 		}
-	}
-}
-
-// repoRootForRoutingScan walks up from the test's working directory to the
-// module root, so the scan covers every package rather than just cmd/bd.
-// repoRootForRoutingScan walks up to the module root so the scan covers every
-// package rather than just cmd/bd.
-//
-// Under Bazel the source tree is not there to walk: the test runs in a sandbox
-// containing only its declared inputs, so there is no go.mod above the working
-// directory and the scan has nothing to read. That is NOT the same as a clean
-// scan, so it must not report one -- a guard that silently finds zero call
-// sites is the exact failure this test exists to prevent, one level up.
-//
-// It therefore SKIPS under Bazel, loudly and by name, and keeps failing hard
-// everywhere else. The `go test` lane is the authority for this guard. Giving
-// Bazel a real answer would mean declaring every .go file in the module as
-// data on this one target, which is a heavier dependency than the guard is
-// worth; if that changes, delete the skip rather than widening it.
-func repoRootForRoutingScan(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("RUNFILES_DIR") != "" {
-				t.Skipf("no module root under a Bazel sandbox (searched up from %s): "+
-					"this scan needs the real source tree, so the `go test` lane is "+
-					"where it is enforced -- it is NOT covered by this Bazel target", dir)
-			}
-			t.Fatalf("no go.mod above %s; cannot root the scan", dir)
-		}
-		dir = parent
 	}
 }
