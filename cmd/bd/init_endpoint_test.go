@@ -445,3 +445,56 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 		})
 	}
 }
+
+// TestInitServerPasswordFromCredentialsFile pins the password bd init's
+// server store presents (applyInitServerPassword, GH#8686): the one every
+// later command presents, BEADS_DOLT_PASSWORD and else the credentials-file
+// entry for exactly the [host:port] the store dials.
+func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
+	const host = "db.example.com"
+	for _, tc := range []struct {
+		name      string
+		cfg       dolt.Config
+		host      string
+		credHosts []string
+		credPorts []int
+		env       map[string]string
+		want      string
+	}{
+		{
+			name:      "credentials entry for host:port",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			want: host + "-3307",
+		},
+		{
+			name:      "BEADS_DOLT_PASSWORD outranks the credentials entry",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env-pw"},
+			want: "env-pw",
+		},
+		{
+			name:      "a preset password is kept",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit, ServerPassword: "preset"},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			env:  map[string]string{"BEADS_DOLT_PASSWORD": "env-pw"},
+			want: "preset",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpointCredentialsEnv(t, tc.credHosts, tc.credPorts...)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg := tc.cfg
+			applyInitServerPassword(&cfg, tc.host)
+			if cfg.ServerPassword != tc.want {
+				t.Errorf("ServerPassword = %q, want %q", cfg.ServerPassword, tc.want)
+			}
+		})
+	}
+}
