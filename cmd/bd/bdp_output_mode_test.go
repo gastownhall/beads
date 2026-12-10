@@ -41,13 +41,6 @@ const outModeCore = `{"call":{},"pull":{},"get":{},"put":{},"create":{},"patch":
 	`"delete":{"cascade":true,"precondition":true},"revisions":{},"import":{},"export":{},` +
 	`"list":{"conditions":["compare","matches","has","missing","isType"]}}`
 
-// outModeOpsCore is outModeCore without the primitives bd kv and the
-// memory commands would send: where a service offers both, the primitive
-// goes first, so the operations are seen only where it is not offered.
-const outModeOpsCore = `{"call":{},"pull":{},"create":{},"patch":{"ifRevision":true,"precondition":true},` +
-	`"revisions":{},"import":{},"export":{},` +
-	`"list":{"conditions":["compare","matches","has","missing","isType"]}}`
-
 // outModeMembers is every operation the commands here bind to.
 func outModeMembers() []bdproute.Member {
 	var members []bdproute.Member
@@ -122,24 +115,19 @@ func outModeGeneric(t *testing.T, ops bool) []outModeRow {
 		batchValue := `[{"id":"2","outcome":{"kind":"success","value":{"id":"bd-1","rev":"r2"}}},{"id":"4","outcome":{"kind":"success","value":{"id":"bd-9","rev":"r1"}}}]`
 		labelsValue := `[{"id":"1","outcome":{"kind":"success","value":{"id":"l1","rev":"r1"}}},{"id":"2","outcome":{"kind":"success","value":{"id":"l2","rev":"r1"}}}]`
 		grouped := `{"total":6,"groups":[{"key":"open","count":4},{"key":"closed","count":2}]}`
-		labelsGrouped := `{"total":3,"groups":[{"key":"x","count":2},{"key":"y","count":1}]}`
 		return []outModeRow{
 			{name: "kv get", run: gen(func() (bool, error) { return bdpKVGet(ctxGeneric, "color") }), answer: outModeValue(`{"key":"color","value":"<blue & green>"}`), want: `{"key":"color","value":"<blue & green>"}`},
 			{name: "kv set", run: gen(func() (bool, error) { return bdpKVSet(ctxGeneric, "color", "blue") }), answer: outModeValue(`{"key":"color","value":"blue"}`), want: `{"key":"color","value":"blue"}`},
 			{name: "kv clear", run: gen(func() (bool, error) { return bdpKVClear(ctxGeneric, "color") }), answer: outModeValue(`{"rev":"r3"}`), want: `{"rev":"r3"}`},
-			// A prefix holding a glob metacharacter has no list condition, so
-			// even where list is offered it is the operation.
-			{name: "kv list --prefix c*", run: gen(func() (bool, error) { return bdpKVList(ctxGeneric, "c*") }), answer: outModeValue(`[{"key":"color","value":"blue"}]`), want: `[{"key":"color","value":"blue"}]`},
+			{name: "kv list", run: gen(func() (bool, error) { return bdpKVList(ctxGeneric, "") }), answer: outModeValue(`[{"key":"color","value":"blue"}]`), want: `[{"key":"color","value":"blue"}]`},
 			{name: "remember", run: gen(func() (bool, error) { return bdpRemember(ctxGeneric, "Always run the gate first") }), answer: outModeValue(`{"title":"Always run the gate first","body":"Always run the gate first"}`), want: `{"title":"Always run the gate first","body":"Always run the gate first"}`},
 			{name: "recall", run: gen(func() (bool, error) { return bdpRecall(ctxGeneric, "gate") }), answer: outModeValue(`{"title":"T","body":"B"}`), want: `{"title":"T","body":"B"}`},
-			// A search is the operation's: no list filter says it.
-			{name: "memories SEARCH", run: gen(func() (bool, error) { return bdpMemories(ctxGeneric, "gate") }), answer: outModeValue(`[{"ref":{"id":"gate"},"title":"T"}]`), want: `[{"ref":{"id":"gate"},"title":"T"}]`},
+			{name: "memories", run: gen(func() (bool, error) { return bdpMemories(ctxGeneric, "") }), answer: outModeValue(`[{"ref":{"id":"gate"},"title":"T"}]`), want: `[{"ref":{"id":"gate"},"title":"T"}]`},
 			{name: "forget", run: gen(func() (bool, error) { return bdpForget(ctxGeneric, "gate") }), answer: outModeValue(`"r9"`), want: `"r9"`},
 			{name: "count", run: gen(func() (bool, error) { return bdpCount(ctxGeneric, freshFlags(t, copyFlags(countCmd))) }), answer: outModeValue(`7`), want: `7`},
 			{name: "search", run: gen(func() (bool, error) { return bdpSearch(ctxGeneric, freshFlags(t, copyFlags(searchCmd)), "x") }), answer: outModeValue(outModeQuery), want: outModeRows},
 			{name: "stale", run: gen(func() (bool, error) { return bdpStale(ctxGeneric, freshFlags(t, copyFlags(staleCmd)), 30, "", 50) }), answer: outModeValue(outModeQuery), want: outModeRows},
 			{name: "status", run: gen(func() (bool, error) { return bdpStatus(ctxGeneric, false) }), answer: outModeValue(grouped), want: grouped},
-			{name: "label list-all", run: gen(func() (bool, error) { return bdpLabelListAll(ctxGeneric) }), answer: outModeValue(labelsGrouped), want: labelsGrouped},
 			{name: "duplicates", run: gen(func() (bool, error) { return bdpDuplicates(ctxGeneric, false, false) }), answer: outModeValue(`[{"members":[{"id":"a"},{"id":"b"}]}]`), want: `[{"members":[{"id":"a"},{"id":"b"}]}]`},
 			{name: "find-duplicates", run: gen(func() (bool, error) {
 				return bdpFindDuplicates(ctxGeneric, freshFlags(t, copyFlags(findDuplicatesCmd)), "mechanical", 0.5, "", 50)
@@ -179,6 +167,7 @@ func outModeGeneric(t *testing.T, ops bool) []outModeRow {
 			return bdpLabelEdit(ctxGeneric, "label remove", []string{"bd-1"}, []string{"urgent"}, labelOperationRemoved)
 		}), answer: outModeDelete, want: outModeDelete},
 		{name: "label list", run: gen(func() (bool, error) { return bdpLabelList(ctxGeneric, "bd-1") }), answerBy: twoPages, want: outModeItems},
+		{name: "label list-all", run: gen(func() (bool, error) { return bdpLabelListAll(ctxGeneric) }), answerBy: twoPages, want: outModeItems},
 		{name: "tag", run: gen(func() (bool, error) { return bdpTag(ctxGeneric, "bd-1", "urgent") }), answer: outModeWrite, want: outModeWrite},
 		{name: "versions", run: gen(func() (bool, error) { return bdpVersions(ctxGeneric, "bd-1") }), answerBy: twoPages, want: outModeItems},
 		{name: "ping", run: gen(func() (bool, error) { return bdpPing(ctxGeneric) }), answer: outModeSignpost, want: outModeSignpost},
@@ -287,7 +276,7 @@ func TestOutputModeJSONPrintsTheServicesAnswer(t *testing.T) {
 		outModeCheck(t, svc, outModeGeneric(t, false))
 	})
 	t.Run("operations", func(t *testing.T) {
-		svc := newGenericService(t, outModeOpsCore, outModeMembers())
+		svc := newGenericService(t, outModeCore, outModeMembers())
 		trialGroupedCount(t)
 		outModeCheck(t, svc, outModeGeneric(t, true))
 	})

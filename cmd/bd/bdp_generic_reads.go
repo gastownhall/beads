@@ -361,9 +361,8 @@ func bdpSearch(ctx context.Context, cmd *cobra.Command, text string) (handled bo
 
 // bdpStale is bd stale: the issues not closed and not written for days
 // days, oldest first. That is bd list --updated-before with an order, so
-// it goes as the service's own list where that sorts and its filter says
-// every flag, and as the standard library's query where it does not
-// (gastownhall/bdp#810 decision 1: the primitive first).
+// it goes as the service's own list where that sorts, and as the standard
+// library's query where it does not.
 func bdpStale(ctx context.Context, cmd *cobra.Command, days int, status string, limit int) (handled bool, err error) {
 	ws, err := openBDPWorkspace("stale")
 	if ws == nil {
@@ -381,15 +380,11 @@ func bdpStale(ctx context.Context, cmd *cobra.Command, days int, status string, 
 		return true, err
 	}
 	var rows []bdpResource
-	_, lowerErr := bdproute.Lower(bdproute.Input{Command: "list", Flags: flags, Now: time.Now()}, ws.profile)
-	var needs *bdproute.NeedsError
 	switch {
-	case ws.profile.Offers("list") && ws.profile.Advertises("list.sort") && lowerErr == nil:
-		rows, err = ws.listRows(ctx, flags, limit)
 	case ws.profile.ReflectsStdlib(bdproute.QueryOperation):
 		rows, err = ws.queryRows(ctx, "stdlib/"+bdproute.QueryOperation, req)
-	case ws.profile.Offers("list") && ws.profile.Advertises("list.sort") && errors.As(lowerErr, &needs):
-		return true, ws.refuse(needs.Error())
+	case ws.profile.Offers("list") && ws.profile.Advertises("list.sort"):
+		rows, err = ws.listRows(ctx, flags, limit)
 	default:
 		return true, ws.refuse("it needs the oldest first: the standard library's operation query, or a list that sorts (list.sort), and this service offers neither")
 	}

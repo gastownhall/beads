@@ -143,17 +143,6 @@ func AnnotationQuery(pr Profile, typ string) (Node, error) {
 	return Node{"kind": "all", "of": of}, nil
 }
 
-// KVPrefixCondition is the list condition for the key-value entries whose
-// key starts with prefix: a glob on the resource's id, which is the key
-// under kv/. Core gives a glob no escape, so a prefix holding one of its
-// metacharacters has no such condition, and ok is false.
-func KVPrefixCondition(prefix string) (c Condition, ok bool) {
-	if strings.ContainsAny(prefix, `*?[]\`) {
-		return nil, false
-	}
-	return Condition{"kind": "matches", "field": []string{"id", "id"}, "pattern": kvRoot + prefix + "*", "using": "glob"}, true
-}
-
 // Carrier is how one of these commands is sent: Operation is the
 // reflected operation to call, or "" when the command goes as Primitive.
 type Carrier struct {
@@ -188,18 +177,17 @@ func (pr Profile) reflected(pkg, op string) string {
 }
 
 // PickCarrier picks how a command that stands for the operation op of the
-// package pkg ("stdlib" or "memory") is sent: primitive when the service
-// offers it, else the operation when the service reflects it (Donna,
-// 2026-12-10, gastownhall/bdp#810 decision 1: "primitive if flags allow,
-// operation if not"). A caller passes primitive only when that one
-// request answers the command line by itself, and "" when it does not.
-// The refusal is the sentence bd prints when it can send neither.
+// package pkg ("stdlib" or "memory") is sent: the operation when the
+// service reflects it, else primitive when the service offers it (Donna,
+// 2026-12-10: "If operation is there, use it. If not, if primitive is
+// there, use it. Else fail."). The refusal is the sentence bd prints when
+// it can send neither.
 func PickCarrier(pr Profile, pkg, op, primitive string) (Carrier, string) {
-	if primitive != "" && pr.Offers(primitive) {
-		return Carrier{Primitive: primitive}, ""
-	}
 	if name := pr.reflected(pkg, op); name != "" && pr.Offers("call") {
 		return Carrier{Operation: pkg + "/" + name}, ""
+	}
+	if primitive != "" && pr.Offers(primitive) {
+		return Carrier{Primitive: primitive}, ""
 	}
 	if primitive == "" {
 		return Carrier{}, fmt.Sprintf("it needs the operation %s/%s, which this service does not offer", pkg, op)

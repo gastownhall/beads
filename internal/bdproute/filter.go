@@ -16,7 +16,12 @@ import (
 
 // The standard library operations those commands call.
 const (
-	CountOperation      = "count"
+	CountOperation = "count"
+	// ShowManyOperation reads several resources by id in one request. It
+	// was getMany (GetManyOperation) until Core renamed get to show
+	// (gastownhall/bdp#806); bd reads either while services move, and
+	// showMany wins where a service offers both.
+	ShowManyOperation   = "showMany"
 	GetManyOperation    = "getMany"
 	DuplicatesOperation = "duplicates"
 	SimilarOperation    = "similar"

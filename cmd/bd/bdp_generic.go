@@ -196,51 +196,18 @@ func (ws *bdpWorkspace) refuse(reasons ...string) error {
 	return &exitError{Code: bdpExitNotSupported}
 }
 
-// bdpFit says why one primitive request cannot answer a command line by
-// itself on the service the profile describes, or "" when it can. A line
-// the primitive answers only with bd filtering, joining, grouping or
-// counting on its side does not fit; ordering a whole answer, and turning
-// it into native output, does.
-type bdpFit func(pr bdproute.Profile) string
-
-// pick is how the command is sent: primitive where the service offers it
-// and every fit check passes, else the operation op of package pkg where
-// the service reflects it. When the record says the service offers
-// neither, an old record is read again before bd refuses.
-func (ws *bdpWorkspace) pick(ctx context.Context, pkg, op, primitive string, fits ...bdpFit) (bdproute.Carrier, error) {
-	try := func() (bdproute.Carrier, string, string) {
-		sent, why := primitive, ""
-		for _, fit := range fits {
-			if why = fit(ws.profile); why != "" {
-				sent = ""
-				break
-			}
-		}
-		c, refusal := bdproute.PickCarrier(ws.profile, pkg, op, sent)
-		return c, refusal, why
-	}
-	c, refusal, why := try()
+// pick is how the command is sent: the operation op of package pkg where
+// the service reflects it, else primitive. When the record says the
+// service offers neither, an old record is read again before bd refuses.
+func (ws *bdpWorkspace) pick(ctx context.Context, pkg, op, primitive string) (bdproute.Carrier, error) {
+	c, refusal := bdproute.PickCarrier(ws.profile, pkg, op, primitive)
 	if refusal != "" && ws.refresh(ctx) {
-		c, refusal, why = try()
+		c, refusal = bdproute.PickCarrier(ws.profile, pkg, op, primitive)
 	}
 	if refusal != "" {
-		if why != "" {
-			refusal += "; the primitive " + primitive + " does not answer it by itself: " + why
-		}
 		return c, ws.refuse(refusal)
 	}
 	return c, nil
-}
-
-// bdpListsType is the fit of a list of every resource of type typ: the
-// service's list must test a resource's type.
-func bdpListsType(typ string) bdpFit {
-	return func(pr bdproute.Profile) string {
-		if _, err := bdproute.AnnotationFilter(pr, typ, ""); err != nil {
-			return err.Error()
-		}
-		return ""
-	}
 }
 
 // annotationFilter is bdproute.AnnotationFilter, with the same second look

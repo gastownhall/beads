@@ -60,11 +60,11 @@ func carrierOf(reqs []string, code int) string {
 	return "error"
 }
 
-// Each generic command, with its main flags, goes as the primitive where
-// the service offers it and that one request answers the command line by
-// itself, and as the operation where it does not (Donna, 2026-12-10,
-// gastownhall/bdp#810 decision 1). On a service that offers both, the
-// carrier is the primitive exactly where the line fits it.
+// Each generic command, with its main flags, goes as the operation where
+// the service offers it, else as the primitive, else it is refused (Donna,
+// 2026-12-10: "If operation is there, use it. If not, if primitive is
+// there, use it. Else fail."). On a service that offers both, the carrier
+// is the operation exactly where an operation carries the command.
 func TestGenericCarrierTable(t *testing.T) {
 	oldKey := memoryKeyFlag
 	t.Cleanup(func() { memoryKeyFlag = oldKey })
@@ -77,35 +77,32 @@ func TestGenericCarrierTable(t *testing.T) {
 	// service with no list cannot be asked them: their "operation only"
 	// column is a refusal before any carrier is picked.
 	for _, tc := range []struct {
-		line string
-		run  func() (bool, error)
-		// fits says the primitive answers the line by itself.
-		fits                   bool
+		line                   string
+		run                    func() (bool, error)
 		both, primitive, opnly string
 	}{
-		{"kv get KEY", func() (bool, error) { return bdpKVGet(ctxGeneric, "color") }, true, "get", "get", "op stdlib/kv/get"},
-		{"kv set KEY VALUE", func() (bool, error) { return bdpKVSet(ctxGeneric, "color", "blue") }, true, "put", "put", "op stdlib/kv/set"},
-		{"kv clear KEY", func() (bool, error) { return bdpKVClear(ctxGeneric, "color") }, true, "put", "put", "op stdlib/kv/clear"},
-		{"kv list", func() (bool, error) { return bdpKVList(ctxGeneric, "") }, true, "list", "list", "op stdlib/kv/list"},
-		{"kv list --prefix P", func() (bool, error) { return bdpKVList(ctxGeneric, "app.") }, true, "list", "list", "op stdlib/kv/list"},
-		{"kv list --prefix P*, a glob metacharacter", func() (bool, error) { return bdpKVList(ctxGeneric, "app*") }, false, "op stdlib/kv/list", "refused", "op stdlib/kv/list"},
-		{"remember TEXT --key KEY", func() (bool, error) { memoryKeyFlag = "gate"; return bdpRemember(ctxGeneric, "Run the gate") }, true, "put", "put", "op memory/remember"},
-		{"remember KEY (a read)", func() (bool, error) { memoryKeyFlag = ""; return bdpRemember(ctxGeneric, "gate") }, true, "get", "get", "op memory/recall"},
-		{"recall KEY", func() (bool, error) { return bdpRecall(ctxGeneric, "gate") }, true, "get", "get", "op memory/recall"},
-		{"memories", func() (bool, error) { return bdpMemories(ctxGeneric, "") }, true, "list", "list", "op memory/memories"},
-		{"memories SEARCH", func() (bool, error) { return bdpMemories(ctxGeneric, "gate") }, false, "op memory/memories", "refused", "op memory/memories"},
-		{"forget KEY", func() (bool, error) { return bdpForget(ctxGeneric, "gate") }, true, "delete", "delete", "op memory/forget"},
-		{"stale", func() (bool, error) { return bdpStale(ctxGeneric, stale(), 30, "", 5) }, true, "list", "list", "refused"},
-		{"stale --status S", func() (bool, error) { return bdpStale(ctxGeneric, stale(), 30, "in_progress", 5) }, true, "list", "list", "refused"},
-		{"comments ID", func() (bool, error) { return bdpComments(ctxGeneric, "bd-1", false) }, true, "list", "list", "refused"},
-		{"label list ID", func() (bool, error) { return bdpLabelList(ctxGeneric, "bd-1") }, true, "list", "list", "refused"},
-		{"label list-all", func() (bool, error) { return bdpLabelListAll(ctxGeneric) }, false, "refused", "refused", "refused"},
-		{"tag ID LABEL", func() (bool, error) { return bdpTag(ctxGeneric, "bd-1", "x") }, true, "put", "put", "refused"},
-		{"versions ID", func() (bool, error) { return bdpVersions(ctxGeneric, "bd-1") }, true, "revisions", "revisions", "error"},
-		{"count", func() (bool, error) { return bdpCount(ctxGeneric, count()) }, false, "op stdlib/count", "refused", "refused"},
-		{"search TEXT", func() (bool, error) { return bdpSearch(ctxGeneric, search(), "bd-5q") }, false, "op stdlib/query", "refused", "refused"},
-		{"duplicates", func() (bool, error) { return bdpDuplicates(ctxGeneric, false, false) }, false, "op stdlib/duplicates", "refused", "refused"},
-		{"lint", func() (bool, error) { return bdpLint(ctxGeneric, nil, "", "") }, false, "op stdlib/lint", "refused", "refused"},
+		{"kv get KEY", func() (bool, error) { return bdpKVGet(ctxGeneric, "color") }, "op stdlib/kv/get", "get", "op stdlib/kv/get"},
+		{"kv set KEY VALUE", func() (bool, error) { return bdpKVSet(ctxGeneric, "color", "blue") }, "op stdlib/kv/set", "put", "op stdlib/kv/set"},
+		{"kv clear KEY", func() (bool, error) { return bdpKVClear(ctxGeneric, "color") }, "op stdlib/kv/clear", "put", "op stdlib/kv/clear"},
+		{"kv list", func() (bool, error) { return bdpKVList(ctxGeneric, "") }, "op stdlib/kv/list", "list", "op stdlib/kv/list"},
+		{"kv list --prefix P", func() (bool, error) { return bdpKVList(ctxGeneric, "app.") }, "op stdlib/kv/list", "list", "op stdlib/kv/list"},
+		{"remember TEXT --key KEY", func() (bool, error) { memoryKeyFlag = "gate"; return bdpRemember(ctxGeneric, "Run the gate") }, "op memory/remember", "put", "op memory/remember"},
+		{"remember KEY (a read)", func() (bool, error) { memoryKeyFlag = ""; return bdpRemember(ctxGeneric, "gate") }, "op memory/recall", "get", "op memory/recall"},
+		{"recall KEY", func() (bool, error) { return bdpRecall(ctxGeneric, "gate") }, "op memory/recall", "get", "op memory/recall"},
+		{"memories", func() (bool, error) { return bdpMemories(ctxGeneric, "") }, "op memory/memories", "list", "op memory/memories"},
+		{"memories SEARCH", func() (bool, error) { return bdpMemories(ctxGeneric, "gate") }, "op memory/memories", "list", "op memory/memories"},
+		{"forget KEY", func() (bool, error) { return bdpForget(ctxGeneric, "gate") }, "op memory/forget", "delete", "op memory/forget"},
+		{"stale", func() (bool, error) { return bdpStale(ctxGeneric, stale(), 30, "", 5) }, "op stdlib/query", "list", "refused"},
+		{"stale --status S", func() (bool, error) { return bdpStale(ctxGeneric, stale(), 30, "in_progress", 5) }, "op stdlib/query", "list", "refused"},
+		{"comments ID", func() (bool, error) { return bdpComments(ctxGeneric, "bd-1", false) }, "list", "list", "refused"},
+		{"label list ID", func() (bool, error) { return bdpLabelList(ctxGeneric, "bd-1") }, "list", "list", "refused"},
+		{"label list-all", func() (bool, error) { return bdpLabelListAll(ctxGeneric) }, "list", "list", "refused"},
+		{"tag ID LABEL", func() (bool, error) { return bdpTag(ctxGeneric, "bd-1", "x") }, "put", "put", "refused"},
+		{"versions ID", func() (bool, error) { return bdpVersions(ctxGeneric, "bd-1") }, "revisions", "revisions", "error"},
+		{"count", func() (bool, error) { return bdpCount(ctxGeneric, count()) }, "op stdlib/count", "refused", "refused"},
+		{"search TEXT", func() (bool, error) { return bdpSearch(ctxGeneric, search(), "bd-5q") }, "op stdlib/query", "refused", "refused"},
+		{"duplicates", func() (bool, error) { return bdpDuplicates(ctxGeneric, false, false) }, "op stdlib/duplicates", "refused", "refused"},
+		{"lint", func() (bool, error) { return bdpLint(ctxGeneric, nil, "", "") }, "op stdlib/lint", "refused", "refused"},
 	} {
 		got := map[string]string{}
 		for _, p := range []struct {
@@ -124,9 +121,13 @@ func TestGenericCarrierTable(t *testing.T) {
 			t.Errorf("%s: both %q, primitive only %q, operation only %q; want %q, %q, %q",
 				tc.line, got["both"], got["primitive"], got["operation"], tc.both, tc.primitive, tc.opnly)
 		}
-		onPrimitive := got["both"] != "refused" && got["both"] != "error" && !strings.HasPrefix(got["both"], "op ")
-		if onPrimitive != tc.fits {
-			t.Errorf("%s: on a service with both it went as %q, and the primitive fits it is %v", tc.line, got["both"], tc.fits)
+		// The operation wins wherever the service offers one for the line:
+		// on "both" the carrier is an operation exactly where it is one on a
+		// service that offers the operations alone, except where that
+		// service cannot spell the line's filter (it has no list).
+		hasOperation := strings.HasPrefix(tc.opnly, "op ") || tc.opnly == "refused" && strings.HasPrefix(tc.both, "op ")
+		if strings.HasPrefix(got["both"], "op ") != hasOperation {
+			t.Errorf("%s: on a service with both it went as %q, and an operation carries it is %v", tc.line, got["both"], hasOperation)
 		}
 	}
 }
@@ -152,10 +153,42 @@ func TestGenericOperationArguments(t *testing.T) {
 	if !strings.Contains(out, `"label": "x"`) || !strings.Contains(out, `"count": 2`) {
 		t.Errorf("label list-all --json printed %s", out)
 	}
-	// With no count to call, it is refused.
+	// With no count to call, it is the list of every label, counted here.
 	noCount := newGenericService(t, `{"call":{},"list":{"conditions":["isType"]}}`, nil)
-	reqs, _, errOut, code := noCount.run(false, func() (bool, error) { return bdpLabelListAll(ctxGeneric) })
-	if code != bdpExitNotSupported || !strings.Contains(errOut, "operation count") {
-		t.Errorf("label list-all with no count: exit %d, requests %q, stderr %q", code, reqs, errOut)
+	reqs, _, _, code = noCount.run(false, func() (bool, error) { return bdpLabelListAll(ctxGeneric) })
+	expectOne(t, "label list-all with no count", reqs, code, `GET /-/list?where=[{"exact":false,"kind":"isType","type":"stdlib/Label"}]`, 0)
+}
+
+// bd show with several ids is one call of the standard library's showMany,
+// or of getMany on a service that has not moved to the new name; showMany
+// wins where a service offers both, and with neither bd refuses, naming
+// both.
+func TestRoutedShowManyName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members []string
+		want    string
+	}{
+		{"show only", []string{bdproute.ShowManyOperation}, "POST /sys/packages/stdlib/showMany/-/call "},
+		{"get only", []string{bdproute.GetManyOperation}, "POST /sys/packages/stdlib/getMany/-/call "},
+		{"both", []string{bdproute.GetManyOperation, bdproute.ShowManyOperation}, "POST /sys/packages/stdlib/showMany/-/call "},
+		{"neither", nil, ""},
+	} {
+		members := []bdproute.Member{{Authority: stdlibAuthority, Name: "query"}}
+		for _, m := range tc.members {
+			members = append(members, bdproute.Member{Authority: stdlibAuthority, Name: m})
+		}
+		svc := newGenericService(t, readsCore, members)
+		svc.answers(200, `{"outcome":{"kind":"success","value":{"found":[],"missing":[{"ref":{"id":"a"}},{"ref":{"id":"b"}}]}}}`)
+		reqs, _, errOut, code := svc.run(false, routedOn(t, svc, showCmd, "show", "a", "b"))
+		if tc.want == "" {
+			if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "showMany") || !strings.Contains(errOut, "getMany") {
+				t.Errorf("%s: exit %d, requests %q, stderr %q; want a refusal naming showMany and getMany", tc.name, code, reqs, errOut)
+			}
+			continue
+		}
+		if len(reqs) != 1 || !strings.HasPrefix(reqs[0], tc.want) {
+			t.Errorf("%s: exit %d, requests %q; want one %s", tc.name, code, reqs, tc.want)
+		}
 	}
 }

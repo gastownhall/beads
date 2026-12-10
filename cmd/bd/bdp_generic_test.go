@@ -168,7 +168,7 @@ var ctxGeneric = context.Background()
 // bd kv on a service that offers only Core's primitives: each command is
 // one request at the entry's id, and prints as it does natively.
 func TestGenericKVOnPrimitives(t *testing.T) {
-	svc := newGenericService(t, `{"get":{},"put":{},"delete":{},"list":{"conditions":["compare","matches","isType"]}}`, nil)
+	svc := newGenericService(t, `{"get":{},"put":{},"delete":{},"list":{"conditions":["compare","isType"]}}`, nil)
 
 	reqs, out, _, code := svc.run(false, func() (bool, error) { return bdpKVSet(ctxGeneric, "color", "blue") })
 	expectOne(t, "set", reqs, code, `PUT /kv/color {"body":{"value":"blue"},"type":"stdlib/KvEntry"}`, 0)
@@ -204,9 +204,7 @@ func TestGenericKVOnPrimitives(t *testing.T) {
 	}
 
 	// The list is read to its end: the filter goes on the first request
-	// only, and the cursor carries it from there. The prefix is a glob on
-	// the entries' ids, and the cleared entries are left out by the
-	// service; bd applies both again, as natively.
+	// only, and the cursor carries it from there.
 	svc.answer = func(_, _, query string) (int, string) {
 		if strings.Contains(query, "after=") {
 			return 200, `{"items":[{"id":{"id":"kv/app.b"},"type":"stdlib/KvEntry","body":{"value":"2"}},
@@ -217,20 +215,12 @@ func TestGenericKVOnPrimitives(t *testing.T) {
 	}
 	reqs, out, _, code = svc.run(true, func() (bool, error) { return bdpKVList(ctxGeneric, "app.") })
 	if code != 0 || len(reqs) != 2 ||
-		reqs[0] != `GET /-/list?where=[{"exact":false,"kind":"isType","type":"stdlib/KvEntry"},{"field":["id","id"],"kind":"matches","pattern":"kv/app.*","using":"glob"},{"field":["body","value"],"kind":"compare","op":"ne","value":""}]` || reqs[1] != `GET /-/list?after=c2` {
+		reqs[0] != `GET /-/list?where=[{"exact":false,"kind":"isType","type":"stdlib/KvEntry"}]` || reqs[1] != `GET /-/list?after=c2` {
 		t.Errorf("list: exit %d, requests %q", code, reqs)
 	}
 	var pairs map[string]any
 	if err := json.Unmarshal([]byte(out), &pairs); err != nil || pairs["app.a"] != "1" || pairs["app.b"] != "2" || pairs["other"] != nil || pairs["app.cleared"] != nil {
 		t.Errorf("list --prefix app. --json printed %s", out)
-	}
-
-	// A prefix holding a glob metacharacter has no list condition (Core
-	// gives a glob no escape), and this service has no kv/list: refused,
-	// with nothing sent.
-	reqs, _, errOut, code = svc.run(false, func() (bool, error) { return bdpKVList(ctxGeneric, "app*") })
-	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "glob metacharacter") {
-		t.Errorf("list --prefix app*: exit %d, requests %q, stderr %q", code, reqs, errOut)
 	}
 
 	// A key that cannot be an id is refused before anything is sent.
@@ -240,15 +230,14 @@ func TestGenericKVOnPrimitives(t *testing.T) {
 	}
 }
 
-// Where the service reflects the standard library's kv family and does not
-// offer the primitive, bd kv is the operation's call. Where it offers both,
-// the primitive goes first (TestGenericCarrierTable).
+// Where the service reflects the standard library's kv family, bd kv is
+// the operation's call and not the primitive.
 func TestGenericKVOnOperations(t *testing.T) {
 	members := []bdproute.Member{
 		{Authority: stdlibAuthority, Name: "kv/get"}, {Authority: stdlibAuthority, Name: "kv/set"},
 		{Authority: stdlibAuthority, Name: "kv/clear"}, {Authority: stdlibAuthority, Name: "kv/list"},
 	}
-	svc := newGenericService(t, `{"call":{}}`, members)
+	svc := newGenericService(t, `{"call":{},"get":{},"put":{},"delete":{},"list":{"conditions":["compare","isType"]}}`, members)
 
 	svc.answers(200, `{"outcome":{"kind":"success","value":{"key":"color","value":"blue"}}}`)
 	reqs, out, _, code := svc.run(false, func() (bool, error) { return bdpKVGet(ctxGeneric, "color") })
@@ -330,18 +319,12 @@ func TestGenericMemoryOnPrimitives(t *testing.T) {
 		t.Errorf("recall of another type printed %q and %q", out, errOut)
 	}
 
-	// Every memory is one list.
+	// The search is bd's own, applied to the whole list.
 	svc.answers(200, `{"items":[`+memory+`,{"id":{"id":"dolt"},"type":"memory/Memory","body":{"title":"x","body":"Dolt hides phantoms"}}],"head":true}`)
-	reqs, out, _, code = svc.run(true, func() (bool, error) { return bdpMemories(ctxGeneric, "") })
+	reqs, out, _, code = svc.run(true, func() (bool, error) { return bdpMemories(ctxGeneric, "GATE") })
 	expectOne(t, "memories", reqs, code, `GET /-/list?where=[{"exact":false,"kind":"isType","type":"memory/Memory"}]`, 0)
-	if !strings.Contains(out, `"gate": "Always run the gate first"`) || !strings.Contains(out, "dolt") {
-		t.Errorf("memories --json printed %s", out)
-	}
-	// A search matches the key or the text, case-folded, which no list
-	// filter says: it is memory/memories, which this service lacks.
-	reqs, _, errOut, code = svc.run(true, func() (bool, error) { return bdpMemories(ctxGeneric, "GATE") })
-	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "memory/memories") {
-		t.Errorf("memories GATE: exit %d, requests %q, stderr %q", code, reqs, errOut)
+	if !strings.Contains(out, `"gate": "Always run the gate first"`) || strings.Contains(out, "dolt") {
+		t.Errorf("memories GATE --json printed %s", out)
 	}
 
 	// Forget deletes only a live memory: the guard rides the request.
@@ -370,14 +353,14 @@ func TestGenericMemoryOnPrimitives(t *testing.T) {
 	}
 }
 
-// Where the service reflects the memory package's operations and does not
-// offer the primitives, the memory commands are their calls.
+// Where the service reflects the memory package's operations, the memory
+// commands are their calls.
 func TestGenericMemoryOnOperations(t *testing.T) {
 	members := []bdproute.Member{
 		{Authority: memoryAuthority, Name: "remember"}, {Authority: memoryAuthority, Name: "recall"},
 		{Authority: memoryAuthority, Name: "forget"}, {Authority: memoryAuthority, Name: "memories"},
 	}
-	svc := newGenericService(t, `{"call":{}}`, members)
+	svc := newGenericService(t, `{"call":{},"get":{},"put":{},"delete":{},"list":{"conditions":["compare","isType"]}}`, members)
 	oldKey := memoryKeyFlag
 	t.Cleanup(func() { memoryKeyFlag = oldKey })
 
@@ -494,11 +477,14 @@ func TestGenericLabels(t *testing.T) {
 	svc.answers(200, `{"items":[{"id":{"id":"labels/a/x"},"type":"stdlib/Label","body":{"target":{"id":"a"},"name":"x"}},
 		{"id":{"id":"labels/b/x"},"type":"stdlib/Label","body":{"target":{"id":"b"},"name":"x"}},
 		{"id":{"id":"labels/b/y"},"type":"stdlib/Label","body":{"target":{"id":"b"},"name":"y"}}],"head":true}`)
-	// list-all counts the labels by name: a list would leave the counting
-	// to bd, so without the grouped count's trial it is refused.
-	reqs, _, listAllErr, code := svc.run(true, func() (bool, error) { return bdpLabelListAll(ctxGeneric) })
-	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(listAllErr, bdpCountGroupByKey) {
-		t.Errorf("list-all: exit %d, requests %q, stderr %q", code, reqs, listAllErr)
+	reqs, out, _, code = svc.run(true, func() (bool, error) { return bdpLabelListAll(ctxGeneric) })
+	expectOne(t, "list-all", reqs, code, `GET /-/list?where=[{"exact":false,"kind":"isType","type":"stdlib/Label"}]`, 0)
+	var counts []struct {
+		Label string `json:"label"`
+		Count int    `json:"count"`
+	}
+	if err := json.Unmarshal([]byte(out), &counts); err != nil || len(counts) != 2 || counts[0].Label != "x" || counts[0].Count != 2 || counts[1].Count != 1 {
+		t.Errorf("list-all --json printed %s", out)
 	}
 
 	svc.answers(200, `{"id":"x","rev":"r1"}`)
@@ -710,6 +696,7 @@ func TestGenericCommandsAreWired(t *testing.T) {
 		{labelAddCmd, []string{"bd-1", "urgent"}, "PUT /labels/bd-1/urgent"},
 		{labelRemoveCmd, []string{"bd-1", "urgent"}, "DELETE /labels/bd-1/urgent"},
 		{labelListCmd, []string{"bd-1"}, "GET /-/list"},
+		{labelListAllCmd, nil, "GET /-/list"},
 		{tagCmd, []string{"bd-1", "urgent"}, "PUT /labels/bd-1/urgent"},
 		{versionsCmd, []string{"bd-1"}, "GET /bd-1/-/revisions"},
 		{pingCmd, nil, "GET /"},
@@ -719,15 +706,13 @@ func TestGenericCommandsAreWired(t *testing.T) {
 			t.Errorf("%s %s: exit %d, requests %q, want one %s; stderr %s", tc.cmd.CommandPath(), strings.Join(tc.args, " "), code, reqs, tc.want, errOut)
 		}
 	}
-	// The label commands that change many resources send nothing, and
-	// neither does list-all, a count, without the grouped count's trial.
+	// The label commands that change many resources send nothing.
 	for _, tc := range []struct {
 		cmd  *cobra.Command
 		args []string
 	}{
 		{labelRenameCmd, []string{"old", "new"}},
 		{labelPropagateCmd, []string{"bd-1", "urgent"}},
-		{labelListAllCmd, nil},
 	} {
 		reqs, _, _, code := svc.run(false, func() (bool, error) { return true, tc.cmd.RunE(tc.cmd, tc.args) })
 		if code != bdpExitNotSupported || len(reqs) != 0 {

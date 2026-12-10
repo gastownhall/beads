@@ -284,9 +284,10 @@ func routedRunInput(mode, command string, in bdproute.Input, planFlags []string,
 		ownOperation := bdproute.Commands[command].Operation != "" &&
 			(rt.Carrier == "call "+bdproute.Commands[command].Operation || rt.Carrier == "pull")
 		// A list the service's own list cannot order goes as the standard
-		// library's query, and several ids go as its getMany.
+		// library's query, and several ids go as its showMany (getMany on a
+		// service that has not moved to the new name).
 		listQuery := command == "list" && rt.Carrier == "call "+bdproute.QueryOperation
-		showMany := command == "show" && rt.Carrier == "call "+bdproute.GetManyOperation
+		showMany := command == "show" && (rt.Carrier == "call "+bdproute.ShowManyOperation || rt.Carrier == "call "+bdproute.GetManyOperation)
 		// Several ids to delete go as the standard library's deleteMany,
 		// and several to update as one atomic batch of patches.
 		deleteMany := command == "delete" && rt.Carrier == "call "+bdproute.DeleteManyOperation
@@ -299,6 +300,7 @@ func routedRunInput(mode, command string, in bdproute.Input, planFlags []string,
 			req, err = bdproute.LowerListAsQuery(in, profile)
 		case showMany:
 			req, err = bdproute.LowerShowMany(in)
+			req.Operation = strings.TrimPrefix(rt.Carrier, "call ")
 		case deleteMany:
 			req, err = bdproute.LowerDeleteMany(in, profile)
 		case updateMany:
@@ -500,7 +502,7 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		switch req.Operation {
 		case bdproute.QueryOperation:
 			return routedSendQuery(ctx, conn, mode, serverURL, req)
-		case bdproute.GetManyOperation:
+		case bdproute.ShowManyOperation, bdproute.GetManyOperation:
 			return routedSendGetMany(ctx, conn, mode, serverURL, req)
 		case bdproute.DeleteManyOperation:
 			return routedSendDeleteMany(ctx, conn, mode, serverURL, req)

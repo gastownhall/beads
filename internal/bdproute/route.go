@@ -113,7 +113,7 @@ var Commands = map[string]Command{
 	"query":   {Primitive: "call", Operation: QueryOperation, Step: "read set"},
 	"export":  {Primitive: "export", Step: "read set"},
 	"history": {Primitive: "revisions", Step: "read one", TakesIDs: true},
-	"show":    {Primitive: "get", Routine: "getMany", Step: "read one", TakesIDs: true},
+	"show":    {Primitive: "get", Routine: ShowManyOperation, Step: "read one", TakesIDs: true},
 	"list":    {Primitive: "list", Routine: "query", Step: "read set"},
 	"create":  {Primitive: "create", Routine: "createResource", Step: "write fields"},
 	"update":  {Primitive: "patch", Routine: "updateResource", Step: "write fields", TakesIDs: true},
@@ -380,6 +380,11 @@ func Choose(p Plan, pr Profile) Route {
 	op := names[0]
 	if op == CarrierRoutine {
 		op = c.Routine
+		// A service that has not moved to a routine's new name yet offers
+		// it under its earlier one; the new name wins where it has both.
+		if earlier := earlierRoutineNames[op]; earlier != "" && !pr.HasOperation(op) && pr.HasOperation(earlier) {
+			op = earlier
+		}
 	}
 	needing := flagsOf(carriers, sortedKeys(carriers))
 	if p.Command == "update" && p.IDs > 1 && len(carriers) == 1 && len(carriers[CarrierRoutine]) == 1 && len(issue) == 0 {
@@ -394,10 +399,18 @@ func Choose(p Plan, pr Profile) Route {
 		}
 	}
 	if !pr.Reflect {
-		return Route{Refused: []string{fmt.Sprintf("for %s bd needs the operation %s, and this service has no reflect to say it offers one", strings.Join(needing, ", "), op)}}
+		refused := []string{fmt.Sprintf("for %s bd needs the operation %s, and this service has no reflect to say it offers one", strings.Join(needing, ", "), op)}
+		if earlier := earlierRoutineNames[op]; earlier != "" {
+			refused = append(refused, fmt.Sprintf("under its earlier name, bd needs the operation %s, and no reflect says it is offered either", earlier))
+		}
+		return Route{Refused: refused}
 	}
 	if !pr.HasOperation(op) {
-		return Route{Refused: []string{fmt.Sprintf("for %s bd needs the operation %s, which this service does not offer", strings.Join(needing, ", "), op)}}
+		refused := []string{fmt.Sprintf("for %s bd needs the operation %s, which this service does not offer", strings.Join(needing, ", "), op)}
+		if earlier := earlierRoutineNames[op]; earlier != "" {
+			refused = append(refused, fmt.Sprintf("under its earlier name, bd needs the operation %s, which this service does not offer either", earlier))
+		}
+		return Route{Refused: refused}
 	}
 	if len(issue) > 0 && pr.Model != ModelIssue {
 		return Route{Refused: []string{fmt.Sprintf("for %s bd needs the issue package, which this service does not host", strings.Join(issue, ", "))}}
@@ -405,6 +418,10 @@ func Choose(p Plan, pr Profile) Route {
 	with = append(with, "parameters not yet checked against "+op+"'s reflected signature")
 	return Route{Carrier: "call " + op, With: with}
 }
+
+// earlierRoutineNames maps a routine to the name services offered it under
+// before Core renamed get to show (gastownhall/bdp#806).
+var earlierRoutineNames = map[string]string{ShowManyOperation: GetManyOperation}
 
 func flagsOf(carriers map[string][]string, names []string) []string {
 	var out []string
