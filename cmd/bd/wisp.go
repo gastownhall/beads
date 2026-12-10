@@ -998,6 +998,12 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 				if isProtectedWisp(child, blockedSet, protectedStatuses) {
 					continue
 				}
+				// A protected dependent is never pulled in; it is detached
+				// when its parent is deleted, as a pinned one is.
+				if protected.Holds(child) {
+					heldByLabel[child.ID] = true
+					continue
+				}
 				// Children are held to the same --age contract as parents. One
 				// spared here is detached when its parent is deleted, so a
 				// closed one is left for --all, --closed or bd purge.

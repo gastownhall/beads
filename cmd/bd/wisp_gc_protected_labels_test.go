@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -436,5 +437,99 @@ func TestWispGCProxiedHoldsBackProtectedLabelWisp(t *testing.T) {
 	obj := decodeSingleJSONObject(t, stdout)
 	if got, _ := obj["protected_label_skipped"].(float64); got != 1 {
 		t.Errorf("protected_label_skipped = %v, want 1 in %v", obj["protected_label_skipped"], obj)
+	}
+}
+
+// TestFindAbandonedWispsCascadeSkipsMRLabelledChildren is AC-2 at the
+// cascade: an abandoned parent is selected, and its stale gt:merge-request
+// dependent is not pulled in with it. The child is closed so only the cascade
+// can reach it (without --all the scan passes over closed wisps).
+func TestFindAbandonedWispsCascadeSkipsMRLabelledChildren(t *testing.T) {
+	now := time.Now()
+	parent := &types.Issue{ID: "gc-parent", Status: types.StatusOpen, UpdatedAt: now.Add(-24 * time.Hour)}
+	mrChild := &types.Issue{ID: "gc-mr-child", Status: types.StatusClosed, Labels: []string{mrLabel}, UpdatedAt: now.Add(-48 * time.Hour)}
+	plainChild := &types.Issue{ID: "gc-plain-child", Status: types.StatusClosed, UpdatedAt: now.Add(-48 * time.Hour)}
+	r := &cascadeAgeReader{
+		issues:   []*types.Issue{parent, mrChild, plainChild},
+		children: map[string]bool{mrChild.ID: true, plainChild.ID: true},
+	}
+
+	got, held, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil, mrProtected())
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	if ids := sortedIssueIDs(got); !slices.Equal(ids, []string{parent.ID, plainChild.ID}) {
+		t.Errorf("selected %v, want the parent and the unlabelled child only", ids)
+	}
+	if held != 1 {
+		t.Errorf("held back %d, want 1 (the labelled child)", held)
+	}
+}
+
+// TestWispGCCascadeKeepsProtectedLabelDependent is AC-2 through the command
+// on both routes: the parent is deleted and its labelled dependent survives.
+func TestWispGCCascadeKeepsProtectedLabelDependent(t *testing.T) {
+	for _, route := range []string{"direct", "proxied"} {
+		t.Run(route, func(t *testing.T) {
+			now := time.Now().UTC()
+			parent := &types.Issue{ID: "fx-wisp-parent", Title: "parent", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true,
+				UpdatedAt: now.Add(-24 * time.Hour)}
+			child := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true,
+				Labels: []string{mrLabel}, UpdatedAt: now.Add(-24 * time.Hour)}
+			s := newWispGCStubStore(parent, child)
+			s.dependents[parent.ID] = []string{child.ID}
+			s.config[issueops.SettingKeyLabelsProtected] = mrLabel
+			var run func() error
+			if route == "direct" {
+				useWispGCStub(t, s, false)
+				run = func() error { return runWispGC(newWispGCTestCmd(t, "--force"), nil) }
+			} else {
+				useWispGCProxiedStub(t, s, false)
+				run = func() error {
+					return runWispGCProxiedServer(context.Background(), false, time.Hour, false, false, true, nil)
+				}
+			}
+			stdout, stderr, err := captureWispGC(t, run)
+			if err != nil {
+				t.Fatalf("wisp gc: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+			}
+			if got := deletedIDs(s.deleter); !slices.Equal(got, []string{parent.ID}) {
+				t.Errorf("deleted %v, want only the parent %s", got, parent.ID)
+			}
+			if !strings.Contains(stdout, "Skipping 1 wisp(s) carrying a protected label") {
+				t.Errorf("stdout lacks the protected-label skip line:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// TestUOWMolReaderGetIssuesByIDsFailsOnALabelReadError: the proxied port
+// returns a label read error instead of handing back unlabelled rows, so
+// findAbandonedWisps adds no cascade children and a labelled dependent whose
+// labels could not be read is never deleted.
+func TestUOWMolReaderGetIssuesByIDsFailsOnALabelReadError(t *testing.T) {
+	now := time.Now().UTC()
+	parent := &types.Issue{ID: "fx-wisp-parent", Title: "parent", Status: types.StatusOpen, IssueType: types.TypeTask, Ephemeral: true,
+		UpdatedAt: now.Add(-24 * time.Hour)}
+	child := &types.Issue{ID: "fx-wisp-mr", Title: "mr", Status: types.StatusClosed, IssueType: types.TypeTask, Ephemeral: true,
+		Labels: []string{mrLabel}, UpdatedAt: now.Add(-24 * time.Hour)}
+	s := newWispGCStubStore(parent, child)
+	s.dependents[parent.ID] = []string{child.ID}
+	s.config[issueops.SettingKeyLabelsProtected] = mrLabel
+	s.labelErr = errors.New("wisp_labels read failed")
+
+	if _, err := (uowMolReader{uw: wispGCFakeUOW{s: s}}).GetIssuesByIDs(context.Background(), []string{child.ID}); err == nil {
+		t.Fatal("GetIssuesByIDs returned rows without their labels and no error")
+	}
+
+	useWispGCProxiedStub(t, s, false)
+	stdout, stderr, err := captureWispGC(t, func() error {
+		return runWispGCProxiedServer(context.Background(), false, time.Hour, false, false, true, nil)
+	})
+	if err != nil {
+		t.Fatalf("wisp gc: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if got := deletedIDs(s.deleter); !slices.Equal(got, []string{parent.ID}) {
+		t.Errorf("deleted %v, want only the parent %s", got, parent.ID)
 	}
 }
