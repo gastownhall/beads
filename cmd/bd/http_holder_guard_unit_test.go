@@ -1,0 +1,77 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/issueops"
+)
+
+// holderGuardRemoteStore is a network client of a remote bd serve, as far as
+// storeIsRemoteBackend can tell.
+type holderGuardRemoteStore struct{ storage.DoltStorage }
+
+func (holderGuardRemoteStore) IsRemoteBackendStore() bool { return true }
+
+func TestCloseDirectGuardLeavesTheAssigneeToTheServer(t *testing.T) {
+	actorMu.Lock()
+	prevActor, prevPending := actor, actorGitFallbackPending
+	actor, actorGitFallbackPending = "local-actor", false
+	actorMu.Unlock()
+	t.Cleanup(func() {
+		actorMu.Lock()
+		actor, actorGitFallbackPending = prevActor, prevPending
+		actorMu.Unlock()
+	})
+	held := &types.Issue{Status: types.StatusInProgress, Assignee: "sp_holder"}
+
+	var notAssignee *issueops.CloseNotAssigneeError
+	if err := closeDirectGuard("bd-1", held, nil, false); !errors.As(err, &notAssignee) {
+		t.Errorf("local store: closeDirectGuard = %v, want *CloseNotAssigneeError", err)
+	}
+	if err := closeDirectGuard("bd-1", held, holderGuardRemoteStore{}, false); err != nil {
+		t.Errorf("remote store: closeDirectGuard = %v, want nil (the server decides)", err)
+	}
+
+	// Template and pin are not identity questions: still refused locally.
+	template := &types.Issue{Status: types.StatusOpen, IsTemplate: true, Assignee: "sp_holder"}
+	if err := closeDirectGuard("bd-2", template, holderGuardRemoteStore{}, false); !errors.Is(err, issueops.ErrTemplateReadOnly) {
+		t.Errorf("remote store, template: closeDirectGuard = %v, want ErrTemplateReadOnly", err)
+	}
+	pinned := &types.Issue{Status: types.StatusOpen, Pinned: true, Assignee: "sp_holder"}
+	if err := closeDirectGuard("bd-3", pinned, holderGuardRemoteStore{}, false); !errors.Is(err, issueops.ErrPinned) {
+		t.Errorf("remote store, pinned: closeDirectGuard = %v, want ErrPinned", err)
+	}
+}
+
+func TestReassignServerRefusalNamesTheHolder(t *testing.T) {
+	before := &types.Issue{Status: types.StatusInProgress, Assignee: "sp_read-before"}
+	fence := fmt.Errorf("%w: issue bd-1 is assigned to %q", storage.ErrAlreadyClaimed, "sp_read-before")
+	remote := holderGuardRemoteStore{}
+
+	// The server's fence carries no holder: the pre-read names it.
+	if err := reassignServerRefusal(true, remote, "bd-1", before, fence); err == nil || !strings.Contains(err.Error(), `held by "sp_read-before"`) {
+		t.Errorf("unnamed fence refusal = %v, want the pre-read holder named", err)
+	}
+	// A holder the server reported wins over the pre-read.
+	conflict := &issueops.ClaimConflictError{IssueID: "bd-1", Assignee: "sp_server", Err: issueops.ErrAlreadyClaimed}
+	if err := reassignServerRefusal(true, remote, "bd-1", before, conflict); err == nil || !strings.Contains(err.Error(), `held by "sp_server"`) {
+		t.Errorf("named fence refusal = %v, want the server's holder named", err)
+	}
+	// Anything else, a write that carried no unguarded reassignment, or a local
+	// store (whose fence ran before the write) is not translated.
+	for name, got := range map[string]error{
+		"other error":     reassignServerRefusal(true, remote, "bd-1", before, errors.New("boom")),
+		"not a reassign":  reassignServerRefusal(false, remote, "bd-1", before, fence),
+		"local store":     reassignServerRefusal(true, nil, "bd-1", before, fence),
+		"no holder known": reassignServerRefusal(true, remote, "bd-1", &types.Issue{}, fence),
+	} {
+		if got != nil {
+			t.Errorf("%s: reassignServerRefusal = %v, want nil", name, got)
+		}
+	}
+}

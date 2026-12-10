@@ -81,7 +81,7 @@ func closeDirectCheckOne(id string, issue *types.Issue, st storage.DoltStorage, 
 	// (ga-ktn9pe.4.8) — a forced close of a pinned bead leaves pinned=true, and
 	// the plain retry must not then refuse. Mirrored in closeProxiedCheckOne.
 	if issue == nil || issue.Status != types.StatusClosed {
-		if err := storeissueops.CheckClosable(id, issue, currentActor(), force); err != nil {
+		if err := closeDirectGuard(id, issue, st, force); err != nil {
 			return err.Error()
 		}
 	}
@@ -94,6 +94,26 @@ func closeDirectCheckOne(id string, issue *types.Issue, st storage.DoltStorage, 
 	}
 
 	return ""
+}
+
+// closeDirectGuard is the close guards' pre-read rule for an issue on st.
+//
+// On a store that is a network client of a remote bd serve (`bd connect`) the
+// assignee half is left to the server. The server compares the holder with
+// the actor IT resolves for the request, and a hosted gateway stamps that actor
+// with the caller's verified subject (the subject a claim stamped as the
+// assignee), which this process cannot know: comparing the holder with the
+// local actor instead (BEADS_ACTOR, git, $USER, "unknown") refused the
+// holder's own close. The server's refusal names the holder and prints as the
+// same sentence (closeGuardRefusal). Template and pin are not identity
+// questions and are still answered here.
+func closeDirectGuard(id string, issue *types.Issue, st storage.DoltStorage, force bool) error {
+	err := storeissueops.CheckClosable(id, issue, currentActor(), force)
+	var notAssignee *issueops.CloseNotAssigneeError
+	if errors.As(err, &notAssignee) && storeIsRemoteBackend(st) {
+		return nil
+	}
+	return err
 }
 
 // closeDirectBatch is one store's slice of the argument list.
