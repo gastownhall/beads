@@ -186,6 +186,7 @@ go_test(
         "stats_reporter_contract_test.go",
         "stored_column_test.go",
         "sweeper_contract_test.go",
+        "sweeper_protected_label_test.go",
         "team_server_integration_test.go",
         "team_server_schema_test.go",
         "testmain_test.go",

@@ -103,3 +103,24 @@ func TestRetentionReportAppearsOnlyWhenSomethingWasKept(t *testing.T) {
 		t.Errorf("retentionReport(2) = %v, want only retention_required 2", report)
 	}
 }
+
+// TestProtectedLabelSweepReportingAppearsOnlyWhenSomethingWasHeld pins the
+// purge/prune --json member and text line for the labels.protected hold-back:
+// protected_label_skipped is attached when the sweep held a labeled bead back
+// and absent otherwise, and the line names the setting, so a workspace
+// without it sees its old shape (PR #8747).
+func TestProtectedLabelSweepReportingAppearsOnlyWhenSomethingWasHeld(t *testing.T) {
+	stats := map[string]interface{}{}
+	addProtectedLabelStats(stats, issueops.SweepResult{})
+	if _, ok := stats["protected_label_skipped"]; ok {
+		t.Errorf("protected_label_skipped attached for a sweep that held nothing back: %v", stats)
+	}
+	result := issueops.SweepResult{Skipped: issueops.SweepSkips{ProtectedLabel: 2}}
+	addProtectedLabelStats(stats, result)
+	if stats["protected_label_skipped"] != 2 {
+		t.Errorf("protected_label_skipped = %v, want 2", stats["protected_label_skipped"])
+	}
+	if line := protectedLabelLine(result); !strings.Contains(line, "Skipping 2 bead(s) carrying a protected label") || !strings.Contains(line, issueops.SettingKeyLabelsProtected) {
+		t.Errorf("protectedLabelLine = %q, want the count and the setting it names", line)
+	}
+}

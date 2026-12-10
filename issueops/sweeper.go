@@ -260,6 +260,15 @@ type SweepSkips struct {
 	// workspace's own "never sweep this", and no request field overrides it —
 	// a caller that wants a pinned row gone unpins it first.
 	Pinned int
+	// ProtectedLabel counts candidates held back because they carry one of the
+	// labels the workspace's labels.protected setting names
+	// (SettingKeyLabelsProtected). It is a protection of the same kind as
+	// Pinned: no request field releases it — not RetainIDs, which releases the
+	// retained-type hold-back, not a pattern, a cutoff or a limit — and a
+	// caller that wants those rows gone removes the label (or the setting
+	// entry) first. A pinned row that also carries a protected label counts as
+	// Pinned, never both.
+	ProtectedLabel int
 	// Referenced counts candidates skipped by ProtectReferenced. It is always
 	// 0 when that field is false; a caller that reads a 0 without having asked
 	// for the protection has learned nothing about whether rows are cited.
@@ -413,10 +422,10 @@ type Sweeper interface {
 	//
 	// THE ORDER THE NARROWING HAPPENS IN IS PART OF THE ANSWER, because the
 	// skip counters are counted along the way: the tier's closed rows, then
-	// IDPattern, then the pinned and closed_at rechecks, then the
-	// retained-type protection (without RetainIDs), then the live-dependent
-	// protection, then the reference protection, then Limit (oldest-closed
-	// first). A pinned row
+	// IDPattern, then the pinned, protected-label and closed_at rechecks, then
+	// the retained-type protection (without RetainIDs), then the
+	// live-dependent protection, then the reference protection, then Limit
+	// (oldest-closed first). A pinned row
 	// excluded by the pattern is therefore NOT counted in Skipped.Pinned — it
 	// was never a candidate — and the counters describe the set the request
 	// actually reached.
@@ -433,6 +442,12 @@ type Sweeper interface {
 	// workspace setting SettingKeyTypesRetained. A failure to read them fails
 	// the sweep and deletes nothing: a sweep that could not tell which rows
 	// are keys must not guess that none are.
+	//
+	// THE PROTECTED LABELS ARE READ ON THE SAME TRANSACTION, from the
+	// workspace setting SettingKeyLabelsProtected, UNCONDITIONALLY: unlike the
+	// retained-type read there is no request field that skips it, because the
+	// label protects the row rather than an idempotency key. A failure to read
+	// it fails the sweep and deletes nothing, on the same terms.
 	//
 	// A REQUEST THAT MATCHES NOTHING IS A ZERO RESULT AND A NIL ERROR, not a
 	// not-found: an empty set of closed rows is the steady state of a swept

@@ -327,6 +327,23 @@ func addLiveDependentStats(stats map[string]interface{}, result issueops.SweepRe
 	}
 }
 
+// addProtectedLabelStats attaches the labels.protected hold-back count to a
+// --json payload when it held anything back, the way pinned_skipped is
+// reported (PR #8747).
+func addProtectedLabelStats(stats map[string]interface{}, result issueops.SweepResult) {
+	if result.Skipped.ProtectedLabel > 0 {
+		stats["protected_label_skipped"] = result.Skipped.ProtectedLabel
+	}
+}
+
+// protectedLabelLine is the one text line every purge/prune path prints for
+// the labels.protected hold-back: no flag of these commands releases it, so
+// the line says what does (PR #8747).
+func protectedLabelLine(result issueops.SweepResult) string {
+	return fmt.Sprintf("Skipping %d bead(s) carrying a protected label (%s) — remove the label or the setting entry to sweep them",
+		result.Skipped.ProtectedLabel, issueops.SettingKeyLabelsProtected)
+}
+
 func emitSweepEmpty(scope purgeScope, olderThan, pattern string, limit int, result issueops.SweepResult) error {
 	if jsonOutput {
 		stats := map[string]interface{}{
@@ -334,6 +351,7 @@ func emitSweepEmpty(scope purgeScope, olderThan, pattern string, limit int, resu
 			"message":      fmt.Sprintf("No %ss to %s", scope.subjectNoun, scope.cmdName),
 		}
 		addLiveDependentStats(stats, result)
+		addProtectedLabelStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
 		addReferenceStats(scope, stats, result)
@@ -350,6 +368,9 @@ func emitSweepEmpty(scope purgeScope, olderThan, pattern string, limit int, resu
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Println(ui.MutedStyle.Render(fmt.Sprintf(
 			"  (%d closed bead(s) protected by live dependents)", result.Skipped.LiveDependent)))
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Println(ui.MutedStyle.Render("  (" + protectedLabelLine(result) + ")"))
 	}
 	if result.Skipped.RetentionRequired > 0 {
 		fmt.Println(ui.MutedStyle.Render("  (" + retentionNote(result) + ")"))
@@ -375,6 +396,7 @@ func emitSweepDryRun(scope purgeScope, limit int, result issueops.SweepResult) e
 			stats["pinned_skipped"] = result.Skipped.Pinned
 		}
 		addLiveDependentStats(stats, result)
+		addProtectedLabelStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
 		addReferenceStats(scope, stats, result)
@@ -387,6 +409,9 @@ func emitSweepDryRun(scope purgeScope, limit int, result issueops.SweepResult) e
 	fmt.Printf("  Events:       %d\n", result.Events)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("  Pinned (skipped): %d\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("  %s\n", protectedLabelLine(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("  Live dependent (skipped): %d\n", result.Skipped.LiveDependent)
@@ -420,6 +445,9 @@ func emitSweepConfirm(scope purgeScope, olderThan, pattern string, limit int, re
 	fmt.Printf("Found %d %s(s) to %s\n", result.Swept, scope.subjectNoun, scope.cmdName)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("Skipping %d pinned bead(s)\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("%s\n", protectedLabelLine(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("Skipping %d bead(s) a live bead depends on\n", result.Skipped.LiveDependent)
@@ -474,6 +502,7 @@ func emitSweepResult(scope purgeScope, limit int, result issueops.SweepResult) e
 			stats["pinned_skipped"] = result.Skipped.Pinned
 		}
 		addLiveDependentStats(stats, result)
+		addProtectedLabelStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
 		addReferenceStats(scope, stats, result)
@@ -486,6 +515,9 @@ func emitSweepResult(scope purgeScope, limit int, result issueops.SweepResult) e
 	fmt.Printf("  Events removed:       %d\n", result.Events)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("  Pinned (skipped):     %d\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("  %s\n", protectedLabelLine(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("  Live dependent (skipped): %d\n", result.Skipped.LiveDependent)

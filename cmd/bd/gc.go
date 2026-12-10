@@ -8,6 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -111,7 +112,10 @@ Examples:
 			}
 
 			var stats closedDeletionCandidateStats
-			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime)
+			// The decay door reads labels.protected beside its selection; that
+			// wiring lands with this change's decay-door step, and the empty
+			// set here holds nothing back in the interim.
+			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime, workapi.ProtectedLabels{})
 			warnClosedDeletionSafetySkips(stats)
 
 			closedIssues, retentionKept = holdBackRetainedTypes(closedIssues, retained)

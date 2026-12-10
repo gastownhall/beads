@@ -199,6 +199,7 @@ go_test(
         "lease_replica_test.go",
         "metadata_test.go",
         "prepare_timestamps_utc_test.go",
+        "protected_labels_test.go",
         "public_claim_test.go",
         "public_create_test.go",
         "public_hydration_test.go",

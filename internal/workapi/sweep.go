@@ -130,20 +130,23 @@ func MatchesSweepPattern(pattern, id string) bool {
 	return err == nil && ok
 }
 
-// FilterSweepCandidates applies the pattern and then the two protections that
-// hold a candidate back before any reference scan: the pinned flag, and the
-// closed_at recheck.
+// FilterSweepCandidates applies the pattern and then the protections that
+// hold a candidate back before any reference scan: the pinned flag, the
+// labels.protected hold-back, and the closed_at recheck.
 //
 // THE ORDER IS PART OF THE ANSWER, and issueops.Sweeper.Sweep states it: the
 // pattern narrows first, so a pinned row the pattern excluded is not counted
-// as protected — it was never a candidate. The three closed_at buckets are
+// as protected — it was never a candidate. Pinned decides before the label,
+// so a pinned row that also carries a protected label counts as Pinned,
+// never both. The three closed_at buckets are
 // defenses against the tier query returning a row it was not asked for, counted
 // rather than dropped so a disagreement between the query and the recheck is
 // visible instead of silent.
 //
-// cutoff is the request's ClosedBefore; a nil cutoff performs the presence
-// checks and skips the comparison.
-func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time) ([]*types.Issue, issueops.SweepSkips) {
+// protected is the labels.protected set read on the caller's snapshot; the
+// empty set holds nothing back. cutoff is the request's ClosedBefore; a nil
+// cutoff performs the presence checks and skips the comparison.
+func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time, protected ProtectedLabels) ([]*types.Issue, issueops.SweepSkips) {
 	kept := make([]*types.Issue, 0, len(issues))
 	var skips issueops.SweepSkips
 
@@ -158,6 +161,8 @@ func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.T
 		switch {
 		case issue.Pinned:
 			skips.Pinned++
+		case protected.Holds(issue):
+			skips.ProtectedLabel++
 		case issue.Status != types.StatusClosed:
 			skips.NotClosed++
 		case issue.ClosedAt == nil:

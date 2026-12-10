@@ -130,7 +130,7 @@ func TestFilterSweepCandidatesRechecksClosedAtCutoff(t *testing.T) {
 		nil,
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff)
+	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff, ProtectedLabels{})
 
 	if len(filtered) != 1 || filtered[0].ID != "old-closed" {
 		t.Fatalf("filtered IDs = %v, want only old-closed", sweepCandidateIDs(filtered))
@@ -158,7 +158,7 @@ func TestFilterSweepCandidatesWithoutCutoffStillRequiresClosedAt(t *testing.T) {
 		{ID: "closed-missing-time", Status: types.StatusClosed},
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "", nil)
+	filtered, skips := FilterSweepCandidates(candidates, "", nil, ProtectedLabels{})
 
 	if len(filtered) != 1 || filtered[0].ID != "closed" {
 		t.Fatalf("filtered IDs = %v, want only closed", sweepCandidateIDs(filtered))
@@ -182,7 +182,7 @@ func TestFilterSweepCandidatesNarrowsByPatternBeforeProtecting(t *testing.T) {
 		{ID: "other-pinned", Status: types.StatusClosed, ClosedAt: &closedAt, Pinned: true},
 	}
 
-	filtered, skips := FilterSweepCandidates(candidates, "keep-*", nil)
+	filtered, skips := FilterSweepCandidates(candidates, "keep-*", nil, ProtectedLabels{})
 
 	if len(filtered) != 1 || filtered[0].ID != "keep-1" {
 		t.Fatalf("filtered IDs = %v, want only keep-1", sweepCandidateIDs(filtered))
@@ -622,5 +622,50 @@ func TestPartitionSweepRetainedTypes(t *testing.T) {
 	}
 	if len(candidates) != 3 || candidates[0] != op {
 		t.Errorf("PartitionSweepRetainedTypes reordered or truncated its input: %v", candidates)
+	}
+}
+
+// TestFilterSweepCandidatesHoldsBackProtectedLabels is the labels.protected
+// half of the recheck, on the same terms the retained-type partition and the
+// pinned flag hold rows back: a closed, old-enough candidate carrying one of
+// the setting's labels is kept out and counted, whatever the request narrows
+// by — and the empty set (an unset setting) keeps it deletable, exactly as
+// before the mechanism existed (PR #8747).
+func TestFilterSweepCandidatesHoldsBackProtectedLabels(t *testing.T) {
+	cutoff := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	oldClosedAt := cutoff.Add(-24 * time.Hour)
+	protected := ProtectedLabelsFromSetting(`["gt:merge-request"]`)
+
+	candidates := []*types.Issue{
+		{ID: "labeled-old", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Labels: []string{"gt:merge-request"}},
+		{ID: "pinned-labeled", Status: types.StatusClosed, ClosedAt: &oldClosedAt, Pinned: true, Labels: []string{"gt:merge-request"}},
+		{ID: "labeled-open", Status: types.StatusOpen, Labels: []string{"gt:merge-request"}},
+		{ID: "plain-old", Status: types.StatusClosed, ClosedAt: &oldClosedAt},
+	}
+
+	filtered, skips := FilterSweepCandidates(candidates, "", &cutoff, protected)
+
+	if len(filtered) != 1 || filtered[0].ID != "plain-old" {
+		t.Fatalf("filtered IDs = %v, want only plain-old", sweepCandidateIDs(filtered))
+	}
+	if skips.ProtectedLabel != 2 {
+		t.Errorf("skips.ProtectedLabel = %d, want 2 (labeled-old and labeled-open; the label decides before the closed_at recheck)", skips.ProtectedLabel)
+	}
+	// Pinned decides before the label, so the pinned-and-labeled row counts as
+	// Pinned, never both.
+	if skips.Pinned != 1 {
+		t.Errorf("skips.Pinned = %d, want 1", skips.Pinned)
+	}
+	if skips.NotClosed != 0 {
+		t.Errorf("skips.NotClosed = %d, want 0 (labeled-open was counted as ProtectedLabel)", skips.NotClosed)
+	}
+
+	// The unset setting keeps the labeled row deletable.
+	filtered, skips = FilterSweepCandidates(candidates, "", &cutoff, ProtectedLabels{})
+	if len(filtered) != 2 || filtered[0].ID != "labeled-old" || filtered[1].ID != "plain-old" {
+		t.Fatalf("filtered IDs (unset setting) = %v, want labeled-old and plain-old", sweepCandidateIDs(filtered))
+	}
+	if skips.ProtectedLabel != 0 || skips.NotClosed != 1 {
+		t.Errorf("skips (unset setting) = protected %d, not_closed %d; want 0 and 1 (the open row counts as not closed again)", skips.ProtectedLabel, skips.NotClosed)
 	}
 }

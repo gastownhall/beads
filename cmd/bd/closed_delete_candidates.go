@@ -29,9 +29,11 @@ type closedDeletionCandidateStats = issueops.SweepSkips
 
 // filterClosedDeletionCandidates keeps the closed, unpinned, old-enough
 // candidates and reports what it held back. `bd gc` matches no glob, so it
-// passes the empty pattern, which admits everything.
-func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time) ([]*types.Issue, closedDeletionCandidateStats) {
-	return workapi.FilterSweepCandidates(issues, "", cutoff)
+// passes the empty pattern, which admits everything. protected is the
+// labels.protected set read beside the selection (PR #8747); each decay route
+// reads it on its own snapshot.
+func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time, protected workapi.ProtectedLabels) ([]*types.Issue, closedDeletionCandidateStats) {
+	return workapi.FilterSweepCandidates(issues, "", cutoff, protected)
 }
 
 func warnClosedDeletionSafetySkips(stats closedDeletionCandidateStats) {

@@ -47,7 +47,14 @@ func SweepInTx(ctx context.Context, tx *sql.Tx, req publicops.SweepRequest) (pub
 		return publicops.SweepResult{}, fmt.Errorf("listing sweep candidates: %w", err)
 	}
 
-	kept, skips := workapi.FilterSweepCandidates(candidates, req.IDPattern, req.ClosedBefore)
+	// The protected labels are read unconditionally — no request field
+	// releases this hold-back — on the same transaction that selects and
+	// deletes, like the retained types below it.
+	protected, err := ResolveProtectedLabelsInTx(ctx, tx)
+	if err != nil {
+		return publicops.SweepResult{}, err
+	}
+	kept, skips := workapi.FilterSweepCandidates(candidates, req.IDPattern, req.ClosedBefore, protected)
 	result.Skipped = skips
 
 	if !req.RetainIDs {
@@ -127,6 +134,21 @@ func ResolveRetainedTypesInTx(ctx context.Context, tx DBTX) (map[string]bool, er
 		return nil, fmt.Errorf("reading %s for the retained-type protection: %w", publicops.SettingKeyTypesRetained, err)
 	}
 	return workapi.RetainedTypesFromSetting(value), nil
+}
+
+// ResolveProtectedLabelsInTx reads the workspace's protected labels
+// (issueops.SettingKeyLabelsProtected) on the caller's transaction, on the
+// same terms as ResolveRetainedTypesInTx: the config row only, so the sweep
+// sees what the workspace database holds at its own snapshot, and a read
+// error is returned, never treated as "nothing protected" — a sweep that
+// could not read the set must fail rather than delete rows it should have
+// held back.
+func ResolveProtectedLabelsInTx(ctx context.Context, tx DBTX) (workapi.ProtectedLabels, error) {
+	value, err := GetConfigInTx(ctx, tx, publicops.SettingKeyLabelsProtected)
+	if err != nil {
+		return workapi.ProtectedLabels{}, fmt.Errorf("reading %s for the protected-label protection: %w", publicops.SettingKeyLabelsProtected, err)
+	}
+	return workapi.ProtectedLabelsFromSetting(value), nil
 }
 
 // sweepRetiredIDsInTx builds the tombstones a retaining sweep writes for the
