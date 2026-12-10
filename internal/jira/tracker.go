@@ -3,7 +3,9 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -267,7 +269,7 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	fields := mapper.IssueToTracker(issue)
 
 	if err := t.client.UpdateIssue(ctx, externalID, fields); err != nil {
-		return nil, err
+		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.projectKeyOf(externalID))
 	}
 
 	// Fetch current state to check whether a status transition is actually needed.
@@ -321,6 +323,39 @@ func (t *Tracker) applyTransition(ctx context.Context, key string, status types.
 
 	debug.Logf("jira: no available transition to %q for %s (%d transitions checked)\n", desiredName, key, len(transitions))
 	return nil
+}
+
+// priorityRejectionHint wraps a Jira 400 that rejects the priority field with
+// the name bd sent and the jira.priority_map.<n> key that controls it, so a
+// project whose scheme lacks the default names (e.g. "P1 - Blocker" ...
+// "P5 - Trivial") tells the user what to configure. Any other error is
+// returned unchanged. The wrap keeps the original error (and *APIError) via %w.
+func (t *Tracker) priorityRejectionHint(err error, fields map[string]interface{}, priority int, projectKey string) error {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.FieldErrors["priority"] == "" {
+		return err
+	}
+	sent := ""
+	if p, ok := fields["priority"].(map[string]string); ok {
+		sent = p["name"]
+	}
+	level := strconv.Itoa(priority)
+	mapKey := "jira.priority_map." + level
+	source := "default name; " + mapKey + " is not set"
+	if _, ok := t.priorityMap[level]; ok {
+		source = "from " + mapKey
+	}
+	return fmt.Errorf("Jira rejected priority %q (bd priority %d, %s) for project %s; if %s's priority scheme lacks that name, set %s to one it offers: %w",
+		sent, priority, source, projectKey, projectKey, mapKey, err)
+}
+
+// projectKeyOf returns the project prefix of a Jira issue key ("QAA-77" →
+// "QAA"), or the primary project key when the key has no "-".
+func (t *Tracker) projectKeyOf(issueKey string) string {
+	if i := strings.LastIndex(issueKey, "-"); i > 0 {
+		return issueKey[:i]
+	}
+	return t.PrimaryProjectKey()
 }
 
 func (t *Tracker) FieldMapper() tracker.FieldMapper {
