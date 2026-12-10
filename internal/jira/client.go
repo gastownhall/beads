@@ -333,6 +333,40 @@ func (c *Client) TransitionIssue(ctx context.Context, key, transitionID string) 
 	return nil
 }
 
+// APIError is a structured Jira REST API error response. ErrorMessages and
+// FieldErrors are parsed best-effort from Jira's
+// {"errorMessages":[…],"errors":{field: message}} envelope; a body of a
+// different shape leaves them empty. Error() keeps the exact text the
+// untyped error carried before, so existing log readers stay unaffected.
+type APIError struct {
+	StatusCode    int
+	ErrorMessages []string
+	FieldErrors   map[string]string
+	Body          string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("jira API returned %d: %s", e.StatusCode, e.Body)
+}
+
+// newAPIError builds the typed error for a non-2xx response, parsing the
+// Jira error envelope when the body has one.
+func newAPIError(statusCode int, body []byte) *APIError {
+	apiErr := &APIError{
+		StatusCode: statusCode,
+		Body:       string(body),
+	}
+	var envelope struct {
+		ErrorMessages []string          `json:"errorMessages"`
+		Errors        map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		apiErr.ErrorMessages = envelope.ErrorMessages
+		apiErr.FieldErrors = envelope.Errors
+	}
+	return apiErr
+}
+
 // doRequest executes an authenticated HTTP request and returns the response body.
 func (c *Client) doRequest(ctx context.Context, method, apiURL string, body []byte) ([]byte, error) {
 	debug.Logf("jira: %s %s\n", method, apiURL)
@@ -394,7 +428,7 @@ func (c *Client) doRequest(ctx context.Context, method, apiURL string, body []by
 		// Permanent failures — no retry.
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-			return nil, fmt.Errorf("jira API returned %d: %s", resp.StatusCode, string(respBody))
+			return nil, newAPIError(resp.StatusCode, respBody)
 		}
 
 		// Retry on rate-limiting and server errors with exponential backoff.
@@ -432,7 +466,7 @@ func (c *Client) doRequest(ctx context.Context, method, apiURL string, body []by
 			}
 		}
 
-		return nil, fmt.Errorf("jira API returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, newAPIError(resp.StatusCode, respBody)
 	}
 
 	return nil, fmt.Errorf("max retries (%d) exceeded: %w", MaxRetries+1, lastErr)

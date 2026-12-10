@@ -3,6 +3,7 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1520,5 +1521,44 @@ func TestGetConfig_YamlOnlyKeyReadsFromYaml(t *testing.T) {
 	}
 	if got != wantToken {
 		t.Errorf("getConfig(jira.api_token) = %q, want %q (yaml value)", got, wantToken)
+	}
+}
+
+// A 400 whose errors object does not name the priority field keeps today's
+// error text exactly: the client wrap, the raw body, no priority hint
+// (gastownhall/beads#8700).
+func TestNonPriorityFieldRejectionKeepsJiraError(t *testing.T) {
+	body := `{"errorMessages":[],"errors":{"customfield_10042":"Could not find valid 'id' or 'value' in the parent object for field 'customfield_10042'."}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	tr := &Tracker{
+		client:      newTestClient(srv.URL, "3"),
+		store:       &configStore{data: map[string]string{}},
+		projectKeys: []string{"QAA"},
+		apiVersion:  "3",
+	}
+	issue := &types.Issue{ID: "bd-x1", Title: "Keep error text", Priority: 2}
+
+	_, err := tr.UpdateIssue(context.Background(), "QAA-77", issue)
+	if err == nil {
+		t.Fatal("expected error for non-priority field rejection")
+	}
+	want := "update issue QAA-77: jira API returned 400: " + body
+	if err.Error() != want {
+		t.Errorf("error text changed:\n got: %s\nwant: %s", err.Error(), want)
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("errors.As should still find the *APIError, got %T: %v", err, err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("APIError.StatusCode = %d, want 400", apiErr.StatusCode)
+	}
+	if got := apiErr.FieldErrors["customfield_10042"]; got == "" {
+		t.Errorf("FieldErrors should carry the rejected field, got %v", apiErr.FieldErrors)
 	}
 }
