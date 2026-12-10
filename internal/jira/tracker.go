@@ -514,13 +514,14 @@ func validPriorityMapLevel(subkey string) bool {
 // If priorityMap is non-nil, it checks the custom mapping first (inverted: find which beads
 // priority key maps to a Jira name matching the input).
 func jiraPriorityToNumeric(name string, priorityMap map[string]string) int {
-	// Check custom map first (inverted lookup: find beads key whose value matches name).
+	// Check custom map first (inverted lookup: find beads key whose value
+	// matches name), walking the levels in order so a name shared by several
+	// levels resolves to the lowest-numbered (most severe) one every time
+	// rather than to whichever a map range visits first.
 	if priorityMap != nil {
-		for beadsKey, jiraName := range priorityMap {
-			if strings.EqualFold(name, jiraName) {
-				if v, err := strconv.Atoi(beadsKey); err == nil && v >= 0 && v <= 4 {
-					return v
-				}
+		for level := 0; level <= 4; level++ {
+			if jiraName, ok := priorityMap[strconv.Itoa(level)]; ok && strings.EqualFold(name, jiraName) {
+				return level
 			}
 		}
 	}

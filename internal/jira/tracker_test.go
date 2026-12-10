@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1719,5 +1720,65 @@ func TestInitRejectsMalformedPriorityMapKeys(t *testing.T) {
 	}
 	if tr.priorityMap["1"] != "P2 - Critical" {
 		t.Errorf("priorityMap[\"1\"] = %q, want the configured name", tr.priorityMap["1"])
+	}
+}
+
+// A Jira name mapped to several beads levels pulls back to the
+// lowest-numbered (most severe) level every time, in both reverse lookups:
+// with a map-range, the level a pull picks is random (gastownhall/beads#8700).
+func TestPriorityMapSharedNamePullsLowestLevel(t *testing.T) {
+	shared := map[string]string{
+		"0": "High",
+		"1": "High",
+		"2": "Medium",
+		"3": "Low",
+		"4": "Low",
+	}
+	tr := &Tracker{priorityMap: shared, apiVersion: "3"}
+	mapper := tr.FieldMapper().(*jiraFieldMapper)
+
+	for i := 0; i < 200; i++ {
+		if got := mapper.PriorityToBeads("High"); got != 0 {
+			t.Fatalf("PriorityToBeads(\"High\") = %d on iteration %d, want 0 every time", got, i)
+		}
+		if got := mapper.PriorityToBeads("Low"); got != 3 {
+			t.Fatalf("PriorityToBeads(\"Low\") = %d on iteration %d, want 3 every time", got, i)
+		}
+		if got := jiraPriorityToNumeric("High", shared); got != 0 {
+			t.Fatalf("jiraPriorityToNumeric(\"High\") = %d on iteration %d, want 0 every time", got, i)
+		}
+		if got := jiraPriorityToNumeric("Low", shared); got != 3 {
+			t.Fatalf("jiraPriorityToNumeric(\"Low\") = %d on iteration %d, want 3 every time", got, i)
+		}
+	}
+}
+
+// The documented five-level example round-trips: the push name for bd
+// priority 2 is P3 - Major, and both reverse lookups recover the level.
+// Passes today; kept as a regression pin for the help text
+// (gastownhall/beads#8700).
+func TestPriorityMapFivePriorityExampleRoundTrips(t *testing.T) {
+	example := map[string]string{
+		"0": "P1 - Blocker",
+		"1": "P2 - Critical",
+		"2": "P3 - Major",
+		"3": "P4 - Minor",
+		"4": "P5 - Trivial",
+	}
+	tr := &Tracker{priorityMap: example, apiVersion: "3"}
+	mapper := tr.FieldMapper().(*jiraFieldMapper)
+
+	for level := 0; level <= 4; level++ {
+		name := example[strconv.Itoa(level)]
+		got, _ := mapper.PriorityToTracker(level).(string)
+		if got != name {
+			t.Errorf("PriorityToTracker(%d) = %q, want %q", level, got, name)
+		}
+		if got := mapper.PriorityToBeads(name); got != level {
+			t.Errorf("PriorityToBeads(%q) = %d, want %d", name, got, level)
+		}
+		if got := jiraPriorityToNumeric(name, example); got != level {
+			t.Errorf("jiraPriorityToNumeric(%q) = %d, want %d", name, got, level)
+		}
 	}
 }
