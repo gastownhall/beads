@@ -65,7 +65,9 @@ parent-child, tracks or blocks edge (a closed molecule root whose step is open,
 a closed bead a live convoy tracks). Live means any status that is not done.
 Without --retain-ids it also skips beads whose type the workspace's
 types.retained setting names (their ids are idempotency keys); --json reports
-them as retention_required.
+them as retention_required. Every purge also skips beads carrying a label the
+workspace's labels.protected setting names; --json reports them as
+protected_label_skipped.
 
 --wisps-plane selects by storage plane instead: every closed row stored in the
 wisps table, including --no-history beads, which the default ephemeral
@@ -318,6 +320,21 @@ func printLimitNote(result issueops.SweepResult) {
 	}
 }
 
+// addProtectedLabelStats reports the closed beads the sweep held back because
+// they carry a label the workspace's labels.protected setting names. It is
+// attached only when it held something back, the way pinned_skipped is. No
+// flag of this command releases those beads.
+func addProtectedLabelStats(stats map[string]interface{}, result issueops.SweepResult) {
+	if result.Skipped.ProtectedLabel > 0 {
+		stats["protected_label_skipped"] = result.Skipped.ProtectedLabel
+	}
+}
+
+// protectedLabelNote is the text line for addProtectedLabelStats' count.
+func protectedLabelNote(result issueops.SweepResult) string {
+	return fmt.Sprintf("%d bead(s) carrying a protected label (labels.protected)", result.Skipped.ProtectedLabel)
+}
+
 // addLiveDependentStats attaches the live-dependent skip count to a --json
 // payload when the protection held anything back, the way pinned_skipped is
 // reported.
@@ -333,6 +350,7 @@ func emitSweepEmpty(scope purgeScope, olderThan, pattern string, limit int, resu
 			scope.countKey: 0,
 			"message":      fmt.Sprintf("No %ss to %s", scope.subjectNoun, scope.cmdName),
 		}
+		addProtectedLabelStats(stats, result)
 		addLiveDependentStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
@@ -347,6 +365,9 @@ func emitSweepEmpty(scope purgeScope, olderThan, pattern string, limit int, resu
 		msg += fmt.Sprintf(" (matching %q)", pattern)
 	}
 	fmt.Println(msg)
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Println(ui.MutedStyle.Render("  (Skipping " + protectedLabelNote(result) + ")"))
+	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Println(ui.MutedStyle.Render(fmt.Sprintf(
 			"  (%d closed bead(s) protected by live dependents)", result.Skipped.LiveDependent)))
@@ -374,6 +395,7 @@ func emitSweepDryRun(scope purgeScope, limit int, result issueops.SweepResult) e
 		if result.Skipped.Pinned > 0 {
 			stats["pinned_skipped"] = result.Skipped.Pinned
 		}
+		addProtectedLabelStats(stats, result)
 		addLiveDependentStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
@@ -387,6 +409,9 @@ func emitSweepDryRun(scope purgeScope, limit int, result issueops.SweepResult) e
 	fmt.Printf("  Events:       %d\n", result.Events)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("  Pinned (skipped): %d\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("  Skipping %s\n", protectedLabelNote(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("  Live dependent (skipped): %d\n", result.Skipped.LiveDependent)
@@ -420,6 +445,9 @@ func emitSweepConfirm(scope purgeScope, olderThan, pattern string, limit int, re
 	fmt.Printf("Found %d %s(s) to %s\n", result.Swept, scope.subjectNoun, scope.cmdName)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("Skipping %d pinned bead(s)\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("Skipping %s\n", protectedLabelNote(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("Skipping %d bead(s) a live bead depends on\n", result.Skipped.LiveDependent)
@@ -473,6 +501,7 @@ func emitSweepResult(scope purgeScope, limit int, result issueops.SweepResult) e
 		if result.Skipped.Pinned > 0 {
 			stats["pinned_skipped"] = result.Skipped.Pinned
 		}
+		addProtectedLabelStats(stats, result)
 		addLiveDependentStats(stats, result)
 		addRetentionStats(stats, result)
 		addLimitStats(stats, limit, result)
@@ -486,6 +515,9 @@ func emitSweepResult(scope purgeScope, limit int, result issueops.SweepResult) e
 	fmt.Printf("  Events removed:       %d\n", result.Events)
 	if result.Skipped.Pinned > 0 {
 		fmt.Printf("  Pinned (skipped):     %d\n", result.Skipped.Pinned)
+	}
+	if result.Skipped.ProtectedLabel > 0 {
+		fmt.Printf("  Skipping %s\n", protectedLabelNote(result))
 	}
 	if result.Skipped.LiveDependent > 0 {
 		fmt.Printf("  Live dependent (skipped): %d\n", result.Skipped.LiveDependent)

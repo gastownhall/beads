@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 )
 
 // cascadeAgeReader is a minimal molReader covering only the calls
@@ -15,6 +18,7 @@ type cascadeAgeReader struct {
 	molReader
 	issues   []*types.Issue
 	children map[string]bool
+	fetchErr error
 }
 
 func (r *cascadeAgeReader) SearchIssues(context.Context, string, types.IssueFilter) ([]*types.Issue, error) {
@@ -36,6 +40,9 @@ func (r *cascadeAgeReader) FindWispDependentsRecursive(context.Context, []string
 }
 
 func (r *cascadeAgeReader) GetIssuesByIDs(_ context.Context, ids []string) ([]*types.Issue, error) {
+	if r.fetchErr != nil {
+		return nil, r.fetchErr
+	}
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		want[id] = true
@@ -100,7 +107,7 @@ func TestWispGCCascadeRespectsAge(t *testing.T) {
 		children: map[string]bool{"gc-fresh-child": true, "gc-stale-child": true},
 	}
 
-	got, err := findAbandonedWisps(context.Background(), r, false, threshold, nil)
+	got, _, err := findAbandonedWisps(context.Background(), r, false, threshold, nil, nil)
 	if err != nil {
 		t.Fatalf("findAbandonedWisps: %v", err)
 	}
@@ -145,7 +152,7 @@ func TestWispGCRaisingAgeDoesNotSaveFreshChild(t *testing.T) {
 			children: map[string]bool{"gc-newborn": true},
 		}
 
-		got, err := findAbandonedWisps(context.Background(), r, false, threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), r, false, threshold, nil, nil)
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %v): %v", threshold, err)
 		}
@@ -199,7 +206,7 @@ func TestWispGCCascadeChildAgesAtStoragePrecision(t *testing.T) {
 			issues:   []*types.Issue{parent, step},
 			children: map[string]bool{step.ID: true},
 		}
-		got, err := findAbandonedWisps(context.Background(), r, false, tc.threshold, nil)
+		got, _, err := findAbandonedWisps(context.Background(), r, false, tc.threshold, nil, nil)
 		if err != nil {
 			t.Fatalf("findAbandonedWisps(--age %s): %v", tc.threshold, err)
 		}
@@ -215,5 +222,55 @@ func TestWispGCCascadeChildAgesAtStoragePrecision(t *testing.T) {
 			t.Errorf("findAbandonedWisps(--age %s) at %s, closed step updated_at 12:00:01: collected=%v, want %v",
 				tc.threshold, tc.now.Format("15:04:05.000"), collected[step.ID], tc.wantStep)
 		}
+	}
+}
+
+// TestWispGCCascadeFetchErrorIsSurfaced pins the read-error contract of the
+// cascade fetch: GetIssuesByIDs returns label read errors rather than
+// dropping them (mol_port), and the scan reports the failure through its
+// cascade error instead of silently expanding nothing: the children stay out
+// of the batch, and the caller warns and proceeds with the parents it could
+// read (PR #8747).
+func TestWispGCCascadeFetchErrorIsSurfaced(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := wispGCNow
+	t.Cleanup(func() { wispGCNow = old })
+	wispGCNow = func() time.Time { return now }
+
+	parent := &types.Issue{
+		ID:        "gc-parent",
+		Status:    types.StatusOpen,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+	child := &types.Issue{
+		ID:        "gc-child",
+		Status:    types.StatusClosed,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+
+	r := &cascadeAgeReader{
+		issues:   []*types.Issue{parent, child},
+		children: map[string]bool{child.ID: true},
+		fetchErr: errors.New("label read failed"),
+	}
+	got, _, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil,
+		workapi.ProtectedLabelsFromSetting(`["gt:merge-request"]`))
+	if err == nil {
+		t.Fatal("findAbandonedWisps swallowed the cascade fetch error; want it returned so the run warns that the cascade is incomplete")
+	}
+	if !strings.Contains(err.Error(), "label read failed") {
+		t.Errorf("cascade error = %v, want it to carry the fetch error", err)
+	}
+	collected := false
+	for _, issue := range got {
+		if issue.ID == child.ID {
+			t.Errorf("child %q joined the batch despite the fetch error: a row whose labels could not be read must not be deleted", child.ID)
+		}
+		if issue.ID == parent.ID {
+			collected = true
+		}
+	}
+	if !collected {
+		t.Errorf("parent %q must still be collected when only the cascade fetch fails; got=%v", parent.ID, got)
 	}
 }

@@ -98,6 +98,12 @@ func TestIDRetentionContract(t *testing.T) {
 	t.Run("ARetainedTypeReadErrorFailsTheSweep", func(t *testing.T) {
 		conformance.RunIDRetentionARetainedTypeReadErrorFailsTheSweep(t, ctx, fixture)
 	})
+	t.Run("AProtectedLabelHoldsBackEverySweep", func(t *testing.T) {
+		conformance.RunIDRetentionAProtectedLabelHoldsBackEverySweep(t, ctx, fixture)
+	})
+	t.Run("AProtectedLabelReadErrorFailsTheSweep", func(t *testing.T) {
+		conformance.RunIDRetentionAProtectedLabelReadErrorFailsTheSweep(t, ctx, fixture)
+	})
 	t.Run("RefusesARenameOntoARetiredID", func(t *testing.T) {
 		conformance.RunIDRetentionRefusesARenameOntoARetiredID(t, ctx, fixture)
 	})

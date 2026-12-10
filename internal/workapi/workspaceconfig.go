@@ -122,6 +122,13 @@ func ValidateSettingWrite(key, value string) (string, error) {
 			return "", fmt.Errorf("%w: invalid %s value: %v", issueops.ErrValidation, key, err)
 		}
 	}
+	// labels.protected is a SAFETY setting read leniently by every bulk
+	// cleanup, refused here for the reason types.retained is.
+	if key == issueops.SettingKeyLabelsProtected {
+		if err := ValidateProtectedLabelsValue(value); err != nil {
+			return "", fmt.Errorf("%w: invalid %s value: %v", issueops.ErrValidation, key, err)
+		}
+	}
 	return value, nil
 }
 

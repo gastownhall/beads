@@ -141,7 +141,13 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return err
 	}
 	r := uowMolReader{uw: uw}
-	abandoned, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes)
+	// The setting is read on the unit of work the scan reads on.
+	protected, err := readWispGCProtectedLabels(ctx, uw.ConfigUseCase())
+	if err != nil {
+		uw.Close(ctx)
+		return HandleError("%v", err)
+	}
+	abandoned, labelHeld, err := findAbandonedWisps(ctx, r, cleanAll, ageThreshold, excludeTypes, protected)
 	uw.Close(ctx)
 	if err != nil && abandoned == nil {
 		return HandleError("%v", err)
@@ -149,10 +155,11 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: cascade expansion incomplete: %v\n", err)
 	}
+	reportWispProtectedLabelSkips(labelHeld)
 
 	if len(abandoned) == 0 {
 		if jsonOutput {
-			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun})
+			return outputJSON(WispGCResult{CleanedIDs: []string{}, CleanedCount: 0, DryRun: dryRun, ProtectedLabelSkipped: labelHeld})
 		}
 		fmt.Println("No abandoned wisps found")
 		return nil
@@ -164,7 +171,7 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 			for i, o := range abandoned {
 				ids[i] = o.ID
 			}
-			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true})
+			return outputJSON(WispGCResult{CleanedIDs: ids, Candidates: len(abandoned), CleanedCount: 0, DryRun: true, ProtectedLabelSkipped: labelHeld})
 		}
 		fmt.Printf("Dry run: would clean %d abandoned wisp(s):\n\n", len(abandoned))
 		for _, issue := range abandoned {
@@ -200,12 +207,15 @@ func runWispGCProxiedServer(ctx context.Context, dryRun bool, ageThreshold time.
 		return HandleError("%v", err)
 	}
 
-	return renderWispGCDeleteResult(ids, res)
+	return renderWispGCDeleteResult(ids, res, labelHeld)
 }
 
-func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult) error {
+// renderWispGCDeleteResult prints a proxied abandoned-mode delete. labelHeld
+// is how many wisps the selection held back for a protected label; the JSON
+// member protected_label_skipped is present only when it is > 0.
+func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult, labelHeld int) error {
 	if jsonOutput {
-		return outputJSON(map[string]interface{}{
+		out := map[string]interface{}{
 			"deleted":              ids,
 			"deleted_count":        res.DeletedCount,
 			"dependencies_removed": res.DependenciesCount,
@@ -213,7 +223,11 @@ func renderWispGCDeleteResult(ids []string, res domain.DeleteIssuesResult) error
 			"events_removed":       res.EventsCount,
 			"references_updated":   res.ReferencesUpdated,
 			"orphaned_issues":      res.OrphanedIssues,
-		})
+		}
+		if labelHeld > 0 {
+			out["protected_label_skipped"] = labelHeld
+		}
+		return outputJSON(out)
 	}
 	fmt.Printf("%s Deleted %d issue(s)\n", ui.RenderPass("✓"), res.DeletedCount)
 	fmt.Printf("  Removed %d dependency link(s)\n", res.DependenciesCount)
@@ -233,6 +247,12 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 		return err
 	}
 	r := uowMolReader{uw: uw}
+	// The setting is read on the unit of work the scan reads on.
+	protected, err := readWispGCProtectedLabels(ctx, uw.ConfigUseCase())
+	if err != nil {
+		uw.Close(ctx)
+		return HandleError("%v", err)
+	}
 
 	statusClosed := types.StatusClosed
 	ephemeralTrue := true
@@ -249,32 +269,12 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 	}
 	scanCapped := len(closedIssues) >= wispPurgeScanLimit
 
-	pinnedCount := 0
-	infraCount := 0
-	filtered := make([]*types.Issue, 0, len(closedIssues))
-	for _, issue := range closedIssues {
-		if issue.Pinned {
-			pinnedCount++
-			continue
-		}
-		if r.IsInfraTypeCtx(ctx, issue.IssueType) {
-			infraCount++
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	closedIssues = filtered
+	closedIssues, skips := filterClosedWispCandidates(ctx, closedIssues, r.IsInfraTypeCtx, protected)
 	uw.Close(ctx)
-
-	if pinnedCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", pinnedCount)
-	}
-	if infraCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
-	}
+	skips.report()
 
 	if len(closedIssues) == 0 {
-		return renderNoClosedWisps(force && !dryRun && scanCapped)
+		return renderNoClosedWisps(force && !dryRun && scanCapped, skips.protectedLabel)
 	}
 
 	ids := make([]string, len(closedIssues))
@@ -284,10 +284,10 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 
 	if !force && !dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			return outputJSON(withProtectedLabelSkipped(map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}, skips.protectedLabel))
 		}
 		fmt.Printf("Found %d closed wisp(s) to delete\n", len(ids))
 		fmt.Printf("\nUse --force to proceed, or --dry-run for detailed preview.\n")
@@ -296,10 +296,10 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 
 	if dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			return outputJSON(withProtectedLabelSkipped(map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}, skips.protectedLabel))
 		}
 		fmt.Printf("Found %d closed wisp(s)\n", len(ids))
 		fmt.Println("DRY RUN - no changes will be made")
@@ -339,5 +339,5 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 			orphaned:          res.OrphanedIssues,
 		}, nil
 	})
-	return renderWispPurgeOutcome(outcome, scanCapped, false)
+	return renderWispPurgeOutcome(outcome, scanCapped, false, skips.protectedLabel)
 }

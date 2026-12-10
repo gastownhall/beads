@@ -9307,6 +9307,11 @@ components:
             workspace's types.retained setting names unless the request sets
             `retain_ids`, and answers `skipped.retention_required` — an older
             server deletes those beads without retiring their ids,
+            `issues.sweep.protectedLabels`, which announces that the same
+            operation holds back every candidate carrying a label the
+            workspace's labels.protected setting names, whatever the request
+            says, and answers `skipped.protected_label` — an older server
+            deletes those beads,
             `issues.batchApply.depAddLineage`, which announces that a
             `dep_add` item on `POST /v0/beads/issues:batchApply` accepts
             `has_spawner` and `thread_id` (see `ApplyDepAddItem`) rather than
@@ -10302,9 +10307,9 @@ components:
       description: >-
         The candidates a sweep declined to delete, bucketed by WHY. They are
         separate counters rather than one number because they mean different
-        things: `pinned`, `referenced`, `live_dependent` and
-        `retention_required` are PROTECTIONS, and the other four are the sweep
-        declining to trust its own input.
+        things: `pinned`, `protected_label`, `referenced`, `live_dependent`
+        and `retention_required` are PROTECTIONS, and the other four are the
+        sweep declining to trust its own input.
       properties:
         pinned:
           type: integer
@@ -10353,6 +10358,16 @@ components:
             A PROTECTION, like `pinned`; a caller that wants those beads gone
             re-runs with `retain_ids`. Present only behind the
             `issues.sweep.retainedTypes` behavior token.
+        protected_label:
+          type: integer
+          description: >-
+            Candidates held back because they carry a label the workspace's
+            `labels.protected` setting names. Checked right after `pinned` (a
+            bead that is both counts as `pinned`), before `limit`, and with or
+            without `retain_ids`: a PROTECTION no request member overrides — a
+            caller that wants such a bead gone removes the label or changes
+            the setting. Present only behind the
+            `issues.sweep.protectedLabels` behavior token.
 
     ReadyPage:
       type: object

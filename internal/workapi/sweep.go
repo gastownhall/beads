@@ -130,10 +130,9 @@ func MatchesSweepPattern(pattern, id string) bool {
 	return err == nil && ok
 }
 
-// FilterSweepCandidates applies the pattern and then the protections that
-// hold a candidate back before any reference scan: the pinned flag, the
-// merge-request label (HasMRWispLabel — the durable queue record for open
-// merge requests, held back live AND closed), and the closed_at recheck.
+// FilterSweepCandidates applies the pattern and then the two protections that
+// hold a candidate back before any reference scan: the pinned flag, and the
+// closed_at recheck.
 //
 // THE ORDER IS PART OF THE ANSWER, and issueops.Sweeper.Sweep states it: the
 // pattern narrows first, so a pinned row the pattern excluded is not counted
@@ -144,7 +143,14 @@ func MatchesSweepPattern(pattern, id string) bool {
 //
 // cutoff is the request's ClosedBefore; a nil cutoff performs the presence
 // checks and skips the comparison.
-func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time) ([]*types.Issue, issueops.SweepSkips) {
+//
+// protected is the workspace's labels.protected set, checked right after
+// the pinned flag (a row that is both counts as Pinned). EVERY CALLER MUST
+// READ THE SETTING and pass it: a nil set compiles and protects nothing. The
+// callers are the two Sweeper bodies (issueops.SweepInTx, the uow sweeper)
+// and bd gc's decay (filterClosedDeletionCandidates). The rows must carry
+// their labels (see ProtectedLabels.Holds).
+func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.Time, protected ProtectedLabels) ([]*types.Issue, issueops.SweepSkips) {
 	kept := make([]*types.Issue, 0, len(issues))
 	var skips issueops.SweepSkips
 
@@ -159,8 +165,8 @@ func FilterSweepCandidates(issues []*types.Issue, pattern string, cutoff *time.T
 		switch {
 		case issue.Pinned:
 			skips.Pinned++
-		case HasMRWispLabel(issue):
-			skips.MergeRequest++
+		case protected.Holds(issue):
+			skips.ProtectedLabel++
 		case issue.Status != types.StatusClosed:
 			skips.NotClosed++
 		case issue.ClosedAt == nil:

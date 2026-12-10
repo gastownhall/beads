@@ -3584,7 +3584,8 @@ bd gc
     | Runs three phases in sequence:
     |   1. DECAY   — Delete closed issues older than N days (default 90), except
     |                those of a type the workspace's types.retained setting names
-    |                (only bd prune/purge --retain-ids deletes those)
+    |                (only bd prune/purge --retain-ids deletes those), and those
+    |                carrying a label the labels.protected setting names
     |   2. COMPACT — Squash old Dolt commits into fewer commits (bd compact)
     |   3. GC      — Run Dolt garbage collection to reclaim disk space
     |
@@ -5975,6 +5976,11 @@ bd mol wisp gc
     | Abandoned wisps are deleted without creating a digest. Use 'bd mol squash'
     | if you want to preserve a summary before garbage collection.
     |
+    | Wisps carrying a label the workspace's labels.protected setting names (for
+    | example gt:merge-request) are never deleted: not as abandoned, not as a
+    | dependent, not by --closed or --all. If the setting cannot be read, the GC
+    | aborts.
+    |
     | Use --closed to purge ALL closed wisps (regardless of age). This is the
     | fastest way to reclaim space from accumulated wisp bloat. Safe by default:
     | requires --force to actually delete.
@@ -6431,6 +6437,10 @@ bd prune
     | setting names are skipped and reported (retention_required under --json):
     | their ids are idempotency keys, so only a retaining sweep may delete them.
     |
+    | Every prune, with or without --retain-ids, skips beads carrying a label the
+    | workspace's labels.protected setting names (protected_label_skipped under
+    | --json).
+    |
     | For full Dolt storage reclaim after deleting many rows, follow with `bd flatten`
     | so history can be collapsed and old chunks can be garbage-collected.
     |
@@ -6498,7 +6508,9 @@ bd purge
     | a closed bead a live convoy tracks). Live means any status that is not done.
     | Without --retain-ids it also skips beads whose type the workspace's
     | types.retained setting names (their ids are idempotency keys); --json reports
-    | them as retention_required.
+    | them as retention_required. Every purge also skips beads carrying a label the
+    | workspace's labels.protected setting names; --json reports them as
+    | protected_label_skipped.
     |
     | --wisps-plane selects by storage plane instead: every closed row stored in the
     | wisps table, including --no-history beads, which the default ephemeral

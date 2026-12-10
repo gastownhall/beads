@@ -48,6 +48,26 @@ func TestRetentionStatsAppearOnlyWhenSomethingWasKept(t *testing.T) {
 	}
 }
 
+// TestProtectedLabelStatsAppearOnlyWhenSomethingWasHeld pins the --json and
+// text shape of prune and purge for labels.protected: protected_label_skipped
+// is attached only when the sweep held a protected-label bead back, so a
+// workspace without the setting sees its old shape.
+func TestProtectedLabelStatsAppearOnlyWhenSomethingWasHeld(t *testing.T) {
+	stats := map[string]interface{}{}
+	addProtectedLabelStats(stats, issueops.SweepResult{})
+	if _, ok := stats["protected_label_skipped"]; ok {
+		t.Errorf("protected_label_skipped attached for a sweep that held nothing: %v", stats)
+	}
+	result := issueops.SweepResult{Skipped: issueops.SweepSkips{ProtectedLabel: 2}}
+	addProtectedLabelStats(stats, result)
+	if stats["protected_label_skipped"] != 2 {
+		t.Errorf("protected_label_skipped = %v, want 2", stats["protected_label_skipped"])
+	}
+	if note := protectedLabelNote(result); note != "2 bead(s) carrying a protected label (labels.protected)" {
+		t.Errorf("protectedLabelNote = %q, want the count and the setting's name", note)
+	}
+}
+
 // TestSelectCleanupCandidatesHoldsBackRetainedTypes pins `bd admin cleanup`'s
 // selection: pinned beads and beads of a type types.retained names are held
 // back and counted, the rest are its ids. Cleanup deletes through the Deleter

@@ -110,11 +110,11 @@ SEE ALSO:
 
 		// The closed issues and types.retained come from one snapshot, so the
 		// hold-back and the --cascade refusal use the setting it held.
-		closedIssues, retainedSetting, err := storage.SearchIssuesWithConfig(ctx, store, "", filter, issueops.SettingKeyTypesRetained)
+		closedIssues, settings, err := storage.SearchIssuesWithConfig(ctx, store, "", filter, issueops.SettingKeyTypesRetained)
 		if err != nil {
 			return HandleError("listing issues: %v", err)
 		}
-		selection, err := selectCleanupCandidates(closedIssues, retainedSetting, cascade)
+		selection, err := selectCleanupCandidates(closedIssues, settings[0], cascade)
 		if err != nil {
 			return HandleError("%v", err)
 		}

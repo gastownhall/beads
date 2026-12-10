@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/types"
@@ -40,10 +41,14 @@ type snapshotConfigSearchStore struct {
 	*configSearchStore
 }
 
-func (s snapshotConfigSearchStore) SearchIssuesWithConfig(_ context.Context, _ string, filter types.IssueFilter, key string) ([]*types.Issue, string, error) {
-	s.calls = append(s.calls, "SearchIssuesWithConfig "+key)
+func (s snapshotConfigSearchStore) SearchIssuesWithConfig(_ context.Context, _ string, filter types.IssueFilter, keys ...string) ([]*types.Issue, []string, error) {
+	s.calls = append(s.calls, "SearchIssuesWithConfig "+strings.Join(keys, " "))
 	s.filters = append(s.filters, filter)
-	return s.issues, s.config[key], nil
+	values := make([]string, len(keys))
+	for i, key := range keys {
+		values[i] = s.config[key]
+	}
+	return s.issues, values, nil
 }
 
 // capabilityHidingDecorator hides the inner store's optional capabilities from
@@ -56,16 +61,19 @@ type capabilityHidingDecorator struct {
 func (d capabilityHidingDecorator) Unwrap() DoltStorage { return d.DoltStorage }
 
 // TestSearchIssuesWithConfigReadsOneSnapshotBehindDecorators pins that a
-// retention door's selection and its read of types.retained are ONE call, on
-// one read transaction, when the innermost store, behind any decorators,
-// offers the capability; and that a store without it (the http client) gets
-// the search and then the config read, a failed config read failing both.
+// retention door's selection and its reads of types.retained and
+// labels.protected are ONE call, on one read transaction, when the innermost
+// store, behind any decorators, offers the capability, the values coming back
+// in key order; and that a store without it (the http client) gets the search
+// and then each config read, a failed config read failing all of them.
 func TestSearchIssuesWithConfigReadsOneSnapshotBehindDecorators(t *testing.T) {
 	ctx := context.Background()
 	closed := types.StatusClosed
 	filter := types.IssueFilter{Status: &closed}
 	issues := []*types.Issue{{ID: "bd-1"}}
-	setting := map[string]string{"types.retained": "op"}
+	setting := map[string]string{"types.retained": "op", "labels.protected": "gt:merge-request"}
+	keys := []string{"types.retained", "labels.protected"}
+	wantValues := []string{"op", "gt:merge-request"}
 
 	for decorators := range 3 {
 		t.Run(fmt.Sprintf("decorators=%d", decorators), func(t *testing.T) {
@@ -74,14 +82,14 @@ func TestSearchIssuesWithConfigReadsOneSnapshotBehindDecorators(t *testing.T) {
 			for range decorators {
 				s = capabilityHidingDecorator{s}
 			}
-			got, value, err := SearchIssuesWithConfig(ctx, s, "", filter, "types.retained")
+			got, values, err := SearchIssuesWithConfig(ctx, s, "", filter, keys...)
 			if err != nil {
 				t.Fatalf("SearchIssuesWithConfig: %v", err)
 			}
-			if !slices.Equal(got, issues) || value != "op" {
-				t.Fatalf("SearchIssuesWithConfig = %v, %q; want %v, %q", got, value, issues, "op")
+			if !slices.Equal(got, issues) || !slices.Equal(values, wantValues) {
+				t.Fatalf("SearchIssuesWithConfig = %v, %q; want %v, %q", got, values, issues, wantValues)
 			}
-			if want := []string{"SearchIssuesWithConfig types.retained"}; !slices.Equal(inner.calls, want) {
+			if want := []string{"SearchIssuesWithConfig types.retained labels.protected"}; !slices.Equal(inner.calls, want) {
 				t.Fatalf("reads = %v, want %v: one read transaction, not two reads", inner.calls, want)
 			}
 			if !reflect.DeepEqual(inner.filters, []types.IssueFilter{filter}) {
@@ -92,14 +100,14 @@ func TestSearchIssuesWithConfigReadsOneSnapshotBehindDecorators(t *testing.T) {
 
 	t.Run("without the capability", func(t *testing.T) {
 		inner := &configSearchStore{issues: issues, config: setting}
-		got, value, err := SearchIssuesWithConfig(ctx, capabilityHidingDecorator{inner}, "", filter, "types.retained")
+		got, values, err := SearchIssuesWithConfig(ctx, capabilityHidingDecorator{inner}, "", filter, keys...)
 		if err != nil {
 			t.Fatalf("SearchIssuesWithConfig: %v", err)
 		}
-		if !slices.Equal(got, issues) || value != "op" {
-			t.Fatalf("SearchIssuesWithConfig = %v, %q; want %v, %q", got, value, issues, "op")
+		if !slices.Equal(got, issues) || !slices.Equal(values, wantValues) {
+			t.Fatalf("SearchIssuesWithConfig = %v, %q; want %v, %q", got, values, issues, wantValues)
 		}
-		if want := []string{"SearchIssues", "GetConfig types.retained"}; !slices.Equal(inner.calls, want) {
+		if want := []string{"SearchIssues", "GetConfig types.retained", "GetConfig labels.protected"}; !slices.Equal(inner.calls, want) {
 			t.Fatalf("reads = %v, want %v", inner.calls, want)
 		}
 	})
@@ -107,9 +115,9 @@ func TestSearchIssuesWithConfigReadsOneSnapshotBehindDecorators(t *testing.T) {
 	t.Run("a failed config read fails the search", func(t *testing.T) {
 		readErr := errors.New("config table unreadable")
 		inner := &configSearchStore{issues: issues, configErr: readErr}
-		got, value, err := SearchIssuesWithConfig(ctx, inner, "", filter, "types.retained")
-		if !errors.Is(err, readErr) || got != nil || value != "" {
-			t.Fatalf("SearchIssuesWithConfig = %v, %q, %v; want no issues and the read error", got, value, err)
+		got, values, err := SearchIssuesWithConfig(ctx, inner, "", filter, keys...)
+		if !errors.Is(err, readErr) || got != nil || values != nil {
+			t.Fatalf("SearchIssuesWithConfig = %v, %q, %v; want no issues and the read error", got, values, err)
 		}
 	})
 }

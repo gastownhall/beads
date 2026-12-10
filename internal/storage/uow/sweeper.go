@@ -83,7 +83,14 @@ func sweepInUOW(ctx context.Context, uw UnitOfWork, req publicops.SweepRequest) 
 		return publicops.SweepResult{}, fmt.Errorf("listing sweep candidates: %w", err)
 	}
 
-	kept, skips := workapi.FilterSweepCandidates(candidates, req.IDPattern, req.ClosedBefore)
+	// labels.protected is read on this unit of work, uncached, with or
+	// without RetainIDs (no request field releases it); a read error fails
+	// the sweep rather than holding nothing back.
+	protectedValue, err := uw.ConfigUseCase().GetConfig(ctx, publicops.SettingKeyLabelsProtected)
+	if err != nil {
+		return publicops.SweepResult{}, fmt.Errorf("reading %s for the protected-label hold-back: %w", publicops.SettingKeyLabelsProtected, err)
+	}
+	kept, skips := workapi.FilterSweepCandidates(candidates, req.IDPattern, req.ClosedBefore, workapi.ProtectedLabelsFromSetting(protectedValue))
 	result.Skipped = skips
 
 	if !req.RetainIDs {

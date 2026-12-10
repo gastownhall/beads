@@ -28,10 +28,20 @@ import (
 type closedDeletionCandidateStats = issueops.SweepSkips
 
 // filterClosedDeletionCandidates keeps the closed, unpinned, old-enough
-// candidates and reports what it held back. `bd gc` matches no glob, so it
-// passes the empty pattern, which admits everything.
-func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time) ([]*types.Issue, closedDeletionCandidateStats) {
-	return workapi.FilterSweepCandidates(issues, "", cutoff)
+// candidates that carry no label labels.protected names, and reports what it
+// held back. `bd gc` matches no glob, so it passes the empty pattern, which
+// admits everything. protected is the setting read on the selection's
+// snapshot; a caller that cannot read it must fail rather than pass nil.
+func filterClosedDeletionCandidates(issues []*types.Issue, cutoff *time.Time, protected workapi.ProtectedLabels) ([]*types.Issue, closedDeletionCandidateStats) {
+	return workapi.FilterSweepCandidates(issues, "", cutoff, protected)
+}
+
+// reportDecayProtectedLabelSkips prints the decay's text line for the closed
+// issues labels.protected held back, when there are any.
+func reportDecayProtectedLabelSkips(stats closedDeletionCandidateStats) {
+	if stats.ProtectedLabel > 0 && !jsonOutput {
+		fmt.Println("  Skipping " + protectedLabelNote(issueops.SweepResult{Skipped: stats}))
+	}
 }
 
 func warnClosedDeletionSafetySkips(stats closedDeletionCandidateStats) {

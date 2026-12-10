@@ -40,6 +40,11 @@ import (
 // batch; and a sweep that cannot read the setting fails rather than deleting
 // on a guess.
 //
+// Case 23 is the workspace's other guard, labels.protected: a closed row
+// carrying a label the setting names is held back by EVERY sweep — plain or
+// retaining, dry run or not, on every tier — before Limit, and nothing on the
+// request releases it.
+//
 // Case 14 is the property the halves add up to: a create racing the sweep of
 // its id never lands. Cases 15-16 race the doors that do NOT refuse up front —
 // the upsert-shaped create and the import — against the sweep, round after
@@ -1182,6 +1187,171 @@ func RunIDRetentionARetainedTypeReadErrorFailsTheSweep(t *testing.T, ctx context
 	}
 	t.Logf("plain sweep with an unreadable config: %v", err)
 	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 1, id)
+}
+
+// RunIDRetentionAProtectedLabelHoldsBackEverySweep pins the workspace's
+// labels.protected guard (issueops.SettingKeyLabelsProtected): with a label
+// named in the setting, every sweep — durable, ephemeral or wisps-plane, plain
+// or retaining (RetainIDs), dry run or not — holds every closed row carrying
+// that label back and counts it in Skipped.ProtectedLabel, while a row
+// without it goes as before. Unlike types.retained, RetainIDs does NOT take
+// the held rows: no request field releases them, so they are neither deleted
+// nor retired. A row that is also pinned counts as Pinned (the pinned check
+// comes first). The hold-back sits before Limit: an older protected row does
+// not fill a Limit-1 batch. The setting is read on each sweep, so unsetting
+// it releases the row to the next sweep.
+//
+// The labels are written through the fixture's raw door, the way a label
+// lands on any row, so the case runs only where that door exists; the
+// setting also names a label no row carries, which must match nothing.
+func RunIDRetentionAProtectedLabelHoldsBackEverySweep(t *testing.T, ctx context.Context, fixture IDRetentionFixture) {
+	t.Helper()
+	if fixture.WorkspaceConfig == nil {
+		t.Skip("fixture has no WorkspaceConfig; labels.protected cannot be set here")
+	}
+	if fixture.Sweep.Exec == nil {
+		t.Skip("fixture has no raw Exec door; the protected label cannot be written here")
+	}
+	const protectedLabel = "gt:merge-request"
+	value := fmt.Sprintf("%s-unused, %s", fixture.IssuePrefix, protectedLabel)
+	if _, err := fixture.WorkspaceConfig.SetSetting(ctx, publicops.SetSettingRequest{Key: publicops.SettingKeyLabelsProtected, Value: value}); err != nil {
+		t.Fatalf("SetSetting(%s, %q): %v", publicops.SettingKeyLabelsProtected, value, err)
+	}
+	unset := func() {
+		if _, err := fixture.WorkspaceConfig.UnsetSetting(ctx, publicops.UnsetSettingRequest{Key: publicops.SettingKeyLabelsProtected}); err != nil {
+			t.Fatalf("UnsetSetting(%s): %v", publicops.SettingKeyLabelsProtected, err)
+		}
+	}
+	unsetDone := false
+	defer func() {
+		if !unsetDone {
+			unset()
+		}
+	}()
+	label := func(issue *types.Issue, name string) {
+		t.Helper()
+		table := "labels"
+		if issue.Ephemeral {
+			table = "wisp_labels"
+		}
+		if err := fixture.Sweep.Exec(ctx, []SQLStatement{{
+			Query: "INSERT INTO " + table + " (issue_id, label) VALUES (?, ?)",
+			Args:  []any{issue.ID, name},
+		}}); err != nil {
+			t.Fatalf("labeling %s %s: %v", issue.ID, name, err)
+		}
+	}
+
+	const tag = "protlabel"
+	durable := sweeperIssue(fixture.Sweep, tag, "durable", false)
+	sweeperSeed(t, ctx, fixture.Sweep, durable, nil)
+	label(durable, protectedLabel)
+	pinned := sweeperIssue(fixture.Sweep, tag, "pinned", false)
+	pinned.Pinned = true
+	sweeperSeed(t, ctx, fixture.Sweep, pinned, nil)
+	label(pinned, protectedLabel)
+	other := sweeperIssue(fixture.Sweep, tag, "other", false)
+	sweeperSeed(t, ctx, fixture.Sweep, other, nil)
+	label(other, "gt:other")
+	ephemeral := sweeperIssue(fixture.Sweep, tag, "eph", true)
+	earlier := sweeperClosedAt.Add(-24 * time.Hour)
+	ephemeral.ClosedAt = &earlier
+	sweeperSeed(t, ctx, fixture.Sweep, ephemeral, nil)
+	label(ephemeral, protectedLabel)
+	plainWisp := sweeperSeed(t, ctx, fixture.Sweep, sweeperIssue(fixture.Sweep, tag, "plaineph", true), nil)
+	pattern := sweeperPattern(fixture.Sweep, tag)
+
+	assertHeld := func(name string, result publicops.SweepResult, swept, held, pinnedSkips int) {
+		t.Helper()
+		if result.Swept != swept || result.Skipped.ProtectedLabel != held || result.Skipped.Pinned != pinnedSkips {
+			t.Errorf("%s: Swept = %d, Skipped.ProtectedLabel = %d, Skipped.Pinned = %d; want %d, %d and %d",
+				name, result.Swept, result.Skipped.ProtectedLabel, result.Skipped.Pinned, swept, held, pinnedSkips)
+		}
+	}
+
+	durableReq := publicops.SweepRequest{Tier: publicops.SweepDurable, IDPattern: pattern}
+	assertHeld("durable dry run", sweeperSweep(t, ctx, fixture.Sweep, sweeperAsDryRun(durableReq)), 1, 1, 1)
+	retaining := durableReq
+	retaining.RetainIDs = true
+	assertHeld("durable retaining dry run", sweeperSweep(t, ctx, fixture.Sweep, sweeperAsDryRun(retaining)), 1, 1, 1)
+	assertHeld("durable retaining sweep", sweeperSweep(t, ctx, fixture.Sweep, retaining), 1, 1, 1)
+	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 2, durable.ID, pinned.ID)
+	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 0, other.ID)
+	idRetentionAssertTombstones(t, ctx, fixture, durable.ID, 0, 0)
+	assertHeld("durable plain sweep", sweeperSweep(t, ctx, fixture.Sweep, durableReq), 0, 1, 1)
+	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 1, durable.ID)
+
+	limited := publicops.SweepRequest{Tier: publicops.SweepEphemeral, IDPattern: pattern, Limit: 1}
+	for _, step := range []struct {
+		name    string
+		request publicops.SweepRequest
+	}{{"ephemeral dry run with Limit 1", sweeperAsDryRun(limited)}, {"ephemeral sweep with Limit 1", limited}} {
+		result := sweeperSweep(t, ctx, fixture.Sweep, step.request)
+		if result.Swept != 1 || result.Skipped.ProtectedLabel != 1 || result.Remaining != 0 {
+			t.Errorf("%s: Swept = %d, ProtectedLabel = %d, Remaining = %d; want 1, 1 and 0 — "+
+				"the older protected row must be held back before the limit, not fill the batch",
+				step.name, result.Swept, result.Skipped.ProtectedLabel, result.Remaining)
+		}
+	}
+	sweeperAssertWispRows(t, ctx, fixture.Sweep, 0, plainWisp)
+	wispsReq := publicops.SweepRequest{Tier: publicops.SweepWispsPlane, IDPattern: pattern, RetainIDs: true}
+	assertHeld("wisps-plane retaining sweep", sweeperSweep(t, ctx, fixture.Sweep, wispsReq), 0, 1, 0)
+	sweeperAssertWispRows(t, ctx, fixture.Sweep, 1, ephemeral.ID)
+	idRetentionAssertTombstones(t, ctx, fixture, ephemeral.ID, 0, 0)
+
+	unset()
+	unsetDone = true
+	assertHeld("plain sweep after the setting is unset", sweeperSweep(t, ctx, fixture.Sweep, publicops.SweepRequest{Tier: publicops.SweepDurable, IDPattern: durable.ID}), 1, 0, 0)
+	assertHeld("ephemeral sweep after the setting is unset", sweeperSweep(t, ctx, fixture.Sweep, publicops.SweepRequest{Tier: publicops.SweepEphemeral, IDPattern: ephemeral.ID}), 1, 0, 0)
+}
+
+// RunIDRetentionAProtectedLabelReadErrorFailsTheSweep pins that
+// labels.protected is a REQUIRED read on every sweep: a sweep that cannot read
+// the workspace's config fails and deletes and retires nothing, rather than
+// treating "unreadable" as "nothing protected". The sweeps are retaining
+// (RetainIDs), which skip the types.retained read, so only the
+// labels.protected read can fail them; dry run and real sweep both fail. The
+// read is broken by renaming the config table for the length of the sweeps,
+// through the fixture's raw door; a fixture without one skips, by name.
+func RunIDRetentionAProtectedLabelReadErrorFailsTheSweep(t *testing.T, ctx context.Context, fixture IDRetentionFixture) {
+	t.Helper()
+	if fixture.Sweep.Exec == nil {
+		t.Skip("fixture has no raw Exec door; the config read cannot be broken here")
+	}
+	id := idRetentionSeedClosed(t, ctx, fixture, "protlabelread", false)
+	const hidden = "config_hidden_by_id_retention_contract"
+	if err := fixture.Sweep.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE config RENAME TO " + hidden}}); err != nil {
+		t.Fatalf("hiding the config table: %v", err)
+	}
+	restored := false
+	restore := func() {
+		if err := fixture.Sweep.Exec(ctx, []SQLStatement{{Query: "ALTER TABLE " + hidden + " RENAME TO config"}}); err != nil {
+			t.Fatalf("restoring the config table: %v", err)
+		}
+		restored = true
+	}
+	defer func() {
+		if !restored {
+			restore()
+		}
+	}()
+
+	retaining := publicops.SweepRequest{Tier: publicops.SweepDurable, IDPattern: id, RetainIDs: true}
+	var errs []error
+	for _, request := range []publicops.SweepRequest{sweeperAsDryRun(retaining), retaining} {
+		_, err := fixture.Sweep.Sweeper.Sweep(ctx, request)
+		errs = append(errs, err)
+	}
+	restore()
+	for i, name := range []string{"retaining dry run", "retaining sweep"} {
+		if errs[i] == nil {
+			t.Errorf("%s with an unreadable config = nil error, want the sweep to fail", name)
+			continue
+		}
+		t.Logf("%s with an unreadable config: %v", name, errs[i])
+	}
+	sweeperAssertIssueRows(t, ctx, fixture.Sweep, 1, id)
+	idRetentionAssertTombstones(t, ctx, fixture, id, 0, 0)
 }
 
 // idRetentionRaceDoor runs idRetentionRaceRounds rounds of one door against

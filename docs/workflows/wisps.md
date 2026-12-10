@@ -210,6 +210,58 @@ until the sweep commits. Its reach grows with its size, so keep large sweeps
 in batches of about 100 rows: `bd purge --limit 100`, repeated until nothing
 remains. `bd prune` has no `--limit`; narrow it with `--older-than` instead.
 
+### Keeping labelled beads out of every cleanup
+
+Some beads must outlive any cleanup: a merge request (`gt:merge-request`) a
+refinery has not yet processed looks idle to `bd mol wisp gc`, and deleting
+it loses the work it carries. Name such labels in the workspace
+setting `labels.protected`:
+
+```bash
+bd config set labels.protected gt:merge-request
+```
+
+A bead that carries any listed label is never deleted by:
+
+- `bd mol wisp gc`, in every mode: not as an abandoned wisp, not as the
+  dependent of one, and not by `--closed` or `--all`;
+- `bd prune` and `bd purge` (including `--wisps-plane`), with or without
+  `--retain-ids`, their `--dry-run` previews, and
+  `POST /v0/beads/issues:sweep`;
+- the decay phase of `bd gc`.
+
+They report how many beads they held back: `protected_label_skipped` under
+`--json`, and a `Skipping N ... carrying a protected label` line otherwise.
+The abandoned-wisp delete of `bd mol wisp gc` keeps its `--json` shape and
+prints that line on stderr instead.
+
+**What it means.**
+
+- Labels match exactly as written; there are no aliases or wildcards.
+- A protected bead protects itself only, never its dependents or parents.
+  Unlike `types.retained`, it also applies to beads that are not closed, so
+  `bd mol wisp gc` never reclaims an idle protected wisp.
+- A protected bead is held back even by `--retain-ids`: no sweep deletes it
+  until the label is removed or the setting stops naming it.
+- It is read from the workspace database only, never from `config.yaml`. If
+  bd cannot read it, the command fails and deletes nothing.
+- The value takes a comma-separated list or a JSON array. `bd config set`
+  refuses a bracketed value that is not a JSON array of strings, a non-blank
+  value that names no label (`null`, `,`, `[""]`), and a label with a quote,
+  bracket or comma in it. `[]` protects nothing, and an empty value unsets
+  the key.
+
+**What it does not cover.** `bd admin cleanup`, the stale-closed-issues
+`bd doctor --fix`, the deletes that name what they delete (`bd delete`,
+`bd mol burn`, `bd mol squash` and the like) and `bd sql` do not consult the
+setting.
+
+Over HTTP, a server that honors the setting advertises
+`issues.sweep.protectedLabels`. Against an older server, which would delete
+those beads, bd reads the setting first and refuses the sweep when it names
+a label; upgrade the server. As with `types.retained`, a bd that predates the
+setting ignores it, so upgrade every bd that cleans up the workspace.
+
 ## Forcing a Phase
 
 `bd mol bond` accepts phase overrides when combining work:
