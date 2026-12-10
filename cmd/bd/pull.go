@@ -157,7 +157,9 @@ func printPullEvent(w io.Writer, mode string, data []byte) error {
 			_, err := w.Write(buf.Bytes())
 			return err
 		}
-	case "text":
+	case "text", "markdown":
+		// An event is one line in both: a stream has no document to lay
+		// out.
 		if line, ok := pullEventLine(data); ok {
 			_, err := fmt.Fprintln(w, ui.SanitizeForTerminal(line))
 			return err

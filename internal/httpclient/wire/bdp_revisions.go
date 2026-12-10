@@ -31,7 +31,7 @@ func (c *Client) Revisions(ctx context.Context, id string, p RevisionsParams) (*
 	if c.protocol != ProtocolBDP {
 		return nil, fmt.Errorf("revisions: the client speaks %s, not %s", c.Protocol(), ProtocolBDP)
 	}
-	path, err := ParsePathID(id)
+	path, err := idPath(id)
 	if err != nil {
 		return nil, fmt.Errorf("revisions: %w", err)
 	}

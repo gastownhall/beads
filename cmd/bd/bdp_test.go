@@ -266,3 +266,33 @@ func TestBDPListAgainstAService(t *testing.T) {
 		}
 	})
 }
+
+// The markdown mode prints an answer as markdown: a page as a table with a
+// line that says how many it holds, one resource as a document. A reference
+// into the scope the command dialed prints as its id alone.
+func TestBDPPrintMarkdown(t *testing.T) {
+	prev := bdpAnswerScope
+	bdpAnswerScope = "https://example.test"
+	t.Cleanup(func() { bdpAnswerScope = prev })
+
+	var buf bytes.Buffer
+	err := bdpPrint(&buf, "markdown", json.RawMessage(`{"items":[
+		{"id":{"id":"bd-1","rev":"r1"},"type":"issue/task","body":{"title":"Write rows","status":"open"}},
+		{"id":{"id":"notes/hi"},"type":"note","body":{"name":"Hello"}}],"cursor":"c1"}`), true)
+	const page = "| id         | type       | title      | status |\n" +
+		"| ---------- | ---------- | ---------- | ------ |\n" +
+		"| `bd-1`     | issue/task | Write rows | open   |\n" +
+		"| `notes/hi` | note       | Hello      |        |\n\n" +
+		"2 shown. More remain: `--cursor c1`\n"
+	if err != nil || buf.String() != page {
+		t.Errorf("a page (err = %v):\n%s\nwant:\n%s", err, buf.String(), page)
+	}
+
+	buf.Reset()
+	err = bdpPrint(&buf, "markdown", json.RawMessage(`{"id":{"scope":"https://example.test/","id":"a"},"type":"note",
+		"body":{"name":"A","next":{"scope":"https://example.test/","id":"b"},"tags":[{"k":"x","n":1},{"k":"y"}]}}`), false)
+	const one = "# A\n\n`a` · note\n\n- **next:** `b`\n\n## tags\n\n| k   | n   |\n| --- | --- |\n| x   | 1   |\n| y   |     |\n"
+	if err != nil || buf.String() != one {
+		t.Errorf("one resource (err = %v):\n%s\nwant:\n%s", err, buf.String(), one)
+	}
+}

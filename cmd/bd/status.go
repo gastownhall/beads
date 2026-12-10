@@ -78,6 +78,9 @@ Examples:
 			jsonOutput = true
 		}
 
+		if handled, err := bdpStatus(rootCtx, showAssigned); handled {
+			return err
+		}
 		reporter, err := openStatsReporter()
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)

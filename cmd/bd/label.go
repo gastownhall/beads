@@ -552,6 +552,9 @@ var labelRemoveCmd = &cobra.Command{
 
 		prefix, _ := cmd.Flags().GetString("prefix")
 		if prefix != "" {
+			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation deleteMany, which bd does not send yet"); handled {
+				return err
+			}
 			issueIDs, err := resolveIssueIDsForPrefix(rootCtx, args)
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
@@ -614,6 +617,12 @@ var labelListAllCmd = &cobra.Command{
 			}
 		}()
 
+		// On a native BDP service the labels are one list
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpLabelListAll(rootCtx); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runLabelListAllProxiedServer(rootCtx)
 		}
@@ -622,46 +631,52 @@ var labelListAllCmd = &cobra.Command{
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		type labelInfo struct {
-			Label string `json:"label"`
-			Count int    `json:"count"`
-		}
-		if len(labelCounts) == 0 {
-			if jsonOutput {
-				return outputJSON([]labelInfo{})
-			}
-			fmt.Println("\nNo labels found in database")
-			return nil
-		}
-		labels := make([]string, 0, len(labelCounts))
-		for label := range labelCounts {
-			labels = append(labels, label)
-		}
-		sort.Strings(labels)
-		if jsonOutput {
-			result := make([]labelInfo, 0, len(labels))
-			for _, label := range labels {
-				result = append(result, labelInfo{
-					Label: label,
-					Count: labelCounts[label],
-				})
-			}
-			return outputJSON(result)
-		}
-		fmt.Printf("\n%s All labels (%d unique):\n", ui.RenderAccent("🏷"), len(labels))
-		maxLen := 0
-		for _, label := range labels {
-			if len(label) > maxLen {
-				maxLen = len(label)
-			}
-		}
-		for _, label := range labels {
-			padding := strings.Repeat(" ", maxLen-len(label))
-			fmt.Printf("  %s%s  (%d issues)\n", label, padding, labelCounts[label])
-		}
-		fmt.Println()
-		return nil
+		return printLabelListAll(labelCounts)
 	},
+}
+
+// printLabelListAll prints every label with the number of issues that
+// carry it, as JSON under --json.
+func printLabelListAll(labelCounts map[string]int) error {
+	type labelInfo struct {
+		Label string `json:"label"`
+		Count int    `json:"count"`
+	}
+	if len(labelCounts) == 0 {
+		if jsonOutput {
+			return outputJSON([]labelInfo{})
+		}
+		fmt.Println("\nNo labels found in database")
+		return nil
+	}
+	labels := make([]string, 0, len(labelCounts))
+	for label := range labelCounts {
+		labels = append(labels, label)
+	}
+	sort.Strings(labels)
+	if jsonOutput {
+		result := make([]labelInfo, 0, len(labels))
+		for _, label := range labels {
+			result = append(result, labelInfo{
+				Label: label,
+				Count: labelCounts[label],
+			})
+		}
+		return outputJSON(result)
+	}
+	fmt.Printf("\n%s All labels (%d unique):\n", ui.RenderAccent("🏷"), len(labels))
+	maxLen := 0
+	for _, label := range labels {
+		if len(label) > maxLen {
+			maxLen = len(label)
+		}
+	}
+	for _, label := range labels {
+		padding := strings.Repeat(" ", maxLen-len(label))
+		fmt.Printf("  %s%s  (%d issues)\n", label, padding, labelCounts[label])
+	}
+	fmt.Println()
+	return nil
 }
 
 var labelPropagateCmd = &cobra.Command{
@@ -680,6 +695,11 @@ var labelPropagateCmd = &cobra.Command{
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// The children of an issue are the issue package's relationship.
+		if handled, err := bdpLabelRefused("label propagate", "it reads an issue's children and writes a label on each: the children are the issue package's relationship, and one write per child is several requests"); handled {
+			return err
+		}
 
 		if usesProxiedServer() {
 			return runLabelPropagateProxiedServer(rootCtx, args)
@@ -776,6 +796,9 @@ var labelRenameCmd = &cobra.Command{
 			}
 		}()
 
+		if handled, err := bdpLabelRefused("label rename", "renaming a label changes every resource that carries it, and the standard library has no operation that changes many resources by a filter"); handled {
+			return err
+		}
 		return runLabelRename(rootCtx, args, dryRun)
 	},
 }
@@ -1037,6 +1060,11 @@ func runLabelAdd(ctx context.Context, args []string) error {
 	// miscount #5812 is about, reached by a different command. Warning here
 	// keeps the whole CLI saying the same thing about the same input.
 	warnLabelsContainingWhitespace(labels)
+	// On a native BDP service the edit is one request
+	// (bdp_generic_cmds.go).
+	if handled, err := bdpLabelEdit(ctx, "label add", issueIDs, labels, labelOperationAdded); handled {
+		return err
+	}
 	issueIDs, err := resolveLabelIssueIDs(ctx, "add", issueIDs)
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
@@ -1049,6 +1077,11 @@ func runLabelRemove(ctx context.Context, args []string) error {
 	if len(labels) == 0 {
 		return HandleErrorRespectJSON("label cannot be empty")
 	}
+	// On a native BDP service the edit is one request
+	// (bdp_generic_cmds.go).
+	if handled, err := bdpLabelEdit(ctx, "label remove", issueIDs, labels, labelOperationRemoved); handled {
+		return err
+	}
 	issueIDs, err := resolveLabelIssueIDs(ctx, "remove", issueIDs)
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
@@ -1057,6 +1090,11 @@ func runLabelRemove(ctx context.Context, args []string) error {
 }
 
 func runLabelList(ctx context.Context, args []string) error {
+	// On a native BDP service the labels are one list
+	// (bdp_generic_cmds.go).
+	if handled, err := bdpLabelList(ctx, args[0]); handled {
+		return err
+	}
 	issueID, err := resolveLabelTarget(ctx, args[0])
 	if err != nil {
 		return HandleErrorRespectJSON("resolving %s: %v", args[0], err)
@@ -1072,7 +1110,11 @@ func runLabelList(ctx context.Context, args []string) error {
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	labels := details.Labels
+	return printLabelList(issueID, details.Labels)
+}
+
+// printLabelList prints the labels on issueID, as JSON under --json.
+func printLabelList(issueID string, labels []string) error {
 	if jsonOutput {
 		if labels == nil {
 			labels = []string{}

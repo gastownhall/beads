@@ -1,0 +1,97 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bdproute",
+    srcs = [
+        "export.go",
+        "filter.go",
+        "generic.go",
+        "lower.go",
+        "many.go",
+        "profile.go",
+        "query.go",
+        "route.go",
+        "rules.go",
+        "where.go",
+    ],
+    importpath = "github.com/steveyegge/beads/internal/bdproute",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/timeparsing"],
+)
+
+go_test(
+    name = "bdproute_test",
+    srcs = [
+        "filter_test.go",
+        "generic_test.go",
+        "lower_test.go",
+        "many_test.go",
+        "query_test.go",
+        "route_test.go",
+        "table_test.go",
+        "where_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":bdproute"],
+)
+
+# --- begin repo_files (managed by tools/bazel/go_srcs.py; run `make bazel-sync`) ---
+
+filegroup(
+    name = "repo_doc_files",
+    srcs = glob(
+        [
+            "**/*.md",
+            "**/*.mdx",
+        ],
+        allow_empty = True,
+        exclude = ["**/node_modules/**"],
+    ),
+    visibility = ["//:__subpackages__"],
+)
+
+filegroup(
+    name = "repo_go_srcs",
+    srcs = glob(
+        ["**/*.go"],
+        allow_empty = True,
+        exclude = [
+            "**/*_test.go",
+            "**/node_modules/**",
+        ],
+    ),
+    visibility = ["//:__subpackages__"],
+)
+
+filegroup(
+    name = "repo_go_test_srcs",
+    srcs = glob(
+        ["**/*_test.go"],
+        allow_empty = True,
+        exclude = ["**/node_modules/**"],
+    ),
+    visibility = ["//:__subpackages__"],
+)
+
+filegroup(
+    name = "repo_other_files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/*.db",
+            "**/*.exe",
+            "**/*.go",
+            "**/*.md",
+            "**/*.mdx",
+            "**/*.out",
+            "**/*.prof",
+            "**/*.pyc",
+            "**/*.test",
+            "**/__pycache__/**",
+            "**/node_modules/**",
+        ],
+    ),
+    visibility = ["//:__subpackages__"],
+)
+
+# --- end repo_files ---

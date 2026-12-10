@@ -163,6 +163,23 @@ var showCmd = &cobra.Command{
 			}
 		}()
 
+		// On a native BDP service the command is routed to one request
+		// (bdp_routed.go).
+		if handled, err := runRouted(cmd, "show", args); handled {
+			return err
+		}
+		if err := routedOnlyFlags(cmd, "output-mode"); err != nil {
+			return err
+		}
+		// The flags that leave relationships out exist only on that route
+		// so far. Here bd show prints what it always has, so a flag that
+		// would be ignored is refused.
+		for _, name := range []string{"no-relationships", "no-inbound", "no-outbound"} {
+			if cmd.Flags().Changed(name) {
+				return HandleErrorRespectJSON("--%s applies only in a workspace connected to a BDP service, for now", name)
+			}
+		}
+
 		// A selector holding "/" is a BDP path id (gastownhall/beads#8715),
 		// read with BDP get and never resolved as a bd ID.
 		pathIDFlags, _ := cmd.Flags().GetStringArray("id")
@@ -494,6 +511,9 @@ func init() {
 	showCmd.Flags().BoolP("watch", "w", false, "Watch for changes and auto-refresh display")
 	showCmd.Flags().Bool("current", false, "Show the currently active issue (in-progress, hooked, or last touched)")
 	showCmd.Flags().Bool("include-dependents", false, "Stream full dependent issues in JSON output (--json only; may be slow on hub beads)")
+	showCmd.Flags().Bool("no-relationships", false, "Leave the issue's relationships out (BDP services only, for now: there bd show prints every relationship, inbound and outbound, by default)")
+	showCmd.Flags().Bool("no-inbound", false, "Leave out the relationships that end at this issue, such as what it blocks (BDP services only, for now)")
+	showCmd.Flags().Bool("no-outbound", false, "Leave out the relationships that start at this issue, such as what it depends on (BDP services only, for now)")
 	showCmd.Flags().Bool("include-comments", false, "Stream full comment bodies in JSON output (--json only; may be slow on issues with many comments). "+
 		"Without it the comments field is absent entirely, not truncated: an issue with comments carries "+
 		"comment_count and comments_omitted=true, so check those before reading an absent comments field as none.")

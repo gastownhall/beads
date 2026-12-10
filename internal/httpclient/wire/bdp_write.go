@@ -67,7 +67,7 @@ func (c *Client) Create(ctx context.Context, body json.RawMessage, idempotencyKe
 
 // Put sends body (a WriteBody) to put at path id id.
 func (c *Client) Put(ctx context.Context, id string, body json.RawMessage, g WriteGuards) (*WriteResult, error) {
-	path, err := ParsePathID(id)
+	path, err := idPath(id)
 	if err != nil {
 		return nil, fmt.Errorf("put: %w", err)
 	}
@@ -82,7 +82,7 @@ func (c *Client) Put(ctx context.Context, id string, body json.RawMessage, g Wri
 // Patch sends patch (an RFC 6902 JSON Patch, root-addressed) to the
 // resource at path id id.
 func (c *Client) Patch(ctx context.Context, id string, patch json.RawMessage, g WriteGuards) (*WriteResult, error) {
-	path, err := ParsePathID(id)
+	path, err := idPath(id)
 	if err != nil {
 		return nil, fmt.Errorf("patch: %w", err)
 	}
@@ -94,7 +94,7 @@ func (c *Client) Patch(ctx context.Context, id string, patch json.RawMessage, g 
 
 // Delete retires the resource at path id id.
 func (c *Client) Delete(ctx context.Context, id string, g WriteGuards, o DeleteOptions) (*WriteResult, error) {
-	path, err := ParsePathID(id)
+	path, err := idPath(id)
 	if err != nil {
 		return nil, fmt.Errorf("delete: %w", err)
 	}
@@ -187,4 +187,37 @@ func (c *Client) bdpWrite(ctx context.Context, op, method, path string, query ur
 		out.Problem = json.RawMessage(`{"status":` + strconv.Itoa(res.status) + `,"detail":` + string(quoted) + `}`)
 	}
 	return out, nil
+}
+
+// BDPImportPath is the scope-level `import` action.
+const BDPImportPath = "-/import"
+
+// ImportOptions are Core's ImportStrategy members that travel as query
+// parameters (core.lumen#import). A false field is not sent.
+type ImportOptions struct {
+	// Dedup skips a record already present instead of faulting.
+	Dedup bool
+	// AllowStale admits a record whose revision is behind the store's.
+	AllowStale bool
+	// DryRun validates and reports, and writes nothing.
+	DryRun bool
+}
+
+// Import sends stream, the JSON lines of an export (a begin record, one
+// resource a line, an end record), to the scope's import in one request.
+// The answer is Core's ImportAck.
+func (c *Client) Import(ctx context.Context, stream []byte, o ImportOptions) (*WriteResult, error) {
+	q := url.Values{}
+	if o.Dedup {
+		q.Set("dedup", "true")
+	}
+	if o.AllowStale {
+		q.Set("allowStale", "true")
+	}
+	if o.DryRun {
+		q.Set("dryRun", "true")
+	}
+	h := http.Header{"Content-Type": {"application/jsonl"}}
+	res, err := c.bdpWrite(ctx, "import", http.MethodPost, BDPImportPath, q, h, stream)
+	return res, c.relabel(err)
 }

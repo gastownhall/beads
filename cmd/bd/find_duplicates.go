@@ -100,6 +100,12 @@ func runFindDuplicates(cmd *cobra.Command, _ []string) error {
 		return HandleErrorRespectJSON("invalid method %q (use: mechanical, ai)", method)
 	}
 
+	// On a BDP service the comparison is the service's, so no key and no
+	// model of bd's own is read.
+	if handled, err := bdpFindDuplicates(rootCtx, cmd, method, threshold, status, limit); handled {
+		return err
+	}
+
 	var aiOptions []option.RequestOption
 	keySource := config.AIAPIKeySourceNone
 	if method == "ai" {
@@ -205,8 +211,12 @@ func reportFindDuplicates(ctx context.Context, issues []*types.Issue, method str
 	if limit > 0 && len(pairs) > limit {
 		pairs = pairs[:limit]
 	}
+	return printDuplicatePairs(pairs, method, threshold)
+}
 
-	// Output
+// printDuplicatePairs prints the pairs bd find-duplicates found, best
+// first, as JSON or as text.
+func printDuplicatePairs(pairs []duplicatePair, method string, threshold float64) error {
 	if jsonOutput {
 		type pairJSON struct {
 			IssueAID    string  `json:"issue_a_id"`

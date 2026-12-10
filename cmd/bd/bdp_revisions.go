@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/bdpmd"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
@@ -109,16 +110,28 @@ Examples:
 				return bdpLocalError("projecting the answer: %v", err)
 			}
 		}
-		if mode == "text" {
-			err = bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintResourceTable(w, page, true) })
-		} else {
-			err = bdpPrint(os.Stdout, mode, page, true)
-		}
-		if err != nil {
+		if err := bdpPrintHistory(mode, page); err != nil {
 			return bdpLocalError("printing the answer: %v", err)
 		}
 		return nil
 	},
+}
+
+// bdpPrintHistory prints a page of one resource's revisions. Every row is
+// the same resource, so text and markdown lead with what differs: the
+// revision, when it was committed and by whom.
+func bdpPrintHistory(mode string, page json.RawMessage) error {
+	switch mode {
+	case "text":
+		return bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintResourceTable(w, page, true) })
+	case "markdown":
+		md, err := bdpmd.Render(page, bdpmd.Options{Scope: bdpAnswerScope, Page: true, History: true})
+		if err != nil {
+			return err
+		}
+		return bdpWriteMarkdown(os.Stdout, md)
+	}
+	return bdpPrint(os.Stdout, mode, page, true)
 }
 
 func init() {

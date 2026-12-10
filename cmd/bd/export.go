@@ -87,6 +87,15 @@ func runExport(cmd *cobra.Command, args []string) error {
 
 	ctx := rootCtx
 
+	// On a native BDP service the command is one export request
+	// (bdp_routed_query.go).
+	if handled, err := runRouted(cmd, "export", args); handled {
+		return err
+	}
+	if err := routedOnlyFlags(cmd, "where", "revisions", "limit", "cursor", "output-mode"); err != nil {
+		return err
+	}
+
 	if usesProxiedServer() {
 		if uowProvider == nil {
 			return HandleErrorRespectJSON("proxied-server UOW provider not initialized")

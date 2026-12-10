@@ -409,6 +409,11 @@ Examples:
 		if err := bdhttp.Attach(beadsDir, target); err != nil {
 			return HandleError("%v", err)
 		}
+		// A native BDP service runs bd's core commands through the router
+		// (bdp_routed.go), which needs to know what the service offers.
+		if target.V0NotOffered {
+			recordRoutedProfile(ctx, target)
+		}
 
 		if jsonOutput {
 			out := map[string]any{
@@ -566,7 +571,7 @@ func (r connectProtocolReport) print() {
 		fmt.Printf("  bdp revision:   %s\n", r.bdpRevision)
 	}
 	if r.v0NotOffered {
-		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; use `bd call <operation>`)\n")
+		fmt.Printf("  v0 operations:  not offered (bd show, list, create, update and delete are sent as BDP primitives; bd's other issue commands cannot run here)\n")
 	} else {
 		fmt.Printf("  v0 operations:  offered\n")
 	}

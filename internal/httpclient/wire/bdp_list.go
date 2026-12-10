@@ -27,6 +27,9 @@ type ListParams struct {
 	// Select is the selector (core.lumen#selector), as JSON: the complete
 	// form, which carries include, omit and expand together.
 	Select json.RawMessage
+	// Sort is the ordering ([core.lumen#SortKey]), as JSON. A service
+	// that does not advertise sort refuses it.
+	Sort json.RawMessage
 	// Limit caps the page; 0 sends none, so the service's maxLimit bounds it.
 	Limit int
 	// After resumes after this cursor (exclusive).
@@ -59,6 +62,9 @@ func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	}
 	if len(p.Select) > 0 {
 		query.Set("select", string(p.Select))
+	}
+	if len(p.Sort) > 0 {
+		query.Set("sort", string(p.Sort))
 	}
 	if p.Limit > 0 {
 		query.Set("limit", strconv.Itoa(p.Limit))
@@ -101,6 +107,20 @@ func (c *Client) readPage(ctx context.Context, op, path string, query url.Values
 	out := &ListResult{Status: res.status}
 	body := bytes.TrimSpace(res.body)
 	if res.status >= 200 && res.status < 300 {
+		if op == "pull" && bytes.HasPrefix(body, []byte("[")) && json.Valid(body) {
+			// Some services answer a pull with the items alone, and name
+			// where the next page starts in the BDP-Cursor header, as an
+			// export does. It is the same page.
+			page := map[string]any{"items": json.RawMessage(body)}
+			if cursor := res.header.Get(BDPCursorHeader); cursor != "" {
+				page["cursor"] = cursor
+			}
+			if head := res.header.Get(BDPHeadHeader); head != "" {
+				page["head"] = head == "true"
+			}
+			out.Page, _ = json.Marshal(page)
+			return out, nil
+		}
 		if !bytes.HasPrefix(body, []byte("{")) || !json.Valid(body) {
 			return nil, fmt.Errorf("%s: the BDP service answered with something that is not a page (status %d)", op, res.status)
 		}
@@ -114,4 +134,29 @@ func (c *Client) readPage(ctx context.Context, op, path string, query url.Values
 		out.Problem = json.RawMessage(`{"status":` + strconv.Itoa(res.status) + `,"detail":` + string(quoted) + `}`)
 	}
 	return out, nil
+}
+
+// PullPage reads one page of a finite channel with BDP `pull`
+// (core.lumen#pull), in the page transport: GET {base}/{channel}/-/pull.
+// It is how the rest of a standard-library query is read: the channel's id
+// and a cursor are all the request carries. after is empty for the
+// channel's first page. Like List, it returns the page as the service wrote
+// it and does not walk the cursor.
+func (c *Client) PullPage(ctx context.Context, channel, after string, limit int) (*ListResult, error) {
+	if c.protocol != ProtocolBDP {
+		return nil, fmt.Errorf("pull: the client speaks %s, not %s", c.Protocol(), ProtocolBDP)
+	}
+	path, err := idPath(channel)
+	if err != nil {
+		return nil, fmt.Errorf("pull: %w", err)
+	}
+	query := url.Values{}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if after != "" {
+		query.Set("after", after)
+	}
+	res, err := c.readPage(ctx, "pull", path+"/-/pull", query)
+	return res, c.relabel(err)
 }

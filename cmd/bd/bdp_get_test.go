@@ -63,6 +63,8 @@ func TestBDPOutputModePrecedence(t *testing.T) {
 		{"", "json", true, "raw"},
 		{"text", "json", true, "text"},
 		{"raw", "", false, "raw"},
+		{"markdown", "", false, "markdown"},
+		{"", "markdown", false, "markdown"},
 	} {
 		config.Set(bdpOutputModeKey, tc.setting)
 		jsonOutput = tc.json

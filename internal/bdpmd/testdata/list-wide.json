@@ -1,0 +1,11 @@
+{
+  "name": "Wide lists",
+  "entries": [
+    {"source": {"id": "sources/a-long-identifier-that-goes-on-and-on-0001"}, "title": "How do I reclaim space for my code in the editor?", "summary": "A question about toolbars and docking windows, and how much room they leave.", "published": "2002-10-17"},
+    {"source": {"id": "sources/a-long-identifier-that-goes-on-and-on-0002"}, "title": "Short", "published": "2002-10-18"}
+  ],
+  "found": [
+    {"id": {"id": "bd-1"}, "type": "issue/task", "body": {"title": "A title that is long enough, with the other columns, to push this summary table past the width a padded table may have", "status": "open", "priority": 2}},
+    {"id": {"id": "bd-2"}, "type": "issue/bug", "body": {"title": "Short", "status": "closed", "priority": 0}}
+  ]
+}

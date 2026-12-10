@@ -264,6 +264,11 @@ type importResultJSON struct {
 }
 
 func runImportFromReader(ctx context.Context, r io.Reader, source string) error {
+	// On a native BDP service the input is a BDP export stream, sent whole
+	// to the service's import (bdp_generic_writes.go).
+	if handled, err := bdpImport(ctx, r, source, importDedup, importAllowStale, importDryRun); handled {
+		return err
+	}
 	issues, memories, err := parseImportRecords(r)
 	if err != nil {
 		return err

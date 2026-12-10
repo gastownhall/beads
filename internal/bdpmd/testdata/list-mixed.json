@@ -1,0 +1,8 @@
+[
+  "a plain string",
+  42,
+  {"kind": "note", "text": "two\nlines", "tags": ["x", "y"]},
+  {"kind": "link", "to": {"id": "bd-9"}, "why": {"because": ["one, with a comma", "two"]}},
+  [1, 2, 3],
+  null
+]

@@ -34,6 +34,11 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// On a native BDP service the ping is one read of the service's
+		// signpost (bdp_generic_cmds.go).
+		if handled, err := bdpPing(rootCtx); handled {
+			return err
+		}
 		if usesProxiedServer() {
 			return runPingProxiedServer(rootCtx)
 		}

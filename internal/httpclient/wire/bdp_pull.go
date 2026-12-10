@@ -21,7 +21,7 @@ func (c *Client) Pull(ctx context.Context, channel, after string) (*EventStream,
 	if c.protocol != ProtocolBDP {
 		return nil, fmt.Errorf("%s: the client speaks %s, not %s", OpPull, c.Protocol(), ProtocolBDP)
 	}
-	id, err := ParsePathID(channel)
+	id, err := idPath(channel)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", OpPull, err)
 	}

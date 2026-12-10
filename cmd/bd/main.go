@@ -1755,6 +1755,13 @@ var rootCmd = &cobra.Command{
 			return nil
 		}
 
+		// A command that needs bd's own store has nothing to run against in
+		// a workspace connected to a native BDP service: say so here, once,
+		// before anything is opened.
+		if err := bdpClassGate(cmd); err != nil {
+			return err
+		}
+
 		// Performance profiling setup
 		if cpuProfileEnabled {
 			timestamp := time.Now().Format("20060102-150405")

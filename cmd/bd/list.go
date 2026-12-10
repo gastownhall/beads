@@ -175,6 +175,17 @@ var listCmd = &cobra.Command{
 			}
 		}()
 
+		// On a native BDP service the command is routed to one request
+		// (bdp_routed.go).
+		if handled, err := runRouted(cmd, "list", args); handled {
+			return err
+		}
+		// --where exists only on that route so far. Here bd list filters
+		// with its own flags, so a filter that would be ignored is refused.
+		if err := routedOnlyFlags(cmd, "where", "cursor", "output-mode"); err != nil {
+			return err
+		}
+
 		return runListCore(cmd, args)
 	},
 }
@@ -439,6 +450,7 @@ func init() {
 	listCmd.Flags().String("format", "", "Export the dependency graph of the listed issues: 'digraph' (edge list for golang.org/x/tools/cmd/digraph), 'dot' (Graphviz), or a Go template rendered once per edge over .IssueID, .DependsOnID, .Type, .Issue, .Dependency. 'json' is the exception and does not export the graph: it is equivalent to --json, which also wins when both flags are given. 'digraph' and templates print nothing when no listed issue depends on another; 'dot' still prints the nodes")
 	listCmd.Flags().Bool("all", false, "Lift default status and pinned exclusions and the default limit (type and plane suppressions still apply; see --include-all-types)")
 	listCmd.Flags().Bool("long", false, "Show detailed multi-line output for each issue")
+	listCmd.Flags().StringArray("where", nil, "Keep the issues that pass this test on one property, written FIELD OP VALUE (repeatable; all must hold). BDP services only, for now. OP is one of = != < <= > >= in matches contains excludes; \"has FIELD\" and \"missing FIELD\" test whether a property is there. FIELD is a property of the issue (priority, assignee), or a path from the resource's root when it starts with / (/type, /createdAt, /metadata/team). VALUE is a number, true, false or null when it reads as one, and text otherwise; quote it to keep it text (title='\"42\"'). Examples: --where 'priority<=1' --where 'status in open,blocked' --where 'missing assignee' --where 'title matches importer'. A test on status or closedAt shows closed issues too. != does not match an issue that lacks the property")
 	listCmd.Flags().String("sort", "", "Sort by field: priority, created, updated, closed, status, id, title, type, assignee")
 	listCmd.Flags().BoolP("reverse", "r", false, "Invert the sort field's default direction (created/updated/closed default to newest-first, so --sort updated --reverse is oldest-first)")
 

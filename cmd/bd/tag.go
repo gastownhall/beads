@@ -38,6 +38,12 @@ Examples:
 			return HandleErrorRespectJSON("tag %s: %v", args[0], err)
 		}
 
+		// On a native BDP service the tag is one put
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpTag(rootCtx, args[0], label); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runTagProxiedServer(rootCtx, args[0], label)
 		}

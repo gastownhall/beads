@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +91,27 @@ func TestBDPListIsBDPOnly(t *testing.T) {
 	}
 	if rec.count() != 0 {
 		t.Errorf("a v0 client made %d requests", rec.count())
+	}
+}
+
+// A space in a query value travels as %20, never as "+": a service that
+// reads the query by the URI rules would take "+" for a plus. A literal
+// plus stays %2B.
+func TestBDPQuerySpaceIsPercentEncoded(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"items":[]}`)
+	})
+	where := `[{"kind":"compare","field":["body","title"],"op":"eq","value":"a b+c"}]`
+	if _, err := c.List(context.Background(), ListParams{Where: json.RawMessage(where)}); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	got := rec.at(t, 0).rawQuery
+	q, err := url.ParseQuery(got)
+	if err != nil || q.Get("where") != where {
+		t.Errorf("the query %q does not read back as the filter: %q, %v", got, q.Get("where"), err)
+	}
+	if strings.Contains(got, "+") || !strings.Contains(got, "a%20b%2Bc") {
+		t.Errorf("the query %q: want the space as %%20 and the plus as %%2B", got)
 	}
 }

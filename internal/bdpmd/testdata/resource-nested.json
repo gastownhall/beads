@@ -1,0 +1,19 @@
+{
+  "id": {"scope": "https://example.test/", "id": "collections/article/ask"},
+  "authority": {"scope": "https://example.test/", "id": "packages/blog", "rev": "2.0.0"},
+  "type": "blog/collection",
+  "body": {
+    "kind": "article",
+    "name": "Ask",
+    "authors": ["Ana", "Ben"],
+    "count": 3,
+    "months": [{"month": "2002-10", "count": 1}, {"month": "2002-11", "count": 2}],
+    "previous": {"collection": {"scope": "https://example.test/", "id": "collections/article/before"}, "title": "Before"},
+    "mirror": {"scope": "https://other.test", "id": "collections/article/ask copy"},
+    "entries": [
+      {"source": {"scope": "https://example.test/", "id": "sources/a1"}, "title": "First | post", "date": "2002-10-17"},
+      {"source": {"scope": "https://example.test/", "id": "sources/a2"}, "title": "Second post", "date": "2002-11-02", "draft": true}
+    ]
+  },
+  "storageClass": {"kind": "intrinsic"}
+}

@@ -40,6 +40,11 @@ Examples:
 			}
 		}()
 
+		// On a native BDP service it is bd update --priority, one patch.
+		if handled, err := bdpPriority(args); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runPriorityProxiedServer(rootCtx, args)
 		}

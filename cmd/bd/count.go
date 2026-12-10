@@ -45,6 +45,9 @@ Examples:
 			}
 		}()
 
+		if handled, err := bdpCount(rootCtx, cmd); handled {
+			return err
+		}
 		request, groupBy, err := parseCountRequest(cmd)
 		if err != nil {
 			return err
