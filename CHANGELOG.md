@@ -1622,6 +1622,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd create --deps` on a proxied-server workspace now resolves its
+  targets like the direct route.** The proxied single-create path handed the
+  raw `--deps` specs to the create role unresolved, so a missing target whose
+  prefix differed from the workspace prefix — or a bare hash — was stored as
+  an FK-free external edge and the create exited 0, while embedded mode
+  refused the identical call. The route now runs the same shared resolver
+  over one short read unit of work before anything is written: a bare hash
+  becomes the full id, and an unknown target, including a foreign-prefix
+  one, is refused with the direct route's error (`resolving --deps target
+  …: no issue found matching …`) before any row is written. (#8693)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

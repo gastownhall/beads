@@ -98,6 +98,14 @@ func runCreateProxiedSingle(_ *cobra.Command, ctx context.Context, in createInpu
 		return nil
 	}
 
+	// Resolve --deps targets before any write, the way the direct route does
+	// (cmd/bd/create.go): a bare hash becomes a qualified id, and a target
+	// that does not resolve — including a foreign-prefix one the role would
+	// file as an FK-free external edge — is refused here (GH#8693).
+	if deps, err = resolveProxiedDepSpecTargets(ctx, deps); err != nil {
+		return err
+	}
+
 	ops, err := proxiedIssueLifecycle()
 	if err != nil {
 		return HandleError("%v", err)
@@ -168,13 +176,37 @@ func runCreateProxiedSingle(_ *cobra.Command, ctx context.Context, in createInpu
 	return nil
 }
 
+// resolveProxiedDepSpecTargets is the proxied twin of the direct route's
+// --deps resolution step (cmd/bd/create.go): the same shared resolver, over
+// one short read unit of work that is closed before the create opens its own
+// transaction. Without it a missing foreign-prefix target rides the role's
+// external-edge path — the one dependency column with no FK — and the create
+// exits 0 having persisted a dangling edge (GH#8693).
+func resolveProxiedDepSpecTargets(ctx context.Context, specs []domain.DependencySpec) ([]domain.DependencySpec, error) {
+	if len(specs) == 0 {
+		return specs, nil // no read for a create without --deps
+	}
+	uw, err := proxiedOpenReadUOW(ctx) // renders its own open failure
+	if err != nil {
+		return nil, err
+	}
+	defer uw.Close(ctx)
+	resolved, err := resolveDepSpecTargets(ctx, uowMolReader{uw: uw}, specs)
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err) // the direct route's rendering
+	}
+	return resolved, nil
+}
+
 // inheritProxiedSourceRepo copies a discovered-from parent's source repo onto
 // the new issue, which is what the direct route does before it calls the role
 // (cmd/bd/create.go).
 //
 // A failed lookup is not a verdict. The direct route ignores one and creates
-// with the default source repo; a genuinely absent target is refused by the
-// create itself, with the contract's own error for a dangling edge.
+// with the default source repo; an absent parent never gets this far, because
+// both routes resolve --deps targets before the create
+// (resolveProxiedDepSpecTargets here), so a failed Get is a read failure,
+// not a missing target.
 func inheritProxiedSourceRepo(ctx context.Context, issue *types.Issue, deps []domain.DependencySpec) error {
 	// Reuse the already-parsed specs (not the raw --deps strings) so this
 	// can't drift from parseDepSpec's normalization rules.

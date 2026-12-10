@@ -357,6 +357,31 @@ A new feature
 			t.Errorf("source_repo: got %q, want %q", sourceRepo, "/path/to/repo")
 		}
 	})
+
+	t.Run("deps_missing_foreign_prefix_target_refused", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "dm")
+		out, err := bdProxiedRun(t, bd, p.dir, "create", "--json", "--type", "task",
+			"--title", "follow-up", "--deps", "related:zz-gone")
+		if err == nil {
+			t.Fatalf("bd create --deps related:zz-gone (missing, foreign prefix) exited 0; want a refusal like the direct route.\n%s", out)
+		}
+		want := `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+		if !strings.Contains(string(out), want) {
+			t.Errorf("refusal = %s, want it to contain %q", out, want)
+		}
+		db := openProxiedDB(t, p)
+		var issues, deps int
+		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM issues").Scan(&issues); err != nil {
+			t.Fatalf("count issues: %v", err)
+		}
+		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM dependencies").Scan(&deps); err != nil {
+			t.Fatalf("count dependencies: %v", err)
+		}
+		if issues != 0 || deps != 0 {
+			t.Errorf("refused create persisted issues=%d dependency rows=%d; want 0/0", issues, deps)
+		}
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split

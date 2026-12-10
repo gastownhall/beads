@@ -1,12 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/hooks"
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -409,4 +416,242 @@ func TestGraphApplyNodeIssue_StatusTimestampsDoNotPredateCreatedAt(t *testing.T)
 			}
 		})
 	}
+}
+
+// resolveDepsIssueUC answers exactly the two lookups utils.ResolvePartialID
+// makes through a PartialIDResolverStore: exact-id probes (SearchIssues with
+// filter.IDs) and the substring id search (SearchIssueIDs). Anything else is a
+// nil call — these paths must not reach it.
+type resolveDepsIssueUC struct {
+	domain.IssueUseCase // nil for the rest: the resolver asks nothing else
+	known               map[string]bool
+}
+
+func (uc resolveDepsIssueUC) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) (domain.SearchPage, error) {
+	var page domain.SearchPage
+	for _, want := range filter.IDs {
+		if uc.known[want] {
+			page.Items = append(page.Items, &types.Issue{ID: want})
+		}
+	}
+	return page, nil
+}
+
+func (uc resolveDepsIssueUC) SearchIssueIDs(_ context.Context, query string, _ types.IssueFilter) ([]string, error) {
+	var ids []string
+	for id := range uc.known {
+		if strings.Contains(id, query) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// resolveDepsConfigUC hands the resolver the workspace prefix.
+type resolveDepsConfigUC struct {
+	domain.ConfigUseCase // nil for the rest
+}
+
+func (resolveDepsConfigUC) GetConfig(_ context.Context, key string) (string, error) {
+	if key == "issue_prefix" {
+		return "mf", nil
+	}
+	return "", nil
+}
+
+// resolveDepsUOW is the short read unit of work the create opens: it serves
+// the issue and config use cases and records its close.
+type resolveDepsUOW struct {
+	uow.UnitOfWork // nil for the use cases this path must not touch
+	events         *[]string
+	known          map[string]bool
+}
+
+func (u resolveDepsUOW) Close(context.Context) { *u.events = append(*u.events, "close") }
+
+func (u resolveDepsUOW) IssueUseCase() domain.IssueUseCase {
+	return resolveDepsIssueUC{known: u.known}
+}
+
+func (u resolveDepsUOW) ConfigUseCase() domain.ConfigUseCase { return resolveDepsConfigUC{} }
+
+// recordingCreateLifecycle records the create the route issued.
+type recordingCreateLifecycle struct {
+	issueops.Lifecycle
+	requests []issueops.CreateRequest
+	events   *[]string
+}
+
+func (l *recordingCreateLifecycle) Create(_ context.Context, request issueops.CreateRequest) (issueops.CreateResult, error) {
+	l.requests = append(l.requests, request)
+	*l.events = append(*l.events, "create")
+	return issueops.CreateResult{Issue: &types.Issue{ID: "mf-new1", Title: request.Issue.Title, Status: types.StatusOpen}}, nil
+}
+
+// createDepsRoleProvider swaps the global uowProvider: it hands out the read
+// UOW above and the recording lifecycle, and records the order the route
+// touches them.
+type createDepsRoleProvider struct {
+	lifecycle *recordingCreateLifecycle
+	known     map[string]bool
+	events    *[]string
+	uows      int
+}
+
+func (p *createDepsRoleProvider) NewUOW(context.Context) (uow.UnitOfWork, error) {
+	p.uows++
+	*p.events = append(*p.events, "open")
+	return resolveDepsUOW{events: p.events, known: p.known}, nil
+}
+
+func (p *createDepsRoleProvider) Close(context.Context) error { return nil }
+
+func (p *createDepsRoleProvider) IssueLifecycle() (issueops.Lifecycle, error) {
+	return p.lifecycle, nil
+}
+
+func (p *createDepsRoleProvider) IssueReader() (issueops.Reader, error) {
+	return &stubIssueReader{}, nil
+}
+
+func withCreateDepsRoleProvider(t *testing.T, known map[string]bool) (*createDepsRoleProvider, *[]string) {
+	t.Helper()
+	events := &[]string{}
+	p := &createDepsRoleProvider{
+		lifecycle: &recordingCreateLifecycle{events: events},
+		known:     known,
+		events:    events,
+	}
+	oldProvider, oldHookRunner := uowProvider, hookRunner
+	uowProvider = p
+	hookRunner = hooks.NewRunner(t.TempDir()) // no hooks installed: RunSync no-ops
+	t.Cleanup(func() {
+		uowProvider = oldProvider
+		hookRunner = oldHookRunner
+	})
+	return p, events
+}
+
+func runCreateProxiedSingleDeps(t *testing.T, deps ...string) error {
+	t.Helper()
+	return runCreateProxiedSingle(nil, context.Background(), createInput{
+		title:           "x",
+		issueType:       "task",
+		deps:            deps,
+		priorityDefault: true,
+	})
+}
+
+func captureStdoutDuring(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+	defer func() {
+		os.Stdout = old
+		_ = r.Close()
+	}()
+	fn()
+	_ = w.Close()
+	return <-done
+}
+
+// TestCreateProxiedSingleResolvesDepTargets pins GH#8693: the proxied
+// single-create route resolves --deps targets through the same shared
+// resolver as the direct route (resolveDepSpecTargets over one short read
+// unit of work), so a target that does not resolve — including a
+// foreign-prefix one — is refused before anything is written, and a bare hash
+// is stored as the qualified id.
+func TestCreateProxiedSingleResolvesDepTargets(t *testing.T) {
+	known := map[string]bool{"mf-abc123": true, "zz-real": true}
+
+	t.Run("deps_missing_foreign_prefix_target_refused", func(t *testing.T) {
+		p, events := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t, "related:zz-gone") })
+		if err == nil {
+			t.Fatal("bd create --deps related:zz-gone was accepted; want the direct route's refusal")
+		}
+		want := `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+		if n := len(p.lifecycle.requests); n != 0 {
+			t.Errorf("the refused create still reached the contract %d time(s): %+v", n, p.lifecycle.requests)
+		}
+		if got, want := strings.Join(*events, ","), "open,close"; got != want {
+			t.Errorf("events = %q, want %q (the read UOW must be closed before anything writes)", got, want)
+		}
+	})
+
+	t.Run("deps_blocks_missing_target_refused", func(t *testing.T) {
+		p, _ := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t, "blocks:zz-gone") })
+		if err == nil {
+			t.Fatal("bd create --deps blocks:zz-gone was accepted; want the same refusal as related:")
+		}
+		if !strings.Contains(stderr, `resolving --deps target "zz-gone"`) {
+			t.Errorf("stderr = %q, want the resolver refusal", stderr)
+		}
+		if len(p.lifecycle.requests) != 0 {
+			t.Errorf("the refused create still reached the contract: %+v", p.lifecycle.requests)
+		}
+	})
+
+	t.Run("deps_mixed_good_and_missing_refuses_whole_create", func(t *testing.T) {
+		p, _ := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() {
+			err = runCreateProxiedSingleDeps(t, "related:mf-abc123", "related:zz-gone")
+		})
+		if err == nil {
+			t.Fatal("a --deps list with one unresolvable target was accepted; want the whole create refused")
+		}
+		if !strings.Contains(stderr, `resolving --deps target "zz-gone"`) {
+			t.Errorf("stderr = %q, want the resolver refusal", stderr)
+		}
+		if len(p.lifecycle.requests) != 0 {
+			t.Errorf("the refused create still reached the contract: %+v", p.lifecycle.requests)
+		}
+	})
+
+	t.Run("deps_json_refusal_renders_through_HandleErrorRespectJSON", func(t *testing.T) {
+		_, _ = withCreateDepsRoleProvider(t, known)
+		setJSONOutput(true)
+		t.Cleanup(func() { setJSONOutput(false) })
+		var err error
+		stdout := captureStdoutDuring(t, func() { err = runCreateProxiedSingleDeps(t, "related:zz-gone") })
+		if err == nil {
+			t.Fatal("--json create --deps related:zz-gone was accepted; want a refusal")
+		}
+		want := `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want the JSON error carrying %q", stdout, want)
+		}
+	})
+
+	t.Run("deps_flag_absent_opens_no_unit_of_work", func(t *testing.T) {
+		p, _ := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t) })
+		if err != nil {
+			t.Fatalf("bd create without --deps failed: %v\n%s", err, stderr)
+		}
+		if p.uows != 0 {
+			t.Errorf("a create without --deps opened %d unit(s) of work; the guard should skip the read", p.uows)
+		}
+		if len(p.lifecycle.requests) != 1 {
+			t.Errorf("create reached the contract %d time(s); want exactly 1", len(p.lifecycle.requests))
+		}
+	})
 }

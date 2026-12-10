@@ -696,6 +696,7 @@ go_test(
         "cpu_profile_test.go",
         "create_atomic_test.go",
         "create_deps_atomic_test.go",
+        "create_deps_foreign_missing_proxied_integration_test.go",
         "create_deps_test.go",
         "create_dispatch_test.go",
         "create_embedded_test.go",
