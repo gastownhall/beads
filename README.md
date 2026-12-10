@@ -248,9 +248,14 @@ row, never a silent gap — see
 [`engdocs/design/http-divergence-ledger.md`](engdocs/design/http-divergence-ledger.md)
 for the full, generated list of what differs and why before depending on an
 HTTP-backed workspace for a workflow you haven't checked against it. One
-refusal to know up front: `bd close --claim-next` closes nothing over HTTP,
-because the wire's batch close cannot carry the claim. Close without it, then
-run `bd ready --claim`.
+refusal to know up front: `bd close --claim-next` needs a server that
+advertises `issues.batchClose.claimNext` and applies the external-dependency
+policy itself (`policy.external_dependencies`), as a current `bd serve` does.
+Against any other server it closes nothing; close without it, then run
+`bd ready --claim`. The token does not fix the claim's order: a current
+`bd serve` claims in `priority` order, as local bd does, while bd-enterprise
+builds without their claim-order fix, the hosted Beads Cloud among them until
+its next upgrade, claim in `hybrid` order.
 
 [Cross-repo dependencies](docs/core-concepts/dependencies.md#cross-repo-dependencies)
 keep their policy over HTTP. The client resolves each `external:` reference
@@ -265,10 +270,12 @@ Three CLI-level differences are worth knowing up front:
 - IDs resolve exactly: an abbreviated id is not expanded (the wire has no
   substring search), and a missing id is reported as not found after one
   lookup.
-- `bd update -s closed` does not record `closed_by_session` (from `--session`
-  or `CLAUDE_SESSION_ID`), because the wire's update cannot carry it; the
-  close itself happens as usual. `bd close` does record the session. `bd
-  reopen`'s history entry carries the server's own label.
+- `bd update -s closed` records `closed_by_session` (from `--session`,
+  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
+  advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
+  today, cannot take it: there bd omits the session with a notice on stderr
+  and the close itself happens as usual. `bd close` records the session
+  everywhere. `bd reopen`'s history entry carries the server's own label.
 - Contributor auto-routing (`routing.*` settings) is read from local
   `config.yaml` / environment only, never from the server's settings: its
   targets are local paths.
@@ -350,7 +357,7 @@ children (not its whole subtree).
 server's boolean query. `bd recompute-blocked` is a no-op that exits 0: the
 server maintains `is_blocked` on every write, and repairing a stale flag is
 done in the server's own workspace (`--json` reports
-`{"rows_corrected": 0, "maintained_by": "server"}`).
+`{"rows_corrected": 0, "rows_abstained": 0, "maintained_by": "server"}`).
 
 An embedding program that links beads as a library rather than running
 `cmd/bd` registers this backend itself through the public
@@ -402,7 +409,14 @@ and a later sync could overwrite those edits with no conflict. If the failure
 is temporary, run the command again. If the error names another repository
 your beads link to and GitHub refuses the token for it (a 403), give the token
 read access to it. If the name is a former name of the configured repository,
-relinking those beads to their issues' current URLs also ends the lookup.
+relinking those beads to their issues' current URLs also ends the lookup. An
+issue transferred to another repository counts as that repository's: pull,
+push and conflict detection leave it and its bead alone, with a warning, as a
+push does for any bead linked outside the configured repository. Telling it
+from an issue of a renamed repository takes the repository's current name,
+which sync reads from GitHub first. If GitHub answers that request with a 404,
+push and conflict detection handle the issue as the configured repository's;
+any other failure stops the command, as above.
 
 ## 🌐 Community Tools
 
