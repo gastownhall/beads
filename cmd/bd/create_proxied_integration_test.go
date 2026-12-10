@@ -361,14 +361,20 @@ A new feature
 	t.Run("deps_missing_foreign_prefix_target_refused", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "dm")
-		out, err := bdProxiedRun(t, bd, p.dir, "create", "--json", "--type", "task",
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "create", "--json", "--type", "task",
 			"--title", "follow-up", "--deps", "related:zz-gone")
 		if err == nil {
-			t.Fatalf("bd create --deps related:zz-gone (missing, foreign prefix) exited 0; want a refusal like the direct route.\n%s", out)
+			t.Fatalf("bd create --deps related:zz-gone (missing, foreign prefix) exited 0; want a refusal like the direct route.\n%s%s", stdout, stderr)
 		}
 		want := `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
-		if !strings.Contains(string(out), want) {
-			t.Errorf("refusal = %s, want it to contain %q", out, want)
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if jerr := json.Unmarshal([]byte(stdout), &payload); jerr != nil {
+			t.Fatalf("stdout is not the JSON error object: %v\n%s", jerr, stdout)
+		}
+		if payload.Error != want {
+			t.Errorf("JSON error = %q, want %q", payload.Error, want)
 		}
 		db := openProxiedDB(t, p)
 		var issues, deps int
