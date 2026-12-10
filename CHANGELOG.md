@@ -1622,6 +1622,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd jira sync` names the config key to set when Jira rejects a priority.**
+  Pushes send Jira's default names (Highest/High/Medium/Low/Lowest) for every
+  bd level without a `jira.priority_map.<n>` entry, and company-managed
+  schemes that offer only `P1 - Blocker` … `P5 - Trivial` reject them with
+  `400 {"priority":"The priority selected is invalid."}`. That rejection now
+  says which name bd sent for which bd priority and project, and which
+  `jira.priority_map.<0-4>` key to set; `bd jira --help` documents the map. A
+  bare `jira.priority_map` key or a subkey other than `0`-`4`, which bd used to
+  load and silently ignore, now fails the sync before any Jira request. A
+  Jira name shared by several levels now pulls back to the lowest level every
+  time instead of a random one. (#8700)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

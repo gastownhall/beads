@@ -4005,6 +4005,16 @@ bd jira
     |   bd config set jira.push_prefix "hippo"       # Only push hippo-* issues to Jira
     |   bd config set jira.push_prefix "proj1,proj2" # Multiple prefixes (comma-separated)
     |
+    | Priority mapping (bd priority 0-4 -> Jira priority name):
+    |   bd config set jira.priority_map.0 "P1 - Blocker"
+    |   bd config set jira.priority_map.1 "P2 - Critical"
+    |   bd config set jira.priority_map.2 "P3 - Major"
+    |   bd config set jira.priority_map.3 "P4 - Minor"
+    |   bd config set jira.priority_map.4 "P5 - Trivial"
+    |   Unset levels push Jira's default names (Highest, High, Medium, Low, Lowest),
+    |   which company-managed priority schemes may reject. A name shared by several
+    |   levels pulls back to the lowest level (the most severe).
+    |
     | Environment variables (alternative to config):
     |   JIRA_API_TOKEN  - Jira API token
     |   JIRA_USERNAME   - Jira username/email
