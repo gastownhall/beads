@@ -247,6 +247,14 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 		return err
 	}
 	r := uowMolReader{uw: uw}
+	// The hold-back setting is read inside the same read unit of work the
+	// scan uses, and a read error aborts the run before anything is selected
+	// or deleted — the direct route's mirror (PR #8747).
+	protected, err := resolveWispGCProtectedLabels(ctx, r)
+	if err != nil {
+		uw.Close(ctx)
+		return HandleError("%v", err)
+	}
 
 	statusClosed := types.StatusClosed
 	ephemeralTrue := true
@@ -263,21 +271,9 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 	}
 	scanCapped := len(closedIssues) >= wispPurgeScanLimit
 
-	pinnedCount := 0
-	infraCount := 0
-	filtered := make([]*types.Issue, 0, len(closedIssues))
-	for _, issue := range closedIssues {
-		if issue.Pinned {
-			pinnedCount++
-			continue
-		}
-		if r.IsInfraTypeCtx(ctx, issue.IssueType) {
-			infraCount++
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	closedIssues = filtered
+	// The same hold-backs the direct route applies, through the one filter
+	// both routes share.
+	closedIssues, pinnedCount, infraCount, protectedLabelled := filterClosedWispCandidates(ctx, r, closedIssues, protected)
 	uw.Close(ctx)
 
 	if pinnedCount > 0 && !jsonOutput {
@@ -286,9 +282,10 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 	if infraCount > 0 && !jsonOutput {
 		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
 	}
+	reportWispGCProtectedSkipped(protectedLabelled, false)
 
 	if len(closedIssues) == 0 {
-		return renderNoClosedWisps(force && !dryRun && scanCapped)
+		return renderNoClosedWisps(force && !dryRun && scanCapped, protectedLabelled)
 	}
 
 	ids := make([]string, len(closedIssues))
@@ -298,10 +295,14 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 
 	if !force && !dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			answer := map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}
+			if protectedLabelled > 0 {
+				answer["protected_label_skipped"] = protectedLabelled
+			}
+			return outputJSON(answer)
 		}
 		fmt.Printf("Found %d closed wisp(s) to delete\n", len(ids))
 		fmt.Printf("\nUse --force to proceed, or --dry-run for detailed preview.\n")
@@ -310,10 +311,14 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 
 	if dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			answer := map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}
+			if protectedLabelled > 0 {
+				answer["protected_label_skipped"] = protectedLabelled
+			}
+			return outputJSON(answer)
 		}
 		fmt.Printf("Found %d closed wisp(s)\n", len(ids))
 		fmt.Println("DRY RUN - no changes will be made")
@@ -353,5 +358,5 @@ func runWispPurgeClosedProxiedServer(ctx context.Context, dryRun, force bool, ex
 			orphaned:          res.OrphanedIssues,
 		}, nil
 	})
-	return renderWispPurgeOutcome(outcome, scanCapped, false)
+	return renderWispPurgeOutcome(outcome, scanCapped, false, protectedLabelled)
 }

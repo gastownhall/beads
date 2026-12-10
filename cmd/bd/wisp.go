@@ -1036,7 +1036,40 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 	return abandoned, protectedSkipped, cascadeErr
 }
 
+// filterClosedWispCandidates narrows a closed-wisp scan to what a purge may
+// delete, counting each hold-back it applies: pinned wisps, configured infra
+// types, then the labels.protected hold-back — in that order, so a pinned
+// wisp that also carries a protected label counts as pinned, never both.
+// Both routes of `wisp gc --closed` select through this one filter (PR #8747).
+func filterClosedWispCandidates(ctx context.Context, r molReader, issues []*types.Issue, protected workapi.ProtectedLabels) (kept []*types.Issue, pinned, infra, protectedLabelled int) {
+	kept = make([]*types.Issue, 0, len(issues))
+	for _, issue := range issues {
+		if issue.Pinned {
+			pinned++
+			continue
+		}
+		if r.IsInfraTypeCtx(ctx, issue.IssueType) {
+			infra++
+			continue
+		}
+		if protected.Holds(issue) {
+			protectedLabelled++
+			continue
+		}
+		kept = append(kept, issue)
+	}
+	return kept, pinned, infra, protectedLabelled
+}
+
 func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTypes []types.IssueType) error {
+	// The hold-back setting is read before anything is selected, and a read
+	// error aborts the run: a purge that cannot know which rows are protected
+	// deletes them (PR #8747).
+	protected, err := resolveWispGCProtectedLabels(ctx, store)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+
 	statusClosed := types.StatusClosed
 	ephemeralTrue := true
 	filter := types.IssueFilter{
@@ -1052,22 +1085,9 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	}
 	scanCapped := len(closedIssues) >= wispPurgeScanLimit
 
-	// Filter out pinned and infra issues (protected from cleanup)
-	pinnedCount := 0
-	infraCount := 0
-	filtered := make([]*types.Issue, 0, len(closedIssues))
-	for _, issue := range closedIssues {
-		if issue.Pinned {
-			pinnedCount++
-			continue
-		}
-		if store.IsInfraTypeCtx(ctx, issue.IssueType) {
-			infraCount++
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	closedIssues = filtered
+	// Filter out pinned, infra and protected-label issues (protected from
+	// cleanup), through the one filter both routes share.
+	closedIssues, pinnedCount, infraCount, protectedLabelled := filterClosedWispCandidates(ctx, store, closedIssues, protected)
 
 	if pinnedCount > 0 && !jsonOutput {
 		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", pinnedCount)
@@ -1075,9 +1095,10 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	if infraCount > 0 && !jsonOutput {
 		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
 	}
+	reportWispGCProtectedSkipped(protectedLabelled, false)
 
 	if len(closedIssues) == 0 {
-		return renderNoClosedWisps(force && !dryRun && scanCapped)
+		return renderNoClosedWisps(force && !dryRun && scanCapped, protectedLabelled)
 	}
 
 	ids := make([]string, len(closedIssues))
@@ -1087,10 +1108,14 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 
 	if !force && !dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			answer := map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}
+			if protectedLabelled > 0 {
+				answer["protected_label_skipped"] = protectedLabelled
+			}
+			return outputJSON(answer)
 		}
 		fmt.Printf("Found %d closed wisp(s) to delete\n", len(ids))
 		fmt.Printf("\nUse --force to proceed, or --dry-run for detailed preview.\n")
@@ -1125,7 +1150,7 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	if err != nil {
 		return HandleError("%v", err)
 	}
-	if err := renderWispPurgeOutcome(outcome, scanCapped, true); err != nil {
+	if err := renderWispPurgeOutcome(outcome, scanCapped, true, protectedLabelled); err != nil {
 		return err
 	}
 	if !jsonOutput {
@@ -1146,12 +1171,17 @@ var wispPurgeCappedHint = fmt.Sprintf("candidate scan reached the %d-wisp limit;
 
 // renderNoClosedWisps prints the empty-selection answer. capped is set only
 // for a forced run whose full scan held nothing deletable (every row pinned or
-// infra), which is not the same as nothing being left.
-func renderNoClosedWisps(capped bool) error {
+// infra), which is not the same as nothing being left. protectedSkipped adds
+// the labels.protected hold-back count to the --json answer when one exists;
+// the text line has already printed beside the pinned and infra lines.
+func renderNoClosedWisps(capped bool, protectedSkipped int) error {
 	if jsonOutput {
 		answer := map[string]interface{}{
 			"deleted_count": 0,
 			"message":       "No closed wisps to delete",
+		}
+		if protectedSkipped > 0 {
+			answer["protected_label_skipped"] = protectedSkipped
 		}
 		if capped {
 			answer["candidates_capped"] = true
@@ -1314,12 +1344,14 @@ func purgeClosedWispsDirect(ctx context.Context, ids []string) (wispPurgeOutcome
 // renderWispPurgeOutcome prints a forced closed purge's result with the keys
 // each route has always printed, plus candidates_capped (scanCapped: the scan
 // came back full, so more may remain); withDeletedIDs adds the direct route's
-// deleted_ids. A purge a failure stopped prints the same summary of what its
-// committed chunks deleted, then the cause and the rerun hint, and returns an
-// already-reported exit: under --json all of it is one stdout object
-// (remaining_count, error and hint beside the success keys), so a caller that
-// reads one JSON value still gets the progress.
-func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool) error {
+// deleted_ids, and protectedSkipped adds the labels.protected hold-back count
+// when one exists — the text line has already printed beside the pinned and
+// infra lines, so it is not repeated here. A purge a failure stopped prints
+// the same summary of what its committed chunks deleted, then the cause and
+// the rerun hint, and returns an already-reported exit: under --json all of
+// it is one stdout object (remaining_count, error and hint beside the success
+// keys), so a caller that reads one JSON value still gets the progress.
+func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool, protectedSkipped int) error {
 	if jsonOutput {
 		answer := map[string]interface{}{
 			"deleted":              out.confirmed,
@@ -1330,6 +1362,9 @@ func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs boo
 			"references_updated":   out.referencesUpdated,
 			"orphaned_issues":      out.orphaned,
 			"candidates_capped":    scanCapped,
+		}
+		if protectedSkipped > 0 {
+			answer["protected_label_skipped"] = protectedSkipped
 		}
 		if withDeletedIDs {
 			answer["deleted_ids"] = out.deletedIDs
