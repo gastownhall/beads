@@ -176,3 +176,111 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 		t.Errorf("batch claim %s status = %s, want in_progress", held2, status)
 	}
 }
+
+// TestCloseNameOnlyAssigneeIsALabelServed is the served twin of the embedded
+// case above (bd-pi6c7d): behind a gateway that stamps each request's actor
+// with the caller's verified subject — which matches no local actor and no
+// plain name — an open bead with a name-only assignee is closable by anyone
+// (the write reaches the server, single and batch, also by its creator),
+// while a bead another workspace claimed (in_progress under a subject) still
+// refuses.
+func TestCloseNameOnlyAssigneeIsALabelServed(t *testing.T) {
+	bd := buildEmbeddedBD(t)
+	upstream := holderGuardServe(t)
+
+	const (
+		aliceSubject = "sp_alice-0001"
+		bobSubject   = "sp_bob-0002"
+	)
+	// Neither local actor is the subject the gateway stamps: the documented
+	// `bd connect` setup leaves BEADS_ACTOR unset, so bd's own actor is git's
+	// user or "unknown" (see TestHTTPWorkspaceHolderChecksAreTheServers).
+	alice := newHolderGuardClient(t, bd, upstream, "alice", aliceSubject, "local-alice")
+	bob := newHolderGuardClient(t, bd, upstream, "bob", bobSubject, "local-bob")
+
+	// nameLabel creates an open bead whose assignee is the plain name agent-x:
+	// the gateway stamps the actor and author members, and the assignee
+	// member survives the stamp.
+	nameLabel := func(c *holderGuardClient, title string) string {
+		t.Helper()
+		out := c.mustRun(t, bd, "create", title, "--type", "task", "--assignee", "agent-x", "--json")
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &created); err != nil || created.ID == "" {
+			t.Fatalf("[%s] parse create: %v\n%s", c.name, err, out)
+		}
+		if status, assignee := c.row(t, bd, created.ID); status != "open" || assignee != "agent-x" {
+			t.Fatalf("[%s] seeded %s = %s/%q, want open/agent-x", c.name, created.ID, status, assignee)
+		}
+		return created.ID
+	}
+
+	// Another workspace closes the name-only bead unforced, and the write
+	// reaches the server rather than dying in the CLI's own pre-read.
+	named := nameLabel(alice, "Name label close, served")
+	mark := bob.gateway.mark()
+	_, stderr, err := bob.run(t, bd, "close", named, "--reason", "label")
+	if err != nil {
+		t.Fatalf("[bob] unforced close of the name-only bead %s failed: %v\nstderr:\n%s", named, err, stderr)
+	}
+	if !bob.gateway.sawWrite(mark, ":close") && !bob.gateway.sawWrite(mark, ":batchClose") {
+		t.Errorf("the close of %s never reached the server: the CLI refused it on its own", named)
+	}
+	if status, assignee := alice.row(t, bd, named); status != "closed" || assignee != "agent-x" {
+		t.Errorf("name-only bead %s = %s/%q, want closed/agent-x (the label survives)", named, status, assignee)
+	}
+
+	// The creator closes its own name-only bead: its stamped subject is not
+	// the label either, and that must not matter.
+	own := nameLabel(alice, "Name label self close, served")
+	if _, stderr, err := alice.run(t, bd, "close", own, "--reason", "mine now"); err != nil {
+		t.Fatalf("[alice] close of its own name-only bead %s failed: %v\nstderr:\n%s", own, err, stderr)
+	}
+	if status, _ := alice.row(t, bd, own); status != "closed" {
+		t.Errorf("self-closed name-only bead %s = %s, want closed", own, status)
+	}
+
+	// A bead alice claimed (in_progress under its stamped subject) still
+	// refuses bob, on the server's own comparison.
+	held := alice.create(t, bd, "Claimed close, served")
+	alice.mustRun(t, bd, "update", held, "--claim", "--json")
+	if status, assignee := alice.row(t, bd, held); status != "in_progress" || assignee != aliceSubject {
+		t.Fatalf("claimed %s = %s/%q, want in_progress/%q (the gateway stamps the claim)", held, status, assignee, aliceSubject)
+	}
+
+	mark = bob.gateway.mark()
+	_, stderr, err = bob.run(t, bd, "close", held, "--reason", "not mine")
+	if err == nil {
+		t.Fatalf("[bob] unforced close of alice's claim %s succeeded; want the fence's refusal", held)
+	}
+	if !bob.gateway.sawWrite(mark, ":batchClose") && !bob.gateway.sawWrite(mark, ":close") {
+		t.Errorf("the refused close of %s never reached the server: the CLI refused it on its own", held)
+	}
+	if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+		t.Errorf("the refusal does not name the holder %q:\n%s", aliceSubject, stderr)
+	}
+	if status, _ := alice.row(t, bd, held); status != "in_progress" {
+		t.Errorf("refused bead %s = %s, want in_progress", held, status)
+	}
+
+	// A batch with one of each: the name-only bead closes on the server, the
+	// claim refuses, and the command exits 1.
+	named2 := nameLabel(alice, "Name label batch, served")
+	held2 := alice.create(t, bd, "Claimed batch, served")
+	alice.mustRun(t, bd, "update", held2, "--claim", "--json")
+
+	_, stderr, err = bob.run(t, bd, "close", named2, held2, "--reason", "mixed")
+	if err == nil {
+		t.Fatalf("[bob] batch close over a name-only bead and a claim exited 0; want 1")
+	}
+	if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+		t.Errorf("batch stderr does not name the holder %q:\n%s", aliceSubject, stderr)
+	}
+	if status, _ := bob.row(t, bd, named2); status != "closed" {
+		t.Errorf("batch name-only bead %s = %s, want closed", named2, status)
+	}
+	if status, _ := bob.row(t, bd, held2); status != "in_progress" {
+		t.Errorf("batch claim %s = %s, want in_progress", held2, status)
+	}
+}
