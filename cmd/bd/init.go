@@ -4410,14 +4410,15 @@ func initStoreServerHost(serverHost string) string {
 // config by hand and never passes through that fill, so dolt.New presented
 // only BEADS_DOLT_PASSWORD and init was refused with "Access denied" where
 // every later command authenticated from the credentials file (GH#8686). A
-// preset password is kept.
+// preset password is kept. Embedded and proxied-server init dial no TCP
+// server with it and never read the credentials file.
 //
 // The port is the one dolt.New dials: its port rule (dolt.ResolveServerPort,
 // which lets the legacy BEADS_DOLT_PORT replace a port that is not
 // authoritative, #7804) runs on a copy, so init's own port bookkeeping on
 // doltCfg is unchanged.
 func applyInitServerPassword(doltCfg *dolt.Config, host string) {
-	if doltCfg.ServerPassword != "" {
+	if doltCfg.ServerPassword != "" || !doltCfg.ServerMode || doltCfg.ProxiedServer {
 		return
 	}
 	dialed := *doltCfg

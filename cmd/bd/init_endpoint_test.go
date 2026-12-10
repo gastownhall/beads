@@ -533,6 +533,22 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			credHosts: []string{"::1"}, credPorts: []int{3307},
 			want: "::1-3307",
 		},
+		{
+			// The entry matches, so a lookup would have filled it: an
+			// embedded store dials no server and takes no password.
+			name:      "embedded init reads no credentials",
+			cfg:       dolt.Config{ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			want: "",
+		},
+		{
+			name:      "proxied-server init reads no credentials",
+			cfg:       dolt.Config{ServerMode: true, ProxiedServer: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307},
+			want: "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpointCredentialsEnv(t, tc.credHosts, tc.credPorts...)
