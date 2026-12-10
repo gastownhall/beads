@@ -189,6 +189,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd history <id> --events` works on a `bd connect` workspace.** It was
+  refused (`operation "IterEvents" not supported by the http backend`): no v0
+  operation serves the audit table. The HTTP client now derives the issue's
+  audit events from the events journal (`GET /v0/beads/events`), with the
+  local `--json` shape and `--limit`; the server is unchanged. A few local
+  event types come out as their nearest equivalent, and only the journal's
+  retained window is covered. When the history is partial, a note on stderr
+  says so (`--quiet` drops it). See
+  [Audit history over HTTP](docs/reference/events-journal.md#audit-history-over-http).
+  A response body cut off after its headers arrived is now typed
+  (`wire.BodyReadError`, still inside the `*ConnectError`) so the history read
+  can retry a page that crossed a response cap at a smaller size. (#8754)
+
 - **`bd blocked --flags --raw` works against a `bd serve` that applies the
   external-dependency policy.** Every real `bd serve` advertises
   `policy.external_dependencies`, so `--raw` over HTTP was refused

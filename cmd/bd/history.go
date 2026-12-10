@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
@@ -58,7 +60,11 @@ Examples:
 		// nothing and hit the existing "No history found" path (GH#3502), so we
 		// don't hard-error on an id that never existed.
 
-		return runHistory(rootCtx, store, issueID, historyLimit, historyEvents)
+		ctx := rootCtx
+		if historyEvents && !isQuiet() {
+			ctx = httpclient.WithHistoryNotes(ctx, os.Stderr)
+		}
+		return runHistory(ctx, store, issueID, historyLimit, historyEvents)
 	},
 }
 
