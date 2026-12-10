@@ -382,6 +382,50 @@ A new feature
 			t.Errorf("refused create persisted issues=%d dependency rows=%d; want 0/0", issues, deps)
 		}
 	})
+
+	t.Run("deps_bare_hash_resolves", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "bh")
+		parent := bdProxiedCreate(t, bd, p.dir, "Parent work")
+		hash := parent.ID[strings.Index(parent.ID, "-")+1:]
+		child := bdProxiedCreate(t, bd, p.dir, "Child work", "--deps", "related:"+hash)
+		if child.ID == "" {
+			t.Fatal("expected child issue ID")
+		}
+		db := openProxiedDB(t, p)
+		assertProxiedDepExists(t, db, child.ID, parent.ID)
+		var bare int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM dependencies WHERE COALESCE(depends_on_issue_id, depends_on_wisp_id, depends_on_external) = ?",
+			hash).Scan(&bare); err != nil {
+			t.Fatalf("count bare-hash rows: %v", err)
+		}
+		if bare != 0 {
+			t.Errorf("%d dependency rows store the bare hash %q; want the resolved id %s", bare, hash, parent.ID)
+		}
+	})
+
+	t.Run("deps_discovered_from_bare_hash_inherits_source_repo", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ds")
+		parent := bdProxiedCreate(t, bd, p.dir, "Parent with source repo")
+		db := openProxiedDB(t, p)
+		if _, err := db.ExecContext(context.Background(),
+			"UPDATE issues SET source_repo = ? WHERE id = ?", "/path/to/repo", parent.ID); err != nil {
+			t.Fatalf("set parent source_repo: %v", err)
+		}
+		hash := parent.ID[strings.Index(parent.ID, "-")+1:]
+		child := bdProxiedCreate(t, bd, p.dir, "Discovered bug", "--deps", "discovered-from:"+hash)
+		var repo string
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COALESCE(source_repo, '') FROM issues WHERE id = ?", child.ID).Scan(&repo); err != nil {
+			t.Fatalf("read child source_repo: %v", err)
+		}
+		if repo != "/path/to/repo" {
+			t.Errorf("child source_repo = %q, want the parent's /path/to/repo (the resolved spec, not the bare hash, drives the inheritance)", repo)
+		}
+		assertProxiedDepExists(t, db, child.ID, parent.ID)
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split

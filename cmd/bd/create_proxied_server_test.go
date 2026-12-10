@@ -640,6 +640,25 @@ func TestCreateProxiedSingleResolvesDepTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("deps_bare_hash_resolves_to_full_id", func(t *testing.T) {
+		p, events := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t, "related:abc123") })
+		if err != nil {
+			t.Fatalf("bd create --deps related:abc123 failed: %v\n%s", err, stderr)
+		}
+		if len(p.lifecycle.requests) != 1 {
+			t.Fatalf("create reached the contract %d time(s); want exactly 1", len(p.lifecycle.requests))
+		}
+		deps := p.lifecycle.requests[0].Dependencies
+		if len(deps) != 1 || deps[0].TargetID != "mf-abc123" {
+			t.Errorf("request dependencies = %+v, want one edge to the resolved mf-abc123", deps)
+		}
+		if got, want := strings.Join(*events, ","), "open,close,create"; got != want {
+			t.Errorf("events = %q, want %q (resolve over one closed read UOW, then the create's own transaction)", got, want)
+		}
+	})
+
 	t.Run("deps_flag_absent_opens_no_unit_of_work", func(t *testing.T) {
 		p, _ := withCreateDepsRoleProvider(t, known)
 		var err error
