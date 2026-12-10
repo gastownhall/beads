@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -409,4 +412,144 @@ func TestGraphApplyNodeIssue_StatusTimestampsDoNotPredateCreatedAt(t *testing.T)
 			}
 		})
 	}
+}
+
+// depResolveProvider is a proxied-server provider for the single-create
+// route's --deps resolution: its units of work answer the partial-id
+// resolver from a fixed id set (depTargetResolverStore), and its lifecycle
+// records the create it is asked for. events records the order of unit-of-work
+// opens, closes and creates.
+type depResolveProvider struct {
+	store   depTargetResolverStore
+	events  []string
+	creates []issueops.CreateRequest
+}
+
+func (p *depResolveProvider) NewUOW(context.Context) (uow.UnitOfWork, error) {
+	p.events = append(p.events, "open")
+	return depResolveUOW{p: p}, nil
+}
+
+func (p *depResolveProvider) Close(context.Context) error { return nil }
+
+func (p *depResolveProvider) IssueLifecycle() (issueops.Lifecycle, error) {
+	return depResolveLifecycle{p: p}, nil
+}
+
+// depResolveUOW serves the two use cases the resolver reads; anything else is
+// a nil call, which is the assertion that resolution reads nothing more.
+type depResolveUOW struct {
+	uow.UnitOfWork
+	p *depResolveProvider
+}
+
+func (u depResolveUOW) Close(context.Context) { u.p.events = append(u.p.events, "close") }
+
+func (u depResolveUOW) IssueUseCase() domain.IssueUseCase {
+	return depResolveIssues{store: u.p.store}
+}
+
+func (u depResolveUOW) ConfigUseCase() domain.ConfigUseCase {
+	return depResolveConfig{store: u.p.store}
+}
+
+type depResolveIssues struct {
+	domain.IssueUseCase
+	store depTargetResolverStore
+}
+
+func (s depResolveIssues) SearchIssues(ctx context.Context, query string, filter types.IssueFilter) (domain.SearchPage, error) {
+	items, err := s.store.SearchIssues(ctx, query, filter)
+	return domain.SearchPage{Items: items}, err
+}
+
+func (s depResolveIssues) SearchIssueIDs(ctx context.Context, query string, filter types.IssueFilter) ([]string, error) {
+	return s.store.SearchIssueIDs(ctx, query, filter)
+}
+
+type depResolveConfig struct {
+	domain.ConfigUseCase
+	store depTargetResolverStore
+}
+
+func (s depResolveConfig) GetConfig(ctx context.Context, key string) (string, error) {
+	return s.store.GetConfig(ctx, key)
+}
+
+type depResolveLifecycle struct {
+	issueops.Lifecycle
+	p *depResolveProvider
+}
+
+func (l depResolveLifecycle) Create(_ context.Context, request issueops.CreateRequest) (issueops.CreateResult, error) {
+	l.p.events = append(l.p.events, "create")
+	l.p.creates = append(l.p.creates, request)
+	return issueops.CreateResult{Issue: &types.Issue{ID: "mf-new", Title: request.Issue.Title}}, nil
+}
+
+// runProxiedCreateWithDeps runs the proxied single-create route against a
+// fresh depResolveProvider whose workspace prefix is mf and whose store holds
+// ids, and returns the provider, the route's stderr and its error.
+func runProxiedCreateWithDeps(t *testing.T, ids []string, deps ...string) (*depResolveProvider, string, error) {
+	t.Helper()
+	p := &depResolveProvider{store: depTargetResolverStore{prefix: "mf", ids: ids}}
+	oldProvider, oldJSON := uowProvider, jsonOutput
+	uowProvider = p
+	jsonOutput = false
+	t.Cleanup(func() {
+		uowProvider = oldProvider
+		jsonOutput = oldJSON
+	})
+	in := createInput{title: "x", issueType: "task", createdBy: "tester", silent: true, deps: deps}
+	var err error
+	stderr := captureStderr(t, func() {
+		err = runCreateProxiedSingle(nil, context.Background(), in)
+	})
+	return p, stderr, err
+}
+
+// TestCreateProxiedSingleRefusesMissingDepTarget pins GH#8693 at the route:
+// a --deps target that does not exist is refused before the create is asked
+// for, with the direct route's error, whatever its prefix. The role files a
+// foreign-prefix target as an FK-free external edge, so only this resolution
+// keeps it from persisting.
+func TestCreateProxiedSingleRefusesMissingDepTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deps   []string
+		target string
+	}{
+		{"related_foreign_prefix", []string{"related:zz-gone"}, "zz-gone"},
+		{"discovered_from_foreign_prefix", []string{"discovered-from:zz-gone"}, "zz-gone"},
+		{"blocks_foreign_prefix", []string{"blocks:zz-gone"}, "zz-gone"},
+		{"one_good_one_missing", []string{"related:mf-abc123", "related:zz-gone"}, "zz-gone"},
+		{"own_prefix", []string{"related:mf-gone"}, "mf-gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, stderr, err := runProxiedCreateWithDeps(t, []string{"mf-abc123"}, tc.deps...)
+			if err == nil {
+				t.Fatalf("create --deps %v succeeded; want a refusal", tc.deps)
+			}
+			want := `resolving --deps target "` + tc.target + `": no issue found matching "` + tc.target + `"`
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+			}
+			if len(p.creates) != 0 {
+				t.Errorf("Create was called with %+v; a refused --deps target must write nothing", p.creates[0].Dependencies)
+			}
+			if got := strings.Join(p.events, ","); got != "open,close" {
+				t.Errorf("events = %q, want open,close (the read unit of work closed, no create)", got)
+			}
+		})
+	}
+
+	t.Run("no_deps_opens_nothing", func(t *testing.T) {
+		p, stderr, err := runProxiedCreateWithDeps(t, nil)
+		if err != nil {
+			t.Fatalf("create without --deps: %v\nstderr: %s", err, stderr)
+		}
+		if got := strings.Join(p.events, ","); got != "create" {
+			t.Errorf("events = %q, want only create: a create without --deps opens no read unit of work", got)
+		}
+	})
 }

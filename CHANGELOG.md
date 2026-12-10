@@ -1622,6 +1622,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd create --deps` on a proxied-server workspace resolves its targets the
+  way the direct route does (#8693).** A bare hash becomes the full id, and a
+  target that does not exist, including one with another repository's prefix,
+  is refused with `resolving --deps target "<id>": no issue found matching
+  "<id>"` before anything is written. It used to exit 0 and store a missing
+  foreign-prefix target as a dangling external edge.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
