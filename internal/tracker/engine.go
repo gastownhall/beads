@@ -2,10 +2,13 @@ package tracker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -203,7 +206,19 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		opts.Push = true
 	}
 	e.pushesAfterPull = opts.Push && !opts.DryRun
-	fullPull := e.fullPullCursor(ctx)
+	// The fetch cursor is read once, and doPull fetches from it. A sync that
+	// cannot read it, or cannot record it on a store that does not hold it
+	// yet, stops before it changes anything: any value it guessed, or the
+	// moved last_sync a store without the cursor falls back to, would start
+	// a later pull past remote changes no pull has fetched.
+	fullPull, err := e.fullPullCursor(ctx, opts.DryRun)
+	if err != nil {
+		result.Success = false
+		result.Error = fmt.Sprintf("sync failed: %v", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, result.Error)
+		return result, err
+	}
 
 	// Track IDs to skip/force during push based on conflict resolution
 	skipPushIDs := make(map[string]bool)
@@ -224,7 +239,7 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 
 	// Phase 2: Pull
 	if opts.Pull {
-		pullStats, err := e.doPull(ctx, opts, allowPullOverwriteIDs, skipPushIDs)
+		pullStats, err := e.doPull(ctx, opts, fullPull, allowPullOverwriteIDs, skipPushIDs)
 		if err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("pull failed: %v", err)
@@ -233,6 +248,7 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 			return result, err
 		}
 		result.PullStats = *pullStats
+		result.Stats.Conflicts += pullStats.Conflicts
 		result.Stats.Pulled = pullStats.Created + pullStats.Updated
 		result.Stats.Created += pullStats.Created
 		result.Stats.Updated += pullStats.Updated
@@ -281,17 +297,14 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		if err := e.Store.SetLocalMetadata(ctx, prefix+".last_sync", lastSync); err != nil {
 			e.warn("Failed to update last_sync: %v", err)
 		}
-		// Only an unfiltered pull saw the whole window ("all" filters nothing).
-		// A store whose first sync is not a full pull records noFullPull, so
-		// its first full pull fetches everything instead of starting from
-		// the last_sync this sync just wrote.
+		// Only an unfiltered pull saw the whole window ("all" filters nothing),
+		// so only it moves the fetch cursor; fullPullCursor already stored the
+		// cursor every other sync keeps. The engine cannot see a scope an
+		// adapter narrows from a per-run flag (a team, project or label), so
+		// such a pull still counts. A failed write keeps the older cursor, so
+		// the next pull only fetches more.
 		if opts.Pull && len(opts.IssueIDs) == 0 && (opts.State == "" || opts.State == "all") {
-			fullPull = lastSync
-		} else if fullPull == "" {
-			fullPull = noFullPull
-		}
-		if fullPull != "" {
-			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", fullPull); err != nil {
+			if err := e.Store.SetLocalMetadata(ctx, prefix+".last_full_pull", lastSync); err != nil {
 				e.warn("Failed to update last_full_pull: %v", err)
 			}
 		}
@@ -378,25 +391,48 @@ func (e *Engine) DetectConflicts(ctx context.Context) ([]Conflict, error) {
 	return conflicts, nil
 }
 
-// noFullPull is the last_full_pull value of a store that has synced but never
-// run a full pull: the next pull fetches with no Since.
+// noFullPull is the last_full_pull value of a store that has never run a full
+// pull: the next pull fetches with no Since.
 const noFullPull = "none"
 
-// fullPullCursor falls back to last_sync, for a database that predates it.
-func (e *Engine) fullPullCursor(ctx context.Context) string {
+// fullPullCursor returns the stored last_full_pull. A store that does not
+// hold it yet records its baseline first: the last_sync of a database an
+// older bd wrote, or noFullPull on one that never synced. The baseline must
+// be stored before this sync moves last_sync, or the next sync would read the
+// moved last_sync instead and fetch from past remote changes no pull has
+// fetched. Every store answers ("", nil) for a missing key, so a read error
+// is returned, never taken for an absent cursor, and so is a failed write. A
+// dry run writes nothing.
+func (e *Engine) fullPullCursor(ctx context.Context, dryRun bool) (string, error) {
 	prefix := e.Tracker.ConfigPrefix()
-	if since, err := e.Store.GetLocalMetadata(ctx, prefix+".last_full_pull"); err == nil && since != "" {
-		return since
+	key := prefix + ".last_full_pull"
+	cursor, err := e.Store.GetLocalMetadata(ctx, key)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", key, err)
 	}
-	since, _ := e.Store.GetLocalMetadata(ctx, prefix+".last_sync")
-	return since
+	if cursor != "" {
+		return cursor, nil
+	}
+	if cursor, err = e.Store.GetLocalMetadata(ctx, prefix+".last_sync"); err != nil {
+		return "", fmt.Errorf("reading %s.last_sync: %w", prefix, err)
+	}
+	if cursor == "" {
+		cursor = noFullPull
+	}
+	if !dryRun {
+		if err := e.Store.SetLocalMetadata(ctx, key, cursor); err != nil {
+			return "", fmt.Errorf("recording %s: %w", key, err)
+		}
+	}
+	return cursor, nil
 }
 
 // doPull imports issues from the external tracker into beads.
 // doPull imports tracker issues. IDs of issues it creates or updates are
 // added to pulledIDs so a bidirectional sync's push phase does not echo the
-// freshly pulled content straight back to the tracker.
-func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs, pulledIDs map[string]bool) (*PullStats, error) {
+// freshly pulled content straight back to the tracker. fullPull is the
+// fetch cursor Sync read (fullPullCursor).
+func (e *Engine) doPull(ctx context.Context, opts SyncOptions, fullPull string, allowOverwriteIDs, pulledIDs map[string]bool) (*PullStats, error) {
 	ctx, span := syncTracer.Start(ctx, "tracker.pull",
 		trace.WithAttributes(
 			attribute.String("sync.tracker", e.Tracker.DisplayName()),
@@ -416,12 +452,14 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			lastSync = &t
 		}
 	}
-	if since := e.fullPullCursor(ctx); since != "" && since != noFullPull {
-		if t, err := parseSyncTime(since); err == nil {
+	window := pullWindow{lastSync: lastSync}
+	if fullPull != "" && fullPull != noFullPull {
+		if t, err := parseSyncTime(fullPull); err == nil {
 			fetchSince := t.Add(-pullFetchOverlap)
 			fetchOpts.Since = &fetchSince
+			window.since, window.fullPull = &fetchSince, &t
 			stats.Incremental = true
-			stats.SyncedSince = since
+			stats.SyncedSince = fullPull
 		}
 	}
 
@@ -568,10 +606,19 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			// A row only the overlap window returned must not rewrite a
 			// linked issue the old exact-cursor fetch would have left alone:
 			// skip it when it is an echo of our own push, or older than the
-			// local issue (an edit a later sync never pushed).
-			if i < bulkRows && !allowOverwriteIDs[existing.ID] && !prelinkedHydrateIDs[existing.ID] && e.skipOverlapRow(existing, &extIssue, lastSync, fetchOpts.Since) {
-				stats.Skipped++
-				continue
+			// local issue (an edit a later sync never pushed). A newer row
+			// over an issue edited since the last full pull, and since a sync
+			// last left it in step with the tracker, is a conflict the
+			// strategy settles.
+			if i < bulkRows && !allowOverwriteIDs[existing.ID] && !prelinkedHydrateIDs[existing.ID] {
+				skip, conflict := e.skipOverlapRow(ctx, existing, &extIssue, conv.Issue, ref, window, opts.ConflictResolution)
+				if conflict {
+					stats.Conflicts++
+				}
+				if skip {
+					stats.Skipped++
+					continue
+				}
 			}
 		}
 
@@ -682,6 +729,7 @@ func (e *Engine) doPull(ctx context.Context, opts SyncOptions, allowOverwriteIDs
 			// A new row has no stale entry to clear, so only record.
 			if conv.Issue.ID != "" {
 				e.recordPushHash(ctx, conv.Issue, ref)
+				e.recordSynced(ctx, conv.Issue)
 			}
 		}
 	}
@@ -746,29 +794,65 @@ func (e *Engine) fetchFloor(since time.Time) time.Time {
 	return since
 }
 
-// skipOverlapRow reports whether extIssue is a row only the overlap window
-// returned that must leave existing untouched: existing is linked to this
-// tracker and the row predates the window itself, holds what a push of
-// existing sends (PushHooks.PushFieldsEqual), or is older than existing. A
-// tracker that matches Since coarsely returns rows before the window when the
-// widened Since falls in the previous minute or day: Azure DevOps returns the
-// whole previous UTC day for a cursor in a day's first five minutes.
-// ContentEqual never decides it: a push-side hook may skip by timestamp
-// (GitLab's does), which would drop every remote edit in the window.
-func (e *Engine) skipOverlapRow(existing *types.Issue, extIssue *TrackerIssue, lastSync, since *time.Time) bool {
-	if !e.pullOverlapOnly(extIssue, lastSync) {
-		return false
+// pullWindow holds the cursors a pull reads before it fetches: since, where
+// the bulk fetch starts (last_full_pull minus pullFetchOverlap, nil for a
+// fetch with no Since); lastSync, the conflict guard's cursor; and fullPull,
+// the last full pull (nil when none has run).
+type pullWindow struct {
+	since, lastSync, fullPull *time.Time
+}
+
+// skipOverlapRow decides a bulk row only the overlap window returned for
+// existing, and reports whether the pull leaves existing untouched and
+// whether the row is a conflict. The window reaches back to the last full
+// pull, so a sync that is not a full pull can have moved last_sync past
+// both the row and existing's last change.
+//
+// The pull skips the row when existing is linked to this tracker and the
+// row predates the window itself, holds what a push of existing sends
+// (PushHooks.PushFieldsEqual), or is older than existing. A tracker that
+// matches Since coarsely returns rows before the window when the widened
+// Since falls in the previous minute or day: Azure DevOps returns the whole
+// previous UTC day for a cursor in a day's first five minutes. ContentEqual
+// never decides it: a push-side hook may skip by timestamp (GitLab's does),
+// which would drop every remote edit in the window.
+//
+// A newer row that differs from an existing edited since the last full pull
+// is a conflict: both sides changed since the last pull that fetched the
+// whole window, and the guard cannot see it once last_sync passed the local
+// change. existing counts as edited when it changed after the last full pull
+// and no longer holds what a sync last left on both sides (syncedCopy). Its
+// updated_at alone cannot tell: a push leaves it at the edit the push sent,
+// and a create push or a pull that was not a full pull stamps it. An issue
+// with no such record (no sync touched it since an upgrade, or its record
+// failed) counts as edited. On a conflict, ConflictLocal keeps existing, and
+// any other strategy writes the row, the newer side. No push is forced, so
+// the push compares existing as it would any other issue.
+func (e *Engine) skipOverlapRow(ctx context.Context, existing *types.Issue, extIssue *TrackerIssue, pulled *types.Issue, ref string, w pullWindow, strategy ConflictResolution) (skip, conflict bool) {
+	if !e.pullOverlapOnly(extIssue, w.lastSync) {
+		return false, false
 	}
 	if _, linked := e.trackerRef(existing); !linked {
-		return false
+		return false, false
 	}
-	if since != nil && extIssue.UpdatedAt.Before(*since) {
-		return true
+	if w.since != nil && extIssue.UpdatedAt.Before(*w.since) {
+		return true, false
 	}
 	if e.PushHooks != nil && e.PushHooks.PushFieldsEqual != nil && e.PushHooks.PushFieldsEqual(existing, extIssue) {
-		return true
+		return true, false
 	}
-	return extIssue.UpdatedAt.Before(existing.UpdatedAt)
+	if extIssue.UpdatedAt.Before(existing.UpdatedAt) {
+		return true, false
+	}
+	if (w.fullPull != nil && !existing.UpdatedAt.After(*w.fullPull)) || pullIssueEqual(existing, pulled, ref) || e.syncedCopy(ctx, existing) {
+		return false, false
+	}
+	if strategy == ConflictLocal {
+		e.msg("Conflict on %s: keeping local version", existing.ID)
+		return true, true
+	}
+	e.msg("Conflict on %s: external is newer, importing", existing.ID)
+	return false, true
 }
 
 func applyPullIssueFields(ctx context.Context, tx storage.IssueLifecycleTransaction, id string, updates map[string]interface{}, actor string) error {
@@ -1386,16 +1470,79 @@ func (e *Engine) recordPushHash(ctx context.Context, issue *types.Issue, externa
 	}
 }
 
+// syncedKey returns the local_metadata key holding the fingerprint of what a
+// sync last left on both sides of an issue (recordSynced), namespaced per
+// tracker like the push hash. Like it, the entry is clone-local.
+func (e *Engine) syncedKey(issueID string) string {
+	return e.Tracker.ConfigPrefix() + ".synced." + issueID
+}
+
+// syncedFingerprint fingerprints the fields a pull writes and pullIssueEqual
+// compares: title, description, priority, status, type, assignee, the label
+// set and the external ref. Fields are length-prefixed so their boundaries
+// cannot collide, and a version prefix lets a later format miss once.
+func syncedFingerprint(issue *types.Issue) string {
+	h := sha256.New()
+	for _, field := range []string{
+		issue.Title, issue.Description, strconv.Itoa(issue.Priority),
+		string(issue.Status), string(issue.IssueType), strings.TrimSpace(issue.Assignee),
+		strings.Join(normalizedStringSlice(issue.Labels), "\x00"), strings.TrimSpace(derefStr(issue.ExternalRef)),
+	} {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(field), field)
+	}
+	return "v1:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// recordSynced records issue, under its ID and with its external ref, as what
+// this sync left on both sides: the local issue it pushed, or the pulled
+// content it wrote or found equal. skipOverlapRow compares the local issue
+// with it (syncedCopy) to tell a copy bd synced from a local edit. It writes
+// only a changed entry, and a failed write only warns: the issue then reads
+// as edited, as an issue without an entry does. Never called during dry-run.
+func (e *Engine) recordSynced(ctx context.Context, issue *types.Issue) {
+	if issue == nil || issue.ID == "" {
+		return
+	}
+	key := e.syncedKey(issue.ID)
+	value := syncedFingerprint(issue)
+	if stored, err := e.Store.GetLocalMetadata(ctx, key); err == nil && stored == value {
+		return
+	}
+	if err := e.Store.SetLocalMetadata(ctx, key, value); err != nil {
+		e.warn("Failed to record the synced copy of %s: %v", issue.ID, err)
+	}
+}
+
+// syncedCopy reports whether existing still holds what a sync last left on
+// both sides (recordSynced), so it was not edited since in a field a pull
+// writes. An issue with no entry, or whose entry cannot be read, reports
+// false.
+func (e *Engine) syncedCopy(ctx context.Context, existing *types.Issue) bool {
+	stored, err := e.Store.GetLocalMetadata(ctx, e.syncedKey(existing.ID))
+	return err == nil && stored != "" && stored == syncedFingerprint(existing)
+}
+
+// recordPushed records a push that wrote issue to externalRef: its push hash,
+// and issue, linked to externalRef, as what the push left on both sides
+// (recordSynced).
+func (e *Engine) recordPushed(ctx context.Context, issue *types.Issue, externalRef string) {
+	e.recordPushHash(ctx, issue, externalRef)
+	e.recordSynced(ctx, withExternalRef(issue, externalRef))
+}
+
 // refreshPushHashAfterPull keeps the stored push hash of a pulled issue in
-// step with the remote. After a pull the remote holds the pulled content, not
-// the content of the last push. The hash fingerprints that content under the
-// ID of row, the local issue the pull wrote or found equal (a GenerateID hook
-// may have given pulled a fresh ID), with row's own labels when pulled.Labels
-// is nil, because ApplyIssueUpdate leaves the labels alone for a nil set. A
-// pull that keeps local labels passes the pulled ones, so the next push sends
-// the kept labels. Without a fingerprint, a stored hash is cleared so the next
-// push fetches and compares instead of trusting the last push. The entry is
-// written only when it changes, so a pull of unchanged issues writes none.
+// step with the remote, and records the pulled content as what the sync left
+// on both sides (recordSynced). After a pull the remote holds the pulled
+// content, not the content of the last push. The hash fingerprints that
+// content under the ID of row, the local issue the pull wrote or found equal
+// (a GenerateID hook may have given pulled a fresh ID), with row's own labels
+// when pulled.Labels is nil, because ApplyIssueUpdate leaves the labels alone
+// for a nil set. A pull that keeps local labels passes the pulled ones, so
+// the next push sends the kept labels, and the kept labels read as a local
+// edit. Without a fingerprint, a stored hash is cleared so the next push
+// fetches and compares instead of trusting the last push. Each entry is
+// written only when it changes, so a pull of unchanged issues rewrites
+// neither.
 func (e *Engine) refreshPushHashAfterPull(ctx context.Context, row, pulled *types.Issue, ref string) {
 	if row == nil || row.ID == "" || pulled == nil {
 		return
@@ -1406,6 +1553,7 @@ func (e *Engine) refreshPushHashAfterPull(ctx context.Context, row, pulled *type
 	if hashed.Labels == nil {
 		hashed.Labels = row.Labels
 	}
+	e.recordSynced(ctx, &hashed)
 	key := e.pushHashKey(row.ID)
 	value := e.pushCacheValue(&hashed, ref)
 	if stored, err := e.Store.GetLocalMetadata(ctx, key); err == nil && stored == value {
@@ -1460,6 +1608,13 @@ func (e *Engine) pullKeepsLocalLabels(ctx context.Context, existing, pulled *typ
 func withLabels(issue *types.Issue, labels []string) *types.Issue {
 	copied := *issue
 	copied.Labels = labels
+	return &copied
+}
+
+// withExternalRef returns a copy of issue linked to ref.
+func withExternalRef(issue *types.Issue, ref string) *types.Issue {
+	copied := *issue
+	copied.ExternalRef = strPtr(ref)
 	return &copied
 }
 
@@ -1549,7 +1704,7 @@ func (e *Engine) doPush(ctx context.Context, opts SyncOptions, skipIDs, forceIDs
 			if err != nil {
 				return nil, fmt.Errorf("batch pushing issues: %w", err)
 			}
-			e.applyBatchPushResult(ctx, batchResult)
+			e.applyBatchPushResult(ctx, batchResult, issues)
 			stats.Created += len(batchResult.Created)
 			stats.Updated += len(batchResult.Updated)
 			stats.Skipped += len(batchResult.Skipped)
@@ -1669,7 +1824,7 @@ func (e *Engine) doPush(ctx context.Context, opts SyncOptions, skipIDs, forceIDs
 			// A create with warnings left the remote short of the local content,
 			// so leave it uncached: the next push fetches, compares and repairs it.
 			if len(created.Warnings) == 0 {
-				e.recordPushHash(ctx, issue, ref)
+				e.recordPushed(ctx, issue, ref)
 			}
 			stats.Created++
 		} else if !opts.CreateOnly || forceIDs[issue.ID] {
@@ -1737,7 +1892,7 @@ func (e *Engine) doPush(ctx context.Context, opts SyncOptions, skipIDs, forceIDs
 				continue
 			}
 			// Remember what we just pushed so the next sync can skip the fetch.
-			e.recordPushHash(ctx, issue, extRef)
+			e.recordPushed(ctx, issue, extRef)
 			stats.Updated++
 		} else {
 			stats.Skipped++
@@ -1814,18 +1969,29 @@ func (e *Engine) formatPushIssue(issue *types.Issue) *types.Issue {
 	return &copy
 }
 
-func (e *Engine) applyBatchPushResult(ctx context.Context, result *BatchPushResult) {
+// applyBatchPushResult links each issue a batch push created or updated to
+// the ref the tracker answered with, and records it, from issues, as what the
+// push left on both sides (recordSynced).
+func (e *Engine) applyBatchPushResult(ctx context.Context, result *BatchPushResult, issues []*types.Issue) {
 	if result == nil {
 		return
 	}
+	byID := make(map[string]*types.Issue, len(issues))
+	for _, issue := range issues {
+		byID[issue.ID] = issue
+	}
 	items := append(append([]BatchPushItem(nil), result.Created...), result.Updated...)
 	for _, item := range items {
-		if item.LocalID == "" || strings.TrimSpace(item.ExternalRef) == "" {
+		ref := strings.TrimSpace(item.ExternalRef)
+		if item.LocalID == "" || ref == "" {
 			continue
 		}
-		updates := map[string]interface{}{"external_ref": strings.TrimSpace(item.ExternalRef)}
+		updates := map[string]interface{}{"external_ref": ref}
 		if err := e.Store.UpdateIssue(ctx, item.LocalID, updates, e.Actor); err != nil {
 			e.warn("Failed to update external_ref for %s: %v", item.LocalID, err)
+		}
+		if issue := byID[item.LocalID]; issue != nil {
+			e.recordSynced(ctx, withExternalRef(issue, ref))
 		}
 	}
 }
