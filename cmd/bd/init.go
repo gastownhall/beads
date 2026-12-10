@@ -4411,11 +4411,18 @@ func initStoreServerHost(serverHost string) string {
 // only BEADS_DOLT_PASSWORD and init was refused with "Access denied" where
 // every later command authenticated from the credentials file (GH#8686). A
 // preset password is kept.
+//
+// The port is the one dolt.New dials: its port rule (dolt.ResolveServerPort,
+// which lets the legacy BEADS_DOLT_PORT replace a port that is not
+// authoritative, #7804) runs on a copy, so init's own port bookkeeping on
+// doltCfg is unchanged.
 func applyInitServerPassword(doltCfg *dolt.Config, host string) {
 	if doltCfg.ServerPassword != "" {
 		return
 	}
-	doltCfg.ServerPassword = configfile.ServerPasswordFor(host, doltCfg.ServerPort)
+	dialed := *doltCfg
+	dolt.ResolveServerPort(&dialed)
+	doltCfg.ServerPassword = configfile.ServerPasswordFor(host, dialed.ServerPort)
 }
 
 // initStoreServerPort is the server port, and its source, that bd init puts on
