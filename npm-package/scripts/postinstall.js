@@ -185,12 +185,42 @@ async function extractZip(zipPath, destDir, binaryName) {
   const maxRetries = 5;
   const baseDelayMs = 500;
 
+  // Windows PowerShell 5.1 ships a broken Expand-Archive: Microsoft.PowerShell.Archive
+  // calls ZipFile.ExtractToDirectory(source, dest, overwrite) with 3 arguments, but
+  // .NET Framework (PS 5.1) only exposes the 2-argument overload, so every call fails
+  // with "Cannot find an overload for ExtractToDirectory and the argument count: 3".
+  // Prefer tar.exe (bsdtar, inbox on Windows 10 1803+), then pwsh 7+ Expand-Archive,
+  // and only fall back to powershell 5.1 Expand-Archive as a last resort.
+  function extractZipWindows() {
+    const tarCmd = `tar -xf "${zipPath}" -C "${destDir}"`;
+    try {
+      execSync(tarCmd, { stdio: 'pipe' });
+      return;
+    } catch (tarErr) {
+      const tarText = `${tarErr.message} ${tarErr.stderr ? tarErr.stderr.toString() : ''}`;
+      if (/not recognized|ENOENT|no such file/i.test(tarText)) {
+        // tar not available, fall through to PowerShell options
+      } else {
+        throw tarErr;
+      }
+    }
+    try {
+      execSync(`pwsh -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
+    } catch (pwshErr) {
+      const pwshText = `${pwshErr.message} ${pwshErr.stderr ? pwshErr.stderr.toString() : ''}`;
+      if (/not recognized|ENOENT|no such file/i.test(pwshText)) {
+        execSync(`powershell -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
+      } else {
+        throw pwshErr;
+      }
+    }
+  }
+
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      // Use unzip command or powershell on Windows
+      // Use unzip command or tar/PowerShell on Windows
       if (os.platform() === 'win32') {
-        // Use stdio: 'pipe' to capture error output for file-lock detection
-        execSync(`powershell -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
+        extractZipWindows();
       } else {
         execSync(`unzip -o "${zipPath}" -d "${destDir}"`, { stdio: 'pipe' });
       }
