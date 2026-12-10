@@ -2595,7 +2595,7 @@ func RunBatchApplySplicesTheMetadataOfATemplateItCreates(t *testing.T, ctx conte
 // read the row before the request began — or not at all — closes it. The fence
 // guards a live claim only (OPS-1413, names are labels): an earlier item that
 // sets the assignee alone leaves a name-only bead, which the close item closes
-// unforced.
+// unforced, the whole request landing.
 func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
 	t.Helper()
 	template := fixture.IssuePrefix + "-closeguard-template"
@@ -2671,14 +2671,17 @@ func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Con
 	}
 
 	// A name-only assignee (set, never claimed) is a label: the close item
-	// lands unforced in the same request.
+	// lands unforced in the same request, and so does the whole request — the
+	// bystander create too — with the label left in place.
 	label := batchApplyUpdate(publicops.Ref{ID: nameOnly}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "holder"}})
-	nameOnlyPlan := plan(nameOnly, false, label)
-	nameOnlyPlan.Items = nameOnlyPlan.Items[1:]
-	batchApplyMust(t, ctx, fixture, nameOnlyPlan)
+	batchApplyMust(t, ctx, fixture, plan(nameOnly, false, label))
 	if got := batchApplyColumn(t, ctx, fixture, "status", nameOnly); got != string(types.StatusClosed) {
 		t.Errorf("%s (name-only assignee) status after an unforced close item = %q, want %q", nameOnly, got, types.StatusClosed)
 	}
+	if got := batchApplyColumn(t, ctx, fixture, "assignee", nameOnly); got != "holder" {
+		t.Errorf("%s assignee after the request = %q, want the update item's holder", nameOnly, got)
+	}
+	assertBatchApplyRowCount(t, ctx, fixture, "issues", bystander, 1)
 
 	// The item's Force waives the pin and the assignee fence.
 	forcedPin := plan(pinned, true)

@@ -45,8 +45,8 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 			t.Fatalf("seed %s = %s/%q, want open/agent-x", issue.ID, issue.Status, issue.Assignee)
 		}
 		bdClose(t, bd, dir, issue.ID, "--reason", "names are labels", "--actor", "bob")
-		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusClosed {
-			t.Errorf("after bob's unforced close %s is %s, want closed", issue.ID, got.Status)
+		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusClosed || got.Assignee != "agent-x" {
+			t.Errorf("after bob's unforced close %s = %s/%q, want closed and still labelled agent-x", issue.ID, got.Status, got.Assignee)
 		}
 	})
 
@@ -54,11 +54,11 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 		issue := bdCreate(t, bd, dir, "claimed", "--type", "task", "--actor", "alice")
 		bdUpdate(t, bd, dir, issue.ID, "--claim", "--actor", "alice")
 		out := bdCloseFail(t, bd, dir, issue.ID, "--reason", "not mine", "--actor", "bob")
-		if want := `cannot close ` + issue.ID + `: assignee is "alice", actor is "bob"`; !strings.Contains(out, want) {
+		if want := `cannot close ` + issue.ID + `: assignee is "alice", actor is "bob"; reclaim or use --force to override`; !strings.Contains(out, want) {
 			t.Errorf("refusal does not read %q:\n%s", want, out)
 		}
-		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusInProgress {
-			t.Errorf("after the refused close %s is %s, want in_progress", issue.ID, got.Status)
+		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusInProgress || got.Assignee != "alice" {
+			t.Errorf("after the refused close %s = %s/%q, want in_progress/alice", issue.ID, got.Status, got.Assignee)
 		}
 		bdClose(t, bd, dir, issue.ID, "--reason", "abandoned", "--actor", "bob", "--force")
 		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusClosed {
@@ -74,11 +74,14 @@ func TestCloseNameOnlyAssigneeIsALabelEmbedded(t *testing.T) {
 		if !strings.Contains(out, `assignee is "alice", actor is "bob"`) {
 			t.Errorf("batch refusal does not name the holder:\n%s", out)
 		}
+		if strings.Contains(out, `cannot close `+named.ID+`:`) {
+			t.Errorf("batch refuses the name-only bead %s:\n%s", named.ID, out)
+		}
 		if got := bdShow(t, bd, dir, named.ID); got.Status != types.StatusClosed {
 			t.Errorf("name-only %s after the batch is %s, want closed", named.ID, got.Status)
 		}
-		if got := bdShow(t, bd, dir, held.ID); got.Status != types.StatusInProgress {
-			t.Errorf("claimed %s after the batch is %s, want in_progress", held.ID, got.Status)
+		if got := bdShow(t, bd, dir, held.ID); got.Status != types.StatusInProgress || got.Assignee != "alice" {
+			t.Errorf("claimed %s after the batch = %s/%q, want in_progress/alice", held.ID, got.Status, got.Assignee)
 		}
 	})
 }
@@ -115,8 +118,8 @@ func TestCloseNameOnlyAssigneeIsALabelServed(t *testing.T) {
 	t.Run("name-only bead closes for another subject", func(t *testing.T) {
 		id := nameOnly(t, "name only")
 		bob.mustRun(t, bd, "close", id, "--reason", "names are labels")
-		if status, _ := alice.row(t, bd, id); status != "closed" {
-			t.Errorf("after bob's unforced close %s is %s, want closed", id, status)
+		if status, assignee := alice.row(t, bd, id); status != "closed" || assignee != "agent-x" {
+			t.Errorf("after bob's unforced close %s = %s/%q, want closed and still labelled agent-x", id, status, assignee)
 		}
 	})
 
@@ -153,11 +156,14 @@ func TestCloseNameOnlyAssigneeIsALabelServed(t *testing.T) {
 		if err == nil {
 			t.Fatalf("a batch with a non-holder's close of a live claim succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 		}
+		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
+			t.Errorf("the batch refusal does not name the holder %q:\n%s", aliceSubject, stderr)
+		}
 		if status, _ := alice.row(t, bd, named); status != "closed" {
 			t.Errorf("name-only %s after the batch is %s, want closed", named, status)
 		}
-		if status, _ := alice.row(t, bd, held); status != "in_progress" {
-			t.Errorf("claimed %s after the batch is %s, want in_progress", held, status)
+		if status, assignee := alice.row(t, bd, held); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("claimed %s after the batch = %s/%q, want in_progress/%q", held, status, assignee, aliceSubject)
 		}
 	})
 }
