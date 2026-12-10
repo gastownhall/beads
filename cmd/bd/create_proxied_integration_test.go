@@ -428,6 +428,28 @@ A new feature
 			t.Errorf("discovered-from:<hash> source_repo = %q, want the parent's /path/to/repo", sourceRepo)
 		}
 	})
+
+	// Only a missing target is refused: a foreign-prefix issue that exists in
+	// this database is accepted with its own id.
+	t.Run("deps_present_foreign_prefix_target_accepted", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		foreign := bdProxiedCreate(t, bd, p.dir, "Foreign", "--id", "zz-real", "--force")
+		if foreign.ID != "zz-real" {
+			t.Fatalf("foreign issue id = %q, want zz-real", foreign.ID)
+		}
+		child := bdProxiedCreate(t, bd, p.dir, "Child", "--deps", "related:zz-real")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExistsWithType(t, db, child.ID, "zz-real", "related")
+		var edges int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM dependencies WHERE issue_id = ?", child.ID).Scan(&edges); err != nil {
+			t.Fatalf("count child edges: %v", err)
+		}
+		if edges != 1 {
+			t.Errorf("child has %d dependency rows, want 1", edges)
+		}
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split

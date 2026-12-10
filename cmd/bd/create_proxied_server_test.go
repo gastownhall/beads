@@ -575,3 +575,20 @@ func TestCreateProxiedSingleResolvesBareHashDepTarget(t *testing.T) {
 		t.Errorf("events = %q, want open,close,create: resolution's unit of work closes before the write", got)
 	}
 }
+
+// TestCreateProxiedSingleKeepsPresentForeignPrefixDepTarget pins that
+// resolution refuses only what is missing: a foreign-prefix issue that exists
+// in this database resolves to itself and reaches the create unchanged.
+func TestCreateProxiedSingleKeepsPresentForeignPrefixDepTarget(t *testing.T) {
+	p, stderr, err := runProxiedCreateWithDeps(t, []string{"zz-real"}, "related:zz-real")
+	if err != nil {
+		t.Fatalf("create --deps related:zz-real: %v\nstderr: %s", err, stderr)
+	}
+	if len(p.creates) != 1 {
+		t.Fatalf("Create called %d times, want 1", len(p.creates))
+	}
+	deps := p.creates[0].Dependencies
+	if len(deps) != 1 || deps[0].TargetID != "zz-real" {
+		t.Errorf("Create got dependencies %+v, want one edge to zz-real", deps)
+	}
+}
