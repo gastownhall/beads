@@ -503,6 +503,36 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			env:  map[string]string{"BEADS_DOLT_PORT": "13307"},
 			want: host + "-13307",
 		},
+		{
+			name:      "an entry for the host on another port is not sent",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3308},
+			want: "",
+		},
+		{
+			name:      "an entry for another host on the port is not sent",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{"other.example.com"}, credPorts: []int{3307},
+			want: "",
+		},
+		{
+			// Nothing names a port: New auto-starts on one of its own, which
+			// no [host:0] entry names.
+			name:      "an unresolved port keys no entry",
+			cfg:       dolt.Config{ServerMode: true},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{0},
+			want: "",
+		},
+		{
+			name:      "an IPv6 literal host finds its entry",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      "[::1]",
+			credHosts: []string{"::1"}, credPorts: []int{3307},
+			want: "::1-3307",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpointCredentialsEnv(t, tc.credHosts, tc.credPorts...)
@@ -518,7 +548,7 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			if tc.cfg.ServerPassword == "" && tc.env["BEADS_DOLT_PASSWORD"] == "" && tc.want != "" {
 				dialed := tc.cfg
 				dolt.ResolveServerPort(&dialed)
-				if want := fmt.Sprintf("%s-%d", tc.host, dialed.ServerPort); cfg.ServerPassword != want {
+				if want := fmt.Sprintf("%s-%d", tc.credHosts[0], dialed.ServerPort); cfg.ServerPassword != want {
 					t.Errorf("ServerPassword = %q, want the dialed port's entry %q", cfg.ServerPassword, want)
 				}
 			}

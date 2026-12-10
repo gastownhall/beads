@@ -4422,6 +4422,11 @@ func applyInitServerPassword(doltCfg *dolt.Config, host string) {
 	}
 	dialed := *doltCfg
 	dolt.ResolveServerPort(&dialed)
+	if dialed.ServerPort <= 0 {
+		// No [host:port] names the server New dials (it auto-starts on a
+		// port of its own); New still presents BEADS_DOLT_PASSWORD.
+		return
+	}
 	doltCfg.ServerPassword = configfile.ServerPasswordFor(host, dialed.ServerPort)
 }
 
