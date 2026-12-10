@@ -89,7 +89,7 @@ type PullStatsProvider interface {
 // Since itself: Jira's JQL and Notion's minute-precision page times match to
 // the minute, Azure DevOps' date-only WIQL to the day. The engine uses it to
 // tell the rows a fetch from the stored last_sync already returned from those
-// only its widened overlap window returns.
+// only the widened fetch window (from the last full pull, #8699) returns.
 type SinceGranularityProvider interface {
 	SinceGranularity() time.Duration
 }

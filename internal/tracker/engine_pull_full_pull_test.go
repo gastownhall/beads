@@ -1,0 +1,107 @@
+package tracker
+
+// Tests for the <tracker>.last_full_pull fetch cursor (#8699): only a full
+// pull moves the cursor an incremental pull fetches from, so a selective
+// (IssueIDs), state-filtered or push-only sync cannot advance the fetch
+// window past remote changes it never fetched.
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/types"
+)
+
+// fullPullStore routes each write to the issue it names and counts it via
+// missingHistoryStore, and answers the issue_prefix config the selective
+// pull path reads.
+type fullPullStore struct {
+	*missingHistoryStore
+}
+
+func (s *fullPullStore) GetConfig(_ context.Context, _ string) (string, error) {
+	return "bd", nil
+}
+
+// fullPullFixture is a store whose two linked issues (bd-1/EXT-1,
+// bd-2/EXT-2) were last written before a full pull at t0, plus a tracker
+// serving remotes that honours and records FetchOptions.Since. Both stored
+// cursors start at t0, two hours ago.
+type fullPullFixture struct {
+	store *fullPullStore
+	mock  *mockTracker
+	since **time.Time
+	t0    time.Time
+	bd1   *types.Issue
+	bd2   *types.Issue
+}
+
+func newFullPullFixture(remotes ...TrackerIssue) *fullPullFixture {
+	now := time.Now().UTC().Truncate(time.Second)
+	t0 := now.Add(-2 * time.Hour)
+	bd1 := linkedIssue("bd-1", "EXT-1", "old title", t0.Add(-time.Hour), t0.Add(-time.Minute))
+	bd2 := linkedIssue("bd-2", "EXT-2", "old title 2", t0.Add(-2*time.Hour), t0.Add(-time.Hour))
+	store := &fullPullStore{missingHistoryStore: newMissingHistoryStore(bd1, bd2)}
+	store.previousRefs["bd-1"] = *bd1.ExternalRef
+	store.previousRefs["bd-2"] = *bd2.ExternalRef
+	store.localMetadata["test.last_sync"] = t0.Format(time.RFC3339)
+	store.localMetadata["test.last_full_pull"] = t0.Format(time.RFC3339)
+	mock, since := newOverlapTracker(remotes...)
+	return &fullPullFixture{store: store, mock: mock, since: since, t0: t0, bd1: bd1, bd2: bd2}
+}
+
+// unchangedRemote returns EXT-2 as bd-2 last pulled it.
+func unchangedRemote(updated time.Time) TrackerIssue {
+	return TrackerIssue{
+		ID:          "ext-2",
+		Identifier:  "EXT-2",
+		Title:       "old title 2",
+		Description: "old title 2 body",
+		UpdatedAt:   updated,
+	}
+}
+
+// TestEnginePullFetchesSinceLastFullPull is the #8699 repro: a remote row
+// renamed after the last full pull is still fetched and applied once a
+// selective pull has moved last_sync past it.
+func TestEnginePullFetchesSinceLastFullPull(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("renamed_after_last_full_pull", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		t0 := now.Add(-2 * time.Hour)
+		renamed := TrackerIssue{
+			ID:          "ext-1",
+			Identifier:  "EXT-1",
+			Title:       "renamed remotely",
+			Description: "renamed remotely body",
+			UpdatedAt:   now.Add(-time.Hour),
+		}
+		fx := newFullPullFixture(renamed, unchangedRemote(t0.Add(-time.Hour)))
+		engine := NewEngine(fx.mock, fx.store, "sync")
+
+		// A selective pull of another bead must not move the fetch cursor.
+		if _, err := engine.Sync(ctx, SyncOptions{Pull: true, IssueIDs: []string{"bd-2"}}); err != nil {
+			t.Fatalf("selective pull: %v", err)
+		}
+		if got := fx.store.localMetadata["test.last_full_pull"]; got != t0.Format(time.RFC3339) {
+			t.Fatalf("last_full_pull after selective pull = %q, want the seeded %s", got, t0.Format(time.RFC3339))
+		}
+
+		result, err := engine.Sync(ctx, SyncOptions{Pull: true})
+		if err != nil {
+			t.Fatalf("full pull: %v", err)
+		}
+		wantSince := t0.Add(-pullFetchOverlap)
+		if *fx.since == nil || !(*fx.since).Equal(wantSince) {
+			t.Fatalf("full pull fetched Since = %v, want %s (last full pull minus overlap)", *fx.since, wantSince.Format(time.RFC3339))
+		}
+		if fx.bd1.Title != "renamed remotely" {
+			t.Fatalf("local title = %q, want %q", fx.bd1.Title, "renamed remotely")
+		}
+		if got, last := fx.store.localMetadata["test.last_full_pull"], fx.store.localMetadata["test.last_sync"]; got != result.LastSync || last != result.LastSync {
+			t.Fatalf("after full pull last_full_pull/last_sync = %q/%q, want both %q", got, last, result.LastSync)
+		}
+	})
+}
