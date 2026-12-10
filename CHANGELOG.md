@@ -945,6 +945,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `bd ready --mol` and `bd mol show --parallel` no longer count the molecule
+  root as a step. `total_steps` and `ready_steps` (and the `Total:` and
+  `Steps:` lines) count only the root's steps, and the root no longer appears
+  among the ready steps, the parallel groups or any step's `can_parallel`.
 - **`bd prune` no longer deletes a closed bead that a live bead still depends
   on.** A prune deleted the closed parent of an open child, because the
   reference protection scans text and a child names its parent by a
@@ -2408,6 +2412,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a formula write target (see Security). Shell environment still wins over
   the file.
 
+- `bd ready --mol`, `bd mol show --parallel` and a molecule's auto-advance on
+  close no longer offer (or claim) a step whose parent step is blocked from
+  outside that parent. Molecule readiness read only a step's own blocking
+  edges, so the children of a blocked group showed as ready, disagreeing with
+  `bd ready` and `bd blocked`. Such a child now lists its parent in
+  `blocked_by`. A parent blocked only by its own children (a close gate) still
+  leaves them ready (GH#7638).
+- `bd cook` in runtime mode (`--mode=runtime` or any `--var`) now omits a step
+  whose `condition` is false, as `bd mol pour` does, in its `--dry-run`
+  listing, its JSON output and the proto `--persist` writes. It listed and
+  persisted such steps before, and its JSON output could demand a value for a
+  variable only an omitted step used. Compile mode still keeps every step with
+  its condition unevaluated (GH#7639).
 - `bd query` now matches non-ASCII values. Its lexer read the query one
   byte at a time, so a quoted value such as `title="größe test"` reached the
   filter re-encoded and silently matched nothing, and a bare one either
