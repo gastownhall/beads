@@ -183,3 +183,38 @@ func TestInstallPS1NoModifyPathOptOutPrintsARegistrySafeCommand(t *testing.T) {
 		t.Error("install.ps1 defines no Write-ManualPathInstructions function")
 	}
 }
+
+// TestInstallPS1PathStepNeverFailsAnInstall pins AC-4: the PATH step never
+// throws — bd is already installed when it runs, and a throw would turn a
+// finished release install into the Go or source fallback. An empty
+// directory or one holding ';' or '"' is refused with a warning, a non-string
+// user Path value or a failed write is a warning plus the manual command,
+// and the session PATH is still updated.
+func TestInstallPS1PathStepNeverFailsAnInstall(t *testing.T) {
+	script := readWindowsPathAdviceFile(t, "install.ps1")
+	ensure := powershellFunctionBody(script, "Ensure-DirOnPath")
+
+	for _, want := range []string{
+		`$Dir.Contains(';')`,
+		`$Dir.Contains('"')`,
+		"cannot be empty or contain",
+		"Could not add $Dir to your user PATH",
+		"Could not update PATH for ${Dir}",
+	} {
+		if !strings.Contains(ensure, want) {
+			t.Errorf("Ensure-DirOnPath lost %q: every PATH-step failure must be a warning, not a throw", want)
+		}
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(ensure, "function Ensure-DirOnPath {\n"), "\n}")
+	if !strings.Contains(body, ")\n\n    try {") {
+		t.Error("Ensure-DirOnPath's body must be one try block, so nothing escapes it")
+	}
+	if !strings.Contains(body, "} catch {") {
+		t.Error("Ensure-DirOnPath must catch what its own reporting cannot")
+	}
+
+	add := powershellFunctionBody(script, "Add-DirToUserPath")
+	if !strings.Contains(add, "not a string; leaving it unchanged") {
+		t.Error("Add-DirToUserPath must refuse a non-string Path value instead of overwriting it")
+	}
+}
