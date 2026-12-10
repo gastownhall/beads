@@ -308,3 +308,145 @@ func TestParseDoltProcessPIDs(t *testing.T) {
 		})
 	}
 }
+
+// startLongCmdlineDoltStandIn starts a shell whose command line reads
+// "<long dir>/dolt -c 'read line' sql-server", so "sql-server" sits far past
+// column 20 of a ps row. The shell blocks on its stdin (a builtin read, never
+// an exec that would replace the command line) until the test ends. It runs
+// in a session of its own, so it has no controlling terminal even when the
+// test runs in one, like a dolt server started from a hook, an IDE or CI.
+func startLongCmdlineDoltStandIn(t *testing.T) int {
+	t.Helper()
+	binDir := filepath.Join(t.TempDir(), strings.Repeat("a", 60))
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	doltPath := filepath.Join(binDir, "dolt")
+	if err := os.Symlink("/bin/sh", doltPath); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(doltPath, "-c", "read line", "sql-server")
+	// A stand-in that shared the test's terminal would stay listed under the
+	// hpux personality, and the hpux subtests would pass without psEnv.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	return cmd.Process.Pid
+}
+
+// unsetEnvForTest clears name for the rest of the test and restores it after.
+func unsetEnvForTest(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv covers GH#8663:
+// procps ps cuts its last column at an exported COLUMNS even when stdout is a
+// pipe, and PS_PERSONALITY/CMD_ENV=hpux hide every row without a controlling
+// terminal even under -ww. The process list must identify a live dolt
+// sql-server whatever the caller's terminal or ps-personality environment.
+func TestReadDoltProcessPIDsIgnoresWidthAndPersonalityEnv(t *testing.T) {
+	for _, name := range []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"} {
+		unsetEnvForTest(t, name)
+	}
+	pid := startLongCmdlineDoltStandIn(t)
+
+	// Precondition: with no width or personality variables set the stand-in
+	// is listed, so the subtests below can never pass vacuously.
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("process list unreadable here: %v", err)
+	}
+	if !containsPID(pids, pid) {
+		t.Fatalf("readDoltProcessPIDs() = %v without width env; want it to contain stand-in PID %d", pids, pid)
+	}
+
+	for _, tc := range []struct{ name, value string }{
+		{"COLUMNS", "20"},
+		{"PS_PERSONALITY", "hpux"},
+		{"CMD_ENV", "hpux"},
+	} {
+		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
+			t.Setenv(tc.name, tc.value)
+			pids, err := readDoltProcessPIDs()
+			if err != nil {
+				t.Fatalf("readDoltProcessPIDs: %v", err)
+			}
+			if !containsPID(pids, pid) {
+				t.Errorf("readDoltProcessPIDs() with %s=%s = %v; want it to contain stand-in PID %d", tc.name, tc.value, pids, pid)
+			}
+		})
+	}
+}
+
+func containsPID(pids []int, pid int) bool {
+	for _, p := range pids {
+		if p == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// TestIsRunningRemovesReusedPIDStateUnderRealProcessList pins the GH#2670
+// half of the unchanged contract around GH#8663's fix: a tracked PID that a
+// successfully read, width-complete process list does not show as a dolt
+// sql-server was reused, and IsRunning still removes the state files. The
+// width fix must not loosen the reuse cleanup.
+func TestIsRunningRemovesReusedPIDStateUnderRealProcessList(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GT_ROOT", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	exited := startStaleServerFiles(t, dir)
+
+	data, err := os.ReadFile(pidPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: the list reads and does not show the sleep stand-in as
+	// a dolt sql-server (no width or personality variables are exported
+	// here, so the reader sees the full list).
+	pids, err := readDoltProcessPIDs()
+	if err != nil {
+		t.Skipf("ps cannot run here (%v), so this test is not evidence", err)
+	}
+	if containsPID(pids, pid) {
+		t.Fatalf("precondition: PID %d must not look like a dolt sql-server in %v", pid, pids)
+	}
+
+	state, err := IsRunning(dir)
+	if err != nil {
+		t.Fatalf("IsRunning: %v", err)
+	}
+	if state.Running {
+		t.Errorf("IsRunning = %+v, want Running=false for a reused PID", state)
+	}
+	for _, path := range []string{pidPath(dir), portPath(dir)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed, stat err = %v", filepath.Base(path), err)
+		}
+	}
+	expectNotSignaled(t, exited)
+}

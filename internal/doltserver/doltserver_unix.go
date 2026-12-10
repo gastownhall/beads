@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,12 +48,43 @@ func findPIDOnPort(port int) int {
 // Excludes zombies and defunct processes. An error means the process list
 // could not be read (ps can be refused, e.g. inside a macOS sandbox), which
 // is not the same as there being no dolt processes.
+//
+// Callers take a list that was read but lacks a PID as proof that the PID
+// was reused (GH#2670), so a process's identity must not depend on the
+// caller's terminal environment: -ww asks for unlimited width and psEnv drops
+// the variables that cut the command column or hide the server's row
+// (GH#8663).
 func readDoltProcessPIDs() ([]int, error) {
-	out, err := exec.Command("ps", "-axo", "pid=,state=,command=").Output()
+	cmd := exec.Command("ps", "-ww", "-axo", "pid=,state=,command=")
+	cmd.Env = psEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing processes: %w", err)
 	}
 	return parseDoltProcessPIDs(out), nil
+}
+
+// psEnvDenylist names the environment variables that change what ps lists
+// for a dolt server (GH#8663). procps-ng ps (Linux) cuts its last column at
+// an exported COLUMNS even when stdout is a pipe, which hides "sql-server".
+// On procps-ng -ww and dropping COLUMNS each prevent that; both are kept on
+// purpose, as defense in depth. macOS ps does not cut a row written to a
+// pipe. PS_PERSONALITY or CMD_ENV set to hpux makes procps-ng list only
+// processes that have a controlling terminal, even under -ww. That hides a
+// server started without one (from a hook, an IDE or CI) or whose terminal
+// has closed.
+var psEnvDenylist = []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"}
+
+// psEnv returns the caller's environment without psEnvDenylist, for running ps
+// so that its output does not depend on the caller's terminal (GH#8663).
+func psEnv() []string {
+	var kept []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(psEnvDenylist, name) {
+			kept = append(kept, kv)
+		}
+	}
+	return kept
 }
 
 // parseDoltProcessPIDs returns matching, non-defunct Dolt server PIDs from a

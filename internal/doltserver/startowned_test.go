@@ -652,3 +652,86 @@ func TestPinnedPortRemedy(t *testing.T) {
 		}
 	}
 }
+
+// TestIsRunningKeepsLiveServerUnderNarrowColumns covers GH#8663 end to end: a
+// bd-started server whose ps row puts "sql-server" past column 20 stays
+// tracked when the caller exports COLUMNS=20. Before the fix IsRunning took
+// the truncated process list as proof of PID reuse, removed the server's pid
+// and port files, and EnsureRunningDetailed launched a second server.
+func TestIsRunningKeepsLiveServerUnderNarrowColumns(t *testing.T) {
+	for _, name := range []string{"COLUMNS", "PS_PERSONALITY", "CMD_ENV"} {
+		unsetEnvForTest(t, name)
+	}
+	beadsDir, launches := fakeStartWorkspace(t)
+	t.Cleanup(func() {
+		// Kill whatever the files name at the end too, in case a second
+		// server was launched.
+		if b, err := os.ReadFile(pidPath(beadsDir)); err == nil {
+			var pid int
+			if _, err := fmt.Sscan(string(b), &pid); err == nil && pid > 0 {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	})
+
+	started, err := startForTest(t, beadsDir)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	pidBefore, err := os.ReadFile(pidPath(beadsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	portBefore, err := os.ReadFile(portPath(beadsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Preconditions: the server is identified at full width, and its row's
+	// argv[0] (this test binary, through the fake dolt shim) alone runs past
+	// column 20.
+	if isDolt, known := doltProcessStatus(started.PID); !isDolt || !known {
+		t.Fatalf("doltProcessStatus(%d) without COLUMNS = (%v, %v); want (true, true)", started.PID, isDolt, known)
+	}
+	if len(os.Args[0]) <= 20 {
+		t.Fatalf("test binary path %q is too short to be cut at COLUMNS=20", os.Args[0])
+	}
+
+	// The caller's terminal is narrow (a phone pane, a Claude Code hook).
+	t.Setenv("COLUMNS", "20")
+
+	state, err := IsRunning(beadsDir)
+	if err != nil {
+		t.Fatalf("IsRunning: %v", err)
+	}
+	if state == nil || !state.Running || state.PID != started.PID || state.Port != started.Port {
+		t.Errorf("IsRunning under COLUMNS=20 = %+v; want Running with PID %d port %d", state, started.PID, started.Port)
+	}
+	if !IsTrackedServerRunning(beadsDir) {
+		t.Error("IsTrackedServerRunning under COLUMNS=20 = false; want true")
+	}
+
+	port, startedByUs, err := EnsureRunningDetailed(beadsDir)
+	if err != nil {
+		t.Fatalf("EnsureRunningDetailed: %v", err)
+	}
+	if port != started.Port || startedByUs {
+		t.Errorf("EnsureRunningDetailed under COLUMNS=20 = (%d, %v); want (%d, false)", port, startedByUs, started.Port)
+	}
+	if got := launchedPorts(t, launches); len(got) != 1 {
+		t.Errorf("fake dolt launches = %v; want exactly the first server", got)
+	}
+
+	for path, want := range map[string][]byte{pidPath(beadsDir): pidBefore, portPath(beadsDir): portBefore} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("%s of a live server was removed under COLUMNS=20: %v", filepath.Base(path), err)
+			continue
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s = %q after COLUMNS=20 checks; want unchanged %q", filepath.Base(path), got, want)
+		}
+	}
+}
