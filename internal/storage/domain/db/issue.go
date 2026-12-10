@@ -989,6 +989,7 @@ func insertIssueRow(ctx context.Context, runner Runner, table string, issue *typ
 			priority = VALUES(priority),
 			issue_type = VALUES(issue_type),
 			assignee = VALUES(assignee),
+			owner = VALUES(owner),
 			estimated_minutes = VALUES(estimated_minutes),
 			updated_at = VALUES(updated_at),
 			started_at = VALUES(started_at),

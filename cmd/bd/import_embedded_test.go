@@ -223,6 +223,65 @@ func TestEmbeddedImportUpsertAndPrefixSync(t *testing.T) {
 		}
 	})
 
+	t.Run("upsert_owner", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "imown")
+
+		t0 := time.Now().UTC().Truncate(time.Second)
+		jsonlInit := filepath.Join(t.TempDir(), "init.jsonl")
+		writeJSONLFile(t, jsonlInit, []types.Issue{
+			{ID: "imown-1", Title: "Owner Repro", Status: types.StatusOpen, IssueType: types.TypeTask, Owner: "alice@example.com", CreatedAt: t0, UpdatedAt: t0},
+		})
+		bdImport(t, bd, dir, jsonlInit)
+
+		// Strictly newer row changing owner must rewrite owner and report it.
+		t1 := t0.Add(time.Hour)
+		jsonlUpdate := filepath.Join(t.TempDir(), "update.jsonl")
+		writeJSONLFile(t, jsonlUpdate, []types.Issue{
+			{ID: "imown-1", Title: "Owner Repro", Status: types.StatusOpen, IssueType: types.TypeTask, Owner: "bob@example.com", CreatedAt: t0, UpdatedAt: t1},
+		})
+		importOut := bdImport(t, bd, dir, jsonlUpdate, "--json")
+		if !strings.Contains(importOut, `"changes": "owner"`) && !strings.Contains(importOut, `"changes":"owner"`) {
+			t.Errorf("expected updated_issues to report owner change, got: %s", importOut)
+		}
+
+		showCmd := exec.Command(bd, "show", "imown-1", "--json")
+		showCmd.Dir = dir
+		showCmd.Env = bdEnv(dir)
+		stdout, stderr, err := runCommandBuffers(t, showCmd)
+		if err != nil {
+			t.Fatalf("bd show imown-1 failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		var shown []types.Issue
+		if err := json.Unmarshal(stdout.Bytes(), &shown); err != nil {
+			t.Fatalf("unmarshal bd show output: %v\n%s", err, stdout.String())
+		}
+		if len(shown) != 1 || shown[0].Owner != "bob@example.com" {
+			t.Fatalf("owner after newer import = %+v, want bob@example.com", shown)
+		}
+
+		// Stale row must keep the newer local owner.
+		jsonlStale := filepath.Join(t.TempDir(), "stale.jsonl")
+		writeJSONLFile(t, jsonlStale, []types.Issue{
+			{ID: "imown-1", Title: "Owner Repro", Status: types.StatusOpen, IssueType: types.TypeTask, Owner: "charlie@example.com", CreatedAt: t0, UpdatedAt: t0},
+		})
+		bdImport(t, bd, dir, jsonlStale)
+
+		showCmd2 := exec.Command(bd, "show", "imown-1", "--json")
+		showCmd2.Dir = dir
+		showCmd2.Env = bdEnv(dir)
+		stdout2, stderr2, err := runCommandBuffers(t, showCmd2)
+		if err != nil {
+			t.Fatalf("bd show imown-1 (after stale) failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout2.String(), stderr2.String())
+		}
+		var shown2 []types.Issue
+		if err := json.Unmarshal(stdout2.Bytes(), &shown2); err != nil {
+			t.Fatalf("unmarshal bd show output: %v\n%s", err, stdout2.String())
+		}
+		if len(shown2) != 1 || shown2[0].Owner != "bob@example.com" {
+			t.Fatalf("owner after stale import = %+v, want bob@example.com", shown2)
+		}
+	})
+
 	t.Run("prefix_sync", func(t *testing.T) {
 		// Simulate a stale DB: init with --prefix bd (DB has issue_prefix=bd),
 		// then overwrite config.yaml with issue-prefix: be. bd import must sync

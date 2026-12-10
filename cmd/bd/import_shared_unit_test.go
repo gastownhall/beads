@@ -509,6 +509,39 @@ func TestImportRowChangeSummary(t *testing.T) {
 	if s := importRowChangeSummary(local, local); s != "" {
 		t.Fatalf("importRowChangeSummary(identical) = %q, want empty", s)
 	}
+
+	ownerChanged := *local
+	ownerChanged.Owner = "bob@example.com"
+	if got := importRowChangeSummary(local, &ownerChanged); got != "owner" {
+		t.Fatalf("importRowChangeSummary(owner change) = %q, want %q", got, "owner")
+	}
+}
+
+func TestFilterStaleImportIssuesDetectsOwnerOnlyChange(t *testing.T) {
+	base := time.Date(2026, 11, 4, 7, 0, 0, 0, time.UTC)
+	store := &fakeImportIssueLookupStore{issues: []*types.Issue{
+		{ID: "bd-newer", Title: "same", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Owner: "alice@example.com", UpdatedAt: base},
+		{ID: "bd-tie", Title: "same", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Owner: "alice@example.com", UpdatedAt: base},
+	}}
+
+	incoming := []*types.Issue{
+		{ID: "bd-newer", Title: "same", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Owner: "bob@example.com", UpdatedAt: base.Add(time.Minute)},
+		{ID: "bd-tie", Title: "same", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Owner: "bob@example.com", UpdatedAt: base},
+	}
+
+	_, skipped, plan, err := filterStaleImportIssues(context.Background(), store, incoming)
+	if err != nil {
+		t.Fatalf("filterStaleImportIssues: %v", err)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want empty", skipped)
+	}
+	if len(plan.Updates) != 1 || plan.Updates[0].ID != "bd-newer" || plan.Updates[0].Changes != "owner" {
+		t.Fatalf("plan.Updates = %#v, want [{ID: bd-newer, Changes: owner}]", plan.Updates)
+	}
+	if len(plan.TieKeptLocal) != 1 || plan.TieKeptLocal[0] != "bd-tie" {
+		t.Fatalf("plan.TieKeptLocal = %#v, want [bd-tie]", plan.TieKeptLocal)
+	}
 }
 
 func TestImportIssuesCoreReportsStaleSkippedIDs(t *testing.T) {
