@@ -108,6 +108,30 @@ type frontDoorCase struct {
 	// pending-ruling
 	Ruling   string             `yaml:"ruling"`
 	Observed *frontDoorObserved `yaml:"observed"`
+
+	// BDP is the case's expectations when the tier runs over BDP
+	// (BEADS_TEST_PROTOCOL=bdp): its class, exit, words, code, note,
+	// ruling, observed, embedded_exit, skip_embedded, compare,
+	// ignore_fields, expect_stdout and verify replace the case's own. What
+	// the case runs (args, setup, env, stdin, fresh) is the case's own.
+	BDP *frontDoorCase `yaml:"bdp"`
+}
+
+// overBDP is c as it is judged over BDP: c with its BDP expectations, when
+// it has them, in place of its own.
+func (c frontDoorCase) overBDP() frontDoorCase {
+	if c.BDP == nil {
+		return c
+	}
+	o := *c.BDP
+	c.Class, c.Exit, c.Words, c.Code = o.Class, o.Exit, o.Words, o.Code
+	c.Ruling, c.Observed, c.EmbeddedExit, c.SkipEmbedded = o.Ruling, o.Observed, o.EmbeddedExit, o.SkipEmbedded
+	c.Compare, c.IgnoreFields, c.ExpectStdout, c.Verify = o.Compare, o.IgnoreFields, o.ExpectStdout, o.Verify
+	if o.Note != "" {
+		c.Note = o.Note
+	}
+	c.BDP = nil
+	return c
 }
 
 // frontDoorObserved is a pending-ruling case's pinned served behavior.
@@ -131,6 +155,11 @@ const (
 	classRefuses       = "refuses"
 	classPendingRuling = "pending-ruling"
 	classLocalOnly     = "local-only"
+	// classServedOnly is a case, over BDP only, that works on the served
+	// side and has no embedded twin to compare with: BDP has no embedded
+	// equivalent. It pins the served exit and stdout, that the run wrote
+	// neither store, and the embedded oracle's exit.
+	classServedOnly = "served-only"
 	// noShapeRow is the ledger row a raw SearchIssues refusal comes from; the
 	// fix that retires it must flip every case that cites it.
 	noShapeRow   = "E-IssueFilter.noShape"
@@ -317,54 +346,19 @@ func frontDoorFormProblems(f *frontDoorFile, ledger []encode.Row, maxUnrun int) 
 					add(k.ID, "regexp %q: %v", re, err)
 				}
 			}
-			switch k.Class {
-			case classWorks:
-				switch k.Compare {
-				case "", "json", "text", "lines", "exit":
-				default:
-					add(k.ID, "compare %q is not json, text, lines or exit", k.Compare)
+			for _, msg := range frontDoorClassProblems(k) {
+				add(k.ID, "%s", msg)
+			}
+			if k.BDP != nil {
+				o := k.BDP
+				if o.ID != "" || len(o.Args) > 0 || len(o.Setup) > 0 || len(o.Env) > 0 || o.Stdin != "" || o.Fresh || len(o.NativeFix) > 0 || len(o.Ledger) > 0 || o.LedgerDrift != "" || o.BDP != nil {
+					add(k.ID, "bdp replaces expectations only; it takes no id, args, setup, env, stdin, fresh, native_fix, ledger, ledger_drift or bdp")
 				}
-				if k.Words != "" || k.Code != "" || k.Observed != nil || k.Ruling != "" || k.EmbeddedExit != nil || k.SkipEmbedded {
-					add(k.ID, "works takes no words, code, observed, ruling, embedded_exit or skip_embedded")
+				for _, msg := range frontDoorClassProblems(k.overBDP()) {
+					add(k.ID, "bdp: %s", msg)
 				}
-			case classRefuses:
-				if k.Exit == nil || *k.Exit == 0 || k.Words == "" {
-					add(k.ID, "refuses needs a nonzero exit and words")
-				}
-				if k.Compare != "" || len(k.IgnoreFields) > 0 || k.ExpectStdout != "" || len(k.Verify) > 0 || k.Observed != nil || k.Ruling != "" {
-					add(k.ID, "refuses takes no compare, ignore_fields, expect_stdout, verify, observed or ruling")
-				}
-				if strings.Contains(k.Words, noShapeWords) && !slices.Contains(k.Ledger, noShapeRow) {
-					add(k.ID, "a raw SearchIssues refusal cites ledger row %s", noShapeRow)
-				}
-			case classPendingRuling:
-				if k.Exit != nil || k.Words != "" || k.Code != "" || k.Compare != "" || len(k.IgnoreFields) > 0 || k.ExpectStdout != "" || len(k.Verify) > 0 {
-					add(k.ID, "pending-ruling pins its behavior in observed; it takes no exit, words, code, compare, ignore_fields, expect_stdout or verify")
-				}
-				if strings.TrimSpace(k.Ruling) == "" || k.Observed == nil {
-					add(k.ID, "pending-ruling needs ruling and observed")
-					break
-				}
-				o := k.Observed
-				if (o.Exit == nil) == !o.Listens {
-					add(k.ID, "observed needs exactly one of exit and listens")
-				}
-				switch o.Writes {
-				case "none":
-				case "local":
-					if !k.Fresh {
-						add(k.ID, "observed writes: local needs fresh: true, or the part's served workspace drifts from its twin")
-					}
-				default:
-					add(k.ID, "observed writes must be none or local, not %q", o.Writes)
-				}
-				for _, re := range []string{o.Stdout, o.Stderr, o.StdoutAbsent} {
-					if _, err := regexp.Compile(re); err != nil {
-						add(k.ID, "regexp %q: %v", re, err)
-					}
-				}
-			default:
-				add(k.ID, "class %q: a case is works, refuses or pending-ruling", k.Class)
+			} else if k.Class == classServedOnly {
+				add(k.ID, "served-only is a class over BDP alone: put it under bdp")
 			}
 			disagrees := false
 			for _, id := range k.Ledger {
@@ -674,7 +668,24 @@ func testFrontDoorRulesFire(t *testing.T) {
 			k.Class, k.Exit, k.Words, k.LedgerDrift, k.Compare = classWorks, nil, "", "x", "yaml"
 			return nil
 		}, `compare "yaml" is not json, text, lines or exit`},
-		{"an unknown case class", func(f *frontDoorFile) []string { caseOf(f).Class = "maybe"; return nil }, `class "maybe": a case is works, refuses or pending-ruling`},
+		{"an unknown case class", func(f *frontDoorFile) []string { caseOf(f).Class = "maybe"; return nil }, `class "maybe": a case is works, refuses, pending-ruling or (under bdp) served-only`},
+		{"a bdp overlay that passes", func(f *frontDoorFile) []string {
+			caseOf(f).BDP = &frontDoorCase{Class: classServedOnly, Note: "n", ExpectStdout: "x"}
+			return nil
+		}, ""},
+		{"a bdp overlay that runs something", func(f *frontDoorFile) []string {
+			caseOf(f).BDP = &frontDoorCase{Class: classServedOnly, Note: "n", ExpectStdout: "x", Args: []string{"x"}}
+			return nil
+		}, "bdp replaces expectations only"},
+		{"a bdp overlay judged by its own class", func(f *frontDoorFile) []string {
+			caseOf(f).BDP = &frontDoorCase{Class: classServedOnly, Note: "n"}
+			return nil
+		}, "bdp: served-only needs a note and expect_stdout"},
+		{"served-only outside bdp", func(f *frontDoorFile) []string {
+			k := caseOf(f)
+			k.Class, k.Exit, k.Words, k.LedgerDrift, k.ExpectStdout = classServedOnly, nil, "", "x", "x"
+			return nil
+		}, "served-only is a class over BDP alone"},
 		{"a malformed native_fix", func(f *frontDoorFile) []string { caseOf(f).NativeFix = []string{"fix-1"}; return nil }, `native_fix "fix-1" is not a native-fix decision id`},
 		{"env without a value", func(f *frontDoorFile) []string { caseOf(f).Env = []string{"BD_X"}; return nil }, `env "BD_X" is not KEY=VALUE`},
 		{"a case id that is not kebab-case", func(f *frontDoorFile) []string { caseOf(f).ID = "Case_1"; return nil }, `case id "Case_1" is not kebab-case`},
@@ -716,4 +727,67 @@ func testFrontDoorRulesFire(t *testing.T) {
 	if _, err := parseConnectFrontDoor([]byte("commands:\n  - command: bd\n    clas: local-only\n")); err == nil {
 		t.Errorf("parseConnectFrontDoor accepts an unknown field")
 	}
+}
+
+// frontDoorClassProblems is what is wrong with k for its class.
+func frontDoorClassProblems(k frontDoorCase) []string {
+	var out []string
+	add := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
+	switch k.Class {
+	case classWorks:
+		switch k.Compare {
+		case "", "json", "text", "lines", "exit":
+		default:
+			add("compare %q is not json, text, lines or exit", k.Compare)
+		}
+		if k.Words != "" || k.Code != "" || k.Observed != nil || k.Ruling != "" || k.EmbeddedExit != nil || k.SkipEmbedded {
+			add("works takes no words, code, observed, ruling, embedded_exit or skip_embedded")
+		}
+	case classRefuses:
+		if k.Exit == nil || *k.Exit == 0 || k.Words == "" {
+			add("refuses needs a nonzero exit and words")
+		}
+		if k.Compare != "" || len(k.IgnoreFields) > 0 || k.ExpectStdout != "" || len(k.Verify) > 0 || k.Observed != nil || k.Ruling != "" {
+			add("refuses takes no compare, ignore_fields, expect_stdout, verify, observed or ruling")
+		}
+		if strings.Contains(k.Words, noShapeWords) && !slices.Contains(k.Ledger, noShapeRow) {
+			add("a raw SearchIssues refusal cites ledger row %s", noShapeRow)
+		}
+	case classPendingRuling:
+		if k.Exit != nil || k.Words != "" || k.Code != "" || k.Compare != "" || len(k.IgnoreFields) > 0 || k.ExpectStdout != "" || len(k.Verify) > 0 {
+			add("pending-ruling pins its behavior in observed; it takes no exit, words, code, compare, ignore_fields, expect_stdout or verify")
+		}
+		if strings.TrimSpace(k.Ruling) == "" || k.Observed == nil {
+			add("pending-ruling needs ruling and observed")
+			return out
+		}
+		o := k.Observed
+		if (o.Exit == nil) == !o.Listens {
+			add("observed needs exactly one of exit and listens")
+		}
+		switch o.Writes {
+		case "none":
+		case "local":
+			if !k.Fresh {
+				add("observed writes: local needs fresh: true, or the part's served workspace drifts from its twin")
+			}
+		default:
+			add("observed writes must be none or local, not %q", o.Writes)
+		}
+		for _, re := range []string{o.Stdout, o.Stderr, o.StdoutAbsent} {
+			if _, err := regexp.Compile(re); err != nil {
+				add("regexp %q: %v", re, err)
+			}
+		}
+	case classServedOnly:
+		if k.Words != "" || k.Code != "" || k.Observed != nil || k.Ruling != "" || k.Compare != "" || len(k.IgnoreFields) > 0 || len(k.Verify) > 0 {
+			add("served-only pins exit and expect_stdout; it takes no words, code, observed, ruling, compare, ignore_fields or verify")
+		}
+		if strings.TrimSpace(k.Note) == "" || k.ExpectStdout == "" {
+			add("served-only needs a note and expect_stdout")
+		}
+	default:
+		add("class %q: a case is works, refuses, pending-ruling or (under bdp) served-only", k.Class)
+	}
+	return out
 }

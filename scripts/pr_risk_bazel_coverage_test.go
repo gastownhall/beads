@@ -1087,7 +1087,7 @@ func TestBazelRetiredLanesCannotBeNarrowed(t *testing.T) {
 			"-test.v",
 			"-test.count=1",
 			"-test.timeout=14m",
-			"-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames)",
+			"-test.run=^(TestServedDeleter|TestServedLifecycle|TestServedMetadataCAS|TestServedClaimer|TestServedReleaser|TestServedReadyClaimer|TestServedBatchCloser|TestServedTierServesFromTheSourceItNames|TestServedBlockedColumnIsTheStoredFlagUnderThePolicy)",
 		},
 	}
 	err = walkBazelFiles(root, true, func(path string, d os.DirEntry) error {

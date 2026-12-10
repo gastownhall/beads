@@ -590,6 +590,29 @@ func TestHealthzStaysUpWhileTheDatabaseIsDown(t *testing.T) {
 	}
 }
 
+// TestProxyEndpointUnavailableIsRetryableNotReady: a read whose workspace
+// proxy lookup failed (gastownhall/beads#7295) answers 503 db_unavailable
+// with Retry-After, so a readiness probe retries rather than seeing a server
+// error, and liveness stays green.
+func TestProxyEndpointUnavailableIsRetryableNotReady(t *testing.T) {
+	gone := &fakeProvider{err: proxyLookupFailed(errors.New("timeout waiting for proxy to become ready on its OS-assigned port"))}
+	ts := newTestServer(t, Config{Provider: gone})
+
+	resp := ts.get(t, "/v0/beads/ready?limit=1")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("ready status = %d, want 503", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Retry-After"); got != strconv.Itoa(retryAfterContention) {
+		t.Errorf("Retry-After = %q, want %d", got, retryAfterContention)
+	}
+	if got := decodeBody(t, resp)["code"]; got != string(CodeDBUnavailable) {
+		t.Errorf("code = %v, want %s", got, CodeDBUnavailable)
+	}
+	if resp := ts.get(t, "/healthz"); resp.StatusCode != http.StatusOK {
+		t.Errorf("/healthz status = %d, want 200", resp.StatusCode)
+	}
+}
+
 func TestNoQueryParametersAccepted(t *testing.T) {
 	ts := newTestServer(t, Config{})
 
@@ -863,10 +886,11 @@ func TestCapabilitiesAdvertiseEveryImplementedOperation(t *testing.T) {
 	want = append(want, "project.enforce", "issues.batchApplyLarge", "issues.list.sort", "issues.count.scope",
 		"issues.sweep.wispsPlane", "issues.sweep.liveDependents", "issues.sweep.limit", "issues.sweep.retainIds", "issues.sweep.retainedTypes",
 		"issues.batchApply.depAddLineage", "issues.update.allowTemplate", "issues.create.defaultPriority",
-		"issues.close.autoCloseMolecule", "issues.list.search",
+		"issues.close.autoCloseMolecule", "issues.batchClose.claimNext", "issues.list.search",
 		"issues.list.noAssignee", "issues.list.title", "issues.list.ids", "issues.update.persistence", "dependencies.blocking.isBlocked", "issues.update.claim",
 		"issues.create.gates", "issues.update.gates", "issues.list.filters", "issues.arrivalSeq",
-		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes")
+		"issues.delete.containmentCascade", "issues.update.forceClaimBlocked", "issues.update.labelPrefixes",
+		"issues.update.closedBySession", "dependencies.blocking.isBlockedColumn")
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("capabilities = %v, want %v", got, want)

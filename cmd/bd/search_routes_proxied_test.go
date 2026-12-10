@@ -46,7 +46,7 @@ func TestProxiedServerSearchRoutesAgree(t *testing.T) {
 
 	sp := startServe(t, bd, p.dir, bdProxiedEnv(p.dir))
 	remoteDir := t.TempDir()
-	connect := exec.Command(bd, "connect", "http://"+sp.addr, "--json")
+	connect := exec.Command(bd, append(connectArgsFor(t, sp.addr), "--json")...)
 	connect.Dir = remoteDir
 	connect.Env = bdEnv(remoteDir)
 	if out, err := connect.CombinedOutput(); err != nil {
