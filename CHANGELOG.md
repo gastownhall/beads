@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-11-24
+## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the
 same code as [1.4.0-rc.4]; the only change since that candidate is the version
@@ -42,18 +42,23 @@ latest release. A server-mode `bd doctor` of 1.3.x or older, or of
 terminal and GitHub's release API answers: read these notes before you run
 the upgrade command it prints.
 
-**If you run Gas City, keep bd on 1.3.x until your gc release supports bd
-1.4.0**, then follow that release's upgrade notes. gc v1.5.1 and earlier do
-not support it: v1.5.1 pins bd 1.3.2, links the beads 1.3.2 Go module and has
-no upper bound on the bd version it runs. With bd 1.4.0 on `PATH`, such a gc
-cannot use an existing city or rig, because bd refuses their stores until
-they are migrated and gc v1.5.1 never consents to the migration; and a
-migrated store, like the store of a city or rig created with bd 1.4.0, is at
-schema v74, which bd 1.3.x and gc's linked 1.3.2 library cannot open. Until
-your gc supports 1.4.0, do not migrate a city's or rig's stores, do not
-create a city or rig with bd 1.4.0 on `PATH`, and do not set
-`BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE` where gc runs. Builds of
-gc's `main` from between
+**If you run Gas City, upgrade gc to 1.5.2 before bd moves to 1.4.0**, then
+follow the upgrade guide in the
+[Gas City 1.5.2 release notes](https://github.com/gastownhall/gascity/releases/tag/v1.5.2).
+gc 1.5.2 supports bd 1.3.x and 1.4.x and refuses a bd outside that range.
+With bd 1.4.0 installed it refuses to start a city whose stores still need
+the migration, prints the command for each store (the city and every rig),
+and never runs the migration itself. gc v1.5.1 and earlier do not support bd
+1.4.0: v1.5.1 pins bd 1.3.2, links the beads 1.3.2 Go module and has no upper
+bound on the bd version it runs. With bd 1.4.0 on `PATH`, such a gc cannot
+use an existing city or rig, because bd refuses their stores until they are
+migrated and gc v1.5.1 never consents to the migration; and a migrated store,
+like the store of a city or rig created with bd 1.4.0, is at schema v74,
+which gc's linked 1.3.2 library cannot open. Until you run gc 1.5.2, do not
+migrate a city's or rig's stores, do not create a city or rig with bd 1.4.0
+on `PATH`, and do not set `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE`
+where gc runs. Builds of gc's `main` and `edge` do not support bd 1.4.0 yet:
+use the 1.5.2 release. Builds of gc's `main` from between
 [gastownhall/gascity#7265](https://github.com/gastownhall/gascity/pull/7265)
 (2026-10-07) and
 [gastownhall/gascity#9273](https://github.com/gastownhall/gascity/pull/9273)
@@ -65,21 +70,24 @@ before bd 1.4.0 reaches that machine. Pulls that gc makes itself
 (`gc dolt pull`) still write the remote URL, with any credentials in it, into
 merge commits ([#8434](https://github.com/gastownhall/beads/issues/8434)).
 
-Under Homebrew, the `gascity` formula depends on `beads` with no version, and
-homebrew-core updates `beads` within hours of a stable beads tag.
-From then on, `brew upgrade`, or installing or upgrading `dolt` or
-`icu4c@79`, can move bd to 1.4.0 under gc: run `brew pin beads` before any
-of them, and unpin it only when you move to a gc release that supports bd
-1.4.0, upgrading both together. A pinned `beads` that homebrew-core has moved
-past stops `brew install gascity` and `brew upgrade gascity` until you run
-`brew unpin beads`, and on a machine without `beads`, `brew install gascity`
-installs the current `beads` with it.
+Under Homebrew, the `gascity` formula (1.5.2 in homebrew-core and in the
+`gastownhall/gascity` tap) depends on `beads` with no version, so Homebrew
+does not keep gc and bd in step. `brew upgrade`, `brew upgrade gascity`,
+`brew upgrade beads`, or installing or upgrading `dolt` or `icu4c@79`, can
+move bd to 1.4.0 and gc to 1.5.2 together: stop your cities and back up
+every store before any of them, then continue with Gas City's upgrade guide
+at `gc start`. To stay on bd 1.3.x for now, move to gascity 1.5.2 and run
+`brew pin beads` before your next `brew upgrade`. A pinned `beads` that
+homebrew-core has moved past stops `brew install gascity` and
+`brew upgrade gascity` until you run `brew unpin beads`, and on a machine
+without `beads`, `brew install gascity` installs the current `beads` with
+it.
 
 If bd 1.4.0 reaches a machine whose gc does not support it anyway, stop the
 city (`gc stop`) before one of its agents runs the `bd migrate schema`, or
 sets the consent variable, that bd's refusals name, and migrate nothing: a
-command that bd refuses writes nothing to the store. Then upgrade gc to a
-release that supports bd 1.4.0, or go back to bd 1.3.4: run `bd dolt stop`
+command that bd refuses writes nothing to the store. Then upgrade gc to
+1.5.2 and follow its upgrade guide, or go back to bd 1.3.4: run `bd dolt stop`
 with 1.4.0 in each proxied-server city or rig it opened (see the
 [1.4.0-rc.1] **Upgrade notes**), then make bd 1.3.4 the `bd` that gc runs
 again (`npm install -g @beads/bd@1.3.4`, or the v1.3.4 release archive
@@ -91,8 +99,9 @@ and Homebrew build with the installing Go. Outside embedded mode bd needs Dolt
 2.6.0 or newer at runtime. See the [1.4.0-rc.2] **Upgrade notes** and the
 [1.4.0-rc.1] **Packagers and maintainers** notes. If you package a tool that
 runs bd and its package depends on `beads` without a version, as AUR's
-`gascity-bin` does, hold that dependency below 1.4.0 (for pacman,
-`beads<1.4`) until the tool's release supports bd 1.4.0.
+`gascity-bin` does, move it to a release that supports bd 1.4.0 (for Gas
+City, 1.5.2) before beads 1.4.0 reaches your users, or hold that dependency
+below 1.4.0 (for pacman, `beads<1.4`) until then.
 
 ### Upgrade notes
 
@@ -122,10 +131,11 @@ detail, as the [1.4.0-rc.4] **Corrections to earlier notes** amend them.
   ([#3884](https://github.com/gastownhall/beads/issues/3884)), but take one on
   every clone of a remote-backed store as well: a clone that already has
   1.4.0 re-imports it when it adopts the migrated remote. The migration is
-  one-way: bd 1.3.x and older refuse a migrated database, so they cannot
-  restore over it either. To go back, put the backup in place of the migrated
-  database before you reinstall the old bd: put the `.beads/` copy back while
-  nothing uses it; in embedded mode or on bd's own server, run
+  one-way. Never use bd 1.3.x or older on a migrated database, and do not
+  count on it refusing one: in a proxied-server workspace bd 1.3.4 still
+  reads and writes a migrated store. To go back, put the backup in place of
+  the migrated database before you reinstall the old bd: put the `.beads/`
+  copy back while nothing uses it; in embedded mode or on bd's own server, run
   `bd backup restore --force <path>` with 1.4.0 on a `bd backup sync`
   destination; restore a shared or external server's databases on the server.
 - **Unset standing consent first.** `BD_ALLOW_MIGRATE=1`, and
@@ -361,6 +371,12 @@ Most likely to matter:
   port accepts only bd, and no dialer for it is exported in 1.4.0.
 
 Found during the candidates:
+- **bd's own messages overstate the lockout of older bd.** The migration
+  refusal ("older bd releases cannot read it") and `bd migrate schema --help`
+  ("bd releases built for an older schema refuse the migrated database") are
+  not true in a proxied-server workspace, where bd 1.3.4 still reads and
+  writes a migrated store (Gas City's 1.5.2 bridge gate observed it). Never
+  use an older bd on a migrated store.
 - **With the console trace exporter on, spans still carry paths and typed
   input** ([#8509](https://github.com/gastownhall/beads/issues/8509)). With
   telemetry on and `OTEL_TRACES_EXPORTER=console` (or the legacy
@@ -462,10 +478,23 @@ had the same result, job for job.
 gc's adaptations, first made for rc.3 on #9259, accept documented 1.4.0
 changes, such as the one-way migration, `bd ready` no longer trusting a stale
 `is_blocked` flag and a proxy data port that accepts only bd, and some of them
-change gc's own code, not only its tests. When the gate ran they were not on
-gc's `main`, and it tested no released gc: a gc release supports bd 1.4.0 only
-once it carries them, or equivalents (see **Release channels** if you run Gas
-City).
+change gc's own code, not only its tests. They are still not on gc's `main`,
+so gc `main` and `edge` builds do not support bd 1.4.0 yet.
+
+The released Gas City that supports bd 1.4.0 is 1.5.2, a bridge release that
+still links the beads 1.3.2 library and runs bd 1.4.0 through the bd CLI. Its
+bridge gate
+([run 48490747575](https://github.com/gastownhall/gascity/actions/runs/48490747575),
+on the commit that v1.5.2 tags, apart from its CHANGELOG) ran gc 1.5.2 with
+bd 1.4.0-rc.4 and Dolt 2.6.0 on fresh proxied, direct and split-storage
+cities and an adopted embedded workspace, and drilled the upgrade of a
+proxied city and rig from gc 1.5.1, bd 1.3.4 and Dolt 2.2.0: gc's refusal and
+per-store guidance, the backup, `bd migrate schema` on every store, reads,
+writes and mail afterwards, gc's refusal of the migrated stores under bd
+1.3.4, and the way back to bd 1.3.4 by restoring the backup. Every required
+check passed; its one advisory cell, an upgrade of a city on gc's legacy
+managed Dolt server, failed while setting up the old city and did not reach
+bd 1.4.0.
 
 On rc.4's code, the Nightly workflow
 ([run 44837548869](https://github.com/gastownhall/beads/actions/runs/44837548869))
