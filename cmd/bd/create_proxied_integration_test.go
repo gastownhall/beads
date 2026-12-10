@@ -438,6 +438,14 @@ A new feature
 		db := openProxiedDB(t, p)
 		assertProxiedDepExists(t, db, child.ID, "zz-real")
 	})
+
+	t.Run("deps_external_ref_passes", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "ex")
+		child := bdProxiedCreate(t, bd, p.dir, "Child work", "--deps", "related:external:proj:cap")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExists(t, db, child.ID, "external:proj:cap")
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split

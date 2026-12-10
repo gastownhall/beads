@@ -672,6 +672,19 @@ func TestCreateProxiedSingleResolvesDepTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("deps_external_ref_passes_through_unchanged", func(t *testing.T) {
+		p, _ := withCreateDepsRoleProvider(t, known)
+		var err error
+		stderr := captureStderrDuring(t, func() { err = runCreateProxiedSingleDeps(t, "related:external:proj:cap") })
+		if err != nil {
+			t.Fatalf("bd create --deps related:external:proj:cap failed: %v\n%s", err, stderr)
+		}
+		deps := p.lifecycle.requests[0].Dependencies
+		if len(deps) != 1 || deps[0].TargetID != "external:proj:cap" {
+			t.Errorf("request dependencies = %+v, want the external ref unchanged", deps)
+		}
+	})
+
 	t.Run("deps_flag_absent_opens_no_unit_of_work", func(t *testing.T) {
 		p, _ := withCreateDepsRoleProvider(t, known)
 		var err error
