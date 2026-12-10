@@ -913,4 +913,69 @@ func TestLoadGraphSubgraphStopsAtMaxRows(t *testing.T) {
 		_, err := loadGraphSubgraph(context.Background(), fake, "s-0", 3, "BEADS_MAX_ROWS")
 		requireGraphCapError(t, err, 4, 3, "BEADS_MAX_ROWS")
 	})
+
+	t.Run("ExactCapAccepted", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.chain("b", 20)
+
+		subgraph, err := loadGraphSubgraph(context.Background(), fake, "b-0", 20, "--max-rows")
+		if err != nil {
+			t.Fatalf("component of exactly cap nodes rejected: %v", err)
+		}
+		if len(subgraph.Issues) != 20 {
+			t.Fatalf("Issues = %d, want 20", len(subgraph.Issues))
+		}
+		if len(subgraph.Dependencies) != 19 {
+			t.Fatalf("Dependencies = %d, want 19 (one per chain edge)", len(subgraph.Dependencies))
+		}
+		if fake.getDependencyRecordsCalls != 20 {
+			t.Fatalf("GetDependencyRecords calls = %d, want 20 (one per accepted node)", fake.getDependencyRecordsCalls)
+		}
+	})
+
+	t.Run("CapDisabledMatchesCappedResult", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.chain("u", 20)
+
+		capped, err := loadGraphSubgraph(context.Background(), fake, "u-0", 20, "--max-rows")
+		if err != nil {
+			t.Fatalf("cap equal to component size: %v", err)
+		}
+		uncapped, err := loadGraphSubgraph(context.Background(), fake, "u-0", 0, "")
+		if err != nil {
+			t.Fatalf("cap disabled: %v", err)
+		}
+		if got, want := graphCapIssueIDs(capped), graphCapIssueIDs(uncapped); !slicesEqual(got, want) {
+			t.Fatalf("capped Issues = %v, want uncapped %v", got, want)
+		}
+		if got, want := graphCapDepPairs(capped), graphCapDepPairs(uncapped); !slicesEqual(got, want) {
+			t.Fatalf("capped Dependencies = %v, want uncapped %v", got, want)
+		}
+	})
+
+	t.Run("OffByOneCapRejects", func(t *testing.T) {
+		fake := newCountingGraphStore()
+		fake.chain("o", 20)
+
+		_, err := loadGraphSubgraph(context.Background(), fake, "o-0", 19, "--max-rows")
+		requireGraphCapError(t, err, 20, 19, "--max-rows")
+	})
+}
+
+// graphCapIssueIDs renders a subgraph's issue IDs in walk order.
+func graphCapIssueIDs(subgraph *TemplateSubgraph) []string {
+	out := make([]string, len(subgraph.Issues))
+	for i, issue := range subgraph.Issues {
+		out[i] = issue.ID
+	}
+	return out
+}
+
+// graphCapDepPairs renders a subgraph's dependencies as issueID->dependsOnID.
+func graphCapDepPairs(subgraph *TemplateSubgraph) []string {
+	out := make([]string, len(subgraph.Dependencies))
+	for i, dep := range subgraph.Dependencies {
+		out[i] = dep.IssueID + "->" + dep.DependsOnID
+	}
+	return out
 }
