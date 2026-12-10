@@ -512,6 +512,12 @@ func (u *dependencyUseCase) IsBlockedBatch(ctx context.Context, ids []string) (m
 	return blocked, nil
 }
 
+// Unwrap exposes the use case beneath the policy to
+// uow.StoredColumnDependencyUseCase, so a caller that asks for the stored is_blocked
+// column (BlockingRequest.IsBlockedColumn) reads IsBlockedBatch without the
+// external term above.
+func (u *dependencyUseCase) Unwrap() domain.DependencyUseCase { return u.DependencyUseCase }
+
 func (u *dependencyUseCase) GetDependencyTree(ctx context.Context, rootID string, opts domain.DepTreeOpts) ([]*types.TreeNode, error) {
 	tree, err := u.DependencyUseCase.GetDependencyTree(ctx, rootID, opts)
 	if err != nil || opts.Direction == domain.DepDirectionIn || len(tree) == 0 {
