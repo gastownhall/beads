@@ -321,13 +321,28 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 			t.Errorf("after the refused close %s is %s, want in_progress", id, status)
 		}
 		// The --json failure reason is the same served refusal, holder named.
+		// It is failed[].error in the report on stderr's last line. Read that
+		// member: the plain refusal printed above the report names the holder
+		// in every mode, and json.Marshal escapes the quotes in the member, so
+		// a quoted substring match over stderr passes whatever the member says.
 		stdout, stderr, err = bob.run(t, bd, "close", id, "--reason", "not mine", "--json")
 		if err == nil {
 			t.Fatalf("a non-holder's --json close succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 		}
-		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
-			t.Errorf("the --json failure reason does not name the holder %q:\n%s", aliceSubject, stderr)
+		var report struct {
+			Failed []struct {
+				ID    string `json:"id"`
+				Error string `json:"error"`
+			} `json:"failed"`
 		}
+		if jsonErr := json.Unmarshal([]byte(lastJSONObjectLine(stderr)), &report); jsonErr != nil || len(report.Failed) != 1 || report.Failed[0].ID != id {
+			t.Fatalf("the --json failure report = %+v (%v), want exactly one failure, for %s\nstderr:\n%s", report, jsonErr, id, stderr)
+		}
+		if reason := report.Failed[0].Error; !strings.Contains(reason, `assignee is "`+aliceSubject+`"`) || strings.Contains(reason, "actor is") {
+			t.Errorf("the --json failure reason = %q, want the served refusal naming the holder %q and no actor", reason, aliceSubject)
+		}
+		// "actor is" has no character json.Marshal escapes, so this covers the
+		// plain refusal line as well as the report.
 		if strings.Contains(stderr, "actor is") {
 			t.Errorf("the --json failure reason names an actor the server did not compare:\n%s", stderr)
 		}
