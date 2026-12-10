@@ -1622,6 +1622,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A claim's holder can close and hand off their own bead on a `bd connect`
+  workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
+  the caller's verified subject, so a claim's assignee is that subject
+  (`sp_...`), while bd's own actor is `BEADS_ACTOR`, git's user, `$USER` or
+  `unknown`. `bd close`, `bd update --assignee` and `bd assign` compared the
+  two before asking the server and refused the holder, e.g. `cannot close X:
+  assignee is "sp_...", actor is "unknown"`. On a remote backend `bd update
+  --assignee` and `bd assign` now leave the reassign fence to the server and
+  print its refusal naming the holder. `bd close` leaves the assignee check to
+  a server that enforces it inside the close (one advertising
+  `issues.close.autoCloseMolecule`); against an older `bd serve` (1.3.x and
+  earlier) the local check stays. A served close refusal names the holder and
+  no longer names the local actor, which is not the actor the server
+  compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

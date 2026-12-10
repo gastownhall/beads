@@ -314,6 +314,9 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		if !strings.Contains(stderr, `assignee is "`+aliceSubject+`"`) {
 			t.Errorf("the refusal does not name the holder %q:\n%s", aliceSubject, stderr)
 		}
+		if strings.Contains(stderr, "actor is") {
+			t.Errorf("the served refusal names an actor the server did not compare:\n%s", stderr)
+		}
 		if status, _ := alice.row(t, bd, id); status != "in_progress" {
 			t.Errorf("after the refused close %s is %s, want in_progress", id, status)
 		}
