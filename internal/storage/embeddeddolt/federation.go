@@ -384,7 +384,7 @@ func (s *EmbeddedDoltStore) Sync(ctx context.Context, peer string, strategy stri
 
 	// Step 3: Merge peer's branch
 	remoteBranch := fmt.Sprintf("%s/%s", peer, s.branch)
-	conflicts, err := s.Merge(ctx, remoteBranch)
+	conflicts, err := s.mergeFetchedPeer(ctx, remoteBranch)
 	if err != nil {
 		result.Error = fmt.Errorf("merge failed: %w", err)
 		return result, result.Error
@@ -445,6 +445,22 @@ func (s *EmbeddedDoltStore) Sync(ctx context.Context, peer string, strategy stri
 
 	result.EndTime = time.Now()
 	return result, nil
+}
+
+// mergeFetchedPeer is Sync's merge of the fetched remoteBranch
+// (<peer>/<branch>), behind the GH#8733 check every pull route runs: a peer
+// whose history is unrelated to this clone's (a squashed remote seen from a
+// stale clone, or the reverse) is refused before anything merges, with
+// *versioncontrolops.UnrelatedHistoryError. The check reads HEAD on a
+// connection of its own, opened on the store's branch, the branch Merge
+// merges into.
+func (s *EmbeddedDoltStore) mergeFetchedPeer(ctx context.Context, remoteBranch string) ([]storage.Conflict, error) {
+	if err := s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+		return versioncontrolops.CheckIncoming(ctx, db, remoteBranch)
+	}); err != nil {
+		return nil, err
+	}
+	return s.Merge(ctx, remoteBranch)
 }
 
 // SyncStatus returns the synchronization status with a peer.

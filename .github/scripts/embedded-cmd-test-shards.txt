@@ -37,10 +37,13 @@
 100 6 TestEmbeddedListFilteringBasicAndLabels
 
 100 7 TestEmbeddedDepConcurrent
+100 7 TestEmbeddedUnrelatedHistoryPushWithAnUnreachableRemoteRefused
 
 100 8 TestEmbeddedMaxRowsListLimitInteraction
+100 8 TestEmbeddedUnrelatedHistoryPushAfterTheSquashIsPublishedAgainRefused
 
 100 9 TestEmbeddedChildrenConcurrent
+100 9 TestEmbeddedUnrelatedHistoryFederationSyncRefused
 
 100 10 TestEmbeddedCreateScalarAndRelationships
 100 10 TestEmbeddedDoctorExportCheckLeavesTheWorkspaceUntouched
@@ -117,6 +120,7 @@
 
 100 24 TestEmbeddedEventsTailFollowReportsTruncationOnTheStream
 100 24 TestEmbeddedUndeferConcurrent
+100 24 TestEmbeddedUnrelatedHistoryFederationSyncPushRefused
 100 24 TestEmbeddedWispGCProtectsActiveWisps
 
 100 25 TestEmbeddedDoltRemoteAdd_LocalOnly_FiresBeforeGuard
@@ -177,12 +181,14 @@
 100 35 TestEmbeddedAutoPruneRespectsBdConfigSet
 100 35 TestEmbeddedEventsReadNoticesADisabledJournal
 100 35 TestEmbeddedGateCreateBeadRename
+100 35 TestEmbeddedUnrelatedHistoryRecoveryFromANamedRemote
 100 35 TestEmbeddedVersionedHistoryEnvIsProcessWideAndOnlyTurnsRecordingOn
 
 100 36 TestEmbeddedAutoPruneLeavesAnUnboundedJournalAlone
 100 36 TestEmbeddedDoltRemoteResetData_UnknownRemote
 100 36 TestEmbeddedGateConcurrent
 100 36 TestEmbeddedUnclaimIfAssigneeCLIDifferentSpelling
+100 36 TestEmbeddedUnrelatedHistoryPushThroughUnfetchedRemoteRefused
 
 100 37 TestEmbeddedAutoPruneBoundsTheJournalAfterAMutatingCommand
 100 37 TestEmbeddedDoltRemoteResetData_CloudRemoteRefused
@@ -320,6 +326,7 @@
 100 61 TestEmbeddedBootstrapCloneFailureScrubsCredentials
 100 61 TestEmbeddedContributorRoutedWritesCommitInPlanning
 100 61 TestEmbeddedEventsPruneHonorsRetainRowsFloorFromConfig
+100 61 TestEmbeddedUnrelatedHistoryRecoveryBothSidesEdited
 100 61 TestEmbeddedUpdateRoutedStoreCommitsTargetHead
 100 61 TestEmbeddedVersionedHistoryConfigSetWritesTheStoreRow
 

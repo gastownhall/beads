@@ -56,6 +56,7 @@ go_test(
         "remotes_gittrace_test.go",
         "remotes_redact_test.go",
         "remotes_test.go",
+        "unrelated_history_test.go",
     ],
     embed = [":versioncontrolops"],
     deps = [

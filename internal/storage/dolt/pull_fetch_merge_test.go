@@ -34,6 +34,28 @@ func TestSQLFetchCallPassesUserFlag(t *testing.T) {
 	}
 }
 
+// TestSQLPushCallForms pins the four CALL DOLT_PUSH forms of the server-mode
+// SQL push (sqlPushToRemote): --force for a force push, --user exactly when
+// the store authenticates to its own remote that way.
+func TestSQLPushCallForms(t *testing.T) {
+	for _, tc := range []struct {
+		force     bool
+		user      string
+		wantQuery string
+		wantArgs  []any
+	}{
+		{force: true, user: "u", wantQuery: "CALL DOLT_PUSH('--force', '--user', ?, ?, ?)", wantArgs: []any{"u", "origin", "main"}},
+		{force: true, wantQuery: "CALL DOLT_PUSH('--force', ?, ?)", wantArgs: []any{"origin", "main"}},
+		{user: "u", wantQuery: "CALL DOLT_PUSH('--user', ?, ?, ?)", wantArgs: []any{"u", "origin", "main"}},
+		{wantQuery: "CALL DOLT_PUSH(?, ?)", wantArgs: []any{"origin", "main"}},
+	} {
+		query, args := sqlPushCall(tc.force, tc.user, "origin", "main")
+		if query != tc.wantQuery || !reflect.DeepEqual(args, tc.wantArgs) {
+			t.Errorf("sqlPushCall(%v, %q) = (%q, %v), want (%q, %v)", tc.force, tc.user, query, args, tc.wantQuery, tc.wantArgs)
+		}
+	}
+}
+
 // TestFetchAndMergeTrackingRefInTx pins the statements the SQL pull issues in
 // its transaction: it fetches (with --user when the route has one) and then
 // merges the tracking ref with CALL DOLT_MERGE, never CALL DOLT_PULL, whose

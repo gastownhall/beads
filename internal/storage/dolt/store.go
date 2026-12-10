@@ -5466,7 +5466,12 @@ func cliTransferError(op, remote string, transferCtx context.Context, out []byte
 // `dolt fetch` forwards to DOLT_FETCH, which advances the server's tracking
 // ref, and the network transfer still runs under the CLI timeout.
 func (s *DoltStore) doltCLIFetchBranch(ctx context.Context, op, remote string, creds *remoteCredentials) error {
-	cmd, transferCtx, cancel, err := s.prepareDoltCLITransfer(ctx, remote, creds, "fetch", remote, s.branch)
+	return s.doltCLIFetchRef(ctx, op, remote, s.branch, creds)
+}
+
+// doltCLIFetchRef is doltCLIFetchBranch for the remote's branch named branch.
+func (s *DoltStore) doltCLIFetchRef(ctx context.Context, op, remote, branch string, creds *remoteCredentials) error {
+	cmd, transferCtx, cancel, err := s.prepareDoltCLITransfer(ctx, remote, creds, "fetch", remote, branch)
 	if err != nil {
 		return err
 	}
@@ -5616,6 +5621,14 @@ func logRouteDecision(op, remote string, cli bool) {
 
 // pushToRemote is the internal implementation for all push operations.
 // It routes through CLI or SQL based on the remote's protocol and credentials.
+//
+// A non-force push first runs the GH#8733 outgoing check: it must never
+// publish a merge of two unrelated histories (a stale clone that merged a
+// squashed remote's new root into its old chain). The check fetches the
+// remote's branch over the route the push takes, so it compares against
+// what the push would publish now, not against what this clone last
+// fetched or pushed. Force pushes are how a squash is published and stay
+// unchecked.
 func (s *DoltStore) pushToRemote(ctx context.Context, remote string, force bool) (retErr error) {
 	spanName := "dolt.push"
 	if force {
@@ -5629,15 +5642,6 @@ func (s *DoltStore) pushToRemote(ctx context.Context, remote string, force bool)
 		)...),
 	)
 	defer func() { endSpan(span, retErr) }()
-	// GH#8733: a non-force push must never publish a merge of two unrelated
-	// histories (a stale clone that merged a squashed remote's new root into
-	// its old chain). Checked once for every route below; force pushes are how
-	// a squash is published and stay unguarded.
-	if !force {
-		if err := versioncontrolops.CheckOutgoing(ctx, s.db, s.branch, remote+"/"+s.branch); err != nil {
-			return err
-		}
-	}
 	creds := s.credentialsForRemote(remote)
 	// sent is what the route passes with --user, for the server-environment
 	// note on a failed transfer: the CLI routes pass creds' user, the SQL
@@ -5646,76 +5650,114 @@ func (s *DoltStore) pushToRemote(ctx context.Context, remote string, force bool)
 	// env is bd's environment before withRemoteOperationEnv sets anything.
 	env := os.Environ()
 	defer func() { retErr = s.withServerEnvNote(ctx, "DOLT_PUSH", remote, sent, env, retErr) }()
-	// Git-protocol remotes: use CLI to avoid MySQL connection timeout during transfer.
-	// Must check before remoteUser — Hosted Dolt SSH remotes have remoteUser set
-	// but still need CLI to avoid SQL connection timeout.
-	// Credentials are passed directly to the subprocess via cmd.Env, avoiding
-	// process-wide env var races with concurrent goroutines.
-	if useCLI, err := s.prepareCLIRouteForGitProtocol(ctx, remote); err != nil {
+	useCLI, err := s.pushUsesCLI(ctx, remote, creds)
+	if err != nil {
 		return err
-	} else if useCLI {
-		logRouteDecision("push", remote, true)
+	}
+	logRouteDecision("push", remote, useCLI)
+	if !force {
+		if err := versioncontrolops.CheckOutgoing(ctx, s.db, s.branch, remote+"/"+s.branch, func() error {
+			return s.fetchOnPushRoute(ctx, remote, useCLI, creds)
+		}); err != nil {
+			return err
+		}
+	}
+	if useCLI {
 		sent = creds
 		return s.doltCLIPush(ctx, remote, force, creds)
 	}
-	// Credential CLI routing: when credentials are set and server is external,
-	// route through CLI subprocess, which passes the user with --user and the
-	// password via cmd.Env (applyToCmd). In server mode the CLI hands the
-	// transfer to the server serving its directory, which reads
-	// DOLT_REMOTE_PASSWORD from its own environment (serverEnvNote).
-	if useCLI, err := s.prepareCLIRouteForCredentials(ctx, remote, creds); err != nil {
-		return err
-	} else if useCLI {
-		logRouteDecision("push", remote, true)
-		sent = creds
-		return s.doltCLIPush(ctx, remote, force, creds)
-	}
-	// Cloud auth CLI routing: when cloud storage env vars (AZURE_*, AWS_*,
-	// etc.) are set and we're in server mode, route through CLI. This does not
-	// give the server those vars: the CLI hands the transfer to the server
-	// serving its directory, which reads its own environment (GH#6,
-	// serverEnvNote).
-	if useCLI, err := s.prepareCLIRouteForCloudAuth(ctx, remote); err != nil {
-		return err
-	} else if useCLI {
-		logRouteDecision("push", remote, true)
-		sent = creds
-		return s.doltCLIPush(ctx, remote, force, creds)
-	}
-	if useCLI, err := s.shouldUseCLIForLocalRemoteWithError(ctx, remote); err != nil {
-		return err
-	} else if useCLI {
-		logRouteDecision("push", remote, true)
-		sent = creds
-		return s.doltCLIPush(ctx, remote, force, creds)
-	}
-	logRouteDecision("push", remote, false)
 	if s.remoteUser != "" && remote == s.remote {
 		sent = creds
-		return withRemoteOperationEnv(creds, s.isS3Remote(ctx, remote), func() error {
-			if force {
-				if err := s.execWithLongTimeoutNoTx(ctx, "CALL DOLT_PUSH('--force', '--user', ?, ?, ?)", s.remoteUser, remote, s.branch); err != nil {
-					return fmt.Errorf("failed to force push to %s/%s: %w", remote, s.branch, err)
-				}
-			} else {
-				if err := s.execWithLongTimeoutNoTx(ctx, "CALL DOLT_PUSH('--user', ?, ?, ?)", s.remoteUser, remote, s.branch); err != nil {
-					return fmt.Errorf("failed to push to %s/%s: %w", remote, s.branch, err)
-				}
-			}
-			return nil
-		})
 	}
-	return withRemoteOperationEnv(nil, s.isS3Remote(ctx, remote), func() error {
-		if force {
-			if err := s.execWithLongTimeoutNoTx(ctx, "CALL DOLT_PUSH('--force', ?, ?)", remote, s.branch); err != nil {
-				return fmt.Errorf("failed to force push to %s/%s: %w", remote, s.branch, err)
+	return s.sqlPushToRemote(ctx, remote, force, creds)
+}
+
+// sqlPushToRemote is pushToRemote's SQL route: CALL DOLT_PUSH on a
+// long-timeout connection, as --user with the remote's credentials exactly
+// when the store authenticates to its own remote that way. pushToRemote
+// gives a failed transfer the server-environment note (withServerEnvNote).
+func (s *DoltStore) sqlPushToRemote(ctx context.Context, remote string, force bool, creds *remoteCredentials) error {
+	user, opCreds := "", (*remoteCredentials)(nil)
+	if s.remoteUser != "" && remote == s.remote {
+		user, opCreds = s.remoteUser, creds
+	}
+	return withRemoteOperationEnv(opCreds, s.isS3Remote(ctx, remote), func() error {
+		query, args := sqlPushCall(force, user, remote, s.branch)
+		if err := s.execWithLongTimeoutNoTx(ctx, query, args...); err != nil {
+			verb := "push"
+			if force {
+				verb = "force push"
 			}
-		} else {
-			if err := s.execWithLongTimeoutNoTx(ctx, "CALL DOLT_PUSH(?, ?)", remote, s.branch); err != nil {
-				return fmt.Errorf("failed to push to %s/%s: %w", remote, s.branch, err)
-			}
+			return fmt.Errorf("failed to %s to %s/%s: %w", verb, remote, s.branch, err)
 		}
 		return nil
+	})
+}
+
+// sqlPushCall builds the CALL DOLT_PUSH a server-mode SQL push runs: forced
+// or not, and as --user when user is set (sqlFetchCall's counterpart).
+func sqlPushCall(force bool, user, remote, branch string) (string, []any) {
+	switch {
+	case force && user != "":
+		return "CALL DOLT_PUSH('--force', '--user', ?, ?, ?)", []any{user, remote, branch}
+	case force:
+		return "CALL DOLT_PUSH('--force', ?, ?)", []any{remote, branch}
+	case user != "":
+		return "CALL DOLT_PUSH('--user', ?, ?, ?)", []any{user, remote, branch}
+	}
+	return "CALL DOLT_PUSH(?, ?)", []any{remote, branch}
+}
+
+// pushUsesCLI reports whether a push to remote goes through the dolt CLI,
+// preparing that route when it does. The checks run in this order:
+//   - git-protocol remotes, to avoid the MySQL connection timeout during the
+//     transfer; before the credential check, because Hosted Dolt SSH remotes
+//     have remoteUser set but still need the CLI. Credentials reach the
+//     subprocess through cmd.Env, avoiding process-wide env var races with
+//     concurrent goroutines.
+//   - remotes with credentials on an external server: the CLI subprocess
+//     gets the user with --user and the password via cmd.Env (applyToCmd).
+//     In server mode the CLI hands the transfer to the server serving its
+//     directory, which reads DOLT_REMOTE_PASSWORD from its own environment
+//     (serverEnvNote).
+//   - cloud auth: cloud storage env vars (AZURE_*, AWS_*, etc.) set in
+//     server mode. This does not give the server those vars: the CLI hands
+//     the transfer to the server serving its directory, which reads its own
+//     environment (GH#6, serverEnvNote).
+//   - local remotes the CLI directory also has.
+//
+// Otherwise the push runs CALL DOLT_PUSH on the SQL server.
+func (s *DoltStore) pushUsesCLI(ctx context.Context, remote string, creds *remoteCredentials) (bool, error) {
+	for _, prepare := range []func() (bool, error){
+		func() (bool, error) { return s.prepareCLIRouteForGitProtocol(ctx, remote) },
+		func() (bool, error) { return s.prepareCLIRouteForCredentials(ctx, remote, creds) },
+		func() (bool, error) { return s.prepareCLIRouteForCloudAuth(ctx, remote) },
+		func() (bool, error) { return s.shouldUseCLIForLocalRemoteWithError(ctx, remote) },
+	} {
+		if useCLI, err := prepare(); err != nil || useCLI {
+			return useCLI, err
+		}
+	}
+	return false, nil
+}
+
+// fetchOnPushRoute fetches remote's s.branch into the tracking ref
+// <remote>/<s.branch> over the route pushToRemote pushes on, with the same
+// credentials: `dolt fetch` when the push runs `dolt push`, else CALL
+// DOLT_FETCH on a long-timeout connection, as --user exactly when the push
+// authenticates that way. It is the GH#8733 check's refresh, so a fetch
+// that fails where the push would succeed only widens that check.
+func (s *DoltStore) fetchOnPushRoute(ctx context.Context, remote string, useCLI bool, creds *remoteCredentials) error {
+	if useCLI {
+		return s.doltCLIFetchBranch(ctx, "dolt fetch", remote, creds)
+	}
+	user, opCreds := "", (*remoteCredentials)(nil)
+	if s.remoteUser != "" && remote == s.remote {
+		user, opCreds = s.remoteUser, creds
+	}
+	return withRemoteOperationEnv(opCreds, s.isS3Remote(ctx, remote), func() error {
+		query, args := sqlFetchCall(user, remote, s.branch)
+		return s.execWithLongTimeoutNoTx(ctx, query, args...)
 	})
 }
 

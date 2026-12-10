@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -191,6 +192,7 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 
 	// Sync with each peer
 	var results []*storage.SyncResult
+	refused := false
 	for _, peer := range peers {
 		if !jsonOutput {
 			fmt.Printf("%s Syncing with %s...\n", ui.RenderAccent("🔄"), peer)
@@ -200,50 +202,102 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		results = append(results, result)
 
 		if err != nil {
-			if !jsonOutput {
-				fmt.Printf("  %s %v\n", ui.RenderFail("✗"), err)
-			}
+			refused = reportFederationSyncFailure(ctx, ds, err) || refused
 			continue
 		}
-
 		if !jsonOutput {
-			if result.Fetched {
-				fmt.Printf("  %s Fetched\n", ui.RenderPass("✓"))
-			}
-			if result.Merged {
-				fmt.Printf("  %s Merged", ui.RenderPass("✓"))
-				if result.PulledCommits > 0 {
-					fmt.Printf(" (%d commits)", result.PulledCommits)
-				}
-				fmt.Println()
-			}
-			if len(result.Conflicts) > 0 {
-				if result.ConflictsResolved {
-					fmt.Printf("  %s Resolved %d conflicts using %s strategy\n",
-						ui.RenderPass("✓"), len(result.Conflicts), federationStrategy)
-				} else {
-					fmt.Printf("  %s %d conflicts need resolution\n",
-						ui.RenderWarn("⚠"), len(result.Conflicts))
-					for _, c := range result.Conflicts {
-						fmt.Printf("    - %s\n", c.Field)
-					}
-				}
-			}
-			if result.Pushed {
-				fmt.Printf("  %s Pushed\n", ui.RenderPass("✓"))
-			} else if result.PushError != nil {
-				fmt.Printf("  %s Push skipped: %v\n", ui.RenderMuted("○"), result.PushError)
+			printFederationSyncResult(result)
+		}
+		refused = reportFederationPushRefusal(ctx, ds, result) || refused
+	}
+
+	return finishFederationSync(peers, results, refused)
+}
+
+// reportFederationPushRefusal prints the guidance for a sync whose merge
+// went through but whose push leg bd refused because this clone holds a
+// merge of two unrelated histories (GH#8733), and reports whether it did.
+// The sync keeps any other push failure in PushError as non-fatal, but this
+// one stays until the clone is re-created, so it fails the command as a
+// refused merge does, in --json mode too.
+func reportFederationPushRefusal(ctx context.Context, ds storage.DoltStorage, result *storage.SyncResult) bool {
+	if result == nil || !isUnrelatedHistoryErr(result.PushError) {
+		return false
+	}
+	if !jsonOutput {
+		printUnrelatedHistoryGuidance(ctx, ds, result.PushError)
+	}
+	return true
+}
+
+// finishFederationSync prints the --json result, then fails the command when
+// a peer's sync was refused for an unrelated history (GH#8733), on its merge
+// or its push, as bd dolt pull, bd dolt push and bd sync fail: this clone
+// must be re-created, or publish its squash, before it syncs with that peer
+// again.
+func finishFederationSync(peers []string, results []*storage.SyncResult, refused bool) error {
+	if jsonOutput {
+		if err := outputJSON(map[string]interface{}{
+			"peers":   peers,
+			"results": results,
+		}); err != nil {
+			return err
+		}
+	}
+	if refused {
+		return SilentExit()
+	}
+	return nil
+}
+
+// reportFederationSyncFailure prints a peer's failed sync and reports whether
+// it was the GH#8733 refusal to merge an unrelated history, which fails the
+// command. Any other failure leaves the exit status as it was.
+func reportFederationSyncFailure(ctx context.Context, ds storage.DoltStorage, err error) bool {
+	if !jsonOutput {
+		fmt.Printf("  %s %v\n", ui.RenderFail("✗"), err)
+	}
+	if !isUnrelatedHistoryErr(err) {
+		return false
+	}
+	if !jsonOutput {
+		printUnrelatedHistoryGuidance(ctx, ds, err)
+	}
+	return true
+}
+
+// printFederationSyncResult prints a peer's completed sync.
+func printFederationSyncResult(result *storage.SyncResult) {
+	if result.Fetched {
+		fmt.Printf("  %s Fetched\n", ui.RenderPass("✓"))
+	}
+	if result.Merged {
+		fmt.Printf("  %s Merged", ui.RenderPass("✓"))
+		if result.PulledCommits > 0 {
+			fmt.Printf(" (%d commits)", result.PulledCommits)
+		}
+		fmt.Println()
+	}
+	if len(result.Conflicts) > 0 {
+		if result.ConflictsResolved {
+			fmt.Printf("  %s Resolved %d conflicts using %s strategy\n",
+				ui.RenderPass("✓"), len(result.Conflicts), federationStrategy)
+		} else {
+			fmt.Printf("  %s %d conflicts need resolution\n",
+				ui.RenderWarn("⚠"), len(result.Conflicts))
+			for _, c := range result.Conflicts {
+				fmt.Printf("    - %s\n", c.Field)
 			}
 		}
 	}
-
-	if jsonOutput {
-		return outputJSON(map[string]interface{}{
-			"peers":   peers,
-			"results": results,
-		})
+	switch {
+	case result.Pushed:
+		fmt.Printf("  %s Pushed\n", ui.RenderPass("✓"))
+	case isUnrelatedHistoryErr(result.PushError):
+		fmt.Printf("  %s Push refused: %v\n", ui.RenderFail("✗"), result.PushError)
+	case result.PushError != nil:
+		fmt.Printf("  %s Push skipped: %v\n", ui.RenderMuted("○"), result.PushError)
 	}
-	return nil
 }
 
 func runFederationStatus(cmd *cobra.Command, args []string) error {

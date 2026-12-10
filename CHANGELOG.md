@@ -1714,20 +1714,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-created after the squash shared only that commit with the squashed
   remote. `bd dolt pull` and `bd sync` merged the two histories without a
   conflict, and the next push re-published the whole old history, undoing the
-  squash and any `bd dolt remote reset-data`. A pull now refuses to merge a
-  remote history unrelated to the clone's (no shared commit, or only one
-  older than the beads schema), and a push refuses to publish a merge of two
-  such histories, which an older bd may already have made. Nothing is merged
-  or pushed; the clone is unchanged and `bd sync` exits 1 without retrying.
-  The message says where each history starts and which side is newer. A
-  stale clone is told how to re-bootstrap and carry its beads over
-  (`bd export`, `bd bootstrap`, `bd import`) and which of its beads the
-  remote lacks; a squasher that has not published yet is pointed at
-  `bd dolt push --force`. A force push is not checked. `bd dolt remote
-  reset-data`, and `bd flatten` on a store with a remote, now say that
-  other clones must re-bootstrap and that clones running an older bd are not
-  protected, so the fenced window in the squash runbook is still required
-  while any machine runs one.
+  squash and any `bd dolt remote reset-data`. A pull (`bd dolt pull`,
+  `bd sync`, `bd federation sync`) now refuses to merge a remote history
+  unrelated to the clone's (no shared commit, or only one older than the beads
+  schema), and a push refuses to publish a merge of two such histories, which
+  an older bd may already have made. The push first fetches the remote's
+  branch and checks what it would publish against that, not against what the
+  clone last fetched or pushed, so a clone that pushed such a merge cannot
+  fast-forward the remote onto it again once the squash is published again;
+  when the fetch fails, the push checks every merge in the clone's history;
+  its refusal then names the failure, offers `bd dolt push --force` only when
+  the remote has no such branch yet (a new, empty remote), and gives no steps
+  that re-create the clone (a refusal after a fetch that succeeds gives them).
+  Nothing is merged or pushed; the clone is unchanged, and `bd sync` and
+  `bd federation sync` exit 1 (`bd sync` without retrying;
+  `bd federation sync` also when only its push is refused). The message says
+  where each history starts and which side is newer. A stale clone is told how
+  to re-create itself from the remote that refused it and carry its beads over
+  (`bd export`, a fresh clone of the remote with `bd bootstrap`, `bd import`,
+  with a `bd import --dry-run` first: for a bead both sides hold, the copy
+  updated later wins, as a whole) and which of its beads the remote lacks. The
+  steps that replace its database depend on where it lives: an embedded store
+  is moved aside; the server bd runs for the workspace is stopped first
+  (`bd dolt stop`); and a database on bd's shared server or a server bd does
+  not run is backed up (`bd backup`), dropped there and the server restarted
+  (bd's shared server with `bd dolt stop` and `bd dolt start`: no bd command
+  starts it on its own). Paths and URLs in the printed commands are quoted
+  for the shell.
+  A squasher that has not published yet, or a clone holding only the squashed
+  history that finds the old history pushed back onto the remote, is pointed
+  at `bd dolt push --force`, after the list of beads the remote holds that the
+  force push would drop, with `bd dolt remote reset-data` last. A clone
+  holding the old history that finds that merge is told not to push at all and
+  to re-create itself, exporting its beads then, once the squash is published
+  again. A force push is not checked. `bd dolt remote reset-data`, and
+  `bd flatten` on a store with a remote, now say that other clones must be
+  re-created (`bd bootstrap` alone keeps an existing store) and that clones
+  running an older bd are not protected, so the fenced window in the squash
+  runbook is still required while any machine runs one.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"

@@ -96,9 +96,12 @@ func Fetch(ctx context.Context, db DBConn, peer, user string) error {
 // must be set in the in-process Dolt server's environment. Required when
 // pushing to a remotesapi server that enforces CLONE_ADMIN authentication.
 func Push(ctx context.Context, db DBConn, remote, branch, user string) error {
-	// GH#8733: never publish a merge of two unrelated histories. ForcePush
-	// is unguarded: it is how a squash is published.
-	if err := CheckOutgoing(ctx, db, branch, remote+"/"+branch); err != nil {
+	// GH#8733: never publish a merge of two unrelated histories, checked
+	// against the remote's branch as a fetch finds it now, not as this clone
+	// last saw it. ForcePush is unguarded: it is how a squash is published.
+	if err := CheckOutgoing(ctx, db, branch, remote+"/"+branch, func() error {
+		return fetchBranch(ctx, db, remote, branch, user)
+	}); err != nil {
 		return err
 	}
 	err := withRemoteEnvGuards(func() error {
@@ -153,15 +156,8 @@ func Pull(ctx context.Context, db DBConn, remote, branch, user string) error {
 // Pull's behavior. See MergeAndSettleWithStrategy/SettleMerge for the
 // resolution logic.
 func PullWithStrategy(ctx context.Context, db DBConn, remote, branch, user, strategy string) error {
-	if err := withRemoteEnvGuards(func() error {
-		if user != "" {
-			_, err := db.ExecContext(ctx, "CALL DOLT_FETCH('--user', ?, ?, ?)", user, remote, branch)
-			return err
-		}
-		_, err := db.ExecContext(ctx, "CALL DOLT_FETCH(?, ?)", remote, branch)
+	if err := fetchBranch(ctx, db, remote, branch, user); err != nil {
 		return err
-	}); err != nil {
-		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
 	}
 	trackingRef := remote + "/" + branch
 	// GH#8733: refuse to merge a history unrelated to this one (a squashed
@@ -172,6 +168,23 @@ func PullWithStrategy(ctx context.Context, db DBConn, remote, branch, user, stra
 	}
 	if err := MergeAndSettleWithStrategy(ctx, db, trackingRef, strategy); err != nil {
 		return fmt.Errorf("merge %s: %w", trackingRef, err)
+	}
+	return nil
+}
+
+// fetchBranch fetches remote's branch into the tracking ref <remote>/<branch>:
+// the transfer of a pull, and the refresh before a push's GH#8733 check. See
+// Push for the user/auth contract. Its error is redacted, as Fetch's is.
+func fetchBranch(ctx context.Context, db DBConn, remote, branch, user string) error {
+	if err := withRemoteEnvGuards(func() error {
+		if user != "" {
+			_, err := db.ExecContext(ctx, "CALL DOLT_FETCH('--user', ?, ?, ?)", user, remote, branch)
+			return err
+		}
+		_, err := db.ExecContext(ctx, "CALL DOLT_FETCH(?, ?)", remote, branch)
+		return err
+	}); err != nil {
+		return fmt.Errorf("fetch from %s/%s: %w", remote, branch, doltremote.RedactError(err))
 	}
 	return nil
 }
