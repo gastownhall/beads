@@ -381,7 +381,9 @@ func TestBackupRestorePassesURLVerbatim(t *testing.T) {
 // store inside DOLT_BACKUP, so a forced restore from it would drop the live
 // database for nothing; exports, backup state and failed-restore debris are
 // not backups. A source that passes comes back as the file:// URL a restore
-// hands Dolt.
+// hands Dolt: PathToFileURL's spelling of the directory, which on Windows is
+// file:///C:/..., so there the check also pins that the manifest is looked
+// for on the drive path itself, not on the URL's text after "file://".
 func TestRestoreSourceURL(t *testing.T) {
 	root := t.TempDir()
 	mkdir := func(name string, files ...string) string {
@@ -438,7 +440,7 @@ func TestRestoreSourceURL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("RestoreSourceURL(%q) = %v, want nil", tc.dir, err)
 				}
-				if want := "file://" + tc.dir; url != want {
+				if want := PathToFileURL(tc.dir); url != want {
 					t.Errorf("RestoreSourceURL(%q) = %q, want %q", tc.dir, url, want)
 				}
 				return

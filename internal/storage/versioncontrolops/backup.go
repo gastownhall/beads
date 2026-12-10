@@ -227,10 +227,13 @@ const backupManifestName = "manifest"
 // without a manifest opens as an empty store, so without this check an empty
 // or wrong directory costs the database.
 //
-// The checks run on the path in the returned URL, the directory Dolt opens,
-// not on dir as typed: filepath.Abs resolves a ".." lexically where the
-// kernel would follow a symlink first. A path Dolt does not read literally
-// (fileURLSyntax) is refused before anything is checked.
+// The checks run on the absolute path the returned URL names, the directory
+// Dolt opens, not on dir as typed: filepath.Abs resolves a ".." lexically
+// where the kernel would follow a symlink first. They take that path from
+// localDirPath rather than back out of the URL, whose text after "file://"
+// is no path for a Windows drive (PathToFileURL spells it file:///C:/...). A
+// path Dolt does not read literally (fileURLSyntax) is refused before
+// anything is checked.
 //
 // The checks read this process's filesystem. They speak for the directory
 // Dolt opens only when Dolt runs in this process or on a SQL server that
@@ -245,11 +248,11 @@ const backupManifestName = "manifest"
 // succeeds (dolthub/dolt#11951). The path refusal stays: staging does not
 // change which directory Dolt reads.
 func RestoreSourceURL(dir string) (string, error) {
-	url, err := DirToFileURL(dir)
+	path, err := localDirPath(dir)
 	if err != nil {
 		return "", err
 	}
-	path := strings.TrimPrefix(url, "file://")
+	url := PathToFileURL(path)
 	if i := strings.IndexAny(path, fileURLSyntax()); i >= 0 {
 		return "", fmt.Errorf("backup source %s cannot be restored where it is: Dolt does not take '%c' in a file:// URL literally and would restore from a different directory; move or rename the backup to a path without '%c'", path, path[i], path[i])
 	}
@@ -306,6 +309,17 @@ func fileURLSyntax() string {
 // question — see backupRemoteSchemeTracking in cmd/bd/capability_registry.go.
 // Whoever closes it should get an error here, not a mangled path.
 func DirToFileURL(dir string) (string, error) {
+	abs, err := localDirPath(dir)
+	if err != nil {
+		return "", err
+	}
+	return PathToFileURL(abs), nil
+}
+
+// localDirPath returns dir resolved to the absolute path DirToFileURL builds
+// its URL from, and refuses a dir that carries a scheme, as DirToFileURL
+// documents.
+func localDirPath(dir string) (string, error) {
 	if scheme, _, found := strings.Cut(dir, "://"); found {
 		return "", fmt.Errorf("%q is a %s URL, not a directory: this path takes a local directory to turn into a file:// URL", dir, scheme)
 	}
@@ -313,7 +327,7 @@ func DirToFileURL(dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve absolute path: %w", err)
 	}
-	return PathToFileURL(abs), nil
+	return abs, nil
 }
 
 // PathToFileURL returns the file:// URL Dolt reads as the absolute path abs.
