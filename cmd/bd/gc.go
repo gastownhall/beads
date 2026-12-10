@@ -84,6 +84,7 @@ Examples:
 		}
 		var results []phaseResult
 		retentionKept := 0
+		protectedLabelKept := 0
 
 		if gcSkipDecay {
 			results = append(results, phaseResult{name: "Decay", skipped: true})
@@ -104,21 +105,24 @@ Examples:
 				MaxRowsSource: "",
 			}
 
-			// The closed issues and types.retained come from one snapshot, so
-			// the hold-back below uses the setting the selection's snapshot held.
-			closedIssues, retained, err := storage.SearchIssuesWithConfig(ctx, store, "", filter, issueops.SettingKeyTypesRetained)
+			// The closed issues, types.retained and labels.protected come from
+			// one snapshot, so the hold-backs below use the settings the
+			// selection's snapshot held.
+			closedIssues, settingValues, err := storage.SearchIssuesWithConfig(ctx, store, "", filter,
+				issueops.SettingKeyTypesRetained, issueops.SettingKeyLabelsProtected)
 			if err != nil {
 				return HandleErrorRespectJSON("searching closed issues: %v", err)
 			}
 
 			var stats closedDeletionCandidateStats
-			// The decay door reads labels.protected beside its selection; that
-			// wiring lands with this change's decay-door step, and the empty
-			// set here holds nothing back in the interim.
-			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime, workapi.ProtectedLabels{})
+			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime, workapi.ProtectedLabelsFromSetting(settingValues[1]))
 			warnClosedDeletionSafetySkips(stats)
+			protectedLabelKept = stats.ProtectedLabel
+			if protectedLabelKept > 0 && !jsonOutput {
+				fmt.Println(protectedLabelKeptLine(protectedLabelKept, "closed issue(s)"))
+			}
 
-			closedIssues, retentionKept = holdBackRetainedTypes(closedIssues, retained)
+			closedIssues, retentionKept = holdBackRetainedTypes(closedIssues, settingValues[0])
 			if retentionKept > 0 && !jsonOutput {
 				fmt.Println(retainedTypesKeptLine(retentionKept, "closed issue(s)"))
 			}
@@ -287,6 +291,9 @@ Examples:
 			summaryMap["phases"] = phases
 			if retentionKept > 0 {
 				summaryMap["retention_required"] = retentionKept
+			}
+			if protectedLabelKept > 0 {
+				summaryMap["protected_label_skipped"] = protectedLabelKept
 			}
 			if gcSizeInfo != nil {
 				summaryMap["dolt_gc"] = gcSizeInfo

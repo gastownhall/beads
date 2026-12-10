@@ -49,6 +49,22 @@ func warnClosedDeletionSafetySkips(stats closedDeletionCandidateStats) {
 	)
 }
 
+// decayHoldBacks is what a gc decay route held back: the retained-type and
+// protected-label counts its --json summary reports (retention_required,
+// protected_label_skipped), both only when non-zero.
+type decayHoldBacks struct {
+	retained       int
+	protectedLabel int
+}
+
+// protectedLabelKeptLine is the decay door's text line for its
+// labels.protected hold-back, the count-shaped form of the purge door's
+// protectedLabelLine: same rule, its own noun ("closed issue(s)").
+func protectedLabelKeptLine(kept int, noun string) string {
+	return fmt.Sprintf("  Skipping %d %s carrying a protected label (%s) — remove the label or the setting entry to delete them",
+		kept, noun, issueops.SettingKeyLabelsProtected)
+}
+
 // holdBackRetainedTypes keeps a retention door that cannot retire an id off
 // the beads whose type the workspace retains (issueops.SettingKeyTypesRetained):
 // `bd gc`'s decay and `bd admin cleanup`. It is the same

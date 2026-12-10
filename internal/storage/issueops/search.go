@@ -25,19 +25,24 @@ func SearchIssuesInTx(ctx context.Context, tx DBTX, query string, filter types.I
 	return searchInTx(ctx, tx, query, filter, proj)
 }
 
-// SearchIssuesWithConfigInTx is SearchIssuesInTx and GetConfigInTx of key on
-// one transaction, so the issues and the setting come from one snapshot: the
-// body of storage.IssuesWithConfigSearcher on both Dolt-backed stores.
-func SearchIssuesWithConfigInTx(ctx context.Context, tx DBTX, query string, filter types.IssueFilter, key string) ([]*types.Issue, string, error) {
+// SearchIssuesWithConfigInTx is SearchIssuesInTx and GetConfigInTx of every
+// key on one transaction, so the issues and the settings come from one
+// snapshot: the body of storage.IssuesWithConfigSearcher on both Dolt-backed
+// stores. The values come back in the keys' order.
+func SearchIssuesWithConfigInTx(ctx context.Context, tx DBTX, query string, filter types.IssueFilter, keys ...string) ([]*types.Issue, []string, error) {
 	issues, err := SearchIssuesInTx(ctx, tx, query, filter)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
-	value, err := GetConfigInTx(ctx, tx, key)
-	if err != nil {
-		return nil, "", err
+	values := make([]string, len(keys))
+	for i, key := range keys {
+		value, err := GetConfigInTx(ctx, tx, key)
+		if err != nil {
+			return nil, nil, err
+		}
+		values[i] = value
 	}
-	return issues, value, nil
+	return issues, values, nil
 }
 
 // SearchDescendantsInTx is storage.WalkDescendants with every level searched

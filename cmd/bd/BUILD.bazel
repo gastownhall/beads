@@ -1190,6 +1190,8 @@ go_test(
         "promote_embedded_test.go",
         "promote_proxied_integration_test.go",
         "prompt_test.go",
+        "protected_labels_embedded_test.go",
+        "protected_labels_proxied_integration_test.go",
         "provenance_test.go",
         "proxied_direct_only_refusal_frontdoor_test.go",
         "proxied_fresh_store_recovery_test.go",

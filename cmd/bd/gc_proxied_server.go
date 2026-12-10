@@ -44,6 +44,7 @@ func runGCProxiedServer(ctx context.Context) error {
 	var results []phaseResult
 	var gcFailed bool
 	retentionKept := 0
+	protectedLabelKept := 0
 
 	if gcSkipDecay {
 		results = append(results, phaseResult{name: "Decay", skipped: true})
@@ -60,11 +61,12 @@ func runGCProxiedServer(ctx context.Context) error {
 			ClosedBefore: &cutoffTime,
 		}
 
-		closedIssues, kept, err := readProxiedDecayCandidates(ctx, filter, &cutoffTime)
+		closedIssues, holdBacks, err := readProxiedDecayCandidates(ctx, filter, &cutoffTime)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		retentionKept = kept
+		retentionKept = holdBacks.retained
+		protectedLabelKept = holdBacks.protectedLabel
 
 		switch {
 		case len(closedIssues) == 0:
@@ -211,6 +213,9 @@ func runGCProxiedServer(ctx context.Context) error {
 		if retentionKept > 0 {
 			summaryMap["retention_required"] = retentionKept
 		}
+		if protectedLabelKept > 0 {
+			summaryMap["protected_label_skipped"] = protectedLabelKept
+		}
 		if err := outputJSON(summaryMap); err != nil {
 			return err
 		}
@@ -266,15 +271,17 @@ func scalarCount(res *domain.RawSQLResult) int {
 }
 
 // readProxiedDecayCandidates is the proxied route's decay selection: the
-// closed issues filter selects and the workspace's types.retained setting,
-// read on one unit of work, then the closed-deletion safety filter and the
+// closed issues filter selects and the workspace's types.retained and
+// labels.protected settings, read on one unit of work, then the
+// closed-deletion safety filter with its protected-label hold-back and the
 // retained-type hold-back (holdBackRetainedTypes). It returns the issues the
-// decay may delete and how many it held back as retained, and prints the
-// safety skips and the kept line. A failed read of either fails the decay.
-func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, cutoff *time.Time) ([]*types.Issue, int, error) {
+// decay may delete and how many of each protection it held back, and prints
+// the safety skips and the kept lines. A failed read of any fails the decay.
+func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, cutoff *time.Time) ([]*types.Issue, decayHoldBacks, error) {
 	type decayRead struct {
-		closed   []*types.Issue
-		retained string
+		closed    []*types.Issue
+		retained  string
+		protected string
 	}
 	read, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (decayRead, error) {
 		page, err := uw.IssueUseCase().SearchIssues(ctx, "", filter)
@@ -285,19 +292,23 @@ func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, c
 		if err != nil {
 			return decayRead{}, fmt.Errorf("reading %s: %w", issueops.SettingKeyTypesRetained, err)
 		}
-		return decayRead{closed: page.Items, retained: retained}, nil
+		protected, err := uw.ConfigUseCase().GetConfig(ctx, issueops.SettingKeyLabelsProtected)
+		if err != nil {
+			return decayRead{}, fmt.Errorf("reading %s: %w", issueops.SettingKeyLabelsProtected, err)
+		}
+		return decayRead{closed: page.Items, retained: retained, protected: protected}, nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, decayHoldBacks{}, err
 	}
-	// The decay door reads labels.protected beside its selection; that wiring
-	// lands with this change's decay-door step, and the empty set here holds
-	// nothing back in the interim.
-	closedIssues, stats := filterClosedDeletionCandidates(read.closed, cutoff, workapi.ProtectedLabels{})
+	closedIssues, stats := filterClosedDeletionCandidates(read.closed, cutoff, workapi.ProtectedLabelsFromSetting(read.protected))
 	warnClosedDeletionSafetySkips(stats)
+	if stats.ProtectedLabel > 0 && !jsonOutput {
+		fmt.Println(protectedLabelKeptLine(stats.ProtectedLabel, "closed issue(s)"))
+	}
 	closedIssues, kept := holdBackRetainedTypes(closedIssues, read.retained)
 	if kept > 0 && !jsonOutput {
 		fmt.Println(retainedTypesKeptLine(kept, "closed issue(s)"))
 	}
-	return closedIssues, kept, nil
+	return closedIssues, decayHoldBacks{retained: kept, protectedLabel: stats.ProtectedLabel}, nil
 }
