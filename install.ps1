@@ -19,8 +19,29 @@ function Write-Err($Message)     { Write-Host "Error: $Message" -ForegroundColor
 # entries into the user PATH and freeze every %VAR% entry. Ensure-DirOnPath
 # appends the directory to the raw user PATH in the registry instead.
 
+# ConvertTo-PathListKey normalizes a PATH entry for comparison: trimmed, one
+# pair of surrounding double quotes removed, %VAR% references expanded, '/' as
+# '\' and one trailing '\' dropped (except from a drive root such as C:\).
+# Relative entries are not resolved, so '.' never matches an install
+# directory; a miss only costs a harmless duplicate entry.
+function ConvertTo-PathListKey {
+    param([AllowNull()][AllowEmptyString()][string]$Entry)
+
+    if (-not $Entry) { return "" }
+    $value = $Entry.Trim()
+    if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
+        $value = $value.Substring(1, $value.Length - 2).Trim()
+    }
+    $value = [Environment]::ExpandEnvironmentVariables($value).Replace('/', '\')
+    $isDriveRoot = $value.Length -eq 3 -and $value[1] -eq ':'
+    if ($value.Length -gt 1 -and $value.EndsWith('\') -and -not $isDriveRoot) {
+        $value = $value.Substring(0, $value.Length - 1)
+    }
+    return $value
+}
+
 # Test-PathListContainsDir reports whether a ';'-separated PATH list holds Dir,
-# comparing trimmed entries case-insensitively.
+# comparing normalized entries case-insensitively.
 function Test-PathListContainsDir {
     param(
         [AllowNull()][AllowEmptyString()][string]$PathList,
@@ -28,10 +49,10 @@ function Test-PathListContainsDir {
     )
 
     if (-not $PathList) { return $false }
-    $want = $Dir.Trim()
+    $want = ConvertTo-PathListKey -Entry $Dir
     if (-not $want) { return $false }
     foreach ($entry in $PathList.Split(';')) {
-        $have = $entry.Trim()
+        $have = ConvertTo-PathListKey -Entry $entry
         if ($have -and [string]::Equals($have, $want, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     return $false
@@ -121,8 +142,9 @@ function Ensure-DirOnPath {
     )
 
     # Two questions, which the old process-only check conflated: is Dir on
-    # the PATH new terminals get, and is it on this one's.
-    $persisted = Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir
+    # the PATH new terminals get (user or machine), and is it on this one's.
+    $persisted = (Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir) -or
+        (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $Dir)
     $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
 
     if (-not $persisted) {

@@ -327,6 +327,103 @@ Invoke-Case "AC-1 Install-WithGo leaves PATH alone when GOBIN holds no bd.exe" {
     if (@($lines | Where-Object { $_ -match 'bd\.exe not found' }).Count -ne 1) { throw "no 'bd.exe not found' warning: $($lines -join ' | ')" }
 }
 
+# AC-2: a directory already on the user or machine PATH, in any spelling
+# Windows accepts, is not added again; a prefix-only or relative entry does not
+# count.
+
+Invoke-Case "AC-2 a second run returns `$false and leaves the value byte-identical" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value '%USERPROFILE%\a' -Kind $ExpandString
+    if (-not (Add-DirToUserPath -Dir $dir -SubKey $sub)) { throw "first Add-DirToUserPath returned `$false" }
+    $first = (Get-ScratchPath -SubKey $sub).Value
+    if (Add-DirToUserPath -Dir $dir -SubKey $sub) { throw "second Add-DirToUserPath returned `$true" }
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value $first -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+}
+
+$Script:SpellingCases = @(
+    @{ Name = "different case"; Form = { param($d) $d.ToUpperInvariant() } },
+    @{ Name = "a trailing backslash"; Form = { param($d) $d + '\' } },
+    @{ Name = "surrounding double quotes"; Form = { param($d) '"' + $d + '"' } },
+    @{ Name = "forward slashes"; Form = { param($d) $d.Replace('\', '/') } }
+)
+foreach ($spelling in $Script:SpellingCases) {
+    $form = $spelling.Form
+    Invoke-Case "AC-2 an entry written with $($spelling.Name) counts as present (registry and session)" {
+        param($sub)
+        $dir = New-TestDir
+        $entry = & $form $dir
+        $old = "C:\b;$entry"
+        Set-ScratchPath -SubKey $sub -Value $old -Kind $ExpandString
+        $env:Path = Join-PathListEntry -PathList $env:Path -Dir $entry
+        $session = $env:Path
+        Ensure-DirOnPath -Dir $dir -SubKey $sub
+        Assert-ScratchPath -SubKey $sub -Value $old -Kind "ExpandString"
+        Assert-Broadcasts -Want 0
+        if ($env:Path -cne $session) { throw "session PATH changed to [$env:Path]" }
+    }
+}
+
+Invoke-Case "AC-2 an entry written as %LOCALAPPDATA%\Programs\bd counts as present" {
+    param($sub)
+    $dir = Join-Path $env:LOCALAPPDATA "Programs\bd"
+    $old = 'C:\b;%LOCALAPPDATA%\Programs\bd'
+    Set-ScratchPath -SubKey $sub -Value $old -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value $old -Kind "ExpandString"
+    Assert-Broadcasts -Want 0
+}
+
+Invoke-Case "AC-2 a directory on the machine PATH is not written to the user PATH" {
+    param($sub)
+    $dir = Join-Path $env:SystemRoot "System32"
+    if (-not (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $dir)) {
+        throw "precondition: $dir is not on the machine PATH"
+    }
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value 'C:\b' -Kind "ExpandString"
+    Assert-Broadcasts -Want 0
+}
+
+Invoke-Case "AC-2 an entry only on the session PATH is still written to the user PATH" {
+    param($sub)
+    $dir = New-TestDir
+    Set-ScratchPath -SubKey $sub -Value 'C:\b' -Kind $ExpandString
+    $env:Path = Join-PathListEntry -PathList $env:Path -Dir $dir
+    $session = $env:Path
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "C:\b;$dir" -Kind "ExpandString"
+    Assert-Broadcasts -Want 1
+    if ($env:Path -cne $session) { throw "session PATH changed to [$env:Path]; it already held $dir" }
+}
+
+Invoke-Case "AC-2 a prefix-only entry (...\bdx) does not count as present" {
+    param($sub)
+    $dir = New-TestDir
+    $old = "C:\b;${dir}x"
+    Set-ScratchPath -SubKey $sub -Value $old -Kind $ExpandString
+    Ensure-DirOnPath -Dir $dir -SubKey $sub
+    Assert-ScratchPath -SubKey $sub -Value "$old;$dir" -Kind "ExpandString"
+}
+
+Invoke-Case "AC-2 a relative '.' entry does not count as present, even from the directory" {
+    param($sub)
+    $dir = New-TestDir
+    [void](New-Item -ItemType Directory -Path $dir -Force)
+    Push-Location -LiteralPath $dir
+    try {
+        Set-ScratchPath -SubKey $sub -Value '.;C:\b' -Kind $ExpandString
+        Ensure-DirOnPath -Dir $dir -SubKey $sub
+        Assert-ScratchPath -SubKey $sub -Value ".;C:\b;$dir" -Kind "ExpandString"
+    } finally {
+        Pop-Location
+        Remove-Item -LiteralPath (Split-Path $dir -Parent) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($ScratchRoot, $false) } catch { }
 
 Write-Host ("PSEdition {0}: {1} passed, {2} failed" -f $edition, $Script:Passed, $Script:Failed)
