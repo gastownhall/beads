@@ -450,6 +450,15 @@ A new feature
 			t.Errorf("child has %d dependency rows, want 1", edges)
 		}
 	})
+
+	// An external: reference is not resolved locally; it is stored as given.
+	t.Run("deps_external_ref_passes", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		child := bdProxiedCreate(t, bd, p.dir, "Child", "--deps", "related:external:proj:cap")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExistsWithType(t, db, child.ID, "external:proj:cap", "related")
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split

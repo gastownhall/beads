@@ -592,3 +592,19 @@ func TestCreateProxiedSingleKeepsPresentForeignPrefixDepTarget(t *testing.T) {
 		t.Errorf("Create got dependencies %+v, want one edge to zz-real", deps)
 	}
 }
+
+// TestCreateProxiedSingleKeepsExternalDepTarget pins that an external:
+// reference is not looked up locally: it reaches the create exactly as given.
+func TestCreateProxiedSingleKeepsExternalDepTarget(t *testing.T) {
+	p, stderr, err := runProxiedCreateWithDeps(t, nil, "related:external:proj:cap")
+	if err != nil {
+		t.Fatalf("create --deps related:external:proj:cap: %v\nstderr: %s", err, stderr)
+	}
+	if len(p.creates) != 1 {
+		t.Fatalf("Create called %d times, want 1", len(p.creates))
+	}
+	deps := p.creates[0].Dependencies
+	if len(deps) != 1 || deps[0].TargetID != "external:proj:cap" {
+		t.Errorf("Create got dependencies %+v, want one edge to external:proj:cap", deps)
+	}
+}
