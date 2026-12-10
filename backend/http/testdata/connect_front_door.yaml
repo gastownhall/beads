@@ -1709,9 +1709,10 @@ commands:
     cases:
       - id: repo-remove
         class: refuses
+        note: 'see repo-add; bd repo remove reads repos.additional before it deletes any issue'
         args: [repo, remove, '{file:other-repo}', '--json']
         exit: 1
-        words: 'operation "DeleteIssuesBySourceRepo" not supported by the http backend'
+        words: no \.beads/config\.yaml found
         embedded_exit: 1
   - command: bd repo sync
     cases:
