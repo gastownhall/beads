@@ -14,7 +14,9 @@ import (
 // fence (separator-insensitive; unassigned is anyone's). The fence guards a
 // LIVE CLAIM only (bd-pi6c7d): an assignee on an open, blocked, deferred,
 // empty-status or custom-status row is a name label, and the rows that want
-// the fence's refusal hold the bead in_progress (or hooked).
+// the fence's refusal hold the bead in_progress (or hooked). The assignee-
+// independent guards keep their outcomes over a live claim too (AC-8): the
+// pin refuses first, and force waives pin and claim together.
 func TestCheckClosable(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -32,6 +34,15 @@ func TestCheckClosable(t *testing.T) {
 		{"pinned status", &types.Issue{Status: types.StatusPinned}, "alice", false, publicops.ErrPinned},
 		{"forced pin", &types.Issue{Pinned: true}, "alice", true, nil},
 		{"pin outranks holder", &types.Issue{Pinned: true, Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		// bd-pi6c7d AC-8 controls: the guards that do not depend on the
+		// assignee keep their order and outcome over a live claim — the pin by
+		// status refuses ahead of the fence, and force waives pin and live
+		// claim together. The re-close control (an already-closed row keeps
+		// its holder under a foreign actor's re-close) lives where the caller
+		// decides not to guard: reclose_by_foreign_actor_is_idempotent in
+		// cmd/bd/close_embedded_test.go and the contract re-close rows.
+		{"pin by status over a name label", &types.Issue{Status: types.StatusPinned, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		{"forced pin over a live claim", &types.Issue{Pinned: true, Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
 		{"held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
 		{"forced held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
 		{"hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
