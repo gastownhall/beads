@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 
 $Script:SkipGoInstall = $env:BEADS_INSTALL_SKIP_GOINSTALL -eq "1"
 $Script:SourceOverride = $env:BEADS_INSTALL_SOURCE
+$Script:NoModifyPath = $env:BEADS_INSTALL_NO_MODIFY_PATH -eq "1"
 
 function Write-Info($Message)    { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success($Message) { Write-Host "==> $Message" -ForegroundColor Green }
@@ -132,9 +133,39 @@ function Send-EnvironmentChange {
     }
 }
 
+# Format-ManualPathCommand returns a one-line PowerShell command that appends
+# Dir to the raw user PATH and changes nothing else in it: it reads the value
+# without expanding %VAR% references and writes it back as REG_EXPAND_SZ.
+# Set-ItemProperty does not tell Explorer, so the command then sets and
+# deletes the throwaway variable Add-DirToUserPath uses, and terminals started
+# from Start or the taskbar find bd too.
+function Format-ManualPathCommand {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$RegistryPath = "HKCU:\Environment"
+    )
+
+    # Doubles every character PowerShell reads as a single quote: ' and the
+    # typographic U+2018-U+201B, which a plain Replace("'", "''") misses.
+    $quoted = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Dir)
+    $refresh = "[Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('BEADS_INSTALL_PATH_REFRESH', [NullString]::Value, 'User')"
+    return "Set-ItemProperty -Path $RegistryPath -Name Path -Type ExpandString -Value ((Get-Item $RegistryPath).GetValue('Path', '', 'DoNotExpandEnvironmentNames').TrimEnd(';') + ';$quoted'); $refresh"
+}
+
+function Write-ManualPathInstructions {
+    param(
+        [Parameter(Mandatory)][string]$Dir,
+        [string]$SubKey = "Environment"
+    )
+
+    Write-Host "To add it to your user PATH yourself, run this in PowerShell, then open a new terminal:" -ForegroundColor Yellow
+    Write-Host ("  " + (Format-ManualPathCommand -Dir $Dir -RegistryPath "HKCU:\$SubKey")) -ForegroundColor Yellow
+}
+
 # Ensure-DirOnPath puts a directory bd was installed to on the user PATH and
 # on this session's PATH, so Verify-Install (and, under `irm | iex`, the
-# user's shell) finds bd right away.
+# user's shell) finds bd right away. With BEADS_INSTALL_NO_MODIFY_PATH=1 it
+# changes neither and prints the command to run instead.
 function Ensure-DirOnPath {
     param(
         [AllowEmptyString()][string]$Dir,
@@ -146,6 +177,16 @@ function Ensure-DirOnPath {
     $persisted = (Test-PathListContainsDir -PathList (Get-RawUserPath -SubKey $SubKey) -Dir $Dir) -or
         (Test-PathListContainsDir -PathList ([Environment]::GetEnvironmentVariable("Path", "Machine")) -Dir $Dir)
     $inSession = Test-PathListContainsDir -PathList $env:Path -Dir $Dir
+
+    if ($Script:NoModifyPath) {
+        if (-not $persisted) {
+            Write-WarningMsg "$Dir is not on your PATH; leaving PATH unchanged (BEADS_INSTALL_NO_MODIFY_PATH=1)."
+            Write-ManualPathInstructions -Dir $Dir -SubKey $SubKey
+        } elseif (-not $inSession) {
+            Write-Info "$Dir is on your PATH; open a new terminal to use bd."
+        }
+        return
+    }
 
     if (-not $persisted) {
         if (Add-DirToUserPath -Dir $Dir -SubKey $SubKey) {
