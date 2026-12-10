@@ -22,6 +22,7 @@ func (s *testSuite) TestIssueSQLRepository() {
 		s.Run("PreservesClosedBySessionOnWisp", s.wispInsertPreservesClosedBySession)
 		s.Run("UpsertRewritesClosedBySession", s.issueUpsertRewritesClosedBySession)
 		s.Run("UpsertClearsClosedBySession", s.issueUpsertClearsClosedBySession)
+		s.Run("UpsertRewritesOwner", s.issueUpsertRewritesOwner)
 	})
 	s.Run("InsertBatch", func() {
 		s.Run("AllIssuesInserted", s.issueInsertBatchAll)
@@ -215,6 +216,21 @@ func (s *testSuite) issueUpsertClearsClosedBySession() {
 	s.Require().NoError(err)
 	s.Equal(types.StatusOpen, out.Status)
 	s.Empty(out.ClosedBySession, "the upsert must clear closed_by_session when the incoming row has none")
+}
+
+func (s *testSuite) issueUpsertRewritesOwner() {
+	r := s.issueRepo()
+	first := newTestIssue("bd-owner-upsert", "first")
+	first.Owner = "alice@example.com"
+	s.Require().NoError(r.Insert(s.Ctx(), first, "tester", domain.InsertIssueOpts{}))
+
+	second := newTestIssue("bd-owner-upsert", "second")
+	second.Owner = "bob@example.com"
+	s.Require().NoError(r.Insert(s.Ctx(), second, "tester", domain.InsertIssueOpts{}))
+
+	out, err := r.Get(s.Ctx(), "bd-owner-upsert", domain.IssueTableOpts{})
+	s.Require().NoError(err)
+	s.Equal("bob@example.com", out.Owner, "the upsert must rewrite owner, not keep the stale value")
 }
 
 func (s *testSuite) issueInsertRequiresID() {
