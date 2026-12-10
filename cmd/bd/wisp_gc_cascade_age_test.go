@@ -283,6 +283,49 @@ func TestWispGCCascadeSparesProtectedLabelledChildren(t *testing.T) {
 	}
 }
 
+// TestWispGCCascadeWithoutTheSettingTakesTheLabeledChildToo is the unset
+// inverse (AC-7): with labels.protected unset, the cascade deletes exactly
+// what it deletes on main — the labeled dependent goes down with its parent —
+// and reports no protected-label skip.
+func TestWispGCCascadeWithoutTheSettingTakesTheLabeledChildToo(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := wispGCNow
+	t.Cleanup(func() { wispGCNow = old })
+	wispGCNow = func() time.Time { return now }
+
+	parent := &types.Issue{
+		ID:        "gc-parent",
+		Status:    types.StatusOpen,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+	labeledChild := &types.Issue{
+		ID:        "gc-labeled-child",
+		Status:    types.StatusClosed,
+		Labels:    []string{"gt:merge-request"},
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+
+	r := &cascadeAgeReader{
+		issues:   []*types.Issue{parent, labeledChild},
+		children: map[string]bool{labeledChild.ID: true},
+	}
+	got, skipped, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil,
+		workapi.ProtectedLabelsFromSetting(""))
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	collected := make(map[string]bool, len(got))
+	for _, issue := range got {
+		collected[issue.ID] = true
+	}
+	if !collected[labeledChild.ID] || !collected[parent.ID] {
+		t.Errorf("collected = %v, want both the parent and its labeled dependent: an unset setting changes nothing", collected)
+	}
+	if skipped != 0 {
+		t.Errorf("findAbandonedWisps reported %d protected-label skip(s), want 0 with the setting unset", skipped)
+	}
+}
+
 // TestWispGCCascadeFetchErrorIsSurfaced pins the read-error contract of the
 // cascade fetch: GetIssuesByIDs returns label read errors rather than
 // dropping them (mol_port), and the scan reports the failure through its
