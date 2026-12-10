@@ -503,19 +503,25 @@ func jiraToTrackerIssue(ji *Issue, priorityMap map[string]string) tracker.Tracke
 	return ti
 }
 
+// priorityMapLevel finds the bd level whose jira.priority_map entry matches
+// name (case-insensitive). Levels are checked 0..4 in order, so a name shared
+// by several levels maps back to the lowest-numbered (most severe) one.
+func priorityMapLevel(name string, priorityMap map[string]string) (int, bool) {
+	for v := 0; v <= 4; v++ {
+		if jiraName, ok := priorityMap[strconv.Itoa(v)]; ok && strings.EqualFold(name, jiraName) {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 // jiraPriorityToNumeric converts a Jira priority name to a numeric value (0=highest, 4=lowest).
 // If priorityMap is non-nil, it checks the custom mapping first (inverted: find which beads
 // priority key maps to a Jira name matching the input).
 func jiraPriorityToNumeric(name string, priorityMap map[string]string) int {
 	// Check custom map first (inverted lookup: find beads key whose value matches name).
-	if priorityMap != nil {
-		for beadsKey, jiraName := range priorityMap {
-			if strings.EqualFold(name, jiraName) {
-				if v, err := strconv.Atoi(beadsKey); err == nil && v >= 0 && v <= 4 {
-					return v
-				}
-			}
-		}
+	if v, ok := priorityMapLevel(name, priorityMap); ok {
+		return v
 	}
 	// Hardcoded defaults.
 	switch strings.ToLower(name) {
