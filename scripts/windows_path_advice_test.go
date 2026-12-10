@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -216,5 +217,70 @@ func TestInstallPS1PathStepNeverFailsAnInstall(t *testing.T) {
 	add := powershellFunctionBody(script, "Add-DirToUserPath")
 	if !strings.Contains(add, "not a string; leaving it unchanged") {
 		t.Error("Add-DirToUserPath must refuse a non-string Path value instead of overwriting it")
+	}
+}
+
+var setxWord = regexp.MustCompile(`(?i)\bsetx\b`)
+
+// TestInstallPS1NeverAdvisesSetx fails on any install.ps1 line that is not a
+// comment and mentions setx: a printed hint is how #8706's advice reached
+// users.
+func TestInstallPS1NeverAdvisesSetx(t *testing.T) {
+	for i, line := range strings.Split(readWindowsPathAdviceFile(t, "install.ps1"), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if setxWord.MatchString(line) {
+			t.Errorf("install.ps1:%d mentions setx outside a comment: %s", i+1, strings.TrimSpace(line))
+		}
+	}
+}
+
+var (
+	setEnvPathFromProcess = regexp.MustCompile(`(?i)SetEnvironmentVariable\(\s*["']Path["']\s*,\s*\$env:Path`)
+	setxPathCommand       = regexp.MustCompile(`(?im)^\s*setx\s+(/m\s+)?PATH\b`)
+)
+
+// TestWindowsPathAdviceNeverPersistsTheProcessPath fails when the installer or
+// a doc tells users to persist the process PATH: a `setx PATH` command line or
+// a SetEnvironmentVariable('Path', $env:Path ...) call.
+func TestWindowsPathAdviceNeverPersistsTheProcessPath(t *testing.T) {
+	for _, rel := range windowsPathAdviceFiles {
+		text := readWindowsPathAdviceFile(t, rel)
+		for _, re := range []*regexp.Regexp{setEnvPathFromProcess, setxPathCommand} {
+			for _, loc := range re.FindAllStringIndex(text, -1) {
+				line := strings.Count(text[:loc[0]], "\n") + 1
+				t.Errorf("%s:%d persists the process PATH: %s", rel, line, strings.TrimSpace(text[loc[0]:loc[1]]))
+			}
+		}
+	}
+}
+
+// TestInstallPS1RoutesEveryInstallThroughEnsureDirOnPath fails unless each
+// install path ends in Ensure-DirOnPath, the opt-out is read and documented,
+// and the changelog records the fix.
+func TestInstallPS1RoutesEveryInstallThroughEnsureDirOnPath(t *testing.T) {
+	script := readWindowsPathAdviceFile(t, "install.ps1")
+	if powershellFunctionBody(script, "Ensure-DirOnPath") == "" {
+		t.Error("install.ps1 defines no Ensure-DirOnPath function")
+	}
+	for _, fn := range []string{"Install-WithGo", "Install-FromRelease", "Install-FromSource"} {
+		body := powershellFunctionBody(script, fn)
+		if body == "" {
+			t.Errorf("install.ps1 defines no %s function", fn)
+			continue
+		}
+		if !strings.Contains(body, "Ensure-DirOnPath -Dir ") {
+			t.Errorf("install.ps1 %s does not call Ensure-DirOnPath", fn)
+		}
+	}
+	if !strings.Contains(script, "$env:BEADS_INSTALL_NO_MODIFY_PATH") {
+		t.Error("install.ps1 does not read $env:BEADS_INSTALL_NO_MODIFY_PATH")
+	}
+	if !strings.Contains(readWindowsPathAdviceFile(t, "docs/getting-started/installation.md"), "BEADS_INSTALL_NO_MODIFY_PATH") {
+		t.Error("docs/getting-started/installation.md does not document BEADS_INSTALL_NO_MODIFY_PATH")
+	}
+	if !changelogFixedMentions(readWindowsPathAdviceFile(t, "CHANGELOG.md"), "#8706") {
+		t.Error("CHANGELOG.md has no ### Fixed entry for #8706 (install.ps1 setx PATH advice)")
 	}
 }

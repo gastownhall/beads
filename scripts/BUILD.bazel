@@ -352,6 +352,9 @@ go_test(
         "windows_path_advice_test.go",
     ],
     data = [
+        "//:CHANGELOG.md",
+        "//:docs/getting-started/installation.md",
+        "//:docs/reference/troubleshooting.md",
         "//:install.ps1",
     ],
     deps = ["//internal/testutil/bazeltest"],
