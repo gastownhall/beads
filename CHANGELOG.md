@@ -2275,6 +2275,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of whatever server listened at that port, and it refused a server only a
   socket names for want of a port. It now dials the live socket first, else
   TCP, as the store does. `bd dolt drop-database` uses the same connection.
+- The documented meaning of `dependency_count` and `dependent_count` is
+  corrected; the counts themselves are unchanged
+  ([#5688](https://github.com/gastownhall/beads/issues/5688)). On `bd list`,
+  `bd ready` and `bd export` rows, and on `/v0/beads/issues` and
+  `/v0/beads/ready`, they count `blocks` edges only, so an epic whose
+  dependents are all parent-child children reports `dependent_count: 0`;
+  `bd show` counts every edge type. Neither is a count of open dependents.
+  Automation that gates on a list row's `dependent_count` (for example
+  "never close an issue with open dependents") should switch to
+  `bd dep list <id> --direction=up --json` and filter by status; see the
+  JSON Output Schema Contract's consumer guidelines.
 - With several stores open in one process, the `bd.db.pool_open`,
   `pool_in_use`, `pool_idle` and `pool_max_open` gauges now report the pools
   of the stores open now, summed. Each store registered the gauges with its
@@ -2343,6 +2354,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symlinked `config.yaml` is written through to its target, the file keeps
   its own permissions, and a read-only `config.yaml` is still refused. The
   user-global `config.yaml` gets the same treatment.
+- In proxied-server mode, the proxy no longer shuts down as idle while it is
+  serving a steady stream of short `bd` commands (#7191). Its idle watcher
+  looked at the open-connection count once per tick, so a connection that
+  opened and closed between two ticks went unseen. Each authenticated
+  connection's start and end now restart the idle timeout, so the proxy exits
+  a full timeout after its last client finishes. Connections that never
+  authenticate still do not keep it up.
 - Generated git hooks run a chained `<hook>.old` themselves when `bd` is not
   on `PATH`, with git's arguments and standard input, so a failing
   pre-commit or pre-push check stops the commit or push instead of being
