@@ -1,0 +1,126 @@
+//go:build cgo
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/types"
+)
+
+const provTestSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// provRecordArgs is the issue's flow (GH#8694): bind a git commit to an issue.
+func provRecordArgs(issueArg string, extra ...string) []string {
+	return append([]string{"provenance", "record", "--issue", issueArg, "--kind", "commit",
+		"--source", "git-hook", "--ref", provTestSHA, "--ref-kind", "git-sha"}, extra...)
+}
+
+// provCommitID is the deterministic id the record above gets for issueID.
+func provCommitID(issueID string) string {
+	ref, refKind := provTestSHA, "git-sha"
+	return issueops.ProvenanceEventID(types.ProvenanceEvent{
+		IssueID: issueID, Kind: types.ProvCommit, Source: "git-hook", Ref: &ref, RefKind: &refKind,
+	})
+}
+
+// bareHash is an issue id without its prefix, the partial form a user types.
+func bareHash(id string) string {
+	return id[strings.Index(id, "-")+1:]
+}
+
+// provDoltCommitTables lists the tables a Dolt commit changed.
+func provDoltCommitTables(t *testing.T, db *sql.DB, commit string) []string {
+	t.Helper()
+	rows, err := db.Query("SELECT table_name FROM dolt_diff WHERE commit_hash = ?", commit)
+	if err != nil {
+		t.Fatalf("read dolt_diff: %v", err)
+	}
+	defer rows.Close()
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan dolt_diff: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iter dolt_diff: %v", err)
+	}
+	slices.Sort(tables)
+	return tables
+}
+
+// TestProxiedServerProvenance is `bd provenance` on a proxied-server workspace,
+// which opens no direct store (GH#8694): before its proxied route, record and
+// log died on "storage is nil" and by-ref panicked on the nil store.
+func TestProxiedServerProvenance(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+
+	// AC-1: one Dolt commit "bd: provenance commit <id>" that changes only
+	// provenance_events. A bystander's uncommitted change to issues stays
+	// uncommitted: the commit stages the one table, as the direct store does,
+	// rather than DOLT_COMMIT('-Am').
+	t.Run("record_commits_only_provenance_events", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pvr")
+		issue := bdProxiedCreate(t, bd, p.dir, "Provenance target", "--type", "task")
+		db := openProxiedDB(t, p)
+		if _, err := db.Exec("UPDATE issues SET notes = 'uncommitted bystander' WHERE id = ?", issue.ID); err != nil {
+			t.Fatalf("seed uncommitted change: %v", err)
+		}
+		head := proxiedDoltHead(t, db)
+
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, provRecordArgs(bareHash(issue.ID))...)
+		if err != nil {
+			t.Fatalf("bd provenance record: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		id := provCommitID(issue.ID)
+		if want := "Recorded commit provenance " + id + " on " + issue.ID; !strings.Contains(stdout, want) || !strings.Contains(stdout, "✓") {
+			t.Errorf("record output = %q, want ✓ %s", stdout, want)
+		}
+
+		if got := readDoltLogMessagesSince(t, db, head); !slices.Equal(got, []string{"bd: provenance commit " + issue.ID}) {
+			t.Fatalf("commits since record = %q, want one \"bd: provenance commit %s\"", got, issue.ID)
+		}
+		if got := provDoltCommitTables(t, db, proxiedDoltHead(t, db)); !slices.Equal(got, []string{"provenance_events"}) {
+			t.Errorf("tables the provenance commit changed = %q, want [provenance_events]", got)
+		}
+		if n := countRows(t, db, "SELECT COUNT(*) FROM dolt_status WHERE table_name = 'issues'"); n == 0 {
+			t.Error("the bystander's uncommitted issues change was swept into the provenance commit")
+		}
+		if n := countRows(t, db, "SELECT COUNT(*) FROM provenance_events WHERE id = ? AND issue_id = ? AND ref = ?", id, issue.ID, provTestSHA); n != 1 {
+			t.Errorf("provenance rows = %d, want 1", n)
+		}
+
+		// --json on a second issue: the same fields the direct route emits.
+		other := bdProxiedCreate(t, bd, p.dir, "Provenance JSON target", "--type", "task")
+		out, err := bdProxiedRun(t, bd, p.dir, provRecordArgs(other.ID, "--json")...)
+		if err != nil {
+			t.Fatalf("bd provenance record --json: %v\n%s", err, out)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("record --json is not JSON: %v\n%s", err, out)
+		}
+		want := map[string]any{"id": provCommitID(other.ID), "inserted": true, "issue_id": other.ID, "kind": "commit"}
+		// outputJSON stamps schema_version on every route's object.
+		delete(got, "schema_version")
+		if len(got) != len(want) {
+			t.Errorf("record --json = %v, want %v", got, want)
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("record --json %s = %v, want %v", k, got[k], v)
+			}
+		}
+	})
+}

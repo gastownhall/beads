@@ -41,6 +41,7 @@ go_library(
         "molecule.go",
         "notifying.go",
         "pool.go",
+        "provenance.go",
         "querier.go",
         "ready_claimer.go",
         "ready_counter.go",
