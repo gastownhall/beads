@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/steveyegge/beads/internal/config"
@@ -446,6 +447,19 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 	}
 }
 
+// initPortFields are a store config's port fields, which
+// applyInitServerPassword leaves as init set them.
+type initPortFields struct {
+	port     int
+	source   doltserver.PortSource
+	shared   bool
+	resolved bool
+}
+
+func initPortFieldsOf(cfg *dolt.Config) initPortFields {
+	return initPortFields{cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved}
+}
+
 // TestInitServerPasswordFromCredentialsFile pins the password bd init's
 // server store presents (applyInitServerPassword, GH#8686): the one every
 // later command presents, BEADS_DOLT_PASSWORD and else the credentials-file
@@ -504,6 +518,17 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			want: host + "-13307",
 		},
 		{
+			// The legacy BEADS_DOLT_PORT replaces only a port that is not
+			// authoritative (#7804): an explicit --server-port is, so its
+			// entry is the one sent. From Sanket Patel's #8691.
+			name:      "an explicit port outranks the legacy BEADS_DOLT_PORT",
+			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
+			host:      host,
+			credHosts: []string{host}, credPorts: []int{3307, 13307},
+			env:  map[string]string{"BEADS_DOLT_PORT": "13307"},
+			want: host + "-3307",
+		},
+		{
 			name:      "an entry for the host on another port is not sent",
 			cfg:       dolt.Config{ServerMode: true, ServerPort: 3307, ServerPortSource: doltserver.PortSourceCallerExplicit},
 			host:      host,
@@ -560,6 +585,13 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			if cfg.ServerPassword != tc.want {
 				t.Errorf("ServerPassword = %q, want %q", cfg.ServerPassword, tc.want)
 			}
+			// The port rule runs on a copy: the port fields decide
+			// auto-start's port allocation (GH#2336) and the port's
+			// provenance (GH#4052), so the fill leaves them as init set
+			// them. From Sanket Patel's #8691.
+			if got, want := initPortFieldsOf(&cfg), initPortFieldsOf(&tc.cfg); got != want {
+				t.Errorf("port fields changed: %+v, want %+v", got, want)
+			}
 			// The entry is the one for the port dolt.New dials.
 			if tc.cfg.ServerPassword == "" && tc.env["BEADS_DOLT_PASSWORD"] == "" && tc.want != "" {
 				dialed := tc.cfg
@@ -610,4 +642,58 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 			t.Fatalf("the credentials file was read: %s", stderr)
 		}
 	})
+}
+
+// TestInitServerReadsCredentialsFilePassword (bd-lf41id, GH#8686) checks, on
+// the wire, the password bd init --server presents to the server its store
+// dials: the credentials file's entry for that [host:port], as every later
+// command presents (configfile.ServerPasswordFor), not only
+// BEADS_DOLT_PASSWORD. The listener records each login and refuses it, so
+// init fails; what matters is what it presented. Without --server-host the
+// store dials init's default host, so the entry is found only when init keys
+// it to the host the store dials (initStoreServerHost), not to the flag.
+func TestInitServerReadsCredentialsFilePassword(t *testing.T) {
+	bd := buildBDForInitTests(t)
+	for _, tc := range []struct {
+		name     string
+		hostArgs []string
+	}{
+		{name: "--server-host", hostArgs: []string{"--server-host", "127.0.0.1"}},
+		{name: "default host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeMySQLLogin(t)
+			root := t.TempDir()
+			credFile := filepath.Join(t.TempDir(), "credentials")
+			cred := fmt.Sprintf("[127.0.0.1:%d]\npassword=s3cret\n", fake.port())
+			if err := os.WriteFile(credFile, []byte(cred), 0o600); err != nil {
+				t.Fatalf("write credentials: %v", err)
+			}
+			args := append([]string{"init", "--server", "--external"}, tc.hostArgs...)
+			args = append(args, "--server-port", strconv.Itoa(fake.port()), "--server-user", "beads",
+				"--prefix", "test", "--quiet", "--skip-hooks", "--skip-agents")
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bd, args...)
+			cmd.Dir = root
+			// removedBackendTestEnv drops every inherited BEADS_* variable,
+			// BEADS_DOLT_SERVER_HOST and BEADS_DOLT_PASSWORD among them.
+			cmd.Env = append(removedBackendTestEnv(filepath.Join(root, ".beads")),
+				"BD_DISABLE_METRICS=1", "DO_NOT_TRACK=1", "BD_NON_INTERACTIVE=1",
+				"BEADS_CREDENTIALS_FILE="+credFile,
+				"HOME="+t.TempDir())
+			out, _ := cmd.CombinedOutput()
+
+			logins := fake.Logins()
+			if len(logins) == 0 {
+				t.Fatalf("bd %s never logged in to the server:\n%s", strings.Join(args, " "), out)
+			}
+			for _, login := range logins {
+				if login.User != "beads" || !fake.PresentsPassword(login, "s3cret") {
+					t.Fatalf("bd %s logged in as %q without the credentials-file password (presented none: %v):\n%s",
+						strings.Join(args, " "), login.User, fake.PresentsPassword(login, ""), out)
+				}
+			}
+		})
+	}
 }
