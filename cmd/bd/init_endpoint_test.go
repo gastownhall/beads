@@ -483,6 +483,26 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 				t.Fatalf("ServerPassword = %q, want the BEADS_DOLT_PASSWORD one", cfg.ServerPassword)
 			}
 		}},
+		// AC-3: a legacy BEADS_DOLT_PORT redirect changes the port dolt.New
+		// dials, so the password keys the redirected port, not the
+		// pre-redirect one — the same rule the CLI open follows (#7804).
+		{name: "legacy BEADS_DOLT_PORT redirect keys the dialed port", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 13307, 14444)
+			t.Setenv("BEADS_DOLT_PORT", "13307")
+			// The port init resolved from a port-file source: real, but not
+			// authoritative against the env redirect.
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host, ServerPort: 14444,
+				ServerPortSource: doltserver.PortSourcePortFile}
+			dialed := *cfg
+			dolt.ResolveServerPort(&dialed)
+			applyInitServerPassword(cfg, host)
+			if dialed.ServerPort != 13307 {
+				t.Fatalf("precondition: dialed port = %d, want the redirect 13307", dialed.ServerPort)
+			}
+			if want := host + "-13307"; cfg.ServerPassword != want {
+				t.Fatalf("ServerPassword = %q, want the redirected port's entry %q", cfg.ServerPassword, want)
+			}
+		}},
 		// A bracketed IPv6 host finds its entry: both spellings of the
 		// section key name the server it dials (CredentialsSectionKeys).
 		{name: "bracketed IPv6 host", run: func(t *testing.T) {
