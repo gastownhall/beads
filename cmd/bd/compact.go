@@ -186,6 +186,7 @@ Examples:
 				APIKey:      apiKey,
 				Concurrency: compactWorkers,
 				DryRun:      compactDryRun,
+				Force:       compactForce,
 			}
 
 			compactor, err := compact.New(store, apiKey, compactCfg)
@@ -989,7 +990,7 @@ func init() {
 	compactCmd.Flags().IntVar(&compactTier, "tier", 1, "Compaction tier (only tier 1 is implemented)")
 	compactCmd.Flags().BoolVar(&compactAll, "all", false, "Process all candidates")
 	compactCmd.Flags().StringVar(&compactID, "id", "", "Compact specific issue")
-	compactCmd.Flags().BoolVar(&compactForce, "force", false, "Force compact (bypass checks, requires --id)")
+	compactCmd.Flags().BoolVar(&compactForce, "force", false, "Force compact, requires --id (--auto: skip the age check; --apply: skip eligibility and size checks)")
 	compactCmd.Flags().IntVar(&compactBatch, "batch-size", 10, "Issues per batch")
 	compactCmd.Flags().IntVar(&compactWorkers, "workers", 5, "Parallel workers")
 	compactCmd.Flags().BoolVar(&compactStats, "stats", false, "Show compaction statistics")

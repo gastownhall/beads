@@ -20,6 +20,8 @@ type Config struct {
 	DryRun       bool
 	AuditEnabled bool
 	Actor        string
+	// Force skips the age requirement in CompactTier1.
+	Force bool
 }
 
 // Compactor handles issue compaction using AI summarization.
@@ -90,21 +92,31 @@ func (c *Compactor) CompactTier1(ctx context.Context, issueID string) error {
 		return ctx.Err()
 	}
 
-	// Check eligibility before fetching issue (fail fast)
-	eligible, reason, err := c.store.CheckEligibility(ctx, issueID, 1)
-	if err != nil {
-		return fmt.Errorf("failed to verify eligibility: %w", err)
-	}
-	if !eligible {
-		if reason != "" {
-			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: %s", issueID, reason)
+	if !c.config.Force {
+		eligible, reason, err := c.store.CheckEligibility(ctx, issueID, 1)
+		if err != nil {
+			return fmt.Errorf("failed to verify eligibility: %w", err)
 		}
-		return fmt.Errorf("issue %s is not eligible for Tier 1 compaction", issueID)
+		if !eligible {
+			if reason != "" {
+				return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: %s", issueID, reason)
+			}
+			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction", issueID)
+		}
 	}
 
 	issue, err := c.store.GetIssue(ctx, issueID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch issue: %w", err)
+	}
+
+	if c.config.Force {
+		if issue.Status != types.StatusClosed {
+			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: issue is not closed (status: %s)", issueID, issue.Status)
+		}
+		if issue.CompactionLevel >= 1 {
+			return fmt.Errorf("issue %s is not eligible for Tier 1 compaction: already compacted at tier 1 or higher", issueID)
+		}
 	}
 
 	// Calculate original size

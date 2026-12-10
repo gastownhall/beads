@@ -1622,6 +1622,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd admin compact --auto --id <id> --force` compacts an issue closed less
+  than `compact_tier1_days` ago.** It failed with `issue <id> is not eligible
+  for Tier 1 compaction: closed only 0 days ago (need 30+)`: the command
+  skipped its own eligibility check, and the compactor ran the same check
+  again without knowing about `--force`. With `--auto`, `--force` now bypasses
+  the age requirement only; an issue that is not closed, or is already
+  compacted, is still refused. `--apply --force` is unchanged. (#8648)
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
