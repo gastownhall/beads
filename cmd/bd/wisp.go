@@ -988,6 +988,16 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 		// and the importIssueLookup TODO in import_shared.go for why this is
 		// not yet routed through the role.
 		childIssues, fetchErr := r.GetIssuesByIDs(ctx, childIDSlice)
+		if fetchErr != nil {
+			// The port returns label read errors rather than dropping them,
+			// and the children stay out of the batch here — a row whose
+			// labels could not be read looks unlabeled, and an unlabeled row
+			// is deleted (PR #8747). The run says so through the same
+			// cascade-incomplete warning the dependents scan uses.
+			if cascadeErr == nil {
+				cascadeErr = fetchErr
+			}
+		}
 		if fetchErr == nil {
 			abandonedSet := make(map[string]bool, len(abandoned))
 			for _, issue := range abandoned {
@@ -1004,6 +1014,13 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 					continue
 				}
 				if isProtectedWisp(child, blockedSet, protectedStatuses) {
+					continue
+				}
+				// The parent's deletion detaches a protected dependent, as it
+				// does a pinned one: the label protects the child, never the
+				// parent, and the edge goes when the parent does.
+				if protected.Holds(child) {
+					protectedSkipped++
 					continue
 				}
 				// Children are held to the same --age contract as parents. One

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
@@ -140,21 +141,38 @@ func (r uowMolReader) GetIssuesByIDs(ctx context.Context, ids []string) ([]*type
 	if err != nil {
 		return nil, err
 	}
-	if labelMap, err := r.uw.LabelUseCase().GetLabelsForIssues(ctx, ids); err == nil { //nolint:forbidigo // in-transaction port read; see GetIssue above
-		for _, issue := range issues {
-			issue.Labels = labelMap[issue.ID]
-		}
+	// Label reads are RETURNED, not dropped: the wisp gc cascade decides the
+	// labels.protected hold-back on these rows, and a row whose labels failed
+	// to load looks unlabeled — an unlabeled row is deleted (PR #8747). The
+	// issue-labels table is core schema, so nothing here is an expected
+	// absence.
+	labelMap, err := r.uw.LabelUseCase().GetLabelsForIssues(ctx, ids) //nolint:forbidigo // in-transaction port read; see GetIssue above
+	if err != nil {
+		return nil, fmt.Errorf("reading labels for issues: %w", err)
+	}
+	for _, issue := range issues {
+		issue.Labels = labelMap[issue.ID]
 	}
 
+	// The wisp plane is optional schema: a rig without the wisp tables reads
+	// as no wisps, and any other error is real.
 	wisps, err := r.uw.IssueUseCase().GetWispsByIDs(ctx, ids)
 	if err != nil {
-		wisps = nil //nolint:staticcheck // wisps table may not exist; issues result still valid
+		if !dberrors.IsTableNotExist(err) {
+			return nil, err
+		}
+		wisps = nil
 	}
 	if len(wisps) > 0 {
-		if labelMap, err := r.uw.LabelUseCase().GetLabelsForWisps(ctx, ids); err == nil { //nolint:forbidigo // in-transaction port read; see GetIssue above
-			for _, wisp := range wisps {
-				wisp.Labels = labelMap[wisp.ID]
+		wispLabels, err := r.uw.LabelUseCase().GetLabelsForWisps(ctx, ids) //nolint:forbidigo // in-transaction port read; see GetIssue above
+		if err != nil {
+			if !dberrors.IsTableNotExist(err) {
+				return nil, fmt.Errorf("reading labels for wisps: %w", err)
 			}
+			wispLabels = nil
+		}
+		for _, wisp := range wisps {
+			wisp.Labels = wispLabels[wisp.ID]
 		}
 	}
 

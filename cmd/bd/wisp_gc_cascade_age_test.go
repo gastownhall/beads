@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ type cascadeAgeReader struct {
 	molReader
 	issues   []*types.Issue
 	children map[string]bool
+	fetchErr error
 }
 
 func (r *cascadeAgeReader) SearchIssues(context.Context, string, types.IssueFilter) ([]*types.Issue, error) {
@@ -37,6 +40,9 @@ func (r *cascadeAgeReader) FindWispDependentsRecursive(context.Context, []string
 }
 
 func (r *cascadeAgeReader) GetIssuesByIDs(_ context.Context, ids []string) ([]*types.Issue, error) {
+	if r.fetchErr != nil {
+		return nil, r.fetchErr
+	}
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		want[id] = true
@@ -215,6 +221,107 @@ func TestWispGCCascadeChildAgesAtStoragePrecision(t *testing.T) {
 		if collected[step.ID] != tc.wantStep {
 			t.Errorf("findAbandonedWisps(--age %s) at %s, closed step updated_at 12:00:01: collected=%v, want %v",
 				tc.threshold, tc.now.Format("15:04:05.000"), collected[step.ID], tc.wantStep)
+		}
+	}
+}
+
+// TestWispGCCascadeSparesProtectedLabelledChildren is the cascade half of the
+// labels.protected hold-back: a dependent carrying a protected label is spared
+// when its abandoned parent is collected, while an unprotected dependent of
+// the same age still goes with it. Both children are CLOSED, so only the
+// cascade can reach them — the parent scan passes closed wisps over without
+// --all. The label protects the child, never the parent: the parent is
+// unlabeled and still collected, and the edge goes when it does.
+func TestWispGCCascadeSparesProtectedLabelledChildren(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := wispGCNow
+	t.Cleanup(func() { wispGCNow = old })
+	wispGCNow = func() time.Time { return now }
+
+	parent := &types.Issue{
+		ID:        "gc-parent",
+		Status:    types.StatusOpen,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+	labeledChild := &types.Issue{
+		ID:        "gc-labeled-child",
+		Status:    types.StatusClosed,
+		Labels:    []string{"gt:merge-request"},
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+	plainChild := &types.Issue{
+		ID:        "gc-plain-child",
+		Status:    types.StatusClosed,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+
+	r := &cascadeAgeReader{
+		issues:   []*types.Issue{parent, labeledChild, plainChild},
+		children: map[string]bool{labeledChild.ID: true, plainChild.ID: true},
+	}
+	got, skipped, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil,
+		workapi.ProtectedLabelsFromSetting(`["gt:merge-request"]`))
+	if err != nil {
+		t.Fatalf("findAbandonedWisps: %v", err)
+	}
+	collected := make(map[string]bool, len(got))
+	for _, issue := range got {
+		collected[issue.ID] = true
+	}
+	if collected[labeledChild.ID] {
+		t.Errorf("labeled child %q went down with its parent: a dependent carrying a labels.protected label is spared by the cascade; collected=%v",
+			labeledChild.ID, collected)
+	}
+	if !collected[plainChild.ID] {
+		t.Errorf("unlabeled child %q of the same age must still go with its parent; collected=%v", plainChild.ID, collected)
+	}
+	if !collected[parent.ID] {
+		t.Errorf("unlabeled parent %q must still be collected; collected=%v", parent.ID, collected)
+	}
+	if skipped != 1 {
+		t.Errorf("findAbandonedWisps reported %d protected-label skip(s), want 1 (the labeled child)", skipped)
+	}
+}
+
+// TestWispGCCascadeFetchErrorIsSurfaced pins the read-error contract of the
+// cascade fetch: GetIssuesByIDs returns label read errors rather than
+// dropping them (mol_port), and the scan reports the failure through its
+// cascade error instead of silently expanding nothing — the children stay out
+// of the batch, and the caller warns and proceeds with the parents it could
+// read (PR #8747).
+func TestWispGCCascadeFetchErrorIsSurfaced(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	old := wispGCNow
+	t.Cleanup(func() { wispGCNow = old })
+	wispGCNow = func() time.Time { return now }
+
+	parent := &types.Issue{
+		ID:        "gc-parent",
+		Status:    types.StatusOpen,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+	child := &types.Issue{
+		ID:        "gc-child",
+		Status:    types.StatusClosed,
+		UpdatedAt: now.Add(-24 * time.Hour),
+	}
+
+	r := &cascadeAgeReader{
+		issues:   []*types.Issue{parent, child},
+		children: map[string]bool{child.ID: true},
+		fetchErr: errors.New("label read failed"),
+	}
+	got, _, err := findAbandonedWisps(context.Background(), r, false, time.Hour, nil,
+		workapi.ProtectedLabelsFromSetting(`["gt:merge-request"]`))
+	if err == nil {
+		t.Fatal("findAbandonedWisps swallowed the cascade fetch error; want it returned so the run warns that the cascade is incomplete")
+	}
+	if !strings.Contains(err.Error(), "label read failed") {
+		t.Errorf("cascade error = %v, want it to carry the fetch error", err)
+	}
+	for _, issue := range got {
+		if issue.ID == child.ID {
+			t.Errorf("child %q joined the batch despite the fetch error: a row whose labels could not be read must not be deleted", child.ID)
 		}
 	}
 }
