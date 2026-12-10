@@ -135,7 +135,7 @@ in total before any individual status trips it.`,
 			return HandleErrorRespectJSON("issue '%s' not found", args[0])
 		}
 
-		subgraph, err := loadGraphSubgraph(ctx, store, issueID)
+		subgraph, err := loadGraphSubgraph(ctx, store, issueID, 0, "")
 		if err != nil {
 			return HandleErrorRespectJSON("loading graph: %v", err)
 		}
@@ -375,7 +375,13 @@ func init() {
 
 // loadGraphSubgraph loads an issue and its subgraph for visualization
 // Unlike template loading, this includes ALL dependency types (not just parent-child)
-func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID string) (*TemplateSubgraph, error) {
+//
+// maxRows > 0 caps the connected component's node count (be-x42v, GH#8718):
+// the walk checks the count after every node it adds and stops at the first
+// node over the cap, returning *issueops.ErrTooManyRows{Found: maxRows+1}
+// and no subgraph, without reading any dependency records. maxRows <= 0
+// walks the whole component.
+func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID string, maxRows int, maxRowsSource string) (*TemplateSubgraph, error) {
 	if s == nil {
 		return nil, fmt.Errorf("no database connection")
 	}
@@ -400,6 +406,24 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 	queue := []string{root.ID}
 	visited := map[string]bool{root.ID: true}
 
+	// addNeighbors adds the unvisited neighbors to the walk, checking the cap
+	// after each one so a rejected walk stops before any further lookup.
+	addNeighbors := func(neighbors []*types.Issue) error {
+		for _, dep := range neighbors {
+			if visited[dep.ID] {
+				continue
+			}
+			visited[dep.ID] = true
+			subgraph.Issues = append(subgraph.Issues, dep)
+			subgraph.IssueMap[dep.ID] = dep
+			queue = append(queue, dep.ID)
+			if err := issueops.EnforceMaxRowsCap(len(subgraph.Issues), maxRows, maxRowsSource); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	for len(queue) > 0 {
 		currentID := queue[0]
 		queue = queue[1:]
@@ -409,13 +433,8 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 		if err != nil {
 			continue
 		}
-		for _, dep := range dependents {
-			if !visited[dep.ID] {
-				visited[dep.ID] = true
-				subgraph.Issues = append(subgraph.Issues, dep)
-				subgraph.IssueMap[dep.ID] = dep
-				queue = append(queue, dep.ID)
-			}
+		if err := addNeighbors(dependents); err != nil {
+			return nil, err
 		}
 
 		// Get issues this one depends on (dependencies)
@@ -423,13 +442,8 @@ func loadGraphSubgraph(ctx context.Context, s storage.DoltStorage, issueID strin
 		if err != nil {
 			continue
 		}
-		for _, dep := range dependencies {
-			if !visited[dep.ID] {
-				visited[dep.ID] = true
-				subgraph.Issues = append(subgraph.Issues, dep)
-				subgraph.IssueMap[dep.ID] = dep
-				queue = append(queue, dep.ID)
-			}
+		if err := addNeighbors(dependencies); err != nil {
+			return nil, err
 		}
 	}
 
