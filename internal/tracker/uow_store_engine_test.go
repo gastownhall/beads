@@ -19,6 +19,10 @@ type engineUOWState struct {
 	configs    map[string]string
 	commits    int
 	updateSpec domain.UpdateSpec
+	// createParams records every domain.CreateIssueParams the issue use case
+	// was handed, so a test can pin what the adapter passed, not just the row
+	// the fake stored.
+	createParams []domain.CreateIssueParams
 	// uows counts units of work handed out by the provider, so a test can pin
 	// how many read transactions one logical lookup is allowed to span.
 	uows int
@@ -74,9 +78,19 @@ func (u *engineIssueUC) SearchIssues(_ context.Context, _ string, filter types.I
 func (u *engineIssueUC) GetIssue(_ context.Context, id string) (*types.Issue, error) {
 	return u.s.issues[id], nil
 }
+
+// CreateIssue models the domain create's label contract
+// (internal/storage/domain/issue.go): the issue row insert does not persist
+// issue.Labels; labels are written only from params.Labels (plus inherited
+// parent labels). The direct backend persists issue.Labels through
+// issueops.PersistLabels, so honoring that contract here is what lets a test
+// see the proxied create-path divergence (gastownhall/beads#8696).
 func (u *engineIssueUC) CreateIssue(_ context.Context, p domain.CreateIssueParams, _ string) (domain.CreateIssueResult, error) {
-	u.s.issues[p.Issue.ID] = p.Issue
-	return domain.CreateIssueResult{Issue: p.Issue}, nil
+	u.s.createParams = append(u.s.createParams, p)
+	stored := *p.Issue
+	stored.Labels = append([]string(nil), p.Labels...)
+	u.s.issues[stored.ID] = &stored
+	return domain.CreateIssueResult{Issue: &stored}, nil
 }
 func (u *engineIssueUC) UpdateIssue(_ context.Context, id string, fields map[string]any, _ string) error {
 	if issue := u.s.issues[id]; issue != nil {
@@ -310,6 +324,104 @@ func TestUOWStoreApplyIssueUpdateNormalizesLabels(t *testing.T) {
 			}
 			if state.commits != 1 {
 				t.Fatalf("commits = %d, want 1", state.commits)
+			}
+		})
+	}
+}
+
+// TestUOWStorePullCreatePersistsRemoteLabels is the engine-level repro of
+// gastownhall/beads#8696: a pull that imports a labelled issue with no local
+// match creates the bead through uowStore.CreateIssue, which must persist the
+// remote issue's labels as a direct-store pull does. The fake's issue
+// use case honors the domain create's label contract (labels come only from
+// params.Labels), so a dropped pass-through fails here rather than passing
+// through the lenient fake.
+func TestUOWStorePullCreatePersistsRemoteLabels(t *testing.T) {
+	state := &engineUOWState{issues: map[string]*types.Issue{}, configs: map[string]string{"issue_prefix": "bd"}}
+	remote := newMockTracker("test")
+	remote.issues = []TrackerIssue{{
+		ID:         "EXT-404",
+		Identifier: "EXT-404",
+		URL:        "https://test.test/EXT-404",
+		Title:      "Fake intake issue",
+		Labels:     []string{"repro-label"},
+	}}
+	remote.fieldMapper = &mockMapper{issueToBeads: func(ti *TrackerIssue) *IssueConversion {
+		return &IssueConversion{Issue: &types.Issue{
+			ID:        "bd-imported",
+			Title:     ti.Title,
+			Status:    types.StatusOpen,
+			IssueType: types.TypeTask,
+			Priority:  2,
+			Labels:    ti.Labels,
+		}}
+	}}
+	engine := NewEngine(remote, NewUOWStore(&engineUOWProvider{state: state}), "test-actor")
+
+	result, err := engine.Sync(context.Background(), SyncOptions{Pull: true})
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	if result == nil || !result.Success || result.Stats.Created != 1 {
+		t.Fatalf("pull result = %+v, want one created issue", result)
+	}
+	got := state.issues["bd-imported"]
+	if got == nil {
+		t.Fatal("pull created no local issue")
+	}
+	if !reflect.DeepEqual(got.Labels, []string{"repro-label"}) {
+		t.Fatalf("created issue labels = %v, want [repro-label] (gastownhall/beads#8696)", got.Labels)
+	}
+}
+
+// TestUOWStoreCreateIssuePassesNormalizedLabels pins the create path to the
+// label contract ApplyIssueUpdate already carries: the domain create receives
+// Labels normalized (trim, drop blanks, dedupe, sort), a blank entry cannot
+// fail the create (LabelSQLRepository.Insert refuses ""), and the caller's
+// issue.Labels slice is left untouched.
+func TestUOWStoreCreateIssuePassesNormalizedLabels(t *testing.T) {
+	labelsEqual := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "normalize", labels: []string{" z ", " bug ", "", "bug", "z"}, want: []string{"bug", "z"}},
+		{name: "single", labels: []string{"repro-label"}, want: []string{"repro-label"}},
+		{name: "none", labels: nil, want: nil},
+		{name: "all_blank", labels: []string{"", "  "}, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &engineUOWState{issues: map[string]*types.Issue{}, configs: map[string]string{"issue_prefix": "bd"}}
+			st := NewUOWStore(&engineUOWProvider{state: state})
+			issue := &types.Issue{ID: "bd-new", Title: "new", Labels: tc.labels}
+			before := append([]string(nil), tc.labels...)
+
+			if err := st.CreateIssue(context.Background(), issue, "test"); err != nil {
+				t.Fatalf("create with labels %v: %v", tc.labels, err)
+			}
+			if len(state.createParams) != 1 {
+				t.Fatalf("domain create calls = %d, want 1", len(state.createParams))
+			}
+			if got := state.createParams[0].Labels; !labelsEqual(got, tc.want) {
+				t.Fatalf("params.Labels = %v, want %v", got, tc.want)
+			}
+			stored := state.issues["bd-new"]
+			if stored == nil || !labelsEqual(stored.Labels, tc.want) {
+				t.Fatalf("stored labels = %v, want %v", stored, tc.want)
+			}
+			if !labelsEqual(issue.Labels, before) {
+				t.Fatalf("caller's issue.Labels mutated: got %v, want %v", issue.Labels, before)
 			}
 		})
 	}

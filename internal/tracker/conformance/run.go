@@ -108,14 +108,6 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 				break
 			}
 		}
-		// Labels are certified on the UPDATE path only. Create-path label
-		// parity is a known blind spot: tracker's UOW store creates through
-		// domain.CreateIssueParams{Issue: issue} with Labels unset, and the
-		// domain create writes labels only from params.Labels, so a proxied
-		// create drops every label a direct create persists (bd-p0n1).
-		// Adopters must therefore not seed labels through Store.CreateIssue —
-		// doing so puts the two legs on divergent state and makes this suite
-		// certify a parity it never checked.
 		if pulled == nil || len(pulled.Labels) != 1 || pulled.Labels[0] != "bug" || pulled.Status != types.StatusClosed {
 			t.Fatalf("pull lost normalized fields: %+v", pulled)
 		}
@@ -135,6 +127,16 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 		}
 		if dependent == "" {
 			t.Fatalf("pull did not persist a dependency onto %s: %+v", pulled.ID, snapshot.Dependencies)
+		}
+		// The dependent issue is the pull's CREATE: it arrived with no local
+		// match, so its labels certify the create path (gastownhall/beads#8696):
+		// every backend must persist a newly imported issue's labels,
+		// normalized as the update path's are (bd-p0n1). Adopters give EXT-2 a
+		// padded, a blank and a duplicate label, so a backend that stores the
+		// raw set fails here as one that drops it does.
+		created := snapshot.Issues[dependent]
+		if len(created.Labels) != 1 || created.Labels[0] != "feature" {
+			t.Fatalf("pull created %s without the remote issue's normalized labels: %+v", dependent, created)
 		}
 		if result.LastSync == "" || snapshot.LastSync != result.LastSync {
 			t.Fatalf("pull last_sync result=%q snapshot=%q", result.LastSync, snapshot.LastSync)
