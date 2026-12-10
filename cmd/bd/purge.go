@@ -65,7 +65,9 @@ parent-child, tracks or blocks edge (a closed molecule root whose step is open,
 a closed bead a live convoy tracks). Live means any status that is not done.
 Without --retain-ids it also skips beads whose type the workspace's
 types.retained setting names (their ids are idempotency keys); --json reports
-them as retention_required.
+them as retention_required. Every purge also skips beads carrying a label the
+workspace's labels.protected setting names; --json reports them as
+protected_label_skipped.
 
 --wisps-plane selects by storage plane instead: every closed row stored in the
 wisps table, including --no-history beads, which the default ephemeral

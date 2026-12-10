@@ -633,6 +633,11 @@ it ages out, a closed one only by --all, --closed or 'bd purge'.
 Abandoned wisps are deleted without creating a digest. Use 'bd mol squash'
 if you want to preserve a summary before garbage collection.
 
+Wisps carrying a label the workspace's labels.protected setting names (for
+example gt:merge-request) are never deleted: not as abandoned, not as a
+dependent, not by --closed or --all. If the setting cannot be read, the GC
+aborts.
+
 Use --closed to purge ALL closed wisps (regardless of age). This is the
 fastest way to reclaim space from accumulated wisp bloat. Safe by default:
 requires --force to actually delete.
