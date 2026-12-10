@@ -503,6 +503,18 @@ func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
 				t.Fatalf("ServerPassword = %q, want the redirected port's entry %q", cfg.ServerPassword, want)
 			}
 		}},
+		// AC-4: entries naming only other endpoints — the host on another
+		// port, another host on this port — leave the password empty: no
+		// other endpoint's secret is sent to this one.
+		{name: "entries only for other endpoints", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host, "other.example.com"}, 4407)
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host, ServerPort: 3307,
+				ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(cfg, host)
+			if cfg.ServerPassword != "" {
+				t.Fatalf("ServerPassword = %q, want empty: no entry names %s:%d", cfg.ServerPassword, host, 3307)
+			}
+		}},
 		// A bracketed IPv6 host finds its entry: both spellings of the
 		// section key name the server it dials (CredentialsSectionKeys).
 		{name: "bracketed IPv6 host", run: func(t *testing.T) {
