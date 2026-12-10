@@ -282,4 +282,47 @@ func TestProxiedServerProvenance(t *testing.T) {
 			t.Errorf("by-ref of an unknown ref = %q, want \"No provenance events\"", stdout)
 		}
 	})
+	// AC-5: a refused record exits non-zero with the direct route's error
+	// text and writes nothing: no row and no Dolt commit.
+	t.Run("refused_records_write_nothing", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pvf")
+		issue := bdProxiedCreate(t, bd, p.dir, "Provenance refusals", "--type", "task")
+		db := openProxiedDB(t, p)
+		head := proxiedDoltHead(t, db)
+
+		cases := []struct {
+			name string
+			args []string
+			want string
+		}{
+			{"unresolved_id", provRecordArgs("pvf-nosuch"),
+				`resolving pvf-nosuch: no issue found matching "pvf-nosuch"`},
+			{"unknown_kind", []string{"provenance", "record", "--issue", issue.ID, "--kind", "bogus",
+				"--source", "git-hook", "--ref", provTestSHA}, `provenance: unknown kind "bogus"`},
+			{"reserved_source", []string{"provenance", "record", "--issue", issue.ID, "--kind", "commit",
+				"--source", "Ingest-Backfill", "--ref", provTestSHA},
+				`provenance: source "ingest-backfill" is reserved for ingest backfill and cannot be recorded directly`},
+			{"refless_without_at", []string{"provenance", "record", "--issue", issue.ID, "--kind", "claim",
+				"--source", "orchestrator"},
+				"provenance: event with no ref requires occurred_at (--at) for a stable id"},
+		}
+		for _, tc := range cases {
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, tc.args...)
+			if err == nil {
+				t.Errorf("%s: exited 0, want a refusal\nstdout:\n%s", tc.name, stdout)
+				continue
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("%s: stderr = %q, want %q", tc.name, stderr, tc.want)
+			}
+		}
+
+		if n := countRows(t, db, "SELECT COUNT(*) FROM provenance_events"); n != 0 {
+			t.Errorf("refused records left %d provenance rows", n)
+		}
+		if after := proxiedDoltHead(t, db); after != head {
+			t.Errorf("refused records moved Dolt HEAD: %q", readDoltLogMessagesSince(t, db, head))
+		}
+	})
 }
