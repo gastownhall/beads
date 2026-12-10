@@ -1,0 +1,8 @@
+{
+  "shape": "gc-blocked-flags-raw",
+  "exit": 0,
+  "requests": [
+    {"method":"GET","operation_id":"getContext","path":"/v0/beads/context","status":200},
+    {"method":"GET","operation_id":"listBlockingAnnotations","path":"/v0/beads/dependencies/blocking","query":["is_blocked","is_blocked_column","issue_id"],"status":200}
+  ]
+}
