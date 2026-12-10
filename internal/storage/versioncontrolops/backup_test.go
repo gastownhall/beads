@@ -344,6 +344,11 @@ func TestRestoreSourceURL(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// RestoreSourceURL checks and names the directory in the URL FileURL
+	// formats: on Windows that path takes forward slashes and an uppercase
+	// drive (GH#6019), elsewhere it is the directory as given.
+	doltPath := func(dir string) string { return strings.TrimPrefix(FileURL(dir), "file://") }
+
 	const noBackup = "holds no Dolt backup"
 	for _, tc := range []struct {
 		name, dir, want string
@@ -365,7 +370,7 @@ func TestRestoreSourceURL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("RestoreSourceURL(%q) = %v, want nil", tc.dir, err)
 				}
-				if want := "file://" + tc.dir; url != want {
+				if want := FileURL(tc.dir); url != want {
 					t.Errorf("RestoreSourceURL(%q) = %q, want %q", tc.dir, url, want)
 				}
 				return
@@ -373,7 +378,7 @@ func TestRestoreSourceURL(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("RestoreSourceURL(%q) error = %v, want one containing %q", tc.dir, err, tc.want)
 			}
-			if tc.want == noBackup && !strings.Contains(err.Error(), tc.dir) {
+			if tc.want == noBackup && !strings.Contains(err.Error(), doltPath(tc.dir)) {
 				t.Errorf("RestoreSourceURL(%q) error = %v, want it to name the source", tc.dir, err)
 			}
 		})
@@ -403,7 +408,7 @@ func TestRestoreSourceURL(t *testing.T) {
 			if err == nil {
 				t.Fatalf("RestoreSourceURL(%q) = %q, want a refusal", dir, url)
 			}
-			for _, want := range []string{dir, "cannot be restored where it is", "move or rename the backup"} {
+			for _, want := range []string{doltPath(dir), "cannot be restored where it is", "move or rename the backup"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("RestoreSourceURL(%q) error = %v, want it to contain %q", dir, err, want)
 				}
