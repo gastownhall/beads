@@ -597,7 +597,8 @@ With --stealth: configures per-repository git settings for invisible beads usage
 By default, beads uses an embedded Dolt engine (no external server needed).
 Pass --server to use an external dolt sql-server instead. In server mode,
 set connection details with --server-host, --server-port, and --server-user.
-Password should be set via BEADS_DOLT_PASSWORD environment variable.
+The password is read the same way as for every other command: BEADS_DOLT_PASSWORD,
+or else the [host:port] entry in the credentials file (~/.config/beads/credentials).
 
 Auto-export is optional. When enabled, bd exports issues to
 .beads/issues.jsonl after write commands (throttled to once per 60s). This is
@@ -1898,6 +1899,13 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				fmt.Printf("  %s Global database %s available\n", ui.RenderPass("✓"), doltserver.GlobalDatabaseName)
 			}
 		}
+
+		// GH#8686: fill the password every later command presents —
+		// BEADS_DOLT_PASSWORD, else the credentials-file entry keyed to the
+		// [host:port] this store dials — for init's hand-built config, which
+		// skips the normal open path's fill. After the initStartOwnServer
+		// block above, the last code that can change doltCfg.ServerPort.
+		applyInitServerPassword(doltCfg, initHost)
 
 		store, err := newDoltStore(ctx, doltCfg)
 		if err != nil {
@@ -4395,6 +4403,24 @@ func initStoreServerHost(serverHost string) string {
 		return h
 	}
 	return configfile.DefaultDoltServerHost
+}
+
+// applyInitServerPassword fills an empty ServerPassword the way later
+// commands do (FillServerEndpoint / resolveDoltServerConnection):
+// BEADS_DOLT_PASSWORD, else the credentials-file entry for exactly the
+// [host:port] dolt.New will dial. Init builds its config by hand and never
+// passes through that fill (GH#8686). A preset password is kept; embedded
+// and proxied init are untouched and never read the credentials file.
+func applyInitServerPassword(doltCfg *dolt.Config, host string) {
+	if doltCfg.ServerPassword != "" || !doltCfg.ServerMode || doltCfg.ProxiedServer {
+		return
+	}
+	dialed := *doltCfg
+	dolt.ResolveServerPort(&dialed) // New's port rule, incl. legacy BEADS_DOLT_PORT (#7804)
+	if dialed.ServerPort <= 0 {
+		return // no [host:port] to key on; New still reads BEADS_DOLT_PASSWORD
+	}
+	doltCfg.ServerPassword = configfile.ServerPasswordFor(host, dialed.ServerPort)
 }
 
 // initStoreServerPort is the server port, and its source, that bd init puts on

@@ -445,3 +445,55 @@ func TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort(t *testing.T) {
 		})
 	}
 }
+
+// TestInitServerPasswordFromCredentialsFile (bd-lf41id, GH#8686): init fills
+// its hand-built store config's empty password the way every later command
+// does — BEADS_DOLT_PASSWORD first, else the credentials-file entry for
+// exactly the [host:port] dolt.New will dial — instead of leaving it empty
+// for BEADS_DOLT_PASSWORD alone. Drives applyInitServerPassword directly
+// with a config shaped as init builds it; the subprocess tests in
+// init_server_credentials_file_test.go and
+// init_credentials_file_server_test.go prove the call site.
+func TestInitServerPasswordFromCredentialsFile(t *testing.T) {
+	const host = "db.example.com"
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		// AC-1 at unit level: the credentials-file entry for the dialed
+		// [host:port] becomes the password (no fill exists at base).
+		{name: "credentials entry for the dialed endpoint", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 3307)
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host, ServerPort: 3307,
+				ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(cfg, host)
+			if want := host + "-3307"; cfg.ServerPassword != want {
+				t.Fatalf("ServerPassword = %q, want the credentials entry %q", cfg.ServerPassword, want)
+			}
+		}},
+		// A bracketed IPv6 host finds its entry: both spellings of the
+		// section key name the server it dials (CredentialsSectionKeys).
+		{name: "bracketed IPv6 host", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{"::1"}, 3307)
+			cfg := &dolt.Config{ServerMode: true, ServerHost: "[::1]", ServerPort: 3307,
+				ServerPortSource: doltserver.PortSourceCallerExplicit}
+			applyInitServerPassword(cfg, "[::1]")
+			if want := "::1-3307"; cfg.ServerPassword != want {
+				t.Fatalf("ServerPassword = %q, want the credentials entry %q", cfg.ServerPassword, want)
+			}
+		}},
+		// A preset password — the only authority above the fill — is kept.
+		{name: "preset password kept", run: func(t *testing.T) {
+			endpointCredentialsEnv(t, []string{host}, 3307)
+			cfg := &dolt.Config{ServerMode: true, ServerHost: host, ServerPort: 3307,
+				ServerPortSource: doltserver.PortSourceCallerExplicit, ServerPassword: "preset"}
+			applyInitServerPassword(cfg, host)
+			if cfg.ServerPassword != "preset" {
+				t.Fatalf("ServerPassword = %q, want the preset one kept", cfg.ServerPassword)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}
