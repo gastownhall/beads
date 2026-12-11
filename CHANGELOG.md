@@ -2647,6 +2647,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rolled-back ID. When the transaction rolled back they are now empty again;
   an error wrapping `storage.ErrCommitIndeterminate` keeps them. `bd create`
   was not affected.
+- A server-mode store no longer keeps an empty custom status and type
+  vocabulary after one failed read of it (#5581). When reading
+  `status.custom` and `types.custom` failed, for example on a transient
+  connection error, the store cached the YAML fallback (often empty) for the
+  rest of its life, so a long-lived process could reject valid custom statuses
+  and types until restart. The failed call still answers from the fallback;
+  the next call reads the database again.
 
 - **`bd init`'s guards and destroy count are about the database the workspace
   uses, not the one `--database`, `--server-host` or `--server-port` names**
