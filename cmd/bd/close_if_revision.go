@@ -10,7 +10,9 @@ import (
 	"github.com/steveyegge/beads/internal/debug"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -41,6 +43,18 @@ func runCloseDirectIfRevision(ctx context.Context, id, reason string, force bool
 	if result.Issue == nil {
 		fmt.Fprintf(os.Stderr, "Issue %s not found\n", id)
 		return &exitError{Code: 1}
+	}
+
+	// Gate satisfaction is CLI policy (close_direct.go). The batch route runs
+	// it in closeDirectCheckOne before Close; this single-id route was
+	// skipping that preflight (beads#7206). When the loaded row's token
+	// already disagrees with --if-revision, skip it so Close reports exit 13
+	// instead of a policy refusal from a stale read (#7216).
+	if !ifRevisionAlreadyStale(result.Issue, &expectedVersion) {
+		if refusal := closeDirectCheckOne(result.ResolvedID, result.Issue, result.Store, force); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
+			return &exitError{Code: 1}
+		}
 	}
 
 	opsCtx, err := issueOpsContext(ctx)
@@ -121,6 +135,36 @@ func runCloseProxiedIfRevision(ctx context.Context, id, reason string, force boo
 		if details, gerr := rd.Get(ctx, issueops.GetRequest{ID: id}); gerr == nil {
 			preCloseStatus = string(details.Issue.Status)
 		}
+	}
+
+	// The audit read above stays best-effort. The preflight uses
+	// closeProxiedCheckOne, which fails closed, inside a read-only unit of
+	// work as closeProxiedRunPreflight does. That helper drops the issue on
+	// refusal, so staleness is decided on its own read first. A stale or
+	// vanished row falls through to Close, which reports exit 13 itself.
+	var fenceRefusal string
+	_, readErr := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (struct{}, error) {
+		current, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+		if errors.Is(err, storage.ErrNotFound) {
+			return struct{}{}, nil
+		}
+		if err != nil {
+			fenceRefusal = fmt.Sprintf("Error resolving %s: %v", id, err)
+			return struct{}{}, nil
+		}
+		if ifRevisionAlreadyStale(current, &expectedVersion) {
+			return struct{}{}, nil
+		}
+		fenceRefusal, _ = closeProxiedCheckOne(ctx, uw, id, closeProxiedInput{force: force})
+		return struct{}{}, nil
+	})
+	if readErr != nil {
+		fmt.Fprintf(os.Stderr, "Error resolving %s: %v\n", id, readErr)
+		return &exitError{Code: 1}
+	}
+	if fenceRefusal != "" {
+		fmt.Fprintln(os.Stderr, fenceRefusal)
+		return &exitError{Code: 1}
 	}
 
 	closeResult, closeErr := ops.Close(ctx, issueops.CloseRequest{
