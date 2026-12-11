@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+
+/**
+ * Regression tests for scripts/postinstall.js: extractZip() on Windows
+ * (bd-jd7jtq / PR #8770).
+ *
+ * Windows PowerShell 5.1's in-box Expand-Archive always fails with
+ * 'Cannot find an overload for "ExtractToDirectory" and the argument
+ * count: "3".' and exits without extracting, so `npm install -g @beads/bd`
+ * ended in 'Binary not found after extraction'. The win32 branch now tries
+ * the inbox System32 tar.exe first, then pwsh, then powershell, judges each
+ * extractor by whether the binary appeared, and keeps the file-lock retry
+ * around the whole chain.
+ *
+ * The win32 branch is driven through extractZip's deps seam (platform,
+ * spawnSync, env, sleep), so the suite runs on any host without spawning a
+ * real extractor:
+ *   node npm-package/test/extract-zip.test.js
+ *   (or npm run test:postinstall from npm-package)
+ */
+
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const POSTINSTALL = path.join(__dirname, '..', 'scripts', 'postinstall.js');
+const SUITE_TIMEOUT_MS = 30000;
+
+// The PS 5.1 overload error from the bug report: Expand-Archive prints it
+// and exits 0 without extracting anything.
+const PS51_STDERR =
+  'Cannot find an overload for "ExtractToDirectory" and the argument count: "3".';
+
+const LOCK_STDERR =
+  "The process cannot access the file 'bd.exe' because it is being used by another process.";
+
+// Temp layout shared by every case: an npm prefix whose name has a space and
+// an apostrophe (both occur in real Windows npm prefixes and used to break
+// the interpolated PowerShell command), a zip and a bin dir inside it, and a
+// fake SystemRoot whose System32 may or may not hold tar.exe.
+function makeScene() {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-extract-zip-'));
+  const prefix = path.join(parent, "prefix' with space");
+  const destDir = path.join(prefix, 'bin');
+  fs.mkdirSync(destDir, { recursive: true });
+  const zipPath = path.join(prefix, 'beads_windows_amd64.zip');
+  fs.writeFileSync(zipPath, 'zip bytes');
+  const systemRoot = path.join(parent, 'SystemRoot');
+  fs.mkdirSync(path.join(systemRoot, 'System32'), { recursive: true });
+  return {
+    parent,
+    destDir,
+    zipPath,
+    systemRoot,
+    tarPath: path.join(systemRoot, 'System32', 'tar.exe'),
+    binaryPath: path.join(destDir, 'bd.exe'),
+    calls: [], // every spawnSync: { name, file, args, env }
+    sleeps: [], // every sleep duration extractZip asked for
+  };
+}
+
+// Fake spawnSync. behaviour maps an extractor name ('tar', 'pwsh',
+// 'powershell') to one of:
+//   'ok'      writes bd.exe, exits 0
+//   'enoent'  spawn error with code ENOENT (tool not installed)
+//   'ps51'    exits 0 with the PS 5.1 overload error on stderr, no file
+//   'fail'    exits 2
+//   'lock'    exits 1 with the file-lock wording
+// or to an array of those, one per attempt (last one repeats).
+function fakeSpawnSync(scene, behaviour) {
+  const seen = { tar: 0, pwsh: 0, powershell: 0 };
+  return (file, args, opts) => {
+    const name = file === scene.tarPath ? 'tar' : path.basename(file);
+    const wanted = Array.isArray(behaviour[name])
+      ? behaviour[name][Math.min(seen[name], behaviour[name].length - 1)]
+      : behaviour[name];
+    seen[name] += 1;
+    scene.calls.push({ name, file, args, env: opts.env });
+    if (wanted === 'enoent') {
+      const err = new Error(`spawn ${file} ENOENT`);
+      err.code = 'ENOENT';
+      return { error: err };
+    }
+    if (wanted === 'ok') {
+      fs.writeFileSync(scene.binaryPath, 'binary');
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    if (wanted === 'ps51') {
+      return { status: 0, stdout: '', stderr: PS51_STDERR };
+    }
+    if (wanted === 'fail') {
+      return { status: 2, stdout: '', stderr: '' };
+    }
+    if (wanted === 'lock') {
+      return { status: 1, stdout: '', stderr: LOCK_STDERR };
+    }
+    throw new Error(`unexpected behaviour ${String(wanted)} for ${name}`);
+  };
+}
+
+// Runs extractZip against the scene's fake win32 and returns
+// { error } (null when it resolved).
+async function runExtractZip(scene, behaviour) {
+  const { extractZip } = require(POSTINSTALL);
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    await extractZip(scene.zipPath, scene.destDir, 'bd.exe', {
+      platform: 'win32',
+      env: { SystemRoot: scene.systemRoot },
+      spawnSync: fakeSpawnSync(scene, behaviour),
+      sleep: (ms) => { scene.sleeps.push(ms); },
+    });
+    return { error: null };
+  } catch (err) {
+    return { error: err };
+  } finally {
+    console.log = origLog;
+  }
+}
+
+async function withScene(fn) {
+  const scene = makeScene();
+  try {
+    await fn(scene);
+  } finally {
+    fs.rmSync(scene.parent, { recursive: true, force: true });
+  }
+}
+
+function spawnNames(scene) {
+  return scene.calls.map((c) => c.name);
+}
+
+// AC-1: with the inbox System32 tar.exe present and working, extractZip
+// spawns it by absolute path, without a shell, and never falls back to a
+// PowerShell whose Expand-Archive is broken (the PS 5.1 report).
+function tarExtractsDespiteBrokenPowerShell() {
+  return withScene(async (scene) => {
+    fs.writeFileSync(scene.tarPath, ''); // the inbox tar.exe exists
+    const { error } = await runExtractZip(scene, { tar: 'ok', pwsh: 'ps51', powershell: 'ps51' });
+    if (error) throw error;
+    assert.ok(fs.existsSync(scene.binaryPath), 'bd.exe was not extracted');
+    assert.deepStrictEqual(spawnNames(scene), ['tar'],
+      `expected only the tar.exe spawn, got ${JSON.stringify(spawnNames(scene))}`);
+    const only = scene.calls[0];
+    assert.strictEqual(only.file, scene.tarPath, 'tar.exe was not spawned by absolute path');
+    assert.deepStrictEqual(only.args, ['-xf', scene.zipPath, '-C', scene.destDir],
+      'tar.exe was not spawned with -xf <zip> -C <dest>');
+  });
+}
+
+const TESTS = [
+  ['win32: inbox tar.exe extracts, broken PowerShell never spawned', tarExtractsDespiteBrokenPowerShell],
+];
+
+async function main() {
+  let failed = 0;
+  for (const [name, fn] of TESTS) {
+    try {
+      await fn();
+      console.log(`✓ ${name}`);
+    } catch (err) {
+      failed++;
+      console.error(`✗ ${name}: ${err.message}`);
+    }
+  }
+  if (failed > 0) {
+    console.error(`\n${failed} of ${TESTS.length} test(s) failed`);
+    process.exit(1);
+  }
+  console.log(`\nAll ${TESTS.length} test(s) passed`);
+}
+
+// An extraction that never settles must fail the suite, not hang the gate.
+const suiteTimeout = setTimeout(() => {
+  console.error(`✗ suite timed out after ${SUITE_TIMEOUT_MS} ms`);
+  process.exit(1);
+}, SUITE_TIMEOUT_MS);
+suiteTimeout.unref();
+
+main().then(() => clearTimeout(suiteTimeout), (err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -4,7 +4,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 
 // Get package version to determine which release to download
 const packageJson = require('../package.json');
@@ -178,40 +178,88 @@ async function waitForFileAccess(filePath, timeoutMs = 30000) {
   console.warn(`Warning: file ${path.basename(filePath)} may still be locked after ${timeoutMs}ms, attempting extraction anyway...`);
 }
 
-// Extract zip file (for Windows) with retry logic
-async function extractZip(zipPath, destDir, binaryName) {
+// Ordered Windows zip extractors, tried in sequence by extractZip:
+// 1. the inbox tar.exe (Windows 10 1803+), by absolute System32 path — a
+//    bare "tar" could find GNU tar from Git Bash/MSYS2/Cygwin on PATH,
+//    which cannot read zip archives;
+// 2. PowerShell 7 (pwsh), when installed;
+// 3. Windows PowerShell — whose in-box Expand-Archive always fails on
+//    PS 5.1 ("Cannot find an overload for ExtractToDirectory and the
+//    argument count: 3") and exits without extracting (bd-jd7jtq / PR
+//    #8770), so it is only a last resort.
+function windowsExtractors(zipPath, destDir, env) {
+  const extractors = [];
+  const tarPath = path.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32', 'tar.exe');
+  if (fs.existsSync(tarPath)) {
+    extractors.push({ name: tarPath, file: tarPath, args: ['-xf', zipPath, '-C', destDir] });
+  }
+  const psCommand = `Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force`;
+  extractors.push({ name: 'pwsh', file: 'pwsh', args: ['-Command', psCommand] });
+  extractors.push({ name: 'powershell', file: 'powershell', args: ['-Command', psCommand] });
+  return extractors;
+}
+
+// One pass over the ordered Windows extractors, spawned without a shell.
+// Success is judged by the binary appearing, not by the exit code: PS 5.1
+// exits 0 after the Expand-Archive overload error without extracting
+// anything. Returns null on success, or a failure description when every
+// extractor failed.
+async function runWindowsExtractors(zipPath, destDir, binaryName, deps, sleepFn) {
+  const spawnSyncFn = deps.spawnSync || spawnSync;
+  const env = deps.env || process.env;
+  const extractedBinary = path.join(destDir, binaryName);
+
+  for (const extractor of windowsExtractors(zipPath, destDir, env)) {
+    const result = spawnSyncFn(extractor.file, extractor.args, { encoding: 'utf8' });
+    if (!result.error && result.status === 0) {
+      // Windows NTFS metadata visibility lag: fs.existsSync may return false
+      // immediately after the extractor returns (GH#2741, same class as
+      // #1683). Poll with short delay before concluding the binary is
+      // missing.
+      let found = fs.existsSync(extractedBinary);
+      for (let poll = 0; !found && poll < 10; poll++) {
+        await sleepFn(200);
+        found = fs.existsSync(extractedBinary);
+      }
+      if (found) {
+        console.log(`Binary extracted to: ${extractedBinary} (via ${extractor.name})`);
+        return null;
+      }
+    }
+    console.log(`Extractor ${extractor.name} failed, trying the next one`);
+  }
+  return `Binary not found after extraction: ${extractedBinary}`;
+}
+
+// Extract zip file (for Windows) with retry logic.
+// deps is a test seam: platform (default os.platform()), spawnSync, env and
+// sleep can be overridden so the win32 branch is testable on any host;
+// production callers pass nothing.
+async function extractZip(zipPath, destDir, binaryName, deps = {}) {
   console.log(`Extracting ${zipPath}...`);
+
+  const platform = deps.platform || os.platform();
+  const sleepFn = deps.sleep || sleep;
+
+  if (platform === 'win32') {
+    const failureText = await runWindowsExtractors(zipPath, destDir, binaryName, deps, sleepFn);
+    if (failureText !== null) {
+      throw new Error(`Failed to extract archive: ${failureText}`);
+    }
+    return;
+  }
 
   const maxRetries = 5;
   const baseDelayMs = 500;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      // Use unzip command or powershell on Windows
-      if (os.platform() === 'win32') {
-        // Use stdio: 'pipe' to capture error output for file-lock detection
-        execSync(`powershell -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
-      } else {
-        execSync(`unzip -o "${zipPath}" -d "${destDir}"`, { stdio: 'pipe' });
-      }
+      // Use unzip command on non-Windows platforms
+      execSync(`unzip -o "${zipPath}" -d "${destDir}"`, { stdio: 'pipe' });
 
       // The binary should now be in destDir
       const extractedBinary = path.join(destDir, binaryName);
-
-      // Windows NTFS metadata visibility lag: fs.existsSync may return false
-      // immediately after Expand-Archive returns (GH#2741, same class as #1683).
-      // Poll with short delay before concluding the binary is missing.
-      let found = fs.existsSync(extractedBinary);
-      if (!found && os.platform() === 'win32') {
-        for (let poll = 0; poll < 10; poll++) {
-          await sleep(200);
-          if (fs.existsSync(extractedBinary)) {
-            found = true;
-            break;
-          }
-        }
-      }
-      if (!found) {
+      if (!fs.existsSync(extractedBinary)) {
         throw new Error(`Binary not found after extraction: ${extractedBinary}`);
       }
 
@@ -219,7 +267,7 @@ async function extractZip(zipPath, destDir, binaryName) {
       return; // Success
     } catch (err) {
       // Combine all available error output for reliable detection.
-      // With stdio: 'pipe', the PowerShell error text is in err.stderr,
+      // With stdio: 'pipe', the unzip error text is in err.stderr,
       // while err.message only contains "Command failed: ...".
       const stderr = err.stderr ? err.stderr.toString() : '';
       const errorText = `${err.message} ${stderr}`;
@@ -316,4 +364,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { downloadFile };
+module.exports = { downloadFile, extractZip };

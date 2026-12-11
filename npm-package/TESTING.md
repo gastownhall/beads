@@ -47,6 +47,12 @@ npm run test:postinstall
 
 **Duration**: <1 second
 
+The same `test:postinstall` script also runs `test/extract-zip.test.js`,
+which covers the Windows `extractZip()` extractor chain in
+`scripts/postinstall.js` (bd-jd7jtq / PR #8770: inbox `System32\tar.exe`
+first, then `pwsh`, then `powershell`, with the file-lock retry), through
+the `deps` test seam — no real extractor is spawned.
+
 **Supplementary stress run**: `test/redirect-stress.test.js` (from #7791)
 runs many redirected downloads concurrently and checks every archive's bytes.
 It depends on thread-pool timing, so a pass is supporting evidence only and

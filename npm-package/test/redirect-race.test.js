@@ -53,13 +53,18 @@ function testRequireDoesNotInstall() {
       fs[m] = trap('fs.' + m);
     }
     require('child_process').execSync = trap('child_process.execSync');
+    require('child_process').spawnSync = trap('child_process.spawnSync');
     process.exit = (code) => { calls.push('process.exit(' + code + ')'); };
     const console_log = console.log;
     console.log = () => {};
     console.error = () => {};
     const mod = require(process.argv[1]);
     setTimeout(() => {
-      console_log(JSON.stringify({ downloadFile: typeof mod.downloadFile, calls }));
+      console_log(JSON.stringify({
+        downloadFile: typeof mod.downloadFile,
+        extractZip: typeof mod.extractZip,
+        calls,
+      }));
     }, 50);
   `;
   const out = execFileSync(process.execPath, ['-e', child, POSTINSTALL], {
@@ -70,6 +75,7 @@ function testRequireDoesNotInstall() {
   const result = JSON.parse(out.trim().split('\n').pop());
   assert.deepStrictEqual(result.calls, [], 'require() started an installation');
   assert.strictEqual(result.downloadFile, 'function', 'downloadFile is not exported');
+  assert.strictEqual(result.extractZip, 'function', 'extractZip is not exported');
 }
 
 // Direct execution (npm postinstall) with CI set keeps the existing skip.
@@ -200,7 +206,9 @@ function testRedirectTo404() {
 function testWiredIntoTestAll() {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const self = `node test/${path.basename(__filename)}`;
-  assert.strictEqual(pkg.scripts['test:postinstall'], self, 'test:postinstall does not run this suite');
+  const extractZipSuite = 'node test/extract-zip.test.js';
+  assert.strictEqual(pkg.scripts['test:postinstall'], `${self} && ${extractZipSuite}`,
+    'test:postinstall does not run this suite');
   const steps = pkg.scripts['test:all'].split('&&').map((step) => step.trim());
   assert.deepStrictEqual(steps, ['npm test', 'npm run test:postinstall', 'npm run test:integration'],
     'test:all does not chain test:postinstall with &&');
