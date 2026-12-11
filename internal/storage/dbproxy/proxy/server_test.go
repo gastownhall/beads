@@ -48,9 +48,10 @@ func proxyAddr(port int) string {
 }
 
 type proxyHandle struct {
-	cancel context.CancelFunc
-	done   chan error    // buffered=1, holds Start's return value
-	exited chan struct{} // closed when Start returns
+	cancel   context.CancelFunc
+	done     chan error    // buffered=1, holds Start's return value
+	exited   chan struct{} // closed when Start returns
+	exitedAt time.Time     // when Start returned; read it only after exited is closed
 }
 
 var proxyTestRoots sync.Map
@@ -82,7 +83,9 @@ func runProxy(t *testing.T, opts proxy.ProxyOpts) *proxyHandle {
 	p := proxy.NewProxyServer(opts)
 	go func() {
 		defer close(h.exited)
-		h.done <- p.ListenAndServe(ctx)
+		err := p.ListenAndServe(ctx)
+		h.exitedAt = time.Now()
+		h.done <- err
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -567,17 +570,27 @@ func TestProxy_IdleTimeout_Never(t *testing.T) {
 	assertNoPidFile(t, root)
 }
 
-// requireStaysUpFor fails the test if the proxy exits before d has passed
-// since from.
+// requireStaysUpFor fails the test if the proxy exited before d had passed
+// since from. It judges by the time the proxy exited and not by the case the
+// select takes: a goroutine that runs late finds both cases ready, and the
+// runtime then picks one at random, whether the proxy expired on time or
+// early.
 func requireStaysUpFor(t *testing.T, h *proxyHandle, stats *proxy.Stats, from time.Time, d time.Duration) {
 	t.Helper()
 	timer := time.NewTimer(time.Until(from.Add(d)))
 	defer timer.Stop()
 	select {
 	case <-h.exited:
-		t.Fatalf("proxy exited %s after the last activity, before its %s idle timeout (idle timeouts=%d)",
-			time.Since(from).Round(time.Millisecond), d, stats.Snapshot().IdleTimeouts)
 	case <-timer.C:
+		select {
+		case <-h.exited:
+		default:
+			return
+		}
+	}
+	if up := h.exitedAt.Sub(from); up < d {
+		t.Fatalf("proxy exited %s after the last activity, before its %s idle timeout (idle timeouts=%d)",
+			up.Truncate(time.Millisecond), d, stats.Snapshot().IdleTimeouts)
 	}
 }
 
