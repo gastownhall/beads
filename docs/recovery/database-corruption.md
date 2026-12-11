@@ -49,6 +49,33 @@ kill <pid>                # only once you know it is yours and safe to stop
 bd dolt stop              # server mode: stop the managed server
 ```
 
+In embedded mode a command waits for a held lock at most `BEADS_LOCK_TIMEOUT`
+(default `60s`), then fails. The error names the `LOCK` file it waited on,
+how long it waited, and the likely holder:
+
+- **Another process holds the lock.** Usually another `bd` command, a long
+  `bd dolt push`, or a maintenance run. When several containers share the
+  workspace through a bind mount, the holder may be in another container,
+  where `ps` inside this one cannot see it. Find it from the host, which sees
+  every container's processes:
+
+  ```bash
+  lslocks | grep noms/LOCK              # every process holding a Dolt LOCK
+  fuser -v <LOCK path from the error>   # the process holding this one
+  ```
+
+  If the holder is legitimately busy, retry later or raise
+  `BEADS_LOCK_TIMEOUT` (for example `BEADS_LOCK_TIMEOUT=5m`). When another
+  handle of the same command took the lock during the wait, the error also
+  names this command's pid.
+- **This process held another handle on the data directory for the whole
+  wait.** The error names this command's pid and the age of the handle it
+  already holds. Work in one process takes turns on the lock, so other work
+  in the same process may still have been using the database: retry once it
+  is done, or raise `BEADS_LOCK_TIMEOUT`. If nothing else in the process was
+  using it, the open was likely nested or leaked, which is a bd bug: report
+  it with the full error at https://github.com/gastownhall/beads/issues.
+
 Never delete files inside `.dolt/` (including `noms/LOCK`) to clear a lock.
 Lock files are part of the engine's on-disk format; deleting engine internals
 is what actually risks corruption, which is why `bd doctor` refuses to touch
