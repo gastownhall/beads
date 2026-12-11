@@ -470,3 +470,34 @@ func TestTableRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueUpsertAssignmentsIncludesOwner(t *testing.T) {
+	t.Parallel()
+
+	ownerIdx, updatedAtIdx := -1, -1
+	for i, col := range issueUpsertColumns {
+		switch col {
+		case "owner":
+			ownerIdx = i
+		case "updated_at":
+			updatedAtIdx = i
+		}
+	}
+	if ownerIdx < 0 {
+		t.Fatal("issueUpsertColumns does not include owner")
+	}
+	if ownerIdx >= updatedAtIdx {
+		t.Fatalf("owner (index %d) must precede updated_at (index %d) in issueUpsertColumns", ownerIdx, updatedAtIdx)
+	}
+
+	unconditional := issueUpsertAssignments("issues", false)
+	if !strings.Contains(unconditional, "owner = VALUES(owner)") {
+		t.Errorf("unconditional upsert missing owner assignment: %s", unconditional)
+	}
+
+	staleGuarded := issueUpsertAssignments("issues", true)
+	wantGuarded := "owner = IF(VALUES(updated_at) > issues.updated_at, VALUES(owner), issues.owner)"
+	if !strings.Contains(staleGuarded, wantGuarded) {
+		t.Errorf("stale-guarded upsert missing %q: %s", wantGuarded, staleGuarded)
+	}
+}
