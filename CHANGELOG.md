@@ -1835,6 +1835,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **`bd provenance record`, `log` and `by-ref` work in proxied-server mode.**
+  A proxied-server workspace opens no direct store, and these commands only
+  had a direct route: `record` and `log` failed with `cannot resolve issue ID
+  ...: storage is nil`, and `by-ref` crashed with a nil pointer dereference.
+  They now resolve the id and read and write the provenance log through the
+  unit of work, running the same SQL as the other storage modes, so ids,
+  output and refusals match and only an inserted event makes a Dolt commit.
+  (#8694)
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
