@@ -153,8 +153,43 @@ function tarExtractsDespiteBrokenPowerShell() {
   });
 }
 
+// AC-2: with no System32 tar.exe and no pwsh installed, extraction falls
+// back to Windows PowerShell: -NoProfile -NonInteractive -Command runs
+// Expand-Archive -LiteralPath, and both paths travel through the child's
+// environment, never through the command text — spaces and apostrophes in
+// the npm prefix then need no quoting.
+function powershellFallbackPassesPathsWithoutEmbeddingThem() {
+  return withScene(async (scene) => {
+    // no tar.exe in the fake SystemRoot; pwsh is not installed
+    const { error } = await runExtractZip(scene, { tar: 'ok', pwsh: 'enoent', powershell: 'ok' });
+    if (error) throw error;
+    assert.ok(fs.existsSync(scene.binaryPath), 'bd.exe was not extracted');
+    assert.deepStrictEqual(spawnNames(scene), ['pwsh', 'powershell'],
+      `expected pwsh then powershell, got ${JSON.stringify(spawnNames(scene))}`);
+    const ps = scene.calls.find((c) => c.name === 'powershell');
+    assert.deepStrictEqual(ps.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command'],
+      'powershell was not invoked with -NoProfile -NonInteractive -Command');
+    const script = ps.args[3];
+    assert.ok(script.includes('Expand-Archive -LiteralPath $env:BD_POSTINSTALL_ZIP'),
+      `script does not use Expand-Archive -LiteralPath with the env var: ${script}`);
+    assert.ok(script.includes('-DestinationPath $env:BD_POSTINSTALL_DEST'),
+      `script does not read the destination from the env: ${script}`);
+    assert.ok(script.includes('-Force'), `script does not pass -Force: ${script}`);
+    assert.ok(!script.includes(scene.zipPath) && !script.includes(scene.destDir),
+      `command text embeds a path: ${script}`);
+    assert.strictEqual(ps.env.BD_POSTINSTALL_ZIP, scene.zipPath,
+      'the zip path did not travel through the child env');
+    assert.strictEqual(ps.env.BD_POSTINSTALL_DEST, scene.destDir,
+      'the destination did not travel through the child env');
+    const pwsh = scene.calls.find((c) => c.name === 'pwsh');
+    assert.deepStrictEqual(pwsh.args, ps.args, 'pwsh was not invoked like powershell');
+    assert.strictEqual(pwsh.env.BD_POSTINSTALL_ZIP, scene.zipPath);
+  });
+}
+
 const TESTS = [
   ['win32: inbox tar.exe extracts, broken PowerShell never spawned', tarExtractsDespiteBrokenPowerShell],
+  ['win32: powershell fallback gets its paths via the environment', powershellFallbackPassesPathsWithoutEmbeddingThem],
 ];
 
 async function main() {

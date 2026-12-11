@@ -187,15 +187,24 @@ async function waitForFileAccess(filePath, timeoutMs = 30000) {
 //    PS 5.1 ("Cannot find an overload for ExtractToDirectory and the
 //    argument count: 3") and exits without extracting (bd-jd7jtq / PR
 //    #8770), so it is only a last resort.
+// PowerShell script run by both PowerShell extractors. The zip and
+// destination paths travel through the child's environment, so an npm
+// prefix containing spaces or an apostrophe needs no quoting, and
+// $ErrorActionPreference='Stop' turns a failed Expand-Archive into a
+// non-zero exit instead of PS 5.1's exit 0.
+const PS_EXTRACT_SCRIPT =
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+  'Expand-Archive -LiteralPath $env:BD_POSTINSTALL_ZIP -DestinationPath $env:BD_POSTINSTALL_DEST -Force';
+
 function windowsExtractors(zipPath, destDir, env) {
   const extractors = [];
   const tarPath = path.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32', 'tar.exe');
   if (fs.existsSync(tarPath)) {
     extractors.push({ name: tarPath, file: tarPath, args: ['-xf', zipPath, '-C', destDir] });
   }
-  const psCommand = `Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force`;
-  extractors.push({ name: 'pwsh', file: 'pwsh', args: ['-Command', psCommand] });
-  extractors.push({ name: 'powershell', file: 'powershell', args: ['-Command', psCommand] });
+  const psArgs = ['-NoProfile', '-NonInteractive', '-Command', PS_EXTRACT_SCRIPT];
+  extractors.push({ name: 'pwsh', file: 'pwsh', args: psArgs });
+  extractors.push({ name: 'powershell', file: 'powershell', args: psArgs });
   return extractors;
 }
 
@@ -210,7 +219,28 @@ async function runWindowsExtractors(zipPath, destDir, binaryName, deps, sleepFn)
   const extractedBinary = path.join(destDir, binaryName);
 
   for (const extractor of windowsExtractors(zipPath, destDir, env)) {
-    const result = spawnSyncFn(extractor.file, extractor.args, { encoding: 'utf8' });
+    let result;
+    try {
+      result = spawnSyncFn(extractor.file, extractor.args, {
+        env: Object.assign({}, env, {
+          BD_POSTINSTALL_ZIP: zipPath,
+          BD_POSTINSTALL_DEST: destDir,
+        }),
+        encoding: 'utf8',
+      });
+    } catch (err) {
+      result = { error: err };
+    }
+
+    // A missing extractor (spawn ENOENT, e.g. pwsh 7 not installed) is not
+    // an extraction failure: note it and try the next one. Unlike matching
+    // "is not recognized" text, the ENOENT code does not depend on the
+    // shell's display language.
+    if (result.error && result.error.code === 'ENOENT') {
+      console.log(`Extractor ${extractor.name} not available, trying the next one`);
+      continue;
+    }
+
     if (!result.error && result.status === 0) {
       // Windows NTFS metadata visibility lag: fs.existsSync may return false
       // immediately after the extractor returns (GH#2741, same class as
