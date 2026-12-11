@@ -908,6 +908,11 @@ func RunDependencyEditorAcceptsAnExternalTarget(t *testing.T, ctx context.Contex
 // depends_on_issue_id (internal/storage/schema/cli_migrations.go:141,155,168)
 // turns into a write failure whenever a backend classifies the target as a
 // local issue.
+//
+// The edge stays where it was filed when its target arrives later, even as an
+// ancestor of the source: it keeps the external column, gates nothing and has
+// no hierarchy to conflict with, so replaying it is still the change-free
+// re-add rather than a hierarchy refusal (GH#8299).
 func RunDependencyEditorAcceptsAForeignRepoTarget(t *testing.T, ctx context.Context, fixture DependencyEditorFixture) {
 	t.Helper()
 	source := fixture.IssuePrefix + "-foreign-source"
@@ -921,6 +926,35 @@ func RunDependencyEditorAcceptsAForeignRepoTarget(t *testing.T, ctx context.Cont
 		t.Fatalf("AddDependencies onto a target in another repository: %v", err)
 	}
 	assertDependencyEdgeTypedCount(t, ctx, fixture, "dependencies", source, target, string(publicops.DepBlocks), 1)
+
+	ancSource := fixture.IssuePrefix + "-foreign-anc-source"
+	ancParent := fixture.IssuePrefix + "-foreign-anc-parent"
+	ancTarget := "x" + fixture.IssuePrefix + "-foreign-anc-target"
+	seedDependencyEditorIssue(t, ctx, fixture, ancSource)
+	blocks := publicops.AddDependenciesRequest{
+		Actor: "writer",
+		Edges: []publicops.DependencyEdge{{IssueID: ancSource, DependsOnID: ancTarget, Type: publicops.DepBlocks}},
+	}
+	if _, err := fixture.Editor.AddDependencies(ctx, blocks); err != nil {
+		t.Fatalf("AddDependencies onto %s while this database holds no row for it: %v", ancTarget, err)
+	}
+	seedDependencyEditorIssue(t, ctx, fixture, ancTarget)
+	seedDependencyEditorIssue(t, ctx, fixture, ancParent)
+	if _, err := fixture.Editor.AddDependencies(ctx, publicops.AddDependenciesRequest{
+		Actor: "writer",
+		Edges: []publicops.DependencyEdge{
+			{IssueID: ancSource, DependsOnID: ancParent, Type: publicops.DepParentChild},
+			{IssueID: ancParent, DependsOnID: ancTarget, Type: publicops.DepParentChild},
+		},
+	}); err != nil {
+		t.Fatalf("make the arrived %s an ancestor of %s: %v", ancTarget, ancSource, err)
+	}
+	if _, err := fixture.Editor.AddDependencies(ctx, blocks); err != nil {
+		t.Fatalf("replaying the edge filed external onto its now-ancestor target: %v, want the change-free re-add", err)
+	}
+	assertDependencyEditorTargetColumn(t, ctx, fixture, "dependencies", ancSource, ancTarget, "depends_on_external",
+		"a re-add leaves the edge in the column it was filed in")
+	assertDependencyEdgeTypedCount(t, ctx, fixture, "dependencies", ancSource, ancTarget, string(publicops.DepBlocks), 1)
 }
 
 // RunDependencyEditorRefusesBlockingEdgeAcrossItsOwnHierarchy pins
@@ -930,11 +964,23 @@ func RunDependencyEditorAcceptsAForeignRepoTarget(t *testing.T, ctx context.Cont
 // Both directions are asserted because they are two construction sites of the
 // same typed sentinel, and the flag that distinguishes them is part of the
 // value a caller reads.
+//
+// The case runs twice: once with every endpoint in the fixture's prefix, and
+// once with a grandparent of another prefix that this database holds. A local
+// issue is local whatever its prefix (GH#8299), so the hierarchy between them
+// refuses the blocking edge the same way.
 func RunDependencyEditorRefusesBlockingEdgeAcrossItsOwnHierarchy(t *testing.T, ctx context.Context, fixture DependencyEditorFixture) {
 	t.Helper()
-	grand := fixture.IssuePrefix + "-hier-grand"
-	parent := fixture.IssuePrefix + "-hier-parent"
-	child := fixture.IssuePrefix + "-hier-child"
+	for _, grandPrefix := range []string{fixture.IssuePrefix, "x" + fixture.IssuePrefix} {
+		refuseBlockingEdgeAcrossItsOwnHierarchy(t, ctx, fixture, grandPrefix)
+	}
+}
+
+func refuseBlockingEdgeAcrossItsOwnHierarchy(t *testing.T, ctx context.Context, fixture DependencyEditorFixture, grandPrefix string) {
+	t.Helper()
+	grand := grandPrefix + "-hier-grand"
+	parent := fixture.IssuePrefix + "-hier-parent-" + grandPrefix
+	child := fixture.IssuePrefix + "-hier-child-" + grandPrefix
 	for _, id := range []string{grand, parent, child} {
 		seedDependencyEditorIssue(t, ctx, fixture, id)
 	}
@@ -1537,12 +1583,19 @@ func RunDependencyEditorWritesTheTargetIntoItsTypedColumn(t *testing.T, ctx cont
 	wisp := fixture.IssuePrefix + "-tcol-wisp"
 	issueTarget := fixture.IssuePrefix + "-tcol-issuetgt"
 	wispTarget := fixture.IssuePrefix + "-tcol-wisptgt"
+	// A local issue whose prefix differs from the sources': one database may
+	// hold several prefixes (allowed_prefixes), so the prefix alone does not
+	// say the target lives in another rig's database (GH#8299).
+	crossIssueTarget := "x" + fixture.IssuePrefix + "-tcol-issuetgt"
+	crossWispTarget := "x" + fixture.IssuePrefix + "-tcol-wisptgt"
 	const external = "external:https://example.invalid/tracker/61"
 	const foreign = "othertcol-9001"
 	seedDependencyEditorIssue(t, ctx, fixture, issue)
 	seedDependencyEditorIssue(t, ctx, fixture, issueTarget)
+	seedDependencyEditorIssue(t, ctx, fixture, crossIssueTarget)
 	seedDependencyEditorWisp(t, ctx, fixture, wisp)
 	seedDependencyEditorWisp(t, ctx, fixture, wispTarget)
+	seedDependencyEditorWisp(t, ctx, fixture, crossWispTarget)
 
 	if _, err := fixture.Editor.AddDependencies(ctx, publicops.AddDependenciesRequest{
 		Actor: "writer",
@@ -1553,6 +1606,10 @@ func RunDependencyEditorWritesTheTargetIntoItsTypedColumn(t *testing.T, ctx cont
 			{IssueID: issue, DependsOnID: foreign, Type: publicops.DepRelated},
 			{IssueID: wisp, DependsOnID: wispTarget, Type: publicops.DepBlocks},
 			{IssueID: wisp, DependsOnID: issueTarget, Type: publicops.DepRelated},
+			{IssueID: issue, DependsOnID: crossIssueTarget, Type: publicops.DepBlocks},
+			{IssueID: wisp, DependsOnID: crossIssueTarget, Type: publicops.DepRelated},
+			{IssueID: issue, DependsOnID: crossWispTarget, Type: publicops.DepRelated},
+			{IssueID: wisp, DependsOnID: crossWispTarget, Type: publicops.DepBlocks},
 		},
 	}); err != nil {
 		t.Fatalf("AddDependencies over the four target classes: %v", err)
@@ -1572,11 +1629,19 @@ func RunDependencyEditorWritesTheTargetIntoItsTypedColumn(t *testing.T, ctx cont
 		{"dependencies", issue, external, "depends_on_external",
 			"an external: reference names something outside this database entirely"},
 		{"dependencies", issue, foreign, "depends_on_external",
-			"another repository's id lives in that rig's database, not this one"},
+			"a foreign-prefix id this database holds no row for belongs to another rig's database"},
 		{"wisp_dependencies", wisp, wispTarget, "depends_on_wisp_id",
 			"the ephemeral plane classifies its targets by the same rule"},
 		{"wisp_dependencies", wisp, issueTarget, "depends_on_issue_id",
 			"a wisp-sourced edge onto a durable issue still files the target as an issue"},
+		{"dependencies", issue, crossIssueTarget, "depends_on_issue_id",
+			"a local issue of another prefix is still a local issue, not another rig's"},
+		{"wisp_dependencies", wisp, crossIssueTarget, "depends_on_issue_id",
+			"a wisp-sourced edge classifies a local cross-prefix issue the same way"},
+		{"dependencies", issue, crossWispTarget, "depends_on_wisp_id",
+			"an active wisp of another prefix is still a local wisp"},
+		{"wisp_dependencies", wisp, crossWispTarget, "depends_on_wisp_id",
+			"a wisp-sourced edge classifies a local cross-prefix wisp the same way"},
 	} {
 		assertDependencyEditorTargetColumn(t, ctx, fixture, want.table, want.source, want.target, want.column, want.why)
 	}
