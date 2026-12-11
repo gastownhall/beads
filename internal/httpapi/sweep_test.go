@@ -117,9 +117,86 @@ func TestSweepDefaultsTheOptionalMembers(t *testing.T) {
 	// endpoint is destructive and its optional bearer is shared and
 	// surface-wide, so an omitted member must not buy weaker protection than
 	// `bd prune` gives by default.
-	want := issueops.SweepRequest{Tier: issueops.SweepEphemeral, ProtectReferenced: true}
+	//
+	// protect_live_dependents ABSENT means TRUE for the same reason: `bd
+	// prune` and `bd purge` both ask the role for it on every run, so a body
+	// that omits it would otherwise delete the closed parent of an open bead
+	// that neither command deletes.
+	want := issueops.SweepRequest{
+		Tier: issueops.SweepEphemeral, ProtectReferenced: true, ProtectLiveDependents: true,
+	}
 	if reqs[0] != want {
 		t.Errorf("request = %+v, want %+v", reqs[0], want)
+	}
+}
+
+// TestSweepSpecDocumentsTheProtectionDefaults keeps the document's two
+// defaults beside the handler's. TestSweepDefaultsTheOptionalMembers pins what
+// an absent member does; nothing else read the `default:` a client author
+// reads, and the wireshape gate records defaults of parameters only, so a spec
+// that said false for a member the handler turns on drifted past every test.
+func TestSweepSpecDocumentsTheProtectionDefaults(t *testing.T) {
+	doc := loadSpec(t)
+	schema := mapAt(t, mapAt(t, mapAt(t, doc, "components"), "schemas"), "SweepRequest")
+	props := mapAt(t, schema, "properties")
+
+	for _, member := range []string{"protect_referenced", "protect_live_dependents"} {
+		got, ok := mapAt(t, props, member)["default"].(bool)
+		if !ok {
+			t.Errorf("SweepRequest.%s has no boolean default in the spec", member)
+			continue
+		}
+		if !got {
+			t.Errorf("spec documents SweepRequest.%s default false; the handler protects when the member is absent", member)
+		}
+	}
+}
+
+// TestSweepDefaultsLiveDependentProtectionOnEveryTier pins that the default
+// does not depend on the tier: the operator's commands ask for the protection
+// on the ephemeral tier (`bd purge`) and on the durable one (`bd prune`), and
+// the wisps-plane tier deletes from both tables.
+func TestSweepDefaultsLiveDependentProtectionOnEveryTier(t *testing.T) {
+	for _, tier := range []issueops.SweepTier{
+		issueops.SweepEphemeral, issueops.SweepDurable, issueops.SweepWispsPlane,
+	} {
+		t.Run(string(tier), func(t *testing.T) {
+			sweeper := &roleSweeper{}
+			ts := newTestServer(t, rolesConfig(Config{Sweeper: sweeper}))
+
+			if resp := ts.sweep(t, `{"tier":"`+string(tier)+`"}`); resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+			}
+			reqs := sweeper.requests()
+			if len(reqs) != 1 {
+				t.Fatalf("%d sweeps, want 1", len(reqs))
+			}
+			if !reqs[0].ProtectLiveDependents {
+				t.Errorf("an omitted protect_live_dependents reached the role as false: %+v", reqs[0])
+			}
+		})
+	}
+}
+
+// TestSweepHonorsAnExplicitProtectLiveDependentsFalse is the other half of
+// that default: a caller that means the unprotected sweep still gets it by
+// saying so, and a handler that hard-coded the protection on would fail here.
+func TestSweepHonorsAnExplicitProtectLiveDependentsFalse(t *testing.T) {
+	sweeper := &roleSweeper{}
+	ts := newTestServer(t, rolesConfig(Config{Sweeper: sweeper}))
+
+	if resp := ts.sweep(t, `{"tier":"durable","protect_live_dependents":false}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+	}
+	reqs := sweeper.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d sweeps, want 1", len(reqs))
+	}
+	if reqs[0].ProtectLiveDependents {
+		t.Errorf("explicit protect_live_dependents:false did not reach the role: %+v", reqs[0])
+	}
+	if !reqs[0].ProtectReferenced {
+		t.Errorf("opting out of one protection dropped the other: %+v", reqs[0])
 	}
 }
 
