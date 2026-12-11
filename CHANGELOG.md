@@ -1693,6 +1693,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd import` now rewrites `owner` on existing issues and reports it in
+  `updated_issues`.** Previously `owner` was missing from the issue upsert
+  assignments and `importRowChangeSummary`, so importing a strictly newer row
+  silently kept the old `owner`. Both upsert paths now rewrite `owner`, and
+  owner-only diffs are reported as `"owner"` (or kept local on a timestamp tie).
+  Note that a strictly newer row (or an `--allow-stale` row) with no `owner` key
+  now clears the stored `owner` rather than leaving it alone, matching `bd export`
+  omitting empty `owner` and `assignee`'s existing behavior. (#8126)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
