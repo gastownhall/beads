@@ -217,7 +217,10 @@ func neutralizeAmbiguousEmphasis(s string) string {
 		}
 
 		emit := delim
-		if isBothFlanking(runes, i, end) {
+		// An intraword "_" can neither open nor close in CommonMark; hiding it
+		// would only end an autolinked URL at the sentinel.
+		intrawordUnderscore := delim == '_' && i > 0 && flankClassOf(runes[i-1]) == flankOther
+		if isBothFlanking(runes, i, end) && !intrawordUnderscore {
 			emit = asteriskSentinel
 			if delim == '_' {
 				emit = underscoreSentinel
