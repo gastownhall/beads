@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.4.1] - Unreleased
 
+### Security
+
+- **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
+  v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
+  an `https://` proxy's HTTP/2 connection could be pooled under the target's
+  authority, so later HTTPS requests to that target went to the proxy
+  (GO-2026-7049, CVE-2026-97053); excessive CPU in IDNA hostname processing
+  (GO-2026-7051, CVE-2026-97044); excessive CPU in `httputil.ReverseProxy`
+  and the HTTP/2 server when many trailers are forwarded or declared
+  (GO-2026-7052, CVE-2026-97047); excessive allocations in media type parsing
+  in `net/http`, `net/http/httputil` and `mime/multipart` (GO-2026-7037,
+  CVE-2026-97048); small multipart field names pinning large
+  `Content-Disposition` headers in memory (GO-2026-7039, CVE-2026-97049);
+  and, in 1.27.5 only, excessive memory from unused JSON decoding errors in
+  `encoding/json` (GO-2026-7038, CVE-2026-97050). govulncheck's symbol scan
+  reports all six as reachable from `bd` built with 1.27.4. That is
+  call-graph reachability, not a demonstrated exploit: bd's HTTP clients
+  (`bd connect`, `bd github`) do run the patched client code, and its JSON
+  decoding includes `bd serve` request bodies (GO-2026-7038), but `bd serve`
+  listens without TLS, speaks only HTTP/1.1 and parses no form or multipart
+  bodies, so the scan's traces from it into the HTTP/2 server and form
+  parsing are not paths a request can take. GO-2026-7051 and GO-2026-7052
+  also cover `golang.org/x/net` before v0.64.0, whose `idna` package bd calls
+  directly to match per-host CA and credential patterns, so `golang.org/x/net`
+  moves from v0.62.0 to v0.64.0. `x/crypto` rises with it to v0.60.0, which
+  also clears GO-2026-5932 (`x/crypto/openpgp`, a package bd does not
+  import), as do `x/sys`, `x/term`, `x/text`, `x/mod`, `x/sync`, `x/tools`
+  and `x/telemetry`. `go.mod` keeps `go 1.27.3`, the minimum for programs
+  that import beads, and moves to `toolchain go1.27.5`, so building from a
+  checkout selects Go 1.27.5 (fetched automatically unless
+  `GOTOOLCHAIN=local`). Builds through `go install ...@version`, Nix and
+  Homebrew use the installing Go: use Go 1.27.5 or newer there. The
+  `golang.org/x/net` floor is a module requirement, so it reaches those
+  builds, and programs that import beads, whatever Go they use. (#8773)
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the
