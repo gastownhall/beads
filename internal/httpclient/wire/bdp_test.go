@@ -503,8 +503,8 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
-		t.Errorf("request = %s %s?%s format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("format"), got.Header.Get("Accept"))
+	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("transport") != "sse" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
+		t.Errorf("request = %s %s?%s transport=%q format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("transport"), got.Header.Get("format"), got.Header.Get("Accept"))
 	}
 	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {
 		t.Errorf("event = %d %q %s, want 8 and the v0 record", ev.Seq, ev.Name, ev.Data)
