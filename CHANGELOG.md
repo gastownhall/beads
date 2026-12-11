@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.1] - Unreleased
+## [1.4.1-rc.1] - 2026-12-11
+
+First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31) and
+changes no on-disk format, so upgrading from 1.4.0 or a 1.4.0 release
+candidate is a binary swap; coming from 1.3.x, the [1.4.0] upgrade notes
+apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
+SQL file access of the Dolt servers bd generates a config for (see
+**Security**). Over `bd connect` /
+`bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
+against a policy serve, `bd mol burn` of a wisp molecule and the session of
+`bd update --status closed`, behind new behavior tokens that an older serve
+does not advertise (a new client then refuses or omits as before). It also
+fixes `bd prune` and `issues:sweep` deleting a closed bead that a live bead
+depends on, `bd mol squash`/`distill` on remote backends, holder checks and
+the assignee fence on `bd close`, and an interrupted migration step that
+wedged the store, and reports the binary's newest migrations in
+`bd version --json`.
 
 ### Security
 
@@ -57,8 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not exist the server refuses those statements; bd itself never uses
   them. To use them, create the directory and keep the files in it. A running
   server keeps the old setting until it restarts (`bd dolt stop`, then
-  `bd dolt start`). Servers you configure and run yourself, and the proxied
-  server's config, which bd writes once and you may edit, are unchanged. See
+  `bd dolt start`). Servers you configure and run yourself are unchanged; for
+  the proxied server's config, see the next entry. See
   [Server config file](docs/architecture/dolt.md).
 
 - **The proxied server's generated config confines SQL file access too, and
