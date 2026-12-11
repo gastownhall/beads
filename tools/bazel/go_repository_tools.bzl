@@ -50,6 +50,11 @@ _PINS = {
         "gazelle": "328632d3bf5de0e0604cb67c3df87c6999c2b4dd266b0c4c91e4e79d99e3d046",
         "generate_repo_config": "300f013db6ff4c0a23d60386fcf314e110df2d51641c25bf923bdf0dd4172318",
     },
+    "0.53.0/go1.27.5/linux_amd64": {
+        "fetch_repo": "ccd6d96faf56054592b0577f64ed1986a8f6d6bab5cdbb154172b0662bc89843",
+        "gazelle": "00f60598efcf0b62075732307d465dac6682e26798a3e2471a516ddb08ed95be",
+        "generate_repo_config": "1b59a8b2da1f0436a0445c46989d94385a36117d5dc064e7fef95be42454c1a9",
+    },
 }
 
 # gazelle's go_repository_tools.bzl _GO_REPOSITORY_TOOLS_BUILD_FILE.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	bdhttp "github.com/steveyegge/beads/backend/http"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 )
 
@@ -27,6 +29,9 @@ var (
 	connectForce           bool
 	connectAllowPlaintext  bool
 	connectClear           bool
+	connectProtocol        string
+	connectBDP             bool
+	connectV0              bool
 )
 
 var connectCmd = &cobra.Command{
@@ -58,10 +63,34 @@ or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
 DIFFERENT url starts that grant over; it is never carried forward to a
 server it was not given for.
 
+With no url, bd connect changes nothing and reports what this workspace is
+connected to: the url, the protocol, and for bdp the BDP version and spec
+revision the service's discovery document names (or why it could not be
+fetched, or why bd cannot speak that version). A
+workspace with no sidecar is reported as not connected, with the local
+backend it selects.
+
+--protocol picks the wire, and is recorded in the sidecar: v0 dials bd
+serve's own HTTP routes; bdp sends every operation as a BDP call to a BDP
+service. Without --protocol, bd detects it: it tries v0 first, and when the
+url is not a bd serve but answers BDP discovery, it connects over bdp and
+says it detected it. Over bdp the handshake is BDP discovery, which follows a
+307 to the same host (a canonical url redirecting to its version's url)
+and refuses a service whose BDP major.minor is not the 0.2 bd speaks (any
+0.2 patch, pre-release or build is accepted). Connect succeeds
+whenever discovery answers: a native BDP server that offers none of bd's v0
+operations is connected to with no project pin, reported as "v0 operations:
+not offered", and bd's issue commands refuse against it. Changing the
+protocol on the same url keeps the project pin. --bdp and --v0 are short for
+--protocol bdp and --protocol v0.
+
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
   bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bdp.example.com                       # a BDP service: bdp is detected
+  bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
+  bd connect                                               # show what this workspace is connected to
   bd connect --clear                                       # forget the server, restoring the previous backend
 `,
 	Args:          cobra.MaximumNArgs(1),
@@ -157,8 +186,15 @@ Examples:
 			return nil
 		}
 
+		protocolChoice, protocolGiven, err := connectProtocolChoice(cmd)
+		if err != nil {
+			return HandleError("%v", err)
+		}
+		if len(args) == 0 {
+			return reportConnectTarget(beadsDir, protocolGiven)
+		}
 		if len(args) != 1 {
-			return HandleError("connect requires a <url> argument (or --clear)")
+			return HandleError("connect takes at most one <url> argument")
 		}
 		rawURL := args[0]
 
@@ -216,6 +252,9 @@ Examples:
 		// is the explicit "I mean it" escape hatch this check otherwise has
 		// none of.
 		effectiveExpectedProjectID := connectExpectProjectID
+		// pinnedBy is the service the workspace's existing connection points
+		// at, when the pin came from that connection and not from the flag.
+		pinnedBy := ""
 		if !connectForce {
 			priorTarget, loadErr := httpclient.LoadTarget(beadsDir)
 			if loadErr != nil && !errors.Is(loadErr, httpclient.ErrNotConnected) {
@@ -225,6 +264,9 @@ Examples:
 				switch {
 				case effectiveExpectedProjectID == "":
 					effectiveExpectedProjectID = priorTarget.ExpectProjectID
+					if priorTarget.BaseURL != nil {
+						pinnedBy = priorTarget.BaseURL.Redacted()
+					}
 				case effectiveExpectedProjectID != priorTarget.ExpectProjectID:
 					return HandleError(
 						"this workspace is already connected to project %q; pass --force to re-pin it to %q, or pass --expect-project-id %q to confirm the existing pin",
@@ -260,13 +302,59 @@ Examples:
 			}
 		}
 
+		// Without --protocol, --bdp or --v0 the protocol is detected: v0
+		// first, then bdp when the url answers BDP discovery instead.
+		protocol := wire.ProtocolV0
+		if protocolGiven {
+			if protocol, err = wire.ParseProtocol(protocolChoice); err != nil {
+				return HandleError("--protocol: %v", err)
+			}
+		}
 		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile, AllowInsecureCredential: connectAllowPlaintext}
+		if protocol == wire.ProtocolBDP {
+			target.Protocol = string(protocol)
+		}
 
 		ctx := context.Background()
-		snapshot, err := httpclient.Handshake(ctx, target, dialOpts)
-		if err != nil {
-			return HandleError("connecting to %s: %v", redactedURL, err)
+		var (
+			hs     httpclient.HandshakeResult
+			report = connectProtocolReport{protocol: protocol}
+		)
+		// Over bdp the handshake IS discovery: a BDP service whose discovery
+		// answers is connected to, whether or not it offers bd's v0
+		// operations (httpclient.BDPHandshake).
+		connectBDP := func() error {
+			target.Protocol = string(wire.ProtocolBDP)
+			hs, err = httpclient.BDPHandshake(ctx, target, dialOpts)
+			if err != nil {
+				return HandleError("connecting to %s: %v", redactedURL, err)
+			}
+			report.bdpVersion, report.bdpRevision, report.v0NotOffered = hs.BDPVersion, hs.BDPRevision, hs.V0NotOffered
+			if hs.Context == nil {
+				if target.ExpectProjectID != "" {
+					return HandleError("%s", connectUnconfirmedPinMessage(redactedURL, target.ExpectProjectID, pinnedBy))
+				}
+				target.V0NotOffered = true
+			}
+			return nil
 		}
+		if protocol == wire.ProtocolBDP {
+			if err := connectBDP(); err != nil {
+				return err
+			}
+		} else {
+			hs.Context, err = httpclient.Handshake(ctx, target, dialOpts)
+			if err != nil && !protocolGiven && connectAnswersBDP(ctx, target, dialOpts, err) {
+				// Not a bd serve, but a BDP service: connect over bdp.
+				report = connectProtocolReport{protocol: wire.ProtocolBDP, detected: true}
+				if err := connectBDP(); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return HandleError("connecting to %s: %v%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
+			}
+		}
+		snapshot := hs.Context
 		// The check at the top of RunE ran before the dial, and the workspace
 		// can change while the handshake is in flight. Check
 		// again before anything below writes the workspace: the .gitignore
@@ -274,12 +362,15 @@ Examples:
 		if _, err := admitForeignWorkspace(beadsDir); err != nil {
 			return handleWorkspaceGuardError(fmt.Errorf("%s: %w", beadsDir, err))
 		}
-		if target.ExpectProjectID == "" {
+		switch {
+		case snapshot == nil:
+			// No v0 operations, so no project to pin (bdpHandshake).
+		case target.ExpectProjectID == "":
 			// Nothing was pinned (a genuine first connect, or --force
 			// dropped the prior pin above): record what the server said so
 			// this workspace is tied to THIS project from here on.
 			target.ExpectProjectID = snapshot.ProjectId
-		} else if target.ExpectProjectID != snapshot.ProjectId {
+		case target.ExpectProjectID != snapshot.ProjectId:
 			// effectiveExpectedProjectID is either an explicit
 			// --expect-project-id or the prior sidecar's pin carried
 			// forward above; either way the server disagrees, and --force
@@ -320,19 +411,26 @@ Examples:
 		}
 
 		if jsonOutput {
-			return outputJSON(map[string]any{
-				"url":           redactedURL,
-				"project_id":    target.ExpectProjectID,
-				"bd_version":    snapshot.BdVersion,
-				"api_version":   snapshot.ApiVersion,
-				"wire_revision": snapshot.WireRevision,
-				"ca_file":       caFile,
-				"capabilities":  snapshot.Capabilities,
-			})
+			out := map[string]any{
+				"url":        redactedURL,
+				"project_id": target.ExpectProjectID,
+				"ca_file":    caFile,
+			}
+			if snapshot != nil {
+				out["bd_version"] = snapshot.BdVersion
+				out["api_version"] = snapshot.ApiVersion
+				out["wire_revision"] = snapshot.WireRevision
+				out["capabilities"] = snapshot.Capabilities
+			}
+			report.addJSON(out)
+			return outputJSON(out)
 		}
 		fmt.Printf("Connected %s to %s\n", beadsDir, redactedURL)
-		fmt.Printf("  project:        %s\n", target.ExpectProjectID)
-		fmt.Printf("  bd serve:       %s (api %s, wire revision %d)\n", snapshot.BdVersion, snapshot.ApiVersion, snapshot.WireRevision)
+		report.print()
+		if snapshot != nil {
+			fmt.Printf("  project:        %s\n", target.ExpectProjectID)
+			fmt.Printf("  bd serve:       %s (api %s, wire revision %d)\n", snapshot.BdVersion, snapshot.ApiVersion, snapshot.WireRevision)
+		}
 		if caFile != "" {
 			fmt.Printf("  ca_file:        %s\n", caFile)
 		}
@@ -345,6 +443,228 @@ func init() {
 	connectCmd.Flags().StringVar(&connectCAFile, "ca-file", "", "trust ONLY this PEM file for this server (resolved and recorded as an absolute path)")
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
+	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected")
+	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
+	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
 	rootCmd.AddCommand(connectCmd)
+}
+
+// connectProtocolChoice is the protocol --protocol, --bdp and --v0 name
+// together, and whether any of them was given. Two that name different
+// protocols are a usage error.
+func connectProtocolChoice(cmd *cobra.Command) (string, bool, error) {
+	choice, given, from := connectProtocol, false, ""
+	for _, f := range []struct{ flag, protocol string }{
+		{"protocol", connectProtocol},
+		{"bdp", string(wire.ProtocolBDP)},
+		{"v0", string(wire.ProtocolV0)},
+	} {
+		if !cmd.Flags().Changed(f.flag) {
+			continue
+		}
+		if f.flag != "protocol" {
+			if v, _ := cmd.Flags().GetBool(f.flag); !v {
+				continue
+			}
+		}
+		if given && f.protocol != choice {
+			return "", true, fmt.Errorf("--%s and --%s name different protocols; give one", from, f.flag)
+		}
+		choice, given, from = f.protocol, true, f.flag
+	}
+	return choice, given, nil
+}
+
+// connectProtocolReport is what `bd connect` says about the wire a workspace
+// speaks: the protocol, and for bdp the version the service's discovery
+// document names, or why it could not be read.
+type connectProtocolReport struct {
+	protocol    wire.Protocol
+	bdpVersion  string
+	bdpRevision string
+	bdpErr      error
+	// v0NotOffered, for bdp, says the service offers none of bd's v0
+	// operations.
+	v0NotOffered bool
+	// detected says connect chose the protocol itself (no --protocol).
+	detected bool
+}
+
+// discoverBDP reports target's protocol, reading the BDP discovery document
+// when the protocol is bdp. A discovery that fails is reported, never fatal:
+// the recorded url and protocol are still worth saying.
+func discoverBDP(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions) connectProtocolReport {
+	p, err := wire.ParseProtocol(target.Protocol)
+	if err != nil {
+		return connectProtocolReport{protocol: wire.Protocol(target.Protocol), bdpErr: err}
+	}
+	r := connectProtocolReport{protocol: p, v0NotOffered: target.V0NotOffered}
+	if p != wire.ProtocolBDP {
+		return r
+	}
+	conn, err := httpclient.Dial(target, opts)
+	if err != nil {
+		r.bdpErr = err
+		return r
+	}
+	sd, err := conn.Discover(ctx)
+	if err != nil {
+		r.bdpErr = err
+		return r
+	}
+	r.bdpVersion, r.bdpRevision = sd.Version, sd.Revision
+	r.bdpErr = httpclient.CheckBDPVersion(sd.Version)
+	return r
+}
+
+func (r connectProtocolReport) addJSON(out map[string]any) {
+	out["protocol"] = string(r.protocol)
+	if r.detected {
+		out["protocol_detected"] = true
+	}
+	if r.protocol != wire.ProtocolBDP {
+		return
+	}
+	out["bdp_version"] = r.bdpVersion
+	if r.bdpRevision != "" {
+		out["bdp_revision"] = r.bdpRevision
+	}
+	if r.bdpErr != nil {
+		out["bdp_version_error"] = r.bdpErr.Error()
+	}
+	out["v0_operations"] = r.v0Operations()
+}
+
+// v0Operations is whether a bdp service offers bd's v0 operations, as the
+// status block spells it.
+func (r connectProtocolReport) v0Operations() string {
+	if r.v0NotOffered {
+		return "not-offered"
+	}
+	return "offered"
+}
+
+func (r connectProtocolReport) print() {
+	if r.detected {
+		fmt.Printf("  protocol:       %s (detected: the url answers BDP discovery, not bd serve's v0 routes)\n", r.protocol)
+	} else {
+		fmt.Printf("  protocol:       %s\n", r.protocol)
+	}
+	if r.protocol != wire.ProtocolBDP {
+		return
+	}
+	switch {
+	case r.bdpVersion == "" && r.bdpErr != nil:
+		fmt.Printf("  bdp version:    (could not fetch: %v)\n", r.bdpErr)
+	case r.bdpErr != nil:
+		fmt.Printf("  bdp version:    %s (%v)\n", r.bdpVersion, r.bdpErr)
+	default:
+		fmt.Printf("  bdp version:    %s\n", r.bdpVersion)
+	}
+	if r.bdpRevision != "" {
+		fmt.Printf("  bdp revision:   %s\n", r.bdpRevision)
+	}
+	if r.v0NotOffered {
+		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; use `bd call <operation>`)\n")
+	} else {
+		fmt.Printf("  v0 operations:  offered\n")
+	}
+}
+
+// connectUnconfirmedPinMessage is the refusal when the workspace is pinned to
+// a project and the BDP service at url, which does not offer bd's v0
+// operations, cannot confirm it. pinnedBy is the service the workspace is
+// already connected to when the pin came from that connection, and "" when it
+// came from --expect-project-id.
+func connectUnconfirmedPinMessage(url, project, pinnedBy string) string {
+	if pinnedBy != "" {
+		return fmt.Sprintf("this workspace is already connected to %s and pinned to its project %q. "+
+			"The BDP service at %s does not offer bd's v0 operations, so it cannot confirm that project, and bd will not repoint the workspace to it. "+
+			"To use %s, run bd connect in a fresh workspace, or pass --force to repoint this one and drop its pin",
+			pinnedBy, project, url, url)
+	}
+	return fmt.Sprintf("the BDP service at %s does not offer bd's v0 operations, so it cannot confirm project %q (--expect-project-id). "+
+		"Drop --expect-project-id and pass --force to connect with no pin", url, project)
+}
+
+// connectAnswersBDP reports whether a url whose v0 handshake failed with
+// err is a BDP service: the server answered (a Problem, not a dial failure)
+// and its BDP discovery document reads.
+func connectAnswersBDP(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) bool {
+	var prob *wire.ProblemError
+	if !errors.As(err, &prob) {
+		return false
+	}
+	_, discErr := httpclient.DiscoverBDP(ctx, target, opts)
+	return discErr == nil
+}
+
+// bdpServiceHint is what a failed v0 handshake adds when the url answers as
+// a BDP service: the getContext route was not found, and discovery (GET /)
+// returns a BDP ServiceDescriptor, so the user wants --protocol bdp.
+func bdpServiceHint(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) string {
+	var prob *wire.ProblemError
+	if !errors.As(err, &prob) || prob.Status != http.StatusNotFound {
+		return ""
+	}
+	sd, discErr := httpclient.DiscoverBDP(ctx, target, opts)
+	if discErr != nil {
+		return ""
+	}
+	return fmt.Sprintf("\n%s answers as a BDP %s service, not a bd serve; connect with --protocol bdp", target.String(), sd.Version)
+}
+
+// reportConnectTarget is `bd connect` with no url: say what this workspace is
+// pointed at, without changing anything. A workspace with no sidecar is not
+// connected, and the report names the backend metadata.json selects instead.
+func reportConnectTarget(beadsDir string, protocolGiven bool) error {
+	if protocolGiven {
+		return HandleError("--protocol, --bdp and --v0 need a <url>: run `bd connect <url> --protocol <v0|bdp>`")
+	}
+	target, err := httpclient.LoadTarget(beadsDir)
+	if errors.Is(err, httpclient.ErrNotConnected) {
+		// A report reads the backend without migrating anything, as every
+		// read of a workspace bd was not launched in must
+		// (TestConfigfileLoadCallersAreClassified).
+		backend := ""
+		if cfg, cfgErr := configfile.LoadForDiscovery(beadsDir); cfgErr == nil && cfg != nil {
+			backend = cfg.GetBackend()
+		}
+		if jsonOutput {
+			return outputJSON(map[string]any{"connected": false, "beads_dir": beadsDir, "backend": backend})
+		}
+		if backend == "" {
+			fmt.Printf("%s is not connected to a server, and selects no backend.\n", beadsDir)
+		} else {
+			fmt.Printf("%s is not connected to a server; it uses the local %s backend.\n", beadsDir, backend)
+		}
+		return nil
+	}
+	if err != nil {
+		return HandleError("reading %s: %v", httpclient.TargetFileName, err)
+	}
+	report := discoverBDP(context.Background(), target, httpclient.DialOptions{
+		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
+	})
+	if jsonOutput {
+		out := map[string]any{
+			"connected":  true,
+			"beads_dir":  beadsDir,
+			"url":        target.String(),
+			"project_id": target.ExpectProjectID,
+			"ca_file":    target.CAFile,
+		}
+		report.addJSON(out)
+		return outputJSON(out)
+	}
+	fmt.Printf("%s is connected to %s\n", beadsDir, target.String())
+	report.print()
+	if target.ExpectProjectID != "" {
+		fmt.Printf("  project:        %s\n", target.ExpectProjectID)
+	}
+	if target.CAFile != "" {
+		fmt.Printf("  ca_file:        %s\n", target.CAFile)
+	}
+	return nil
 }

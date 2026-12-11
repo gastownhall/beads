@@ -217,7 +217,7 @@ func newServedEnvExpecting(t *testing.T, prefix, expectID string, opts ...func(*
 	if err != nil {
 		t.Fatalf("parse the bound address: %v", err)
 	}
-	client, err := wire.New(base, nil, servedWireOptions(witness, wire.Options{ExpectProjectID: expectID}))
+	client, err := wire.New(servedBase(base), nil, servedWireOptions(witness, wire.Options{ExpectProjectID: expectID}))
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
 	}
