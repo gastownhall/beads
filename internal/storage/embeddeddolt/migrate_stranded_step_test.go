@@ -393,6 +393,217 @@ func TestEmbeddedMigrateUserDirtWithoutStrandedStepRefuses(t *testing.T) {
 	}
 }
 
+// openedStoreAt returns a store whose HEAD is at main version `at` and that
+// MigrateUp has already opened once: a pass from at-1 killed right after
+// migration `at` committed. seedMainSchemaAt alone runs the main series
+// without MigrateUp, so its dolt_ignore lacks the canonical patterns MigrateUp
+// seeds and commits before a pass; a store in service has them at HEAD, and
+// what a later open does with a dirty dolt_ignore depends on that.
+func openedStoreAt(t *testing.T, ctx context.Context, at int) string {
+	t.Helper()
+	dataDir := seedMainSchemaAt(t, ctx, at-1)
+	restore := schema.SetMigrateStepFaultHookForTest(func(_ context.Context, _ schema.DBConn, version int) error {
+		if version == at {
+			return fmt.Errorf("injected fault: process killed after migration %d", at)
+		}
+		return nil
+	})
+	conn, closeConn := openPinnedConn(t, ctx, dataDir)
+	defer closeConn()
+	_, err := schema.MigrateUp(ctx, conn)
+	restore()
+	if err == nil || !strings.Contains(err.Error(), "injected fault") {
+		t.Fatalf("MigrateUp to %d err = %v, want the injected fault", at, err)
+	}
+	if v := headMainVersion(t, ctx, conn); v != at {
+		t.Fatalf("HEAD cursor of the opened store = %d, want %d", v, at)
+	}
+	if dirty := dirtyTableNames(t, ctx, conn); len(dirty) != 0 {
+		t.Fatalf("working set of the opened store = %v, want clean", dirty)
+	}
+	return dataDir
+}
+
+// headIgnoresEvents reports whether the pattern migration 0062 registers is
+// committed at HEAD.
+func headIgnoresEvents(t *testing.T, ctx context.Context, conn *sql.Conn) bool {
+	t.Helper()
+	return scalarInt(t, ctx, conn,
+		"SELECT COUNT(*) FROM dolt_ignore AS OF 'HEAD' WHERE pattern = 'events' AND ignored") == 1
+}
+
+// TestEmbeddedMigrateFinishedStrandedStepCommitsItsDoltIgnoreRow strands
+// migration 62, the one step whose dolt_ignore row no seed commits ahead of
+// it (the events pattern is seeded only once the cursor reads 62), and kills
+// the retry right after the series' last step commits. MigrateUp keeps
+// dolt_ignore out of the dirty sets a stranded step is recognized against, so
+// a finish that staged only the recognized tables committed 0062's cursor row
+// and left the pattern for the pass's final commit: the second kill then left
+// HEAD claiming 0062 without the pattern it registers, which stayed in the
+// working set until a later pass's final commit carried it.
+//
+// On a store MigrateUp has opened before, the finished commit must be the one
+// an uninterrupted pass makes for 0062, dolt_ignore included. On a store that
+// still lacks canonical patterns the retry's seed commit carries the whole
+// dolt_ignore table ahead of the finish, so the pattern is at HEAD before the
+// step is and the step's own commit has nothing of it left to carry.
+func TestEmbeddedMigrateFinishedStrandedStepCommitsItsDoltIgnoreRow(t *testing.T) {
+	requireEmbedded(t)
+	const stranded = 62
+	latest := schema.LatestVersion()
+	for _, tc := range []struct {
+		name   string
+		opened bool
+	}{
+		{name: "store opened before", opened: true},
+		{name: "store never opened", opened: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			seedAt := func() string {
+				if tc.opened {
+					return openedStoreAt(t, ctx, stranded-1)
+				}
+				return seedMainSchemaAt(t, ctx, stranded-1)
+			}
+
+			// The commit to reproduce: an uninterrupted pass over the same seed.
+			wantStepTables := func() []string {
+				conn, closeConn := openPinnedConn(t, ctx, seedAt())
+				defer closeConn()
+				if _, err := schema.MigrateUp(ctx, conn); err != nil {
+					t.Fatalf("uninterrupted MigrateUp from %d: %v", stranded-1, err)
+				}
+				return stepCommitTables(t, ctx, conn, stranded)
+			}()
+			if !contains(wantStepTables, "dolt_ignore") {
+				t.Fatalf("an uninterrupted pass commits %v with migration %d, want dolt_ignore among them", wantStepTables, stranded)
+			}
+
+			dataDir := seedAt()
+			func() {
+				conn, closeConn := openPinnedConn(t, ctx, dataDir)
+				defer closeConn()
+				if _, err := schema.MigrateUpTo(ctx, conn, stranded); err != nil {
+					t.Fatalf("stranding migration %d: %v", stranded, err)
+				}
+				if v := headMainVersion(t, ctx, conn); v != stranded-1 {
+					t.Fatalf("HEAD cursor after stranding = %d, want %d", v, stranded-1)
+				}
+				if dirty := dirtyTableNames(t, ctx, conn); !slices.Equal(dirty, []string{"dolt_ignore", "schema_migrations"}) {
+					t.Fatalf("working set after stranding = %v, want dolt_ignore and schema_migrations", dirty)
+				}
+				if headIgnoresEvents(t, ctx, conn) {
+					t.Fatalf("the events pattern is at HEAD before migration %d is committed", stranded)
+				}
+			}()
+
+			restore := schema.SetMigrateStepFaultHookForTest(func(_ context.Context, _ schema.DBConn, version int) error {
+				if version == latest {
+					return fmt.Errorf("injected fault: process killed after migration %d", latest)
+				}
+				return nil
+			})
+			conn, closeConn := openPinnedConn(t, ctx, dataDir)
+			_, err := schema.MigrateUp(ctx, conn)
+			closeConn()
+			restore()
+			if err == nil || !strings.Contains(err.Error(), "injected fault") {
+				t.Fatalf("retry MigrateUp err = %v, want the injected fault", err)
+			}
+
+			conn2, closeConn2 := openPinnedConn(t, ctx, dataDir)
+			defer closeConn2()
+			if v := headMainVersion(t, ctx, conn2); v != latest {
+				t.Fatalf("HEAD schema version after the second kill = %d, want %d", v, latest)
+			}
+			if !headIgnoresEvents(t, ctx, conn2) {
+				t.Errorf("after the second kill HEAD claims migration %d without the events pattern it registers", stranded)
+			}
+			// leases is the seed's shape, as in TestEmbeddedMigrateFinishesStrandedOwnStep.
+			notLeases := func(dirty []string) []string {
+				return slices.DeleteFunc(dirty, func(name string) bool { return name == "leases" })
+			}
+			if dirty := notLeases(dirtyTableNames(t, ctx, conn2)); len(dirty) != 0 {
+				t.Errorf("working set after the second kill = %v, want clean (the finished %04d commits everything it wrote)", dirty, stranded)
+			}
+			got := stepCommitTables(t, ctx, conn2, stranded)
+			t.Logf("tables in the finished %04d commit: %v; an uninterrupted pass commits %v", stranded, got, wantStepTables)
+			if tc.opened {
+				if !slices.Equal(got, wantStepTables) {
+					t.Errorf("tables in the finished %04d commit = %v, want %v (the tables an uninterrupted pass commits with the step)",
+						stranded, got, wantStepTables)
+				}
+			} else {
+				if contains(got, "dolt_ignore") {
+					t.Errorf("tables in the finished %04d commit = %v, want no dolt_ignore (the retry's seed commit carried the row ahead of the finish)", stranded, got)
+				}
+				if n := scalarInt(t, ctx, conn2,
+					"SELECT COUNT(*) FROM dolt_diff WHERE message = 'schema: seed dolt_ignore patterns' AND table_name = 'dolt_ignore'"); n != 1 {
+					t.Errorf("seed commits that changed dolt_ignore = %d, want 1 (the retry's seed carries the stranded row on a store never opened)", n)
+				}
+			}
+
+			if _, err := schema.MigrateUp(ctx, conn2); err != nil {
+				t.Fatalf("third MigrateUp: %v", err)
+			}
+			if !headIgnoresEvents(t, ctx, conn2) {
+				t.Errorf("after the third open HEAD still lacks the events pattern")
+			}
+			if dirty := notLeases(dirtyTableNames(t, ctx, conn2)); len(dirty) != 0 {
+				t.Errorf("working set after the third open = %v, want clean", dirty)
+			}
+		})
+	}
+}
+
+// TestEmbeddedMigrateFinishedStrandedStepLeavesDoltIgnoreItDidNotWrite strands
+// migration 73 beside an operator's uncommitted dolt_ignore row, on a store
+// MigrateUp has opened before (so no seed commit takes the row first). 0073
+// names dolt_ignore in a comment and writes it in no statement, so it tells a
+// finish that asks whether the step writes the table from one that asks
+// whether the file mentions it. Only a step that writes dolt_ignore has that
+// table staged with it: the finished 0073 commit must hold the tables an
+// uninterrupted pass commits with the step and nothing else. The row is not
+// lost by that; the pass's final commit carries it, as it does when no step
+// was stranded.
+func TestEmbeddedMigrateFinishedStrandedStepLeavesDoltIgnoreItDidNotWrite(t *testing.T) {
+	requireEmbedded(t)
+	ctx := t.Context()
+	const stranded = 73
+	wantStepTables := uninterruptedStepCommitTables(t, ctx, stranded)
+	if contains(wantStepTables, "dolt_ignore") {
+		t.Fatalf("an uninterrupted pass commits %v with migration %d, want a step that leaves dolt_ignore alone", wantStepTables, stranded)
+	}
+
+	dataDir := openedStoreAt(t, ctx, stranded-1)
+	conn, closeConn := openPinnedConn(t, ctx, dataDir)
+	defer closeConn()
+	if _, err := schema.MigrateUpTo(ctx, conn, stranded); err != nil {
+		t.Fatalf("stranding migration %d: %v", stranded, err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO dolt_ignore VALUES ('operator_scratch_%', true)"); err != nil {
+		t.Fatalf("operator's dolt_ignore row: %v", err)
+	}
+
+	if _, err := schema.MigrateUp(ctx, conn); err != nil {
+		t.Fatalf("retry MigrateUp: %v", err)
+	}
+	if got := stepCommitTables(t, ctx, conn, stranded); !slices.Equal(got, wantStepTables) {
+		t.Fatalf("tables in the finished %04d commit = %v, want %v (dolt_ignore is staged only with a step that writes it)",
+			stranded, got, wantStepTables)
+	}
+	if n := scalarInt(t, ctx, conn,
+		"SELECT COUNT(*) FROM dolt_ignore AS OF 'HEAD' WHERE pattern = 'operator_scratch_%'"); n != 1 {
+		t.Fatalf("operator's dolt_ignore row at HEAD after the pass = %d, want 1 (the pass's final commit carries it)", n)
+	}
+	// leases is the seed's shape, as in TestEmbeddedMigrateFinishesStrandedOwnStep.
+	dirty := slices.DeleteFunc(dirtyTableNames(t, ctx, conn), func(name string) bool { return name == "leases" })
+	if len(dirty) != 0 {
+		t.Fatalf("working set after the pass = %v, want clean", dirty)
+	}
+}
+
 // strandedRefusalState is what a refused pass must leave as it found: the commit
 // log apart from MigrateUp's own dolt_ignore seed commit (which runs before
 // the guard by design), the HEAD cursor, and the dirty tables.
