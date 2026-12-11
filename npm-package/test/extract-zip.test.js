@@ -133,9 +133,39 @@ async function testPowershellFallbackPassesPathsByEnv() {
   assert.ok(!ps.opts.shell, 'powershell was spawned through a shell');
 }
 
+// AC-3: an installed extractor that fails hands over to the next one.
+async function testFailedExtractorFallsThrough() {
+  const r = await runExtract({ withTar: true, plan: (name) => ({ tar: 'fail', pwsh: 'ok' }[name]) });
+  assert.strictEqual(r.error, null, `extractZip rejected: ${r.error && r.error.message}`);
+  assert.ok(r.extracted, 'bd.exe not extracted');
+  assert.deepStrictEqual(r.calls.map((c) => c.name), ['tar', 'pwsh']);
+}
+
+// AC-3: every available extractor fails without lock wording (powershell is
+// the PS 5.1 case: exit 0, no bd.exe): one rejection naming each extractor
+// that ran with its status and stderr, and no backoff.
+async function testAllExtractorsFailRejectsOnce() {
+  const r = await runExtract({
+    withTar: true,
+    plan: (name) => ({ tar: 'fail', pwsh: 'enoent', powershell: 'ps51' }[name]),
+  });
+  assert.ok(r.error, 'extractZip resolved although every extractor failed');
+  const msg = r.error.message;
+  assert.ok(msg.startsWith('Failed to extract archive:'), `unexpected message: ${msg}`);
+  assert.ok(!msg.includes('attempts'), `rejected after retries: ${msg}`);
+  assert.ok(/tar\.exe: exit 2 .*Unrecognized archive format/.test(msg), `tar.exe outcome missing: ${msg}`);
+  assert.ok(/powershell: exit 0 .*binary not found.*Cannot find an overload for "ExtractToDirectory"/.test(msg),
+    `powershell outcome missing: ${msg}`);
+  assert.ok(!/pwsh:/.test(msg), `pwsh did not run but is reported: ${msg}`);
+  assert.deepStrictEqual(r.calls.map((c) => c.name), ['tar', 'pwsh', 'powershell'], 'chain ran more than once');
+  assert.ok(!r.sleeps.some((ms) => ms >= 500), `backoff slept: ${r.sleeps}`);
+}
+
 const TESTS = [
   ['AC-1 stock Windows extracts with System32\\tar.exe only', testTarFirstOnStockWindows],
   ['AC-2 powershell fallback gets the paths through the environment', testPowershellFallbackPassesPathsByEnv],
+  ['AC-3 a failed extractor falls through to the next', testFailedExtractorFallsThrough],
+  ['AC-3 all extractors failing rejects once with each outcome', testAllExtractorsFailRejectsOnce],
 ];
 
 async function main() {
