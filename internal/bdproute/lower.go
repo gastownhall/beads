@@ -505,7 +505,11 @@ func lowerList(in Input, pr Profile, req *Request) error {
 				if !ok || k == "" {
 					return fmt.Errorf("--metadata-field %q: want key=value", kv)
 				}
-				compare([]string{"metadata", k}, "eq", val)
+				if vals := metadataValues(val); len(vals) == 1 {
+					compare([]string{"metadata", k}, "eq", val)
+				} else {
+					compare([]string{"metadata", k}, "in", vals)
+				}
 			}
 		case "exclude-type":
 			for _, name := range splitList(values) {
@@ -923,4 +927,21 @@ func lowerDelete(in Input, pr Profile, req *Request) error {
 		req.DryRun = true
 	}
 	return nil
+}
+
+// metadataValues is what --metadata-field key=v matches. Native bd compares
+// the stored value's text, so key=1 finds the number 1 as well as the string
+// "1". A service compares JSON values, so where v reads as a JSON number,
+// boolean or null, bd asks for that value too.
+func metadataValues(v string) []any {
+	if v == "" || strings.TrimSpace(v) != v || strings.ContainsAny(v[:1], `"{[`) || !json.Valid([]byte(v)) {
+		return []any{v}
+	}
+	d := json.NewDecoder(strings.NewReader(v))
+	d.UseNumber()
+	var x any
+	if d.Decode(&x) != nil {
+		return []any{v}
+	}
+	return []any{v, x}
 }

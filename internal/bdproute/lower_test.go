@@ -135,6 +135,10 @@ func TestLowerRequests(t *testing.T) {
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue/bug"}},{"field":["body","priority"],"kind":"compare","op":"le","value":1}],"limit":100000}`},
 		{"times compare the envelope or the body", kebab, "list", nil, "", map[string][]string{"created-after": one("2026-12-01"), "no-assignee": one("true")},
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["createdAt"],"kind":"compare","op":"gt","value":"2026-12-01T00:00:00Z"},{"field":["body","assignee"],"kind":"missing"},{"field":["body","closedAt"],"kind":"missing"}],"limit":50}`},
+		// Native bd matches a metadata field as text: key=1 finds 1 and "1".
+		{"a metadata field that reads as a number matches both spellings", kebab, "list", nil, "", map[string][]string{
+			"metadata-field": {"team=platform", "n=1", "on=true", "gone=null"}, "all": one("true")},
+			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["metadata","team"],"kind":"compare","op":"eq","value":"platform"},{"field":["metadata","n"],"kind":"compare","op":"in","value":["1",1]},{"field":["metadata","on"],"kind":"compare","op":"in","value":["true",true]},{"field":["metadata","gone"],"kind":"compare","op":"in","value":["null",null]}],"limit":100000}`},
 		{"--where is any test on any property, beside the shorthand", kebab, "list", nil, "", map[string][]string{
 			"where": {"estimate<=90", "missing /metadata/team", "/type!=issue/chore"}, "priority-max": one("1"), "type": one("task")},
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue/task"}},{"field":["body","priority"],"kind":"compare","op":"le","value":1},{"field":["body","estimate"],"kind":"compare","op":"le","value":90},{"field":["metadata","team"],"kind":"missing"},{"field":["type"],"kind":"compare","op":"ne","value":"issue/chore"},{"field":["body","closedAt"],"kind":"missing"}],"limit":50}`},
