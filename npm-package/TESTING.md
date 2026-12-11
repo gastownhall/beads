@@ -40,6 +40,12 @@ npm test
   message and exits 0
 - `npm run test:all` runs this suite
 
+`test/extract-zip.test.js` (also run by `npm run test:postinstall`) drives the
+Windows branch of `extractZip()` on any host through its `deps` seam: the inbox
+`System32\tar.exe` runs first so a broken PowerShell 5.1 `Expand-Archive` is
+never needed, then `pwsh`, then `powershell`, with the file-lock retry around
+the chain.
+
 **Run**:
 ```bash
 npm run test:postinstall

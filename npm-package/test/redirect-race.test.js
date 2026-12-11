@@ -30,8 +30,8 @@ function envWithoutCI() {
   return env;
 }
 
-// Requiring postinstall.js with CI unset must export downloadFile without
-// starting an installation. The check runs in a child process whose network,
+// Requiring postinstall.js with CI unset must export downloadFile and
+// extractZip without starting an installation. The check runs in a child process whose network,
 // filesystem-mutation and exit entry points are traps, so a regression cannot
 // download a release or write into npm-package/bin.
 function testRequireDoesNotInstall() {
@@ -53,13 +53,15 @@ function testRequireDoesNotInstall() {
       fs[m] = trap('fs.' + m);
     }
     require('child_process').execSync = trap('child_process.execSync');
+    require('child_process').spawnSync = trap('child_process.spawnSync');
     process.exit = (code) => { calls.push('process.exit(' + code + ')'); };
     const console_log = console.log;
     console.log = () => {};
     console.error = () => {};
     const mod = require(process.argv[1]);
     setTimeout(() => {
-      console_log(JSON.stringify({ downloadFile: typeof mod.downloadFile, calls }));
+      console_log(JSON.stringify({
+        downloadFile: typeof mod.downloadFile, extractZip: typeof mod.extractZip, calls }));
     }, 50);
   `;
   const out = execFileSync(process.execPath, ['-e', child, POSTINSTALL], {
@@ -70,6 +72,7 @@ function testRequireDoesNotInstall() {
   const result = JSON.parse(out.trim().split('\n').pop());
   assert.deepStrictEqual(result.calls, [], 'require() started an installation');
   assert.strictEqual(result.downloadFile, 'function', 'downloadFile is not exported');
+  assert.strictEqual(result.extractZip, 'function', 'extractZip is not exported');
 }
 
 // Direct execution (npm postinstall) with CI set keeps the existing skip.
@@ -196,11 +199,13 @@ function testRedirectTo404() {
 }
 
 // The npm package CI gate (scripts/ci/package-npm.sh) runs `npm run test:all`.
-// This suite must be one of its &&-chained steps so a failure here fails it.
+// This suite and the extractZip suite must be &&-chained steps of it so a
+// failure in either fails it.
 function testWiredIntoTestAll() {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-  const self = `node test/${path.basename(__filename)}`;
-  assert.strictEqual(pkg.scripts['test:postinstall'], self, 'test:postinstall does not run this suite');
+  const suites = `node test/${path.basename(__filename)} && node test/extract-zip.test.js`;
+  assert.strictEqual(pkg.scripts['test:postinstall'], suites,
+    'test:postinstall does not run this suite and the extractZip suite');
   const steps = pkg.scripts['test:all'].split('&&').map((step) => step.trim());
   assert.deepStrictEqual(steps, ['npm test', 'npm run test:postinstall', 'npm run test:integration'],
     'test:all does not chain test:postinstall with &&');
@@ -212,7 +217,7 @@ const TESTS = [
   ['direct 200 keeps the archive', expectArchive('/archive')],
   ['redirect truncates longer stale content', expectArchive('/redirect-302', Buffer.alloc(PAYLOAD.length * 3, 'x'))],
   ['redirect to 404 rejects and removes the file', testRedirectTo404],
-  ['require() exports downloadFile without installing', testRequireDoesNotInstall],
+  ['require() exports downloadFile and extractZip without installing', testRequireDoesNotInstall],
   ['direct run with CI=1 skips the download', testDirectRunSkipsInCI],
   ['npm run test:all runs this suite', testWiredIntoTestAll],
 ];
