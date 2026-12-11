@@ -1948,9 +1948,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one missing from HEAD, it is the next version after HEAD's, its content
   hash matches the migration file, and every dirty table is one that
   migration touches), commits that step the way the interrupted pass would
-  have, and carries on. An uncommitted write that landed in one of the
-  step's tables after the kill cannot be told apart from the step's own
-  change, so it is committed with the step. Any other dirty working set is
+  have, and carries on. A step that writes `dolt_ignore` (0062 registers the
+  `events` pattern there) is committed with that table as well, so a second
+  kill no longer leaves a HEAD that claims 0062 without its pattern. An
+  uncommitted write that landed in one of the step's tables after the kill
+  cannot be told apart from the step's own change, so it is committed with
+  the step. Any other dirty working set is
   handled as before: it is refused when a pending migration touches one of
   its dirty tables, and otherwise the pass still runs and splits the step
   (a stranded 0073 beside an uncommitted `config` row still has its cursor
