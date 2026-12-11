@@ -1405,7 +1405,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a direct close would refuse stays open and is reported while the step's
   close stands: one its close policy refuses (such as a live blocker), and
   now also one a close guard refuses (a template, a pinned root, a root
-  another actor holds). Any other failure of the root close (such as a
+  another actor has claimed). Any other failure of the root close (such as a
   storage error) now fails the step's close with it, where the CLI used to
   close the root afterwards and only warn.
   Two closes that finish a molecule's last steps at the same time no
@@ -1563,12 +1563,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `bd serve` (`POST /v0/beads/issues/{id}:close`), `issues:batchClose`,
   a `close` item of `issues:batchApply`, or a library caller of
   `issueops.Lifecycle.Close`, `BatchCloser` or `BatchApplier` closed a
-  template, a pinned issue, or a bead another actor holds that `bd close`
+  template, a pinned issue, or a bead another actor has claimed that `bd close`
   refused. They now live in the role, inside the close's own transaction, on
   every backend: a template refuses with `*issueops.TemplateReadOnlyError` (no
   bypass), and unless `Force` is set a pinned issue refuses with
-  `*issueops.PinnedError` and another actor's bead with
-  `*issueops.CloseNotAssigneeError` (matching `ErrNotOwner`). Over HTTP they
+  `*issueops.PinnedError` and a bead another actor has claimed (status
+  `in_progress` or `hooked`) with `*issueops.CloseNotAssigneeError` (matching
+  `ErrNotOwner`); an assignee on any other status is a label and does not
+  fence the close. Over HTTP they
   are `409` `template_read_only`, `issue_pinned` and `not_assignee` (the
   holder in `assignee`, also on a batch-close outcome), and the client
   rebuilds the same typed errors. `bd close` prints the same lines and exits
@@ -1581,8 +1583,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses. A status update into the done category (`bd update -s closed`, a
   `PATCH` whose `status` is done, an `update` item of `issues:batchApply`)
   answers to close policy only, as before, so it still closes a pinned issue
-  or another actor's bead. Migration: HTTP and library callers that close
-  pinned issues or beads another actor holds must send `force` (`Force` on the
+  or a bead another actor has claimed. Migration: HTTP and library callers
+  that close pinned issues or beads another actor has claimed must send `force` (`Force` on the
   request), or reclaim the bead first; the close operations never close a
   template, forced or not (pour it instead).
 - **BREAKING (out-of-tree storage backends): a create without a priority now
@@ -4200,8 +4202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `merge_commands`' comment; the titles, assignee and status these hints
   print are spelled so that none can redraw a suggested command. So is the
   warning `bd close` prints above its hint when the molecule's root refuses
-  the auto-close (another assignee, a pin, a blocker), though a `$(...)` in
-  the root's ID, or a blocker's, is still printed as it is there and runs if
+  the auto-close (another actor's claim, a pin, a blocker), though a `$(...)`
+  in the root's ID, or a blocker's, is still printed as it is there and runs if
   the warning is pasted. Apart from that hint's backticks, an ID bd mints
   prints as before.
 - **`bd setup` names a committed `.beads/recipes.toml` recipe's values
