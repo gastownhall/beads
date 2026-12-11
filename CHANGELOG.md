@@ -283,6 +283,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer names the local actor, which is not the actor the server
   compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
 
+- **`POST /v0/beads/issues:sweep` protects live dependents when the body
+  omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
+  protection on every run, and a raw request that left the member out got
+  none: it deleted the closed parent of an open bead, which neither command
+  deletes. The member now defaults to `true` on every tier, as
+  `protect_referenced` does, and `protect_live_dependents: false` buys the
+  unprotected sweep. The Go client sends the member, a `false` included, to
+  every server that advertises `issues.sweep.liveDependents`, so a caller of
+  the Sweeper role that asks for no protection still gets none. A server
+  that advertises the token but predates this release, as 1.4.0-rc.1
+  through 1.4.0 do, still reads an absent member as `false`. No
+  capability tells the two defaults apart, only `bd_version`, so a raw
+  caller that depends on either answer sends the member. The `bd prune` of
+  those releases does not ask for the protection (see Changed)
+  and leaves the member out, so on a `bd connect` workspace whose `bd serve`
+  has this change it now gets the protected sweep, as the current `bd prune`
+  does, and reports the held-back count as `live_dependent_skipped` in
+  `--json`. `bd purge` already sent `true`.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the
