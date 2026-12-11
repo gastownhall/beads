@@ -1726,6 +1726,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd init --server` reads the credentials file.** Init opened its server
+  store with only `BEADS_DOLT_PASSWORD` as the password, so against a server
+  that requires one it was refused with `Error 1045 (28000): Access denied`
+  while every later command authenticated from the `[host:port]` entry in
+  `~/.config/beads/credentials` (or `BEADS_CREDENTIALS_FILE`). Init now
+  presents `BEADS_DOLT_PASSWORD`, else that entry for the host and port it
+  dials, as every other command does, so a wrong or stale entry now fails
+  `bd init` rather than the first later command. Embedded and proxied-server
+  init are unchanged. Reported by gardenbaum (#8686); Sanket Patel proposed
+  the same fix first, in #8691.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
