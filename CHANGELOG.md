@@ -1802,6 +1802,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the refusal names the capability to upgrade to; where it does not apply that
   policy, the external-dependency refusal comes first.
 
+- **Auto-export repairs a `.beads/issues.jsonl` that was rewound or deleted
+  outside bd** ([#8585](https://github.com/gastownhall/beads/issues/8585)).
+  A `git stash`, `git checkout` or `git pull` could put an older export back
+  while the database was unchanged, and auto-export saw nothing to do and left
+  the stale file until the next write. The export state now records a SHA-256
+  of the file it wrote; when the file no longer matches (or is gone), the next
+  command that changes state skips the `export.interval` throttle and the
+  incremental patch and rewrites the file from the store. A record that is in
+  the file but not in the store is still never overwritten: the existing
+  refusal warns and leaves the file alone. The repair covers missing and extra
+  issue ids; an edit to a record the store already has is replaced by the
+  store's copy. A state file written by an earlier bd has no digest, and a
+  missing digest is not treated as drift: that run exports as before and then
+  records the digest. In server mode that is the incremental patch, so the
+  upgrade cannot trip the shrink guard on a workspace whose JSONL holds a
+  memory line. A store with no incremental path writes one full export on that
+  run.
+
 - **A clone no longer clears `is_blocked` on issues that are blocked by a
   wisp it does not have.** Dependencies replicate and wisps do not, so a clone
   holds the edge without the wisp. The recompute read the missing wisp as a
