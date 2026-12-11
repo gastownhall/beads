@@ -4,7 +4,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 
 // Get package version to determine which release to download
 const packageJson = require('../package.json');
@@ -178,97 +178,144 @@ async function waitForFileAccess(filePath, timeoutMs = 30000) {
   console.warn(`Warning: file ${path.basename(filePath)} may still be locked after ${timeoutMs}ms, attempting extraction anyway...`);
 }
 
-// Extract zip file (for Windows) with retry logic
-async function extractZip(zipPath, destDir, binaryName) {
+// Lock wording that marks an extraction failure as transient (Windows holds
+// the freshly downloaded archive open for a moment after close()).
+function isFileLockError(text) {
+  return text.includes('being used by another process') ||
+    text.includes('Access is denied') ||
+    text.includes('cannot access the file') ||
+    text.includes('EBUSY');
+}
+
+// Expand-Archive for the PowerShell fallbacks. The paths arrive through the
+// child's environment, so spaces and apostrophes in the npm prefix need no
+// quoting; Stop turns a failed Expand-Archive into a non-zero exit.
+const PS_EXPAND_SCRIPT =
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+  'Expand-Archive -LiteralPath $env:BD_POSTINSTALL_ZIP -DestinationPath $env:BD_POSTINSTALL_DEST -Force';
+
+// Windows zip extractors, in the order they are tried. Windows PowerShell 5.1's
+// in-box Expand-Archive fails ("Cannot find an overload for
+// "ExtractToDirectory" and the argument count: "3"") and can still exit 0,
+// so the inbox tar.exe (Windows 10 1803+) comes first. It is addressed by
+// absolute path: under Git Bash, MSYS2 or Cygwin a bare `tar` can resolve to
+// GNU tar, which cannot read zip archives.
+function windowsZipExtractors(zipPath, destDir, env) {
+  const systemRoot = env.SystemRoot || env.windir || 'C:\\Windows';
+  const psArgs = ['-NoProfile', '-NonInteractive', '-Command', PS_EXPAND_SCRIPT];
+  return [
+    {
+      name: 'tar.exe',
+      file: path.join(systemRoot, 'System32', 'tar.exe'),
+      args: ['-xf', zipPath, '-C', destDir],
+      requireFile: true,
+    },
+    { name: 'pwsh', file: 'pwsh', args: psArgs },
+    { name: 'powershell', file: 'powershell', args: psArgs },
+  ];
+}
+
+// Extract zip file (for Windows) with retry logic.
+// deps overrides platform, spawnSync, env and sleep for tests; production
+// callers pass nothing.
+async function extractZip(zipPath, destDir, binaryName, deps = {}) {
+  const platform = deps.platform || os.platform();
+  const spawn = deps.spawnSync || spawnSync;
+  const env = deps.env || process.env;
+  const wait = deps.sleep || sleep;
+
   console.log(`Extracting ${zipPath}...`);
 
   const maxRetries = 5;
   const baseDelayMs = 500;
+  const extractedBinary = path.join(destDir, binaryName);
 
-  // Windows PowerShell 5.1 ships a broken Expand-Archive: Microsoft.PowerShell.Archive
-  // calls ZipFile.ExtractToDirectory(source, dest, overwrite) with 3 arguments, but
-  // .NET Framework (PS 5.1) only exposes the 2-argument overload, so every call fails
-  // with "Cannot find an overload for ExtractToDirectory and the argument count: 3".
-  // Prefer tar.exe (bsdtar, inbox on Windows 10 1803+), then pwsh 7+ Expand-Archive,
-  // and only fall back to powershell 5.1 Expand-Archive as a last resort.
-  function extractZipWindows() {
-    const tarCmd = `tar -xf "${zipPath}" -C "${destDir}"`;
-    try {
-      execSync(tarCmd, { stdio: 'pipe' });
-      return;
-    } catch (tarErr) {
-      const tarText = `${tarErr.message} ${tarErr.stderr ? tarErr.stderr.toString() : ''}`;
-      if (/not recognized|ENOENT|no such file/i.test(tarText)) {
-        // tar not available, fall through to PowerShell options
-      } else {
-        throw tarErr;
-      }
+  // Windows NTFS metadata visibility lag: fs.existsSync may return false
+  // immediately after the extractor returns (GH#2741, same class as #1683).
+  // Poll with short delay before concluding the binary is missing.
+  async function binaryAppeared() {
+    if (fs.existsSync(extractedBinary)) return true;
+    for (let poll = 0; poll < 10; poll++) {
+      await wait(200);
+      if (fs.existsSync(extractedBinary)) return true;
     }
-    try {
-      execSync(`pwsh -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
-    } catch (pwshErr) {
-      const pwshText = `${pwshErr.message} ${pwshErr.stderr ? pwshErr.stderr.toString() : ''}`;
-      if (/not recognized|ENOENT|no such file/i.test(pwshText)) {
-        execSync(`powershell -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, { stdio: 'pipe' });
-      } else {
-        throw pwshErr;
-      }
-    }
+    return false;
   }
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      // Use unzip command or tar/PowerShell on Windows
-      if (os.platform() === 'win32') {
-        extractZipWindows();
-      } else {
+  if (platform !== 'win32') {
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
         execSync(`unzip -o "${zipPath}" -d "${destDir}"`, { stdio: 'pipe' });
-      }
-
-      // The binary should now be in destDir
-      const extractedBinary = path.join(destDir, binaryName);
-
-      // Windows NTFS metadata visibility lag: fs.existsSync may return false
-      // immediately after Expand-Archive returns (GH#2741, same class as #1683).
-      // Poll with short delay before concluding the binary is missing.
-      let found = fs.existsSync(extractedBinary);
-      if (!found && os.platform() === 'win32') {
-        for (let poll = 0; poll < 10; poll++) {
-          await sleep(200);
-          if (fs.existsSync(extractedBinary)) {
-            found = true;
-            break;
-          }
+        if (!fs.existsSync(extractedBinary)) {
+          throw new Error(`Binary not found after extraction: ${extractedBinary}`);
+        }
+        console.log(`Binary extracted to: ${extractedBinary}`);
+        return; // Success
+      } catch (err) {
+        const stderr = err.stderr ? err.stderr.toString() : '';
+        const errorText = `${err.message} ${stderr}`;
+        if (isFileLockError(errorText) && attempt < maxRetries) {
+          const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+          console.log(`File appears locked (attempt ${attempt}/${maxRetries}). Retrying in ${delayMs}ms...`);
+          await wait(delayMs);
+        } else if (attempt === maxRetries) {
+          throw new Error(`Failed to extract archive after ${maxRetries} attempts: ${err.message}\n${stderr}`);
+        } else {
+          throw new Error(`Failed to extract archive: ${err.message}\n${stderr}`);
         }
       }
-      if (!found) {
-        throw new Error(`Binary not found after extraction: ${extractedBinary}`);
+    }
+    return;
+  }
+
+  const extractors = windowsZipExtractors(zipPath, destDir, env);
+  const childEnv = Object.assign({}, env, {
+    BD_POSTINSTALL_ZIP: zipPath,
+    BD_POSTINSTALL_DEST: destDir,
+  });
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const failures = [];
+    let ran = 0;
+
+    for (const extractor of extractors) {
+      if (extractor.requireFile && !fs.existsSync(extractor.file)) {
+        continue; // Not installed (pre-1803 Windows): try the next extractor.
       }
-
-      console.log(`Binary extracted to: ${extractedBinary}`);
-      return; // Success
-    } catch (err) {
-      // Combine all available error output for reliable detection.
-      // With stdio: 'pipe', the PowerShell error text is in err.stderr,
-      // while err.message only contains "Command failed: ...".
-      const stderr = err.stderr ? err.stderr.toString() : '';
-      const errorText = `${err.message} ${stderr}`;
-
-      const isFileLockError =
-        errorText.includes('being used by another process') ||
-        errorText.includes('Access is denied') ||
-        errorText.includes('cannot access the file') ||
-        errorText.includes('EBUSY');
-
-      if (isFileLockError && attempt < maxRetries) {
-        const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
-        console.log(`File appears locked (attempt ${attempt}/${maxRetries}). Retrying in ${delayMs}ms...`);
-        await sleep(delayMs);
-      } else if (attempt === maxRetries) {
-        throw new Error(`Failed to extract archive after ${maxRetries} attempts: ${err.message}\n${stderr}`);
+      // No shell: arguments go to the extractor verbatim.
+      const result = spawn(extractor.file, extractor.args, { env: childEnv, encoding: 'utf8' });
+      if (result.error && result.error.code === 'ENOENT') {
+        continue; // Not installed: try the next extractor.
+      }
+      ran++;
+      const stderr = String(result.stderr || '').trim();
+      let outcome;
+      if (result.error) {
+        outcome = `spawn error: ${result.error.message}`;
+      } else if (result.status !== 0) {
+        outcome = result.status === null ? `killed by ${result.signal}` : `exit ${result.status}`;
+      } else if (await binaryAppeared()) {
+        console.log(`Binary extracted to: ${extractedBinary} (via ${extractor.name})`);
+        return; // Success
       } else {
-        throw new Error(`Failed to extract archive: ${err.message}\n${stderr}`);
+        outcome = `exit 0 but binary not found after extraction: ${extractedBinary}`;
       }
+      failures.push(`${extractor.name}: ${outcome}${stderr ? ` ${stderr}` : ''}`);
+    }
+
+    if (ran === 0) {
+      throw new Error(`Failed to extract archive: no zip extractor available (tried ${extractors.map((e) => e.file).join(', ')})`);
+    }
+
+    const summary = failures.join('\n');
+    if (isFileLockError(summary) && attempt < maxRetries) {
+      const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+      console.log(`File appears locked (attempt ${attempt}/${maxRetries}). Retrying in ${delayMs}ms...`);
+      await wait(delayMs);
+    } else if (attempt === maxRetries) {
+      throw new Error(`Failed to extract archive after ${maxRetries} attempts:\n${summary}`);
+    } else {
+      throw new Error(`Failed to extract archive:\n${summary}`);
     }
   }
 }
@@ -346,4 +393,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { downloadFile };
+module.exports = { downloadFile, extractZip };

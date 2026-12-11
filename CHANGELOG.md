@@ -1693,6 +1693,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`npm install -g @beads/bd` works on stock Windows again.** The postinstall
+  extracted the release zip only with Windows PowerShell's `Expand-Archive`,
+  which fails on PowerShell 5.1 (`Cannot find an overload for
+  "ExtractToDirectory"`), so the install ended with `Binary not found after
+  extraction`. It now tries the inbox `System32\tar.exe` first, then `pwsh`,
+  then `powershell`, and an extractor that fails or leaves no `bd.exe` falls
+  through to the next. Reported and first fixed in #8770 by @unifirer.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
