@@ -2647,6 +2647,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rolled-back ID. When the transaction rolled back they are now empty again;
   an error wrapping `storage.ErrCommitIndeterminate` keeps them. `bd create`
   was not affected.
+- A server-mode workspace last touched by a Homebrew `--HEAD` build no longer
+  prints "unreadable version witness" on every command (GH#5603). The
+  cross-era upgrade guard still reads the `HEAD-<sha>` stamp that build writes
+  to `.beads/.local_version` as unreadable and admits the server-mode
+  workspace as before; it now skips the warning for that stamp, whose
+  `bd doctor` remedy could not clear it, since bd writes the same stamp back
+  on every run. Other unreadable witnesses still warn.
 
 - **`bd init`'s guards and destroy count are about the database the workspace
   uses, not the one `--database`, `--server-host` or `--server-port` names**

@@ -763,7 +763,7 @@ server selection is not overridden by a stale `.beads/embeddeddolt/` repository.
 | Explicit server metadata plus `.local_version` from v0.55.4 through v0.62.0, whether or not `.beads/dolt/` exists | Explicit legacy Dolt export/import |
 | Explicit server metadata plus `.beads/dolt/` and a witness whose major version is 1 or newer | Normal current server-mode upgrade |
 | Explicit server metadata plus `.beads/dolt/` and a missing or pre-v1 witness | Explicit legacy Dolt export/import |
-| Explicit server metadata plus `.beads/dolt/` and a witness that is present but unreadable | Normal current server-mode upgrade, with a warning |
+| Explicit server metadata plus `.beads/dolt/` and a witness that is present but unreadable | Normal current server-mode upgrade, with a warning (none for a Homebrew `--HEAD` stamp: `HEAD`, `HEAD-<sha>`, optionally `_<revision>`) |
 | Explicit server metadata without `.beads/dolt/`, and a missing, malformed, or non-historical witness | Normal current server-mode compatibility path |
 | `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a missing, pre-v1, or unreadable witness | Explicit legacy Dolt export/import, except for the configured shared-server compatibility path described below |
 | `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | Refused until a server is selected: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
@@ -777,6 +777,12 @@ they name. A witness that is present but unreadable is not treated as a legacy
 marker — no pre-v1 `bd` could have written one — so `bd` warns and continues
 rather than refusing every command. A *missing* witness stays ambiguous and is
 still refused.
+
+A Homebrew `--HEAD` build stamps `HEAD-<sha>` instead of a version. That stamp
+names no release, so it is read as present but unreadable like any other: in
+server mode the workspace opens without the warning, since `bd` writes the same
+stamp back on every run and the warning could never clear; an embedded
+workspace with a `.beads/dolt/` root and that stamp is still refused.
 
 Current `bd` refuses recognized historical SQLite and legacy Dolt layouts before
 opening storage or rewriting metadata. This is intentional: preserve the source
@@ -831,10 +837,11 @@ sealed-copy helper below does not start or manage a Dolt SQL server.
 
 Explicit server metadata with a v0.55.4–v0.62.0 witness is always refused,
 including when there is no local `.beads/dolt/` root. When that root does exist,
-the guard admits explicit server mode only with a syntactically valid witness
-whose major version is 1 or newer; a missing, malformed, or pre-v1 witness fails
-closed. Without the local root, a missing, malformed, or non-historical witness
-is admitted only as a compatibility layout.
+the guard admits explicit server mode with a syntactically valid witness
+whose major version is 1 or newer, or with one that is present but unreadable
+(with a warning, except for a Homebrew `--HEAD` stamp); a missing or pre-v1
+witness fails closed. Without the local root, a missing, malformed, or
+non-historical witness is admitted only as a compatibility layout.
 
 The configured shared-server compatibility path applies only when persisted
 metadata is missing or leaves `dolt_mode` blank/`embedded`; it does not override

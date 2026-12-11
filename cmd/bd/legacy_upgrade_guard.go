@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/ceiling"
 	"github.com/steveyegge/beads/internal/configfile"
@@ -189,7 +190,16 @@ func classifyLegacyDoltWorkspace(beadsDir string, cfg *configfile.Config, modes 
 			// command over an advisory, gitignored file. A genuinely absent
 			// witness is not present and still refuses below, preserving the
 			// pre-1.0 guard invariant.
-			warnUnreadableVersionWitness(beadsDir, version)
+			//
+			// A Homebrew --HEAD stamp (HEAD-<shortsha>) is admitted here like
+			// any other unreadable witness, but without the warning: bd writes
+			// the same stamp back on every run, so the warning repeated on
+			// every command with a 'bd doctor' remedy that cannot clear it
+			// (GH#5603). Only the warning is skipped; what this arm admits,
+			// and the refusals elsewhere, are unchanged for that stamp.
+			if !doctor.IsBrewHeadVersion(version) {
+				warnUnreadableVersionWitness(beadsDir, version)
+			}
 			return nil
 		}
 		return legacyUpgradeRefusal("legacy Dolt server workspace")
