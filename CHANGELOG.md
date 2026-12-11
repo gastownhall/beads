@@ -235,6 +235,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too old, which it never is by then; it now says bd could not confirm the
   version and that `secure_file_priv` is not set.
 
+- **A `$` in a workspace's path no longer moves the directories of the Dolt
+  server bd launches.** Dolt expands `${NAME}` from its environment and reads
+  `$$` as `$` in a config file, and the config bd generates for that server
+  wrote two paths under the workspace as they were: `cfg_dir`, where the
+  server keeps its users and grants, and `secure_file_priv`. In a workspace
+  whose path holds `$$` or `${NAME}` the server used the directories Dolt
+  read instead. Where those belonged to another workspace (`a$$b` beside
+  `a$b`), it started, kept its users there and confined SQL file access to
+  that workspace's `dolt-server-files`, and said nothing. Otherwise, or when
+  `NAME` was unset or empty, it did not start. bd now writes every `$` in that file
+  doubled, so Dolt reads back the path bd meant. A `$` that is neither
+  doubled nor followed by `{` was never affected, and a running server keeps
+  the config it started with until it restarts.
+
 ### Added
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
