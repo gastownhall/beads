@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // bdDefer runs "bd defer" with the given args and returns stdout.
@@ -87,6 +89,48 @@ func getIssueStatus(t *testing.T, bd, dir, id string) string {
 	return status
 }
 
+func checkDeferClosed(t *testing.T, bd, dir, closedID, openID string, env []string, show func(*testing.T, string, string, string) *types.Issue) {
+	t.Helper()
+	before := show(t, bd, dir, closedID)
+	if before.Status != types.StatusClosed || before.ClosedAt == nil || before.CloseReason != "finished" {
+		t.Fatalf("expected a closed issue with a timestamp and reason, got %+v", before)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"dateless", nil},
+		{"until", []string{"--until", "+1h"}},
+		{"mixed", []string{openID, "--reason", "waiting", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(bd, append([]string{"defer", closedID}, tc.args...)...)
+			cmd.Dir, cmd.Env = dir, env
+			stdout, stderr, err := runCommandBuffers(t, cmd)
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+				t.Errorf("bd defer: got %v, want exit 1; stdout=%s stderr=%s", err, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "cannot defer closed issue "+closedID) || !strings.Contains(stderr.String(), "reopen") {
+				t.Errorf("missing refusal and reopen hint in stderr: %s", stderr.String())
+			}
+			got := show(t, bd, dir, closedID)
+			if got.Status != before.Status || got.CloseReason != before.CloseReason || got.ClosedAt == nil || !got.ClosedAt.Equal(*before.ClosedAt) ||
+				got.DeferUntil != nil || got.Notes != before.Notes {
+				t.Errorf("defer changed closed issue: %+v", got)
+			}
+			if tc.name == "mixed" {
+				var issues []types.Issue
+				if err := json.Unmarshal(stdout.Bytes(), &issues); err != nil || len(issues) != 1 || issues[0].ID != openID {
+					t.Errorf("want only %s in success output, got %s (err %v)", openID, stdout.String(), err)
+				}
+				if got := show(t, bd, dir, openID); got.Status != types.StatusDeferred || got.Notes != "waiting" {
+					t.Errorf("open issue was not deferred with the reason: %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestEmbeddedDefer(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
@@ -95,6 +139,13 @@ func TestEmbeddedDefer(t *testing.T) {
 
 	bd := buildEmbeddedBD(t)
 	dir, _, _ := bdInit(t, bd, "--prefix", "df")
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		closed := bdCreate(t, bd, dir, "Finished")
+		open := bdCreate(t, bd, dir, "Still open")
+		bdClose(t, bd, dir, closed.ID, "--reason", "finished")
+		checkDeferClosed(t, bd, dir, closed.ID, open.ID, bdEnv(dir), bdShow)
+	})
 
 	// ===== Single Issue =====
 

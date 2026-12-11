@@ -96,34 +96,29 @@ Examples:
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
+		refused := false
 		for _, fullID := range resolvedIDs {
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
+			issue, err := store.GetIssue(ctx, fullID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+				continue
 			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
+			if issue == nil {
+				fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+				continue
 			}
-			if reason != "" {
-				issue, err := store.GetIssue(ctx, fullID)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
-					continue
-				}
-				if issue == nil {
-					fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
-					continue
-				}
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
+			updates, err := deferUpdates(issue, deferUntil, reason)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				refused = true
+				continue
 			}
 
 			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
 				continue
 			}
+			commandDidWrite.Store(true)
 
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
@@ -141,11 +136,29 @@ Examples:
 			}
 		}
 
-		if len(args) > 0 {
-			commandDidWrite.Store(true)
+		if refused {
+			return SilentExit()
 		}
 		return nil
 	},
+}
+
+func deferUpdates(issue *types.Issue, until *time.Time, reason string) (map[string]any, error) {
+	if issue.Status == types.StatusClosed {
+		return nil, fmt.Errorf("cannot defer closed issue %s (run 'bd reopen %s' first)", issue.ID, issue.ID)
+	}
+	updates := map[string]any{"status": string(types.StatusDeferred)}
+	if until != nil {
+		updates["defer_until"] = *until
+	}
+	if reason != "" {
+		notes := issue.Notes
+		if notes != "" {
+			notes += "\n"
+		}
+		updates["notes"] = notes + reason
+	}
+	return updates, nil
 }
 
 func init() {

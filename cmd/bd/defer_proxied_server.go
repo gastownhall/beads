@@ -15,8 +15,9 @@ import (
 )
 
 type deferProxiedResult struct {
-	issues []*types.Issue
-	errs   []string
+	issues  []*types.Issue
+	errs    []string
+	refused bool
 
 	// wasDeferred tracks, in lockstep with issues, whether each undeferred
 	// issue was actually status=deferred (status flips to open) versus just
@@ -60,18 +61,11 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 			}
 			fullID := issue.ID
 
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
-			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
-			}
-			if reason != "" {
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
+			updates, err := deferUpdates(issue, deferUntil, reason)
+			if err != nil {
+				r.errs = append(r.errs, err.Error())
+				r.refused = true
+				continue
 			}
 
 			if uerr := proxiedUpdateByID(ctx, uw, fullID, isWisp, updates); uerr != nil {
@@ -107,8 +101,11 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 		}
 	}
 
-	if len(args) > 0 {
+	if len(res.issues) > 0 {
 		commandDidWrite.Store(true)
+	}
+	if res.refused {
+		return SilentExit()
 	}
 	return nil
 }

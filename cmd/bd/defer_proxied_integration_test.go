@@ -32,6 +32,13 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 		return arr[0]["status"].(string), arr[0]["defer_until"]
 	}
 
+	t.Run("refuse_closed", func(t *testing.T) {
+		closed := bdProxiedCreate(t, bd, p.dir, "Finished")
+		open := bdProxiedCreate(t, bd, p.dir, "Still open")
+		bdProxiedClose(t, bd, p.dir, closed.ID, "--reason", "finished")
+		checkDeferClosed(t, bd, p.dir, closed.ID, open.ID, bdProxiedEnv(p.dir), bdProxiedShow)
+	})
+
 	t.Run("defer_then_undefer", func(t *testing.T) {
 		a := bdProxiedCreate(t, bd, p.dir, "Defer target", "--type", "task")
 
