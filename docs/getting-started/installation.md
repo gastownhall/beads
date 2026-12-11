@@ -266,6 +266,8 @@ irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 | iex
 
 The script installs a prebuilt Windows release if available and verifies the downloaded ZIP checksum against release `checksums.txt`. Go is only required for `go install` or building from source.
 
+If the install directory is not on your `PATH`, the script adds it: `%LOCALAPPDATA%\Programs\bd`, or Go's bin directory when it falls back to `go install`. It appends the directory to your user `PATH` only (no admin rights needed), keeping existing entries and `%VAR%` references as they are, and to the current session, so `bd` works right away and new terminals find it; terminals that were already open keep their old `PATH` until you open a new one. To leave `PATH` alone, set `$env:BEADS_INSTALL_NO_MODIFY_PATH = "1"` before running the script; it then prints the command that adds the directory.
+
 **Via go install** (server-mode only):
 ```pwsh
 $env:CGO_ENABLED="0"; go install github.com/steveyegge/beads/cmd/bd@latest

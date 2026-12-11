@@ -653,6 +653,51 @@ func TestPRWorkflowExercisesWindowsEnvironmentHelpers(t *testing.T) {
 	}
 }
 
+// install.ps1 rewrites the user PATH in the registry (#8706), which no
+// Linux or Bazel lane can run, and users start it from Windows PowerShell 5.1
+// or PowerShell 7. scripts/ci/test-install-ps1-path.ps1 is its only behavior
+// test, so the Windows leg runs it once per edition, each through the
+// matching executable and -ExpectEdition. The harness's own guards are pinned
+// too: without them a run under the wrong edition, or one that ran no case,
+// would still exit 0.
+func TestPRPreflightPlatformsExercisesInstallPS1PathOnWindows(t *testing.T) {
+	const harness = "scripts/ci/test-install-ps1-path.ps1"
+	data, err := os.ReadFile(filepath.Join(sourceRepoRoot(t), filepath.FromSlash(harness)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`[ValidateSet("Desktop", "Core")][string]$ExpectEdition`,
+		`if ($ExpectEdition -and $edition -ne $ExpectEdition) {`,
+		`if ($Script:Passed + $Script:Failed -eq 0) {`,
+		`if ($Script:Failed -gt 0) { exit 1 }`,
+	} {
+		if !strings.Contains(string(data), guard) {
+			t.Errorf("%s lost the guard %q", harness, guard)
+		}
+	}
+
+	// The benchmark test owns this shared job's matrix and CI Gate propagation.
+	job := readCIWorkflow(t, "pr.yml").job(t, "pr-preflight-platforms")
+	for _, want := range []struct{ name, shell, run string }{
+		{"Exercise install.ps1 PATH handling under Windows PowerShell 5.1", "powershell",
+			"powershell.exe -NoProfile -NonInteractive -File " + harness + " -ExpectEdition Desktop"},
+		{"Exercise install.ps1 PATH handling under PowerShell 7", "pwsh",
+			"pwsh -NoProfile -NonInteractive -File " + harness + " -ExpectEdition Core"},
+	} {
+		step := job.step(t, want.name)
+		if step.If != "matrix.os == 'windows-latest'" || step.Shell != want.shell {
+			t.Errorf("%q needs native Windows and shell %q: if=%q shell=%q", want.name, want.shell, step.If, step.Shell)
+		}
+		if step.ContinueOnError != nil && step.ContinueOnError != false {
+			t.Errorf("%q may not continue on error", want.name)
+		}
+		if got := strings.TrimSpace(step.Run); got != want.run {
+			t.Errorf("%q runs %q, want %q", want.name, got, want.run)
+		}
+	}
+}
+
 func TestPRPreflightPlatformsExercisesCredentialCommandFixturesOnWindows(t *testing.T) {
 	workflow := readCIWorkflow(t, "pr.yml")
 	job := workflow.job(t, "pr-preflight-platforms")
