@@ -147,9 +147,11 @@ pointless).`,
 		// to open (matches the help text's "show in bd ready immediately").
 		var clearDeferStatus bool
 		// explicitSession: --session was typed (rather than inherited from
-		// CLAUDE_SESSION_ID), so omitting it on a store that cannot carry it
-		// is said out loud (remote_backend.go).
+		// the environment), so omitting it on a store that cannot carry it
+		// is said out loud (remote_backend.go). sessionEnvVar names the
+		// variable an inherited session came from, for that same notice.
 		var explicitSession bool
+		var sessionEnvVar string
 
 		if cmd.Flags().Changed("status") {
 			status, _ := cmd.Flags().GetString("status")
@@ -177,7 +179,7 @@ pointless).`,
 				session, _ := cmd.Flags().GetString("session")
 				explicitSession = session != ""
 				if session == "" {
-					session = os.Getenv("CLAUDE_SESSION_ID")
+					session, sessionEnvVar = ambientSession()
 				}
 				if session != "" {
 					updates["closed_by_session"] = session
@@ -523,8 +525,11 @@ pointless).`,
 			// canonical "already claimed" copy before any field update runs),
 			// and an assignee edit that rides a WON claim only ever touches
 			// the actor's own fresh claim. A policy refusal, so it exits 1,
-			// not 13.
-			if newAssignee, ok := updates["assignee"].(string); ok && ifAssignee == nil && !claimFlag && !ifRevisionAlreadyStale(issue, ifRevision) {
+			// not 13. On an http workspace the fence is the server's
+			// (reassignFenceIsServers): its refusal is printed below.
+			newAssignee, reassigns := updates["assignee"].(string)
+			reassigns = reassigns && ifAssignee == nil && !claimFlag
+			if reassigns && !reassignFenceIsServers(issueStore) && !ifRevisionAlreadyStale(issue, ifRevision) {
 				if err := validateIssueReassignable(id, issue, currentActor(), newAssignee,
 					storeClaimPoolAliases(ctx, issueStore), forceFlag); err != nil {
 					fmt.Fprintf(os.Stderr, "%s\n", err)
@@ -544,16 +549,33 @@ pointless).`,
 			// earlier transaction) silently erased concurrent writers' keys —
 			// both processes exited 0, one process's committed write vanished.
 			patch := basePatch
-			// S6d: a store whose wire cannot carry closed_by_session still
-			// closes; the session is attribution only (remote_backend.go).
-			if patch.ClosedBySession.Set && !storeCarriesCallerAttribution(issueStore) {
+			// S6d / OSS-4: a store whose wire cannot carry closed_by_session
+			// (an http server without issues.update.closedBySession) still
+			// closes; the session is attribution only (remote_backend.go). A
+			// server that advertises the token records it, as every local
+			// backend does.
+			carriesSession := true
+			if patch.ClosedBySession.Set {
+				served, probeErr := storage.ServesClosedBySessionPatch(ctx, issueStore)
+				if probeErr != nil {
+					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedMessage(probeErr))
+					recordFailure(id, fmt.Sprintf("updating issue: %v", probeErr))
+					closeIfUnmutated(result)
+					continue
+				}
+				// A session the wire's bounds refuse would turn the close
+				// into a 400; it is usually ambient, so it is omitted with
+				// the notice like an unadvertised member (sessionFitsWire).
+				carriesSession = served && (!sessionCrossesTheWire(issueStore) || sessionFitsWire(patch.ClosedBySession.Value))
+			}
+			if patch.ClosedBySession.Set && !carriesSession {
 				patch.ClosedBySession = issueops.Field[string]{}
 				if !warnedSessionOmitted {
 					warnedSessionOmitted = true
 					if explicitSession {
 						fmt.Fprintf(os.Stderr, "%s --session is not recorded: this backend's update cannot carry closed_by_session (bd close --session records it)\n", ui.RenderWarn("!"))
 					} else {
-						fmt.Fprintf(os.Stderr, "%s CLAUDE_SESSION_ID is not recorded as closed_by_session: this backend's update cannot carry it (bd close records it)\n", ui.RenderWarn("!"))
+						fmt.Fprintf(os.Stderr, "%s %s is not recorded as closed_by_session: this backend's update cannot carry it (bd close records it)\n", ui.RenderWarn("!"), sessionEnvVar)
 					}
 				}
 			}
@@ -605,6 +627,9 @@ pointless).`,
 				}
 				failureText := fmt.Sprintf("updating issue: %v", updateErr)
 				if refusal, ok := templateReadOnlyRefusal(id, updateErr); ok {
+					failureText = refusal.Error()
+					fmt.Fprintf(os.Stderr, "%s\n", refusal)
+				} else if refusal := reassignServerRefusal(reassigns, issueStore, id, issue, updateErr); refusal != nil {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
 				} else if errors.Is(updateErr, issueops.ErrNotesOverwrite) {
@@ -1120,7 +1145,7 @@ func init() {
 	// combining --notes with --if-assignee could not previously opt into
 	// overwriting existing notes at all — cobra made --force unpassable
 	// alongside --if-assignee — which is the footgun this lifts.
-	updateCmd.Flags().String("session", "", "Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)")
+	updateCmd.Flags().String("session", "", "Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)")
 	// Time-based scheduling flags (GH#820)
 	// Examples:
 	//   --due=+6h           Due in 6 hours

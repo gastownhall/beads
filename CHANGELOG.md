@@ -7,6 +7,367 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1-rc.1] - 2026-12-11
+
+First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31) and
+changes no on-disk format, so upgrading from 1.4.0 or a 1.4.0 release
+candidate is a binary swap; coming from 1.3.x, the [1.4.0] upgrade notes
+apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
+SQL file access of the Dolt servers bd generates a config for (see
+**Security**). Over `bd connect` /
+`bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
+against a policy serve, `bd mol burn` of a wisp molecule and the session of
+`bd update --status closed`, behind new behavior tokens that an older serve
+does not advertise (a new client then refuses or omits as before). It also
+fixes `bd prune` and `issues:sweep` deleting a closed bead that a live bead
+depends on, `bd mol squash`/`distill` on remote backends, holder checks and
+the assignee fence on `bd close`, and an interrupted migration step that
+wedged the store, and reports the binary's newest migrations in
+`bd version --json`.
+
+### Security
+
+- **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
+  v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
+  an `https://` proxy's HTTP/2 connection could be pooled under the target's
+  authority, so later HTTPS requests to that target went to the proxy
+  (GO-2026-7049, CVE-2026-97053); excessive CPU in IDNA hostname processing
+  (GO-2026-7051, CVE-2026-97044); excessive CPU in `httputil.ReverseProxy`
+  and the HTTP/2 server when many trailers are forwarded or declared
+  (GO-2026-7052, CVE-2026-97047); excessive allocations in media type parsing
+  in `net/http`, `net/http/httputil` and `mime/multipart` (GO-2026-7037,
+  CVE-2026-97048); small multipart field names pinning large
+  `Content-Disposition` headers in memory (GO-2026-7039, CVE-2026-97049);
+  and, in 1.27.5 only, excessive memory from unused JSON decoding errors in
+  `encoding/json` (GO-2026-7038, CVE-2026-97050). govulncheck's symbol scan
+  reports all six as reachable from `bd` built with 1.27.4. That is
+  call-graph reachability, not a demonstrated exploit: bd's HTTP clients
+  (`bd connect`, `bd github`) do run the patched client code, and its JSON
+  decoding includes `bd serve` request bodies (GO-2026-7038), but `bd serve`
+  listens without TLS, speaks only HTTP/1.1 and parses no form or multipart
+  bodies, so the scan's traces from it into the HTTP/2 server and form
+  parsing are not paths a request can take. GO-2026-7051 and GO-2026-7052
+  also cover `golang.org/x/net` before v0.64.0, whose `idna` package bd calls
+  directly to match per-host CA and credential patterns, so `golang.org/x/net`
+  moves from v0.62.0 to v0.64.0. `x/crypto` rises with it to v0.60.0, which
+  also clears GO-2026-5932 (`x/crypto/openpgp`, a package bd does not
+  import), as do `x/sys`, `x/term`, `x/text`, `x/mod`, `x/sync`, `x/tools`
+  and `x/telemetry`. `go.mod` keeps `go 1.27.3`, the minimum for programs
+  that import beads, and moves to `toolchain go1.27.5`, so building from a
+  checkout selects Go 1.27.5 (fetched automatically unless
+  `GOTOOLCHAIN=local`). Builds through `go install ...@version`, Nix and
+  Homebrew use the installing Go: use Go 1.27.5 or newer there. The
+  `golang.org/x/net` floor is a module requirement, so it reaches those
+  builds, and programs that import beads, whatever Go they use. (#8773)
+
+- **The Dolt server bd launches no longer lets SQL read and write any file.**
+  bd left Dolt's `secure_file_priv` at its default, the empty string, so
+  `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reached every
+  path the server process could. That server runs as you, and its
+  passwordless `root` holds the FILE privilege, so any local process able to
+  open the loopback port could read and write your files through SQL, even
+  one sandboxed away from the file system. The config bd generates now sets
+  `secure_file_priv` to `dolt-server-files` beside it
+  (`.beads/dolt-server-files`, or `~/.beads/shared-server/dolt-server-files`
+  for the shared server). bd does not create that directory, and while it
+  does not exist the server refuses those statements; bd itself never uses
+  them. To use them, create the directory and keep the files in it. A running
+  server keeps the old setting until it restarts (`bd dolt stop`, then
+  `bd dolt start`). Servers you configure and run yourself are unchanged; for
+  the proxied server's config, see the next entry. See
+  [Server config file](docs/architecture/dolt.md).
+
+- **The proxied server's generated config confines SQL file access too, and
+  the docs say what the setting does not cover.** A config that
+  `bd init --proxied-server` generates now sets `secure_file_priv` to
+  `dolt-server-files` beside the proxied root (`.beads/dolt-server-files` by
+  default), as the server-mode config does. bd never
+  rewrites that file, so an existing proxied config is unchanged;
+  [Server config file](docs/architecture/dolt.md) has the two lines to add.
+  The same section now names three limits of the setting: Dolt's `file://`
+  procedures (`dolt_backup`, `dolt_push`, `dolt_clone`) are outside it,
+  whoever can write `.beads/` can point the directory elsewhere with a
+  symlink, and a server bd has to start with command-line flags is not
+  confined. The `Info:` line bd prints at such a start said the `dolt` was
+  too old, which it never is by then; it now says bd could not confirm the
+  version and that `secure_file_priv` is not set.
+
+### Added
+
+- **`bd blocked --flags --raw` works against a `bd serve` that applies the
+  external-dependency policy.** Every real `bd serve` advertises
+  `policy.external_dependencies`, so `--raw` over HTTP was refused
+  everywhere: the served `is_blocked` was the policy's flag and the v0 wire
+  had no way to ask for the stored column. `GET /v0/beads/dependencies/blocking`
+  gains the optional `is_blocked_column` query parameter (with
+  `is_blocked=true` only; alone it is a `400 invalid_value`), behind the new
+  behavior token `dependencies.blocking.isBlockedColumn`: each `is_blocked`
+  is then the stored column, while `blocked_by` stays policy-decorated. The
+  client sends it only to a server that advertises the token; against a
+  policy server without it, `--raw` is still refused before the read, and the
+  refusal now names the missing token. Additive: `wire_revision` stays 2,
+  and an older client or server behaves exactly as before.
+
+- **`bd version --json` reports the newest schema migration the binary
+  carries.** Two new integer fields, `latest_schema_migration` and
+  `latest_ignored_schema_migration`, give the highest migration number the
+  binary embeds in each series: the values a database's `schema_migrations`
+  and `ignored_schema_migrations` cursors reach once this binary has migrated
+  it. `bd version` opens no database, so an upgrade script can ask a candidate
+  binary for its numbers and compare them with a database's cursors before any
+  command of that binary runs against the database; until now the numbers
+  could only be read from the source tree. They are not the existing
+  `schema_version` field, which is the version of the JSON output contract and
+  is unchanged. The text form of `bd version` is unchanged. Binaries released
+  before this change do not print the two fields, so a script should treat a
+  missing field as unknown, not as 0.
+
+### Changed
+
+- **A bead assigned only by name closes for anyone (names are labels).**
+  `bd close` refused every actor but the assignee, without `--force`, whatever
+  the bead's status, so a bead created with `bd create -a agent-x` (or given
+  an assignee by `bd assign` while open) and never claimed could be closed
+  only by an actor named `agent-x`. Behind a gateway that stamps the caller's
+  verified subject as the actor (Beads Cloud), no actor ever equals a plain
+  name, so nobody could close such a bead. The assignee check now guards a
+  live claim only: a bead that is `in_progress` or `hooked` still refuses an
+  unforced close by anyone but its holder, as before, and a bead in any other
+  status closes for anyone. It is the same rule on every route (a local
+  workspace, a proxied server, and `bd serve` with its batch close and
+  `applyBatch` close items), and `--force` and the template and pin refusals
+  are unchanged. (OPS-1413)
+
+- **`bd prune` no longer deletes a closed bead that a live bead still depends
+  on.** A prune deleted the closed parent of an open child, because the
+  reference protection scans text and a child names its parent by a
+  `parent-child` edge and a dotted id, not by citing it. The child stayed open
+  with no parent, and the epic's history was gone. `bd prune` now asks for the
+  protection `bd purge` already has
+  (`issueops.SweepRequest.ProtectLiveDependents`): a closed bead is kept while
+  a bead in any status that is not done depends on it through a
+  `parent-child`, `tracks` or `blocks` edge, so a closed blocker of an open
+  bead is kept too, until that bead closes. The held-back count is reported
+  as `live_dependent_skipped` in `--json` when it is not zero, and on its own
+  line in text output. The edges are read before the text scan, so a closed
+  bead that a live bead both depends on and cites is now counted there and no
+  longer in `referenced_skipped` or `referenced_ids_sample`. No flag turns the
+  protection off: `--ignore-references` covers citations in text only, so it
+  no longer deletes a cited bead that a live bead also depends on; `bd delete`
+  removes such a bead on purpose. On a `bd connect` workspace the server must
+  advertise `issues.sweep.liveDependents`, as `bd purge` already requires. No
+  `bd serve` up to 1.3.4 does, so against one `bd prune` is refused before
+  the request is sent, where it used to run without the protection.
+
+### Fixed
+
+- **`bd close` and `bd update -s closed` record the session under Claude
+  Code.** Both verbs fill `closed_by_session` from `--session` or, without
+  it, from the `CLAUDE_SESSION_ID` environment variable. Claude Code exports
+  `CLAUDE_CODE_SESSION_ID` to the commands it runs and does not export
+  `CLAUDE_SESSION_ID`, so the column stayed empty on every close an agent
+  made unless a hook copied one variable to the other. bd now reads
+  `CLAUDE_CODE_SESSION_ID` when `CLAUDE_SESSION_ID` is unset or empty, so
+  every close made from a Claude Code session now records that session's ID:
+  it appears as `closed_by_session` in `--json` output and exports and as the
+  "Closed by session" line of `bd show --long`. `--session` and
+  `CLAUDE_SESSION_ID` keep their precedence, so a setup that sets either one
+  sees no change. On an http workspace, where `bd update -s
+  closed` cannot carry the session, the one-line notice on stderr now also
+  appears under Claude Code, and it names the variable the session came
+  from. (#5450)
+
+- **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
+  `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
+  not supported by the http backend`, because the wisps were deleted inside a
+  client-side transaction. On a remote backend they now go through the
+  deletion role in one forced request, which the server applies
+  all-or-nothing. The served dependents listing also carries each child
+  without its ephemeral flag, so a burn that got past the transaction would
+  have deleted the molecule's root and left its steps; the molecule loader
+  now reads each member in full on a remote backend (below). Embedded and
+  SQL-server workspaces burn as before.
+
+  One behaviour differs from an embedded burn: the server's delete rewrites
+  references to the deleted wisps in the surviving beads linked to them by a
+  dependency edge, so a description reading `waits on W.1 (see W)` becomes
+  `waits on [deleted:W.1] (see [deleted:W])`. The rewrite is recorded under
+  the caller's actor, in a Dolt commit `bd: delete N issue(s)`. An embedded
+  burn deletes row by row and rewrites nothing. Over HTTP a burn is capped at
+  1000 wisps, and a server that does not advertise `issues.delete` refuses it
+  before anything is sent.
+
+- **`bd mol burn A B ...` reports a failed burn.** When the wisp batch of a
+  multi-id burn failed (on every backend), the command printed `Burned N
+  molecule(s)`, reported `failed_count: 0` and exited 0. It now counts each
+  molecule it failed to burn in `failed_count`, lists why under `errors` in
+  `--json`, prints only the molecules it did burn, and exits 1. A molecule id
+  that does not resolve is still counted without changing the exit code, as
+  before.
+
+- **`bd update -s closed` records the session on an http workspace.**
+  Against a `bd serve` backend the update closed the issue but dropped
+  `closed_by_session` (from `--session`, `CLAUDE_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID`) with a notice on stderr, because the v0 update
+  patch had no member for it; an embedded or Dolt-server workspace recorded
+  it. `PATCH /v0/beads/issues/{id}` now accepts `closed_by_session` in its
+  `patch`, advertised by the new behavior capability
+  `issues.update.closedBySession`, and bd sends it only to a server that
+  advertises that capability. Against an older server (including bd 1.4.0
+  serves) the update still closes and still prints the notice; it never
+  sends the member such a server would refuse. `bd close` already recorded
+  the session over http and is unchanged.
+
+- **`bd close --claim-next` works on an HTTP-backed workspace.** The client
+  refused it with `CloseBatchRequest.ClaimNext is not expressible on the v0
+  wire` before closing anything, because `issues:batchClose` had no member for
+  the claim. `bd serve` now accepts `claim_next` (`listReadyWork`'s filter
+  vocabulary as an object) on `POST /v0/beads/issues:batchClose` and answers
+  the claimed row as `claimed_next`, behind the new
+  `issues.batchClose.claimNext` capability; the claim runs in the closes' own
+  transaction, in `priority` order, as local `bd close --claim-next` does. A
+  `claim_next` filter the store refuses (a `metadata_field` or
+  `has_metadata_key` key the query layer cannot spell, or a `label_regex` the
+  database cannot compile) is a `400` on `claim_next.<member>`, and nothing is
+  closed or claimed; `POST /v0/beads/issues:claimNext` now answers a bad
+  metadata key with the same `400` rather than a `500`. The token and members
+  are the ones the hosted Beads Cloud and bd-enterprise servers publish, but
+  the token does not fix the claim order: bd-enterprise builds without their
+  claim-order fix, the hosted Beads Cloud among them until its next upgrade,
+  claim in `hybrid` order, so against them the client can claim a different
+  issue than local bd would (an hour-old P3 ahead of a week-old P0) and cannot
+  tell. Against a server that does not advertise the token the client still
+  refuses before closing anything. Where the server serves `issues:batchClose`
+  and applies the external-dependency policy (`policy.external_dependencies`),
+  the refusal names the capability to upgrade to; where it does not apply that
+  policy, the external-dependency refusal comes first.
+
+- **`bd mol squash`, `bd mol distill` and the `--dry-run` previews of `bd mol
+  pour` and `bd mol wisp` see a molecule's real steps on a workspace
+  connected to a remote `bd serve`.** The served dependents listing carries
+  each child as a shallow row (id, status, type, priority, title, close
+  reason), and the molecule loader took the rows as they came. `bd mol squash
+  <wisp-molecule>` found no ephemeral steps, reported 0 squashed and exited
+  0 with every wisp left in place; `bd mol distill` wrote a formula whose
+  steps had no description or labels, and a `--var` found only in step text
+  was refused; the `--dry-run` of `bd mol pour` and `bd mol wisp` from a
+  stored proto missed variables used only in step text. On a remote backend
+  the loader now reads every member below the root in full (one read per
+  member). A real `bd mol pour`, `bd mol bond` and `bd cook --persist`
+  are still refused over HTTP, because they need a client-side transaction.
+
+  `bd mol squash` also no longer needs a client-side transaction there. It
+  previews the wisp deletion (a dry-run delete, so the 1000-id cap, a server
+  without `issues.delete` or any other refusal is found before anything is
+  written), creates and closes the digest, deletes the wisps in one forced
+  request, then closes the wisp root and moves it off the wisp plane. These
+  are separate requests, so a remote squash is not atomic. It is retry-safe
+  where the outcome is known: a failure closing the digest, a wisp delete that
+  bd serve refused (a coded 4xx or `busy`) or, under `--keep-children`, a root
+  close it refused deletes the digest again, so a re-run makes exactly one.
+  When the digest create or the wisp delete fails with an unknown outcome (a
+  transport error, a timeout, a gateway answer with no problem code,
+  `internal`, `db_unavailable`), nothing is undone, because the request may
+  still land. After the create, the error says to wait a minute, list the
+  root's children (`bd children <root>`) and delete any open `Digest:` task
+  before squashing again. After the wisp delete, the squash keeps the digest,
+  reads every wisp back and goes on only when none is left, and otherwise says
+  how to check and finish. Any other failure closing or promoting the root is
+  not undone either: the error says what has already happened and how to
+  finish by hand (`bd close <root> --force`, then `bd promote <root>`). A
+  server with deletion turned off refuses before anything is written, and bd
+  points at `--keep-children`. As with a remote burn, the server's delete
+  rewrites references to the deleted wisps in the surviving beads linked to
+  them (the root's description, durable dependents) to `[deleted:<id>]`; an
+  embedded squash keeps the text. A server that does not advertise
+  `issues.update.persistence` (bd 1.3.0) leaves the closed root a wisp, which
+  bd reports on stderr; as a closed wisp it can then be reclaimed by wisp
+  cleanup. Embedded and SQL-server workspaces are unchanged.
+
+- **A claim's holder can close and hand off their own bead on a `bd connect`
+  workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
+  the caller's verified subject, so a claim's assignee is that subject
+  (`sp_...`), while bd's own actor is `BEADS_ACTOR`, git's user, `$USER` or
+  `unknown`. `bd close`, `bd update --assignee` and `bd assign` compared the
+  two before asking the server and refused the holder, e.g. `cannot close X:
+  assignee is "sp_...", actor is "unknown"`. On a remote backend `bd update
+  --assignee` and `bd assign` now leave the reassign fence to the server and
+  print its refusal naming the holder. `bd close` leaves the assignee check to
+  a server that enforces it inside the close (one advertising
+  `issues.close.autoCloseMolecule`); against an older `bd serve` (1.3.x and
+  earlier) the local check stays. A served close refusal names the holder and
+  no longer names the local actor, which is not the actor the server
+  compared. Embedded, SQL-server and proxied-server workspaces are unchanged.
+
+- **`POST /v0/beads/issues:sweep` protects live dependents when the body
+  omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
+  protection on every run, and a raw request that left the member out got
+  none: it deleted the closed parent of an open bead, which neither command
+  deletes. The member now defaults to `true` on every tier, as
+  `protect_referenced` does, and `protect_live_dependents: false` buys the
+  unprotected sweep. The Go client sends the member, a `false` included, to
+  every server that advertises `issues.sweep.liveDependents`, so a caller of
+  the Sweeper role that asks for no protection still gets none. A server
+  that advertises the token but predates this release, as 1.4.0-rc.1
+  through 1.4.0 do, still reads an absent member as `false`. No
+  capability tells the two defaults apart, only `bd_version`, so a raw
+  caller that depends on either answer sends the member. The `bd prune` of
+  those releases does not ask for the protection (see Changed)
+  and leaves the member out, so on a `bd connect` workspace whose `bd serve`
+  has this change it now gets the protected sweep, as the current `bd prune`
+  does, and reports the held-back count as `live_dependent_skipped` in
+  `--json`. `bd purge` already sent `true`.
+
+- **Links and commands bd prints point at `gastownhall/beads`, not the
+  pre-move `steveyegge/beads`.** `bd doctor`'s Claude plugin install hint,
+  its upgrade command and latest-release lookup, its git-hooks fix text, the
+  `.beads/README.md` that `bd init` writes (whose install hint now uses
+  `curl -fsSL`, so an HTTP error page is not piped into `bash`), the
+  `bd setup aider` README and the nocgo reinstall hint named the old
+  repository, and worked only through GitHub's transfer redirect. A CI check
+  now refuses new references to the old repository outside the Go module
+  path. (#8426)
+
+- A schema migration that stops on a stored value the engine cannot read
+  (`invalid hash length`, `malformed out-of-band adaptive value`, consistent
+  with schema-encoding drift, dolthub/dolt#11131) now ends in a typed refusal
+  instead of a raw engine error (GH#5699). The refusal names the migration and
+  its cursor source, quotes the symptom without the engine stack, says that
+  partial changes may remain, warns that a later run's "pre-existing dirty
+  tables" advice to run `bd dolt commit` would commit them, and links the new
+  [Schema-Encoding Drift](https://beads.gascity.com/recovery/schema-encoding-drift)
+  runbook; `--json` adds a `schema_encoding_drift` object beside `error` and
+  `hint` on stderr, and the command exits 1. The migration still stops on its
+  first error and is never skipped. Raw engine panics are not intercepted.
+
+- **A schema migration step left uncommitted by an interrupted pass no longer
+  wedges the store.** Each numbered migration commits as it applies, but a
+  process killed after a step's SQL and cursor row and before that step's
+  commit (a crash, a kill, or an open's timeout expiring mid-step) left the
+  step in the working set. The next open refused it as "pending schema
+  migrations alter pre-existing dirty tables", and only `bd dolt commit`
+  followed by `bd migrate` cleared it; when no later migration touched the
+  step's tables, the next pass instead committed the step's cursor row
+  without its schema change. The next migration pass now recognizes a working
+  set that holds exactly one of bd's own steps (its cursor row is the only
+  one missing from HEAD, it is the next version after HEAD's, its content
+  hash matches the migration file, and every dirty table is one that
+  migration touches), commits that step the way the interrupted pass would
+  have, and carries on. A step that writes `dolt_ignore` (0062 registers the
+  `events` pattern there) is committed with that table as well, so a kill
+  after the finished step no longer leaves a HEAD that claims 0062 without
+  its pattern. An
+  uncommitted write that landed in one of the step's tables after the kill
+  cannot be told apart from the step's own change, so it is committed with
+  the step. Any other dirty working set is
+  handled as before: it is refused when a pending migration touches one of
+  its dirty tables, and otherwise the pass still runs and splits the step
+  (a stranded 0073 beside an uncommitted `config` row still has its cursor
+  row committed by 0074 without its schema change). A stranded step that is
+  the latest migration, on a store with nothing else to migrate, starts no
+  pass and is still left for a later commit to carry.
+
 ## [1.4.0] - 2026-12-10
 
 First stable release of 1.4.0, the first minor release since 1.3. It ships the

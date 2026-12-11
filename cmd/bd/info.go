@@ -228,6 +228,17 @@ type VersionChange struct {
 // versionChanges contains agent-actionable changes for recent versions
 var versionChanges = []VersionChange{
 	{
+		Version: "1.4.1-rc.1",
+		Date:    "2026-12-11",
+		Changes: []string{
+			"RC: first candidate for 1.4.1, a patch release on 1.4.0. No schema migration (schema v74, ignored schema v31) and no on-disk format change: upgrading from 1.4.0 or a 1.4.0 release candidate is a binary swap; from 1.3.x the 1.4.0 entries below apply unchanged. Release binaries are built with Go 1.27.5 and golang.org/x/net v0.64.0.",
+			"SECURITY: the Dolt server bd launches (managed and shared server) sets secure_file_priv to a dolt-server-files directory beside its generated config, which bd does not create, so LOAD_FILE, LOAD DATA INFILE and SELECT ... INTO OUTFILE are refused until you create it; a running server picks this up at its next restart ('bd dolt stop', then 'bd dolt start'). A proxied-server config that 'bd init --proxied-server' generates carries the same setting; bd never rewrites an existing proxied config (docs/architecture/dolt.md, Server config file, has the lines to add). See the CHANGELOG for what the setting does not cover.",
+			"CHANGE: on bd connect / bd serve, new behavior tokens: issues.batchClose.claimNext (bd close --claim-next is one atomic close-and-claim in priority order), dependencies.blocking.isBlockedColumn (bd blocked --flags --raw against a serve that applies the external-dependency policy) and issues.update.closedBySession (bd update --status closed records the session, including CLAUDE_CODE_SESSION_ID). Against a serve without a token the client refuses before dialing, or for the session omits it with a stderr notice, as before. bd mol burn of a wisp molecule, and bd mol squash, distill and the pour/wisp --dry-run previews, work over HTTP.",
+			"CHANGE: bd close's assignee fence guards a live claim only (in_progress or hooked): a bead assigned only by name closes for any actor without --force. On a bd connect workspace holder checks are left to the server. bd prune, and an issues:sweep whose body omits protect_live_dependents, keep a closed bead that a non-closed bead depends on through parent-child, tracks or blocks.",
+			"FIX: a schema migration step left uncommitted by a killed process is finished and committed at the next migration pass (with its dolt_ignore row for 0062) instead of wedging the store behind the dirty-tables refusal, and a migration that stops on schema-encoding drift ends in a typed, runbook-linked refusal. bd version --json adds latest_schema_migration and latest_ignored_schema_migration.",
+		},
+	},
+	{
 		Version: "1.4.0",
 		Date:    "2026-12-10",
 		Changes: []string{
