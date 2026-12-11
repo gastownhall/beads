@@ -1338,6 +1338,7 @@ go_test(
         "shared_store_migrate_gate_test.go",
         "ship_embedded_test.go",
         "show_brief_deps_test.go",
+        "show_comments_omitted_hint_test.go",
         "show_comments_tail_embedded_test.go",
         "show_comments_tail_proxied_integration_test.go",
         "show_comments_tail_test.go",

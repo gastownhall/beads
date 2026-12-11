@@ -76,7 +76,7 @@ func TestJSONContract_ShowOmitsOptInPayloadsByDefault(t *testing.T) {
 	// showOnce runs show --json with the given extra flags and returns the issue.
 	showOnce := func(flags ...string) map[string]any {
 		t.Helper()
-		out := w.run(append([]string{"show", parent, "--json"}, flags...)...)
+		out, _ := runSplit(t, w, append([]string{"show", parent, "--json"}, flags...)...)
 		items := parseJSONOutput(t, out)
 		if len(items) == 0 {
 			t.Fatalf("bd show %s --json %v returned no items", parent, flags)
@@ -144,7 +144,7 @@ func TestJSONContract_ShowCommentsOmittedFlag(t *testing.T) {
 
 	showOnce := func(id string, flags ...string) map[string]any {
 		t.Helper()
-		out := w.run(append([]string{"show", id, "--json"}, flags...)...)
+		out, _ := runSplit(t, w, append([]string{"show", id, "--json"}, flags...)...)
 		items := parseJSONOutput(t, out)
 		if len(items) == 0 {
 			t.Fatalf("bd show %s --json %v returned no items", id, flags)
