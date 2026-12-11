@@ -94,7 +94,10 @@ Filters control which ADO work items are included in sync operations.
 
 CLI flags override config values for that sync run. On pull, the filters
 narrow the WIQL query; on push, the type and state filters (from the flags or
-from config) also filter which local beads are pushed.
+from config) also filter which local beads are pushed. A pull narrowed by
+these flags or by `--project` still counts as a full pull and moves
+`ado.last_full_pull`, so later pulls miss earlier changes to the items it
+filtered out until those items change again.
 
 **WIQL query example** (generated from filters):
 
@@ -110,7 +113,8 @@ SELECT [System.Id] FROM WorkItems WHERE
 
 An incremental pull also adds `[System.ChangedDate] >= 'YYYY-MM-DD'`. WIQL
 compares that field with a date-only literal, so the window is the whole UTC
-day of the last sync, and items changed earlier that day are fetched again.
+day of the last full pull, and items changed earlier that day are fetched
+again.
 
 ## Default Mappings
 
