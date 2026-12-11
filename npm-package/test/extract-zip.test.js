@@ -109,8 +109,33 @@ async function testTarFirstOnStockWindows() {
   assert.ok(!r.calls[0].opts.shell, 'tar.exe was spawned through a shell');
 }
 
+// AC-2: no System32\tar.exe and no pwsh: powershell runs Expand-Archive with
+// -LiteralPath, and the zip/dest paths reach it only through the environment.
+async function testPowershellFallbackPassesPathsByEnv() {
+  const r = await runExtract({
+    withTar: false,
+    plan: (name) => ({ pwsh: 'enoent', powershell: 'ok' }[name]),
+  });
+  assert.strictEqual(r.error, null, `extractZip rejected: ${r.error && r.error.message}`);
+  assert.ok(r.extracted, 'bd.exe not extracted');
+  assert.deepStrictEqual(r.calls.map((c) => c.file), ['pwsh', 'powershell']);
+  const ps = r.calls[1];
+  assert.deepStrictEqual(ps.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+  assert.strictEqual(ps.args.length, 4);
+  const script = ps.args[3];
+  assert.ok(/Expand-Archive -LiteralPath \S+ -DestinationPath \S+ -Force/.test(script),
+    `unexpected script: ${script}`);
+  assert.ok(!script.includes(r.zip) && !script.includes(r.dest), 'a path leaked into the script text');
+  assert.ok(!ps.args.some((a) => a.includes(r.zip) || a.includes(r.dest)), 'a path leaked into the args');
+  assert.strictEqual(ps.env.BD_POSTINSTALL_ZIP, r.zip);
+  assert.strictEqual(ps.env.BD_POSTINSTALL_DEST, r.dest);
+  assert.ok(script.includes('$env:BD_POSTINSTALL_ZIP') && script.includes('$env:BD_POSTINSTALL_DEST'));
+  assert.ok(!ps.opts.shell, 'powershell was spawned through a shell');
+}
+
 const TESTS = [
   ['AC-1 stock Windows extracts with System32\\tar.exe only', testTarFirstOnStockWindows],
+  ['AC-2 powershell fallback gets the paths through the environment', testPowershellFallbackPassesPathsByEnv],
 ];
 
 async function main() {
