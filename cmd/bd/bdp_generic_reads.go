@@ -102,16 +102,16 @@ func (ws *bdpWorkspace) needOperation(ctx context.Context, op, why string) (stri
 	return "stdlib/" + op, nil
 }
 
-// sortArgument spells a list's sort keys as the standard library's: its
-// direction is "order", and Core's list calls it "direction".
+// sortArgument spells a list's sort keys as the standard library's, which
+// takes Core's SortKey (gastownhall/bdp#865): a field path and a direction.
 func sortArgument(keys []bdproute.SortKey) []map[string]any {
 	out := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
-		order := k.Direction
-		if order == "" {
-			order = "asc"
+		direction := k.Direction
+		if direction == "" {
+			direction = "asc"
 		}
-		out = append(out, map[string]any{"field": k.Field, "order": order})
+		out = append(out, map[string]any{"field": k.Field, "direction": direction})
 	}
 	return out
 }

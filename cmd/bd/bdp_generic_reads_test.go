@@ -160,7 +160,7 @@ func TestGenericSearch(t *testing.T) {
 		`,{"kind":"any","of":[{"condition":{"field":["body","title"],"kind":"matches","pattern":"bd-5q","using":"substring"},"kind":"cond"}`+
 		`,{"kind":"all","of":[{"condition":{"field":["id","id"],"kind":"compare","op":"ge","value":"bd-5q"},"kind":"cond"}`+
 		`,{"condition":{"field":["id","id"],"kind":"compare","op":"lt","value":"bd-5r"},"kind":"cond"}]}]}]}}`+
-		`,{"name":"sort","value":[{"field":["body","priority"],"order":"asc"},{"field":["id","id"],"order":"asc"}]},{"name":"limit","value":50}]}`, 0)
+		`,{"name":"sort","value":[{"direction":"asc","field":["body","priority"]},{"direction":"asc","field":["id","id"]}]},{"name":"limit","value":50}]}`, 0)
 	if out != "Found 1 issues matching 'bd-5q':\nbd-5q1 [P1] [bug] open @sam - Login fails\n" {
 		t.Errorf("search printed %q", out)
 	}
@@ -214,7 +214,7 @@ func TestGenericStale(t *testing.T) {
 		`POST /sys/packages/stdlib/query/-/call `,
 		readsFrame + `,{"condition":{"field":["body","status"],"kind":"compare","op":"eq","value":"in_progress"},"kind":"cond"}`,
 		`{"condition":{"field":["provenance","committedAt"],"kind":"compare","op":"lt","value":"`,
-		`{"name":"sort","value":[{"field":["provenance","committedAt"],"order":"asc"},{"field":["id","id"],"order":"asc"}]},{"name":"limit","value":5}`,
+		`{"name":"sort","value":[{"direction":"asc","field":["provenance","committedAt"]},{"direction":"asc","field":["id","id"]}]},{"name":"limit","value":5}`,
 	} {
 		if !strings.Contains(reqs[0], want) {
 			t.Errorf("stale sent\n%s\nwhich lacks\n%s", reqs[0], want)
@@ -356,7 +356,7 @@ func TestRoutedListSortsThroughQuery(t *testing.T) {
 	reqs, out, _, code := svc.run(false, routedOn(t, svc, listCmd, "list", "--sort", "title", "--limit", "1"))
 	expectOne(t, "list --sort title", reqs, code, `POST /sys/packages/stdlib/query/-/call {"arguments":[{"name":"where","value":{"kind":"all","of":[`+readsFrame+
 		`,{"condition":{"field":["body","closedAt"],"kind":"missing"},"kind":"cond"}]}}`+
-		`,{"name":"sort","value":[{"field":["body","title"],"order":"asc"},{"field":["id","id"],"order":"asc"}]},{"name":"limit","value":1}]}`, 0)
+		`,{"name":"sort","value":[{"direction":"asc","field":["body","title"]},{"direction":"asc","field":["id","id"]}]},{"name":"limit","value":1}]}`, 0)
 	cursor := bdproute.EncodeResume("sys/channels/c1", "")
 	if !strings.Contains(out, "bd-5q1") || !strings.Contains(out, "Login fails") || !strings.Contains(out, "--cursor "+cursor) {
 		t.Errorf("list --sort title printed %q", out)

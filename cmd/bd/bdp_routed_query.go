@@ -96,17 +96,8 @@ func routedParseQuery(args []string) (*bdproute.Expr, error) {
 func routedSendQuery(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
 	args := []wire.CallArgument{{Name: "where", Value: req.Query}}
 	if len(req.Sort) > 0 {
-		// The operation's sort key spells its direction "order", and
-		// Core's list spells it "direction".
-		keys := make([]map[string]any, 0, len(req.Sort))
-		for _, k := range req.Sort {
-			order := k.Direction
-			if order == "" {
-				order = "asc"
-			}
-			keys = append(keys, map[string]any{"field": k.Field, "order": order})
-		}
-		args = append(args, wire.CallArgument{Name: "sort", Value: keys})
+		// The operation takes Core's SortKey (gastownhall/bdp#865).
+		args = append(args, wire.CallArgument{Name: "sort", Value: sortArgument(req.Sort)})
 	}
 	// The call takes a limit of 1 or more; none asks for the service's own.
 	if req.Limit > 0 {

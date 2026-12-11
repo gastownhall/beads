@@ -85,7 +85,7 @@ func TestRoutedSendIsOneRequest(t *testing.T) {
 			Sort:  []bdproute.SortKey{{Field: []string{"body", "title"}, Direction: "desc"}, {Field: []string{"id", "id"}}}},
 			seen{method: "POST", path: "/sys/packages/stdlib/query/-/call", ctype: "application/json",
 				body: `{"arguments":[{"name":"where","value":{"condition":{"field":["body","closedAt"],"kind":"missing"},"kind":"cond"}},` +
-					`{"name":"sort","value":[{"field":["body","title"],"order":"desc"},{"field":["id","id"],"order":"asc"}]},{"name":"limit","value":5}]}`}},
+					`{"name":"sort","value":[{"direction":"desc","field":["body","title"]},{"direction":"asc","field":["id","id"]}]},{"name":"limit","value":5}]}`}},
 		// Its later page is one pull of the channel: a position and a size.
 		{"query resumed", bdproute.Request{Primitive: "pull", Channel: "sys/channels/c1", After: "p2", Limit: 5},
 			seen{method: "GET", path: "/sys/channels/c1/-/pull", query: `after=p2&limit=5`}},
