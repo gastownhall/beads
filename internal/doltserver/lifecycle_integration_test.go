@@ -28,6 +28,14 @@ import (
 // dolt database. Returns the beadsDir path.
 func setupLifecycleTestDir(t *testing.T) string {
 	t.Helper()
+	return setupLifecycleTestDirIn(t, "")
+}
+
+// setupLifecycleTestDirIn is setupLifecycleTestDir with the workspace in the
+// folder named workspace under the temp home, for a test that needs a
+// particular name in the workspace's path.
+func setupLifecycleTestDirIn(t *testing.T, workspace string) string {
+	t.Helper()
 	doltBin := integration.RequireDolt(t)
 
 	tmpDir := t.TempDir()
@@ -39,7 +47,7 @@ func setupLifecycleTestDir(t *testing.T) string {
 
 	configureDoltTestIdentity(t, doltBin, tmpDir)
 
-	beadsDir := filepath.Join(tmpDir, ".beads")
+	beadsDir := filepath.Join(tmpDir, workspace, ".beads")
 	if err := os.MkdirAll(beadsDir, 0700); err != nil {
 		t.Fatalf("failed to create beads dir: %v", err)
 	}
@@ -1113,5 +1121,84 @@ func TestLifecycle_ManagedServerConfinesSQLFileAccess(t *testing.T) {
 	}
 	if got.Valid {
 		t.Errorf("LOAD_FILE(%s) = %q once %s exists, want NULL", secret, got.String, filesDir)
+	}
+}
+
+// TestLifecycle_ManagedServerConfigSurvivesADollarInThePath starts a managed
+// server from a workspace whose path holds a "$" and reads where the server
+// ended up. Dolt expands ${NAME} and turns "$$" into "$" over the text of a
+// config file, and the generated config names two directories under the
+// workspace: secure_file_priv, the one directory SQL may use for files, and
+// cfg_dir, where the server keeps its users and grants (privileges.db).
+// Written as they are, a path with "$$" or ${NAME} sends both to the
+// directory Dolt reads the text as, and a ${NAME} whose variable is unset
+// or empty stops the server from starting. Each case that names another directory
+// has that directory beside the workspace (other), as a second checkout
+// would be: there the unescaped config starts a server that keeps its users
+// in the other workspace and confines SQL to the other workspace's files,
+// and says nothing. A lone "$" is the control: Dolt leaves it alone.
+//
+// The subtests are named in words because t.TempDir puts the subtest's name
+// in the path, and a "$" there would be a second one in every path.
+func TestLifecycle_ManagedServerConfigSurvivesADollarInThePath(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		workspace string
+		other     string
+	}{
+		{name: "lone", workspace: "a$b"},
+		{name: "doubled", workspace: "a$$b", other: "a$b"},
+		{name: "placeholder", workspace: "a${BEADS_TEST_CONFIG_PLACEHOLDER}b", other: "aexpandedb"},
+		{name: "unset placeholder", workspace: "a${BEADS_TEST_CONFIG_NO_SUCH_VARIABLE}b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BEADS_TEST_CONFIG_PLACEHOLDER", "expanded")
+			beadsDir := setupLifecycleTestDirIn(t, tc.workspace)
+			var otherDoltDir string
+			if tc.other != "" {
+				otherDoltDir = filepath.Join(filepath.Dir(filepath.Dir(beadsDir)), tc.other, ".beads", "dolt")
+				if err := os.MkdirAll(otherDoltDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reg := integration.NewProcessRegistry(t)
+			diag := integration.NewDiagnostics(t, beadsDir)
+			diag.CaptureOnFailure()
+
+			state, err := doltserver.Start(beadsDir)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if p, err := os.FindProcess(state.PID); err == nil {
+				reg.Register(p)
+			}
+			t.Cleanup(func() { _ = doltserver.Stop(beadsDir) })
+			db := connectMySQL(t, state.Port)
+			defer db.Close()
+
+			filesDir := filepath.Join(beadsDir, doltserver.ServerFilesDirName)
+			var priv string
+			if err := db.QueryRow("SELECT @@global.secure_file_priv").Scan(&priv); err != nil {
+				t.Fatalf("SELECT @@global.secure_file_priv: %v", err)
+			}
+			if priv != filesDir {
+				t.Errorf("@@global.secure_file_priv = %q, want %q", priv, filesDir)
+			}
+
+			// A new user makes the server write privileges.db into its
+			// cfg_dir, which shows where that is.
+			if _, err := db.Exec("CREATE USER 'cfgdir_probe'@'localhost' IDENTIFIED BY 'x'"); err != nil {
+				t.Fatalf("CREATE USER: %v", err)
+			}
+			privileges := filepath.Join(beadsDir, "dolt", ".doltcfg", "privileges.db")
+			if _, err := os.Stat(privileges); err != nil {
+				t.Errorf("the server did not write %s: %v", privileges, err)
+			}
+			if otherDoltDir != "" {
+				if _, err := os.Stat(filepath.Join(otherDoltDir, ".doltcfg")); !os.IsNotExist(err) {
+					t.Errorf("the server keeps its users in the other workspace, %s (stat error %v)", filepath.Join(otherDoltDir, ".doltcfg"), err)
+				}
+			}
+		})
 	}
 }

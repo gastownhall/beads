@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
+	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
@@ -2791,6 +2792,58 @@ func TestBuildDoltServerYAMLConfig(t *testing.T) {
 	}
 	if !gc.Enable() {
 		t.Error("auto-GC must remain enabled; only the archive level should change")
+	}
+}
+
+// TestBuildDoltServerYAMLConfigKeepsADollarThroughDoltsReader reads the
+// generated config the way dolt sql-server --config does, with
+// servercfg.YamlConfigFromFile, which expands ${NAME} and turns "$$" into "$"
+// over the whole text of the file before it parses the YAML. A workspace path
+// may hold either, and both paths the config names, cfg_dir and
+// secure_file_priv, are under the workspace: unescaped, "$$" names a
+// different directory, ${NAME} names the one the variable spells, and a
+// NAME that is unset or empty makes the config fail to load, so the server
+// does not start.
+// The host carries the same text to pin that the escape covers every value
+// in the file and not the two paths alone. A lone "$" is the control: Dolt
+// leaves it as it is, escaped or not.
+func TestBuildDoltServerYAMLConfigKeepsADollarThroughDoltsReader(t *testing.T) {
+	t.Setenv("BEADS_TEST_CONFIG_PLACEHOLDER", "expanded")
+	for _, name := range []string{
+		"a$b",
+		"a$$b",
+		"a$$$b",
+		"a${BEADS_TEST_CONFIG_PLACEHOLDER}b",
+		"a${BEADS_TEST_CONFIG_NO_SUCH_VARIABLE}b",
+		"a${b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgDir := "/work/" + name + "/.beads/dolt/.doltcfg"
+			filesDir := "/work/" + name + "/.beads/dolt-server-files"
+			host := name + ".invalid"
+			body, err := buildDoltServerYAMLConfig(host, 54321, 0, false, cfgDir, filesDir)
+			if err != nil {
+				t.Fatalf("buildDoltServerYAMLConfig: %v", err)
+			}
+			path := filepath.Join(t.TempDir(), "dolt-server-config.yaml")
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := servercfg.YamlConfigFromFile(filesys.LocalFS, path)
+			if err != nil {
+				t.Fatalf("Dolt's reader refuses the generated config: %v\nconfig:\n%s", err, body)
+			}
+			if got := cfg.CfgDir(); got != cfgDir {
+				t.Errorf("CfgDir = %q, want %q\nconfig:\n%s", got, cfgDir, body)
+			}
+			if got := cfg.SystemVars()["secure_file_priv"]; got != filesDir {
+				t.Errorf("system_variables.secure_file_priv = %#v, want %q\nconfig:\n%s", got, filesDir, body)
+			}
+			if got := cfg.Host(); got != host {
+				t.Errorf("Host = %q, want %q\nconfig:\n%s", got, host, body)
+			}
+		})
 	}
 }
 
