@@ -133,7 +133,11 @@ func gitRemoteHasDoltDataRefStatus(remote string) (bool, error) {
 		return false, err
 	}
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--", url, "refs/dolt/data")
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	// Terminal prompts and inherited askpass helpers can block an advisory probe.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=")
+	// Descendants may retain stdout/stderr after Git exits or the context expires.
+	// Bound that pipe wait separately from the 10-second network deadline.
+	cmd.WaitDelay = 2 * time.Second
 	output, err := cmd.Output()
 	if err != nil {
 		return false, gitLsRemoteProbeError(ctx, err)
