@@ -182,6 +182,8 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 		// The call address before gastownhall/bdp#727 is no longer an alias.
 		{http.MethodPost, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
 		// A Core primitive the scope does not offer is refused as such.
+		{http.MethodGet, "/-/enumerate", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPost, "/-/enumerate", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodGet, "/-/list", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodPost, "/-/create", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodGet, "/-/export", http.StatusMethodNotAllowed, "capability-not-supported"},
