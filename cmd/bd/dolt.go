@@ -806,6 +806,8 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+				} else if printUnrelatedHistoryGuidance(ctx, st, err) {
+					// GH#8733: guidance printed.
 				} else if isAncestorPKMismatchErr(err) {
 					printAncestorPKMismatchGuidance(err)
 				} else if isDivergedHistoryErr(err) {
@@ -840,7 +842,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", pushErr)
-			if isAncestorPKMismatchErr(pushErr) {
+			if printUnrelatedHistoryGuidance(ctx, st, pushErr) {
+				// GH#8733: guidance printed.
+			} else if isAncestorPKMismatchErr(pushErr) {
 				printAncestorPKMismatchGuidance(pushErr)
 			} else if isDivergedHistoryErr(pushErr) {
 				op := "push"
@@ -932,6 +936,8 @@ reports conflicts.`,
 					fmt.Fprintf(os.Stderr, "\nRemote %q is not configured.\n", remote)
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote add <name> <url>' to add it.")
 					fmt.Fprintln(os.Stderr, "Use 'bd dolt remote list' to see configured remotes.")
+				} else if printUnrelatedHistoryGuidance(ctx, st, err) {
+					// GH#8733: guidance printed.
 				} else if isAncestorPKMismatchErr(err) {
 					printAncestorPKMismatchGuidance(err)
 				} else if isDivergedHistoryErr(err) {
@@ -962,7 +968,9 @@ reports conflicts.`,
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			if isAncestorPKMismatchErr(err) {
+			if printUnrelatedHistoryGuidance(ctx, st, err) {
+				// GH#8733: guidance printed.
+			} else if isAncestorPKMismatchErr(err) {
 				printAncestorPKMismatchGuidance(err)
 			} else if isDivergedHistoryErr(err) {
 				printDivergedHistoryGuidance("pull")
