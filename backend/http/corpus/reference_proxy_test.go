@@ -155,7 +155,7 @@ type referenceProxy struct {
 // "GET /" with Go's default User-Agent, seen in local runs), which must not
 // count toward a shape's requests or enter its transcript.
 func subjectUserAgent(ua string) bool {
-	return strings.HasPrefix(ua, "bd/") && strings.HasSuffix(ua, " "+httpclient.WireUserAgentSuffix)
+	return (strings.HasPrefix(ua, "bd/") && strings.HasSuffix(ua, " "+httpclient.WireUserAgentSuffix)) || translatorUserAgent(ua)
 }
 
 func newReferenceProxy(t *testing.T, profile *referenceProfile, upstreamAddr string) *referenceProxy {
@@ -215,6 +215,10 @@ func (p *referenceProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := bufferBody(r)
 	if err != nil {
 		http.Error(w, "reference proxy: read body: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if bdpInProcess() && (r.URL.Path == httpapi.BDPMountPath || strings.HasPrefix(r.URL.Path, httpapi.BDPMountPath+"/")) {
+		p.serveBDP(w, r, body)
 		return
 	}
 	op := p.match(r)
@@ -310,10 +314,22 @@ func (p *referenceProxy) serveContext(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(raw)
 		return
 	}
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &body); err != nil {
+	masked, err := p.maskContext(raw)
+	if err != nil {
 		http.Error(w, "reference proxy: decode context: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(masked)
+}
+
+// maskContext is a ContextResponse as the reference server would answer it:
+// only the reference members, and exactly the reference capability set.
+func (p *referenceProxy) maskContext(raw []byte) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
 	}
 	keep := setOf(p.profile.ContextMembers)
 	for k := range body {
@@ -323,8 +339,5 @@ func (p *referenceProxy) serveContext(w http.ResponseWriter, r *http.Request) {
 	}
 	caps, _ := json.Marshal(p.profile.Capabilities)
 	body["capabilities"] = caps
-	masked, _ := json.Marshal(body)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(masked)
+	return json.Marshal(body)
 }

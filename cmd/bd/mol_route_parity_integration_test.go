@@ -39,7 +39,7 @@ func TestProxiedServerMoleculeLifecycleAgreesOnEveryRoute(t *testing.T) {
 		{name: "proxied", dir: proxiedProject.dir, env: bdProxiedEnv},
 		{name: "remote", dir: remoteDir, env: func(string) []string { return remoteEnv }},
 	}
-	routes[2].mustRun(t, bd, "connect", "http://"+sp.addr, "--json")
+	routes[2].mustRun(t, bd, append(connectArgsFor(t, sp.addr), "--json")...)
 
 	as := func(args ...string) []string { return append([]string{"--actor", "worker"}, args...) }
 

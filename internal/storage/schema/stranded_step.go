@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"log"
 )
 
@@ -106,7 +107,7 @@ func (m migrationSource) findStrandedStep(ctx context.Context, db DBConn, cursor
 	if next == nil || next.version != added {
 		return nil, nil
 	}
-	data, err := m.files.ReadFile(m.dir + "/" + next.name)
+	data, err := fs.ReadFile(m.files, m.dir+"/"+next.name)
 	if err != nil {
 		return nil, fmt.Errorf("reading migration %s: %w", next.name, err)
 	}

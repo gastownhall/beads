@@ -3,6 +3,8 @@ package httpclient
 import (
 	"context"
 
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -20,3 +22,12 @@ import (
 func (s *Store) IsBlockedBatch(ctx context.Context, ids []string) (map[string]bool, error) {
 	return issueops.BlockedFlags(ctx, httpBlockingAnnotator{store: s}, ids)
 }
+
+// ServesBlockedColumn implements storage.BlockedColumnProber from the
+// handshake: whether this server answers listBlockingAnnotations'
+// `is_blocked_column` (dependencies.blocking.isBlockedColumn).
+func (s *Store) ServesBlockedColumn(ctx context.Context) (bool, error) {
+	return s.servesCapability(ctx, wire.CapBlockingIsBlockedColumn)
+}
+
+var _ storage.BlockedColumnProber = (*Store)(nil)

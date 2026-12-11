@@ -43,7 +43,7 @@ func TestE2E_MoleculesOverHTTP(t *testing.T) {
 		return firstJSONField(t, mustBD("show", id, "--json").stdout, "status")
 	}
 
-	mustBD("connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json")
+	mustBD(e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")...)
 
 	root := firstJSONField(t, mustBD("create", "Patrol molecule", "-t", "molecule", "--json").stdout, "id")
 	if root == "" {
@@ -254,7 +254,7 @@ func TestE2E_MoleculeCloseAgainstAnOlderServer(t *testing.T) {
 		return firstJSONField(t, mustBD("show", id, "--json").stdout, "status")
 	}
 
-	mustBD("connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json")
+	mustBD(e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")...)
 	root := firstJSONField(t, mustBD("create", "Old-server molecule", "-t", "molecule", "--json").stdout, "id")
 	step := firstJSONField(t, mustBD("create", "First step", "--parent", root, "--json").stdout, "id")
 	last := firstJSONField(t, mustBD("create", "Last step", "--parent", root, "--json").stdout, "id")

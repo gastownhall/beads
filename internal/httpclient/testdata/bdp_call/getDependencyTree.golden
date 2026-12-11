@@ -1,0 +1,30 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: getDependencyTree
+POST /sys/packages/asbuilt/getDependencyTree/-/call
+{
+  "arguments": [
+    {
+      "name": "direction",
+      "value": "down"
+    },
+    {
+      "name": "max_depth",
+      "value": "3"
+    },
+    {
+      "name": "root_id",
+      "value": "bd-1"
+    },
+    {
+      "name": "status",
+      "value": "open"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}
