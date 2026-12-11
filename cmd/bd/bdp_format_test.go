@@ -191,3 +191,15 @@ func TestImportNativeOnBDP(t *testing.T) {
 		}
 	}
 }
+
+// Tests call runExport(nil, nil): a caller with no command has given no
+// flags, so export writes the workspace's own format and no BDP-only flag
+// is refused. The Dolt-server tier's export tests caught this as a panic.
+func TestExportFlagReadersTakeNoCommand(t *testing.T) {
+	if format, err := readExportFormat(nil); format != "" || err != nil {
+		t.Errorf("readExportFormat(nil) = %q, %v; want the workspace's own format", format, err)
+	}
+	if err := routedOnlyFlags(nil, "where", "limit"); err != nil {
+		t.Errorf("routedOnlyFlags(nil) = %v; want no flag given", err)
+	}
+}

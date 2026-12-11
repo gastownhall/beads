@@ -655,9 +655,11 @@ var exportFormat string
 // readExportFormat reads bd export's --format. bd has a hidden root
 // --format that is an alias for --json (GH#2612); bd export takes two more
 // values on it, and registers no flag of its own, so the alias keeps
-// working as it did (a local --format would shadow it, GH#6278).
+// working as it did (a local --format would shadow it, GH#6278). A nil
+// command is a caller with no flags (tests call runExport(nil, nil)), so
+// it is the workspace's own format.
 func readExportFormat(cmd *cobra.Command) (string, error) {
-	if !cmd.Flags().Changed("format") {
+	if cmd == nil || !cmd.Flags().Changed("format") {
 		return "", nil
 	}
 	v, _ := cmd.Flags().GetString("format")

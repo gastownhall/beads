@@ -191,6 +191,10 @@ func init() {
 // a BDP service: there the command runs as it always has and would ignore
 // them.
 func routedOnlyFlags(cmd *cobra.Command, names ...string) error {
+	// A nil command is a caller with no flags, so none was given.
+	if cmd == nil {
+		return nil
+	}
 	for _, name := range names {
 		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
 			return HandleErrorRespectJSON("--%s applies only in a workspace connected to a BDP service, for now", name)
