@@ -155,6 +155,7 @@ go_test(
         "release_script_test.go",
         "repo_helpers_test.go",
         "required_suite_test.go",
+        "test_env_git_location_test.go",
         "test_script_test.go",
         "update_nix_vendorhash_test.go",
         "update_nix_vendorhash_unix_test.go",
