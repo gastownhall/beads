@@ -321,10 +321,11 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 	}
 
 	if native != nil {
-		// A stream of everything is whole; a filtered one says it is
-		// partial, as a service's does.
-		partial := !exportAll || exportScrub || len(ownerExcludes) > 0
-		stream, notes, err := nativeToBDP(native, partial)
+		// A stream of everything is whole; one that leaves resources out
+		// says it is filtered, as a service's does. Its records are still
+		// whole resources, so Core's import accepts it.
+		filtered := !exportAll || exportScrub || len(ownerExcludes) > 0
+		stream, notes, err := nativeToBDP(native, filtered)
 		if err != nil {
 			return HandleErrorRespectJSON("the export does not convert to a BDP export stream: %v", err)
 		}

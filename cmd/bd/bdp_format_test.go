@@ -110,10 +110,10 @@ func TestFormatRoundTrips(t *testing.T) {
 		t.Errorf("BDP to native to BDP:\n got %s\nwant %s\n(native was %s)", again, formatFixtureBDP, native)
 	}
 
-	// A filtered export says it is partial.
-	partial, _, _ := nativeToBDP(strings.NewReader(formatFixtureNative), true)
-	if !strings.HasPrefix(string(partial), `{"cursor":"bd-client-export","kind":"export-begin","partial":true,`) {
-		t.Errorf("a partial stream begins %.120s", partial)
+	// A filtered export says it is filtered.
+	filtered, _, _ := nativeToBDP(strings.NewReader(formatFixtureNative), true)
+	if !strings.HasPrefix(string(filtered), `{"cursor":"bd-client-export","filtered":true,"kind":"export-begin",`) {
+		t.Errorf("a filtered stream begins %.120s", filtered)
 	}
 }
 

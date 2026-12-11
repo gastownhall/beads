@@ -610,8 +610,9 @@ type bdpImportAck struct {
 // bdpImportStream checks that r opens as a BDP export stream, the one bd
 // export writes on a BDP service, and returns all of it. bd's own JSONL is
 // converted before it gets here (runImportFromReader, bdp_format.go).
-// partial says the stream calls itself a partial export.
-func bdpImportStream(r io.Reader) (stream []byte, partial bool, refusal string, err error) {
+// projected says the stream calls itself a projected export: one whose
+// records were cut down by a selector.
+func bdpImportStream(r io.Reader) (stream []byte, projected bool, refusal string, err error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var first []byte
 	for len(bytes.TrimSpace(first)) == 0 {
@@ -625,8 +626,8 @@ func bdpImportStream(r io.Reader) (stream []byte, partial bool, refusal string, 
 		}
 	}
 	var begin struct {
-		Kind    string `json:"kind"`
-		Partial bool   `json:"partial"`
+		Kind      string `json:"kind"`
+		Projected bool   `json:"projected"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(first), &begin) != nil || begin.Kind != "export-begin" {
 		return nil, false, "the input is not a BDP export stream: its first line is not an export-begin record. A service's import takes only that stream; bd import converts bd's own JSONL into one before it gets here", nil
@@ -635,7 +636,7 @@ func bdpImportStream(r io.Reader) (stream []byte, partial bool, refusal string, 
 	if err != nil {
 		return nil, false, "", err
 	}
-	return append(first, rest...), begin.Partial, "", nil
+	return append(first, rest...), begin.Projected, "", nil
 }
 
 // bdpImportResultJSON is what bd import --json prints on a BDP service. It
@@ -662,7 +663,7 @@ func bdpImport(ctx context.Context, r io.Reader, source string, dedup, allowStal
 	if !ws.profile.Offers("import") {
 		return true, ws.refuse("it needs the primitive import, which this service does not offer")
 	}
-	stream, partial, refusal, err := bdpImportStream(r)
+	stream, projected, refusal, err := bdpImportStream(r)
 	if err != nil {
 		return true, bdpLocalError("reading %s: %v", source, err)
 	}
@@ -670,10 +671,12 @@ func bdpImport(ctx context.Context, r io.Reader, source string, dedup, allowStal
 		return true, ws.refuse(refusal)
 	}
 	res, err := ws.conn.Import(ctx, stream, wire.ImportOptions{Dedup: dedup, AllowStale: allowStale, DryRun: dryRun})
-	if err == nil && res.Problem != nil && partial {
-		// Whether a partial stream is a source is the service's to say:
-		// Core's import refuses one. bd sends it and explains a refusal.
-		fmt.Fprintf(os.Stderr, "Hint: %s is a partial export (a filtered one: bd export leaves out memories and infrastructure unless given --all), and Core's import refuses a partial stream as a source.\n", source) //nolint:gosec // G705: a terminal, not a browser context
+	if err == nil && res.Problem != nil && projected {
+		// Whether a projected stream is a source is the service's to say:
+		// Core's import refuses one, since a cut-down record would
+		// overwrite the whole resource. bd sends it and explains a
+		// refusal. A filtered stream holds whole resources and imports.
+		fmt.Fprintf(os.Stderr, "Hint: %s is a projected export (its records were cut down by a selector), and Core's import refuses a projected stream: a cut-down record would overwrite the whole resource. Export it again without a selector.\n", source) //nolint:gosec // G705: a terminal, not a browser context
 	}
 	if err := ws.wrote("import", res, err); err != nil {
 		return true, err

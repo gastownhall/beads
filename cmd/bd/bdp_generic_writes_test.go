@@ -352,13 +352,21 @@ func TestGenericImport(t *testing.T) {
 		t.Errorf("a refused import: exit %d, want %d", code, bdpExitClientError)
 	}
 
-	// A partial export is the service's to refuse; bd sends it, and says
-	// what a refusal is likely about.
-	const partial = `{"kind":"export-begin","scope":"/","cursor":"c1","partial":true}` + "\n"
-	reqs, _, errOut, code = run(partial, false, false, false, false)
-	expectOne(t, "import of a partial export", reqs, code, "POST /-/import "+partial, bdpExitClientError)
-	if !strings.Contains(errOut, "in.jsonl is a partial export") {
-		t.Errorf("a refused partial export said %q", errOut)
+	// A projected export is the service's to refuse; bd sends it, and
+	// says what a refusal is likely about.
+	const projected = `{"kind":"export-begin","scope":"/","cursor":"c1","projected":true}` + "\n"
+	reqs, _, errOut, code = run(projected, false, false, false, false)
+	expectOne(t, "import of a projected export", reqs, code, "POST /-/import "+projected, bdpExitClientError)
+	if !strings.Contains(errOut, "in.jsonl is a projected export") {
+		t.Errorf("a refused projected export said %q", errOut)
+	}
+	// A filtered export holds whole resources: a refusal of one is not
+	// about it being filtered, so bd adds no hint.
+	const filtered = `{"kind":"export-begin","scope":"/","cursor":"c1","filtered":true}` + "\n"
+	reqs, _, errOut, code = run(filtered, false, false, false, false)
+	expectOne(t, "import of a filtered export", reqs, code, "POST /-/import "+filtered, bdpExitClientError)
+	if strings.Contains(errOut, "Hint:") {
+		t.Errorf("a refused filtered export hinted %q", errOut)
 	}
 
 	// What is not a BDP export stream is refused, and nothing is sent.

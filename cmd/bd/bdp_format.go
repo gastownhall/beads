@@ -218,10 +218,10 @@ type bdpOut struct {
 
 // nativeToBDP converts bd's own JSONL into one BDP export stream: the
 // begin record, every issue, its labels and comments, the memories, and
-// the end record. partial marks the stream as a filtered one. notes are
+// the end record. filtered marks the stream as a filtered one. notes are
 // what the conversion did not carry, for bd to say on stderr. A record
 // that does not convert stops the whole conversion, by its line.
-func nativeToBDP(r io.Reader, partial bool) (stream []byte, notes []string, err error) {
+func nativeToBDP(r io.Reader, filtered bool) (stream []byte, notes []string, err error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 64*1024*1024)
 	var issues, labels, comments, memories []bdpOut
@@ -268,8 +268,8 @@ func nativeToBDP(r io.Reader, partial bool) (stream []byte, notes []string, err 
 	}
 	var buf bytes.Buffer
 	begin := map[string]any{"kind": "export-begin", "scope": bdpClientMadeScope, "cursor": bdpClientMadeCursor}
-	if partial {
-		begin["partial"] = true
+	if filtered {
+		begin["filtered"] = true
 	}
 	writeJSONLine(&buf, begin)
 	count := 0
