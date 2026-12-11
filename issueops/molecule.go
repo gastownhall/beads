@@ -813,7 +813,7 @@ const MoleculeAutoCloseReason = "all steps complete"
 // the step close that completed it: the close policy (a live blocker,
 // ErrCloseBlocked; open children, *CloseOpenChildrenError) or a close guard (a
 // template root, *TemplateReadOnlyError; a pinned root, *PinnedError; a root
-// assigned to someone else, *CloseNotAssigneeError). The root close is
+// someone else has claimed, *CloseNotAssigneeError). The root close is
 // unforced (MoleculeRootClose), so every guard holds for it exactly as it does
 // for a direct close of the root. A guard only reads, before the close writes
 // anything, and a policy refusal rolls back to the close's savepoint, so a

@@ -141,7 +141,7 @@ func TestServedReadsAndWritesRefuseAfterAPostHandshakeServerSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the proxy URL: %v", err)
 	}
-	client, err := wire.New(base, nil, servedWireOptions(newServedWitness(t, "the post-handshake swap client"), wire.Options{ExpectProjectID: projA}))
+	client, err := wire.New(servedBase(base), nil, servedWireOptions(newServedWitness(t, "the post-handshake swap client"), wire.Options{ExpectProjectID: projA}))
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
 	}
@@ -175,6 +175,9 @@ func TestServedReadsAndWritesRefuseAfterAPostHandshakeServerSwap(t *testing.T) {
 	// The swap. Nothing about the client or its cached handshake changes; only the
 	// server on the other end of the proxy does.
 	backend.Store(baseB)
+	// Under BEADS_TEST_PROTOCOL=bdp this runs over bd serve's /v-bdp: each call
+	// of a v0 operation carries the Bd-Project-Id stamp as its v0 request does,
+	// and the v0 row the call runs refuses it there (wire.Client.stampRequest).
 
 	// The NEXT read refuses with the typed mismatch — not a silent page of B's rows.
 	if _, err := reader.List(ctx, issueops.ListRequest{}); !errors.Is(err, wire.ErrProjectMismatch) {

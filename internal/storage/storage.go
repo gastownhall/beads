@@ -551,6 +551,14 @@ type Storage interface {
 	// `bd ready --limit N` print "Showing N of M" without a second pass.
 	GetReadyWorkWithCountsAndTotal(ctx context.Context, filter types.WorkFilter) ([]*types.IssueWithCounts, int, error)
 	GetBlockedIssues(ctx context.Context, filter types.WorkFilter) ([]*types.BlockedIssue, error)
+	// GetEpicsEligibleForClosure returns one EpicStatus per non-closed epic,
+	// eligible or not (GH#5720): callers that close or report epics as done
+	// must filter on EligibleForClose. Child counts come from parent-child
+	// dependencies only; an issue whose ID merely extends the epic's ID
+	// (<epic>.1) without that edge is not a child. An epic with no children is
+	// {TotalChildren: 0, ClosedChildren: 0, EligibleForClose: false}: it is
+	// eligible only with at least one child and every child closed with a
+	// completing reason (not duplicate/wontfix/superseded).
 	GetEpicsEligibleForClosure(ctx context.Context) ([]*types.EpicStatus, error)
 
 	// Wisp queries
@@ -1174,19 +1182,16 @@ type RemoteBackendStore interface {
 }
 
 // CallerAttributionLimitedStore is implemented by a DoltStorage whose write
-// transport cannot carry two caller-authored attribution members:
+// transport cannot carry a caller-authored history entry's Provenance label
+// (UpdateRequest.Provenance, ReopenRequest.Provenance), because the serving
+// process labels the entries it writes itself.
 //
-//   - a history entry's Provenance label (UpdateRequest.Provenance,
-//     ReopenRequest.Provenance), because the serving process labels the
-//     entries it writes itself;
-//   - a patch's ClosedBySession, which only the close operation carries.
-//
-// Its role implementations refuse those members rather than drop them, since a
-// library caller may mean them. A front door that knows its own value is
-// derivable or advisory — `bd reopen`'s fixed "bd: reopen <id>" label, the
-// ambient session ID on `bd update -s closed` — omits it for such a
-// store instead of failing the write; cmd/bd/remote_backend.go records
-// which members it omits and why.
+// Its role implementations refuse that member rather than drop it, since a
+// library caller may mean it. A front door that knows its own value is
+// derivable — `bd reopen`'s fixed "bd: reopen <id>" label — omits it for such
+// a store instead of failing the write; cmd/bd/remote_backend.go records
+// which members it omits and why. A patch's ClosedBySession is no longer
+// part of this: it is negotiated per server (ClosedBySessionPatchProber).
 type CallerAttributionLimitedStore interface {
 	CallerAttributionLimited() bool
 }
@@ -1248,6 +1253,21 @@ func LivePolicyProbe(ctx context.Context) bool {
 // dialing, and the molecule's auto-close is that server's to run.
 type MoleculeAutoCloseProber interface {
 	ServesMoleculeAutoClose(ctx context.Context) (bool, error)
+}
+
+// BlockedColumnProber is implemented by a DoltStorage whose blocked flag comes
+// from a server: httpclient.Store, whose server advertises
+// dependencies.blocking.isBlockedColumn when it can answer the stored
+// is_blocked column (issueops.BlockingRequest.IsBlockedColumn) rather than the
+// external-dependency policy's flag. Every local backend answers the column
+// directly and does not implement this.
+//
+// It matters only against a server that applies the policy itself
+// (ExternalDependencyPolicyProber): there the plain flag is the policy's, and
+// a caller that wants the column asks for it, which a server answering false
+// cannot serve.
+type BlockedColumnProber interface {
+	ServesBlockedColumn(ctx context.Context) (bool, error)
 }
 
 // ServesMoleculeAutoClose reports whether closes through s may set
@@ -1317,6 +1337,32 @@ func ServesLabelPrefixPatch(ctx context.Context, s DoltStorage) (bool, error) {
 		return true, nil
 	}
 	return prober.ServesLabelPrefixPatch(ctx)
+}
+
+// ClosedBySessionPatchProber is implemented by a DoltStorage whose updates
+// may not accept issueops.IssuePatch.ClosedBySession — today exactly
+// httpclient.Store, whose server advertises it with
+// issues.update.closedBySession. Every local backend writes the column in
+// the update's own transaction and does not implement this.
+type ClosedBySessionPatchProber interface {
+	ServesClosedBySessionPatch(ctx context.Context) (bool, error)
+}
+
+// ServesClosedBySessionPatch reports whether updates through s may carry
+// issueops.IssuePatch.ClosedBySession (ClosedBySessionPatchProber, looked up
+// through every decorator). A store that does not implement the prober
+// writes it itself and is answered true. A probe that fails returns its
+// error.
+//
+// `bd update --status closed` asks before it builds the patch: told false,
+// it omits the session (attribution only) and says so on stderr rather than
+// sending a member an older server answers with a 400.
+func ServesClosedBySessionPatch(ctx context.Context, s DoltStorage) (bool, error) {
+	prober, ok := UnwrapStore(s).(ClosedBySessionPatchProber)
+	if !ok {
+		return true, nil
+	}
+	return prober.ServesClosedBySessionPatch(ctx)
 }
 
 // ExcludeIDsUnsupportedStore is implemented by a DoltStorage whose ready-work
