@@ -64,11 +64,11 @@ func StaleClosedIssues(path string) error {
 	// to, on the snapshot the closed issues are read from. A read error fails
 	// the fix: deleting on a guess would take beads whose ids must be retired,
 	// and this fix retires none.
-	issues, retainedSetting, err := store.SearchIssuesWithConfig(ctx, "", filter, issueops.SettingKeyTypesRetained)
+	issues, settings, err := store.SearchIssuesWithConfig(ctx, "", filter, issueops.SettingKeyTypesRetained)
 	if err != nil {
 		return fmt.Errorf("failed to query issues: %w", err)
 	}
-	deletable, skipped, retained := selectStaleClosed(issues, retainedSetting)
+	deletable, skipped, retained := selectStaleClosed(issues, settings[0])
 
 	var deleted int
 	for _, issue := range deletable {

@@ -441,6 +441,20 @@ func ValidateRetainedTypesValue(value string) error {
 	return workapi.ValidateRetainedTypesValue(value)
 }
 
+// ProtectedLabelsFromSetting is workapi.ProtectedLabelsFromSetting, the one
+// read of labels.protected, for a caller that may not import internal/workapi
+// (the HTTP client).
+func ProtectedLabelsFromSetting(value string) workapi.ProtectedLabels {
+	return workapi.ProtectedLabelsFromSetting(value)
+}
+
+// ValidateProtectedLabelsValue is workapi.ValidateProtectedLabelsValue, the
+// syntax check of a labels.protected write, for a caller that may not import
+// internal/workapi (the HTTP client, which refuses before the dial).
+func ValidateProtectedLabelsValue(value string) error {
+	return workapi.ValidateProtectedLabelsValue(value)
+}
+
 // SyncConfigTables re-syncs the normalized lookup table backing a config
 // key, if any (status.custom → custom_statuses, types.custom →
 // custom_types). Reads of those sets are table-first, so every SetConfig

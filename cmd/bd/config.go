@@ -1448,6 +1448,13 @@ var recognizedConfigKeys = map[string]bool{
 	// deleting records.
 	"events-journal": true, "events-journal-auto-prune": true,
 	"events-journal-retain-days": true, "events-journal-retain-rows": true,
+	// The workspace-database safety setting every bulk cleanup honors
+	// (issueops.SettingKeyLabelsProtected), documented as a `bd config set`
+	// invocation: an unrecognized-key warning beside it would read as "that
+	// did not work" for the reason given above. The exact key, not a labels.*
+	// namespace, so a misspelled key still warns (as GH#8062 registers its
+	// wisp.protected_labels).
+	issueops.SettingKeyLabelsProtected: true,
 }
 
 func isRecognizedConfigKey(key string) bool {

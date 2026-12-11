@@ -147,3 +147,18 @@ func TestServedIDRetentionARetainedTypeReadErrorFailsTheSweep(t *testing.T) {
 func TestServedIDRetentionARetainedTypeIsHeldBackBeforeTheProtectionsAndTheLimit(t *testing.T) {
 	conformance.RunIDRetentionARetainedTypeIsHeldBackBeforeTheProtectionsAndTheLimit(t, t.Context(), newServedIDRetentionFixture(t, "hidri"))
 }
+
+// TestServedIDRetentionAProtectedLabelHoldsBackEverySweep runs the
+// labels.protected case on the served leg: the setting is written through
+// the wire's config surface, the server advertises
+// issues.sweep.protectedLabels, and its answer carries skipped.protected_label.
+func TestServedIDRetentionAProtectedLabelHoldsBackEverySweep(t *testing.T) {
+	conformance.RunIDRetentionAProtectedLabelHoldsBackEverySweep(t, t.Context(), newServedIDRetentionFixture(t, "hidrj"))
+}
+
+// TestServedIDRetentionAProtectedLabelReadErrorFailsTheSweep runs the
+// labels.protected read-error case on the served leg: the server cannot read
+// its config, so its retaining sweep fails and the row stays.
+func TestServedIDRetentionAProtectedLabelReadErrorFailsTheSweep(t *testing.T) {
+	conformance.RunIDRetentionAProtectedLabelReadErrorFailsTheSweep(t, t.Context(), newServedIDRetentionFixture(t, "hidrk"))
+}

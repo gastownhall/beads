@@ -1726,6 +1726,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `labels.protected` setting keeps labelled beads out of every bulk
+  cleanup.** An unprocessed merge request (`gt:merge-request`) looked idle to
+  `bd mol wisp gc`, which deleted it and lost the work it carried (ga-g2o).
+  With `bd config set labels.protected gt:merge-request`, `bd mol wisp gc` (in
+  every mode), `bd prune`, `bd purge` (with or without `--retain-ids`), the
+  sweep endpoint and `bd gc`'s decay hold such beads back and report
+  `protected_label_skipped`. The setting is read from the workspace database;
+  if it cannot be read, the command fails and deletes nothing. A server that
+  honors it advertises `issues.sweep.protectedLabels`; against an older
+  server bd refuses a sweep while the setting names a label. A
+  `labels.protected` key in `config.yaml` is ignored, with a warning.
+  Reported by @ByteCreation in #8747; the protected-label rule for
+  `bd mol wisp gc` was first proposed by @mtccressall in #6266 (carried as
+  #8062).
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

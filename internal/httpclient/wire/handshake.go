@@ -308,6 +308,18 @@ const CapSweepRetainIDs = "issues.sweep.retainIds"
 // through this server can delete a retained bead without retiring its id.
 const CapSweepRetainedTypes = "issues.sweep.retainedTypes"
 
+// CapSweepProtectedLabels is the behavior capability announcing that
+// sweepIssues holds back every candidate carrying a label the workspace's
+// labels.protected setting names, on every sweep (retain_ids does not release
+// it), and answers SweepSkips.protected_label. Spelled exactly as httpapi's
+// CapIssuesSweepProtectedLabels (held to it by
+// TestCapabilityTableMatchesTheServerRouteTable). It gates no request member;
+// sweeper.go reads it before every sweep, and against a server without it
+// reads the workspace's labels.protected first and refuses the sweep before
+// the dial when the setting names a label
+// (httpSweeper.refuseAnUnguardedProtectedLabelSweep).
+const CapSweepProtectedLabels = "issues.sweep.protectedLabels"
+
 // CapBatchApplyDepAddLineage is the behavior capability announcing that
 // issues.batchApply's dep_add items accept `has_spawner` and `thread_id`,
 // spelled exactly as httpapi's constant of the same name (held to it by
@@ -559,7 +571,7 @@ func (e *WireRevisionSkewError) Unwrap() error { return ErrWireRevisionSkew }
 // test goes red the moment one ships without the other.
 var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapListSort, CapCountScope,
-	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
+	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes, CapSweepProtectedLabels,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
 	CapCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapListSearch,
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,

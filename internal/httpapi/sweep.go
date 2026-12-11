@@ -291,6 +291,7 @@ func sweepResponse(result issueops.SweepResult) apigen.SweepResult {
 			Unreadable:            result.Skipped.Unreadable,
 			LiveDependent:         &result.Skipped.LiveDependent,
 			RetentionRequired:     &result.Skipped.RetentionRequired,
+			ProtectedLabel:        &result.Skipped.ProtectedLabel,
 		},
 	}
 	remaining := int64(result.Remaining)

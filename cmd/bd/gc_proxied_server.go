@@ -12,6 +12,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -43,6 +44,7 @@ func runGCProxiedServer(ctx context.Context) error {
 	var results []phaseResult
 	var gcFailed bool
 	retentionKept := 0
+	var decaySkips closedDeletionCandidateStats
 
 	if gcSkipDecay {
 		results = append(results, phaseResult{name: "Decay", skipped: true})
@@ -59,11 +61,11 @@ func runGCProxiedServer(ctx context.Context) error {
 			ClosedBefore: &cutoffTime,
 		}
 
-		closedIssues, kept, err := readProxiedDecayCandidates(ctx, filter, &cutoffTime)
+		closedIssues, kept, skips, err := readProxiedDecayCandidates(ctx, filter, &cutoffTime)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		retentionKept = kept
+		retentionKept, decaySkips = kept, skips
 
 		switch {
 		case len(closedIssues) == 0:
@@ -210,6 +212,7 @@ func runGCProxiedServer(ctx context.Context) error {
 		if retentionKept > 0 {
 			summaryMap["retention_required"] = retentionKept
 		}
+		addProtectedLabelStats(summaryMap, issueops.SweepResult{Skipped: decaySkips})
 		if err := outputJSON(summaryMap); err != nil {
 			return err
 		}
@@ -265,15 +268,18 @@ func scalarCount(res *domain.RawSQLResult) int {
 }
 
 // readProxiedDecayCandidates is the proxied route's decay selection: the
-// closed issues filter selects and the workspace's types.retained setting,
-// read on one unit of work, then the closed-deletion safety filter and the
-// retained-type hold-back (holdBackRetainedTypes). It returns the issues the
-// decay may delete and how many it held back as retained, and prints the
-// safety skips and the kept line. A failed read of either fails the decay.
-func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, cutoff *time.Time) ([]*types.Issue, int, error) {
+// closed issues filter selects and the workspace's types.retained and
+// labels.protected settings, read on one unit of work, then the
+// closed-deletion safety filter (which holds back the protected-label rows)
+// and the retained-type hold-back (holdBackRetainedTypes). It returns the
+// issues the decay may delete, how many it held back as retained and the
+// filter's skips, and prints the safety skips, the protected-label line and
+// the kept line. A failed read of any of them fails the decay.
+func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, cutoff *time.Time) ([]*types.Issue, int, closedDeletionCandidateStats, error) {
 	type decayRead struct {
-		closed   []*types.Issue
-		retained string
+		closed    []*types.Issue
+		retained  string
+		protected string
 	}
 	read, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (decayRead, error) {
 		page, err := uw.IssueUseCase().SearchIssues(ctx, "", filter)
@@ -284,16 +290,21 @@ func readProxiedDecayCandidates(ctx context.Context, filter types.IssueFilter, c
 		if err != nil {
 			return decayRead{}, fmt.Errorf("reading %s: %w", issueops.SettingKeyTypesRetained, err)
 		}
-		return decayRead{closed: page.Items, retained: retained}, nil
+		protected, err := uw.ConfigUseCase().GetConfig(ctx, issueops.SettingKeyLabelsProtected)
+		if err != nil {
+			return decayRead{}, fmt.Errorf("reading %s: %w", issueops.SettingKeyLabelsProtected, err)
+		}
+		return decayRead{closed: page.Items, retained: retained, protected: protected}, nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, closedDeletionCandidateStats{}, err
 	}
-	closedIssues, stats := filterClosedDeletionCandidates(read.closed, cutoff)
+	closedIssues, stats := filterClosedDeletionCandidates(read.closed, cutoff, workapi.ProtectedLabelsFromSetting(read.protected))
 	warnClosedDeletionSafetySkips(stats)
+	reportDecayProtectedLabelSkips(stats)
 	closedIssues, kept := holdBackRetainedTypes(closedIssues, read.retained)
 	if kept > 0 && !jsonOutput {
 		fmt.Println(retainedTypesKeptLine(kept, "closed issue(s)"))
 	}
-	return closedIssues, kept, nil
+	return closedIssues, kept, stats, nil
 }

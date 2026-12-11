@@ -203,6 +203,7 @@ func TestSweepResultCarriesEveryWireMember(t *testing.T) {
 	remaining := int64(13)
 	liveDependent := 14
 	retentionRequired := 15
+	protectedLabel := 16
 	retainIDs := true
 	w := &stubWire{swept: &apigen.SweepResult{
 		DryRun: true, Swept: 3, Dependencies: 4, Labels: 5, Events: 6,
@@ -210,6 +211,7 @@ func TestSweepResultCarriesEveryWireMember(t *testing.T) {
 			Pinned: 7, Referenced: 8, NotClosed: 9,
 			UnknownClosedAt: 10, ClosedAtOrAfterCutoff: 11, Unreadable: 12,
 			LiveDependent: &liveDependent, RetentionRequired: &retentionRequired,
+			ProtectedLabel: &protectedLabel,
 		},
 		ReferencedIds: &[]string{"bd-1"},
 		Remaining:     &remaining,
@@ -230,6 +232,9 @@ func TestSweepResultCarriesEveryWireMember(t *testing.T) {
 	if result.Skipped.LiveDependent != 14 {
 		t.Errorf("Skipped.LiveDependent = %d, want 14", result.Skipped.LiveDependent)
 	}
+	if result.Skipped.ProtectedLabel != 16 {
+		t.Errorf("Skipped.ProtectedLabel = %d, want 16", result.Skipped.ProtectedLabel)
+	}
 }
 
 // TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem is the encoding half of
@@ -240,6 +245,7 @@ func TestSweepResultCarriesEveryWireMember(t *testing.T) {
 func TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem(t *testing.T) {
 	served := &apigen.ContextResponse{Capabilities: []string{
 		wire.CapSweepWispsPlane, wire.CapSweepLiveDependents, wire.CapSweepLimit, wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes,
+		wire.CapSweepProtectedLabels,
 	}}
 
 	t.Run("wisps-plane tier", func(t *testing.T) {
@@ -367,8 +373,9 @@ func TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability(t *testing.T) {
 	// The converse: a plain ephemeral/durable sweep with neither new boolean
 	// nor a limit dials normally against the same masked server — the gate
 	// guards the three additions, not the operation. (The masked server also
-	// lacks issues.sweep.retainedTypes, so the client reads types.retained
-	// first; it is unset here.)
+	// lacks issues.sweep.retainedTypes and issues.sweep.protectedLabels, so
+	// the client reads types.retained and labels.protected first; both are
+	// unset here.)
 	t.Run("no S4 member set dials normally", func(t *testing.T) {
 		w := &stubWire{settings: map[string]string{}}
 		sweeper, err := New(testTarget(t), w, masked).Sweeper()
@@ -378,8 +385,8 @@ func TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability(t *testing.T) {
 		if _, err := sweeper.Sweep(t.Context(), issueops.SweepRequest{Tier: issueops.SweepDurable}); err != nil {
 			t.Fatalf("Sweep(): %v", err)
 		}
-		if len(w.calls) != 2 || w.calls[1] != "sweepIssues" {
-			t.Errorf("calls = %v, want the types.retained read and then one sweep", w.calls)
+		if len(w.calls) != 3 || w.calls[2] != "sweepIssues" {
+			t.Errorf("calls = %v, want the types.retained and labels.protected reads and then one sweep", w.calls)
 		}
 	})
 }
@@ -394,8 +401,11 @@ func TestSweepRefusesTheS4MembersWhenTheServerLacksTheCapability(t *testing.T) {
 // retain_ids. A server that advertises the token, a retaining sweep, and an
 // unset setting all dial as before; a failed read fails the sweep.
 func TestAPlainSweepAgainstAServerWithoutRetainedTypesReadsTheSetting(t *testing.T) {
-	older := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs}}
-	current := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes}}
+	// Both advertise issues.sweep.protectedLabels so that only the
+	// types.retained read is in play here; the labels.protected read has its
+	// own case (TestASweepAgainstAServerWithoutProtectedLabelsReadsTheSetting).
+	older := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs, wire.CapSweepProtectedLabels}}
+	current := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes, wire.CapSweepProtectedLabels}}
 	plain := issueops.SweepRequest{Tier: issueops.SweepDurable, IDPattern: "bd-*"}
 	sweep := func(t *testing.T, w *stubWire, served *apigen.ContextResponse, req issueops.SweepRequest) error {
 		t.Helper()
@@ -463,6 +473,88 @@ func TestAPlainSweepAgainstAServerWithoutRetainedTypesReadsTheSetting(t *testing
 		}
 		if len(w.calls) != 1 || w.calls[0] == wire.OpGetSetting {
 			t.Errorf("calls = %v, want the sweep alone: a retaining sweep holds nothing back by type", w.calls)
+		}
+	})
+}
+
+// TestASweepAgainstAServerWithoutProtectedLabelsReadsTheSetting is the
+// client's defense in depth for labels.protected. A server that does not
+// advertise issues.sweep.protectedLabels holds nothing back by label, so any
+// sweep sent to it — plain, retaining or dry run, since no request member
+// releases the protection — would delete the protected beads. Against such a
+// server the client reads the workspace's labels.protected first (one
+// getSetting) and refuses the sweep before dialing it when the setting names
+// a label. A server that advertises the token and an unset setting dial as
+// before; a failed read fails the sweep.
+func TestASweepAgainstAServerWithoutProtectedLabelsReadsTheSetting(t *testing.T) {
+	older := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes}}
+	current := &apigen.ContextResponse{Capabilities: []string{"issues.sweep", wire.CapSweepRetainIDs, wire.CapSweepRetainedTypes, wire.CapSweepProtectedLabels}}
+	plain := issueops.SweepRequest{Tier: issueops.SweepDurable, IDPattern: "bd-*"}
+	retaining := plain
+	retaining.RetainIDs = true
+	sweep := func(t *testing.T, w *stubWire, served *apigen.ContextResponse, req issueops.SweepRequest) error {
+		t.Helper()
+		sweeper, err := New(testTarget(t), w, served).Sweeper()
+		if err != nil {
+			t.Fatalf("Sweeper(): %v", err)
+		}
+		_, err = sweeper.Sweep(t.Context(), req)
+		return err
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  issueops.SweepRequest
+	}{
+		{"plain", plain},
+		{"retaining", retaining},
+		{"dry run", issueops.SweepRequest{Tier: issueops.SweepEphemeral, DryRun: true}},
+	} {
+		t.Run("a protected label refuses a "+tc.name+" sweep before the dial", func(t *testing.T) {
+			w := &stubWire{settings: map[string]string{issueops.SettingKeyLabelsProtected: "gt:merge-request"}}
+			err := sweep(t, w, older, tc.req)
+			var unsup *storage.ErrUnsupported
+			if !errors.As(err, &unsup) || unsup.Capability != wire.CapSweepProtectedLabels {
+				t.Fatalf("Sweep error = %v, want an unsupported-capability refusal naming %s", err, wire.CapSweepProtectedLabels)
+			}
+			for _, want := range []string{"labels.protected", `"gt:merge-request"`, "upgrade the server"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Sweep error = %q, want it to name %s so the operator knows the remedy", err, want)
+				}
+			}
+			if !reflect.DeepEqual(w.calls, []string{wire.OpGetSetting}) {
+				t.Errorf("calls = %v, want only the setting read: the sweep must never be dialed", w.calls)
+			}
+		})
+	}
+
+	t.Run("an unset setting dials", func(t *testing.T) {
+		w := &stubWire{settings: map[string]string{}}
+		if err := sweep(t, w, older, plain); err != nil {
+			t.Fatalf("Sweep(): %v", err)
+		}
+		if len(w.calls) != 2 || w.calls[0] != wire.OpGetSetting {
+			t.Errorf("calls = %v, want the setting read and then the sweep", w.calls)
+		}
+	})
+
+	t.Run("a failed read fails the sweep", func(t *testing.T) {
+		w := &stubWire{settings: map[string]string{}, errs: []error{errors.New("connection reset")}}
+		if err := sweep(t, w, older, plain); err == nil || !strings.Contains(err.Error(), issueops.SettingKeyLabelsProtected) {
+			t.Fatalf("Sweep error = %v, want the read failure naming %s", err, issueops.SettingKeyLabelsProtected)
+		}
+		if len(w.calls) != 1 {
+			t.Errorf("calls = %v, want only the failed read", w.calls)
+		}
+	})
+
+	t.Run("a server that advertises the token is not asked", func(t *testing.T) {
+		w := &stubWire{settings: map[string]string{issueops.SettingKeyLabelsProtected: "gt:merge-request"}}
+		if err := sweep(t, w, current, retaining); err != nil {
+			t.Fatalf("Sweep(): %v", err)
+		}
+		if len(w.calls) != 1 || w.calls[0] == wire.OpGetSetting {
+			t.Errorf("calls = %v, want the sweep alone", w.calls)
 		}
 	})
 }

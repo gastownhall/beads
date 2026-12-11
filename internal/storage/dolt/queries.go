@@ -25,17 +25,17 @@ func (s *DoltStore) SearchIssues(ctx context.Context, query string, filter types
 	return result, err
 }
 
-// SearchIssuesWithConfig is SearchIssues and GetConfig of key in one read
+// SearchIssuesWithConfig is SearchIssues and GetConfig of each key in one read
 // transaction (storage.IssuesWithConfigSearcher).
-func (s *DoltStore) SearchIssuesWithConfig(ctx context.Context, query string, filter types.IssueFilter, key string) ([]*types.Issue, string, error) {
+func (s *DoltStore) SearchIssuesWithConfig(ctx context.Context, query string, filter types.IssueFilter, keys ...string) ([]*types.Issue, []string, error) {
 	var issues []*types.Issue
-	var value string
+	var values []string
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		issues, value, err = issueops.SearchIssuesWithConfigInTx(ctx, tx, query, filter, key)
+		issues, values, err = issueops.SearchIssuesWithConfigInTx(ctx, tx, query, filter, keys...)
 		return err
 	})
-	return issues, value, err
+	return issues, values, err
 }
 
 // SearchDescendants walks the --parent tree under rootID in one read

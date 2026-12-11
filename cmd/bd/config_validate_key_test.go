@@ -14,6 +14,9 @@ func TestIsRecognizedConfigKey(t *testing.T) {
 		"status.custom", "types.custom", "types.infra", "ai.model",
 		"backup.enabled", "import.path", "dolt.local-only", "agent.profile",
 		"claim.pools",
+		// The bulk-cleanup safety setting, registered as an exact key: its
+		// documented `bd config set labels.protected …` must not warn.
+		"labels.protected",
 		// Tracker namespaces are derived from the registry (GH#4427); cover
 		// ado (the original bug) plus the others removed from the static list.
 		"ado.org", "ado.project", "github.token", "linear.api-key",
@@ -27,6 +30,8 @@ func TestIsRecognizedConfigKey(t *testing.T) {
 
 	unrecognized := []string{
 		"totally.bogus", "exprot.auto", "xport.path", "nodb",
+		// Not a labels.* namespace: a misspelled key still warns.
+		"labels.protect", "labels.anything",
 	}
 	for _, key := range unrecognized {
 		if isRecognizedConfigKey(key) {

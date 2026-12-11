@@ -1711,6 +1711,33 @@ func TestRetainedTypesYAMLWarning(t *testing.T) {
 	}
 }
 
+// TestProtectedLabelsYAMLWarning pins the warning for a labels.protected key
+// in config.yaml (or BD_LABELS_PROTECTED): the doors that honor the setting
+// read it from the workspace database only, so such a key protects nothing,
+// and those commands say so. Ported from GH#8062's
+// TestProtectedWispLabelsYAMLWarning (building on GH#6266).
+func TestProtectedLabelsYAMLWarning(t *testing.T) {
+	restore := envSnapshot(t)
+	defer restore()
+	t.Chdir(t.TempDir())
+	ResetForTesting()
+	t.Cleanup(ResetForTesting)
+	if err := Initialize(); err != nil {
+		t.Fatalf("Initialize() returned error: %v", err)
+	}
+
+	if msg := ProtectedLabelsYAMLWarning(); msg != "" {
+		t.Errorf("warning with no yaml key = %q, want none", msg)
+	}
+	Set("labels.protected", "gt:merge-request,keep:mail")
+	msg := ProtectedLabelsYAMLWarning()
+	for _, want := range []string{"config.yaml", "ignored", "bd config set labels.protected gt:merge-request,keep:mail"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("warning = %q, want it to contain %q", msg, want)
+		}
+	}
+}
+
 // TestGetCustomTypesFromYAML_ListForm verifies that the YAML sequence form
 // (e.g. `types: { custom: [step, wisp] }`) is honored equivalently to the
 // legacy comma-separated string form. Before the fix, viper.GetString on a

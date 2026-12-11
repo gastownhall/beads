@@ -260,6 +260,13 @@ type SweepSkips struct {
 	// workspace's own "never sweep this", and no request field overrides it —
 	// a caller that wants a pinned row gone unpins it first.
 	Pinned int
+	// ProtectedLabel counts candidates held back because they carry a label
+	// the workspace's labels.protected setting (SettingKeyLabelsProtected)
+	// names. It is a protection like Pinned, checked right after it (a row
+	// that is both counts as Pinned), and NO request field releases it:
+	// RetainIDs does not, unlike RetentionRequired. A caller that wants such
+	// a row gone removes its label or changes the setting.
+	ProtectedLabel int
 	// Referenced counts candidates skipped by ProtectReferenced. It is always
 	// 0 when that field is false; a caller that reads a 0 without having asked
 	// for the protection has learned nothing about whether rows are cited.
@@ -413,10 +420,12 @@ type Sweeper interface {
 	//
 	// THE ORDER THE NARROWING HAPPENS IN IS PART OF THE ANSWER, because the
 	// skip counters are counted along the way: the tier's closed rows, then
-	// IDPattern, then the pinned and closed_at rechecks, then the
-	// retained-type protection (without RetainIDs), then the live-dependent
-	// protection, then the reference protection, then Limit (oldest-closed
-	// first). A pinned row
+	// IDPattern, then the pinned, protected-label (labels.protected, with or
+	// without RetainIDs) and closed_at rechecks, then the retained-type
+	// protection (without RetainIDs), then the live-dependent protection,
+	// then the reference protection, then Limit (oldest-closed first). A
+	// protected-label row therefore never uses up Limit and is never retired.
+	// A pinned row
 	// excluded by the pattern is therefore NOT counted in Skipped.Pinned — it
 	// was never a candidate — and the counters describe the set the request
 	// actually reached.

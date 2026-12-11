@@ -8,6 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -29,7 +30,8 @@ var gcCmd = &cobra.Command{
 Runs three phases in sequence:
   1. DECAY   — Delete closed issues older than N days (default 90), except
                those of a type the workspace's types.retained setting names
-               (only bd prune/purge --retain-ids deletes those)
+               (only bd prune/purge --retain-ids deletes those), and those
+               carrying a label the labels.protected setting names
   2. COMPACT — Squash old Dolt commits into fewer commits (bd compact)
   3. GC      — Run Dolt garbage collection to reclaim disk space
 
@@ -55,6 +57,7 @@ Examples:
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if !gcSkipDecay {
 			warnIgnoredYAMLRetainedTypes()
+			warnIgnoredYAMLProtectedLabels()
 		}
 		if usesProxiedServer() {
 			return runGCProxiedServer(rootCtx)
@@ -83,6 +86,7 @@ Examples:
 		}
 		var results []phaseResult
 		retentionKept := 0
+		var decaySkips closedDeletionCandidateStats
 
 		if gcSkipDecay {
 			results = append(results, phaseResult{name: "Decay", skipped: true})
@@ -103,16 +107,19 @@ Examples:
 				MaxRowsSource: "",
 			}
 
-			// The closed issues and types.retained come from one snapshot, so
-			// the hold-back below uses the setting the selection's snapshot held.
-			closedIssues, retained, err := storage.SearchIssuesWithConfig(ctx, store, "", filter, issueops.SettingKeyTypesRetained)
+			// The closed issues, types.retained and labels.protected come from
+			// one snapshot, so the hold-backs below use the settings the
+			// selection's snapshot held.
+			closedIssues, settings, err := storage.SearchIssuesWithConfig(ctx, store, "", filter,
+				issueops.SettingKeyTypesRetained, issueops.SettingKeyLabelsProtected)
 			if err != nil {
 				return HandleErrorRespectJSON("searching closed issues: %v", err)
 			}
+			retained, protected := settings[0], workapi.ProtectedLabelsFromSetting(settings[1])
 
-			var stats closedDeletionCandidateStats
-			closedIssues, stats = filterClosedDeletionCandidates(closedIssues, &cutoffTime)
-			warnClosedDeletionSafetySkips(stats)
+			closedIssues, decaySkips = filterClosedDeletionCandidates(closedIssues, &cutoffTime, protected)
+			warnClosedDeletionSafetySkips(decaySkips)
+			reportDecayProtectedLabelSkips(decaySkips)
 
 			closedIssues, retentionKept = holdBackRetainedTypes(closedIssues, retained)
 			if retentionKept > 0 && !jsonOutput {
@@ -284,6 +291,7 @@ Examples:
 			if retentionKept > 0 {
 				summaryMap["retention_required"] = retentionKept
 			}
+			addProtectedLabelStats(summaryMap, issueops.SweepResult{Skipped: decaySkips})
 			if gcSizeInfo != nil {
 				summaryMap["dolt_gc"] = gcSizeInfo
 			}

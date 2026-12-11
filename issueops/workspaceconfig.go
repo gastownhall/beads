@@ -52,6 +52,42 @@ const (
 // issues.sweep.retainedTypes.)
 const SettingKeyTypesRetained = "types.retained"
 
+// SettingKeyLabelsProtected names labels whose rows no bulk cleanup may
+// delete: a row carrying any listed label is held back, live or closed, by
+// every door that honors the setting. An orchestrator names the labels of the
+// records it must never lose (gastown sets `gt:merge-request`, so its merge
+// queue survives an unscoped `bd mol wisp gc --force`); beads hard-codes none.
+//
+// Its value is a list of labels in the JSON-array or comma-separated form
+// types.custom takes. Entries are trimmed and matched exactly against the
+// labels a row stores, through one read (workapi.ProtectedLabelsFromSetting);
+// a write is checked for syntax (workapi.ValidateProtectedLabelsValue). Unset
+// or empty protects nothing. Like types.retained it is read from the
+// workspace database only, never from config.yaml, so every client of a
+// shared workspace — and a server sweeping on a client's behalf — applies one
+// rule. A door that cannot read it fails and deletes nothing.
+//
+// THE DOORS THAT HONOR IT: the Sweeper role in every body (`bd purge`,
+// `bd prune`, POST issues:sweep; plain or retaining, dry run or not), counted
+// in SweepSkips.ProtectedLabel; `bd gc`'s decay on both routes; and
+// `bd mol wisp gc` on both routes — the abandoned scan, its cascade, and
+// --closed/--all. NOT YET: `bd admin cleanup` and the stale-closed
+// `bd doctor` check and fix, left to a follow-up.
+//
+// UNLIKE types.retained, NOTHING ON A REQUEST RELEASES IT: not RetainIDs
+// (--retain-ids), --all, --force or --age. A row leaves only once its label is
+// removed, the setting changes, or someone names it (`bd delete <id>`).
+// Protection is per row: a protected row never protects its parent, and a
+// door that cascades leaves a protected dependent in place, detached.
+//
+// Every door matches on the labels its selection carries, so a selection that
+// feeds a door must hydrate labels (no SkipLabels, no Lite).
+//
+// AN OLDER BD IGNORES IT: a bd from before this setting deletes those rows.
+// A client against a server that does not advertise issues.sweep.protectedLabels
+// refuses to sweep while the setting names a label.
+const SettingKeyLabelsProtected = "labels.protected"
+
 // GetSettingRequest names one stored setting.
 type GetSettingRequest struct {
 	// Key is the setting's name, used verbatim: there is no namespace

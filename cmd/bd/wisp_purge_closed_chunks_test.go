@@ -632,6 +632,13 @@ func (wispPurgeProxiedConfig) IsInfraTypeCtx(_ context.Context, t types.IssueTyp
 	return t == "agent", nil
 }
 
+// GetConfig answers every setting as unset. These cases pin the closed
+// purge's chunking, not a hold-back, so labels.protected names no label here;
+// wisp_gc_protected_labels_test.go pins the hold-back itself.
+func (wispPurgeProxiedConfig) GetConfig(context.Context, string) (string, error) {
+	return "", nil
+}
+
 // useWispPurgeProxied installs a proxied provider holding n closed wisps.
 func useWispPurgeProxied(t *testing.T, n int) *wispPurgeProxiedProvider {
 	t.Helper()

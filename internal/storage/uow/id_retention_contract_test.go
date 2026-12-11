@@ -94,6 +94,12 @@ func TestIDRetentionContract(t *testing.T) {
 	t.Run("ARetainedTypeReadErrorFailsTheSweep", func(t *testing.T) {
 		conformance.RunIDRetentionARetainedTypeReadErrorFailsTheSweep(t, ctx, fixture)
 	})
+	t.Run("AProtectedLabelHoldsBackEverySweep", func(t *testing.T) {
+		conformance.RunIDRetentionAProtectedLabelHoldsBackEverySweep(t, ctx, fixture)
+	})
+	t.Run("AProtectedLabelReadErrorFailsTheSweep", func(t *testing.T) {
+		conformance.RunIDRetentionAProtectedLabelReadErrorFailsTheSweep(t, ctx, fixture)
+	})
 }
 
 func newUOWIDRetentionFixture(t *testing.T, ctx context.Context, prefix string) conformance.IDRetentionFixture {

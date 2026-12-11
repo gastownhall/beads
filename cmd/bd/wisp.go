@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -631,6 +633,11 @@ it ages out, a closed one only by --all, --closed or 'bd purge'.
 Abandoned wisps are deleted without creating a digest. Use 'bd mol squash'
 if you want to preserve a summary before garbage collection.
 
+Wisps carrying a label the workspace's labels.protected setting names (for
+example gt:merge-request) are never deleted: not as abandoned, not as a
+dependent, not by --closed or --all. If the setting cannot be read, the GC
+aborts.
+
 Use --closed to purge ALL closed wisps (regardless of age). This is the
 fastest way to reclaim space from accumulated wisp bloat. Safe by default:
 requires --force to actually delete.
@@ -667,6 +674,90 @@ type WispGCResult struct {
 	CleanedCount int      `json:"cleaned_count"`
 	Candidates   int      `json:"candidates,omitempty"`
 	DryRun       bool     `json:"dry_run,omitempty"`
+	// ProtectedLabelSkipped counts the wisps held back because they carry a
+	// label the workspace protects (labels.protected). Absent when 0.
+	ProtectedLabelSkipped int `json:"protected_label_skipped,omitempty"`
+}
+
+// readWispGCProtectedLabels reads the workspace's labels.protected setting
+// (issueops.SettingKeyLabelsProtected) for one wisp gc run. A read error is
+// returned, never read as "nothing protected": a run that cannot tell which
+// wisps are protected deletes nothing.
+func readWispGCProtectedLabels(ctx context.Context, r interface {
+	GetConfig(ctx context.Context, key string) (string, error)
+}) (workapi.ProtectedLabels, error) {
+	value, err := r.GetConfig(ctx, issueops.SettingKeyLabelsProtected)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s for the protected-label hold-back: %w", issueops.SettingKeyLabelsProtected, err)
+	}
+	return workapi.ProtectedLabelsFromSetting(value), nil
+}
+
+// reportWispProtectedLabelSkips prints how many wisps a gc run held back for a
+// protected label: on stdout in text mode, on stderr under --json (so it never
+// corrupts the JSON document, whose protected_label_skipped member carries the
+// same count on both routes). It prints nothing for 0.
+func reportWispProtectedLabelSkips(n int) {
+	if n == 0 {
+		return
+	}
+	line := fmt.Sprintf("Skipping %d wisp(s) carrying a protected label (%s)", n, issueops.SettingKeyLabelsProtected)
+	if jsonOutput {
+		fmt.Fprintln(os.Stderr, line)
+		return
+	}
+	fmt.Println(line)
+}
+
+// wispClosedSkips counts what closed mode held back, by reason.
+type wispClosedSkips struct {
+	pinned         int
+	infra          int
+	protectedLabel int
+}
+
+// filterClosedWispCandidates is closed mode's one hold-back, shared by the
+// direct (runWispPurgeClosed) and proxied-server
+// (runWispPurgeClosedProxiedServer) routes: it drops pinned rows, rows of a
+// configured infra type and rows carrying a label labels.protected names, in
+// that order, so a pinned row that is also labeled counts as pinned.
+func filterClosedWispCandidates(ctx context.Context, issues []*types.Issue, isInfra func(context.Context, types.IssueType) bool, protected workapi.ProtectedLabels) ([]*types.Issue, wispClosedSkips) {
+	var skips wispClosedSkips
+	kept := make([]*types.Issue, 0, len(issues))
+	for _, issue := range issues {
+		switch {
+		case issue.Pinned:
+			skips.pinned++
+		case isInfra(ctx, issue.IssueType):
+			skips.infra++
+		case protected.Holds(issue):
+			skips.protectedLabel++
+		default:
+			kept = append(kept, issue)
+		}
+	}
+	return kept, skips
+}
+
+// report prints the hold-back lines: pinned and infra in text mode only, as
+// before; the protected-label line by reportWispProtectedLabelSkips.
+func (s wispClosedSkips) report() {
+	if s.pinned > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", s.pinned)
+	}
+	if s.infra > 0 && !jsonOutput {
+		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", s.infra)
+	}
+	reportWispProtectedLabelSkips(s.protectedLabel)
+}
+
+// withProtectedLabelSkipped adds protected_label_skipped to a closed-mode
+// JSON answer when n > 0, so an unset setting leaves the shape unchanged.
+func withProtectedLabelSkipped(answer map[string]interface{}, n int) map[string]interface{} {
+	if n > 0 {
+		answer["protected_label_skipped"] = n
+	}
+	return answer
 }
 
 // protectedWispStatuses returns the statuses whose category means a wisp is
@@ -766,6 +857,10 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 		excludeTypes = append(excludeTypes, types.IssueType(t))
 	}
 
+	// Both routes and both modes honor labels.protected, read from the
+	// workspace database only.
+	warnIgnoredYAMLProtectedLabels()
+
 	if usesProxiedServer() {
 		return runWispGCProxiedServer(rootCtx, dryRun, ageThreshold, cleanAll, closedMode, force, excludeTypes)
 	}
@@ -778,20 +873,26 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 		return runWispPurgeClosed(ctx, dryRun, force, excludeTypes)
 	}
 
-	abandoned, err := findAbandonedWisps(ctx, store, cleanAll, ageThreshold, excludeTypes)
+	protected, err := readWispGCProtectedLabels(ctx, store)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	abandoned, labelHeld, err := findAbandonedWisps(ctx, store, cleanAll, ageThreshold, excludeTypes, protected)
 	if err != nil && abandoned == nil {
 		return HandleError("%v", err)
 	}
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: cascade expansion incomplete: %v\n", err)
 	}
+	reportWispProtectedLabelSkips(labelHeld)
 
 	if len(abandoned) == 0 {
 		if jsonOutput {
 			return outputJSON(WispGCResult{
-				CleanedIDs:   []string{},
-				CleanedCount: 0,
-				DryRun:       dryRun,
+				CleanedIDs:            []string{},
+				CleanedCount:          0,
+				DryRun:                dryRun,
+				ProtectedLabelSkipped: labelHeld,
 			})
 		}
 		fmt.Println("No abandoned wisps found")
@@ -805,10 +906,11 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 				ids[i] = o.ID
 			}
 			return outputJSON(WispGCResult{
-				CleanedIDs:   ids,
-				Candidates:   len(abandoned),
-				CleanedCount: 0,
-				DryRun:       true,
+				CleanedIDs:            ids,
+				Candidates:            len(abandoned),
+				CleanedCount:          0,
+				DryRun:                true,
+				ProtectedLabelSkipped: labelHeld,
 			})
 		}
 		fmt.Printf("Dry run: would clean %d abandoned wisp(s):\n\n", len(abandoned))
@@ -832,7 +934,10 @@ func runWispGC(cmd *cobra.Command, args []string) error {
 	// cascade bypasses it) and fresh steps the --age check just spared.
 	// Without cascade the list is deleted exactly as filtered and live
 	// dependents are orphaned (edges dropped, is_blocked recomputed).
-	if err := deleteBatch(nil, ids, true, false, false, jsonOutput, false, nil, "wisp gc"); err != nil {
+	//
+	// The --json result is deleteBatch's, plus protected_label_skipped when the
+	// selection held wisps back, as on the proxied route.
+	if err := deleteBatchReporting(ids, true, false, false, jsonOutput, nil, withProtectedLabelSkipped(map[string]interface{}{}, labelHeld)); err != nil {
 		return HandleError("%v", err)
 	}
 	return nil
@@ -862,7 +967,14 @@ func wispIsAbandoned(now, updatedAt time.Time, ageThreshold time.Duration) bool 
 // t.Parallel().
 var wispGCNow = time.Now
 
-func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThreshold time.Duration, excludeTypes []types.IssueType) ([]*types.Issue, error) {
+// findAbandonedWisps selects the wisps an age-based gc may delete: the
+// unprotected ones idle past ageThreshold, plus their unprotected dependents
+// idle past it. It also returns how many distinct rows it held back because
+// they carry a label the workspace protects (labels.protected), on the scan or
+// on the cascade. protected is the caller's read of that setting; the zero
+// value holds nothing back. The scan's search hydrates labels, and so does the
+// cascade's GetIssuesByIDs, which is what lets Holds see them.
+func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThreshold time.Duration, excludeTypes []types.IssueType, protected workapi.ProtectedLabels) ([]*types.Issue, int, error) {
 	ephemeralFlag := true
 	filter := types.IssueFilter{
 		Ephemeral:    &ephemeralFlag,
@@ -871,12 +983,12 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 	}
 	issues, err := r.SearchIssues(ctx, "", filter)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	blocked, err := r.GetBlockedIssues(ctx, types.WorkFilter{})
 	if err != nil {
-		return nil, fmt.Errorf("determining blocked wisps for age GC: %w", err)
+		return nil, 0, fmt.Errorf("determining blocked wisps for age GC: %w", err)
 	}
 	blockedSet := make(map[string]bool, len(blocked))
 	for _, b := range blocked {
@@ -885,9 +997,12 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 
 	protectedStatuses, err := protectedWispStatuses(ctx, r)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
+	// heldByLabel is the set of rows held back for a protected label, so a row
+	// seen on both the scan and the cascade is counted once.
+	heldByLabel := map[string]bool{}
 	now := wispGCNow()
 	var abandoned []*types.Issue
 	for _, issue := range issues {
@@ -900,13 +1015,18 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 		if isProtectedWisp(issue, blockedSet, protectedStatuses) {
 			continue
 		}
+		// Before the age check: no --age, --all or --force releases it.
+		if protected.Holds(issue) {
+			heldByLabel[issue.ID] = true
+			continue
+		}
 		if wispIsAbandoned(now, issue.UpdatedAt, ageThreshold) {
 			abandoned = append(abandoned, issue)
 		}
 	}
 
 	if len(abandoned) == 0 {
-		return abandoned, nil
+		return abandoned, len(heldByLabel), nil
 	}
 
 	parentIDs := make([]string, len(abandoned))
@@ -923,6 +1043,13 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 		// and the importIssueLookup TODO in import_shared.go for why this is
 		// not yet routed through the role.
 		childIssues, fetchErr := r.GetIssuesByIDs(ctx, childIDSlice)
+		if fetchErr != nil && cascadeErr == nil {
+			// The children stay out of the batch: a row whose labels could
+			// not be read looks unlabelled, and an unlabelled row is deleted.
+			// The run says so through the same cascade-incomplete warning
+			// the dependents scan uses.
+			cascadeErr = fetchErr
+		}
 		if fetchErr == nil {
 			abandonedSet := make(map[string]bool, len(abandoned))
 			for _, issue := range abandoned {
@@ -941,6 +1068,12 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 				if isProtectedWisp(child, blockedSet, protectedStatuses) {
 					continue
 				}
+				// A protected dependent is never pulled in; it is detached
+				// when its parent is deleted, as a pinned one is.
+				if protected.Holds(child) {
+					heldByLabel[child.ID] = true
+					continue
+				}
 				// Children are held to the same --age contract as parents. One
 				// spared here is detached when its parent is deleted, so a
 				// closed one is left for --all, --closed or bd purge.
@@ -951,7 +1084,7 @@ func findAbandonedWisps(ctx context.Context, r molReader, cleanAll bool, ageThre
 			}
 		}
 	}
-	return abandoned, cascadeErr
+	return abandoned, len(heldByLabel), cascadeErr
 }
 
 func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTypes []types.IssueType) error {
@@ -964,38 +1097,22 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 		Limit:        wispPurgeScanLimit,
 	}
 
+	protected, err := readWispGCProtectedLabels(ctx, store)
+	if err != nil {
+		return HandleError("%v", err)
+	}
 	closedIssues, err := store.SearchIssues(ctx, "", filter)
 	if err != nil {
 		return HandleError("listing closed wisps: %v", err)
 	}
 	scanCapped := len(closedIssues) >= wispPurgeScanLimit
 
-	// Filter out pinned and infra issues (protected from cleanup)
-	pinnedCount := 0
-	infraCount := 0
-	filtered := make([]*types.Issue, 0, len(closedIssues))
-	for _, issue := range closedIssues {
-		if issue.Pinned {
-			pinnedCount++
-			continue
-		}
-		if store.IsInfraTypeCtx(ctx, issue.IssueType) {
-			infraCount++
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	closedIssues = filtered
-
-	if pinnedCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d pinned issue(s) (protected from cleanup)\n", pinnedCount)
-	}
-	if infraCount > 0 && !jsonOutput {
-		fmt.Printf("Skipping %d configured infra issue(s) protected from GC\n", infraCount)
-	}
+	// Hold back pinned, infra and protected-label rows (protected from cleanup).
+	closedIssues, skips := filterClosedWispCandidates(ctx, closedIssues, store.IsInfraTypeCtx, protected)
+	skips.report()
 
 	if len(closedIssues) == 0 {
-		return renderNoClosedWisps(force && !dryRun && scanCapped)
+		return renderNoClosedWisps(force && !dryRun && scanCapped, skips.protectedLabel)
 	}
 
 	ids := make([]string, len(closedIssues))
@@ -1005,10 +1122,10 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 
 	if !force && !dryRun {
 		if jsonOutput {
-			return outputJSON(map[string]interface{}{
+			return outputJSON(withProtectedLabelSkipped(map[string]interface{}{
 				"candidates": len(ids),
 				"dry_run":    true,
-			})
+			}, skips.protectedLabel))
 		}
 		fmt.Printf("Found %d closed wisp(s) to delete\n", len(ids))
 		fmt.Printf("\nUse --force to proceed, or --dry-run for detailed preview.\n")
@@ -1033,7 +1150,9 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	// orphaned (edges dropped, is_blocked recomputed) — the same semantics as
 	// a plain `bd delete`.
 	if dryRun {
-		if err := deleteBatch(nil, ids, force, dryRun, false, jsonOutput, false, nil, "wisp gc --closed"); err != nil {
+		// The preview is deleteBatch's, plus protected_label_skipped under
+		// --json when rows were held back, as every other closed-mode answer.
+		if err := deleteBatchReporting(ids, force, dryRun, false, jsonOutput, nil, withProtectedLabelSkipped(map[string]interface{}{}, skips.protectedLabel)); err != nil {
 			return HandleError("%v", err)
 		}
 		return nil
@@ -1043,7 +1162,7 @@ func runWispPurgeClosed(ctx context.Context, dryRun bool, force bool, excludeTyp
 	if err != nil {
 		return HandleError("%v", err)
 	}
-	if err := renderWispPurgeOutcome(outcome, scanCapped, true); err != nil {
+	if err := renderWispPurgeOutcome(outcome, scanCapped, true, skips.protectedLabel); err != nil {
 		return err
 	}
 	if !jsonOutput {
@@ -1065,12 +1184,12 @@ var wispPurgeCappedHint = fmt.Sprintf("candidate scan reached the %d-wisp limit;
 // renderNoClosedWisps prints the empty-selection answer. capped is set only
 // for a forced run whose full scan held nothing deletable (every row pinned or
 // infra), which is not the same as nothing being left.
-func renderNoClosedWisps(capped bool) error {
+func renderNoClosedWisps(capped bool, labelHeld int) error {
 	if jsonOutput {
-		answer := map[string]interface{}{
+		answer := withProtectedLabelSkipped(map[string]interface{}{
 			"deleted_count": 0,
 			"message":       "No closed wisps to delete",
-		}
+		}, labelHeld)
 		if capped {
 			answer["candidates_capped"] = true
 			answer["hint"] = wispPurgeCappedHint
@@ -1237,9 +1356,9 @@ func purgeClosedWispsDirect(ctx context.Context, ids []string) (wispPurgeOutcome
 // already-reported exit: under --json all of it is one stdout object
 // (remaining_count, error and hint beside the success keys), so a caller that
 // reads one JSON value still gets the progress.
-func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool) error {
+func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs bool, labelHeld int) error {
 	if jsonOutput {
-		answer := map[string]interface{}{
+		answer := withProtectedLabelSkipped(map[string]interface{}{
 			"deleted":              out.confirmed,
 			"deleted_count":        out.deleted,
 			"dependencies_removed": out.dependencies,
@@ -1248,7 +1367,7 @@ func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs boo
 			"references_updated":   out.referencesUpdated,
 			"orphaned_issues":      out.orphaned,
 			"candidates_capped":    scanCapped,
-		}
+		}, labelHeld)
 		if withDeletedIDs {
 			answer["deleted_ids"] = out.deletedIDs
 		}

@@ -1587,6 +1587,22 @@ func RetainedTypesYAMLWarning() string {
 	return fmt.Sprintf("types.retained in config.yaml (%s) is ignored: it is read from the workspace database only; set it with `bd config set types.retained %s`", list, list)
 }
 
+// ProtectedLabelsYAMLWarning is the warning for a labels.protected key in
+// config.yaml (or BD_LABELS_PROTECTED), or "" when there is none. The setting
+// is read from the workspace database only, for the reason types.retained is,
+// so every command that honors it (`bd mol wisp gc`, `bd purge`, `bd prune`,
+// `bd gc`'s decay) prints this before it selects: the key here would otherwise
+// look like protection while protecting nothing. The warning is the one
+// GH#8062 (building on GH#6266) gives for its wisp.protected_labels key.
+func ProtectedLabelsYAMLWarning() string {
+	names := getConfigList("labels.protected")
+	if len(names) == 0 {
+		return ""
+	}
+	list := strings.Join(names, ",")
+	return fmt.Sprintf("labels.protected in config.yaml (%s) is ignored: it is read from the workspace database only; set it with `bd config set labels.protected %s`", list, list)
+}
+
 // NoDBObsoleteWarning is the warning for an effective no-db=true (any config
 // file Initialize merges, or BD_NO_DB), or "" when it is off. The JSONL-only
 // mode the key selected is gone and nothing reads it any more, so every
