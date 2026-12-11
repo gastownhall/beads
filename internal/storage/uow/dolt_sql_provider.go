@@ -92,6 +92,11 @@ type doltSQLProvider struct {
 	// provider instance only. See SetVersionedHistoryEnabled and
 	// DeferVersionedHistory.
 	versionedHistory issueops.VersionedHistorySwitch
+	// releaseTLS undoes registerExternalTLSConfig when the provider closes.
+	// closeMu serializes Close, so the pool is closed before the TLS config
+	// is released and each happens once, however many callers close.
+	closeMu    sync.Mutex
+	releaseTLS func()
 }
 
 // SetEventsJournalEnabled activates the durable events journal for every unit
@@ -353,6 +358,8 @@ func (p *doltSQLProvider) pool() (*sql.DB, error) {
 }
 
 func (p *doltSQLProvider) Close(ctx context.Context) error {
+	p.closeMu.Lock()
+	defer p.closeMu.Unlock()
 	// Stop rediscovery first, so no discovery worker outlives the provider.
 	if p.endpointResolver != nil {
 		p.endpointResolver.close()
@@ -361,10 +368,16 @@ func (p *doltSQLProvider) Close(ctx context.Context) error {
 	db := p.db
 	p.db = nil
 	p.dbMu.Unlock()
-	if db == nil {
-		return nil
+	var err error
+	if db != nil {
+		err = db.Close()
 	}
-	return db.Close()
+	if p.releaseTLS != nil {
+		release := p.releaseTLS
+		p.releaseTLS = nil
+		release()
+	}
+	return err
 }
 
 func (p *doltSQLProvider) BeginTx(ctx context.Context) (Tx, error) {
