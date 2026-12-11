@@ -957,6 +957,7 @@ go_test(
         "hooks_symlinked_dir_test.go",
         "hooks_symlinked_hooks_dir_repro_test.go",
         "hooks_timeout_process_test.go",
+        "hooks_worktree_install_test.go",
         "hooks_worktree_test.go",
         "http_holder_guard_test.go",
         "http_holder_guard_unit_test.go",
