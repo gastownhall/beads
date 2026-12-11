@@ -75,10 +75,12 @@ func TestLowerRequests(t *testing.T) {
 		flags   map[string][]string
 		want    string
 	}{
-		{"history is one page of the resource's revisions", edged, "history", []string{"bd-1"}, "", nil,
-			`{"primitive":"revisions","id":"bd-1"}`},
-		{"history with a page size, resumed", edged, "history", []string{"bd-1"}, "", map[string][]string{"limit": one("5"), "cursor": one("c1")},
-			`{"primitive":"revisions","id":"bd-1","limit":5,"after":"c1"}`},
+		// Core lists revisions oldest first, so bd reads the whole history
+		// in its one request and keeps the newest itself.
+		{"history is the resource's revisions, the largest page", edged, "history", []string{"bd-1"}, "", nil,
+			`{"primitive":"revisions","id":"bd-1","limit":100000}`},
+		{"history --limit keeps the newest", edged, "history", []string{"bd-1"}, "", map[string][]string{"limit": one("5")},
+			`{"primitive":"revisions","id":"bd-1","limit":100000,"keep":5}`},
 		// edged states no enumerate, so it is a service from before
 		// gastownhall/bdp#819, whose list resumes by its own cursor.
 		{"a list resumed sends its cursor and a page size, and nothing of the query", edged, "list", nil, "", map[string][]string{"cursor": one("c1")},
@@ -87,8 +89,6 @@ func TestLowerRequests(t *testing.T) {
 			`{"primitive":"list","limit":7,"after":"c1","oldList":true}`},
 		{"a list resumed with the cursor bd printed is one pull of the channel it holds", kebab, "list", nil, "", map[string][]string{"cursor": one(EncodeResume("sys/channels/c9", "p2"))},
 			`{"primitive":"pull","limit":50,"after":"p2","channel":"sys/channels/c9"}`},
-		{"a history resumed with the cursor bd printed is one pull, printed as revisions", kebab, "history", []string{"bd-1"}, "", map[string][]string{"cursor": one(EncodeResume("sys/channels/c9", "p2")), "limit": one("5")},
-			`{"primitive":"pull","id":"bd-1","limit":5,"after":"p2","history":true,"channel":"sys/channels/c9"}`},
 		{"history --limit 0 is every revision: the largest page, never a limit of 0", kebab, "history", []string{"bd-1"}, "", map[string][]string{"limit": one("0")},
 			`{"primitive":"revisions","id":"bd-1","limit":100000}`},
 		{"list --limit 0 is every row: the largest page, never a limit of 0", capped, "list", nil, "", map[string][]string{"limit": one("0"), "type": one("bug")},
@@ -276,21 +276,15 @@ func TestPrefixEnd(t *testing.T) {
 	}
 }
 
-// TestLowerBareCursorOnEnumerate: since gastownhall/bdp#819 a list or a
-// history continues by a pull of the channel its first page named, so a
-// bare cursor (a service's own, from before then) is refused on a service
-// that enumerates, and still sent as after to one that lists.
+// TestLowerBareCursorOnEnumerate: since gastownhall/bdp#819 a list
+// continues by a pull of the channel its first page named, so a bare
+// cursor (a service's own, from before then) is refused on a service that
+// enumerates, and still sent as after to one that lists.
 func TestLowerBareCursorOnEnumerate(t *testing.T) {
 	one := func(v string) []string { return []string{v} }
-	for _, command := range []string{"list", "history"} {
-		var ids []string
-		if command == "history" {
-			ids = []string{"bd-1"}
-		}
-		_, err := lowered(t, kebab(t), command, ids, "", map[string][]string{"cursor": one("c1")})
-		if err == nil || !strings.Contains(err.Error(), "not a cursor bd printed") {
-			t.Errorf("bd %s --cursor c1 on a service that enumerates: got %v, want a refusal", command, err)
-		}
+	_, err := lowered(t, kebab(t), "list", nil, "", map[string][]string{"cursor": one("c1")})
+	if err == nil || !strings.Contains(err.Error(), "not a cursor bd printed") {
+		t.Errorf("bd list --cursor c1 on a service that enumerates: got %v, want a refusal", err)
 	}
 	old := NewProfile("old", caps(t, `{"list":{"conditions":["compare","missing","is-type"]},"revisions":{}}`), false, nil)
 	got, err := lowered(t, old, "list", nil, "", map[string][]string{"cursor": one("c1")})

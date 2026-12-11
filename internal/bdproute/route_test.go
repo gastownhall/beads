@@ -246,7 +246,7 @@ func TestRuleTotals(t *testing.T) {
 		"create":  {Primitive: 24, Generic: 4, Issue: 9, ClientOnly: 7, NotPortable: 2},
 		"update":  {Primitive: 19, Generic: 5, Issue: 11, ClientOnly: 5},
 		"delete":  {Primitive: 3, Issue: 1, ClientOnly: 2},
-		"history": {Primitive: 2, ClientOnly: 1, NotPortable: 1},
+		"history": {Primitive: 1, ClientOnly: 1, NotPortable: 1},
 		// query's own flags are arguments of the operation it calls; its
 		// --cursor is a pull.
 		"query":  {Primitive: 1, Generic: 4, ClientOnly: 3, NotPortable: 1},

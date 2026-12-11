@@ -74,8 +74,8 @@ func TestBDPListSendsTheParameters(t *testing.T) {
 		_, _ = io.WriteString(w, page)
 	})
 	res, err := c.List(context.Background(), ListParams{
-		Where:  json.RawMessage(`[{"kind":"has","field":["title"]}]`),
-		Select: json.RawMessage(`{"include":["/body/title"]}`),
+		Where:   json.RawMessage(`[{"kind":"has","field":["title"]}]`),
+		Select:  json.RawMessage(`{"include":["/body/title"]}`),
 		Limit:   5,
 		After:   "c1",
 		OldList: true,

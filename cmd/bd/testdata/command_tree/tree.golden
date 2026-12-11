@@ -3989,7 +3989,6 @@ bd history
     |   bd history bd-123           # Show all history for issue bd-123
     |   bd history bd-123 --limit 5 # Show last 5 changes
     |   bd history bd-123 --events  # Show database audit events
-  flag --cursor type=string default="" usage="Continue an earlier history on a BDP service after this cursor, the one its last page printed"
   flag --events type=bool default="false" usage="Show database audit events instead of commit snapshots"
   flag --limit type=int default="0" usage="Limit number of history entries (0 = all)"
   flag --output-mode type=string default="" usage="How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"

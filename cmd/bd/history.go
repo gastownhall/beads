@@ -45,7 +45,7 @@ Examples:
 		if handled, err := runRouted(cmd, "history", args); handled {
 			return err
 		}
-		if err := routedOnlyFlags(cmd, "cursor", "output-mode"); err != nil {
+		if err := routedOnlyFlags(cmd, "output-mode"); err != nil {
 			return err
 		}
 

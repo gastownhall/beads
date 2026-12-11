@@ -76,10 +76,8 @@ func TestRoutedSendIsOneRequest(t *testing.T) {
 			seen{method: "GET", path: "/-/list", query: `limit=5&where=[{"field":["body","closedAt"],"kind":"missing"}]`}},
 		{"list resumed on a service from before enumerate", bdproute.Request{Primitive: "list", Limit: 5, After: "c1", OldList: true},
 			seen{method: "GET", path: "/-/list", query: `after=c1&limit=5`}},
-		{"history resumed", bdproute.Request{Primitive: "pull", Channel: "sys/channels/c2", After: "p2", Limit: 3, History: true},
-			seen{method: "GET", path: "/sys/channels/c2/-/pull", query: `after=p2&limit=3`}},
-		{"revisions", bdproute.Request{Primitive: "revisions", ID: "bd-1", Limit: 3, After: "c2"},
-			seen{method: "GET", path: "/bd-1/-/revisions", query: `after=c2&limit=3`}},
+		{"revisions", bdproute.Request{Primitive: "revisions", ID: "bd-1", Limit: 3, Keep: 2},
+			seen{method: "GET", path: "/bd-1/-/revisions", query: `limit=3`}},
 		// bd query is one call: the expression, the order and the size
 		// travel in it, the order spelled as the operation spells it.
 		{"query", bdproute.Request{Primitive: "call", Operation: "query", Limit: 5,
@@ -264,6 +262,8 @@ func TestRoutedParseQuery(t *testing.T) {
 
 // bd history's rows are one resource's revisions, so in text they lead
 // with what differs between them: the revision and when it was committed.
+// Core lists them oldest first; bd history prints them newest first, as
+// native bd does.
 func TestRoutedHistoryTextLeadsWithTheRevision(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -288,7 +288,7 @@ func TestRoutedHistoryTextLeadsWithTheRevision(t *testing.T) {
 	if len(lines) < 3 || !strings.HasPrefix(lines[0], "REV") || !strings.Contains(lines[0], "COMMITTED") {
 		t.Fatalf("want a header that leads with REV and has COMMITTED, got:\n%s", out)
 	}
-	for i, want := range []string{"r1", "r2"} {
+	for i, want := range []string{"r2", "r1"} {
 		if !strings.HasPrefix(lines[i+1], want) || !strings.Contains(lines[i+1], "2026-12-10T1") {
 			t.Errorf("row %d: want it to lead with %s and carry its commit time, got %q", i+1, want, lines[i+1])
 		}

@@ -231,10 +231,10 @@ func TestBDPResumable(t *testing.T) {
 	}{
 		{"a first answer with more holds the channel and the cursor",
 			`{"items":[{"a":1}],"channel":{"id":"sys/channels/c9"},"cursor":"p1"}`, "",
-			`{"items":[{"a":1}],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "p1") + `","channel":{"id":"sys/channels/c9"}}`},
+			`{"items":[{"a":1}],"channel":{"id":"sys/channels/c9"},"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "p1") + `"}`},
 		{"a first answer to a limit of 0 starts the channel from its first value",
 			`{"items":[],"channel":{"id":"sys/channels/c9"}}`, "",
-			`{"items":[],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "") + `","channel":{"id":"sys/channels/c9"}}`},
+			`{"items":[],"channel":{"id":"sys/channels/c9"},"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "") + `"}`},
 		{"a pulled page that continues names the channel it was pulled from",
 			`{"items":[{"a":2}],"cursor":"p2"}`, "sys/channels/c9",
 			`{"items":[{"a":2}],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "p2") + `"}`},
@@ -253,5 +253,37 @@ func TestBDPResumable(t *testing.T) {
 	}
 	if _, err := bdpResumable(json.RawMessage(`{"items":[],"channel":"c9"}`), ""); err == nil {
 		t.Error("a channel that is not a reference was accepted")
+	}
+}
+
+// TestBDPNewestFirst: Core lists revisions oldest first, and bd history
+// prints them newest first, keeping the newest when --limit is given. An
+// answer that says more remain does not hold the newest, so it is an
+// error, not a page of the oldest.
+func TestBDPNewestFirst(t *testing.T) {
+	const page = `{"items":[{"r":1},{"r":2},{"r":3}],"head":true}`
+	for _, tc := range []struct {
+		keep int
+		want string
+	}{
+		{0, `{"items":[{"r":3},{"r":2},{"r":1}],"head":true}`},
+		{2, `{"items":[{"r":3},{"r":2}],"head":true}`},
+		{5, `{"items":[{"r":3},{"r":2},{"r":1}],"head":true}`},
+	} {
+		got, err := bdpNewestFirst(json.RawMessage(page), tc.keep)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("keep %d: got %s, %v; want %s", tc.keep, got, err, tc.want)
+		}
+	}
+	if got, err := bdpNewestFirst(json.RawMessage(`{"items":[]}`), 0); err != nil || string(got) != `{"items":[]}` {
+		t.Errorf("no revisions: got %s, %v", got, err)
+	}
+	for _, more := range []string{
+		`{"items":[{"r":1}],"channel":{"id":"sys/channels/c9"},"cursor":"p1"}`,
+		`{"items":[{"r":1}],"cursor":"c2"}`,
+	} {
+		if _, err := bdpNewestFirst(json.RawMessage(more), 0); err == nil || !strings.Contains(err.Error(), "longer than") {
+			t.Errorf("%s: got %v, want the history-too-long error", more, err)
+		}
 	}
 }

@@ -279,18 +279,14 @@ func TestBDPListAgainstAService(t *testing.T) {
 
 	t.Run("more remain: one cursor continues with a pull of the channel", func(t *testing.T) {
 		srv, seen := serve(true)
+		// The page is the service's, with bd's cursor, which holds the
+		// channel and the position, in place of the service's own.
+		cursor := bdproute.EncodeResume("sys/channels/c9", "p1")
 		out, code := run(t, srv.URL, "--limit", "1")
-		if code != 0 {
-			t.Fatalf("exit %d, out %s", code, out)
+		if want := strings.Replace(morePage, `"cursor":"p1"`, `"cursor":"`+cursor+`"`, 1); code != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("exit %d, out %s, want %s", code, out, want)
 		}
-		var first struct {
-			Cursor  string          `json:"cursor"`
-			Channel json.RawMessage `json:"channel"`
-		}
-		if err := json.Unmarshal([]byte(out), &first); err != nil || !bdproute.IsResume(first.Cursor) || string(first.Channel) != `{"id":"sys/channels/c9"}` {
-			t.Fatalf("first page %s: want bd's cursor and the channel", out)
-		}
-		out, code = run(t, srv.URL, "--cursor", first.Cursor)
+		out, code = run(t, srv.URL, "--cursor", cursor)
 		if code != 0 || strings.TrimSpace(out) != pulledPage {
 			t.Errorf("exit %d, out %s, want %s", code, out, pulledPage)
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -184,7 +185,6 @@ func init() {
 		cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
 	}
 	listCmd.Flags().String("cursor", "", "Continue an earlier list on a BDP service after this cursor, the one its last page printed. The filter, order and selector are not given again")
-	historyCmd.Flags().String("cursor", "", "Continue an earlier history on a BDP service after this cursor, the one its last page printed")
 }
 
 // routedOnlyFlags refuses the named flags outside a workspace connected to
@@ -500,16 +500,16 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
-		res, err := conn.Revisions(ctx, ref.ID, wire.RevisionsParams{Limit: req.Limit, After: req.After})
+		res, err := conn.Revisions(ctx, ref.ID, wire.RevisionsParams{Limit: req.Limit})
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
 		if res.Page == nil {
 			return bdpReportProblem(os.Stdout, mode, "revisions", serverURL, res.Status, res.Problem)
 		}
-		page, err := bdpResumable(res.Page, "")
+		page, err := bdpNewestFirst(res.Page, req.Keep)
 		if err != nil {
-			return bdpLocalError("revisions at %s: %v", serverURL, err)
+			return bdpLocalError("revisions of %s at %s: %v", req.ID, serverURL, err)
 		}
 		if err := bdpPrintHistory(mode, page); err != nil {
 			return bdpLocalError("printing the answer: %v", err)
@@ -529,9 +529,6 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		}
 
 	case "pull":
-		if req.History {
-			return routedSendHistoryResume(ctx, conn, mode, serverURL, req)
-		}
 		return routedSendQueryResume(ctx, conn, mode, serverURL, req)
 
 	case "export":
@@ -577,25 +574,36 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 	return bdpLocalError("no way to send %q", strings.TrimSpace(req.Primitive))
 }
 
-// routedSendHistoryResume sends the one pull that continues a bd history
-// and prints its page as revisions, with the cursor that continues it.
-func routedSendHistoryResume(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
-	res, err := conn.PullPage(ctx, req.Channel, req.After, req.Limit)
-	if err != nil {
-		return bdpLocalError("%v", err)
+// bdpNewestFirst is a page of one resource's revisions, which Core lists
+// oldest first, as bd history prints it: newest first, and only the
+// newest keep of them when keep is more than 0. The newest are the last
+// ones the service lists, so when its answer says more remain (a channel,
+// or a cursor) they are not in hand, and one request cannot show them:
+// that is an error, not a page of the oldest.
+func bdpNewestFirst(page json.RawMessage, keep int) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(page, &members); err != nil || members == nil {
+		return nil, fmt.Errorf("the answer is not a page")
 	}
-	if res.Page == nil {
-		if res.Status == 410 {
-			fmt.Fprintln(os.Stderr, "Hint: the service has let go of the rest of that history. Run bd history again.")
-		}
-		return bdpReportProblem(os.Stdout, mode, "pull", serverURL, res.Status, res.Problem)
+	var items []json.RawMessage
+	if err := json.Unmarshal(members["items"], &items); err != nil {
+		return nil, fmt.Errorf("the answer's items are not a list")
 	}
-	page, err := bdpResumable(res.Page, req.Channel)
-	if err != nil {
-		return bdpLocalError("pull at %s: %v", serverURL, err)
+	var cursor string
+	_ = json.Unmarshal(members["cursor"], &cursor)
+	channel := bytes.TrimSpace(members["channel"])
+	if cursor != "" || (len(channel) > 0 && string(channel) != "null") {
+		return nil, fmt.Errorf("the history is longer than the %d revisions the service gives in one answer, and it lists the newest last, so one request cannot show them; a service with the standard library's showHistory answers newest first", len(items))
 	}
-	if err := bdpPrintHistory(mode, page); err != nil {
-		return bdpLocalError("printing the answer: %v", err)
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
 	}
-	return nil
+	if keep > 0 && len(items) > keep {
+		items = items[:keep]
+	}
+	if items == nil {
+		items = []json.RawMessage{}
+	}
+	list, _ := json.Marshal(items)
+	return bdpSetMembers(page, map[string]json.RawMessage{"items": list})
 }

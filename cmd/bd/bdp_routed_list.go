@@ -71,29 +71,60 @@ func bdpResumable(page json.RawMessage, pulled string) (json.RawMessage, error) 
 	if channel == "" || (cursor == "" && !named) {
 		return page, nil
 	}
-	members["cursor"], _ = json.Marshal(bdproute.EncodeResume(channel, cursor))
-	keys := make([]string, 0, len(members))
-	for k := range members {
-		if k != "items" && k != "cursor" {
+	token, _ := json.Marshal(bdproute.EncodeResume(channel, cursor))
+	return bdpSetMembers(page, map[string]json.RawMessage{"cursor": token})
+}
+
+// bdpSetMembers is the JSON object obj with the members in set given
+// those values, and every other member as obj has it, in obj's order. A
+// member of set that obj lacks is added at the end; one whose value is nil
+// is left out. So what bd changes in a service's answer is only what it
+// names: every printing mode keeps the rest as the service sent it.
+func bdpSetMembers(obj json.RawMessage, set map[string]json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(obj))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("the answer is not a JSON object")
+	}
+	var out bytes.Buffer
+	out.WriteByte('{')
+	write := func(key string, raw json.RawMessage) {
+		if out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		name, _ := json.Marshal(key)
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(bytes.TrimSpace(raw))
+	}
+	done := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := tok.(string)
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, err
+		}
+		done[key] = true
+		if v, ok := set[key]; ok {
+			if v != nil {
+				write(key, v)
+			}
+			continue
+		}
+		write(key, raw)
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		if !done[k] && set[k] != nil {
 			keys = append(keys, k)
 		}
 	}
 	sort.Strings(keys)
-	keys = append([]string{"items", "cursor"}, keys...)
-	var out bytes.Buffer
-	out.WriteByte('{')
-	for i, k := range keys {
-		raw, ok := members[k]
-		if !ok {
-			continue
-		}
-		if i > 0 && out.Len() > 1 {
-			out.WriteByte(',')
-		}
-		name, _ := json.Marshal(k)
-		out.Write(name)
-		out.WriteByte(':')
-		out.Write(bytes.TrimSpace(raw))
+	for _, k := range keys {
+		write(k, set[k])
 	}
 	out.WriteByte('}')
 	return out.Bytes(), nil

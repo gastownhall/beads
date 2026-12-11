@@ -70,10 +70,8 @@ func init() {
 		"as-of")
 
 	// history
-	add("history", Rule{Class: Primitive, Step: readOne, Why: "the page size of the one revisions read"},
+	add("history", Rule{Class: Primitive, Step: readOne, Why: "how many of the newest revisions to print: bd reads the whole history in its one revisions read and keeps the newest"},
 		"limit")
-	add("history", Rule{Class: Primitive, Step: readOne, Why: "the next page of an earlier history: the cursor alone"},
-		"cursor")
 	add("history", Rule{Class: NotPortable, Why: "the database's own audit events; a BDP service's history is the resource's revisions"},
 		"events")
 

@@ -217,12 +217,11 @@
 
 ### `bd history`: one `revisions`
 
-4 flags: 2 primitive, 1 client only, 1 not portable.
+3 flags: 1 primitive, 1 client only, 1 not portable.
 
 | Flag | Kind | Needs | What it is |
 |---|---|---|---|
-| `--cursor` | primitive |  | the next page of an earlier history: the cursor alone |
-| `--limit` | primitive |  | the page size of the one revisions read |
+| `--limit` | primitive |  | how many of the newest revisions to print: bd reads the whole history in its one revisions read and keeps the newest |
 | `--output-mode` | client only |  | how the answer is printed: text, markdown, json or raw |
 | `--events` | not portable |  | the database's own audit events; a BDP service's history is the resource's revisions |
 
