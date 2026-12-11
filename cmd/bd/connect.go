@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	bdhttp "github.com/steveyegge/beads/backend/http"
@@ -259,6 +260,16 @@ Examples:
 			priorTarget, loadErr := httpclient.LoadTarget(beadsDir)
 			if loadErr != nil && !errors.Is(loadErr, httpclient.ErrNotConnected) {
 				return HandleError("reading existing %s: %v", httpclient.TargetFileName, loadErr)
+			}
+			// A BDP service offers no project to pin, so the workspace is
+			// pinned to the service's URL instead (gastownhall/bdp#689,
+			// ruled A): pointing it at a different one is refused, loudly,
+			// unless --force says the move is meant.
+			if loadErr == nil && priorTarget.ExpectProjectID == "" && priorTarget.Protocol == string(wire.ProtocolBDP) &&
+				priorTarget.BaseURL != nil && !sameServiceURL(priorTarget.BaseURL, parsed) {
+				return HandleError(
+					"this workspace is already connected to the BDP service at %s; pass --force to connect it to %s instead",
+					priorTarget.BaseURL.Redacted(), redactedURL)
 			}
 			if loadErr == nil && priorTarget.ExpectProjectID != "" {
 				switch {
@@ -672,4 +683,13 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 		fmt.Printf("  ca_file:        %s\n", target.CAFile)
 	}
 	return nil
+}
+
+// sameServiceURL reports whether a and b name the same service: the same
+// scheme, host and port, and path, ignoring case where URLs do, a trailing
+// slash, and any user info. It is the pin a BDP-only workspace holds
+// (gastownhall/bdp#689).
+func sameServiceURL(a, b *url.URL) bool {
+	path := func(u *url.URL) string { return strings.TrimRight(u.EscapedPath(), "/") }
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host) && path(a) == path(b)
 }

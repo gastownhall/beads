@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,36 @@ func TestConnectUnconfirmedPinMessage(t *testing.T) {
 	for _, want := range []string{"--expect-project-id", "Drop --expect-project-id and pass --force"} {
 		if !strings.Contains(flagged, want) {
 			t.Errorf("flag pin: %q\nlacks %q", flagged, want)
+		}
+	}
+}
+
+// A BDP-only workspace is pinned to its service's URL (gastownhall/bdp#689):
+// the same service is the same scheme, host and path, whatever the case of
+// the scheme and host, a trailing slash or user info; anything else is a
+// different service, and bd connect refuses to move to it without --force.
+func TestSameServiceURL(t *testing.T) {
+	parse := func(s string) *url.URL {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"http://127.0.0.1:8904", "http://127.0.0.1:8904/", true},
+		{"https://Beads.Example.com/v-bdp", "HTTPS://beads.example.com/v-bdp/", true},
+		{"https://u:p@beads.example.com/x", "https://beads.example.com/x", true},
+		{"http://127.0.0.1:8904", "http://127.0.0.1:8905", false},
+		{"http://127.0.0.1:8904", "https://127.0.0.1:8904", false},
+		{"https://beads.example.com/a", "https://beads.example.com/b", false},
+		{"https://beads.example.com/A", "https://beads.example.com/a", false},
+	} {
+		if got := sameServiceURL(parse(tc.a), parse(tc.b)); got != tc.same {
+			t.Errorf("sameServiceURL(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.same)
 		}
 	}
 }
