@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `toolchain go1.27.5`, so building from a checkout selects Go 1.27.5
   (fetched automatically unless `GOTOOLCHAIN=local`). Builds through
   `go install ...@version`, Nix and Homebrew use the installing Go: use Go
-  1.27.5 or newer there.
+  1.27.5 or newer there. (#8773)
 
 - **Release binaries are built with Go 1.27.4.** Go 1.27.0-1.27.3 (and
   releases before 1.26.11) can crash an HTTP/1 server that bounds request
