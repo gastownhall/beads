@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -199,34 +200,37 @@ func routedPrintQueryPage(mode string, req bdproute.Request, items []byte, curso
 var routedExportOutput string
 
 // routedSendExport sends the one export request and writes the lines the
-// service answered with. A part that continues an earlier one is added to
-// the end of the file, so the parts make one export.
+// service answered with, as they arrive (gastownhall/bdp#809): an export has
+// no upper size, so bd neither holds it in memory nor caps it. The cursor is
+// read from the headers first. A part that continues an earlier one is added
+// to the end of the file, so the parts make one export.
 func routedSendExport(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
 	params := wire.ExportParams{Revisions: req.Revisions, Limit: req.Limit, After: req.After}
 	if len(req.Where) > 0 {
 		params.Where, _ = json.Marshal(req.Where)
 	}
-	res, err := conn.Export(ctx, params)
+	res, err := conn.ExportStream(ctx, params)
 	if err != nil {
 		return bdpLocalError("%v", err)
 	}
 	if res.Problem != nil {
 		return bdpReportProblem(os.Stdout, mode, "export", serverURL, res.Status, res.Problem)
 	}
-	lines := res.Lines
+	defer func() { _ = res.Lines.Close() }()
+	var lines io.Reader = res.Lines
 	if exportFormat == recordFormatNative {
 		// The service's stream, converted to bd's own records on the way
 		// out (bdp_format.go). A stream cut short has nothing to fold the
-		// rest of its labels and comments into, so none of it is written.
+		// rest of its labels and comments into, so none of it is read.
 		if res.Cursor != "" {
 			return bdpLocalError("the service at %s cut the export short, and --format native converts only a whole one: export without --format, or with --format bdp, to get it in parts", serverURL)
 		}
-		native, notes, err := bdpToNative(bytes.NewReader(lines))
+		native, notes, err := bdpToNative(res.Lines)
 		if err != nil {
 			return bdpLocalError("the export from %s does not convert to bd's own records: %v", serverURL, err)
 		}
 		bdpPrintNotes(notes)
-		lines = native
+		lines = bytes.NewReader(native)
 	}
 	out := os.Stdout
 	if routedExportOutput != "" {
@@ -242,17 +246,38 @@ func routedSendExport(ctx context.Context, conn *httpclient.Conn, mode, serverUR
 		defer func() { _ = f.Close() }()
 		out = f
 	}
-	if len(lines) > 0 && lines[len(lines)-1] != '\n' {
-		lines = append(lines, '\n')
-	}
-	if _, err := out.Write(lines); err != nil {
+	w := &lastByteWriter{w: out}
+	if _, err := io.Copy(w, lines); err != nil {
 		return bdpLocalError("writing the export: %v", err)
+	}
+	if w.n > 0 && w.last != '\n' {
+		if _, err := out.Write([]byte{'\n'}); err != nil {
+			return bdpLocalError("writing the export: %v", err)
+		}
 	}
 	if res.Cursor != "" {
 		fmt.Fprintf(os.Stderr, "The export is not complete: the service cut it here. Continue with: bd export --cursor %s%s\n",
 			res.Cursor, map[bool]string{true: " --output " + routedExportOutput, false: ""}[routedExportOutput != ""])
 	}
 	return nil
+}
+
+// lastByteWriter passes writes through to w and remembers how many bytes
+// went and the last of them, so a stream that does not end in a newline
+// gets one.
+type lastByteWriter struct {
+	w    io.Writer
+	n    int64
+	last byte
+}
+
+func (l *lastByteWriter) Write(p []byte) (int, error) {
+	n, err := l.w.Write(p)
+	if n > 0 {
+		l.n += int64(n)
+		l.last = p[n-1]
+	}
+	return n, err
 }
 
 // routedExportFlags reads what only the routed bd export needs from the

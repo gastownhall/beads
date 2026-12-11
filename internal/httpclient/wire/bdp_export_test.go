@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -162,5 +163,54 @@ func TestBDPImportSendsTheStreamAndItsStrategy(t *testing.T) {
 	}
 	if got := rec.at(t, 1); got.rawQuery != "allowStale=true" {
 		t.Errorf("an import that admits stale records sent the query %q", got.rawQuery)
+	}
+}
+
+// An export read as a stream is not capped (gastownhall/bdp#809): a body
+// larger than the client's response cap comes through whole, and the
+// cursor is read from the headers before the body.
+func TestBDPExportStreamIsNotCapped(t *testing.T) {
+	line := `{"id":{"id":"a"},"body":{"title":"` + strings.Repeat("x", 100) + `"}}` + "\n"
+	big := `{"kind":"export-begin"}` + "\n" + strings.Repeat(line, 50)
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP, MaxResponseBytes: 256}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/jsonl")
+		w.Header().Set(BDPCursorHeader, "c2")
+		_, _ = io.WriteString(w, big)
+	})
+	res, err := c.ExportStream(context.Background(), ExportParams{Limit: 50})
+	if err != nil {
+		t.Fatalf("ExportStream: %v", err)
+	}
+	if res.Cursor != "c2" || res.Problem != nil || res.Lines == nil {
+		t.Fatalf("answer: cursor %q, problem %s, lines %v", res.Cursor, res.Problem, res.Lines)
+	}
+	got, err := io.ReadAll(res.Lines)
+	_ = res.Lines.Close()
+	if err != nil || string(got) != big {
+		t.Errorf("read %d bytes (err %v), want the whole %d-byte stream past a 256-byte cap", len(got), err, len(big))
+	}
+	if sent := rec.at(t, 0); sent.rawPath != "/-/export" || sent.rawQuery != "limit=50" {
+		t.Errorf("sent %s?%s", sent.rawPath, sent.rawQuery)
+	}
+	// The whole-body read keeps its cap: the same answer is refused there.
+	if _, err := c.Export(context.Background(), ExportParams{Limit: 50}); err == nil {
+		t.Error("Export read a body past the cap; want ResponseTooLargeError")
+	}
+}
+
+// A refusal read through the stream is still the service's Problem, and
+// no lines.
+func TestBDPExportStreamReturnsAProblem(t *testing.T) {
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"status":400,"code":"invalid-parameter"}`)
+	})
+	res, err := c.ExportStream(context.Background(), ExportParams{After: "stale"})
+	if err != nil {
+		t.Fatalf("ExportStream: %v", err)
+	}
+	if res.Status != http.StatusBadRequest || res.Lines != nil || string(res.Problem) != `{"status":400,"code":"invalid-parameter"}` {
+		t.Errorf("answer: status %d, lines %v, problem %s", res.Status, res.Lines, res.Problem)
 	}
 }
