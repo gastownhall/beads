@@ -2,7 +2,7 @@ module github.com/steveyegge/beads
 
 go 1.27.3
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	charm.land/glamour/v2 v2.0.1

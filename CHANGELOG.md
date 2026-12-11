@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Release binaries are built with Go 1.27.5.** Go 1.27.5 (and 1.26.12)
+  fixes six standard-library advisories: an `https://` proxy's HTTP/2
+  connection could be pooled under the target's authority, so later HTTPS
+  requests to that target went to the proxy (GO-2026-7049, CVE-2026-97053);
+  excessive CPU in IDNA hostname processing (GO-2026-7051, CVE-2026-97044);
+  excessive CPU in `httputil.ReverseProxy` and the HTTP/2 server when many
+  trailers are forwarded or declared (GO-2026-7052, CVE-2026-97047); excessive
+  allocations in media type parsing in `net/http`, `net/http/httputil` and
+  `mime/multipart` (GO-2026-7037, CVE-2026-97048); small multipart field names
+  pinning large `Content-Disposition` headers in memory (GO-2026-7039,
+  CVE-2026-97049); and, in 1.27.5 only, excessive memory from unused JSON
+  decoding errors in `encoding/json` (GO-2026-7038, CVE-2026-97050). `go.mod`
+  keeps `go 1.27.3`, the minimum for programs that import beads, and moves
+  to `toolchain go1.27.5`, so building from a checkout selects Go 1.27.5
+  (fetched automatically unless `GOTOOLCHAIN=local`). Builds through
+  `go install ...@version`, Nix and Homebrew use the installing Go: use Go
+  1.27.5 or newer there.
+
 - **Release binaries are built with Go 1.27.4.** Go 1.27.0-1.27.3 (and
   releases before 1.26.11) can crash an HTTP/1 server that bounds request
   bodies with `http.MaxBytesReader` when a handler reads past the limit while
