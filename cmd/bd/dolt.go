@@ -625,6 +625,9 @@ func printDanglingSeedStep(w io.Writer, remote string) {
 // push or pull is attempted but no Dolt remote is configured. Exits 0 because
 // the absence of a remote is a valid configuration — not an error.
 func printNoRemoteGuidance() {
+	if isQuiet() || jsonOutput {
+		return
+	}
 	fmt.Println("No remote is configured — skipping.")
 	fmt.Println("")
 	fmt.Println("For solo use, pushing is optional — your issues are stored locally")
@@ -773,7 +776,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 'bd dolt remote add').`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if config.GetBool("no-push") {
-			fmt.Println("skipping push: rig is local-only (no-push: true)")
+			if !isQuiet() && !jsonOutput {
+				fmt.Println("skipping push: rig is local-only (no-push: true)")
+			}
 			return nil
 		}
 		if isDoltLocalOnly() {
@@ -783,9 +788,11 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 				}
 				return nil
 			}
-			fmt.Println("Remote sync is disabled for this project (dolt.local-only=true).")
-			fmt.Println("Your issues are stored locally in .beads/.")
-			fmt.Println("To re-enable remote sync: bd config unset dolt.local-only")
+			if !isQuiet() {
+				fmt.Println("Remote sync is disabled for this project (dolt.local-only=true).")
+				fmt.Println("Your issues are stored locally in .beads/.")
+				fmt.Println("To re-enable remote sync: bd config unset dolt.local-only")
+			}
 			return nil
 		}
 		ctx := context.Background()
@@ -799,7 +806,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 			return err
 		}
 		if remote != "" {
-			fmt.Printf("Pushing to Dolt remote %q...\n", remote)
+			if !isQuiet() && !jsonOutput {
+				fmt.Printf("Pushing to Dolt remote %q...\n", remote)
+			}
 			if err := st.PushRemote(ctx, remote, force); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				if isRemoteNotFoundErr(err) {
@@ -815,7 +824,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 				}
 				return SilentExit()
 			}
-			fmt.Println("Push complete.")
+			if !isQuiet() && !jsonOutput {
+				fmt.Println("Push complete.")
+			}
 			return nil
 		}
 		assumeYes, _ := cmd.Flags().GetBool("yes")
@@ -824,9 +835,13 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 		if adopted, err := adoptGitOriginRemoteForPush(ctx, st, policy, pushAdoptOptIn); err != nil {
 			return HandleError("%v", err)
 		} else if adopted {
-			fmt.Println("Configured Dolt remote origin from git origin.")
+			if !isQuiet() && !jsonOutput {
+				fmt.Println("Configured Dolt remote origin from git origin.")
+			}
 		}
-		fmt.Println("Pushing to Dolt remote...")
+		if !isQuiet() && !jsonOutput {
+			fmt.Println("Pushing to Dolt remote...")
+		}
 
 		var pushErr error
 		if force {
@@ -853,7 +868,9 @@ or 'bd dolt push --remote <remote>'. The remote must already exist (see
 			}
 			return SilentExit()
 		}
-		fmt.Println("Push complete.")
+		if !isQuiet() && !jsonOutput {
+			fmt.Println("Push complete.")
+		}
 		return nil
 	},
 }
@@ -890,9 +907,11 @@ reports conflicts.`,
 				}
 				return nil
 			}
-			fmt.Println("Remote sync is disabled for this project (dolt.local-only=true).")
-			fmt.Println("Nothing to pull.")
-			fmt.Println("To re-enable remote sync: bd config unset dolt.local-only")
+			if !isQuiet() {
+				fmt.Println("Remote sync is disabled for this project (dolt.local-only=true).")
+				fmt.Println("Nothing to pull.")
+				fmt.Println("To re-enable remote sync: bd config unset dolt.local-only")
+			}
 			return nil
 		}
 		ctx := context.Background()
@@ -919,7 +938,9 @@ reports conflicts.`,
 			}
 		}
 		if remote != "" {
-			fmt.Printf("Pulling from Dolt remote %q...\n", remote)
+			if !isQuiet() && !jsonOutput {
+				fmt.Printf("Pulling from Dolt remote %q...\n", remote)
+			}
 			var err error
 			if strategy != "" {
 				err = puller.PullRemoteWithStrategy(ctx, remote, strategy)
@@ -939,7 +960,9 @@ reports conflicts.`,
 				}
 				return SilentExit()
 			}
-			fmt.Println("Pull complete.")
+			if !isQuiet() && !jsonOutput {
+				fmt.Println("Pull complete.")
+			}
 			return nil
 		}
 		// The check `bd dolt push` and `bd sync` make through
@@ -950,7 +973,9 @@ reports conflicts.`,
 		if _, err := hasConfiguredRemote(ctx, st); errors.As(err, &leftover) {
 			return HandleError("%v", err)
 		}
-		fmt.Println("Pulling from Dolt remote...")
+		if !isQuiet() && !jsonOutput {
+			fmt.Println("Pulling from Dolt remote...")
+		}
 		if strategy != "" {
 			err = puller.PullWithStrategy(ctx, strategy)
 		} else {
@@ -969,7 +994,9 @@ reports conflicts.`,
 			}
 			return SilentExit()
 		}
-		fmt.Println("Pull complete.")
+		if !isQuiet() && !jsonOutput {
+			fmt.Println("Pull complete.")
+		}
 		return nil
 	},
 }
@@ -1036,12 +1063,15 @@ For more options (--stdin, custom messages), see: bd vc commit`,
 			}
 		}
 		if !committed {
-			fmt.Println("Nothing to commit.")
+			if !isQuiet() && !jsonOutput {
+				fmt.Println("Nothing to commit.")
+			}
 			return nil
 		}
 		commandDidExplicitDoltCommit = true
-
-		fmt.Println("Committed.")
+		if !isQuiet() && !jsonOutput {
+			fmt.Println("Committed.")
+		}
 		return nil
 	},
 }
