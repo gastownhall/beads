@@ -224,11 +224,52 @@ function allExtractorsFailRejectsOnceWithPerExtractorDetail() {
   });
 }
 
+// AC-4: when every extractor in an attempt reports the existing lock
+// wording, extractZip backs off (500ms, then 1s, ...) and re-runs the
+// whole chain from tar.exe; it resolves as soon as an extractor succeeds.
+function lockWordingRetriesTheWholeChain() {
+  return withScene(async (scene) => {
+    fs.writeFileSync(scene.tarPath, '');
+    const { error } = await runExtractZip(scene, {
+      tar: ['lock', 'ok'],
+      pwsh: 'lock',
+      powershell: 'lock',
+    });
+    if (error) throw error;
+    assert.ok(fs.existsSync(scene.binaryPath), 'bd.exe was not extracted');
+    assert.deepStrictEqual(scene.sleeps.filter((ms) => ms >= 500), [500],
+      `expected one 500ms backoff, got ${JSON.stringify(scene.sleeps)}`);
+    const tarSpawns = scene.calls.filter((c) => c.name === 'tar').length;
+    assert.strictEqual(tarSpawns, 2, `tar.exe was not re-run after the backoff (${tarSpawns} spawns)`);
+  });
+}
+
+// AC-4: a lock that never lifts exhausts the 5 attempts with the existing
+// backoff sequence and rejects with 'Failed to extract archive after 5
+// attempts:'.
+function persistentLockExhaustsBackoff() {
+  return withScene(async (scene) => {
+    fs.writeFileSync(scene.tarPath, '');
+    const { error } = await runExtractZip(scene, { tar: 'lock', pwsh: 'lock', powershell: 'lock' });
+    assert.ok(error, 'extractZip resolved although the lock never lifted');
+    assert.ok(error.message.startsWith('Failed to extract archive after 5 attempts:'),
+      `message does not start with the exhausted prefix: ${error.message}`);
+    assert.deepStrictEqual(scene.sleeps.filter((ms) => ms >= 500), [500, 1000, 2000, 4000],
+      `expected the 500/1000/2000/4000 backoff, got ${JSON.stringify(scene.sleeps)}`);
+    for (const name of ['tar', 'pwsh', 'powershell']) {
+      const spawns = scene.calls.filter((c) => c.name === name).length;
+      assert.strictEqual(spawns, 5, `${name} ran ${spawns} times, expected once per attempt`);
+    }
+  });
+}
+
 const TESTS = [
   ['win32: inbox tar.exe extracts, broken PowerShell never spawned', tarExtractsDespiteBrokenPowerShell],
   ['win32: powershell fallback gets its paths via the environment', powershellFallbackPassesPathsWithoutEmbeddingThem],
   ['win32: a failed extractor falls through to the next one', failedExtractorFallsThroughToTheNext],
   ['win32: all extractors failing rejects once, naming each outcome', allExtractorsFailRejectsOnceWithPerExtractorDetail],
+  ['win32: lock wording backs off and re-runs the chain from tar.exe', lockWordingRetriesTheWholeChain],
+  ['win32: a persistent lock exhausts the 5-attempt backoff', persistentLockExhaustsBackoff],
 ];
 
 async function main() {

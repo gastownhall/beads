@@ -1693,6 +1693,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`npm install -g @beads/bd` works on stock Windows again.** The npm
+  postinstall extracted the release zip with Windows PowerShell's
+  `Expand-Archive`, which always fails on PS 5.1 — the in-box
+  `Microsoft.PowerShell.Archive` calls a three-argument
+  `ZipFile.ExtractToDirectory` overload that .NET Framework does not have —
+  and exits without extracting, ending the install with `Binary not found
+  after extraction`. The Windows extraction now tries the inbox
+  `System32\tar.exe` first, then PowerShell 7 (`pwsh`), and only then
+  Windows PowerShell, judges each extractor by whether `bd.exe` actually
+  appeared, and keeps the existing file-lock retry around the whole chain.
+  (#8770, PR by unifirer)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
