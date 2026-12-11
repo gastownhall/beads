@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/timeparsing"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -145,7 +147,8 @@ Examples:
 
 func deferUpdates(issue *types.Issue, until *time.Time, reason string) (map[string]any, error) {
 	if issue.Status == types.StatusClosed {
-		return nil, fmt.Errorf("cannot defer closed issue %s (run 'bd reopen %s' first)", issue.ID, issue.ID)
+		arg, note := remedy.CommandArg(runtime.GOOS, issue.ID, "<issue-id>")
+		return nil, fmt.Errorf("cannot defer closed issue %s (run 'bd reopen %s' first)%s", printedIssueID(issue.ID), arg, note)
 	}
 	updates := map[string]any{"status": string(types.StatusDeferred)}
 	if until != nil {
