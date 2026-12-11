@@ -19,7 +19,7 @@ buildGoModule {
   # proxyVendor avoids vendor/modules.txt consistency checks when the vendored
   # tree lags go.mod/go.sum.
   proxyVendor = true;
-  vendorHash = "sha256-2ad803dnQM+9/wsbW9fznVb2ScXnlTabnsuJpqRmt6Q=";
+  vendorHash = "sha256-ypfwZ/xzIwvVhn9nA1mtkCH54OFDkY9lwB+ci483NKw=";
 
   # Match go.mod to the selected Nix Go toolchain. buildGoModule also builds
   # vendored dependencies in the Nix sandbox, where toolchain downloads are not
