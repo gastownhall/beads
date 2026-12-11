@@ -118,15 +118,24 @@ func routedSendQuery(ctx context.Context, conn *httpclient.Conn, mode, serverURL
 	if called.Problem != nil {
 		return bdpReportProblem(os.Stdout, mode, routedQueryOp, serverURL, called.Status, called.Problem)
 	}
+	// The reply is a Page {items, channel?, cursor?}: the channel holds the
+	// whole result from its first row, and the cursor is just after items.
+	// A service from before gastownhall/bdp#819 answered {initial,
+	// channel?}, whose channel held only the rest, read from its start.
 	var outcome struct {
 		Value struct {
+			Items   json.RawMessage `json:"items"`
 			Initial json.RawMessage `json:"initial"`
 			Channel json.RawMessage `json:"channel"`
+			Cursor  string          `json:"cursor"`
 		} `json:"value"`
 	}
 	var initial []byte
 	if called.Kind == "success" && json.Unmarshal(called.Outcome, &outcome) == nil {
-		initial = bytes.TrimSpace(outcome.Value.Initial)
+		initial = bytes.TrimSpace(outcome.Value.Items)
+		if len(initial) == 0 {
+			initial, outcome.Value.Cursor = bytes.TrimSpace(outcome.Value.Initial), ""
+		}
 	}
 	if !bytes.HasPrefix(initial, []byte("[")) {
 		return bdpLocalError("%s at %s did not answer with its first resources: %s", routedQueryOp, serverURL, bytes.TrimSpace(called.Outcome))
@@ -140,7 +149,7 @@ func routedSendQuery(ctx context.Context, conn *httpclient.Conn, mode, serverURL
 	}
 	cursor := ""
 	if more {
-		cursor = bdproute.EncodeResume(channel.ID, "")
+		cursor = bdproute.EncodeResume(channel.ID, outcome.Value.Cursor)
 	}
 	return routedPrintQueryPage(mode, req, initial, cursor)
 }

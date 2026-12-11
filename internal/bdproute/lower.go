@@ -63,7 +63,16 @@ type Request struct {
 	Limit int         `json:"limit,omitempty"`
 	// After resumes a list or a history after a cursor an earlier page
 	// gave. The cursor is all that is sent: the service keeps the rest.
+	// Only a service from before gastownhall/bdp#819 takes it on list or
+	// revisions; on a later one a page after the first is a pull of the
+	// channel the first answer named (Channel).
 	After string `json:"after,omitempty"`
+	// OldList says the service predates enumerate (gastownhall/bdp#819):
+	// a list goes to GET /-/list, not GET /-/enumerate.
+	OldList bool `json:"oldList,omitempty"`
+	// History says a pull continues a bd history, so its page prints as
+	// revisions.
+	History bool `json:"history,omitempty"`
 	// Expand names the references a read asks the service to inline.
 	Expand []string `json:"expand,omitempty"`
 	// Sort is list's ordering, first key first.
@@ -271,8 +280,20 @@ func Lower(in Input, pr Profile) (Request, error) {
 		err = lowerShow(in, pr, &req)
 	case "list":
 		err = lowerList(in, pr, &req)
+		if err == nil && req.Primitive == "list" {
+			req.OldList = !pr.Enumerates()
+			if req.After != "" && !req.OldList {
+				return Request{}, fmt.Errorf("--cursor %q is not a cursor bd printed for this service: it continues a list with a pull of the channel the first page named", req.After)
+			}
+			// Native --limit 0, and --all on a service that states no
+			// maxLimit, is every row; on the primitive a limit of 0 asks
+			// for none, so bd sends the largest page instead.
+			if req.Limit == 0 {
+				req.Limit = pr.AllLimit("list")
+			}
+		}
 	case "history":
-		err = lowerHistory(in, &req)
+		err = lowerHistory(in, pr, &req)
 	case "query":
 		err = lowerQuery(in, pr, &req)
 	case "export":
@@ -640,8 +661,12 @@ func lowerList(in Input, pr Profile, req *Request) error {
 // up by one. A last character with nothing above it is dropped and the one
 // before it stepped instead. It is empty when no string is greater.
 // lowerHistory is bd history: one page of the resource's revisions. A
-// cursor resumes an earlier page and is all the service needs to do so.
-func lowerHistory(in Input, req *Request) error {
+// cursor resumes an earlier page and is all the service needs to do so:
+// the cursor bd printed holds the channel the first page named, and the
+// next page is one pull of it. A bare cursor is a service's from before
+// gastownhall/bdp#819, which revisions itself took as after.
+func lowerHistory(in Input, pr Profile, req *Request) error {
+	all := false
 	for _, f := range flagNames(in) {
 		v := last(in.Flags[f])
 		switch f {
@@ -650,13 +675,30 @@ func lowerHistory(in Input, req *Request) error {
 			if err != nil || n < 0 {
 				return fmt.Errorf("--limit %q: want a count of 0 or more", v)
 			}
-			// 0 is every entry natively: the service's own page size here.
+			// 0 is every entry natively. On revisions a limit of 0 asks
+			// for none, so bd sends the largest page instead.
 			req.Limit = n
+			all = n == 0
 		case "cursor":
+			if strings.HasPrefix(strings.TrimSpace(v), resumePrefix) {
+				channel, after, err := DecodeResume(v)
+				if err != nil {
+					return err
+				}
+				req.Primitive, req.Channel, req.After = "pull", channel, after
+				req.History = true
+				continue
+			}
+			if pr.Enumerates() {
+				return fmt.Errorf("--cursor %q is not a cursor bd printed for this service: it continues a history with a pull of the channel the first page named", v)
+			}
 			req.After = v
 		default:
 			return &NotLoweredError{Flag: f, Why: Rules["history"][f].Why}
 		}
+	}
+	if all && req.Primitive == "revisions" {
+		req.Limit = pr.AllLimit("revisions")
 	}
 	return nil
 }

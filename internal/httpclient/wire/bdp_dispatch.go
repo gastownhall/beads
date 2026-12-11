@@ -395,5 +395,12 @@ func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessa
 	if show, ok := caps.Body.Core["show"]; ok {
 		caps.Body.Core["get"] = show
 	}
+	// Core replaced list with enumerate (gastownhall/bdp#819), and the
+	// rest of bd asks for "list" the same way. enumerate's entry is filed
+	// under list too, and stays under its own name, which is how bd knows
+	// to send GET /-/enumerate.
+	if enumerate, ok := caps.Body.Core["enumerate"]; ok {
+		caps.Body.Core["list"] = enumerate
+	}
 	return caps.Body.Core, nil
 }

@@ -53,10 +53,10 @@ func TestLowerListAsQuery(t *testing.T) {
 	if err != nil || next.Primitive != "pull" || next.Channel != "sys/channels/c1" || next.After != "p2" || next.Limit != 2 {
 		t.Errorf("resume is %+v, %v", next, err)
 	}
-	// A list's own cursor stays a list.
-	plain, err := Lower(Input{Command: "list", Now: filterNow, Flags: map[string][]string{"cursor": {"abc"}}}, pr)
-	if err != nil || plain.Primitive != "list" || plain.After != "abc" {
-		t.Errorf("a list cursor is %+v, %v", plain, err)
+	// A bare cursor is a service's own, from before enumerate
+	// (gastownhall/bdp#819): this service enumerates, so it is refused.
+	if plain, err := Lower(Input{Command: "list", Now: filterNow, Flags: map[string][]string{"cursor": {"abc"}}}, pr); err == nil {
+		t.Errorf("a bare cursor on a service that enumerates lowered to %+v", plain)
 	}
 }
 
@@ -98,7 +98,7 @@ func TestLowerFilter(t *testing.T) {
 		}
 	}
 	// A leaf the service's list does not advertise is still a need.
-	narrow := NewProfile("narrow", caps(t, `{"call":{},"list":{"conditions":["compare","is-type"]}}`), true, []Member{{AuthorityStdlib, QueryOperation}})
+	narrow := NewProfile("narrow", caps(t, `{"call":{},"enumerate":{"conditions":["compare","is-type"]}}`), true, []Member{{AuthorityStdlib, QueryOperation}})
 	var needs *NeedsError
 	if _, err := LowerFilter(map[string][]string{"title": {"x"}}, nil, narrow, filterNow); !errors.As(err, &needs) || needs.Need != "list.conditions.matches" {
 		t.Errorf("a matches leaf on a service without it: %v", err)

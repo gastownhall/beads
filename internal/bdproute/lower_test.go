@@ -25,14 +25,14 @@ func lowered(t *testing.T, pr Profile, command string, ids []string, title strin
 
 // kebab is a service that advertises Core's condition spellings and guards.
 func kebab(t *testing.T) Profile {
-	return NewProfile("kebab", caps(t, `{"get":{"selector":true},"list":{"conditions":["compare","has","missing","is-type"]},
+	return NewProfile("kebab", caps(t, `{"get":{"selector":true},"enumerate":{"conditions":["compare","has","missing","is-type"]},
 		"create":{},"patch":{"ifRevision":true,"precondition":true},"delete":{"ifRevision":true,"precondition":true,"dryRun":true}}`), false, nil)
 }
 
 // capped is a service whose list sorts, takes a selector and states its
 // largest page.
 func capped(t *testing.T) Profile {
-	return NewProfile("capped", caps(t, `{"list":{"conditions":["compare","has","missing","is-type"],"selector":true,"sort":true,"maxLimit":200}}`), false, nil)
+	return NewProfile("capped", caps(t, `{"enumerate":{"conditions":["compare","has","missing","is-type"],"selector":true,"sort":true,"maxLimit":200}}`), false, nil)
 }
 
 // hiddenInfra is the infrastructure types bd list leaves out by default,
@@ -79,10 +79,20 @@ func TestLowerRequests(t *testing.T) {
 			`{"primitive":"revisions","id":"bd-1"}`},
 		{"history with a page size, resumed", edged, "history", []string{"bd-1"}, "", map[string][]string{"limit": one("5"), "cursor": one("c1")},
 			`{"primitive":"revisions","id":"bd-1","limit":5,"after":"c1"}`},
+		// edged states no enumerate, so it is a service from before
+		// gastownhall/bdp#819, whose list resumes by its own cursor.
 		{"a list resumed sends its cursor and a page size, and nothing of the query", edged, "list", nil, "", map[string][]string{"cursor": one("c1")},
-			`{"primitive":"list","limit":50,"after":"c1"}`},
+			`{"primitive":"list","limit":50,"after":"c1","oldList":true}`},
 		{"the page size may differ on a later page", edged, "list", nil, "", map[string][]string{"cursor": one("c1"), "limit": one("7")},
-			`{"primitive":"list","limit":7,"after":"c1"}`},
+			`{"primitive":"list","limit":7,"after":"c1","oldList":true}`},
+		{"a list resumed with the cursor bd printed is one pull of the channel it holds", kebab, "list", nil, "", map[string][]string{"cursor": one(EncodeResume("sys/channels/c9", "p2"))},
+			`{"primitive":"pull","limit":50,"after":"p2","channel":"sys/channels/c9"}`},
+		{"a history resumed with the cursor bd printed is one pull, printed as revisions", kebab, "history", []string{"bd-1"}, "", map[string][]string{"cursor": one(EncodeResume("sys/channels/c9", "p2")), "limit": one("5")},
+			`{"primitive":"pull","id":"bd-1","limit":5,"after":"p2","history":true,"channel":"sys/channels/c9"}`},
+		{"history --limit 0 is every revision: the largest page, never a limit of 0", kebab, "history", []string{"bd-1"}, "", map[string][]string{"limit": one("0")},
+			`{"primitive":"revisions","id":"bd-1","limit":100000}`},
+		{"list --limit 0 is every row: the largest page, never a limit of 0", capped, "list", nil, "", map[string][]string{"limit": one("0"), "type": one("bug")},
+			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue/bug"}},{"field":["body","closedAt"],"kind":"missing"}],"limit":200,"sort":[{"field":["body","priority"]},{"field":["id","id"]}]}`},
 		{"show asks for every relationship, both ways, with a summary of each far end", edged, "show", []string{"bd-1"}, "", nil,
 			`{"primitive":"get","id":"bd-1",` +
 				`"outbound":{"limit":50,"far":{"include":["/body/title","/body/status","/body/priority"]}},` +
@@ -119,9 +129,10 @@ func TestLowerRequests(t *testing.T) {
 		{"several statuses are one in", kebab, "list", nil, "", map[string][]string{"status": {"open,blocked", "in_progress"}},
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["body","status"],"kind":"compare","op":"in","value":["open","blocked","in_progress"]}],"limit":50}`},
 		// A --type names one type, so the default exclusions are not sent.
-		// --all with no --limit lifts the page size; kebab states no largest page.
+		// --all with no --limit lifts the page size; kebab states no largest
+		// page, so it has no ceiling and bd sends a limit past any it prints.
 		{"a type narrows the type condition", kebab, "list", nil, "", map[string][]string{"type": one("bug"), "priority-max": one("P1"), "all": one("true")},
-			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue/bug"}},{"field":["body","priority"],"kind":"compare","op":"le","value":1}]}`},
+			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue/bug"}},{"field":["body","priority"],"kind":"compare","op":"le","value":1}],"limit":100000}`},
 		{"times compare the envelope or the body", kebab, "list", nil, "", map[string][]string{"created-after": one("2026-12-01"), "no-assignee": one("true")},
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["createdAt"],"kind":"compare","op":"gt","value":"2026-12-01T00:00:00Z"},{"field":["body","assignee"],"kind":"missing"},{"field":["body","closedAt"],"kind":"missing"}],"limit":50}`},
 		{"--where is any test on any property, beside the shorthand", kebab, "list", nil, "", map[string][]string{
@@ -137,7 +148,7 @@ func TestLowerRequests(t *testing.T) {
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},{"field":["body","closedAt"],"kind":"missing"}],"limit":50}`},
 		{"pinned, a molecule type, a spec prefix and overdue are compares", kebab, "list", nil, "", map[string][]string{
 			"all": one("true"), "mol-type": one("swarm"), "overdue": one("true"), "pinned": one("true"), "spec": one("docs/")},
-			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["body","molType"],"kind":"compare","op":"eq","value":"swarm"},{"field":["body","dueAt"],"kind":"compare","op":"lt","value":"2026-12-09T10:00:00Z"},{"field":["body","pinned"],"kind":"compare","op":"eq","value":true},{"field":["body","specId"],"kind":"compare","op":"ge","value":"docs/"},{"field":["body","specId"],"kind":"compare","op":"lt","value":"docs0"},{"field":["body","closedAt"],"kind":"missing"}]}`},
+			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `,{"field":["body","molType"],"kind":"compare","op":"eq","value":"swarm"},{"field":["body","dueAt"],"kind":"compare","op":"lt","value":"2026-12-09T10:00:00Z"},{"field":["body","pinned"],"kind":"compare","op":"eq","value":true},{"field":["body","specId"],"kind":"compare","op":"ge","value":"docs/"},{"field":["body","specId"],"kind":"compare","op":"lt","value":"docs0"},{"field":["body","closedAt"],"kind":"missing"}],"limit":100000}`},
 		{"where the service sorts, the order is native bd's, and --all asks for its largest page", capped, "list", nil, "", map[string][]string{"all": one("true")},
 			`{"primitive":"list","where":[{"kind":"is-type","match":"is-a","type":{"type":"issue"}},` + hidden + `],"limit":200,"sort":[{"field":["body","priority"]},{"field":["id","id"]}]}`},
 		{"--sort created is newest first, and --reverse turns it round", capped, "list", nil, "", map[string][]string{"sort": one("created"), "reverse": one("true"), "status": one("open")},
@@ -195,7 +206,7 @@ func TestLowerRequests(t *testing.T) {
 func TestLowerRefusals(t *testing.T) {
 	one := func(v string) []string { return []string{v} }
 	// A service with no guards and no is-type.
-	bare := NewProfile("bare", caps(t, `{"list":{"conditions":["compare"]},"patch":{},"delete":{}}`), false, nil)
+	bare := NewProfile("bare", caps(t, `{"enumerate":{"conditions":["compare"]},"patch":{},"delete":{}}`), false, nil)
 	for _, tc := range []struct {
 		name    string
 		pr      Profile
@@ -206,7 +217,7 @@ func TestLowerRefusals(t *testing.T) {
 		want    string
 	}{
 		{"listing issues needs a type condition", bare, "list", nil, nil, true, "list.conditions.is-type"},
-		{"a set of ids needs the in comparison, which is compare", NewProfile("no compare", caps(t, `{"list":{"conditions":["is-type","missing"]}}`), false, nil), "list", nil, map[string][]string{"id": {"a", "b"}}, true, "list.conditions.compare"},
+		{"a set of ids needs the in comparison, which is compare", NewProfile("no compare", caps(t, `{"enumerate":{"conditions":["is-type","missing"]}}`), false, nil), "list", nil, map[string][]string{"id": {"a", "b"}}, true, "list.conditions.compare"},
 		{"a resumed list takes no filter again", bare, "list", nil, map[string][]string{"cursor": one("c1"), "priority-max": one("1")}, false, "--priority-max cannot be given with it"},
 		{"nor an order", bare, "list", nil, map[string][]string{"cursor": one("c1"), "sort": one("title")}, false, "--sort cannot be given with it"},
 		{"history has no audit events over BDP", bare, "history", []string{"a"}, map[string][]string{"events": one("true")}, false, "--events"},
@@ -262,5 +273,32 @@ func TestPrefixEnd(t *testing.T) {
 		if want != "" && !(prefix+"\U0010FFFF" < want) {
 			t.Errorf("prefixEnd(%q) = %q does not bound the prefix", prefix, want)
 		}
+	}
+}
+
+// TestLowerBareCursorOnEnumerate: since gastownhall/bdp#819 a list or a
+// history continues by a pull of the channel its first page named, so a
+// bare cursor (a service's own, from before then) is refused on a service
+// that enumerates, and still sent as after to one that lists.
+func TestLowerBareCursorOnEnumerate(t *testing.T) {
+	one := func(v string) []string { return []string{v} }
+	for _, command := range []string{"list", "history"} {
+		var ids []string
+		if command == "history" {
+			ids = []string{"bd-1"}
+		}
+		_, err := lowered(t, kebab(t), command, ids, "", map[string][]string{"cursor": one("c1")})
+		if err == nil || !strings.Contains(err.Error(), "not a cursor bd printed") {
+			t.Errorf("bd %s --cursor c1 on a service that enumerates: got %v, want a refusal", command, err)
+		}
+	}
+	old := NewProfile("old", caps(t, `{"list":{"conditions":["compare","missing","is-type"]},"revisions":{}}`), false, nil)
+	got, err := lowered(t, old, "list", nil, "", map[string][]string{"cursor": one("c1")})
+	if err != nil || got != `{"primitive":"list","limit":50,"after":"c1","oldList":true}` {
+		t.Errorf("bd list --cursor c1 on a service that lists: got %s, %v", got, err)
+	}
+	got, err = lowered(t, old, "list", nil, "", map[string][]string{"type": one("bug")})
+	if err != nil || !strings.Contains(got, `"oldList":true`) {
+		t.Errorf("bd list on a service that lists is sent as list: got %s, %v", got, err)
 	}
 }

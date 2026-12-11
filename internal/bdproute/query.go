@@ -377,21 +377,28 @@ func resumeQuery(in Input, req *Request) error {
 	return nil
 }
 
-// resumePrefix marks a bd query cursor, so that a list's cursor pasted in
-// its place is told apart.
+// resumePrefix marks a cursor bd made from a channel and a position in it
+// (bd query, and since gastownhall/bdp#819 bd list and bd history), so that
+// a service's bare cursor is told apart.
 const resumePrefix = "q1."
 
-// EncodeResume is the cursor bd query hands its user for the rest of a
-// result. A cursor of a channel means nothing without the channel's id, so
+// EncodeResume is the cursor bd hands its user for the rest of a result
+// read from a channel. A cursor of a channel means nothing without the channel's id, so
 // the one value holds both. after is empty before the channel's first read.
 func EncodeResume(channel, after string) string {
 	raw, _ := json.Marshal(map[string]string{"channel": channel, "after": after})
 	return resumePrefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
+// IsResume reports whether token is a cursor EncodeResume made, rather
+// than a service's own.
+func IsResume(token string) bool {
+	return strings.HasPrefix(strings.TrimSpace(token), resumePrefix)
+}
+
 // DecodeResume reads a cursor EncodeResume made.
 func DecodeResume(token string) (channel, after string, err error) {
-	bad := fmt.Errorf("--cursor %q is not a cursor bd query printed", token)
+	bad := fmt.Errorf("--cursor %q is not a cursor bd printed", token)
 	rest, ok := strings.CutPrefix(strings.TrimSpace(token), resumePrefix)
 	if !ok {
 		return "", "", bad

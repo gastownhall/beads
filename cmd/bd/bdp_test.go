@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/bdproute"
 )
 
 // TestBDPSelectorBuildsTheSelectForm: --select and the --include, --omit and
@@ -143,12 +146,16 @@ func TestBDPProblemExitStatus(t *testing.T) {
 }
 
 // TestBDPListAgainstAService runs bd bdp list against a stand-in service:
-// only list (and, for a selector, the capabilities) goes on the wire, the
+// only enumerate (and, for a selector, the capabilities) goes on the wire, the
 // selector rides as `select` when the service advertises one and is applied
 // by bd when it does not, and --expand without the service's selector is
 // refused before list is sent.
 func TestBDPListAgainstAService(t *testing.T) {
 	const page = `{"items":[{"id":{"id":"a/b"},"type":"t","body":{"title":"x","status":"open"}}],"head":true}`
+	// morePage is a first answer with more: the channel holds every match,
+	// and the cursor is just after its one item (gastownhall/bdp#819).
+	const morePage = `{"items":[{"id":{"id":"a/b"},"type":"t","body":{"title":"x"}}],"channel":{"id":"sys/channels/c9"},"cursor":"p1"}`
+	const pulledPage = `{"items":[{"id":{"id":"a/c"},"type":"t","body":{"title":"y"}}]}`
 	serve := func(selector bool) (*httptest.Server, *[]string) {
 		var seen []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,9 +163,15 @@ func TestBDPListAgainstAService(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/sys/capabilities":
-				_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"core":{"get":{},"list":{"conditions":[],"selector":`+map[bool]string{true: "true", false: "false"}[selector]+`,"sort":false,"compactFilter":false}}}}`)
-			case "/-/list":
+				_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"core":{"get":{},"enumerate":{"conditions":[],"selector":`+map[bool]string{true: "true", false: "false"}[selector]+`,"sort":false,"compactFilter":false}}}}`)
+			case "/-/enumerate":
+				if r.URL.Query().Get("limit") == "1" {
+					_, _ = io.WriteString(w, morePage)
+					return
+				}
 				_, _ = io.WriteString(w, page)
+			case "/sys/channels/c9/-/pull":
+				_, _ = io.WriteString(w, pulledPage)
 			default:
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"code":"resource-not-found","status":404}`)
@@ -186,6 +199,10 @@ func TestBDPListAgainstAService(t *testing.T) {
 				bdpListExpand = append(bdpListExpand, args[i+1])
 			case "--where":
 				bdpListWhere = args[i+1]
+			case "--cursor":
+				bdpListCursor = args[i+1]
+			case "--limit":
+				bdpListLimit, _ = strconv.Atoi(args[i+1])
 			}
 		}
 		var runErr error
@@ -212,10 +229,10 @@ func TestBDPListAgainstAService(t *testing.T) {
 		}
 		var lists []string
 		for _, s := range *seen {
-			if strings.HasPrefix(s, "GET /-/list") {
+			if strings.HasPrefix(s, "GET /-/enumerate") {
 				lists = append(lists, s)
 			} else if s != "GET /" {
-				t.Errorf("sent %s, which is not list or discovery", s)
+				t.Errorf("sent %s, which is not enumerate or discovery", s)
 			}
 		}
 		if len(lists) != 1 || !strings.Contains(lists[0], "where="+url.QueryEscape(`[{"kind":"has","field":["title"]}]`)) {
@@ -254,9 +271,31 @@ func TestBDPListAgainstAService(t *testing.T) {
 			t.Errorf("exit %d, want %d", code, bdpExitLocal)
 		}
 		for _, s := range *seen {
-			if strings.HasPrefix(s, "GET /-/list") {
-				t.Errorf("list was sent: %s", s)
+			if strings.HasPrefix(s, "GET /-/enumerate") {
+				t.Errorf("enumerate was sent: %s", s)
 			}
+		}
+	})
+
+	t.Run("more remain: one cursor continues with a pull of the channel", func(t *testing.T) {
+		srv, seen := serve(true)
+		out, code := run(t, srv.URL, "--limit", "1")
+		if code != 0 {
+			t.Fatalf("exit %d, out %s", code, out)
+		}
+		var first struct {
+			Cursor  string          `json:"cursor"`
+			Channel json.RawMessage `json:"channel"`
+		}
+		if err := json.Unmarshal([]byte(out), &first); err != nil || !bdproute.IsResume(first.Cursor) || string(first.Channel) != `{"id":"sys/channels/c9"}` {
+			t.Fatalf("first page %s: want bd's cursor and the channel", out)
+		}
+		out, code = run(t, srv.URL, "--cursor", first.Cursor)
+		if code != 0 || strings.TrimSpace(out) != pulledPage {
+			t.Errorf("exit %d, out %s, want %s", code, out, pulledPage)
+		}
+		if last := (*seen)[len(*seen)-1]; last != "GET /sys/channels/c9/-/pull?after=p1" {
+			t.Errorf("the next page sent %s, want the pull after the cursor", last)
 		}
 	})
 

@@ -30,10 +30,12 @@ var bdpRevisionsCmd = &cobra.Command{
 	Short: "revisions: one resource's history, one page at a time",
 	Long: `revisions: one resource's history (BDP revisions,
 GET /{id}/-/revisions), by its path id, one page at a time. The answer is a
-page, {items, cursor, head}, as list answers: items are the revisions, a
-deleted resource's last one a tombstone (retired, no body), and cursor, when
-present, resumes after this page (--cursor). The id names the resource, not
-a revision, so ID@REV is refused; read one revision with bd bdp get ID@REV.
+page, {items, cursor, channel}, as list answers: items are the revisions, a
+deleted resource's last one a tombstone (retired, no body), and when more
+remain, channel holds them all and cursor is where this page stops. bd
+prints a cursor that holds both, and --cursor with it is one pull of the
+channel for the next page. The id names the resource, not a revision, so
+ID@REV is refused; read one revision with bd bdp get ID@REV.
 
 Only a scope that keeps revisions (revisionModel versioned) offers
 revisions; any other refuses it capability-not-supported (exit 3).
@@ -70,7 +72,7 @@ Examples:
 		if bdpRevisionsLimit < 0 {
 			return bdpLocalError("--limit: want a count of 0 or more")
 		}
-		params := wire.RevisionsParams{Limit: bdpRevisionsLimit, After: bdpRevisionsCursor}
+		params := wire.RevisionsParams{Limit: bdpRevisionsLimit}
 		sel, err := bdpSelector(bdpRevisionsSelect, bdpRevisionsInclude, bdpRevisionsOmit, bdpRevisionsExpand)
 		if err != nil {
 			return bdpLocalError("%v", err)
@@ -97,14 +99,20 @@ Examples:
 			}
 		}
 
-		res, err := conn.Revisions(ctx, ref.ID, params)
+		res, pulled, err := bdpFirstOrPull(ctx, conn, bdpRevisionsCursor, bdpRevisionsLimit, func(after string) (*wire.ListResult, error) {
+			params.After = after
+			return conn.Revisions(ctx, ref.ID, params)
+		})
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
 		if res.Page == nil {
-			return bdpReportProblem(os.Stdout, mode, "revisions", serverURL, res.Status, res.Problem)
+			return bdpReportProblem(os.Stdout, mode, bdpPagePrimitive(pulled, false, "revisions"), serverURL, res.Status, res.Problem)
 		}
-		page := res.Page
+		page, err := bdpResumable(res.Page, pulled)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
 		if local != nil {
 			if page, err = local.projectPage(page); err != nil {
 				return bdpLocalError("projecting the answer: %v", err)

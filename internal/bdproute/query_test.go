@@ -10,7 +10,7 @@ import (
 // with call and continued with pull, and Core's export.
 func querying(t *testing.T) Profile {
 	return NewProfile("querying", caps(t, `{"call":{},"pull":{},"export":{"revisions":true,"selector":false},
-		"list":{"conditions":["compare","matches","has","missing","is-type"]}}`),
+		"enumerate":{"conditions":["compare","matches","has","missing","is-type"]}}`),
 		true, []Member{{AuthorityStdlib, "reflect"}, {AuthorityStdlib, QueryOperation}})
 }
 
@@ -202,7 +202,7 @@ func TestChooseQuery(t *testing.T) {
 	if rt := Choose(plan("cursor", "limit"), querying(t)); rt.Carrier != "pull" {
 		t.Errorf("with --cursor the carrier is %q (refused %v), want pull", rt.Carrier, rt.Refused)
 	}
-	noPull := NewProfile("no pull", caps(t, `{"call":{},"list":{}}`), true, []Member{{AuthorityStdlib, QueryOperation}})
+	noPull := NewProfile("no pull", caps(t, `{"call":{},"enumerate":{}}`), true, []Member{{AuthorityStdlib, QueryOperation}})
 	for name, tc := range map[string]struct {
 		pr    Profile
 		flags []string

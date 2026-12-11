@@ -133,7 +133,7 @@ func TestListShorthand(t *testing.T) {
 // One id is an equality on the text of the resource's id; several are a
 // set. Neither tests the id member itself, which is an object.
 func TestListByID(t *testing.T) {
-	pr := NewProfile("s", caps(t, `{"list":{"conditions":["compare","missing","is-type"]}}`), false, nil)
+	pr := NewProfile("s", caps(t, `{"enumerate":{"conditions":["compare","missing","is-type"]}}`), false, nil)
 	for want, ids := range map[string][]string{
 		`{"field":["id","id"],"kind":"compare","op":"eq","value":"a"}`:       {"a"},
 		`{"field":["id","id"],"kind":"compare","op":"in","value":["a","b"]}`: {"a,b"},

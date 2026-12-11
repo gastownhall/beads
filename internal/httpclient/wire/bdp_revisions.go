@@ -8,9 +8,11 @@ import (
 )
 
 // BDP `revisions` (core.lumen#revisions): GET {base}/{id}/-/revisions, one
-// resource's history as a ResourcePage {items, cursor?, head}, the same page
-// `list` answers. The target is unpinned; `select` projects each revision.
-// Like list, the client returns the page as the service wrote it.
+// resource's history as a ResourcePage {items, channel?, cursor?}, the same
+// page `enumerate` answers: when more remain, the rest is a pull of the
+// channel after the cursor (PullPage). The target is unpinned; `select`
+// projects each revision. Like enumerate, the client returns the page as
+// the service wrote it.
 
 // BDPRevisionsAction is `revisions`' action, right of the action fence.
 const BDPRevisionsAction = "-/revisions"
@@ -20,7 +22,9 @@ const BDPRevisionsAction = "-/revisions"
 type RevisionsParams struct {
 	Select []byte
 	Limit  int
-	After  string
+	// After is the cursor of a service from before gastownhall/bdp#819,
+	// whose revisions resumed by itself.
+	After string
 }
 
 // Revisions reads one page of the history of the resource at path id id.

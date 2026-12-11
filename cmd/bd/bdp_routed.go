@@ -507,7 +507,11 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		if res.Page == nil {
 			return bdpReportProblem(os.Stdout, mode, "revisions", serverURL, res.Status, res.Problem)
 		}
-		if err := bdpPrintHistory(mode, res.Page); err != nil {
+		page, err := bdpResumable(res.Page, "")
+		if err != nil {
+			return bdpLocalError("revisions at %s: %v", serverURL, err)
+		}
+		if err := bdpPrintHistory(mode, page); err != nil {
 			return bdpLocalError("printing the answer: %v", err)
 		}
 		return nil
@@ -525,6 +529,9 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		}
 
 	case "pull":
+		if req.History {
+			return routedSendHistoryResume(ctx, conn, mode, serverURL, req)
+		}
 		return routedSendQueryResume(ctx, conn, mode, serverURL, req)
 
 	case "export":
@@ -535,10 +542,15 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
+		primitive := map[bool]string{true: "list", false: "enumerate"}[req.OldList]
 		if res.Page == nil {
-			return bdpReportProblem(os.Stdout, mode, "list", serverURL, res.Status, res.Problem)
+			return bdpReportProblem(os.Stdout, mode, primitive, serverURL, res.Status, res.Problem)
 		}
-		return routedPrintPage(mode, req, res.Page)
+		page, err := bdpResumable(res.Page, "")
+		if err != nil {
+			return bdpLocalError("%s at %s: %v", primitive, serverURL, err)
+		}
+		return routedPrintPage(mode, req, page)
 
 	case "create":
 		res, err := conn.Create(ctx, routedCreateDoc(req), "")
@@ -563,4 +575,27 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		return bdpReportWrite(mode, "delete", serverURL, res, err)
 	}
 	return bdpLocalError("no way to send %q", strings.TrimSpace(req.Primitive))
+}
+
+// routedSendHistoryResume sends the one pull that continues a bd history
+// and prints its page as revisions, with the cursor that continues it.
+func routedSendHistoryResume(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
+	res, err := conn.PullPage(ctx, req.Channel, req.After, req.Limit)
+	if err != nil {
+		return bdpLocalError("%v", err)
+	}
+	if res.Page == nil {
+		if res.Status == 410 {
+			fmt.Fprintln(os.Stderr, "Hint: the service has let go of the rest of that history. Run bd history again.")
+		}
+		return bdpReportProblem(os.Stdout, mode, "pull", serverURL, res.Status, res.Problem)
+	}
+	page, err := bdpResumable(res.Page, req.Channel)
+	if err != nil {
+		return bdpLocalError("pull at %s: %v", serverURL, err)
+	}
+	if err := bdpPrintHistory(mode, page); err != nil {
+		return bdpLocalError("printing the answer: %v", err)
+	}
+	return nil
 }

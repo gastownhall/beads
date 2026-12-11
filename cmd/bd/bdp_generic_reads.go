@@ -119,7 +119,10 @@ func sortArgument(keys []bdproute.SortKey) []map[string]any {
 // queryRows sends req as one call of the standard library's query and
 // returns its rows. With a limit that is the reply's own rows. With none
 // (0) it is the whole result: the rest is read from the channel the reply
-// names, to its end.
+// names, to its end. The reply is a Page {items, channel?, cursor?}, whose
+// channel holds the result from its first row, so the rest starts after
+// the cursor; a service from before gastownhall/bdp#819 answered
+// {initial, channel?}, whose channel held only the rest.
 func (ws *bdpWorkspace) queryRows(ctx context.Context, op string, req bdproute.Request) ([]bdpResource, error) {
 	args := []wire.CallArgument{arg("where", req.Query)}
 	if len(req.Sort) > 0 {
@@ -129,7 +132,9 @@ func (ws *bdpWorkspace) queryRows(ctx context.Context, op string, req bdproute.R
 		args = append(args, arg("limit", req.Limit))
 	}
 	var value struct {
+		Items   []bdpResource `json:"items"`
 		Initial []bdpResource `json:"initial"`
+		Cursor  string        `json:"cursor"`
 		Channel *struct {
 			ID string `json:"id"`
 		} `json:"channel"`
@@ -137,22 +142,29 @@ func (ws *bdpWorkspace) queryRows(ctx context.Context, op string, req bdproute.R
 	if err := ws.callWrite(ctx, op, args, &value); err != nil {
 		return nil, err
 	}
-	rows := value.Initial
+	rows, from := value.Items, value.Cursor
+	if value.Items == nil && value.Initial != nil {
+		rows, from = value.Initial, ""
+	}
 	if ws.out != "" {
 		// The rows are printed as one page: the reply's own, and then the
 		// channel's, as bd query prints them.
 		var raw struct {
+			Items   []json.RawMessage `json:"items"`
 			Initial []json.RawMessage `json:"initial"`
 		}
 		_ = json.Unmarshal(ws.answer, &raw)
-		ws.tookItems(raw.Initial)
+		if raw.Items == nil {
+			raw.Items = raw.Initial
+		}
+		ws.tookItems(raw.Items)
 	}
 	if req.Limit > 0 || value.Channel == nil || value.Channel.ID == "" {
 		return rows, nil
 	}
 	channel := value.Channel.ID
-	rest, err := ws.readPages("pull",
-		func() (*wire.ListResult, error) { return ws.conn.PullPage(ctx, channel, "", 0) },
+	rest, err := ws.readPages(ctx, "pull",
+		func() (*wire.ListResult, error) { return ws.conn.PullPage(ctx, channel, from, 0) },
 		func(cursor string) (*wire.ListResult, error) { return ws.conn.PullPage(ctx, channel, cursor, 0) })
 	if err != nil {
 		return nil, err

@@ -723,7 +723,7 @@ func bdpVersions(ctx context.Context, issueID string) (handled bool, err error) 
 		return true, HandleErrorRespectJSON("the BDP service at %s keeps no revisions, so it has no versions to list.", ws.serverURL)
 	}
 	missing := false
-	revisions, err := ws.readPages("revisions",
+	revisions, err := ws.readPages(ctx, "revisions",
 		func() (*wire.ListResult, error) {
 			res, err := ws.conn.Revisions(ctx, issueID, wire.RevisionsParams{})
 			if err == nil && res.Page == nil && res.Status == 404 && ws.out == "" {

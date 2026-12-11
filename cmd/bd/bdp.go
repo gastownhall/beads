@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/steveyegge/beads/internal/bdpmd"
+	"github.com/steveyegge/beads/internal/bdproute"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -102,10 +103,13 @@ var (
 var bdpListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "list: the scope's current resources, one page at a time",
-	Long: `list: the scope's current resources (BDP list, GET /-/list), one page at a
-time. The answer is a page, {items, cursor, head}: items are the resources,
-and cursor, when present, resumes after this page (--cursor). Without
---limit the service bounds the page by its own maxLimit.
+	Long: `list: the scope's current resources (BDP enumerate, GET /-/enumerate), one
+page at a time. The answer is a page, {items, cursor, channel}: items are
+the resources and, when more remain, channel holds them all and cursor is
+where this page stops. bd prints a cursor that holds both, and --cursor
+with it is one pull of the channel for the next page. Without --limit the
+service picks the page size. A service from before enumerate is sent BDP
+list, GET /-/list, instead, and its own cursor resumes the list.
 
 --where is a Filter, the flat conjunction of conditions list takes, as JSON.
 --include, --omit and --expand project each item (a selector). When the
@@ -139,7 +143,6 @@ Examples:
 			return bdpLocalError("--limit: want a count of 0 or more")
 		}
 		params.Limit = bdpListLimit
-		params.After = bdpListCursor
 		sel, err := bdpSelector(bdpListSelect, bdpListInclude, bdpListOmit, bdpListExpand)
 		if err != nil {
 			return bdpLocalError("%v", err)
@@ -167,14 +170,25 @@ Examples:
 			}
 		}
 
-		res, err := conn.List(ctx, params)
+		res, pulled, err := bdpFirstOrPull(ctx, conn, bdpListCursor, bdpListLimit, func(after string) (*wire.ListResult, error) {
+			params.After = after
+			if after != "" {
+				params.OldList = true
+			} else if rec, ok := loadRoutedProfile(serverURL); ok {
+				params.OldList = !rec.profile().Enumerates()
+			}
+			return conn.List(ctx, params)
+		})
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
 		if res.Page == nil {
-			return bdpReportProblem(os.Stdout, mode, "list", serverURL, res.Status, res.Problem)
+			return bdpReportProblem(os.Stdout, mode, bdpPagePrimitive(pulled, params.OldList, "enumerate"), serverURL, res.Status, res.Problem)
 		}
-		page := res.Page
+		page, err := bdpResumable(res.Page, pulled)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
 		if local != nil {
 			if page, err = local.projectPage(page); err != nil {
 				return bdpLocalError("projecting the answer: %v", err)
@@ -295,6 +309,34 @@ func dialBDPScope(scope string) (*httpclient.Conn, string, error) {
 	}
 	bdpAnswerScope = target.String()
 	return conn, target.String(), nil
+}
+
+// bdpFirstOrPull sends a windowed read's one request. With no cursor, or a
+// service's own cursor from before gastownhall/bdp#819, it is first(after).
+// With a cursor bd printed (bdproute.EncodeResume) it is the pull of the
+// channel that cursor holds, and pulled names that channel.
+func bdpFirstOrPull(ctx context.Context, conn *httpclient.Conn, cursor string, limit int, first func(after string) (*wire.ListResult, error)) (res *wire.ListResult, pulled string, err error) {
+	if !bdproute.IsResume(cursor) {
+		res, err = first(cursor)
+		return res, "", err
+	}
+	channel, after, err := bdproute.DecodeResume(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	res, err = conn.PullPage(ctx, channel, after, limit)
+	return res, channel, err
+}
+
+// bdpPagePrimitive names the primitive a windowed read sent, for a refusal.
+func bdpPagePrimitive(pulled string, old bool, current string) string {
+	switch {
+	case pulled != "":
+		return "pull"
+	case old && current == "enumerate":
+		return "list"
+	}
+	return current
 }
 
 // bdpSelectorAdvertised reports whether the service advertises a selector on

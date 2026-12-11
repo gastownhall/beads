@@ -73,8 +73,8 @@ func TestLabelID(t *testing.T) {
 }
 
 func TestAnnotationFilter(t *testing.T) {
-	core := NewProfile("core", caps(t, `{"list":{"conditions":["compare","is-type"]}}`), false, nil)
-	bare := NewProfile("bare", caps(t, `{"list":{"conditions":["compare","isType"]}}`), false, nil)
+	core := NewProfile("core", caps(t, `{"enumerate":{"conditions":["compare","is-type"]}}`), false, nil)
+	bare := NewProfile("bare", caps(t, `{"enumerate":{"conditions":["compare","isType"]}}`), false, nil)
 	for _, tc := range []struct {
 		name   string
 		pr     Profile
@@ -101,11 +101,11 @@ func TestAnnotationFilter(t *testing.T) {
 	}
 
 	var needs *NeedsError
-	noType := NewProfile("no type test", caps(t, `{"list":{"conditions":["compare"]}}`), false, nil)
+	noType := NewProfile("no type test", caps(t, `{"enumerate":{"conditions":["compare"]}}`), false, nil)
 	if _, err := AnnotationFilter(noType, TypeLabel, ""); !errors.As(err, &needs) {
 		t.Errorf("a service with no type test: got %v, want a NeedsError", err)
 	}
-	noCompare := NewProfile("no compare", caps(t, `{"list":{"conditions":["is-type"]}}`), false, nil)
+	noCompare := NewProfile("no compare", caps(t, `{"enumerate":{"conditions":["is-type"]}}`), false, nil)
 	if _, err := AnnotationFilter(noCompare, TypeLabel, "bd-1"); !errors.As(err, &needs) {
 		t.Errorf("a service with no compare: got %v, want a NeedsError", err)
 	}
@@ -113,7 +113,7 @@ func TestAnnotationFilter(t *testing.T) {
 
 func TestPickCarrier(t *testing.T) {
 	memory := "https://github.com/gastownhall/bdp/blob/main/specs/src/packages/memory/memory.lumen.md"
-	plain := NewProfile("plain", caps(t, `{"get":{},"put":{},"list":{},"delete":{}}`), false, nil)
+	plain := NewProfile("plain", caps(t, `{"get":{},"put":{},"enumerate":{},"delete":{}}`), false, nil)
 	path := NewProfile("path", caps(t, `{"get":{},"call":{}}`), true,
 		[]Member{{AuthorityStdlib, "kv/get"}, {memory, "remember"}})
 	name := NewProfile("name", caps(t, `{"get":{},"call":{}}`), true, []Member{{AuthorityStdlib, "kvGet"}})

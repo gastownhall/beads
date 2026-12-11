@@ -2,6 +2,7 @@ package bdproute
 
 import (
 	"encoding/json"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -75,6 +76,15 @@ type Profile struct {
 // then ignored.
 func NewProfile(service string, core map[string]json.RawMessage, reflect bool, members []Member) Profile {
 	pr := Profile{Service: service, Reflect: reflect, Model: ModelNone, core: map[string]map[string]any{}}
+	// Core replaced list with enumerate (gastownhall/bdp#819). bd asks
+	// for "list" either way, so enumerate's entry is filed under list too
+	// and keeps its own name, which Enumerates reads.
+	if raw, ok := core["enumerate"]; ok {
+		if _, both := core["list"]; !both {
+			core = maps.Clone(core)
+			core["list"] = raw
+		}
+	}
 	for name, raw := range core {
 		caps := map[string]any{}
 		_ = json.Unmarshal(raw, &caps)
@@ -172,6 +182,30 @@ func (pr Profile) MaxLimit(primitive string) int {
 		return 0
 	}
 	return int(n)
+}
+
+// AllLimit is the page size bd sends for "every one" (native --all, or
+// --limit 0) on the primitive: the service's maxLimit when it states one.
+// A service that states none has no ceiling, so bd sends a limit larger
+// than any page it expects to print. It never sends 0: since
+// gastownhall/bdp#819 a limit of 0 asks for no items at all.
+func (pr Profile) AllLimit(primitive string) int {
+	if n := pr.MaxLimit(primitive); n > 0 {
+		return n
+	}
+	return NoCeilingLimit
+}
+
+// NoCeilingLimit is the limit bd sends for "every one" to a service that
+// states no maxLimit.
+const NoCeilingLimit = 100000
+
+// Enumerates reports whether the service is on the text that replaced
+// Core's list with enumerate (gastownhall/bdp#819): it advertises
+// core.enumerate. bd files that entry under "list" too, so the rest of
+// bd asks for list either way; this is how the wire tells the two apart.
+func (pr Profile) Enumerates() bool {
+	return pr.Offers("enumerate")
 }
 
 // HasOperation reports whether the service reflects the operation, in the

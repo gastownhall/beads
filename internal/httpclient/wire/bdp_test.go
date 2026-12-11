@@ -582,6 +582,37 @@ func TestBDPCoreCapabilitiesReadsShowAsGet(t *testing.T) {
 	}
 }
 
+// TestBDPCoreCapabilitiesReadsEnumerateAsList: Core replaced list with
+// enumerate (gastownhall/bdp#819). bd asks for list either way, so a
+// service that advertises core.enumerate offers list, with enumerate's
+// members, and keeps core.enumerate, which is how bd knows which to send.
+func TestBDPCoreCapabilitiesReadsEnumerateAsList(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantList, wantEnumerate string
+	}{
+		{"enumerate only", `{"enumerate":{"sort":true,"maxLimit":200}}`, `{"sort":true,"maxLimit":200}`, `{"sort":true,"maxLimit":200}`},
+		{"list only", `{"list":{"sort":false}}`, `{"sort":false}`, ``},
+		{"both", `{"list":{"sort":false},"enumerate":{"sort":true}}`, `{"sort":true}`, `{"sort":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["list"]); got != tc.wantList {
+				t.Errorf("core[list] = %q, want %q", got, tc.wantList)
+			}
+			if got := string(core["enumerate"]); got != tc.wantEnumerate {
+				t.Errorf("core[enumerate] = %q, want %q", got, tc.wantEnumerate)
+			}
+		})
+	}
+}
+
 func TestBDPProtocolOption(t *testing.T) {
 	base, _ := url.Parse("http://127.0.0.1:1")
 	if _, err := New(base, nil, Options{Protocol: "grpc"}); err == nil {

@@ -355,10 +355,15 @@ func (r bdpResource) actor() string {
 // readPages reads a paged answer to its end: first is the first request,
 // and next is the request that continues after a cursor. These commands
 // natively print a whole set, in shapes with no place for a cursor, and a
-// continued read is the same read: the cursor carries the selection.
-func (ws *bdpWorkspace) readPages(what string, first func() (*wire.ListResult, error), next func(cursor string) (*wire.ListResult, error)) ([]bdpResource, error) {
+// continued read is the same read: the cursor carries the selection. When a
+// page names a channel (enumerate and revisions since gastownhall/bdp#819)
+// the rest is pulled from that channel after the page's cursor instead:
+// the channel holds the sequence from its first value, so the cursor is
+// where to start.
+func (ws *bdpWorkspace) readPages(ctx context.Context, what string, first func() (*wire.ListResult, error), next func(cursor string) (*wire.ListResult, error)) ([]bdpResource, error) {
 	var all []bdpResource
 	read := first
+	channel := ""
 	for page := 0; ; page++ {
 		if page == bdpListAllPages {
 			return nil, bdpLocalError("%s at %s did not end within %d pages", what, ws.serverURL, bdpListAllPages)
@@ -371,18 +376,31 @@ func (ws *bdpWorkspace) readPages(what string, first func() (*wire.ListResult, e
 			return nil, ws.problem(what, res.Status, res.Problem)
 		}
 		var p struct {
-			Items  []bdpResource `json:"items"`
-			Cursor string        `json:"cursor"`
+			Items   []bdpResource `json:"items"`
+			Cursor  string        `json:"cursor"`
+			Channel *struct {
+				ID string `json:"id"`
+			} `json:"channel"`
 		}
 		if err := json.Unmarshal(res.Page, &p); err != nil {
 			return nil, bdpLocalError("%s at %s did not answer with a page: %v", what, ws.serverURL, err)
 		}
 		all = append(all, p.Items...)
 		ws.tookPage(res.Page)
+		if p.Channel != nil && p.Channel.ID != "" {
+			channel = p.Channel.ID
+		}
+		// No cursor is the end. (Only a first answer to a limit of 0 names
+		// a channel with no cursor, and bd never sends one here.)
 		if p.Cursor == "" {
 			return all, nil
 		}
 		cursor := p.Cursor
+		if channel != "" {
+			from := channel
+			read = func() (*wire.ListResult, error) { return ws.conn.PullPage(ctx, from, cursor, 0) }
+			continue
+		}
 		read = func() (*wire.ListResult, error) { return next(cursor) }
 	}
 }
@@ -390,10 +408,13 @@ func (ws *bdpWorkspace) readPages(what string, first func() (*wire.ListResult, e
 // listAll lists every resource the filter selects.
 func (ws *bdpWorkspace) listAll(ctx context.Context, where []bdproute.Condition) ([]bdpResource, error) {
 	filter, _ := json.Marshal(where)
-	return ws.readPages("list",
-		func() (*wire.ListResult, error) { return ws.conn.List(ctx, wire.ListParams{Where: filter}) },
+	old := !ws.profile.Enumerates()
+	return ws.readPages(ctx, "list",
+		func() (*wire.ListResult, error) {
+			return ws.conn.List(ctx, wire.ListParams{Where: filter, OldList: old})
+		},
 		func(cursor string) (*wire.ListResult, error) {
-			return ws.conn.List(ctx, wire.ListParams{After: cursor})
+			return ws.conn.List(ctx, wire.ListParams{After: cursor, OldList: true})
 		})
 }
 

@@ -36,7 +36,7 @@ func TestRoutedSendIsOneRequest(t *testing.T) {
 		got = append(got, seen{r.Method, r.URL.Path, q, r.Header.Get("Content-Type"), r.Header.Get("If-Match"), string(b)})
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == "/-/list" || strings.HasSuffix(r.URL.Path, "/-/revisions") || strings.HasSuffix(r.URL.Path, "/-/pull"):
+		case r.URL.Path == "/-/list" || r.URL.Path == "/-/enumerate" || strings.HasSuffix(r.URL.Path, "/-/revisions") || strings.HasSuffix(r.URL.Path, "/-/pull"):
 			_, _ = io.WriteString(w, `{"items":[],"head":true}`)
 		case strings.HasSuffix(r.URL.Path, "/-/call"):
 			_, _ = io.WriteString(w, `{"outcome":{"kind":"success","value":{"initial":[],"channel":{"id":"sys/channels/c1"}}}}`)
@@ -66,10 +66,18 @@ func TestRoutedSendIsOneRequest(t *testing.T) {
 		{"get", bdproute.Request{Primitive: "get", ID: "bd-1"},
 			seen{method: "GET", path: "/bd-1"}},
 		{"list", bdproute.Request{Primitive: "list", Limit: 5, Where: []bdproute.Condition{missingClosedAt}},
+			seen{method: "GET", path: "/-/enumerate", query: `limit=5&where=[{"field":["body","closedAt"],"kind":"missing"}]`}},
+		// Its later page is one pull of the channel the first answer named.
+		{"list resumed", bdproute.Request{Primitive: "pull", Channel: "sys/channels/c1", After: "p1", Limit: 5},
+			seen{method: "GET", path: "/sys/channels/c1/-/pull", query: `after=p1&limit=5`}},
+		// A service from before gastownhall/bdp#819 lists, and resumes by
+		// its own cursor, which carries the query.
+		{"list on a service from before enumerate", bdproute.Request{Primitive: "list", Limit: 5, Where: []bdproute.Condition{missingClosedAt}, OldList: true},
 			seen{method: "GET", path: "/-/list", query: `limit=5&where=[{"field":["body","closedAt"],"kind":"missing"}]`}},
-		// A later page carries its cursor and nothing of the query.
-		{"list resumed", bdproute.Request{Primitive: "list", Limit: 5, After: "c1"},
+		{"list resumed on a service from before enumerate", bdproute.Request{Primitive: "list", Limit: 5, After: "c1", OldList: true},
 			seen{method: "GET", path: "/-/list", query: `after=c1&limit=5`}},
+		{"history resumed", bdproute.Request{Primitive: "pull", Channel: "sys/channels/c2", After: "p2", Limit: 3, History: true},
+			seen{method: "GET", path: "/sys/channels/c2/-/pull", query: `after=p2&limit=3`}},
 		{"revisions", bdproute.Request{Primitive: "revisions", ID: "bd-1", Limit: 3, After: "c2"},
 			seen{method: "GET", path: "/bd-1/-/revisions", query: `after=c2&limit=3`}},
 		// bd query is one call: the expression, the order and the size

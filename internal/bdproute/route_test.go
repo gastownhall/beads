@@ -19,11 +19,11 @@ const allConditions = `["compare","matches","has","missing","contains","contains
 
 // The four kinds of service the design measures against.
 func readOnly(t *testing.T) Profile {
-	return NewProfile("read-only", caps(t, `{"get":{"selector":true},"list":{"conditions":`+allConditions+`,"selector":true,"sort":true},"export":{}}`), false, nil)
+	return NewProfile("read-only", caps(t, `{"get":{"selector":true},"enumerate":{"conditions":`+allConditions+`,"selector":true,"sort":true},"export":{}}`), false, nil)
 }
 
 func store(t *testing.T) Profile {
-	return NewProfile("store", caps(t, `{"call":{},"get":{"selector":false},"list":{"conditions":`+allConditions+`,"selector":false,"sort":false},
+	return NewProfile("store", caps(t, `{"call":{},"get":{"selector":false},"enumerate":{"conditions":`+allConditions+`,"selector":false,"sort":false},
 		"create":{},"patch":{"ifRevision":false,"precondition":true},"put":{},"delete":{"ifRevision":false,"precondition":true}}`),
 		true, []Member{{AuthorityStdlib, "reflect"}})
 }
@@ -34,7 +34,7 @@ func asBuilt(t *testing.T) Profile {
 }
 
 func stage2(t *testing.T) Profile {
-	pr := NewProfile("stage 2", caps(t, `{"call":{},"get":{"selector":true},"list":{"conditions":`+allConditions+`,"selector":true,"sort":true},
+	pr := NewProfile("stage 2", caps(t, `{"call":{},"get":{"selector":true},"enumerate":{"conditions":`+allConditions+`,"selector":true,"sort":true},
 		"create":{},"patch":{"ifRevision":true},"put":{},"delete":{"ifRevision":true,"dryRun":true}}`),
 		true, []Member{
 			{AuthorityStdlib, "reflect"}, {AuthorityStdlib, "getMany"}, {AuthorityStdlib, "deleteMany"}, {AuthorityStdlib, "query"},
@@ -310,7 +310,7 @@ func TestChooseListAsOperation(t *testing.T) {
 		out.ListAsOperation = true
 		return out
 	}
-	const lists = `"list":{"conditions":` + allConditions + `,"selector":true,"sort":true}`
+	const lists = `"enumerate":{"conditions":` + allConditions + `,"selector":true,"sort":true}`
 	offered := with(store(t), `{"call":{},`+lists+`}`, Member{AuthorityStdlib, "reflect"}, Member{AuthorityStdlib, ListOperation})
 
 	off := offered

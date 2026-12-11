@@ -10,13 +10,21 @@ import (
 	"strconv"
 )
 
-// BDP `list` (core.lumen#list): GET {base}/-/list, the scope's current
-// resources as a ResourcePage {items, cursor?, head}. The client sends the
-// parameters it is given and returns the page as the service wrote it; it
-// does not walk the cursor or reshape the items.
+// BDP `enumerate` (core.lumen#enumerate): GET {base}/-/enumerate, the
+// scope's current resources as a ResourcePage {items, channel?, cursor?}.
+// When more remain, channel holds every match from the first and cursor is
+// the position just after items: the next page is a pull of the channel
+// after that cursor (PullPage). enumerate replaced Core's `list`
+// (gastownhall/bdp#819), GET {base}/-/list, whose pages resumed with
+// `after`; a service from before then is sent that instead (OldList). The
+// client sends the parameters it is given and returns the page as the
+// service wrote it; it does not walk the cursor or reshape the items.
 
-// BDPListPath is the scope-level `list` action: the action fence with an
-// empty left side.
+// BDPEnumeratePath is the scope-level `enumerate` action: the action fence
+// with an empty left side.
+const BDPEnumeratePath = "-/enumerate"
+
+// BDPListPath is Core's `list` from before gastownhall/bdp#819.
 const BDPListPath = "-/list"
 
 // ListParams are the query parameters of one `list` request. A zero field
@@ -30,13 +38,17 @@ type ListParams struct {
 	// Sort is the ordering ([core.lumen#SortKey]), as JSON. A service
 	// that does not advertise sort refuses it.
 	Sort json.RawMessage
-	// Limit caps the page; 0 sends none, so the service's maxLimit bounds it.
+	// Limit caps the page; 0 sends none, so the service's own page size
+	// applies. A limit of 0 is never sent: on enumerate it asks for no items.
 	Limit int
-	// After resumes after this cursor (exclusive).
+	// After resumes after this cursor (exclusive). Only `list` takes it
+	// (OldList); enumerate's later pages are pulls of its channel.
 	After string
+	// OldList sends Core's `list` from before gastownhall/bdp#819.
+	OldList bool
 }
 
-// ListResult is the service's answer to `list`: the page on a 2xx,
+// ListResult is the service's answer to `enumerate` or `list`: the page on a 2xx,
 // otherwise the Problem it answered with.
 type ListResult struct {
 	Status  int
@@ -44,7 +56,8 @@ type ListResult struct {
 	Problem json.RawMessage
 }
 
-// List reads one page with BDP `list`. Any answer the service gives is a
+// List reads one page with BDP `enumerate`, or `list` on a service from
+// before gastownhall/bdp#819 (OldList). Any answer the service gives is a
 // ListResult; an error is returned only when no answer could be read. It is
 // meaningful only for a ProtocolBDP client.
 func (c *Client) List(ctx context.Context, p ListParams) (*ListResult, error) {
@@ -54,7 +67,7 @@ func (c *Client) List(ctx context.Context, p ListParams) (*ListResult, error) {
 
 func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	if c.protocol != ProtocolBDP {
-		return nil, fmt.Errorf("list: the client speaks %s, not %s", c.Protocol(), ProtocolBDP)
+		return nil, fmt.Errorf("enumerate: the client speaks %s, not %s", c.Protocol(), ProtocolBDP)
 	}
 	query := url.Values{}
 	if len(p.Where) > 0 {
@@ -69,13 +82,19 @@ func (c *Client) list(ctx context.Context, p ListParams) (*ListResult, error) {
 	if p.Limit > 0 {
 		query.Set("limit", strconv.Itoa(p.Limit))
 	}
+	if !p.OldList {
+		if p.After != "" {
+			return nil, fmt.Errorf("enumerate: takes no after; the next page is a pull of the channel the first named")
+		}
+		return c.readPage(ctx, "enumerate", BDPEnumeratePath, query)
+	}
 	if p.After != "" {
 		query.Set("after", p.After)
 	}
 	return c.readPage(ctx, "list", BDPListPath, query)
 }
 
-// readPage sends one windowed read (list, revisions) and returns the page on
+// readPage sends one windowed read (enumerate, list, revisions, pull) and returns the page on
 // a 2xx, otherwise the service's Problem, retrying once after a credential
 // refresh on 401. An error is returned only when no answer was read.
 func (c *Client) readPage(ctx context.Context, op, path string, query url.Values) (*ListResult, error) {
@@ -138,9 +157,11 @@ func (c *Client) readPage(ctx context.Context, op, path string, query url.Values
 
 // PullPage reads one page of a finite channel with BDP `pull`
 // (core.lumen#pull), in the page transport: GET {base}/{channel}/-/pull.
-// It is how the rest of a standard-library query is read: the channel's id
-// and a cursor are all the request carries. after is empty for the
-// channel's first page. Like List, it returns the page as the service wrote
+// It is how the rest of an enumerate, a revisions or a standard-library
+// query is read: the channel's id and a cursor are all the request
+// carries. after is empty for the channel's first value; a channel holds
+// its sequence from the first, so the page after a first answer is the
+// pull after that answer's cursor. Like List, it returns the page as the service wrote
 // it and does not walk the cursor.
 func (c *Client) PullPage(ctx context.Context, channel, after string, limit int) (*ListResult, error) {
 	if c.protocol != ProtocolBDP {

@@ -219,3 +219,39 @@ func TestRoutedSendListOperationIsOneCall(t *testing.T) {
 		}
 	}
 }
+
+// TestBDPResumable: since gastownhall/bdp#819 a first answer with more
+// names a channel and a cursor, and the next page is a pull of that
+// channel after that cursor. The cursor bd prints holds both, so --cursor
+// alone continues the read; the channel member stays.
+func TestBDPResumable(t *testing.T) {
+	for _, tc := range []struct {
+		name, page, pulled string
+		want               string
+	}{
+		{"a first answer with more holds the channel and the cursor",
+			`{"items":[{"a":1}],"channel":{"id":"sys/channels/c9"},"cursor":"p1"}`, "",
+			`{"items":[{"a":1}],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "p1") + `","channel":{"id":"sys/channels/c9"}}`},
+		{"a first answer to a limit of 0 starts the channel from its first value",
+			`{"items":[],"channel":{"id":"sys/channels/c9"}}`, "",
+			`{"items":[],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "") + `","channel":{"id":"sys/channels/c9"}}`},
+		{"a pulled page that continues names the channel it was pulled from",
+			`{"items":[{"a":2}],"cursor":"p2"}`, "sys/channels/c9",
+			`{"items":[{"a":2}],"cursor":"` + bdproute.EncodeResume("sys/channels/c9", "p2") + `"}`},
+		{"the last pulled page has no cursor", `{"items":[{"a":3}]}`, "sys/channels/c9", `{"items":[{"a":3}]}`},
+		{"everything fit", `{"items":[{"a":1}]}`, "", `{"items":[{"a":1}]}`},
+		{"a service from before #819 keeps its own cursor", `{"items":[],"cursor":"c2","head":false}`, "", `{"items":[],"cursor":"c2","head":false}`},
+	} {
+		got, err := bdpResumable(json.RawMessage(tc.page), tc.pulled)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
+		}
+	}
+	if _, err := bdpResumable(json.RawMessage(`{"items":[],"channel":"c9"}`), ""); err == nil {
+		t.Error("a channel that is not a reference was accepted")
+	}
+}

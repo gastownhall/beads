@@ -769,10 +769,13 @@ bd bdp list
   runnable: true
   annotations: {bd:skip_store="1"}
   long:
-    | list: the scope's current resources (BDP list, GET /-/list), one page at a
-    | time. The answer is a page, {items, cursor, head}: items are the resources,
-    | and cursor, when present, resumes after this page (--cursor). Without
-    | --limit the service bounds the page by its own maxLimit.
+    | list: the scope's current resources (BDP enumerate, GET /-/enumerate), one
+    | page at a time. The answer is a page, {items, cursor, channel}: items are
+    | the resources and, when more remain, channel holds them all and cursor is
+    | where this page stops. bd prints a cursor that holds both, and --cursor
+    | with it is one pull of the channel for the next page. Without --limit the
+    | service picks the page size. A service from before enumerate is sent BDP
+    | list, GET /-/list, instead, and its own cursor resumes the list.
     |
     | --where is a Filter, the flat conjunction of conditions list takes, as JSON.
     | --include, --omit and --expand project each item (a selector). When the
@@ -863,10 +866,12 @@ bd bdp revisions
   long:
     | revisions: one resource's history (BDP revisions,
     | GET /{id}/-/revisions), by its path id, one page at a time. The answer is a
-    | page, {items, cursor, head}, as list answers: items are the revisions, a
-    | deleted resource's last one a tombstone (retired, no body), and cursor, when
-    | present, resumes after this page (--cursor). The id names the resource, not
-    | a revision, so ID@REV is refused; read one revision with bd bdp get ID@REV.
+    | page, {items, cursor, channel}, as list answers: items are the revisions, a
+    | deleted resource's last one a tombstone (retired, no body), and when more
+    | remain, channel holds them all and cursor is where this page stops. bd
+    | prints a cursor that holds both, and --cursor with it is one pull of the
+    | channel for the next page. The id names the resource, not a revision, so
+    | ID@REV is refused; read one revision with bd bdp get ID@REV.
     |
     | Only a scope that keeps revisions (revisionModel versioned) offers
     | revisions; any other refuses it capability-not-supported (exit 3).

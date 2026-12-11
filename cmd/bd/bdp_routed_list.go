@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/bdproute"
@@ -30,7 +31,72 @@ func routedListParams(req bdproute.Request) wire.ListParams {
 		params.Select, _ = json.Marshal(selector)
 	}
 	params.After = req.After
+	params.OldList = req.OldList
 	return params
+}
+
+// bdpResumable is page with its cursor replaced by the one bd's --cursor
+// takes. Since gastownhall/bdp#819 a first answer that has more names a
+// channel holding the whole sequence and a cursor just after its items,
+// and every later page is a pull of that channel: the next request needs
+// the channel and the cursor both, so the cursor bd prints holds both
+// (bdproute.EncodeResume). pulled is the channel this page was pulled
+// from, or "" for a first answer. A page that names no channel and was
+// not pulled is a service's from before #819, whose cursor resumed by
+// itself; it is returned as it is. The channel member stays, so the
+// service's answer is all still there.
+func bdpResumable(page json.RawMessage, pulled string) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(page, &members); err != nil || members == nil {
+		return nil, fmt.Errorf("the answer is not a page")
+	}
+	channel := pulled
+	named := false
+	if raw, ok := members["channel"]; ok && string(bytes.TrimSpace(raw)) != "null" {
+		var ref struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &ref) != nil || ref.ID == "" {
+			return nil, fmt.Errorf("the page names a channel that is not a reference: %s", bytes.TrimSpace(raw))
+		}
+		channel, named = ref.ID, true
+	}
+	var cursor string
+	if raw, ok := members["cursor"]; ok {
+		_ = json.Unmarshal(raw, &cursor)
+	}
+	// A pulled page with no cursor is the end. A first answer that names a
+	// channel and no cursor was asked for no items; the channel is read
+	// from its start.
+	if channel == "" || (cursor == "" && !named) {
+		return page, nil
+	}
+	members["cursor"], _ = json.Marshal(bdproute.EncodeResume(channel, cursor))
+	keys := make([]string, 0, len(members))
+	for k := range members {
+		if k != "items" && k != "cursor" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	keys = append([]string{"items", "cursor"}, keys...)
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, k := range keys {
+		raw, ok := members[k]
+		if !ok {
+			continue
+		}
+		if i > 0 && out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		name, _ := json.Marshal(k)
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(bytes.TrimSpace(raw))
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
 }
 
 // routedListSelector is the selector a list sends: what to leave out of
