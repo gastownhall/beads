@@ -12,8 +12,9 @@ import (
 )
 
 // CGO_ENABLED=0 fix tests compile this TestMain instead of the cgo one.
-// Without it, FixMissingMetadata AutoStart leaves detached sql-servers
-// running after t.TempDir() cleanup (gastownhall/beads#5631).
+// It puts the suite in test mode, as that one does, so no fixture starts a
+// dolt sql-server, and it sweeps the suite's temp root afterwards in case
+// one did (gastownhall/beads#5631).
 func TestMain(m *testing.M) {
 	os.Exit(testMainInner(m))
 }
@@ -26,6 +27,14 @@ func testMainInner(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "FATAL: %v\n", err)
 		return 1
 	}
+
+	// Test mode turns the product's auto-start off (resolveAutoStart). This
+	// build starts no test server of its own, so without it a fixture that
+	// resolves a server-mode workspace starts a detached dolt sql-server
+	// wherever a dolt binary new enough is on PATH, and ApplyLeakPolicy
+	// below then fails the package after every test has passed.
+	os.Setenv("BEADS_TEST_MODE", "1")
+	defer os.Unsetenv("BEADS_TEST_MODE")
 
 	// Clear out the roots of earlier runs of this suite whose process is
 	// gone, before claiming one of our own. A `go test -timeout` panic skips
