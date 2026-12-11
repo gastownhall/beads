@@ -1,0 +1,4 @@
+#!/bin/sh
+# Beads Local tracker link (see bd-link.mjs beside this file)
+d=$(cd "$(dirname "$0")" && pwd); . "$d/../runs/paths.sh" 2>/dev/null
+exec "${BL_NODE:-node}" "$d/bd-link.mjs" "$@"

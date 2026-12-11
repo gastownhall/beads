@@ -1,0 +1,8 @@
+# build-plan.txt for the fixture: the next five builds (docs/BUILD-PLAN.md). Only these numbers get build cards.
+build 104 | tags | A3
+build 105 | undo and import | A5 A6
+build 106 | printing | A12
+build 107 | foundations | A4
+build 108 | speed | A7
+future | in priority order | A8 A9
+tooling | standing rules and tracker work (no build) | A10

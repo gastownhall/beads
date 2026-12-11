@@ -1,0 +1,53 @@
+# Beads Local holds no data. Everything a running project writes stays out of this repository.
+# real settings (the *.env.example files are the templates)
+/config/project.env
+/config/machines/*.env
+# tracker database, program, toolchain, upstream source
+.beads/
+.beads.gate.lock
+hub.git/
+/bin/bd.exe
+/bin/bd
+*.exe
+/home/
+/src/
+/tools/
+# flow data (BL_DATA belongs outside this folder; blocked here in case it is not)
+/data/
+snapshot/
+collected/
+inbox/
+outbox/
+.snap-*/
+.sync.lock/
+.got-*
+.names-*
+.down-*
+.run-*.part
+.seeded
+.workflow.index
+/jobs.tsv
+/running.tsv
+/usage.csv
+*.log
+*.pid
+*.bundle
+*.html
+applied.txt
+tries.json
+comments-cache.json
+digest-prev.json
+build-times.json
+action-why.json
+questions-count.json
+stage-last.json
+.stage.lock/
+results-*.log
+# registers, briefs and reports are the project's, never this repository's
+ACTION-REGISTER*.md
+!examples/fixture/project/ACTION-REGISTER.md
+*-REPORT.md
+briefs/
+__pycache__/
+*.pyc
+*.bak*
