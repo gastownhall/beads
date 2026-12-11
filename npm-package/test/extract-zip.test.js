@@ -187,9 +187,48 @@ function powershellFallbackPassesPathsWithoutEmbeddingThem() {
   });
 }
 
+// AC-3: an extractor that starts but fails (non-zero exit, or exit 0 with
+// no binary afterwards — the PS 5.1 behaviour) falls through to the next
+// extractor in order.
+function failedExtractorFallsThroughToTheNext() {
+  return withScene(async (scene) => {
+    fs.writeFileSync(scene.tarPath, '');
+    const { error } = await runExtractZip(scene, { tar: 'fail', pwsh: 'ok', powershell: 'ps51' });
+    if (error) throw error;
+    assert.ok(fs.existsSync(scene.binaryPath), 'bd.exe was not extracted');
+    assert.deepStrictEqual(spawnNames(scene), ['tar', 'pwsh'],
+      `expected tar then pwsh, got ${JSON.stringify(spawnNames(scene))}`);
+  });
+}
+
+// AC-3: when every available extractor fails without lock wording,
+// extractZip rejects once — no backoff — with a message that starts
+// 'Failed to extract archive:' and names each extractor that ran with its
+// status and stderr.
+function allExtractorsFailRejectsOnceWithPerExtractorDetail() {
+  return withScene(async (scene) => {
+    fs.writeFileSync(scene.tarPath, '');
+    const { error } = await runExtractZip(scene, { tar: 'fail', pwsh: 'enoent', powershell: 'ps51' });
+    assert.ok(error, 'extractZip resolved although every extractor failed');
+    assert.ok(error.message.startsWith('Failed to extract archive:'),
+      `message does not start with the expected prefix: ${error.message}`);
+    assert.ok(error.message.includes('tar.exe'), `message does not name tar.exe: ${error.message}`);
+    assert.ok(error.message.includes('powershell'), `message does not name powershell: ${error.message}`);
+    assert.ok(error.message.includes(PS51_STDERR), `message does not carry the stderr: ${error.message}`);
+    assert.ok(!error.message.includes('pwsh'),
+      `message names pwsh although it never ran: ${error.message}`);
+    assert.deepStrictEqual(spawnNames(scene), ['tar', 'pwsh', 'powershell'],
+      'extractors were not tried once each, in order');
+    assert.deepStrictEqual(scene.sleeps.filter((ms) => ms >= 500), [],
+      'a non-lock failure backed off');
+  });
+}
+
 const TESTS = [
   ['win32: inbox tar.exe extracts, broken PowerShell never spawned', tarExtractsDespiteBrokenPowerShell],
   ['win32: powershell fallback gets its paths via the environment', powershellFallbackPassesPathsWithoutEmbeddingThem],
+  ['win32: a failed extractor falls through to the next one', failedExtractorFallsThroughToTheNext],
+  ['win32: all extractors failing rejects once, naming each outcome', allExtractorsFailRejectsOnceWithPerExtractorDetail],
 ];
 
 async function main() {

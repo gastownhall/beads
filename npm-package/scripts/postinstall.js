@@ -211,12 +211,13 @@ function windowsExtractors(zipPath, destDir, env) {
 // One pass over the ordered Windows extractors, spawned without a shell.
 // Success is judged by the binary appearing, not by the exit code: PS 5.1
 // exits 0 after the Expand-Archive overload error without extracting
-// anything. Returns null on success, or a failure description when every
-// extractor failed.
+// anything. Returns null on success, or a failure summary naming each
+// extractor that ran with its status and stderr when every one failed.
 async function runWindowsExtractors(zipPath, destDir, binaryName, deps, sleepFn) {
   const spawnSyncFn = deps.spawnSync || spawnSync;
   const env = deps.env || process.env;
   const extractedBinary = path.join(destDir, binaryName);
+  const failures = [];
 
   for (const extractor of windowsExtractors(zipPath, destDir, env)) {
     let result;
@@ -256,9 +257,14 @@ async function runWindowsExtractors(zipPath, destDir, binaryName, deps, sleepFn)
         return null;
       }
     }
-    console.log(`Extractor ${extractor.name} failed, trying the next one`);
+
+    const detail = result.error
+      ? `${result.error.message}${result.error.code ? ` (${result.error.code})` : ''}`
+      : `exit ${result.status}${result.stderr ? ` ${result.stderr.toString().trim()}` : ''}`;
+    failures.push(`${extractor.name}: ${detail}`);
+    console.log(`Extractor ${extractor.name} failed (${detail})`);
   }
-  return `Binary not found after extraction: ${extractedBinary}`;
+  return failures.join('; ');
 }
 
 // Extract zip file (for Windows) with retry logic.
