@@ -161,11 +161,35 @@ async function testAllExtractorsFailRejectsOnce() {
   assert.ok(!r.sleeps.some((ms) => ms >= 500), `backoff slept: ${r.sleeps}`);
 }
 
+// AC-4: a locked archive fails every extractor in attempt 1; the chain backs
+// off and re-runs from tar.exe, which succeeds in attempt 2.
+async function testLockRetriesTheChain() {
+  const r = await runExtract({ withTar: true, plan: (name, nth) => (name === 'tar' && nth === 2 ? 'ok' : 'lock') });
+  assert.strictEqual(r.error, null, `extractZip rejected: ${r.error && r.error.message}`);
+  assert.ok(r.extracted, 'bd.exe not extracted');
+  assert.deepStrictEqual(r.calls.map((c) => c.name), ['tar', 'pwsh', 'powershell', 'tar']);
+  assert.deepStrictEqual(r.sleeps.filter((ms) => ms >= 500), [500]);
+}
+
+// AC-4: a lock that never clears exhausts the existing backoff.
+async function testPersistentLockExhaustsRetries() {
+  const r = await runExtract({ withTar: true, plan: () => 'lock' });
+  assert.ok(r.error, 'extractZip resolved although the archive stayed locked');
+  assert.ok(r.error.message.startsWith('Failed to extract archive after 5 attempts:'),
+    `unexpected message: ${r.error.message}`);
+  assert.ok(r.error.message.includes('being used by another process'), r.error.message);
+  assert.deepStrictEqual(r.sleeps.filter((ms) => ms >= 500), [500, 1000, 2000, 4000]);
+  assert.strictEqual(r.calls.filter((c) => c.name === 'tar').length, 5, 'tar.exe did not lead every attempt');
+  assert.strictEqual(r.calls.length, 15);
+}
+
 const TESTS = [
   ['AC-1 stock Windows extracts with System32\\tar.exe only', testTarFirstOnStockWindows],
   ['AC-2 powershell fallback gets the paths through the environment', testPowershellFallbackPassesPathsByEnv],
   ['AC-3 a failed extractor falls through to the next', testFailedExtractorFallsThrough],
   ['AC-3 all extractors failing rejects once with each outcome', testAllExtractorsFailRejectsOnce],
+  ['AC-4 lock wording backs off and re-runs the chain from tar.exe', testLockRetriesTheChain],
+  ['AC-4 a persistent lock rejects after 5 attempts', testPersistentLockExhaustsRetries],
 ];
 
 async function main() {
