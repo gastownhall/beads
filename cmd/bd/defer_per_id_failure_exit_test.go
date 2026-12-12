@@ -126,3 +126,60 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 		})
 	}
 }
+
+// runDeferWithStub runs bd defer's direct route over stub with args and
+// returns the exit code main would give and the stderr it printed.
+func runDeferWithStub(t *testing.T, stub *deferPerIDFailureStore, args ...string) (int, string) {
+	t.Helper()
+	oldStore, oldDidWrite := store, commandDidWrite.Load()
+	store = stub
+	t.Cleanup(func() {
+		store = oldStore
+		commandDidWrite.Store(oldDidWrite)
+	})
+	var err error
+	stderr := captureStderrDuring(t, func() { err = deferCmd.RunE(deferCmd, args) })
+	code := 0
+	if err != nil {
+		code = 1 // what main does with an error that names no code
+		if c, ok := exitCodeFromError(err); ok {
+			code = c
+		}
+	}
+	return code, stderr
+}
+
+// TestDeferRefusesClosedIssue pins bd-g416b2 at the command's seam: deferring
+// a closed issue would run storage's reopen path and wipe its close metadata,
+// so bd defer refuses it, writes nothing for it, points at bd reopen, and
+// exits 1.
+func TestDeferRefusesClosedIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "closed_alone", args: []string{"t-closed"}},
+		{name: "closed_twice", args: []string{"t-closed", "t-closed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+				"t-closed": {ID: "t-closed", Status: types.StatusClosed},
+			}}
+			code, stderr := runDeferWithStub(t, stub, tc.args...)
+			if code != 1 {
+				t.Errorf("bd defer %v on a closed issue: exit %d, want 1\nstderr:\n%s", tc.args, code, stderr)
+			}
+			for _, want := range []string{"Cannot defer t-closed", "it is closed", "bd reopen t-closed"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want %q", stderr, want)
+				}
+			}
+			if n := strings.Count(stderr, "Cannot defer t-closed"); n != len(tc.args) {
+				t.Errorf("refusal printed %d times, want once per argument (%d)\nstderr:\n%s", n, len(tc.args), stderr)
+			}
+			if len(stub.written) != 0 {
+				t.Errorf("wrote %v, want nothing written for a closed issue", stub.written)
+			}
+		})
+	}
+}

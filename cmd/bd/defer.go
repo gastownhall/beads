@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/timeparsing"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -37,6 +39,10 @@ A defer WITH a date is a snooze: once --until passes, the next ready-front
 read returns the issue to open automatically (same shape as 'bd undefer').
 A defer WITHOUT a date is the indefinite icebox: it stays deferred until
 someone runs 'bd undefer'.
+
+A closed issue is refused (exit 1) and left closed: deferring it would wipe
+its close reason and closed time. Run 'bd reopen' first if you mean to defer
+it. The other issues named in the same call are still deferred.
 
 Examples:
   bd defer bd-abc                  # Icebox indefinitely (until bd undefer)
@@ -96,34 +102,31 @@ Examples:
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
+		// refused records that a closed issue was named: it is left closed and
+		// the command exits 1 once the other IDs have run (bd-g416b2).
+		refused := false
+		var deferredIDs []string
 		for _, fullID := range resolvedIDs {
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
+			issue, err := store.GetIssue(ctx, fullID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+				continue
 			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
+			if issue == nil {
+				fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+				continue
 			}
-			if reason != "" {
-				issue, err := store.GetIssue(ctx, fullID)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
-					continue
-				}
-				if issue == nil {
-					fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
-					continue
-				}
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
+			if refusal := deferClosedRefusal(issue); refusal != "" {
+				fmt.Fprintln(os.Stderr, refusal)
+				refused = true
+				continue
 			}
 
-			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
+			if err := store.UpdateIssue(ctx, fullID, deferUpdates(issue, deferUntil, reason), currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
 				continue
 			}
+			deferredIDs = append(deferredIDs, fullID)
 
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
@@ -141,11 +144,48 @@ Examples:
 			}
 		}
 
+		if refused {
+			return SilentExit()
+		}
 		if len(args) > 0 {
 			commandDidWrite.Store(true)
 		}
 		return nil
 	},
+}
+
+// deferClosedRefusal returns the line bd defer prints instead of deferring
+// issue when issue is closed, and "" otherwise. Writing status=deferred to a
+// closed issue runs storage's reopen path, which clears closed_at,
+// close_reason and closed_by_session, so a defer would silently un-close the
+// issue and lose its close metadata (bd-g416b2). The ID is read from the
+// store, so it is spelled as printedIssueID and remedy.CommandArg spell it.
+func deferClosedRefusal(issue *types.Issue) string {
+	if issue == nil || issue.Status != types.StatusClosed {
+		return ""
+	}
+	arg, note := remedy.CommandArg(runtime.GOOS, issue.ID, "<id>")
+	return fmt.Sprintf("Cannot defer %s: it is closed; reopen it first: bd reopen %s%s", printedIssueID(issue.ID), arg, note)
+}
+
+// deferUpdates is the write bd defer makes to issue on every route: status
+// deferred, defer_until when a date was given, and reason appended to the
+// issue's notes on a new line.
+func deferUpdates(issue *types.Issue, deferUntil *time.Time, reason string) map[string]interface{} {
+	updates := map[string]interface{}{
+		"status": string(types.StatusDeferred),
+	}
+	if deferUntil != nil {
+		updates["defer_until"] = *deferUntil
+	}
+	if reason != "" {
+		notes := issue.Notes
+		if notes != "" {
+			notes += "\n"
+		}
+		updates["notes"] = notes + reason
+	}
+	return updates
 }
 
 func init() {

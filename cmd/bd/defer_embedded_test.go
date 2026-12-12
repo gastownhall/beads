@@ -4,12 +4,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // bdDefer runs "bd defer" with the given args and returns stdout.
@@ -153,6 +156,32 @@ func TestEmbeddedDefer(t *testing.T) {
 		}
 	})
 
+	// ===== Closed issue (bd-g416b2) =====
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			extra []string
+		}{
+			{name: "dateless"},
+			{name: "until", extra: []string{"--until", "+1h"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				issue := bdCreate(t, bd, dir, "Defer closed "+tc.name, "--type", "task")
+				bdClose(t, bd, dir, issue.ID, "--reason", "shipped")
+				before := bdShow(t, bd, dir, issue.ID)
+				if before.Status != "closed" || before.ClosedAt == nil {
+					t.Fatalf("precondition: %s status=%q closed_at=%v; want closed", issue.ID, before.Status, before.ClosedAt)
+				}
+
+				args := append([]string{"defer", issue.ID}, tc.extra...)
+				stderr, err := bdStderrAllowError(t, bd, dir, args...)
+				assertDeferClosedRefused(t, issue.ID, stderr, err)
+				assertStillClosed(t, bdShow(t, bd, dir, issue.ID), before)
+			})
+		}
+	})
+
 	// ===== Partial ID (mc-qec7j) =====
 
 	t.Run("defer_partial_id_notice_once", func(t *testing.T) {
@@ -179,6 +208,39 @@ func TestEmbeddedDefer(t *testing.T) {
 			t.Errorf("expected status=deferred, got %q", status)
 		}
 	})
+}
+
+// assertDeferClosedRefused checks that a bd defer run exited 1 with the
+// closed-issue refusal for id on stderr (bd-g416b2).
+func assertDeferClosedRefused(t *testing.T, id, stderr string, err error) {
+	t.Helper()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Errorf("bd defer on closed %s: err=%v, want exit 1\nstderr:\n%s", id, err, stderr)
+	}
+	for _, want := range []string{"Cannot defer " + id, "it is closed", "bd reopen " + id} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q\nstderr:\n%s", want, stderr)
+		}
+	}
+}
+
+// assertStillClosed checks that got is the closed issue before was: still
+// closed, same closed_at and close_reason, and no defer_until.
+func assertStillClosed(t *testing.T, got, before *types.Issue) {
+	t.Helper()
+	if got.Status != types.StatusClosed {
+		t.Errorf("%s status=%q after refused defer; want closed", got.ID, got.Status)
+	}
+	if got.ClosedAt == nil || before.ClosedAt == nil || !got.ClosedAt.Equal(*before.ClosedAt) {
+		t.Errorf("%s closed_at=%v after refused defer; want %v", got.ID, got.ClosedAt, before.ClosedAt)
+	}
+	if got.CloseReason != before.CloseReason {
+		t.Errorf("%s close_reason=%q after refused defer; want %q", got.ID, got.CloseReason, before.CloseReason)
+	}
+	if got.DeferUntil != nil {
+		t.Errorf("%s defer_until=%v after refused defer; want unset", got.ID, got.DeferUntil)
+	}
 }
 
 // TestEmbeddedDeferConcurrent exercises defer operations concurrently.

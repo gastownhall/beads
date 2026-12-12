@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd defer` refuses a closed issue instead of silently reopening it.**
+  Deferring a closed issue wrote `status=deferred`, which ran the reopen path:
+  the issue lost its `closed_at`, `close_reason` and `closed_by_session` and
+  the command still printed "Deferred" and exited 0. `bd defer` now leaves a
+  closed issue closed, prints `Cannot defer <id>: it is closed; reopen it
+  first: bd reopen <id>` on stderr, still defers the other issues named in
+  the same call, and exits 1. A script that relied on `bd defer` reopening a
+  closed issue runs `bd reopen <id>` first. Applies to the direct and
+  proxied-server routes; `bd update --status deferred` is unchanged.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
