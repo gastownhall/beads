@@ -20,6 +20,11 @@ dolt/
 embeddeddolt/
 proxieddb/
 
+# Root credential of the bd-managed proxied Dolt server, kept in the server's
+# root directory (dolt/ by default; a proxied-server root may be any
+# directory), and the temp files it is written through
+*root_password*
+
 # Runtime files
 bd.sock
 bd.sock.startlock
