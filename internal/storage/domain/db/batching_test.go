@@ -462,3 +462,80 @@ func (s *testSuite) TestBulkReadersBatch() {
 		s.Empty(rec.reset())
 	})
 }
+
+// TestGetBlockedIssuesBatchesDependencyReads pins GH#8783 end to end on a
+// real Dolt: the blocking-edge and parent lookups under GetBlockedIssues
+// read their dependency tables in queryBatchSize-capped IN lists — two
+// statements per table for queryBatchSize+3 blocked issues — instead of one
+// per issue, and the assembled BlockedBy decoration is unchanged.
+func (s *testSuite) TestGetBlockedIssuesBatchesDependencyReads() {
+	const n = queryBatchSize + 1
+	r := s.issueRepo()
+	dr := s.depRepo()
+
+	// B blocks E and Z directly; the n children are blocked only through
+	// their parent E, so they exercise the inherited-blocker pass.
+	blocker := newTestIssue("bd-blq-blocker", "blocker")
+	s.Require().NoError(r.Insert(s.Ctx(), blocker, "tester", domain.InsertIssueOpts{}))
+	epic := newTestIssue("bd-blq-epic", "epic")
+	s.Require().NoError(r.Insert(s.Ctx(), epic, "tester", domain.InsertIssueOpts{}))
+	direct := newTestIssue("bd-blq-z", "blocked-directly")
+	s.Require().NoError(r.Insert(s.Ctx(), direct, "tester", domain.InsertIssueOpts{}))
+	children := make([]string, n)
+	for i := range children {
+		children[i] = fmt.Sprintf("bd-blq-c%04d", i)
+		s.Require().NoError(r.Insert(s.Ctx(), newTestIssue(children[i], "child"), "tester", domain.InsertIssueOpts{}))
+	}
+	s.Require().NoError(dr.Insert(s.Ctx(), newDep("bd-blq-epic", "bd-blq-blocker", types.DepBlocks), "tester", domain.DepInsertOpts{}))
+	s.Require().NoError(dr.Insert(s.Ctx(), newDep("bd-blq-z", "bd-blq-blocker", types.DepBlocks), "tester", domain.DepInsertOpts{}))
+	for _, child := range children {
+		s.Require().NoError(dr.Insert(s.Ctx(), newDep(child, "bd-blq-epic", types.DepParentChild), "tester", domain.DepInsertOpts{}))
+	}
+
+	rec := &recordingRunner{Runner: s.Runner()}
+	rec.reset()
+	out, err := NewIssueSQLRepository(rec).GetBlockedIssues(s.Ctx(), types.WorkFilter{})
+	s.Require().NoError(err)
+
+	calls := rec.reset()
+	countShape := func(depTable, typeSnippet string) int {
+		c := 0
+		for _, call := range calls {
+			if strings.Contains(call.query, "FROM "+depTable) &&
+				strings.Contains(call.query, "WHERE issue_id IN (") &&
+				strings.Contains(call.query, typeSnippet) {
+				c++
+			}
+		}
+		return c
+	}
+	// n+3 blocked issues (two direct, n inherited) and n inherit-only
+	// children both cross one queryBatchSize boundary: two chunks each.
+	for _, depTable := range []string{"dependencies", "wisp_dependencies"} {
+		s.Equal(2, countShape(depTable, "type = 'blocks' OR"),
+			"%s: blocking-edge reads for %d blocked issues", depTable, n+2)
+		s.Equal(2, countShape(depTable, "type = 'parent-child'"),
+			"%s: parent reads for %d inherit-only issues", depTable, n)
+	}
+	for _, call := range calls {
+		if !strings.Contains(call.query, "FROM dependencies") && !strings.Contains(call.query, "FROM wisp_dependencies") {
+			continue
+		}
+		s.LessOrEqual(strings.Count(call.query, "?"), queryBatchSize,
+			"no dependency-table statement may carry more than %d placeholders: %q", queryBatchSize, call.query)
+		s.NotContains(call.query, "WHERE issue_id = ?",
+			"the per-issue dependency reads of GH#8783 are gone")
+	}
+
+	s.Require().Len(out, n+2)
+	byID := make(map[string]*types.BlockedIssue, len(out))
+	for _, bi := range out {
+		byID[bi.ID] = bi
+	}
+	s.Equal([]string{"bd-blq-blocker"}, byID["bd-blq-epic"].BlockedBy)
+	s.Equal([]string{"bd-blq-blocker"}, byID["bd-blq-z"].BlockedBy)
+	for _, child := range children {
+		s.Equal([]string{"bd-blq-epic"}, byID[child].BlockedBy,
+			"child %s inherits its parent as blocker", child)
+	}
+}
