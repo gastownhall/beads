@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -461,4 +462,68 @@ func (s *testSuite) TestBulkReadersBatch() {
 		s.Require().NoError(err)
 		s.Empty(rec.reset())
 	})
+}
+
+// TestGetBlockedIssuesBatchesDependencyReads pins GH#8783 on a real engine:
+// GetBlockedIssues reads the blocking edges of every blocked issue, and the
+// parents of every blocked issue without a live direct blocker, in chunked
+// `WHERE issue_id IN (…)` statements of at most queryBatchSize IDs per
+// dependency table, not one statement per issue, and the batched reads still
+// attribute direct and inherited blockers.
+func (s *testSuite) TestGetBlockedIssuesBatchesDependencyReads() {
+	issues := s.issueRepo()
+	deps := s.depRepo()
+	const (
+		blocker = "bd-bgb-blocker"
+		epic    = "bd-bgb-epic"
+		other   = "bd-bgb-other"
+	)
+	for _, id := range []string{blocker, epic, other} {
+		s.Require().NoError(issues.Insert(s.Ctx(), newTestIssue(id, id), "tester", domain.InsertIssueOpts{}))
+	}
+	s.Require().NoError(deps.Insert(s.Ctx(), newDep(epic, blocker, types.DepBlocks), "tester", domain.DepInsertOpts{}))
+	s.Require().NoError(deps.Insert(s.Ctx(), newDep(other, blocker, types.DepBlocks), "tester", domain.DepInsertOpts{}))
+	children := make([]string, queryBatchSize+1)
+	for i := range children {
+		children[i] = fmt.Sprintf("bd-bgb-child-%03d", i)
+		s.Require().NoError(issues.Insert(s.Ctx(), newTestIssue(children[i], children[i]), "tester", domain.InsertIssueOpts{}))
+		s.Require().NoError(deps.Insert(s.Ctx(), newDep(children[i], epic, types.DepParentChild), "tester", domain.DepInsertOpts{}))
+	}
+
+	rec := &recordingRunner{Runner: s.Runner()}
+	out, err := NewIssueSQLRepository(rec).GetBlockedIssues(s.Ctx(), types.WorkFilter{})
+	s.Require().NoError(err)
+	calls := rec.reset()
+
+	perIDRead := regexp.MustCompile(`FROM (wisp_)?dependencies\s+WHERE issue_id = \?`)
+	count := func(table, typeClause string) int {
+		shape := regexp.MustCompile(`FROM ` + table + `\s+WHERE issue_id IN \(`)
+		n := 0
+		for _, c := range calls {
+			if shape.MatchString(c.query) && strings.Contains(c.query, typeClause) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, table := range []string{"dependencies", "wisp_dependencies"} {
+		s.Equal(2, count(table, "type = 'blocks' OR"), "%s: blocking-edge reads for %d blocked issues", table, queryBatchSize+3)
+		s.Equal(2, count(table, "type = 'parent-child'"), "%s: parent reads for %d inherited issues", table, queryBatchSize+1)
+	}
+	for _, c := range calls {
+		s.False(perIDRead.MatchString(c.query), "per-issue dependency read: %s", c.query)
+		s.LessOrEqual(c.nargs, queryBatchSize, "bound args in one statement: %s", c.query)
+		s.LessOrEqual(strings.Count(c.query, "?"), queryBatchSize, "placeholders in one statement: %s", c.query)
+	}
+
+	s.Require().Len(out, queryBatchSize+3)
+	blockedBy := make(map[string][]string, len(out))
+	for _, bi := range out {
+		blockedBy[bi.ID] = bi.BlockedBy
+	}
+	s.Equal([]string{blocker}, blockedBy[epic])
+	s.Equal([]string{blocker}, blockedBy[other])
+	for _, child := range children {
+		s.Equal([]string{epic}, blockedBy[child], "%s inherits its parent as blocker", child)
+	}
 }

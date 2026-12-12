@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd blocked` reads dependency edges 200 issue IDs per query.** It sent
+  one query per blocked issue to each of `dependencies` and
+  `wisp_dependencies`, and again per blocked issue without a live direct
+  blocker to find its parent, so its time grew with blocked-issue count times
+  round-trip time: 361 blocked issues took 722 dependency reads, about 57 s at
+  a 73 ms round trip (#8783). Both reads now batch the IDs into
+  `WHERE issue_id IN (...)` chunks of 200, so that run makes 4 dependency
+  reads instead of 722. Output is unchanged.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
