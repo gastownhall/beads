@@ -147,7 +147,8 @@ v0 operations that this build's copy of the v0 document routes as a `GET`).
 
 ## For every engineer
 
-Build and test as usual. You don't fetch, update or read the BDP spec.
+Build and test as usual. You don't fetch, update or read the BDP spec by
+hand: the build fetches the pinned checkpoint for you (see "The pin").
 
 **A v0 test fails on your change.** These guard beads' own `/v0` promise:
 
@@ -175,8 +176,8 @@ therefore never needs a Callables or spec edit, and a new v0 operation is
 simply not exposed over BDP until someone names it.
 
 **A BDP test fails on your change.** No test of a BDP surface exists on
-main yet; `TestVendoredBDPMatchesPin` fails only when `third_party/bdp/` is
-edited by hand (see "The pin"). While
+main yet; `TestBDPMatchesPin` fails only when the pin is edited by hand or the
+fetched checkpoint doesn't match it (see "The pin"). While
 `--protocol` is experimental, a beads change may break a BDP surface
 outright, but never silently: say so in the PR and file an issue on
 gastownhall/bdp. BDP's conformance tests (a later slice) will add the exact
@@ -185,11 +186,11 @@ waiver file.
 
 Two rules:
 
-- Never hand-edit the vendored BDP copy or the pin, even with a bdp PR open.
-  Only `scripts/bdp-vendor.sh` writes them: at a new checkpoint in a
-  pin-bump PR (below), or at the same pin in the PR that adds a consumer of
-  another bdp file. So the vendored bytes always equal a checkpoint that
-  bdp has merged and tagged.
+- Never hand-edit the pin, even with a bdp PR open. Only
+  `scripts/bdp-pin.sh` writes it: at a new checkpoint in a pin-bump PR
+  (below), or at the same checkpoint in the PR that adds a consumer of
+  another bdp file. So beads always reads bytes from a checkpoint that bdp
+  has merged and tagged.
 - If the spec looks wrong, file an issue on gastownhall/bdp. Don't code
   around it silently.
 
@@ -201,33 +202,40 @@ in.
 
 ## Releases
 
-Nothing BDP-specific. Releases, release branches and hotfixes follow
+Releases, release branches and hotfixes follow
 [RELEASING.md](../../RELEASING.md) unchanged. Release notes make no
 statement about BDP conformance, and no pin bump rides along with a
 release.
 
+One BDP-specific consequence of not vendoring: building or testing beads
+from a source release fetches the pinned bdp checkpoint from
+github.com/gastownhall/bdp, so it needs network access the first time.
+[TBD: Brianna's plan — say where the fetched checkpoint is cached and what
+an offline build prints.]
+
 ## Bumping the pin
 
-The pin moves only in a pin-bump PR approved by Julian Knutsen.
+The pin moves only in a pin-bump PR approved by the BDP owner
+([TBD: owner name], by delegation from Julian Knutsen).
 
 - **Target.** An annotated bdp checkpoint tag, `spec/*` or a release tag
-  `bdp-core-*` (for example `spec/v0.1` or `bdp-core-0.2.3-rc3.1`), whose
-  commit is reachable from
-  gastownhall/bdp `main`, as `scripts/bdp-vendor.sh` enforces. Never a
-  branch tip, a fork, a lightweight tag or an untagged commit.
+  `bdp-core-*` (for example `bdp-core-0.2.3-rc4`), whose commit is
+  reachable from gastownhall/bdp `main`, as `scripts/bdp-pin.sh` enforces.
+  Never a branch tip, a fork, a lightweight tag or an untagged commit. If
+  beads needs a bdp fix before the next checkpoint, the answer is a new
+  checkpoint tag in bdp, not a commit pin here.
 - **Forward only.** The new commit descends from the current one on bdp
   `main`. Reverting a bump PR, for example to clear a red main, restores the
   previous pin and is not a backward bump.
-- **Its own PR.** The pin, the copy re-vendored byte-for-byte from the
-  checkpoint, and only the beads changes the new checkpoint requires. A
-  change to shared code lands first, in its own PR.
+- **Its own PR.** The new pin, the matching `bdpSpecRevision` and
+  `bdpVersion`, and only the beads changes the new checkpoint requires. A change to shared code lands first, in its own PR.
 - **specRevision.** The last commit at or before the pinned commit that
   changed `specs/src/core/core.lumen` or `specs/src/bdp.md` (0.2.3; before
   it, the four profile documents under `specs/profiles/`). bdp's
   `scripts/canonical-spec-revision.mjs` computes it the same way: a plain
   `git log -1` over those files, not `--first-parent`, so it can
   be a merge inside a PR branch. It can differ from the pinned commit. The
-  vendored copy has no git history to recompute it, so the pin records it.
+  pin records it, so beads needs no bdp history to know it.
 - **What changed.** The PR lists the bdp changes between the two checkpoints
   that alter what `bd serve` or `bd connect` sends or accepts.
 
@@ -237,55 +245,66 @@ run here are beads' own.
 
 ## The pin
 
-The vendored copy lives in `third_party/bdp/spec/`, at bdp's own paths, and
-its pin and lock is `third_party/bdp/bdp.pin`. The pin records the
-checkpoint the copy was taken from (repository, tag, tag object, commit,
-specRevision and the rule that derives it) and, for each vendored file, its
-size, sha256 and git blob id. `scripts/bdp-vendor.sh` writes both. bdp's
-MIT notice is also listed in `THIRD_PARTY_LICENSES`.
+beads does not copy bdp's files. It pins one bdp checkpoint and fetches it
+at build time. bdp and beads are in the same organization and both are
+public, so every contributor and CI runner can fetch it.
+
+The pin is `third_party/bdp/bdp.pin`. It records:
+
+- the checkpoint: repository, tag, tag object and commit;
+- its specRevision (see "Bumping the pin");
+- for each bdp file beads reads, its path, size, sha256 and git blob id.
+
+The fetch is by commit, never by a GitHub archive tarball, whose bytes
+GitHub does not promise to keep stable. [TBD: Brianna's plan — the fetch
+rule (for example a Bazel repository rule at the pinned commit) and how
+`go test` outside Bazel finds the checkout.]
 
 The pin's `lock` line is the sha256 of all its other non-comment lines.
 Two PRs that each change `bdp.pin`, such as a consumer slice and a pin
-bump, therefore always conflict on that line, even when they touch
-different files, and git can never merge them into a pin that mixes two
-checkpoints' bytes. The PR that merges second takes main's `bdp.pin`
-(`git checkout origin/main -- third_party/bdp/bdp.pin`) and reruns the
-script: at main's tag in a consumer slice, at its new tag in a pin bump.
-Never resolve a `bdp.pin` conflict by hand.
+bump, therefore always conflict on that line, and git can never merge them
+into a pin that mixes two checkpoints. The PR that merges second takes
+main's `bdp.pin` (`git checkout origin/main -- third_party/bdp/bdp.pin`)
+and reruns the script: at main's tag in a consumer slice, at its new tag in
+a pin bump. Never resolve a `bdp.pin` conflict by hand.
 
-`TestVendoredBDPMatchesPin` (`third_party/bdp/pin_test.go`) fails when a
-file under `spec/` is changed, added or removed, when `bdp.pin` is
-malformed, its non-comment lines are not in the script's exact format or
-its `lock` line does not match them, or when bdp's `LICENSE` is missing.
-It cannot check the checkpoint itself (tag, tag object, commit,
-specRevision) without bdp's history, so the reviewer of every PR that
-touches `bdp.pin` runs `scripts/bdp-vendor.sh <bdp checkout> <tag> --check`
-against a full, freshly fetched clone of gastownhall/bdp.
+`TestBDPMatchesPin` (`third_party/bdp/pin_test.go`) fails when:
 
-The copy holds only files with a named consumer: bdp's `LICENSE`, and
+- `bdp.pin` is malformed, its lines are not in the script's exact format,
+  or its `lock` line does not match them;
+- the fetched checkout is not at the pinned commit;
+- a file the pin lists is missing from the fetched checkout, or its size,
+  sha256 or blob id differs;
+- bdp's `LICENSE` is missing.
+
+So a moved tag, a force-pushed bdp, or a changed file fails a test; none of
+them changes what beads reads silently. The reviewer of every PR that
+touches `bdp.pin` also runs `scripts/bdp-pin.sh <bdp checkout> <tag> --check`
+against a full, freshly fetched clone of gastownhall/bdp, which checks what
+the test cannot: that the tag is annotated, points at the pinned commit,
+and is reachable from bdp `main`.
+
+The pin lists only files with a named consumer: bdp's `LICENSE`, and
 0.2.3 Core's normative source (`specs/src/core/core.lumen`) and its
 generated OpenAPI and JSON Schema (`specs/generated/`), which `bd serve`'s
-BDP surface (a later slice) will read. Until it lands, nothing in beads
-reads them. A slice that adds a consumer of another bdp file
-adds the path to the script's list, with the consumer beside it, and reruns
-the script at the same pin. bdp's TypeScript, its conformance catalogs,
-development data and fixtures, and spec prose are not vendored: nothing in
-beads runs or reads them. Failure messages link to the spec at the pinned
-commit instead.
+BDP surface (a later slice) will read. A slice that adds a consumer of
+another bdp file adds the path to the script's list, with the consumer
+beside it, and reruns the script at the same pin. bdp's TypeScript, its
+conformance catalogs, development data and fixtures, and spec prose are not
+pinned: nothing in beads runs or reads them. Failure messages link to the
+spec at the pinned commit.
 
-**Re-pinning.** Run `scripts/bdp-vendor.sh <bdp checkout> <tag>` from a
-full (not shallow), freshly fetched clone of gastownhall/bdp, for a new
-annotated checkpoint tag (`spec/*` or `bdp-core-*`) reachable from bdp
-`main`. It refuses a lightweight tag, a tag outside those two families, a commit not reachable from the checkout's
-`origin/main`, and a commit that does not descend from the current pin.
-`scripts/bdp-vendor.sh <bdp checkout> <tag> --check` verifies a tree
-without writing. It compares the tree with what `<tag>` generates and does
-not check the direction, so the reviewer of a pin bump also runs
+**Re-pinning.** Run `scripts/bdp-pin.sh <bdp checkout> <tag>` from a full
+(not shallow), freshly fetched clone of gastownhall/bdp, for a new
+annotated checkpoint tag reachable from bdp `main`. It refuses a
+lightweight tag, a tag outside the two families, a commit not reachable from
+the checkout's `origin/main`, and a commit that does not descend from the
+current pin. The reviewer of a pin bump also runs
 `git -C <bdp> merge-base --is-ancestor OLD NEW`, which exits 0 only for a
 forward move; OLD is the commit in main's `bdp.pin`. The pin-bump PR shows
-the `bdp.pin` diff (the vendored bytes are marked generated, so their diff
-collapses) and `git -C <bdp> log --oneline OLD..NEW -- <vendored paths>`.
-Julian Knutsen approves it.
+the `bdp.pin` diff and
+`git -C <bdp> log --oneline OLD..NEW -- <pinned paths>`. The BDP owner
+approves it.
 
 `TestBDPDiscoveryRevisionIsThePins` (`internal/httpapi`) checks that the
 specRevision `bd serve` advertises equals the pin's.
