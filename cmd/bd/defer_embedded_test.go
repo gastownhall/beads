@@ -96,7 +96,7 @@ func TestEmbeddedDefer(t *testing.T) {
 	t.Parallel()
 
 	bd := buildEmbeddedBD(t)
-	dir, _, _ := bdInit(t, bd, "--prefix", "df")
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "df")
 
 	// ===== Single Issue =====
 
@@ -203,6 +203,13 @@ func TestEmbeddedDefer(t *testing.T) {
 			open := bdCreate(t, bd, dir, "Defer open mixed batch", "--type", "task")
 			bdClose(t, bd, dir, closed.ID, "--reason", "Shipped in abc")
 
+			// Baseline after the fixtures, so a commit or dirty table the
+			// fixtures left cannot be misread as one the defer produced.
+			beforeCommits, beforeDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+			if len(beforeDirty) != 0 {
+				t.Fatalf("fixture setup left a dirty working set, so later state cannot be attributed: %v", beforeDirty)
+			}
+
 			// A closed issue is a per-issue state conflict: the open id is
 			// still deferred, the closed one is untouched, and the stdout
 			// --json array lists only what was actually deferred.
@@ -216,6 +223,18 @@ func TestEmbeddedDefer(t *testing.T) {
 			if !strings.Contains(stderr.String(), "Cannot defer "+closed.ID) || !strings.Contains(stderr.String(), "bd reopen "+closed.ID) {
 				t.Errorf("refusal must name %s and hint 'bd reopen %s', got:\n%s", closed.ID, closed.ID, stderr.String())
 			}
+
+			// The refused exit 1 skips PersistentPostRunE, so the open
+			// issue's defer must still land as its own Dolt commit, and the
+			// working set must be clean afterwards (bd-g416b2).
+			afterCommits, afterDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+			if afterCommits != beforeCommits+1 {
+				t.Errorf("mixed batch recorded %d Dolt commit(s); want exactly 1 for the open issue's defer", afterCommits-beforeCommits)
+			}
+			if len(afterDirty) != 0 {
+				t.Errorf("mixed batch left versioned tables dirty: %v", afterDirty)
+			}
+
 			var deferred []map[string]interface{}
 			if err := json.Unmarshal(stdout.Bytes(), &deferred); err != nil {
 				t.Fatalf("parse defer --json output: %v\n%s", err, stdout.String())
@@ -235,6 +254,28 @@ func TestEmbeddedDefer(t *testing.T) {
 			if gotClosed.Status != types.StatusClosed || gotClosed.CloseReason != "Shipped in abc" || gotClosed.ClosedAt == nil {
 				t.Errorf("closed issue %s changed: status=%q close_reason=%q closed_at=%v",
 					closed.ID, gotClosed.Status, gotClosed.CloseReason, gotClosed.ClosedAt)
+			}
+		})
+
+		t.Run("all_closed", func(t *testing.T) {
+			issue := bdCreate(t, bd, dir, "Defer closed all closed", "--type", "task")
+			bdClose(t, bd, dir, issue.ID, "--reason", "Shipped in abc")
+
+			beforeCommits, beforeDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+			if len(beforeDirty) != 0 {
+				t.Fatalf("fixture setup left a dirty working set, so later state cannot be attributed: %v", beforeDirty)
+			}
+
+			stderr, err := bdStderrAllowError(t, bd, dir, "defer", issue.ID)
+			assertStillClosed(t, stderr, err, issue.ID)
+
+			// Nothing was written, so nothing may be committed either.
+			afterCommits, afterDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+			if afterCommits != beforeCommits {
+				t.Errorf("an all-closed batch recorded %d Dolt commit(s); want none", afterCommits-beforeCommits)
+			}
+			if len(afterDirty) != 0 {
+				t.Errorf("an all-closed batch left versioned tables dirty: %v", afterDirty)
 			}
 		})
 	})

@@ -150,6 +150,18 @@ Examples:
 			commandDidWrite.Store(true)
 		}
 		if refused {
+			// Exiting 1 skips PersistentPostRunE, so cobra never reaches the
+			// commandDidWrite auto-commit: a mixed batch's successful defers
+			// are committed explicitly before the refusal exits (close.go and
+			// reopen.go commit the same way). A no-op off the embedded route.
+			if len(deferredIDs) > 0 {
+				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+					Command:  "defer",
+					IssueIDs: deferredIDs,
+				}); err != nil {
+					return HandleErrorRespectJSON("failed to commit: %v", err)
+				}
+			}
 			return SilentExit()
 		}
 		return nil
