@@ -22,6 +22,10 @@ POST /sys/packages/asbuilt/sweepIssues/-/call
       "value": true
     },
     {
+      "name": "protect_live_dependents",
+      "value": false
+    },
+    {
       "name": "protect_referenced",
       "value": false
     },
