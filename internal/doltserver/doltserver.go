@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
@@ -274,9 +275,20 @@ func readyTimeout() time.Duration {
 // SharedServerPath returns the directory for shared server state files without
 // creating it. Override with BEADS_SHARED_SERVER_DIR for testing or custom
 // layouts; otherwise it resolves to ~/.beads/shared-server/.
+// relativeSharedDirWarning says once per process that a relative
+// BEADS_SHARED_SERVER_DIR is ignored.
+var relativeSharedDirWarning sync.Once
+
 func SharedServerPath() (string, error) {
+	// Only an absolute path counts: a relative one would name a different
+	// directory in every working directory bd runs in.
 	if d := os.Getenv("BEADS_SHARED_SERVER_DIR"); d != "" {
-		return d, nil
+		if filepath.IsAbs(d) {
+			return d, nil
+		}
+		relativeSharedDirWarning.Do(func() {
+			fmt.Fprintf(os.Stderr, "beads: ignoring BEADS_SHARED_SERVER_DIR=%q: it must be an absolute path\n", d)
+		})
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -2034,6 +2046,21 @@ func startLocked(beadsDir string) (*State, error) {
 			secureFilePriv, err = doltServerFilesDir(beadsDir)
 			if err != nil {
 				return nil, fmt.Errorf("refusing to start the managed sql-server: %w", err)
+			}
+		}
+		// The shared server's data is served without a root password in
+		// this release: record that (so a proxied-server workspace on this
+		// data agrees in any environment), and take back off a managed
+		// password a bd that did not see the data as shared set on it, which
+		// shared-server clients could not log in with.
+		if IsSharedDoltRoot(doltDir) {
+			defer MarkSharedRoot(doltDir)
+			if cfgDir != "" {
+				if cleared, cerr := ClearManagedRootPasswordOnSharedData(doltDir, filepath.Join(cfgDir, "privileges.db")); cerr != nil {
+					return nil, fmt.Errorf("refusing to start the shared sql-server: a managed root password on the shared data could not be cleared: %w", cerr)
+				} else if cleared {
+					fmt.Fprintf(os.Stderr, "Note: took a managed root password off the shared server's data (%s), which shared-server mode serves without one.\n", doltDir)
+				}
 			}
 		}
 

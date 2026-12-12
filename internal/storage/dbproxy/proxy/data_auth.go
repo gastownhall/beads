@@ -16,6 +16,7 @@ import (
 
 	mysql "github.com/go-sql-driver/mysql"
 
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 )
 
@@ -160,6 +161,11 @@ var dataAddressRoots sync.Map
 
 func init() {
 	mysql.RegisterDialContext(DataNetwork, dialData)
+	// A DSN that presents a managed server's root password over the proxy
+	// dials the guarded variant: the proxy passes the MySQL handshake
+	// through, so the server behind it decides how the password is sent,
+	// and the guard lets it go only as a challenge response.
+	managedroot.RegisterGuardedNetwork(DataNetwork, dialData)
 }
 
 // RegisterDataAddress associates a proxy endpoint with its workspace rootDir
