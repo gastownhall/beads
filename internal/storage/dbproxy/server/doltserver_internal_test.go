@@ -1,12 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,8 +17,10 @@ import (
 	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/servercfg"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +44,11 @@ func newFakeDoltServerAtLevel(t *testing.T, mode string, port int, logLevel stri
 	require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf("log_level: %s\nlistener:\n  host: 127.0.0.1\n  port: %d\n", logLevel, port)), 0o600))
 	s, err := NewDoltServer(os.Args[0], rootDir, cfg, filepath.Join(t.TempDir(), "server.log"), 0, "")
 	require.NoError(t, err)
+	// The fake speaks no MySQL, so the root password step Start runs once
+	// the server is ready is replaced; a test of that step puts
+	// managedroot.Apply back (TestDoltServer_Start_FailsClosedWhenRoot-
+	// PasswordCannotBeApplied).
+	s.applyRootPassword = skipRootPassword
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -46,6 +56,16 @@ func newFakeDoltServerAtLevel(t *testing.T, mode string, port int, logLevel stri
 	})
 	return s, rootDir
 }
+
+// skipRootPassword stands in for managedroot.Apply against a stand-in dolt
+// that speaks no MySQL.
+func skipRootPassword(context.Context, func(string) string, string) (bool, error) { return false, nil }
+
+// SkipRootPasswordForFakeDolt makes s skip the root password step Start runs
+// once the server is ready, for a test outside this package whose stand-in
+// dolt speaks no MySQL (test-only: this file is compiled into the test
+// binary only).
+func SkipRootPasswordForFakeDolt(s *DoltServer) { s.applyRootPassword = skipRootPassword }
 
 func freeTestPort(t *testing.T) int {
 	t.Helper()
@@ -241,11 +261,183 @@ func TestDoltServer_Start_QuietLogLevelMovesOffUnlistedListener(t *testing.T) {
 	assert.True(t, s.Running(context.Background()))
 }
 
-// TestDoltServer_Start_FakeReadyLine is the positive control for the fake.
+// TestDoltServer_Start_FakeReadyLine is the positive control for the fake's
+// ready line. The fake speaks no MySQL, so the root password step that follows
+// the ready line is replaced (newFakeDoltServerAtLevel); TestDoltServer_Start_
+// FailsClosedWhenRootPasswordCannotBeApplied covers that step against the
+// same fake. Start still creates the stored root password and spawns the
+// server with it.
 func TestDoltServer_Start_FakeReadyLine(t *testing.T) {
-	s, _ := newFakeDoltServer(t, "ready", freeTestPort(t))
+	s, rootDir := newFakeDoltServer(t, "ready", freeTestPort(t))
 	require.NoError(t, s.Start(context.Background()))
 	assert.True(t, s.Running(context.Background()))
+	pw, err := readRootPassword(RootPasswordPath(rootDir))
+	require.NoError(t, err)
+	assert.Equal(t, pw, s.RootPassword())
+}
+
+// TestDoltServer_Start_FailsClosedWhenRootPasswordCannotBeApplied pins that a
+// server which logs the ready line but cannot be given the root password (here
+// a listener that never completes the MySQL handshake) is not handed out:
+// Start returns an error within managedroot.ApplyTimeout, stops the server and
+// removes its pid file. The error is a managedroot.ApplyError, which the proxy
+// child turns into the exit status that stops its parent respawning it.
+func TestDoltServer_Start_FailsClosedWhenRootPasswordCannotBeApplied(t *testing.T) {
+	old := managedroot.ApplyTimeout
+	managedroot.ApplyTimeout = 3 * time.Second
+	t.Cleanup(func() { managedroot.ApplyTimeout = old })
+
+	s, rootDir := newFakeDoltServer(t, "ready", freeTestPort(t))
+	s.applyRootPassword = managedroot.Apply
+	start := time.Now()
+	err := s.Start(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "root password")
+	assert.True(t, managedroot.IsApplyError(err), "a root password failure must be a managedroot.ApplyError: %v", err)
+	assert.Less(t, time.Since(start), startReadyTimeout+managedroot.ApplyTimeout+10*time.Second, "Start must give up, not hang")
+	assert.False(t, s.Running(context.Background()))
+	_, serr := os.Stat(filepath.Join(rootDir, PIDFileName))
+	assert.True(t, os.IsNotExist(serr), "a fail-closed Start must not leave a pid file")
+
+	// The attempt owned the root lock until the hand-off it never made, so it
+	// must have released it, and Start's failure cleanup (which takes the
+	// lock) must have run.
+	lock, lerr := util.TryLock(filepath.Join(rootDir, LockFileName))
+	require.NoError(t, lerr, "a fail-closed Start returned without releasing %s", LockFileName)
+	lock.Unlock()
+	assert.NoFileExists(t, s.launchSnapshotPath(), "Start's failure cleanup did not run")
+}
+
+// TestDoltServer_Start_SecuresAPasswordlessRootBeforeLaunch runs Start's
+// offline step against real Dolt. The server root holds a privileges file an
+// older bd's server wrote before root_password existed, so its root account
+// has no password. Start must set the stored password in that file with the
+// dolt CLI before it launches the server, so the server never accepts root
+// with an empty password, and the apply once the server is ready then has
+// nothing left to change.
+func TestDoltServer_Start_SecuresAPasswordlessRootBeforeLaunch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stops the older server with an interrupt")
+	}
+	bin, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not on PATH: %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	writeCfg := func(port int) string {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n", port)), 0o600))
+		return path
+	}
+
+	// The older bd's server: started without DOLT_ROOT_PASSWORD, it writes
+	// the privileges file with a passwordless root@localhost.
+	oldPort := freeTestPort(t)
+	old := exec.Command(bin, "sql-server", "--config", writeCfg(oldPort)) //nolint:gosec // G204: the test's own dolt
+	old.Dir = rootDir
+	old.Env = managedroot.WithoutRootPasswordEnv(os.Environ())
+	require.NoError(t, old.Start())
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", oldPort), time.Second)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = old.Process.Kill()
+			t.Fatalf("the older server never listened: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	require.NoError(t, old.Process.Signal(os.Interrupt))
+	_ = old.Wait()
+	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
+	require.FileExists(t, privFile, "precondition: the older server wrote its privileges file")
+
+	// The first 1.4.1 start writes root_password; no secured marker exists
+	// yet, so the offline step must run.
+	stored, _, err := managedroot.Ensure(rootDir)
+	require.NoError(t, err)
+	require.True(t, managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(rootDir)), "precondition: no secured marker, so the offline step runs")
+
+	s, err := NewDoltServer(bin, rootDir, writeCfg(freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+	var offlineRan, offlineChanged, applyChanged bool
+	realOffline, realApply := s.secureOffline, s.applyRootPassword
+	s.secureOffline = func(ctx context.Context, c managedroot.OfflineCommand, password string) (bool, error) {
+		offlineRan = true
+		changed, err := realOffline(ctx, c, password)
+		offlineChanged = changed
+		return changed, err
+	}
+	s.applyRootPassword = func(ctx context.Context, dsnFor func(string) string, password string) (bool, error) {
+		changed, err := realApply(ctx, dsnFor, password)
+		applyChanged = changed
+		return changed, err
+	}
+	ctx := context.Background()
+	require.NoError(t, s.Start(ctx))
+	assert.True(t, offlineRan, "Start must run the offline step on a privileges file older than root_password")
+	assert.True(t, offlineChanged, "the offline step must set the stored password on the passwordless root")
+	assert.False(t, applyChanged, "with the password set before the launch, the ready-time apply has nothing to change")
+
+	ping := func(password string) error {
+		db, err := sql.Open("mysql", s.DSN(ctx, "", RootUser, password))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		return db.PingContext(ctx)
+	}
+	assert.True(t, managedroot.IsAccessDenied(ping("")), "root must refuse an empty password")
+	require.NoError(t, ping(stored))
+}
+
+// TestWarnSharedRootUnprotectedPrintsOnce pins the notice a proxied-server
+// workspace on the shared server's data gets: once per directory, in this
+// process and in the next (the record it leaves stops a later bd too), and
+// every time the migration onto that data asks for it, which records
+// nothing. The protection records (and a planted symlink as the notice
+// record) do not silence it.
+func TestWarnSharedRootUnprotectedPrintsOnce(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".bd-proxied-root-unprotected-notice", sharedRootMarkerFile} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("planted\n"), 0o600))
+	}
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink(filepath.Join(root, sharedRootMarkerFile), filepath.Join(root, sharedRootNoticeRecord)))
+	}
+	var first, second bytes.Buffer
+	WarnSharedRootUnprotected(&first, root, false)
+	WarnSharedRootUnprotected(&second, root, false)
+	assert.Contains(t, first.String(), "shared server's directory ("+root+")")
+	assert.Contains(t, first.String(), "a proxied-server root of its own")
+	assert.Empty(t, second.String(), "a second call in the same process prints nothing")
+	info, err := os.Lstat(filepath.Join(root, sharedRootNoticeRecord))
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "the record replaced the planted link")
+
+	sharedRootNoticed.Delete(root) // as in a later bd process
+	var later bytes.Buffer
+	WarnSharedRootUnprotected(&later, root, false)
+	assert.Empty(t, later.String(), "a later process finds the record and prints nothing")
+
+	migrated := t.TempDir()
+	var m1, m2, open bytes.Buffer
+	WarnSharedRootUnprotected(&m1, migrated, true)
+	WarnSharedRootUnprotected(&m2, migrated, true)
+	assert.NotEmpty(t, m1.String(), "the migration says it")
+	assert.NotEmpty(t, m2.String(), "every time")
+	assert.NoFileExists(t, filepath.Join(migrated, sharedRootNoticeRecord), "and records nothing")
+	WarnSharedRootUnprotected(&open, migrated, false)
+	assert.NotEmpty(t, open.String(), "the first open after the migration still says it once")
 }
 
 func TestDoltServerStartUsesValidatedLaunchSnapshot(t *testing.T) {
@@ -398,6 +590,7 @@ func newOperatorConfigServer(t *testing.T, body string) (*DoltServer, string, st
 	require.NoError(t, os.WriteFile(cfg, []byte(body), 0o600))
 	s, err := NewDoltServer(os.Args[0], rootDir, cfg, filepath.Join(t.TempDir(), "server.log"), 0, "")
 	require.NoError(t, err)
+	s.applyRootPassword = skipRootPassword // the fake speaks no MySQL
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -481,6 +674,7 @@ func TestDoltServerStartOverridesAnOperatorSecureFilePriv(t *testing.T) {
 		t.Setenv("BEADS_TEST_FAKE_DOLT", "ready")
 		s, err := NewDoltServer(os.Args[0], t.TempDir(), cfgPath, filepath.Join(t.TempDir(), "server.log"), 0, "")
 		require.NoError(t, err)
+		s.applyRootPassword = skipRootPassword // the fake speaks no MySQL
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -639,6 +833,7 @@ func newScriptDoltServer(t *testing.T, sqlServer string) *DoltServer {
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	s, err := NewDoltServer(bin, root, cfg, filepath.Join(dir, "server.log"), 0, "")
 	require.NoError(t, err)
+	s.applyRootPassword = skipRootPassword // the stand-in speaks no MySQL
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -770,6 +965,7 @@ func TestDoltServerStartRefusesARootInAWorldWritableDirectory(t *testing.T) {
 			require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n", freeTestPort(t))), 0o600))
 			s, err := NewDoltServer(os.Args[0], rootDir, cfg, filepath.Join(t.TempDir(), "server.log"), 0, "")
 			require.NoError(t, err)
+			s.applyRootPassword = skipRootPassword // the fake speaks no MySQL
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
@@ -822,4 +1018,407 @@ func TestPreflightFileConfinementWarnsAboutAWideValue(t *testing.T) {
 	w.Reset()
 	require.NoError(t, PreflightFileConfinement(&w, path, []byte(cfg)))
 	assert.Empty(t, w.String(), "warned once per config")
+}
+
+// realDoltBin returns the real dolt on PATH, skipping when it is absent.
+func realDoltBin(t *testing.T) string {
+	t.Helper()
+	bin, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not on PATH: %v", err)
+	}
+	return bin
+}
+
+// internalConfig writes a minimal sql-server config at port for an internal
+// (package server) test and returns its path.
+func internalConfig(t *testing.T, port int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("log_level: info\nlistener:\n  host: 127.0.0.1\n  port: %d\n", port)), 0o600))
+	return path
+}
+
+// requireAccessDeniedInternal asserts err is a MySQL access-denied (1045).
+func requireAccessDeniedInternal(t *testing.T, err error) {
+	t.Helper()
+	var me *mysql.MySQLError
+	require.True(t, errors.As(err, &me), "want a MySQL access-denied error, got %v", err)
+	require.Equal(t, uint16(1045), me.Number)
+}
+
+// internalPing opens a root connection to s with password and pings it.
+func internalPing(ctx context.Context, s *DoltServer, password string) error {
+	db, err := sql.Open("mysql", s.DSN(ctx, "", RootUser, password))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	return db.PingContext(ctx)
+}
+
+// TestStartSecuresAfterDowngradeRecreatesPrivileges covers a downgrade and
+// re-upgrade. An older bd, after a privileges.db
+// move-aside, writes a fresh passwordless privileges.db that is NEWER than
+// root_password. The mtime heuristic skipped the offline step in that case and
+// relied on the ready-time Apply, leaving an empty-password window. The
+// fingerprint marker no longer matches the recreated file, so the offline step
+// runs before the server launches and (being fatal) never races. This pins
+// that the offline step runs, via the seam, and that the empty login is
+// refused.
+func TestStartSecuresAfterDowngradeRecreatesPrivileges(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	ctx := context.Background()
+
+	// A first secured start: creates root with the password, writes the
+	// secured marker.
+	first, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	require.NoError(t, first.Start(ctx))
+	stored := first.RootPassword()
+	require.NotEmpty(t, stored)
+	require.NoError(t, first.Stop(ctx))
+	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
+	require.FileExists(t, privFile)
+	require.False(t, managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(rootDir)), "precondition: the marker matches after the first start")
+
+	// Downgrade: an older bd moves privileges.db aside and recreates a
+	// passwordless one that is newer than root_password. Model that by
+	// rewriting privileges.db from a no-password server start, keeping
+	// root_password, then making it newer than root_password.
+	aside := filepath.Join(rootDir, ".doltcfg", "privileges.db.aside")
+	require.NoError(t, os.Rename(privFile, aside))
+	old := exec.Command(bin, "sql-server", "--config", internalConfig(t, freeTestPort(t))) //nolint:gosec // the test's own dolt
+	old.Dir = rootDir
+	old.Env = managedroot.WithoutRootPasswordEnv(os.Environ())
+	require.NoError(t, old.Start())
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		c, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", first.config.Port()), time.Second)
+		_ = c
+		if derr != nil && time.Now().After(deadline) {
+			break
+		}
+		if _, serr := os.Stat(privFile); serr == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = old.Process.Signal(os.Interrupt)
+	_ = old.Wait()
+	require.FileExists(t, privFile, "the older server recreated a passwordless privileges file")
+	now := time.Now()
+	require.NoError(t, os.Chtimes(privFile, now, now))
+	require.NoError(t, os.Chtimes(managedroot.Path(rootDir), now.Add(-time.Hour), now.Add(-time.Hour)))
+	require.True(t, managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(rootDir)),
+		"the recreated privileges file must need the offline step despite being newer than root_password")
+
+	// Re-upgrade: the offline step must run before launch.
+	second, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	var offlineRan bool
+	real := second.secureOffline
+	second.secureOffline = func(ctx context.Context, c managedroot.OfflineCommand, password string) (bool, error) {
+		offlineRan = true
+		return real(ctx, c, password)
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = second.Stop(sctx)
+	})
+	require.NoError(t, second.Start(ctx))
+	assert.True(t, offlineRan, "the offline secure step must run before the server launches")
+	requireAccessDeniedInternal(t, internalPing(ctx, second, ""))
+	require.NoError(t, internalPing(ctx, second, stored))
+}
+
+// TestStartFailsClosedWhenOfflineStepFails pins that an offline secure step
+// that cannot run is fatal (ApplyError / the proxy exit-76 path), rather than
+// launching a server with a passwordless root and racing Apply.
+func TestStartFailsClosedWhenOfflineStepFails(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	ctx := context.Background()
+
+	first, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	require.NoError(t, first.Start(ctx))
+	require.NoError(t, first.Stop(ctx))
+	// Invalidate the marker so the offline step is required.
+	require.NoError(t, managedroot.RemoveSecuredMarker(managedroot.SecuredMarkerPath(rootDir)))
+
+	second, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	second.secureOffline = func(context.Context, managedroot.OfflineCommand, string) (bool, error) {
+		return false, errors.New("offline step forced to fail")
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = second.Stop(sctx)
+	})
+	err = second.Start(ctx)
+	require.Error(t, err)
+	assert.True(t, managedroot.IsApplyError(err), "a failed offline step must be an ApplyError (exit 76), got %v", err)
+	assert.False(t, second.Running(ctx), "a fail-closed start must not leave a server running")
+	_, serr := os.Stat(filepath.Join(rootDir, PIDFileName))
+	assert.True(t, os.IsNotExist(serr), "a fail-closed start must not leave a pid file")
+}
+
+// startLikeAnOlderBD starts s the way a bd without the managed root
+// password (1.4.0 and earlier) does: no password, Dolt's root left as it
+// creates it. securesRoot=false is the shared-root path, which records the
+// shared-root decision only for the real shared data, so nothing is left in
+// this root.
+func startLikeAnOlderBD(t *testing.T, s *DoltServer) {
+	t.Helper()
+	s.securesRoot = false
+	require.NoError(t, s.Start(context.Background()))
+	if !doltserver.IsSharedDoltRoot(s.rootDir) {
+		assert.NoFileExists(t, filepath.Join(s.rootDir, sharedRootMarkerFile), "no shared-root record for a root that is not the shared data")
+	}
+}
+
+// TestStartLeavesNoEmptyLoginWindow pins that a root whose privileges
+// file holds a passwordless root (as an older bd's server leaves it) is
+// secured offline before the server launches, so a client that dials the
+// backend port with an empty root password for the whole start is never let
+// in, and the secured-root marker is written.
+func TestStartLeavesNoEmptyLoginWindow(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	ctx := context.Background()
+
+	// A server an older bd started: no managed password, so Dolt creates a
+	// passwordless root in privileges.db.
+	older, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	startLikeAnOlderBD(t, older)
+	require.NoError(t, internalPing(ctx, older, ""), "precondition: the older server's root is passwordless")
+	require.NoError(t, older.Stop(ctx))
+	_ = os.Remove(managedroot.SecuredMarkerPath(rootDir))
+	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
+	require.FileExists(t, privFile)
+
+	port := freeTestPort(t)
+	s, err := NewDoltServer(bin, rootDir, internalConfig(t, port), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.Stop(sctx)
+	})
+	emptyDSN := util.DoltServerDSN{Net: "tcp", Host: "127.0.0.1", Port: port, User: RootUser}.String()
+	stop := make(chan struct{})
+	admitted := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				close(admitted)
+				return
+			default:
+			}
+			db, err := sql.Open("mysql", emptyDSN)
+			if err == nil {
+				pctx, cancel := context.WithTimeout(ctx, time.Second)
+				perr := db.PingContext(pctx)
+				cancel()
+				_ = db.Close()
+				if perr == nil {
+					admitted <- errors.New("an empty root login was accepted during start")
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	require.NoError(t, s.Start(ctx))
+	// Keep probing a little past ready, then stop the prober.
+	time.Sleep(500 * time.Millisecond)
+	close(stop)
+	for err := range admitted {
+		t.Fatal(err)
+	}
+	requireAccessDeniedInternal(t, internalPing(ctx, s, ""))
+	require.NoError(t, internalPing(ctx, s, s.RootPassword()))
+	assert.False(t, managedroot.OfflineSecureNeeded(privFile, managedroot.SecuredMarkerPath(rootDir)), "the secured-root marker must match after the start")
+}
+
+// TestStandInServerStopsAfterItsRootIsSecuredOnline pins the server half of
+// adoption: a server an older bd started (no managed password) whose root a
+// newer client then secures online (managedroot.Apply, as an adopting open
+// does) still stops: its shutdown GC is refused for root (Error 1045) and
+// reported, and the server is gone and its pid file removed all the same.
+func TestStandInServerStopsAfterItsRootIsSecuredOnline(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	ctx := context.Background()
+
+	stand, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "beads")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = stand.Stop(sctx)
+	})
+	startLikeAnOlderBD(t, stand)
+	require.Empty(t, stand.RootPassword())
+
+	pw, err := EnsureRootPassword(rootDir, "")
+	require.NoError(t, err)
+	dsnFor := func(password string) string { return stand.DSN(ctx, "", RootUser, password) }
+	changed, err := managedroot.Apply(ctx, dsnFor, pw)
+	require.NoError(t, err)
+	require.True(t, changed, "Apply must set the password on the passwordless root")
+	requireAccessDeniedInternal(t, internalPing(ctx, stand, ""))
+
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err = stand.Stop(sctx)
+	require.Error(t, err, "the stand-in's shutdown GC logs in with no password and must be refused")
+	var me *mysql.MySQLError
+	require.True(t, errors.As(err, &me), "want the GC's access-denied error, got %v", err)
+	assert.Equal(t, uint16(1045), me.Number)
+	assert.False(t, stand.Running(ctx), "the stop must complete")
+	assert.NoFileExists(t, filepath.Join(rootDir, PIDFileName))
+}
+
+// TestManualWayBackRestoresAPasswordlessRoot pins the documented way
+// back to a bd without the root password (manual only): with the
+// server stopped, move <root>/.doltcfg/privileges.db aside and delete
+// <root>/root_password. A server started the way an older bd starts it then
+// has a passwordless root again and the data is intact. It also pins
+// the caveat the release notes carry: every other SQL account and grant
+// lived in the moved file, so they are gone.
+func TestManualWayBackRestoresAPasswordlessRoot(t *testing.T) {
+	bin := realDoltBin(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	ctx := context.Background()
+
+	secured, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	require.NoError(t, secured.Start(ctx))
+	pw := secured.RootPassword()
+	require.NotEmpty(t, pw)
+	db, err := sql.Open("mysql", secured.DSN(ctx, "", RootUser, pw))
+	require.NoError(t, err)
+	for _, stmt := range []string{
+		"CREATE DATABASE wayback",
+		"CREATE TABLE wayback.t (id INT PRIMARY KEY)",
+		"INSERT INTO wayback.t VALUES (7)",
+		"CREATE USER 'other'@'%' IDENTIFIED BY 'other-pw'",
+		"GRANT SELECT ON wayback.* TO 'other'@'%'",
+	} {
+		_, err := db.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	require.NoError(t, db.Close())
+	require.NoError(t, secured.Stop(ctx))
+
+	// The documented steps.
+	privFile := filepath.Join(rootDir, ".doltcfg", "privileges.db")
+	require.NoError(t, os.Rename(privFile, privFile+".aside"))
+	require.NoError(t, os.Remove(managedroot.Path(rootDir)))
+
+	older, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = older.Stop(sctx)
+	})
+	startLikeAnOlderBD(t, older)
+	require.NoError(t, internalPing(ctx, older, ""), "root must log in with no password after the way back")
+	odb, err := sql.Open("mysql", older.DSN(ctx, "", RootUser, ""))
+	require.NoError(t, err)
+	defer func() { _ = odb.Close() }()
+	var id int
+	require.NoError(t, odb.QueryRowContext(ctx, "SELECT id FROM wayback.t").Scan(&id))
+	assert.Equal(t, 7, id, "the data survives the way back")
+	var n int
+	require.NoError(t, odb.QueryRowContext(ctx, "SELECT COUNT(*) FROM mysql.user WHERE User = 'other'").Scan(&n))
+	assert.Equal(t, 0, n, "the way back drops every other SQL account (the documented caveat)")
+}
+
+// TestStartSecuresStoresWithoutRootAtLocalhost extends the passwordless-store
+// matrix to stores whose root account is not root@localhost: created by an
+// older bd under DOLT_ROOT_HOST=% or =127.0.0.1 (the server inherits the
+// user's environment), or with root@localhost dropped for root@%. Each is
+// secured offline and starts, every time; the empty root login is refused
+// and the stored password works. A store with no root account at all is
+// refused with the way out named (an older bd could not log in to it either).
+func TestStartSecuresStoresWithoutRootAtLocalhost(t *testing.T) {
+	bin := realDoltBin(t)
+	ctx := context.Background()
+	exec1 := func(t *testing.T, s *DoltServer, stmts ...string) {
+		t.Helper()
+		db, err := sql.Open("mysql", s.DSN(ctx, "", RootUser, ""))
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		for _, stmt := range stmts {
+			_, err := db.ExecContext(ctx, stmt)
+			require.NoError(t, err, stmt)
+		}
+	}
+	older := func(t *testing.T, rootDir, rootHost string, then ...string) {
+		t.Helper()
+		if rootHost != "" {
+			t.Setenv("DOLT_ROOT_HOST", rootHost)
+		}
+		s, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+		require.NoError(t, err)
+		startLikeAnOlderBD(t, s)
+		require.NoError(t, internalPing(ctx, s, ""), "precondition: the older server's root is passwordless")
+		exec1(t, s, then...)
+		require.NoError(t, s.Stop(ctx))
+		require.NoError(t, os.Unsetenv("DOLT_ROOT_HOST"))
+	}
+	cases := map[string]struct {
+		host string
+		then []string
+	}{
+		"root at any host (DOLT_ROOT_HOST=pct)": {host: "%"},
+		"root at 127.0.0.1":                     {host: "127.0.0.1"},
+		"root@localhost dropped": {then: []string{
+			"CREATE USER 'root'@'%'",
+			"GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION",
+			"DROP USER 'root'@'localhost'",
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			rootDir := t.TempDir()
+			older(t, rootDir, tc.host, tc.then...)
+			for i := 1; i <= 2; i++ {
+				s, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+				require.NoError(t, err)
+				require.NoError(t, s.Start(ctx), "start %d", i)
+				requireAccessDeniedInternal(t, internalPing(ctx, s, ""))
+				require.NoError(t, internalPing(ctx, s, s.RootPassword()))
+				require.NoError(t, s.Stop(ctx))
+			}
+		})
+	}
+	t.Run("no root account", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		rootDir := t.TempDir()
+		older(t, rootDir, "", "CREATE USER 'admin'@'%'", "GRANT ALL ON *.* TO 'admin'@'%' WITH GRANT OPTION", "DROP USER 'root'@'localhost'")
+		s, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Stop(context.Background()) })
+		err = s.Start(ctx)
+		require.Error(t, err)
+		assert.True(t, managedroot.IsApplyError(err))
+		assert.Contains(t, err.Error(), "privileges.db aside")
+		assert.False(t, s.Running(ctx))
+	})
 }

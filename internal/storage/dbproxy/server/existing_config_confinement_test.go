@@ -60,6 +60,7 @@ func startFakeProxiedServer(t *testing.T, ws proxiedWorkspace) *server.DoltServe
 	t.Setenv("BEADS_TEST_FAKE_DOLT", "ready")
 	s, err := server.NewDoltServer(os.Args[0], ws.root, ws.configPath, filepath.Join(t.TempDir(), "server.log"), 0, "")
 	require.NoError(t, err)
+	server.SkipRootPasswordForFakeDolt(s) // the fake speaks no MySQL
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -207,7 +208,8 @@ func TestProxiedServerConfinesAConfigGeneratedBeforeSecureFilePriv(t *testing.T)
 	verifiedStopCleanup(t, s, ws.root)
 	ctx := context.Background()
 	require.NoError(t, s.Start(ctx))
-	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", ""))
+	// The managed root has a password (internal/managedroot).
+	db, err := sql.Open("mysql", s.DSN(ctx, "", "root", s.RootPassword()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

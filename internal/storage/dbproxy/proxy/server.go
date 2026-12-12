@@ -106,6 +106,22 @@ const (
 // (EX_TEMPFAIL) as "lost the spawn race" and retries via readAndDial.
 const LockHeldExitCode = 75
 
+// RootPasswordExitCode is the exit code a child proxy uses when its backend
+// cannot be started because its root password cannot be read or applied
+// (managedroot.ApplyError and the root password file's refusals). That is
+// no race a respawn could win, so the spawning parent stops at once and
+// reports the reason, which the child prints to the server log on a line
+// starting RootPasswordFailurePrefix.
+const RootPasswordExitCode = 76
+
+// RootPasswordFailurePrefix starts the line the child proxy prints, last, to
+// its log before it exits with RootPasswordExitCode.
+const RootPasswordFailurePrefix = "bd db-proxy-child: managed Dolt server root password: " //nolint:gosec // G101: a log-line prefix naming what failed, not a credential
+
+// errBackendGone is handleConn's refusal of a backend connection made after
+// the backend exited.
+var errBackendGone = errors.New("backend dolt sql-server is no longer running; another process may hold its port")
+
 // ErrLockHeld is returned from ListenAndServe when another proxy already
 // holds proxy.lock for the same rootDir. It is a normal "lost the race"
 // outcome, not a failure: callers spawned as children should map it to
@@ -590,6 +606,17 @@ func (p *proxyServer) handleConn(ctx context.Context, client net.Conn) error {
 		}
 		_ = client.Close()
 		return err
+	}
+	// The dial reached whatever listens on the backend's address. If the
+	// backend has exited since the last health tick, that is not its
+	// listener but another process that took the port, and the client is
+	// about to authenticate to it with the managed root password: refuse.
+	if !p.server.Running(ctx) {
+		p.tracef("handleConn(%s) backend no longer running after dial; closing", addr)
+		p.stats.IncBackendDialError()
+		_ = backend.Close()
+		_ = client.Close()
+		return errBackendGone
 	}
 	p.connTracef("handleConn(%s) backend dial ok", addr)
 	p.stats.IncBackendDialSuccess()

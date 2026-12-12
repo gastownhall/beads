@@ -384,6 +384,7 @@ go_test(
         "search_parity_test.go",
         "server_env_note_errors_test.go",
         "server_env_note_test.go",
+        "server_root_password_hint_test.go",
         "server_version_floor_test.go",
         "settlement_commit_boundary_test.go",
         "setup_shared_db_test.go",

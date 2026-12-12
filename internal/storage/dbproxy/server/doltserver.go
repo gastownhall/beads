@@ -26,12 +26,14 @@ import (
 
 	"github.com/steveyegge/beads/internal/doltsecure"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
+	"github.com/steveyegge/beads/internal/storage/privfile"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 )
 
@@ -144,6 +146,21 @@ type DoltServer struct {
 	egCtx            context.Context
 	cancel           context.CancelFunc
 	pid              int
+	// rootPassword is the password of the server's root account, kept in
+	// RootPasswordFileName under rootDir. Start sets it; it stays "" for a
+	// server that does not secure its root (securesRoot).
+	rootPassword string
+	// securesRoot is SecuresRootPassword(rootDir): false for the shared
+	// server's data directory, whose root account Start leaves as Dolt
+	// creates it, as shared-server mode does.
+	securesRoot bool
+	// applyRootPassword is managedroot.Apply, the step Start runs once the
+	// server is ready; tests whose stand-in dolt speaks no MySQL replace it.
+	applyRootPassword func(ctx context.Context, dsnFor func(password string) string, password string) (bool, error)
+	// secureOffline is privfile.SecureOffline, the step Start runs before
+	// it launches a server whose root account may have no password yet;
+	// tests replace it.
+	secureOffline func(ctx context.Context, c managedroot.OfflineCommand, password string) (bool, error)
 }
 
 var _ DatabaseServer = (*DoltServer)(nil)
@@ -184,7 +201,7 @@ func NewDoltServer(doltBinExec, rootDir, configPath, logFilePath string, keepAli
 		if err != nil {
 			return nil, errors.New("server: NewDoltServer: failed to determine absolute path of logFilePath")
 		}
-		logFile, err = os.OpenFile(absLogFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // logFilePath is caller-derived, not user-request input
+		logFile, err = os.OpenFile(absLogFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY|managedroot.OpenNoFollowFlag, 0o600) //nolint:gosec // logFilePath is caller-derived, not user-request input
 		if err != nil {
 			return nil, fmt.Errorf("server: NewDoltServer: open log %q: %w", logFilePath, err)
 		}
@@ -194,22 +211,31 @@ func NewDoltServer(doltBinExec, rootDir, configPath, logFilePath string, keepAli
 	}
 	sum := sha256.Sum256([]byte(absRootDir))
 	return &DoltServer{
-		id:              hex.EncodeToString(sum[:]),
-		doltBinExec:     absDoltBinExec,
-		rootDir:         absRootDir,
-		configPath:      absConfigPath,
-		database:        database,
-		config:          cfg,
-		configRaw:       configRaw,
-		keepAlivePeriod: keepAlivePeriod,
-		logFile:         logFile,
-		listenerOwner:   doltserver.ClassifyListener,
-		ownerProvable:   doltserver.ListenerOwnershipProvable,
+		id:                hex.EncodeToString(sum[:]),
+		doltBinExec:       absDoltBinExec,
+		rootDir:           absRootDir,
+		configPath:        absConfigPath,
+		database:          database,
+		config:            cfg,
+		configRaw:         configRaw,
+		keepAlivePeriod:   keepAlivePeriod,
+		logFile:           logFile,
+		listenerOwner:     doltserver.ClassifyListener,
+		ownerProvable:     doltserver.ListenerOwnershipProvable,
+		applyRootPassword: managedroot.Apply,
+		secureOffline:     privfile.SecureOffline,
+		securesRoot:       SecuresRootPassword(absRootDir),
 	}, nil
 }
 
 func (s *DoltServer) ID(_ context.Context) string {
 	return s.id
+}
+
+// RootPassword returns the password of the server's root account. It is set
+// once Start has run.
+func (s *DoltServer) RootPassword() string {
+	return s.rootPassword
 }
 
 func (s *DoltServer) DSN(_ context.Context, database, user, password string) string {
@@ -667,6 +693,74 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 		}
 	}
 
+	// The shared server's data directory gets no managed root password in
+	// this release (SecuresRootPassword): the server starts with the
+	// environment shared-server mode uses and its root account is left as
+	// Dolt creates it.
+	rootEnv := doltserver.ServerSpawnEnv()
+	rootPassword := ""
+	securedOffline := false
+	if s.securesRoot {
+		pw, err := EnsureRootPassword(s.rootDir, s.resolvePath(s.config.PrivilegeFilePath()))
+		if err != nil {
+			lock.Unlock()
+			return fmt.Errorf("server: DoltServer.Start: %w", &managedroot.ApplyError{Err: err})
+		}
+		rootPassword = pw
+		// A crash between linking root_password into place and removing
+		// its temp file leaves a second name for the live password; this
+		// attempt holds the root lock, so clear old ones on every start.
+		managedroot.SweepStaleTemps(s.rootDir)
+		// Dolt reads DOLT_ROOT_PASSWORD only when it creates the root
+		// account, which it does when its privileges file does not exist
+		// yet. A file an older bd's server wrote may hold a passwordless
+		// root, which would accept an empty login from the moment this
+		// server is ready until applyRootPassword below changes it; set the
+		// password in the file first, with no server running (this attempt
+		// holds the root lock).
+		rootEnv = managedroot.WithoutRootPasswordEnv(rootEnv)
+		privFile := s.resolvePath(s.config.PrivilegeFilePath())
+		marker := managedroot.SecuredMarkerPath(s.rootDir)
+		if _, statErr := os.Stat(privFile); statErr != nil {
+			rootEnv = managedroot.Env(rootEnv, rootPassword)
+		} else if managedroot.OfflineSecureNeeded(privFile, marker) {
+			// The privileges file does not match the last secured state (an
+			// older bd wrote it, a GRANT or a downgrade rewrote it, or a
+			// clear left it): a server started on it would accept root with
+			// an empty password until Apply closes it online. Close it now,
+			// offline, with no server running (this attempt holds the root
+			// lock). This is fatal: launching and racing Apply is exactly
+			// the window this step exists to remove.
+			changed, oerr := s.secureOffline(ctx, s.offlineCommand(privFile), rootPassword)
+			if oerr != nil {
+				lock.Unlock()
+				return fmt.Errorf("server: DoltServer.Start: securing the root account before start: %w", &managedroot.ApplyError{Err: oerr})
+			}
+			if merr := managedroot.WriteSecuredMarker(privFile, marker); merr != nil {
+				s.logf("Warning: could not record the secured-root marker (the offline step will run again next start): %v", merr)
+			}
+			securedOffline = changed
+		}
+	} else {
+		// Record the shared-root fact (when this process itself sees the
+		// shared data here) so a later bd in any environment agrees and never
+		// secures this shared data (SecuresRootPassword).
+		if doltserver.IsSharedDoltRoot(s.rootDir) || doltserver.SharedRootMarked(s.rootDir) {
+			// A bd that did not see this as the shared data may have set a
+			// managed password on it; shared-server clients log in with
+			// none. This attempt holds the root lock.
+			if cleared, cerr := doltserver.ClearManagedRootPasswordOnSharedData(s.rootDir, s.resolvePath(s.config.PrivilegeFilePath())); cerr != nil {
+				lock.Unlock()
+				return fmt.Errorf("server: DoltServer.Start: clearing a managed root password on the shared data: %w", &managedroot.ApplyError{Err: cerr})
+			} else if cleared {
+				s.logf("Note: took a managed root password off %s, the shared server's data, which shared-server mode serves without one", s.rootDir)
+			}
+		}
+		MarkSharedRoot(s.rootDir)
+		s.logf("Note: %s is the shared server's data directory; its root account gets no managed password in this release, as in shared-server mode", s.rootDir)
+	}
+	s.rootPassword = rootPassword
+
 	args := []string{
 		"sql-server",
 		"--config", s.launchConfigPath,
@@ -696,7 +790,12 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 
 	// The proxied server runs CALL DOLT_PUSH/FETCH in-process; see
 	// doltserver.ServerSpawnEnv for the guards it needs (GH#4272).
-	cmd.Env = doltserver.ServerSpawnEnv()
+	//
+	// DOLT_ROOT_PASSWORD gives the root account its password when this
+	// server creates the account (rootEnv carries it only then);
+	// secureOffline above and applyRootPassword below cover an account
+	// created before the password existed.
+	cmd.Env = rootEnv
 
 	if err := cmd.Start(); err != nil {
 		s.eg, s.egCtx, s.cancel = nil, nil, nil
@@ -793,6 +892,44 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 			lock.Unlock()
 		}
 		return fmt.Errorf("server: DoltServer.Start: %w", err)
+	}
+	if s.securesRoot {
+		// Fail closed: a server whose root account cannot be given the
+		// stored password (and refuse the empty one) is not handed to any
+		// client. This attempt still owns the root lock here, so it
+		// releases it on failure.
+		dsnFor := func(password string) string {
+			return s.DSN(ctx, "", RootUser, password)
+		}
+		changed, err := s.applyRootPassword(ctx, dsnFor, rootPassword)
+		if err != nil {
+			cancel()
+			_ = s.eg.Wait()
+			s.eg, s.egCtx, s.cancel, s.pid = nil, nil, nil, 0
+			_ = pidfile.Remove(s.rootDir, PIDFileName)
+			lock.Unlock()
+			return fmt.Errorf("server: DoltServer.Start: %w", &managedroot.ApplyError{Err: err})
+		}
+		// Record the privileges file's identity now that root is secured, so
+		// the next start's offline check can tell it has not changed since.
+		if marker := managedroot.SecuredMarkerPath(s.rootDir); true {
+			if merr := managedroot.WriteSecuredMarker(s.resolvePath(s.config.PrivilegeFilePath()), marker); merr != nil {
+				s.logf("Warning: could not record the secured-root marker: %v", merr)
+			}
+		}
+		if changed || securedOffline {
+			// The root account had no password until now: any local user
+			// could have used it to add accounts of their own. Record it in
+			// the server log and, so the user and not only the log sees it,
+			// in a pending-audit file the opening bd process surfaces to
+			// stderr (managedroot.FlushPendingAudit).
+			if warning := managedroot.UnexpectedAccountsWarningAt(ctx, dsnFor(rootPassword), s.rootDir); warning != "" {
+				s.logf("%s", warning)
+				if werr := managedroot.WritePendingAudit(s.rootDir, warning); werr != nil {
+					s.logf("Warning: could not record the account audit for the opening process: %v", werr)
+				}
+			}
+		}
 	}
 	lockMu.Lock()
 	handedOff = true
@@ -918,6 +1055,38 @@ func (s *DoltServer) ownsListener() (owned, known bool) {
 	return false, false
 }
 
+// resolvePath resolves path, a path in the server's config, the way the
+// server does: relative to its working directory, rootDir.
+func (s *DoltServer) resolvePath(path string) string {
+	return resolveIn(s.rootDir, path)
+}
+
+// resolveIn resolves path, a path in a managed server's config, the way the
+// server rooted at rootDir does: relative to its working directory, rootDir.
+func resolveIn(rootDir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(rootDir, path)
+}
+
+// offlineCommand names the privileges file privfile.SecureOffline edits
+// for this server.
+func (s *DoltServer) offlineCommand(privFile string) managedroot.OfflineCommand {
+	return managedroot.OfflineCommand{PrivFile: privFile}
+}
+
+func (s *DoltServer) logWriter() io.Writer {
+	if s.logFile != nil {
+		return s.logFile
+	}
+	return os.Stderr
+}
+
+func (s *DoltServer) logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(s.logWriter(), format+"\n", args...)
+}
+
 // listenAddr is the address Dial and the DSN reach the server at, joined by
 // doltutil.ServerAddr as they join it, so a listener.host written "[::1]"
 // names [::1]:port, not [[::1]]:port.
@@ -996,7 +1165,7 @@ func (s *DoltServer) runShutdownGC(ctx context.Context) (retErr error) {
 	if s.database == "" || !s.Running(ctx) {
 		return nil
 	}
-	db, err := sql.Open("mysql", s.DSN(ctx, s.database, "root", ""))
+	db, err := sql.Open("mysql", s.DSN(ctx, s.database, RootUser, s.rootPassword))
 	if err != nil {
 		return fmt.Errorf("open gc connection: %w", err)
 	}
