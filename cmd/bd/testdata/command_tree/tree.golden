@@ -3880,6 +3880,13 @@ bd heartbeat
     | cross-machine claim visibility rides the issue's status and assignee, which do
     | commit.
     |
+    | The lease machinery is gated by heartbeat.enabled (on by default, and turned off
+    | with heartbeat.enabled false in .beads/config.yaml or BD_HEARTBEAT_ENABLED=0).
+    | With it off, a claim records assignee/status only and carries no lease: this
+    | command still resolves the issue and checks that you hold the claim, then
+    | reports the refresh as skipped, so an unconditional worker heartbeat loop keeps
+    | exiting 0.
+    |
     | A heartbeat sets the expiry to now plus the lease length it is given: --ttl, or
     | the default without it. The length is per call, so a worker that claimed with
     | --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
