@@ -69,6 +69,82 @@ func (l deferPerIDFailureLifecycle) Update(ctx context.Context, req issueops.Upd
 	return issueops.UpdateResult{Issue: l.store.issues[req.IssueID]}, nil
 }
 
+// TestDeferRefusesClosedIssue pins the direct route's closed-issue refusal at
+// the command seam (bd-g416b2): deferring a closed issue would run storage's
+// reopen branch and silently wipe closed_at/close_reason/closed_by_session,
+// so bd defer refuses it, keeps the rest of the batch running, and exits 1 —
+// unlike a generic per-ID write or lookup failure, which stays exit 0
+// (TestDeferAndUndeferPerIDWriteFailureExitCode below).
+func TestDeferRefusesClosedIssue(t *testing.T) {
+	t.Run("mixed_batch_defers_open_ids", func(t *testing.T) {
+		stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+			"t-closed": {ID: "t-closed", Status: types.StatusClosed},
+			"t-open":   {ID: "t-open", Status: types.StatusOpen},
+		}}
+		oldStore, oldDidWrite := store, commandDidWrite.Load()
+		store = stub
+		t.Cleanup(func() {
+			store = oldStore
+			commandDidWrite.Store(oldDidWrite)
+		})
+
+		var err error
+		stderr := captureStderrDuring(t, func() { err = deferCmd.RunE(deferCmd, []string{"t-closed", "t-open"}) })
+
+		code := 0
+		if err != nil {
+			code = 1 // what main does with an error that names no code
+			if c, ok := exitCodeFromError(err); ok {
+				code = c
+			}
+		}
+		if code != 1 {
+			t.Errorf("bd defer with a closed id: exit %d (err %v), want 1", code, err)
+		}
+		if !strings.Contains(stderr, "Cannot defer t-closed") {
+			t.Errorf("stderr = %q, want a refusal naming t-closed", stderr)
+		}
+		if !strings.Contains(stderr, "bd reopen t-closed") {
+			t.Errorf("stderr = %q, want a 'bd reopen t-closed' hint", stderr)
+		}
+		if !slices.Equal(stub.written, []string{"t-open"}) {
+			t.Errorf("wrote %v, want the open id deferred and the closed id untouched", stub.written)
+		}
+	})
+
+	t.Run("closed_alone_writes_nothing", func(t *testing.T) {
+		stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+			"t-closed": {ID: "t-closed", Status: types.StatusClosed},
+		}}
+		oldStore, oldDidWrite := store, commandDidWrite.Load()
+		store = stub
+		t.Cleanup(func() {
+			store = oldStore
+			commandDidWrite.Store(oldDidWrite)
+		})
+
+		var err error
+		stderr := captureStderrDuring(t, func() { err = deferCmd.RunE(deferCmd, []string{"t-closed"}) })
+
+		code := 0
+		if err != nil {
+			code = 1 // what main does with an error that names no code
+			if c, ok := exitCodeFromError(err); ok {
+				code = c
+			}
+		}
+		if code != 1 {
+			t.Errorf("bd defer on a closed id: exit %d (err %v), want 1", code, err)
+		}
+		if !strings.Contains(stderr, "Cannot defer t-closed") {
+			t.Errorf("stderr = %q, want a refusal naming t-closed", stderr)
+		}
+		if len(stub.written) != 0 {
+			t.Errorf("wrote %v, want nothing written for an all-closed batch", stub.written)
+		}
+	})
+}
+
 // TestDeferAndUndeferPerIDWriteFailureExitCode pins the direct route at the
 // command's seam: one id's write fails, it is reported, the other id still
 // runs, and the command exits deferPerIDFailureExitCode.

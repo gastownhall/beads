@@ -1741,6 +1741,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd defer` refuses a closed issue instead of silently un-closing it.**
+  `bd defer <closed-id>` wrote `status=deferred` without checking the
+  issue's current status, so storage's reopen branch cleared `closed_at`,
+  `close_reason` and `closed_by_session`, the command printed "Deferred"
+  and exited 0: a closed issue became a deferred one with its close history
+  erased. Both routes (the direct route and the proxied-server route) now
+  refuse a `closed` issue with `Cannot defer <id>: it is closed; reopen it
+  first: bd reopen <id>` on stderr and exit 1. This is a behavior change
+  for scripts: an exit 0 that silently reopened the issue is now an exit 1
+  that changes nothing. The rest of a batch still runs — `bd defer
+  <closed-id> <open-id>` defers the open issue, reports the refusal, and
+  exits 1 (and on an embedded workspace the successful defer is still
+  recorded as its own Dolt commit) — while a generic per-ID lookup or
+  write failure keeps today's exit 0.
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

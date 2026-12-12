@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/timeparsing"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -37,6 +39,9 @@ A defer WITH a date is a snooze: once --until passes, the next ready-front
 read returns the issue to open automatically (same shape as 'bd undefer').
 A defer WITHOUT a date is the indefinite icebox: it stays deferred until
 someone runs 'bd undefer'.
+
+A closed issue is refused (exit 1): deferring one would silently un-close it
+and wipe its close metadata, so reopen it first with 'bd reopen <id>'.
 
 Examples:
   bd defer bd-abc                  # Icebox indefinitely (until bd undefer)
@@ -91,39 +96,39 @@ Examples:
 		}
 
 		deferredIssues := []*types.Issue{}
+		deferredIDs := []string{}
+		refused := false
 
 		if store == nil {
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
 		for _, fullID := range resolvedIDs {
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
+			// The issue is loaded for every ID, not only for --reason: the
+			// closed-issue refusal needs the status (bd-g416b2), and the
+			// reason append needs the notes. A load error or a missing issue
+			// is reported per ID and keeps exit 0, as before.
+			issue, err := store.GetIssue(ctx, fullID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+				continue
 			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
+			if issue == nil {
+				fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+				continue
 			}
-			if reason != "" {
-				issue, err := store.GetIssue(ctx, fullID)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
-					continue
-				}
-				if issue == nil {
-					fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
-					continue
-				}
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
+			if line := deferClosedRefusal(issue); line != "" {
+				fmt.Fprintln(os.Stderr, line)
+				refused = true
+				continue
 			}
 
+			updates := deferUpdates(issue, deferUntil, reason)
 			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
 				continue
 			}
+			deferredIDs = append(deferredIDs, fullID)
 
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
@@ -141,11 +146,53 @@ Examples:
 			}
 		}
 
-		if len(args) > 0 {
+		if len(deferredIDs) > 0 {
 			commandDidWrite.Store(true)
+		}
+		if refused {
+			return SilentExit()
 		}
 		return nil
 	},
+}
+
+// deferClosedRefusal returns the refusal line for an issue bd defer must not
+// touch, or "" when the issue may be deferred. Deferring a closed issue would
+// run storage's reopen branch (issueops.ManageClosedAt), silently clearing
+// closed_at, close_reason and closed_by_session while the command prints
+// "Deferred" and exits 0, so the command refuses it and points at bd reopen,
+// which reopens on purpose and takes its own --reason (bd-g416b2).
+func deferClosedRefusal(issue *types.Issue) string {
+	if issue == nil || issue.Status != types.StatusClosed {
+		return ""
+	}
+	// issue.ID is the store's ID (a partial argument resolved to it), so it
+	// is named as printedIssueID spells it, and goes into the bd reopen
+	// command as one shell word, or as a placeholder named escaped after it
+	// (remedy.CommandArg).
+	arg, note := remedy.CommandArg(runtime.GOOS, issue.ID, "<id>")
+	return fmt.Sprintf("Cannot defer %s: it is closed; reopen it first: bd reopen %s%s",
+		printedIssueID(issue.ID), arg, note)
+}
+
+// deferUpdates builds the update map both defer routes write: the status
+// flip, the optional defer_until, and the reason appended to the issue's
+// notes with the same "\n" separator defer has always used.
+func deferUpdates(issue *types.Issue, deferUntil *time.Time, reason string) map[string]interface{} {
+	updates := map[string]interface{}{
+		"status": string(types.StatusDeferred),
+	}
+	if deferUntil != nil {
+		updates["defer_until"] = *deferUntil
+	}
+	if reason != "" {
+		notes := issue.Notes
+		if notes != "" {
+			notes += "\n"
+		}
+		updates["notes"] = notes + reason
+	}
+	return updates
 }
 
 func init() {

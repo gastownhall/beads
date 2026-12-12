@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // bdDefer runs "bd defer" with the given args and returns stdout.
@@ -151,6 +153,50 @@ func TestEmbeddedDefer(t *testing.T) {
 		if !strings.Contains(out, "Deferred") {
 			t.Errorf("expected 'Deferred' on second defer: %s", out)
 		}
+	})
+
+	// ===== Closed issue (bd-g416b2) =====
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		// bd defer must refuse a closed issue instead of silently un-closing
+		// it: storage's reopen branch would wipe closed_at, close_reason and
+		// closed_by_session while the command exits 0.
+		assertStillClosed := func(t *testing.T, stderr string, err error, id string) {
+			t.Helper()
+			if err == nil {
+				t.Errorf("bd defer on a closed issue exited 0; want a refusal\nstderr:\n%s", stderr)
+			}
+			if !strings.Contains(stderr, "Cannot defer "+id) {
+				t.Errorf("refusal must name %s, got:\n%s", id, stderr)
+			}
+			if !strings.Contains(stderr, "bd reopen "+id) {
+				t.Errorf("refusal must hint 'bd reopen %s', got:\n%s", id, stderr)
+			}
+			got := bdShow(t, bd, dir, id)
+			if got.Status != types.StatusClosed {
+				t.Errorf("bd defer un-closed %s: status=%q; want closed", id, got.Status)
+			}
+			if got.CloseReason != "Shipped in abc" || got.ClosedAt == nil {
+				t.Errorf("bd defer wiped close metadata of %s: close_reason=%q closed_at=%v", id, got.CloseReason, got.ClosedAt)
+			}
+			if got.DeferUntil != nil {
+				t.Errorf("bd defer set defer_until on refused %s: %v", id, got.DeferUntil)
+			}
+		}
+
+		t.Run("dateless", func(t *testing.T) {
+			issue := bdCreate(t, bd, dir, "Defer closed dateless", "--type", "task")
+			bdClose(t, bd, dir, issue.ID, "--reason", "Shipped in abc")
+			stderr, err := bdStderrAllowError(t, bd, dir, "defer", issue.ID)
+			assertStillClosed(t, stderr, err, issue.ID)
+		})
+
+		t.Run("until", func(t *testing.T) {
+			issue := bdCreate(t, bd, dir, "Defer closed until", "--type", "task")
+			bdClose(t, bd, dir, issue.ID, "--reason", "Shipped in abc")
+			stderr, err := bdStderrAllowError(t, bd, dir, "defer", issue.ID, "--until", "+1h")
+			assertStillClosed(t, stderr, err, issue.ID)
+		})
 	})
 
 	// ===== Partial ID (mc-qec7j) =====
