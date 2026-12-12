@@ -180,6 +180,24 @@ func TestEmbeddedDefer(t *testing.T) {
 				assertStillClosed(t, bdShow(t, bd, dir, issue.ID), before)
 			})
 		}
+
+		t.Run("mixed_batch", func(t *testing.T) {
+			closed := bdCreate(t, bd, dir, "Defer closed in batch", "--type", "task")
+			bdClose(t, bd, dir, closed.ID, "--reason", "shipped")
+			openIssue := bdCreate(t, bd, dir, "Defer open in batch", "--type", "task")
+			before := bdShow(t, bd, dir, closed.ID)
+
+			cmd := exec.Command(bd, "defer", closed.ID, openIssue.ID, "--reason", "r", "--json")
+			cmd.Dir = dir
+			cmd.Env = bdEnv(dir)
+			stdout, stderr, err := runCommandBuffers(t, cmd)
+			assertDeferClosedRefused(t, closed.ID, stderr.String(), err)
+			assertDeferredOnly(t, stdout.Bytes(), openIssue.ID, "r")
+			assertStillClosed(t, bdShow(t, bd, dir, closed.ID), before)
+			if got := bdShow(t, bd, dir, openIssue.ID); got.Status != types.StatusDeferred {
+				t.Errorf("open issue %s status=%q after mixed batch; want deferred", openIssue.ID, got.Status)
+			}
+		})
 	})
 
 	// ===== Partial ID (mc-qec7j) =====
@@ -222,6 +240,29 @@ func assertDeferClosedRefused(t *testing.T, id, stderr string, err error) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr missing %q\nstderr:\n%s", want, stderr)
 		}
+	}
+}
+
+// assertDeferredOnly checks that bd defer --json printed exactly the issue
+// id, deferred, with notes ending in reason.
+func assertDeferredOnly(t *testing.T, stdout []byte, id, reason string) {
+	t.Helper()
+	var deferred []types.Issue
+	if err := json.Unmarshal(stdout, &deferred); err != nil {
+		t.Fatalf("parse defer --json stdout: %v\n%s", err, stdout)
+	}
+	ids := make([]string, len(deferred))
+	for i := range deferred {
+		ids[i] = deferred[i].ID
+	}
+	if len(ids) != 1 || ids[0] != id {
+		t.Fatalf("defer --json listed %v; want only %s", ids, id)
+	}
+	if deferred[0].Status != types.StatusDeferred {
+		t.Errorf("%s status=%q in defer --json; want deferred", id, deferred[0].Status)
+	}
+	if !strings.HasSuffix(deferred[0].Notes, reason) {
+		t.Errorf("%s notes=%q; want the reason %q appended", id, deferred[0].Notes, reason)
 	}
 }
 

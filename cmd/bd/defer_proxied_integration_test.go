@@ -202,5 +202,22 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 			}
 			assertStillClosed(t, bdProxiedShow(t, bd, p.dir, c.ID), before)
 		})
+
+		t.Run("mixed_batch", func(t *testing.T) {
+			c := bdProxiedCreate(t, bd, p.dir, "Closed in batch", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", c.ID, "--reason", "shipped"); err != nil {
+				t.Fatalf("close: %v\n%s", err, out)
+			}
+			o := bdProxiedCreate(t, bd, p.dir, "Open in batch", "--type", "task")
+			before := bdProxiedShow(t, bd, p.dir, c.ID)
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", c.ID, o.ID, "--reason", "r", "--json")
+			assertDeferClosedRefused(t, c.ID, stderr, err)
+			assertDeferredOnly(t, []byte(stdout), o.ID, "r")
+			assertStillClosed(t, bdProxiedShow(t, bd, p.dir, c.ID), before)
+			if got := bdProxiedShow(t, bd, p.dir, o.ID); got.Status != types.StatusDeferred {
+				t.Errorf("open issue %s status=%q after mixed batch; want deferred", o.ID, got.Status)
+			}
+		})
 	})
 }

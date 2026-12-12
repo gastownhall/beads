@@ -155,15 +155,20 @@ func runDeferWithStub(t *testing.T, stub *deferPerIDFailureStore, args ...string
 // exits 1.
 func TestDeferRefusesClosedIssue(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		args []string
+		name        string
+		args        []string
+		wantWritten []string
 	}{
 		{name: "closed_alone", args: []string{"t-closed"}},
 		{name: "closed_twice", args: []string{"t-closed", "t-closed"}},
+		// A closed issue is a per-issue conflict: the open issue named
+		// beside it is still deferred, and the command still exits 1.
+		{name: "mixed_batch", args: []string{"t-closed", "t-open"}, wantWritten: []string{"t-open"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
 				"t-closed": {ID: "t-closed", Status: types.StatusClosed},
+				"t-open":   {ID: "t-open", Status: types.StatusOpen},
 			}}
 			code, stderr := runDeferWithStub(t, stub, tc.args...)
 			if code != 1 {
@@ -174,11 +179,12 @@ func TestDeferRefusesClosedIssue(t *testing.T) {
 					t.Errorf("stderr = %q, want %q", stderr, want)
 				}
 			}
-			if n := strings.Count(stderr, "Cannot defer t-closed"); n != len(tc.args) {
-				t.Errorf("refusal printed %d times, want once per argument (%d)\nstderr:\n%s", n, len(tc.args), stderr)
+			wantRefusals := strings.Count(strings.Join(tc.args, " "), "t-closed")
+			if n := strings.Count(stderr, "Cannot defer t-closed"); n != wantRefusals {
+				t.Errorf("refusal printed %d times, want once per closed argument (%d)\nstderr:\n%s", n, wantRefusals, stderr)
 			}
-			if len(stub.written) != 0 {
-				t.Errorf("wrote %v, want nothing written for a closed issue", stub.written)
+			if !slices.Equal(stub.written, tc.wantWritten) {
+				t.Errorf("wrote %v, want %v (nothing for a closed issue)", stub.written, tc.wantWritten)
 			}
 		})
 	}
