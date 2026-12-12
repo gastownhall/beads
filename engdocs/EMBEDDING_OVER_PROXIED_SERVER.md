@@ -221,16 +221,81 @@ or the upstream closes before its greeting), the proxy writes a MySQL ERR
 packet to the client itself (`writeUpstreamOutage` in `server.go`,
 `UpstreamOutagePacket` in `upstream_error.go`; external backends only).
 
-**The managed-local backend authenticates as `root` with no password.** In
-`newManagedProxiedServerUOWProvider` (`internal/proxiedopen/open.go` since
-1.4.0-rc.4; `cmd/bd/uow_factory.go` before) bd passes the
-literal `"root"` and `""` to the provider, commented "proxy is loopback-only, no
-auth". The generated `dolt sql-server` config (`renderProxiedServerConfig` in
+**The managed-local backend authenticates as `root` with a stored password**
+(except on the shared server's data directory; see Scope below).
+The first time a managed `dolt sql-server` is started for a workspace,
+`server.EnsureRootPassword` (`internal/storage/dbproxy/server/rootpassword.go`)
+writes a random 256-bit password, hex-encoded, to `root_password` in the server
+root (`.beads/dolt/` by default), mode `0600`, through a private temp file
+linked into place so concurrent starts agree on one value. The file's second
+line is an HMAC-SHA256, under a per-user key only the user can read
+(`~/.beads/private/root-binding.key`, or under `<temp dir>/bd-<uid>` when the home directory is unusable or a git work tree; 0600 in a 0700 directory, made on first use), of the
+directory's canonical path, its device and inode and the file's own inode
+(where the platform has them), written before the file is linked into place
+(`managedroot.EnsureBound`). Someone who cannot read the key cannot write a
+line that verifies, so a `root_password` bd did not create in this directory
+(one a clone, a checkout or another local user put there) is never used as the
+root account's password. It is moved aside (`root_password.unbound-<time>`) and
+a new password is created, unless the server's privileges file already gives
+root that password (a restored, copied or moved root), when it is kept,
+re-bound, and bd says so. A bd that cannot read or create the key does not open
+the workspace. A bound `root_password`
+that is a symlink or not a regular file, malformed, or (on unix) readable or
+writable by group or others is refused, never presented; the one exception is
+a file the user owns on a filesystem that keeps no modes (where `chmod 600`
+does not take), which is used with a one-time warning naming the limitation
+and the remedy. `DoltServer` starts the child with
+`DOLT_ROOT_PASSWORD` set to it (in the child's environment, not its command
+line), so a root account Dolt creates gets that password. Dolt applies the
+variable only when it creates the account. A privileges file that does not
+match the last secured state (`.bd_root_secured`, a fingerprint of
+`privileges.db`: one an older bd's server wrote with a passwordless root, a
+`GRANT`, a move-aside or a restore) first gets the stored password offline, before the server starts: bd edits
+the privileges file in its own process through the Dolt library
+(`privfile.SecureOffline`), with no dolt CLI, login or connection involved, so the server never accepts an empty root
+login. Once the server is ready `server.ApplyRootPassword` checks the account
+either way: the stored password must log in and an empty one must not. A root account an older bd created without a
+password gets the stored one, set on the account the empty-password login
+matched by its `mysql_native_password` hash, so the password itself never
+appears in a statement the server could log. If that cannot be done within 10
+seconds (`managedroot.ApplyTimeout`), `Start` stops the server and fails; it is
+never handed to a client.
+`NewDoltServerUOWProvider` (`internal/storage/uow/doltserver_provider.go`)
+reads the same file for the managed-local backend and connects as `root` with
+it. Only when the server refuses it (a server started by an older bd, behind a
+proxy this open adopted) does it run `ApplyRootPassword` through the proxy and
+retry, so a steady-state open costs no extra session. `DoltServer`'s
+shutdown-GC connection uses the password too. A workspace migrated back to
+server mode (`bd migrate from-proxied-server-to-server`) or to the shared
+server (`bd migrate from-proxied-server-to-shared-server`) does NOT keep the
+password in this release: before it switches `dolt_mode`, the reverse
+migration takes the password off every root account that holds it (an
+offline, in-process edit (`privfile.ClearRoot`) of the privileges file the
+proxied server's config names, with the
+proxy stopped and its locks held; a root account with another password is
+left alone), checks that none still holds it, and removes `root_password` and
+its temp files (`server.ClearRootPassword`). If any step fails the migration
+stops, still in proxied-server mode. Server and shared-server mode then start
+from the passwordless root they always had. The
+generated `dolt sql-server` config (`renderProxiedServerConfig` in
 `cmd/bd/proxied_server.go`) binds `127.0.0.1` on a free port, sets log level
-`info` and auto-GC archive level `0`, and declares no users section, so Dolt's
-default `root` with an empty password applies. The same pair turns up once more
-inside the proxy's own process tree, in `DoltServer`'s shutdown-GC connection
-(`internal/storage/dbproxy/server/doltserver.go`).
+`warning` where bd can prove listener ownership (else `info`, so startup can
+wait for dolt's ready line — see `generatedProxiedServerLogLevel`) and auto-GC
+archive level `0`, and declares no users section (`root` gets its password
+from `DOLT_ROOT_PASSWORD` and `managedroot`, not the config).
+
+**File access is confined separately.** The root password composes with the
+private `secure_file_priv` directory every bd-managed server is launched with
+(`internal/doltsecure`, `~/.beads/secure-file-priv/<id>/files`; see
+`docs/architecture/dolt.md`). The password steps run after that launch
+snapshot is written and checked, and add no second `secure_file_priv` value.
+Confinement is what stops a passwordless server bd starts for the same
+user (server mode, shared-server mode) from reading a proxied root's
+`root_password` with `LOAD_FILE`. A passwordless server that runs without
+it — one an older bd started and that has not restarted since, Gas City's
+managed Dolt server, or a `dolt sql-server` the user runs by hand — can
+still read the file, and confinement does not cover `file://` Dolt
+procedures on any of them.
 
 **The readiness probes prove nothing about credentials.** Both of them —
 `DoltServer.waitReady` and the proxy's `waitForServerReady`
@@ -241,34 +306,95 @@ supplied, so "ready" here means only that something is listening. That is worth
 knowing in both directions: it is why the probes cannot be cited as evidence of
 the auth posture, and it is the same shallowness §11 turns on.
 
-**What an embedder can observe.** Up to bd 1.3.x, a plain MySQL client
-connecting to `127.0.0.1:<port from proxy.pid>` as `root` with no password
-reached the same database bd does, because the proxy passed the handshake
-through untouched. Since 1.4.0-rc.1 the data port accepts only bd: every
-connection opens with a `BDPROXY1` exchange keyed by the owner-only
-`proxy.secret` (#7884), so a plain client gets no session (the Go MySQL driver
-reports "invalid connection"). An embedder reaches the workspace's live
-database through `OpenBestAvailable` (§8); `bd sql` runs ad-hoc SQL.
-*Not verified by running at 1.3.x:* that claim was the composition of three
-separately-read facts — the credential pair, the generated config's loopback
-bind with no users section, and the proxy's lack of protocol handling — not an
-observed connection.
+**What an embedder can observe.** On a managed-local proxied workspace, a
+MySQL client reaches the same database bd does as `root` only with the password
+in the server root's `root_password` file, whether it connects to the
+`dolt sql-server` directly (`127.0.0.1:<port from proxy-child.pid>`) or through
+the proxy's data port (`proxy.pid`, which first requires the data-port
+handshake under `proxy.secret`, `internal/storage/dbproxy/proxy/data_auth.go`):
+the proxy passes the MySQL handshake through untouched, so the backend's
+authentication decides. An embedder that can read the workspace's files can
+read that file; a local user who cannot does not learn the password from a
+login attempt, because the account uses `mysql_native_password`, a
+challenge-response method that never sends the password itself.
+
+**Scope (1.4.1).** Only proxied-server mode gives the managed Dolt server's
+root account a password. Server and shared-server mode do NOT in this release:
+their root account stays as Dolt created it (passwordless by default), and
+`bd migrate from-proxied-server-to-server` (and the shared reverse migration)
+clears the password proxied mode set and removes `root_password` before the
+switch. Server and shared-server mode never present a `root_password`. A
+workspace that left proxied-server mode some other way (by hand, or with an
+older bd) keeps a root account with a password server mode does not send:
+its opens are refused with Error 1045, and bd adds a hint naming the file and
+the way out (stop the server, `bd migrate from-server-to-proxied-server`, and
+from there `bd migrate from-proxied-server-to-server`, which clears it). A
+proxied-server workspace migrated from shared-server mode
+(`bd migrate from-shared-server-to-proxied-server`) runs its server over the
+shared server's data directory, which shared-server mode also serves without a
+root password, so this release gives that root no managed password either
+(`server.SecuresRootPassword`, keyed on `doltserver.IsSharedDoltRoot` and on
+the `.bd_shared_root` record shared-server mode, the shared-root proxy child
+and the shared migration write from the user's own environment, a MAC under
+the same per-user key over the directory's canonical path and identity and
+the record's own inode, which holds for any spelling of the path; a project
+`.beads/.env` may not set `BEADS_SHARED_SERVER_DIR`,
+`BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`): the
+proxy child's `Start`, the unit-of-work provider (including its apply through
+an adopted proxy) and `server.EnsureRootPassword` all leave it alone, and
+other workspaces on the host that still use the shared server keep logging in
+as root with no password. Such a workspace is as exposed as shared-server
+mode; the migration and the first proxied open say so
+(`server.WarnSharedRootUnprotected`, once per directory across bd processes).
+A managed password that a bd which did not see the data as shared set on it
+is taken back off at the next start that does (shared-server mode's, or the
+proxy child's),
+and the remedy is a proxied-server root of the workspace's own. Hardening
+server/shared mode is deferred.
+
+**How bd presents the password safely (`internal/managedroot`).** Every
+connection bd makes with a password read from a `root_password` file —
+through the proxy's data network or, inside the proxy child, straight to its
+own backend — is built so that only bd's own managed server can see the
+password (`managedroot.Protect`):
+
+- It dials the literal `127.0.0.1`. Every spelling bd counts as its own
+  server (`localhost`, empty, `0.0.0.0`, `::ffff:127.0.0.1`) is rewritten,
+  because a dial to `localhost` resolves `::1` first and a local user
+  listening on `[::1]:<port>` would otherwise receive the connection, and the
+  password, while bd's server is up on `127.0.0.1`.
+- It pins a throwaway `ServerPubKey` (`managedroot.PubKeyName`) and refuses
+  any auth method that would send the password itself: `sha256_password`, and
+  `caching_sha2_password` full authentication, both of which make
+  go-sql-driver encrypt the password under whatever RSA key the server
+  supplies. For `sha256_password` the pin alone is not enough — the driver
+  encrypts under a key the server sends in the auth result regardless of
+  `ServerPubKey` — so the auth-method guard is the real defense. Over the
+  proxy's data port the BDPROXY1 proof authenticates the proxy itself.
+
+The protections apply ONLY to a password this process read from the file.
+An embedder that opens the workspace through `beads.Open*` gets all of this
+with no API of its own: those opens go through `internal/proxiedopen` to the
+same unit-of-work provider. There is no exported helper for reading the
+password or protecting a DSN in this release. A managed password supplied
+any other way — `BEADS_DOLT_PASSWORD`, a credentials-file entry, an
+embedder's own environment — is never used for the managed-local topology
+(the provider refuses a password that differs from the file), and a tool
+that presents it to the server itself gets an ordinary, unprotected
+connection. Do not present it with the stock `dolt` or `mysql` CLI either:
+their RSA key fetch would send it to whoever holds the port.
 
 At 1.3.x three qualifications applied:
 
-- It followed from the *generated config*, not from a decision to offer an
-  authentication posture. A workspace that supplied its own server config, or
-  the external topology (where credentials come from `ExternalDoltConfig` and
-  the password from that config's environment variable), did not behave this
-  way.
-- The loopback bind was the whole access control. Anything that could open a
-  TCP connection to that port on the host was `root` on the database.
-- The **control** port in the same record was not open in this sense: it
-  required the `proxy.secret` value.
-
-The proxy dialed the backend per accepted connection and closed the client on
-any dial or handshake failure, so a successful connect was the thing to check
-first, not a given.
+- It holds for the managed-local topology, whose server bd starts. The
+  external topology (where credentials come from `ExternalDoltConfig` and the
+  password from that config's environment variable) does not behave this way.
+- The loopback bind is not the access control. Anything that can open a TCP
+  connection to the backend's port on the host can try to log in; the root
+  password is what refuses it, so whoever can read `root_password` (the
+  workspace's owner, and the host's root) is `root` on the database.
+- The **control** port in the same record is not open in this sense: it requires
+  the `proxy.secret` value.
 
 ## 4. Open connections, idle exit, and `bd dolt stop`
 
@@ -1009,12 +1135,6 @@ live proxy to confirm end to end, and are therefore inferred from the code:
 
 - The observed idle-exit latency in §4 being longer than the configured timeout
   by up to roughly two watcher ticks.
-- That, at 1.3.x, a third-party MySQL client authenticating as `root` with no
-  password succeeded against the data port on a managed-local workspace (§3).
-  The credentials, the loopback bind and the absence of protocol handling in
-  the proxy were all read directly from the source; the end-to-end connection
-  was not. Since 1.4.0-rc.1 it does not: observed against a 1.4.0-rc.4 proxy,
-  it gets "invalid connection".
 
 Everything else — field names, JSON keys and their types, argv and flag
 spellings, exported Go symbols, default values, and which code path decides
