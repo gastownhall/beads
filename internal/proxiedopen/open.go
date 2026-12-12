@@ -21,6 +21,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 	"github.com/steveyegge/beads/internal/storage/uow"
 )
 
@@ -219,6 +220,16 @@ func newManagedProxiedServerUOWProvider(ctx context.Context, beadsDir string, to
 	}
 	opts = ServerLogProviderOptions(opts, isCustomLog)
 
+	// A proxied-server root that is the shared server's data directory gets
+	// no managed root password in this release; say so, once, where the
+	// caller takes advisories (never into machine-readable output).
+	if advisory != nil && !server.SecuresRootPassword(rootPath) {
+		server.WarnSharedRootUnprotected(advisory, rootPath, false)
+	}
+	if advisory != nil {
+		opts = append(append([]uow.ProviderOption{}, opts...), uow.WithAdvisory(advisory))
+	}
+
 	return uow.NewDoltServerUOWProvider(
 		ctx,
 		rootPath,
@@ -227,7 +238,7 @@ func newManagedProxiedServerUOWProvider(ctx context.Context, beadsDir string, to
 		configPath,
 		proxy.BackendLocalServer,
 		"root",
-		"", // proxy is loopback-only, no auth
+		"", // the provider reads the managed server's root password from rootPath
 		doltBin,
 		topology.ProxyPort,
 		topology.ProxyIdle,

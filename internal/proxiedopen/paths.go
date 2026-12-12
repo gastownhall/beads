@@ -220,7 +220,8 @@ func ValidateConfig(path string) error {
 }
 
 // ValidateManagedServerConfigPolicy enforces the trust boundary for the Dolt
-// child that Beads launches with root and an empty password: every listener
+// child that Beads launches (its root account's password is kept in the
+// server root, see server.RootPasswordFileName): every listener
 // the config can open must stay loopback-only, so the whole config is in
 // scope, not just listener.host. External proxied topology never calls this
 // validator because it launches no managed child.
