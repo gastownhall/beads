@@ -42,6 +42,12 @@ func blockingDepsChunkRegex(depTable string, n int) string {
 	return `FROM ` + depTable + `\s+WHERE issue_id IN \(` + inPlaceholders(n) + `\)\s+AND \(type = 'blocks'`
 }
 
+// parentChunkRegex matches the chunked parent-child read for one dependency
+// table with n IDs in the IN list.
+func parentChunkRegex(depTable string, n int) string {
+	return `FROM ` + depTable + `\s+WHERE issue_id IN \(` + inPlaceholders(n) + `\)\s+AND type = 'parent-child'`
+}
+
 // driverVals converts ids to sqlmock argument order pins.
 func driverVals(ids []string) []driver.Value {
 	out := make([]driver.Value, len(ids))
@@ -63,6 +69,16 @@ func blockingDepRows(recs ...blockingDepRecord) *sqlmock.Rows {
 			meta = rec.metadata.String
 		}
 		rows = rows.AddRow(rec.issueID, rec.dependsOnID, rec.depType, meta)
+	}
+	return rows
+}
+
+var parentDepCols = []string{"issue_id", "depends_on_id"}
+
+func parentRows(pairs ...[2]string) *sqlmock.Rows {
+	rows := sqlmock.NewRows(parentDepCols)
+	for _, pair := range pairs {
+		rows = rows.AddRow(pair[0], pair[1])
 	}
 	return rows
 }
@@ -191,4 +207,81 @@ func TestLoadBlockingDepsForIssueIDsInTxRowsAcrossChunkBoundary(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
 	}
+}
+
+// TestLoadParentIDsForChildrenInTxBatchesIDs pins the batched parent-child
+// read (AC-3 of the GH#8783 fix): the same two-chunk IN-list shape as the
+// blocking-edge read, mapping each child to its parent across the boundary.
+func TestLoadParentIDsForChildrenInTxBatchesIDs(t *testing.T) {
+	t.Parallel()
+
+	ids := blockedBatchIDs(queryBatchSize + 1)
+	_, mock, tx := beginMockTx(t)
+
+	p0, p1, p2 := "bd-blkb-p0", "bd-blkb-p1", "bd-blkb-p2"
+	mock.ExpectQuery(parentChunkRegex("dependencies", queryBatchSize)).
+		WithArgs(driverVals(ids[:queryBatchSize])...).
+		WillReturnRows(parentRows([2]string{ids[0], p0}, [2]string{ids[queryBatchSize-1], p1}))
+	mock.ExpectQuery(parentChunkRegex("dependencies", 1)).
+		WithArgs(driverVals(ids[queryBatchSize:])...).
+		WillReturnRows(parentRows([2]string{ids[queryBatchSize], p2}))
+	mock.ExpectQuery(parentChunkRegex("wisp_dependencies", queryBatchSize)).
+		WithArgs(driverVals(ids[:queryBatchSize])...).
+		WillReturnRows(parentRows())
+	mock.ExpectQuery(parentChunkRegex("wisp_dependencies", 1)).
+		WithArgs(driverVals(ids[queryBatchSize:])...).
+		WillReturnRows(parentRows())
+
+	got, err := loadParentIDsForChildrenInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, ids)
+	if err != nil {
+		t.Fatalf("loadParentIDsForChildrenInTx: %v", err)
+	}
+	want := map[string]string{ids[0]: p0, ids[queryBatchSize-1]: p1, ids[queryBatchSize]: p2}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parent map across the chunk boundary: got %v want %v", got, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations (exactly two IN-list statements per table, no per-child statement): %v", err)
+	}
+
+	t.Run("WispParentWinsOverDurableParent", func(t *testing.T) {
+		t.Parallel()
+
+		children := []string{"bd-blkb-cwp"}
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(parentChunkRegex("dependencies", 1)).
+			WithArgs(children[0]).
+			WillReturnRows(parentRows([2]string{children[0], "bd-blkb-pd"}))
+		mock.ExpectQuery(parentChunkRegex("wisp_dependencies", 1)).
+			WithArgs(children[0]).
+			WillReturnRows(parentRows([2]string{children[0], "w-blkb-pw"}))
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, children)
+		if err != nil {
+			t.Fatalf("loadParentIDsForChildrenInTx: %v", err)
+		}
+		if got[children[0]] != "w-blkb-pw" {
+			t.Fatalf("a child parented in both tables must keep its wisp_dependencies parent: got %q", got[children[0]])
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+
+	t.Run("NoIDsSendsNoStatement", func(t *testing.T) {
+		t.Parallel()
+
+		_, mock, tx := beginMockTx(t)
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, nil)
+		if err != nil {
+			t.Fatalf("loadParentIDsForChildrenInTx: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("got %d parents, want 0: %v", len(got), got)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("no statement may be sent for an empty child list: %v", err)
+		}
+	})
 }

@@ -65,17 +65,27 @@ func loadBlockingDepsForIssueIDsInTx(ctx context.Context, tx DBTX, depTables []s
 	return deps, nil
 }
 
+// loadParentIDsForChildrenInTx loads each child's parent-child dependency
+// target from each dependency table in turn, reading queryBatchSize child
+// IDs per WHERE issue_id IN (…) statement — ceil(len(childIDs)/queryBatchSize)
+// statements per table instead of one per child (GH#8783). A child parented
+// in both tables keeps its wisp_dependencies parent: that table is read
+// second and overwrites the map entry.
 func loadParentIDsForChildrenInTx(ctx context.Context, tx DBTX, depTables []string, childIDs []string) (map[string]string, error) {
 	childParents := make(map[string]string)
 	for _, depTable := range depTables {
-		//nolint:gosec // G201: depTable is a hardcoded constant.
-		query := fmt.Sprintf(`
-			SELECT issue_id, %s AS depends_on_id FROM %s
-			WHERE issue_id = ?
-			  AND type = 'parent-child'
-		`, DepTargetExpr, depTable)
-		for _, id := range childIDs {
-			rows, err := tx.QueryContext(ctx, query, id)
+		for start := 0; start < len(childIDs); start += queryBatchSize {
+			end := start + queryBatchSize
+			if end > len(childIDs) {
+				end = len(childIDs)
+			}
+			placeholders, args := buildSQLInClause(childIDs[start:end])
+			//nolint:gosec // G201: depTable is a hardcoded constant; placeholders are only "?".
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT issue_id, %s AS depends_on_id FROM %s
+				WHERE issue_id IN (%s)
+				  AND type = 'parent-child'
+			`, DepTargetExpr, depTable, placeholders), args...)
 			if err != nil {
 				if optionalBlockedTable(depTable) && isTableNotExistError(err) {
 					break
