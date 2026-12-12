@@ -2,8 +2,10 @@ package issueops
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -143,4 +145,50 @@ func TestLoadBlockingDepsForIssueIDsInTxBatchesIDs(t *testing.T) {
 			t.Fatalf("no statement may be sent for an empty ID list: %v", err)
 		}
 	})
+}
+
+// TestLoadBlockingDepsForIssueIDsInTxRowsAcrossChunkBoundary pins the row
+// contract of the batched read (AC-2 of the GH#8783 fix): rows on both sides
+// of the queryBatchSize boundary come back exactly once with their issue and
+// target, and an issue's dependencies rows still precede its
+// wisp_dependencies rows.
+func TestLoadBlockingDepsForIssueIDsInTxRowsAcrossChunkBoundary(t *testing.T) {
+	t.Parallel()
+
+	ids := blockedBatchIDs(queryBatchSize + 1)
+	_, mock, tx := beginMockTx(t)
+
+	meta := sql.NullString{String: `{"condition":"after 2026-12-01"}`, Valid: true}
+	want := []blockingDepRecord{
+		{issueID: ids[0], dependsOnID: "bd-blkb-b1", depType: "blocks"},
+		{issueID: ids[0], dependsOnID: "bd-blkb-b2", depType: "waits-for"},
+		{issueID: ids[queryBatchSize-1], dependsOnID: "bd-blkb-b3", depType: "blocks"},
+		{issueID: ids[queryBatchSize], dependsOnID: "bd-blkb-b4", depType: "blocks"},
+		{issueID: ids[0], dependsOnID: "w-blkb-1", depType: "conditional-blocks", metadata: meta},
+		{issueID: ids[queryBatchSize], dependsOnID: "w-blkb-2", depType: "blocks"},
+	}
+
+	mock.ExpectQuery(blockingDepsChunkRegex("dependencies", queryBatchSize)).
+		WithArgs(driverVals(ids[:queryBatchSize])...).
+		WillReturnRows(blockingDepRows(want[0], want[1], want[2]))
+	mock.ExpectQuery(blockingDepsChunkRegex("dependencies", 1)).
+		WithArgs(driverVals(ids[queryBatchSize:])...).
+		WillReturnRows(blockingDepRows(want[3]))
+	mock.ExpectQuery(blockingDepsChunkRegex("wisp_dependencies", queryBatchSize)).
+		WithArgs(driverVals(ids[:queryBatchSize])...).
+		WillReturnRows(blockingDepRows(want[4]))
+	mock.ExpectQuery(blockingDepsChunkRegex("wisp_dependencies", 1)).
+		WithArgs(driverVals(ids[queryBatchSize:])...).
+		WillReturnRows(blockingDepRows(want[5]))
+
+	got, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, ids)
+	if err != nil {
+		t.Fatalf("loadBlockingDepsForIssueIDsInTx: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows across the %d-ID chunk boundary:\n got %+v\nwant %+v", queryBatchSize, got, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
 }
