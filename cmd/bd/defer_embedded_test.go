@@ -97,7 +97,7 @@ func TestEmbeddedDefer(t *testing.T) {
 	t.Parallel()
 
 	bd := buildEmbeddedBD(t)
-	dir, _, _ := bdInit(t, bd, "--prefix", "df")
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "df")
 
 	// ===== Single Issue =====
 
@@ -198,6 +198,49 @@ func TestEmbeddedDefer(t *testing.T) {
 				t.Errorf("open issue %s status=%q after mixed batch; want deferred", openIssue.ID, got.Status)
 			}
 		})
+
+		// A refusal exits 1, and cobra skips PersistentPostRunE on a RunE
+		// error, so the defers that did succeed must be committed by the
+		// command itself: one new Dolt commit, nothing left dirty. A batch of
+		// closed issues alone writes nothing and commits nothing.
+		for _, tc := range []struct {
+			name        string
+			withOpen    bool
+			wantCommits int
+		}{
+			{name: "mixed_batch_commits", withOpen: true, wantCommits: 1},
+			{name: "all_closed_no_commit", withOpen: false, wantCommits: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				closed := bdCreate(t, bd, dir, "Defer closed "+tc.name, "--type", "task")
+				bdClose(t, bd, dir, closed.ID, "--reason", "shipped")
+				args := []string{"defer", closed.ID}
+				var openID string
+				if tc.withOpen {
+					openID = bdCreate(t, bd, dir, "Defer open "+tc.name, "--type", "task").ID
+					args = append(args, openID)
+				}
+
+				beforeCommits, beforeDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+				if len(beforeDirty) != 0 {
+					t.Fatalf("fixture setup left a dirty working set: %v", beforeDirty)
+				}
+				stderr, err := bdStderrAllowError(t, bd, dir, args...)
+				assertDeferClosedRefused(t, closed.ID, stderr, err)
+				afterCommits, afterDirty := embeddedLogCountAndDirtyTables(t, beadsDir)
+				if got := afterCommits - beforeCommits; got != tc.wantCommits {
+					t.Errorf("refused defer made %d Dolt commits; want %d", got, tc.wantCommits)
+				}
+				if len(afterDirty) != 0 {
+					t.Errorf("refused defer left tables dirty: %v", afterDirty)
+				}
+				if tc.withOpen {
+					if got := bdShow(t, bd, dir, openID); got.Status != types.StatusDeferred {
+						t.Errorf("open issue %s status=%q; want deferred", openID, got.Status)
+					}
+				}
+			})
+		}
 	})
 
 	// ===== Partial ID (mc-qec7j) =====

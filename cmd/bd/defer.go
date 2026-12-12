@@ -145,6 +145,18 @@ Examples:
 		}
 
 		if refused {
+			// Returning an error skips PersistentPostRunE, which is where
+			// commandDidWrite would commit, so commit the defers that did
+			// succeed here, as bd close does for a partial failure. It is a
+			// no-op on SQL-server routes and respects dolt.auto-commit.
+			if len(deferredIDs) > 0 {
+				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+					Command:  "defer",
+					IssueIDs: deferredIDs,
+				}); err != nil {
+					return HandleErrorRespectJSON("failed to commit: %v", err)
+				}
+			}
 			return SilentExit()
 		}
 		if len(args) > 0 {
