@@ -20,17 +20,28 @@ func optionalBlockedTable(table string) bool {
 	return sqlbuild.OptionalWispTable(table)
 }
 
+// loadBlockingDepsForIssueIDsInTx loads the blocking-type dependency rows
+// (blocks, waits-for, conditional-blocks) of the given issue IDs from each
+// dependency table in turn, reading queryBatchSize IDs per WHERE issue_id IN
+// (…) statement — ceil(len(issueIDs)/queryBatchSize) statements per table
+// instead of one per issue (GH#8783) — so a server-mode bd blocked no longer
+// pays a round trip per blocked issue. Within one issue, its dependencies
+// rows come before its wisp_dependencies rows.
 func loadBlockingDepsForIssueIDsInTx(ctx context.Context, tx DBTX, depTables []string, issueIDs []string) ([]blockingDepRecord, error) {
 	var deps []blockingDepRecord
 	for _, depTable := range depTables {
-		//nolint:gosec // G201: depTable is a hardcoded constant.
-		query := fmt.Sprintf(`
-			SELECT issue_id, %s AS depends_on_id, type, metadata FROM %s
-			WHERE issue_id = ?
-			  AND (type = 'blocks' OR type = 'waits-for' OR type = 'conditional-blocks')
-		`, DepTargetExpr, depTable)
-		for _, id := range issueIDs {
-			rows, err := tx.QueryContext(ctx, query, id)
+		for start := 0; start < len(issueIDs); start += queryBatchSize {
+			end := start + queryBatchSize
+			if end > len(issueIDs) {
+				end = len(issueIDs)
+			}
+			placeholders, args := buildSQLInClause(issueIDs[start:end])
+			//nolint:gosec // G201: depTable is a hardcoded constant; placeholders are only "?".
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT issue_id, %s AS depends_on_id, type, metadata FROM %s
+				WHERE issue_id IN (%s)
+				  AND (type = 'blocks' OR type = 'waits-for' OR type = 'conditional-blocks')
+			`, DepTargetExpr, depTable, placeholders), args...)
 			if err != nil {
 				if optionalBlockedTable(depTable) && isTableNotExistError(err) {
 					break
