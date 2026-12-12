@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -755,4 +756,80 @@ func buildLinearPullHooksForTest(ctx context.Context, store interface {
 	}
 
 	return hooks
+}
+
+func TestLinearCLIPullLeavesUnchangedMilestoneEpic(t *testing.T) {
+	const teamID = "12345678-1234-1234-1234-123456789abc"
+
+	mock := newMockLinearServer(teamID, "MOCK")
+	server := httptest.NewServer(mock)
+	defer server.Close()
+	dir, home := t.TempDir(), t.TempDir()
+	env := append(bdEnv(home),
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+		"BEADS_DIR="+filepath.Join(dir, ".beads"),
+		"BEADS_CEILING_DIRECTORIES="+filepath.Dir(dir),
+		"BD_DOLT_MODE=embedded",
+		"LINEAR_API_KEY=test-api-key",
+		"LINEAR_API_ENDPOINT="+server.URL,
+		"LINEAR_OAUTH_CLIENT_ID=", "LINEAR_OAUTH_CLIENT_SECRET=", "LINEAR_TEAM_IDS=",
+		"LINEAR_TEAM_ID="+teamID,
+	)
+	bin := buildEmbeddedBD(t)
+	run := func(args ...string) string {
+		t.Helper()
+		stdout, stderr, err := runBDExecSeparated(t, bin, dir, env, args...)
+		if err != nil {
+			t.Fatalf("bd %v: %v\n%s\n%s", args, err, stdout, stderr)
+		}
+		return stdout
+	}
+	run("init", "--prefix", "test", "--quiet", "--skip-hooks", "--skip-agents", "--non-interactive")
+	run("config", "set", "linear.api_endpoint", server.URL)
+
+	milestone := &linear.ProjectMilestone{ID: "milestone-1", Name: "Milestone one", Description: "First.", TargetDate: "2026-05-12"}
+	title := "Build checklist"
+	setIssue := func() {
+		t.Helper()
+		updated := time.Now().UTC().Format(time.RFC3339Nano)
+		mock.mu.Lock()
+		mock.issues["uuid-1"] = &linear.Issue{
+			ID: "uuid-1", Identifier: "MOCK-1", Title: title, URL: "https://linear.app/mock/issue/MOCK-1",
+			Priority: 2, State: &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
+			CreatedAt: updated, UpdatedAt: updated, ProjectMilestone: milestone,
+		}
+		mock.mu.Unlock()
+	}
+	byRef := func(ref string) types.Issue {
+		t.Helper()
+		var issues []types.Issue
+		if err := json.Unmarshal([]byte(run("list", "--json")), &issues); err != nil {
+			t.Fatalf("decode bd list: %v", err)
+		}
+		for _, issue := range issues {
+			if issue.ExternalRef != nil && *issue.ExternalRef == ref {
+				return issue
+			}
+		}
+		t.Fatalf("issue with ref %s not found", ref)
+		return types.Issue{}
+	}
+	epicRef := linearMilestoneExternalRef(milestone.ID)
+
+	setIssue()
+	run("linear", "sync", "--pull", "--milestones")
+	before := byRef(epicRef).UpdatedAt
+
+	// The tracker stores its end-of-sync cursor at the next whole second, and
+	// updated_at has whole-second resolution, so step past both.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(2 * time.Second)))
+	title = "Build checklist v2"
+	setIssue()
+	run("linear", "sync", "--pull", "--milestones")
+	if got := byRef("https://linear.app/mock/issue/MOCK-1").Title; got != title {
+		t.Fatalf("second pull did not apply the issue update: title %q, want %q", got, title)
+	}
+	if after := byRef(epicRef).UpdatedAt; !after.Equal(before) {
+		t.Fatalf("a pull with an unchanged milestone rewrote its epic: updated_at %v, was %v", after, before)
+	}
 }
