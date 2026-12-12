@@ -195,18 +195,56 @@ func TestInjectIntoConfigReplacesAGeneratedValue(t *testing.T) {
 	}
 }
 
-// TestHomeMustBeAbsolute: a relative or unset HOME is refused, so no
-// relative secure_file_priv is ever written.
-func TestHomeMustBeAbsolute(t *testing.T) {
-	t.Setenv("HOME", "relhome")
-	if _, err := Dir("/ws/.beads/dolt"); err == nil || !strings.Contains(err.Error(), "not an absolute path") {
-		t.Errorf("Dir with a relative HOME = %v, want a refusal", err)
+// TestHomeUnusableFallsBackToAPrivateTempDir: with a relative, unset or
+// read-only HOME, the private directories go under <temp dir>/bd-<uid>
+// (absolute, so no relative secure_file_priv is ever written), which must be
+// the user's own 0700 directory: one with another mode, or a symlink, is
+// refused.
+func TestHomeUnusableFallsBackToAPrivateTempDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX owners and modes")
 	}
-	if runtime.GOOS != "windows" {
-		t.Setenv("HOME", "")
-		if _, err := EnsureDir("/ws/.beads/dolt"); err == nil {
-			t.Error("EnsureDir with HOME unset succeeded")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	want := filepath.Join(tmp, fmt.Sprintf("bd-%d", os.Getuid()))
+	ro := t.TempDir()
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	for _, home := range []string{"relhome", "", ro} {
+		t.Setenv("HOME", home)
+		dir, err := EnsureDir("/ws/.beads/dolt")
+		if os.Geteuid() == 0 && home == ro {
+			continue // root can write a 0555 directory
 		}
+		if err != nil {
+			t.Fatalf("EnsureDir with HOME=%q: %v", home, err)
+		}
+		if !strings.HasPrefix(dir, want+string(filepath.Separator)) {
+			t.Errorf("EnsureDir with HOME=%q = %q, want under %q", home, dir, want)
+		}
+		info, err := os.Lstat(want)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("fallback dir: %v %v", info, err)
+		}
+	}
+	t.Setenv("HOME", "")
+	if err := os.Chmod(want, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureDir("/ws/.beads/dolt"); err == nil || !strings.Contains(err.Error(), "not 0700") {
+		t.Errorf("EnsureDir with a 0755 fallback dir = %v, want a refusal", err)
+	}
+	if err := os.RemoveAll(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureDir("/ws/.beads/dolt"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("EnsureDir with a symlinked fallback dir = %v, want a refusal", err)
 	}
 }
 
@@ -518,5 +556,72 @@ func TestOwnerTrustedOutsideAUserNamespace(t *testing.T) {
 	t.Cleanup(func() { uidMapFile = old })
 	if ownerTrusted(overflowUID(), "/", "/home/u") && overflowUID() != os.Getuid() {
 		t.Error("the overflow uid is trusted outside a user namespace")
+	}
+}
+
+// TestFallbackRootParent: a private $XDG_RUNTIME_DIR is preferred, then an
+// absolute $TMPDIR, else /tmp (a relative TMPDIR is never used).
+func TestFallbackRootParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX")
+	}
+	name := fmt.Sprintf("bd-%d", os.Getuid())
+	run := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", run)
+	t.Setenv("TMPDIR", t.TempDir())
+	if got := FallbackRoot(); got != filepath.Join(run, name) {
+		t.Errorf("FallbackRoot with XDG_RUNTIME_DIR = %q", got)
+	}
+	if err := os.Chmod(run, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got := FallbackRoot(); strings.HasPrefix(got, run) {
+		t.Errorf("a runtime dir others can write was used: %q", got)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "rel")
+	t.Setenv("TMPDIR", "relative/tmp")
+	if got := FallbackRoot(); got != filepath.Join("/tmp", name) {
+		t.Errorf("FallbackRoot with a relative TMPDIR = %q, want /tmp/%s", got, name)
+	}
+}
+
+// TestPrivateDirAvoidsAGitWorkTreeAndIgnoresItsContent: with ~/.beads a
+// symlink into a git work tree, the private directory is the fallback one;
+// either way it holds a .gitignore of "*".
+func TestPrivateDirAvoidsAGitWorkTreeAndIgnoresItsContent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX")
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir, err := PrivateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != "*\n" {
+		t.Errorf(".gitignore = %q, %v", b, err)
+	}
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(repo, "dot-beads")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home2 := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(home2, ".beads")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home2)
+	dir, err = PrivateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dir, tmp+string(filepath.Separator)) {
+		t.Errorf("PrivateDir with ~/.beads linked into a git work tree = %q, want under %q", dir, tmp)
 	}
 }

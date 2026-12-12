@@ -19,3 +19,6 @@ func fileGroup(fs.FileInfo) (gid int, ok bool) { return 0, false }
 func chmodNoFollow(dir string, _ fs.FileInfo, mode fs.FileMode) error {
 	return os.Chmod(dir, mode)
 }
+
+// dirWritable is true off Unix: creating the directory reports any failure.
+func dirWritable(string) bool { return true }

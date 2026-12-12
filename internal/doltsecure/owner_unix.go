@@ -46,3 +46,9 @@ func chmodNoFollow(dir string, info fs.FileInfo, mode fs.FileMode) error {
 	}
 	return f.Chmod(mode)
 }
+
+// dirWritable reports whether this process can create entries in dir (a
+// read-only file system or mount fails this too).
+func dirWritable(dir string) bool {
+	return syscall.Access(dir, 0x2) == nil // W_OK
+}

@@ -794,14 +794,13 @@ func TestDoltServerStartRefusesARootInAWorldWritableDirectory(t *testing.T) {
 	}
 }
 
-// TestPreflightFileConfinementRefusesARelativeHome: the private directory is
-// under ~/.beads, so a relative or unset HOME is refused before a child is
-// spawned.
-func TestPreflightFileConfinementRefusesARelativeHome(t *testing.T) {
+// TestPreflightFileConfinementAcceptsARelativeHome: the private directory
+// falls back to <temp dir>/bd-<uid> when HOME is relative or unset, so the
+// preflight does not refuse.
+func TestPreflightFileConfinementAcceptsARelativeHome(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("HOME", "relhome")
-	err := PreflightFileConfinement(io.Discard, "/srv/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\n"))
-	require.ErrorIs(t, err, ErrFileConfinement)
-	assert.ErrorContains(t, err, "not an absolute path")
+	require.NoError(t, PreflightFileConfinement(io.Discard, "/srv/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\n")))
 }
 
 // TestPreflightFileConfinementWarnsAboutAWideValue: with

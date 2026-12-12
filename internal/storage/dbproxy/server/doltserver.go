@@ -402,7 +402,7 @@ func launchConfig(configPath string, raw []byte, workspace, dir string) (launch 
 // warned about on w, once per process per config. Start checks again, and
 // also checks the root's private directory.
 func PreflightFileConfinement(w io.Writer, configPath string, raw []byte) error {
-	if _, err := doltsecure.Home(); err != nil {
+	if _, _, err := doltsecure.Root(); err != nil {
 		return confinementError{err}
 	}
 	// Only the config is judged; any absolute root and directory stand in
