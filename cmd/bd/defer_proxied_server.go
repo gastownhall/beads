@@ -18,6 +18,12 @@ type deferProxiedResult struct {
 	issues []*types.Issue
 	errs   []string
 
+	// refused reports that bd defer refused at least one closed issue
+	// (deferClosedRefusal, bd-g416b2): the batch's other ids may still have
+	// been deferred, but the command exits 1 so a caller cannot mistake a
+	// still-closed issue for a deferred one. Never set by runUndeferProxiedServer.
+	refused bool
+
 	// wasDeferred tracks, in lockstep with issues, whether each undeferred
 	// issue was actually status=deferred (status flips to open) versus just
 	// carrying a stray defer_until on some other status (status untouched,
@@ -60,19 +66,16 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 			}
 			fullID := issue.ID
 
-			updates := map[string]interface{}{
-				"status": string(types.StatusDeferred),
+			// The read and the write share this transaction, so the
+			// closed-issue refusal is race-free here (bd-g416b2). Closed
+			// wisps are refused the same way.
+			if line := deferClosedRefusal(issue); line != "" {
+				r.errs = append(r.errs, line)
+				r.refused = true
+				continue
 			}
-			if deferUntil != nil {
-				updates["defer_until"] = *deferUntil
-			}
-			if reason != "" {
-				notes := issue.Notes
-				if notes != "" {
-					notes += "\n"
-				}
-				updates["notes"] = notes + reason
-			}
+
+			updates := deferUpdates(issue, deferUntil, reason)
 
 			if uerr := proxiedUpdateByID(ctx, uw, fullID, isWisp, updates); uerr != nil {
 				r.errs = append(r.errs, fmt.Sprintf("Error deferring %s: %v", fullID, uerr))
@@ -107,8 +110,15 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 		}
 	}
 
-	if len(args) > 0 {
+	// Only a batch that actually deferred something wrote: an all-refused
+	// batch commits nothing and must not mark the command as a write.
+	if len(res.issues) > 0 {
 		commandDidWrite.Store(true)
+	}
+	if res.refused {
+		// The UOW already committed the batch's successful defers inside
+		// the transaction, so exiting 1 here loses nothing.
+		return SilentExit()
 	}
 	return nil
 }

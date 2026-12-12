@@ -183,4 +183,37 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 			t.Errorf("expected defer reason appended to notes, got notes=%q", iss.Notes)
 		}
 	})
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		t.Run("dateless", func(t *testing.T) {
+			// Mirrors TestEmbeddedDefer/refuse_closed on the proxied-server
+			// route (runDeferProxiedServer): the refusal and the metadata
+			// check must match the direct route (bd-g416b2).
+			k := bdProxiedCreate(t, bd, p.dir, "Defer closed proxied", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", k.ID, "--reason", "Shipped in abc"); err != nil {
+				t.Fatalf("close %s: %v\n%s", k.ID, err, out)
+			}
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", k.ID)
+			if err == nil {
+				t.Errorf("bd defer on a closed issue exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+			}
+			if !strings.Contains(stderr, "Cannot defer "+k.ID) {
+				t.Errorf("refusal must name %s, got:\n%s", k.ID, stderr)
+			}
+			if !strings.Contains(stderr, "bd reopen "+k.ID) {
+				t.Errorf("refusal must hint 'bd reopen %s', got:\n%s", k.ID, stderr)
+			}
+			got := bdProxiedShow(t, bd, p.dir, k.ID)
+			if got.Status != types.StatusClosed {
+				t.Errorf("bd defer un-closed %s: status=%q; want closed", k.ID, got.Status)
+			}
+			if got.CloseReason != "Shipped in abc" || got.ClosedAt == nil {
+				t.Errorf("bd defer wiped close metadata of %s: close_reason=%q closed_at=%v", k.ID, got.CloseReason, got.ClosedAt)
+			}
+			if got.DeferUntil != nil {
+				t.Errorf("bd defer set defer_until on refused %s: %v", k.ID, got.DeferUntil)
+			}
+		})
+	})
 }
