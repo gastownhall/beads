@@ -166,3 +166,70 @@ func TestLoadBlockingDepsForIssueIDsInTxBatchesIDs(t *testing.T) {
 		}
 	})
 }
+
+func parentDepPattern(table string, n int) string {
+	return inListPattern(table, n) + `\s+AND type = 'parent-child'`
+}
+
+func TestLoadParentIDsForChildrenInTxBatchesIDs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("statements and parents", func(t *testing.T) {
+		t.Parallel()
+		ids := blockedBatchIDs(queryBatchSize + 1)
+		first, mid, last := ids[0], ids[queryBatchSize-1], ids[queryBatchSize]
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(parentDepPattern("dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).
+				AddRow(first, "bd-p0").
+				AddRow(mid, "bd-p1"))
+		mock.ExpectQuery(parentDepPattern("dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).AddRow(last, "bd-p2"))
+		mock.ExpectQuery(parentDepPattern("wisp_dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(parentDepCols))
+		mock.ExpectQuery(parentDepPattern("wisp_dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(parentDepCols))
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, blockedDepTables, ids)
+		if err != nil {
+			t.Fatalf("loadParentIDsForChildrenInTx(%d ids): %v", len(ids), err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+		want := map[string]string{first: "bd-p0", mid: "bd-p1", last: "bd-p2"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parents = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("wisp parent wins", func(t *testing.T) {
+		t.Parallel()
+		ids := blockedBatchIDs(queryBatchSize + 1)
+		last := ids[queryBatchSize]
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(parentDepPattern("dependencies", queryBatchSize)).
+			WillReturnRows(sqlmock.NewRows(parentDepCols))
+		mock.ExpectQuery(parentDepPattern("dependencies", 1)).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).AddRow(last, "bd-durable-parent"))
+		mock.ExpectQuery(parentDepPattern("wisp_dependencies", queryBatchSize)).
+			WillReturnRows(sqlmock.NewRows(parentDepCols))
+		mock.ExpectQuery(parentDepPattern("wisp_dependencies", 1)).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).AddRow(last, "bd-wisp-parent"))
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, blockedDepTables, ids)
+		if err != nil {
+			t.Fatalf("loadParentIDsForChildrenInTx(%d ids): %v", len(ids), err)
+		}
+		if want := map[string]string{last: "bd-wisp-parent"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("parents = %v, want %v", got, want)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+}
