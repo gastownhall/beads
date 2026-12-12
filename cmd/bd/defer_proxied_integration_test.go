@@ -254,5 +254,24 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 					closed.ID, gotClosed.Status, gotClosed.CloseReason, gotClosed.ClosedAt)
 			}
 		})
+
+		t.Run("closed_wisp", func(t *testing.T) {
+			// GetIssueOrWisp collapses wisps onto types.Issue, so the shared
+			// guard refuses a closed wisp exactly like a closed issue.
+			w := bdProxiedCreate(t, bd, p.dir, "Defer closed wisp", "--ephemeral")
+			bdProxiedClose(t, bd, p.dir, w.ID)
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", w.ID)
+			if err == nil {
+				t.Errorf("bd defer on a closed wisp exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+			}
+			if !strings.Contains(stderr, "Cannot defer "+w.ID) || !strings.Contains(stderr, "bd reopen "+w.ID) {
+				t.Errorf("refusal must name %s and hint 'bd reopen %s', got:\n%s", w.ID, w.ID, stderr)
+			}
+			got := bdProxiedShow(t, bd, p.dir, w.ID)
+			if got.Status != types.StatusClosed {
+				t.Errorf("bd defer un-closed wisp %s: status=%q; want closed", w.ID, got.Status)
+			}
+		})
 	})
 }
