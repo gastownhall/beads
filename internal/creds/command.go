@@ -84,15 +84,25 @@ var CredentialRedirectEnvKeys = []string{
 // cloned repository choose a file on the caller's machine for bd to overwrite.
 // They are diagnostics and per-machine choices, so only the caller's shell
 // sets them (for the server log, also bd init --proxied-server-log-path).
-// BEADS_MEM_PROFILE_NOGC names no path, and the directories bd keeps its own
-// state in (BEADS_DOLT_DATA_DIR, BEADS_SHARED_SERVER_DIR,
-// BEADS_PROXIED_SERVER_ROOT_PATH) hold only files of bd's naming, so they stay
-// admitted.
+// BEADS_MEM_PROFILE_NOGC names no path, so it stays admitted.
 // SecurityOptOutEnvKeys name variables that relax a protection bd applies to
 // the Dolt servers it launches (doltsecure.KeepEnv). A project .beads/.env
 // may not set them: a repository could ship one.
 var SecurityOptOutEnvKeys = []string{
 	"BEADS_DOLT_SECURE_FILE_PRIV",
+}
+
+// ServerDataDirEnvKeys name the directories of the Dolt data bd's managed
+// servers serve. Which directory is a workspace's own root and which is the
+// shared server's data decides whether bd gives a server's root account a
+// password (and takes one off shared data), so a project .beads/.env may not
+// set them: a repository could point one at the user's own secured data or
+// at another workspace's. Only the caller's shell (or bd's own config files
+// for the workspace) chooses them.
+var ServerDataDirEnvKeys = []string{
+	"BEADS_SHARED_SERVER_DIR",
+	"BEADS_PROXIED_SERVER_ROOT_PATH",
+	"BEADS_DOLT_DATA_DIR",
 }
 
 var OutputFileEnvKeys = []string{
@@ -190,6 +200,11 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 	for _, k := range SecurityOptOutEnvKeys {
 		if upper == k {
 			return false, "security opt-outs must come from your shell environment"
+		}
+	}
+	for _, k := range ServerDataDirEnvKeys {
+		if upper == k {
+			return false, "server data directories must come from your shell environment"
 		}
 	}
 	for _, k := range AllowedDoltEnvKeys {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/steveyegge/beads/internal/proxiedopen"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,7 +196,13 @@ func runInitProxiedServer(cmd *cobra.Command, ctx context.Context, in initProxie
 
 	// Initializing, not Adopting: init is the one open allowed to create the
 	// managed-local store (every other open refuses an empty root).
-	initUOWProvider, err := newProxiedServerUOWProviderInitializing(ctx, beadsDir, "")
+	// init's own --quiet also silences the open's advisories (the account
+	// audit is kept for a later command that shows them).
+	initOpts := cliProxiedOptions("", proxiedopen.AdoptWorkspaceIdentity, proxiedopen.AllowFreshStore, nil)
+	if in.quiet {
+		initOpts.Advisory = nil
+	}
+	initUOWProvider, err := proxiedopen.Open(ctx, beadsDir, initOpts)
 	if err != nil {
 		return fmt.Errorf("failed to open uow provider: %v", err)
 	}

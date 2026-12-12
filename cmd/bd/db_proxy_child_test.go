@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
@@ -158,4 +159,30 @@ func TestDbProxyChildExit_ConfinementRefusal(t *testing.T) {
 	other := errors.New("listen on 127.0.0.1:0: address in use")
 	assert.Equal(t, other, dbProxyChildExit(&cobra.Command{}, io.Discard, other))
 	assert.True(t, dbProxyChildCmd.SilenceUsage, "the child's errors go to the server log without usage text")
+}
+
+// TestDbProxyChildExit_RootPasswordFailure: a backend whose root password
+// could not be applied (managedroot.ApplyError) ends the child with
+// RootPasswordExitCode after one failure line the spawning bd reads back
+// (proxy.RootPasswordFailurePrefix), and the three terminal or race codes
+// stay distinct so the spawning bd can tell them apart.
+func TestDbProxyChildExit_RootPasswordFailure(t *testing.T) {
+	err := fmt.Errorf("start database server: %w",
+		&managedroot.ApplyError{Err: errors.New("securing the root account offline:\n  dolt sql exited 1")})
+
+	cmd := &cobra.Command{}
+	var log bytes.Buffer
+	got := dbProxyChildExit(cmd, &log, err)
+	var exit *exitError
+	require.ErrorAs(t, got, &exit)
+	assert.Equal(t, proxy.RootPasswordExitCode, exit.Code)
+	assert.True(t, cmd.SilenceErrors, "cobra must not add an \"exit code\" line")
+	assert.Equal(t, proxy.RootPasswordFailurePrefix+"start database server: securing the root account offline: dolt sql exited 1\n", log.String())
+
+	codes := map[int]string{
+		proxy.LockHeldExitCode:           "LockHeldExitCode",
+		proxy.RootPasswordExitCode:       "RootPasswordExitCode",
+		proxy.ConfinementRefusedExitCode: "ConfinementRefusedExitCode",
+	}
+	assert.Len(t, codes, 3, "the proxy child's exit codes must be distinct: %v", codes)
 }
