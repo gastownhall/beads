@@ -183,4 +183,24 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 			t.Errorf("expected defer reason appended to notes, got notes=%q", iss.Notes)
 		}
 	})
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		t.Run("dateless", func(t *testing.T) {
+			c := bdProxiedCreate(t, bd, p.dir, "Closed defer target", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", c.ID, "--reason", "shipped"); err != nil {
+				t.Fatalf("close: %v\n%s", err, out)
+			}
+			before := bdProxiedShow(t, bd, p.dir, c.ID)
+			if before.Status != types.StatusClosed || before.ClosedAt == nil {
+				t.Fatalf("precondition: %s status=%q closed_at=%v; want closed", c.ID, before.Status, before.ClosedAt)
+			}
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", c.ID)
+			assertDeferClosedRefused(t, c.ID, stderr, err)
+			if strings.Contains(stdout, "Deferred") {
+				t.Errorf("refused defer reported success: stdout=%q", stdout)
+			}
+			assertStillClosed(t, bdProxiedShow(t, bd, p.dir, c.ID), before)
+		})
+	})
 }
