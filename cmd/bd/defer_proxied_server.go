@@ -15,15 +15,18 @@ import (
 )
 
 type deferProxiedResult struct {
-	issues  []*types.Issue
-	errs    []string
-	refused bool
+	issues []*types.Issue
+	errs   []string
 
 	// wasDeferred tracks, in lockstep with issues, whether each undeferred
 	// issue was actually status=deferred (status flips to open) versus just
 	// carrying a stray defer_until on some other status (status untouched,
 	// only the timestamp cleared — ga-bq3w5). Unused by runDeferProxiedServer.
 	wasDeferred []bool
+
+	// refused records that runDeferProxiedServer left a closed issue closed
+	// (bd-g416b2), so the command exits 1. Unused by runUndeferProxiedServer.
+	refused bool
 }
 
 func proxiedUpdateByID(ctx context.Context, uw uow.UnitOfWork, id string, isWisp bool, updates map[string]any) error {
@@ -61,12 +64,14 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 			}
 			fullID := issue.ID
 
-			updates, err := deferUpdates(issue, deferUntil, reason)
-			if err != nil {
-				r.errs = append(r.errs, err.Error())
+			// The read and the write share this transaction, so the
+			// status checked here is the one the write would replace.
+			if refusal := deferClosedRefusal(issue); refusal != "" {
+				r.errs = append(r.errs, refusal)
 				r.refused = true
 				continue
 			}
+			updates := deferUpdates(issue, deferUntil, reason)
 
 			if uerr := proxiedUpdateByID(ctx, uw, fullID, isWisp, updates); uerr != nil {
 				r.errs = append(r.errs, fmt.Sprintf("Error deferring %s: %v", fullID, uerr))

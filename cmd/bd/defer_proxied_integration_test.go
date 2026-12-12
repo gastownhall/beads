@@ -32,13 +32,6 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 		return arr[0]["status"].(string), arr[0]["defer_until"]
 	}
 
-	t.Run("refuse_closed", func(t *testing.T) {
-		closed := bdProxiedCreate(t, bd, p.dir, "Finished")
-		open := bdProxiedCreate(t, bd, p.dir, "Still open")
-		bdProxiedClose(t, bd, p.dir, closed.ID, "--reason", "finished")
-		checkDeferClosed(t, bd, p.dir, closed.ID, open.ID, bdProxiedEnv(p.dir), bdProxiedShow)
-	})
-
 	t.Run("defer_then_undefer", func(t *testing.T) {
 		a := bdProxiedCreate(t, bd, p.dir, "Defer target", "--type", "task")
 
@@ -189,5 +182,59 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 		if !strings.Contains(iss.Notes, "waiting on API access") {
 			t.Errorf("expected defer reason appended to notes, got notes=%q", iss.Notes)
 		}
+	})
+
+	t.Run("refuse_closed", func(t *testing.T) {
+		t.Run("dateless", func(t *testing.T) {
+			c := bdProxiedCreate(t, bd, p.dir, "Closed defer target", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", c.ID, "--reason", "shipped"); err != nil {
+				t.Fatalf("close: %v\n%s", err, out)
+			}
+			before := bdProxiedShow(t, bd, p.dir, c.ID)
+			if before.Status != types.StatusClosed || before.ClosedAt == nil {
+				t.Fatalf("precondition: %s status=%q closed_at=%v; want closed", c.ID, before.Status, before.ClosedAt)
+			}
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", c.ID)
+			assertDeferClosedRefused(t, c.ID, stderr, err)
+			if strings.Contains(stdout, "Deferred") {
+				t.Errorf("refused defer reported success: stdout=%q", stdout)
+			}
+			assertStillClosed(t, bdProxiedShow(t, bd, p.dir, c.ID), before)
+		})
+
+		t.Run("mixed_batch", func(t *testing.T) {
+			c := bdProxiedCreate(t, bd, p.dir, "Closed in batch", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", c.ID, "--reason", "shipped"); err != nil {
+				t.Fatalf("close: %v\n%s", err, out)
+			}
+			o := bdProxiedCreate(t, bd, p.dir, "Open in batch", "--type", "task")
+			before := bdProxiedShow(t, bd, p.dir, c.ID)
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", c.ID, o.ID, "--reason", "r", "--json")
+			assertDeferClosedRefused(t, c.ID, stderr, err)
+			assertDeferredOnly(t, []byte(stdout), o.ID, "r")
+			assertStillClosed(t, bdProxiedShow(t, bd, p.dir, c.ID), before)
+			if got := bdProxiedShow(t, bd, p.dir, o.ID); got.Status != types.StatusDeferred {
+				t.Errorf("open issue %s status=%q after mixed batch; want deferred", o.ID, got.Status)
+			}
+		})
+
+		t.Run("closed_wisp", func(t *testing.T) {
+			// GetIssueOrWisp collapses wisps onto types.Issue, so the shared
+			// guard refuses a closed wisp exactly like a closed issue.
+			w := bdProxiedCreate(t, bd, p.dir, "Defer closed wisp", "--ephemeral")
+			bdProxiedClose(t, bd, p.dir, w.ID)
+			before := bdProxiedShow(t, bd, p.dir, w.ID)
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", w.ID)
+			assertDeferClosedRefused(t, w.ID, stderr, err)
+			if strings.Contains(stdout, "Deferred") {
+				t.Errorf("refused defer reported success: stdout=%q", stdout)
+			}
+			if got := bdProxiedShow(t, bd, p.dir, w.ID); got.Status != types.StatusClosed || got.ClosedAt == nil || before.ClosedAt == nil || !got.ClosedAt.Equal(*before.ClosedAt) {
+				t.Errorf("bd defer un-closed wisp %s: status=%q closed_at=%v; want closed at %v", w.ID, got.Status, got.ClosedAt, before.ClosedAt)
+			}
+		})
 	})
 }

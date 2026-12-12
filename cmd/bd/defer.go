@@ -40,6 +40,10 @@ read returns the issue to open automatically (same shape as 'bd undefer').
 A defer WITHOUT a date is the indefinite icebox: it stays deferred until
 someone runs 'bd undefer'.
 
+A closed issue is refused (exit 1) and left closed: deferring it would wipe
+its close reason and closed time. Run 'bd reopen' first if you mean to defer
+it. The other issues named in the same call are still deferred.
+
 Examples:
   bd defer bd-abc                  # Icebox indefinitely (until bd undefer)
   bd defer bd-abc --until=tomorrow # Snooze: auto-wakes once the date passes
@@ -98,7 +102,10 @@ Examples:
 			return HandleErrorWithHint("database not initialized", diagHint())
 		}
 
+		// refused records that a closed issue was named: it is left closed and
+		// the command exits 1 once the other IDs have run (bd-g416b2).
 		refused := false
+		var deferredIDs []string
 		for _, fullID := range resolvedIDs {
 			issue, err := store.GetIssue(ctx, fullID)
 			if err != nil {
@@ -109,18 +116,17 @@ Examples:
 				fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
 				continue
 			}
-			updates, err := deferUpdates(issue, deferUntil, reason)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+			if refusal := deferClosedRefusal(issue); refusal != "" {
+				fmt.Fprintln(os.Stderr, refusal)
 				refused = true
 				continue
 			}
 
-			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
+			if err := store.UpdateIssue(ctx, fullID, deferUpdates(issue, deferUntil, reason), currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
 				continue
 			}
-			commandDidWrite.Store(true)
+			deferredIDs = append(deferredIDs, fullID)
 
 			if jsonOutput {
 				issue, _ := store.GetIssue(ctx, fullID)
@@ -139,20 +145,50 @@ Examples:
 		}
 
 		if refused {
+			// Returning an error skips PersistentPostRunE, which is where
+			// commandDidWrite would commit, so commit the defers that did
+			// succeed here, as bd close does for a partial failure. It is a
+			// no-op on SQL-server routes and respects dolt.auto-commit.
+			if len(deferredIDs) > 0 {
+				if err := commitPendingIfEmbedded(ctx, store, currentActor(), doltAutoCommitParams{
+					Command:  "defer",
+					IssueIDs: deferredIDs,
+				}); err != nil {
+					return HandleErrorRespectJSON("failed to commit: %v", err)
+				}
+			}
 			return SilentExit()
+		}
+		if len(args) > 0 {
+			commandDidWrite.Store(true)
 		}
 		return nil
 	},
 }
 
-func deferUpdates(issue *types.Issue, until *time.Time, reason string) (map[string]any, error) {
-	if issue.Status == types.StatusClosed {
-		arg, note := remedy.CommandArg(runtime.GOOS, issue.ID, "<issue-id>")
-		return nil, fmt.Errorf("cannot defer closed issue %s (run 'bd reopen %s' first)%s", printedIssueID(issue.ID), arg, note)
+// deferClosedRefusal returns the line bd defer prints instead of deferring
+// issue when issue is closed, and "" otherwise. Writing status=deferred to a
+// closed issue runs storage's reopen path, which clears closed_at,
+// close_reason and closed_by_session, so a defer would silently un-close the
+// issue and lose its close metadata (bd-g416b2). The ID is read from the
+// store, so it is spelled as printedIssueID and remedy.CommandArg spell it.
+func deferClosedRefusal(issue *types.Issue) string {
+	if issue == nil || issue.Status != types.StatusClosed {
+		return ""
 	}
-	updates := map[string]any{"status": string(types.StatusDeferred)}
-	if until != nil {
-		updates["defer_until"] = *until
+	arg, note := remedy.CommandArg(runtime.GOOS, issue.ID, "<id>")
+	return fmt.Sprintf("Cannot defer %s: it is closed; reopen it first: bd reopen %s%s", printedIssueID(issue.ID), arg, note)
+}
+
+// deferUpdates is the write bd defer makes to issue on every route: status
+// deferred, defer_until when a date was given, and reason appended to the
+// issue's notes on a new line.
+func deferUpdates(issue *types.Issue, deferUntil *time.Time, reason string) map[string]interface{} {
+	updates := map[string]interface{}{
+		"status": string(types.StatusDeferred),
+	}
+	if deferUntil != nil {
+		updates["defer_until"] = *deferUntil
 	}
 	if reason != "" {
 		notes := issue.Notes
@@ -161,7 +197,7 @@ func deferUpdates(issue *types.Issue, until *time.Time, reason string) (map[stri
 		}
 		updates["notes"] = notes + reason
 	}
-	return updates, nil
+	return updates
 }
 
 func init() {

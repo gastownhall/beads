@@ -1951,6 +1951,10 @@ bd defer
     | A defer WITHOUT a date is the indefinite icebox: it stays deferred until
     | someone runs 'bd undefer'.
     |
+    | A closed issue is refused (exit 1) and left closed: deferring it would wipe
+    | its close reason and closed time. Run 'bd reopen' first if you mean to defer
+    | it. The other issues named in the same call are still deferred.
+    |
     | Examples:
     |   bd defer bd-abc                  # Icebox indefinitely (until bd undefer)
     |   bd defer bd-abc --until=tomorrow # Snooze: auto-wakes once the date passes
