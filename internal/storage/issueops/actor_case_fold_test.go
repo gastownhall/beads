@@ -24,7 +24,7 @@ func TestCheckClosableFoldsActorCase(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			issue := &types.Issue{Assignee: tc.assignee}
+			issue := &types.Issue{Assignee: tc.assignee, Status: types.StatusInProgress}
 			err := CheckClosable("bd-1", issue, tc.actor, false)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("CheckClosable(assignee=%q, actor=%q) err = %v, wantErr %v", tc.assignee, tc.actor, err, tc.wantErr)
