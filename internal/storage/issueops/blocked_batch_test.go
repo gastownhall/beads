@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -282,6 +283,119 @@ func TestLoadParentIDsForChildrenInTxBatchesIDs(t *testing.T) {
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("no statement may be sent for an empty child list: %v", err)
+		}
+	})
+}
+
+// TestBlockedDepLoadersTolerateMissingWispTable pins AC-4 of the GH#8783
+// fix: a database without wisp_dependencies still answers from dependencies
+// alone, and the loaders do not send the table's second chunk after the
+// first one reports MySQL 1146.
+func TestBlockedDepLoadersTolerateMissingWispTable(t *testing.T) {
+	t.Parallel()
+
+	ids := blockedBatchIDs(queryBatchSize + 1)
+
+	t.Run("BlockingDepsLoader", func(t *testing.T) {
+		t.Parallel()
+
+		_, mock, tx := beginMockTx(t)
+		want := []blockingDepRecord{
+			{issueID: ids[0], dependsOnID: "bd-blkb-b1", depType: "blocks"},
+			{issueID: ids[queryBatchSize], dependsOnID: "bd-blkb-b4", depType: "waits-for"},
+		}
+		mock.ExpectQuery(blockingDepsChunkRegex("dependencies", queryBatchSize)).
+			WithArgs(driverVals(ids[:queryBatchSize])...).
+			WillReturnRows(blockingDepRows(want[0]))
+		mock.ExpectQuery(blockingDepsChunkRegex("dependencies", 1)).
+			WithArgs(driverVals(ids[queryBatchSize:])...).
+			WillReturnRows(blockingDepRows(want[1]))
+		mock.ExpectQuery(blockingDepsChunkRegex("wisp_dependencies", queryBatchSize)).
+			WithArgs(driverVals(ids[:queryBatchSize])...).
+			WillReturnError(tableNotFound("wisp_dependencies"))
+
+		got, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, ids)
+		if err != nil {
+			t.Fatalf("a missing wisp_dependencies table must be tolerated: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("durable rows only: got %+v want %+v", got, want)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("no further wisp_dependencies statement may be sent: %v", err)
+		}
+	})
+
+	t.Run("ParentLoader", func(t *testing.T) {
+		t.Parallel()
+
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(parentChunkRegex("dependencies", queryBatchSize)).
+			WithArgs(driverVals(ids[:queryBatchSize])...).
+			WillReturnRows(parentRows([2]string{ids[0], "bd-blkb-p0"}))
+		mock.ExpectQuery(parentChunkRegex("dependencies", 1)).
+			WithArgs(driverVals(ids[queryBatchSize:])...).
+			WillReturnRows(parentRows([2]string{ids[queryBatchSize], "bd-blkb-p2"}))
+		mock.ExpectQuery(parentChunkRegex("wisp_dependencies", queryBatchSize)).
+			WithArgs(driverVals(ids[:queryBatchSize])...).
+			WillReturnError(tableNotFound("wisp_dependencies"))
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, []string{"dependencies", "wisp_dependencies"}, ids)
+		if err != nil {
+			t.Fatalf("a missing wisp_dependencies table must be tolerated: %v", err)
+		}
+		want := map[string]string{ids[0]: "bd-blkb-p0", ids[queryBatchSize]: "bd-blkb-p2"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("durable parents only: got %v want %v", got, want)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("no further wisp_dependencies statement may be sent: %v", err)
+		}
+	})
+}
+
+// TestBlockedDepLoadersErrorWhenDependenciesTableMissing pins the error
+// contract the batched loaders keep: dependencies itself is not optional,
+// so its absence surfaces as the wrapped MySQL 1146 error.
+func TestBlockedDepLoadersErrorWhenDependenciesTableMissing(t *testing.T) {
+	t.Parallel()
+
+	ids := []string{"bd-blkb-x1"}
+	depTables := []string{"dependencies", "wisp_dependencies"}
+
+	t.Run("BlockingDepsLoader", func(t *testing.T) {
+		t.Parallel()
+
+		_, mock, tx := beginMockTx(t)
+		wantErr := tableNotFound("dependencies")
+		mock.ExpectQuery(blockingDepsChunkRegex("dependencies", 1)).
+			WithArgs(ids[0]).
+			WillReturnError(wantErr)
+
+		_, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, depTables, ids)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("error must wrap the 1146 failure: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+
+	t.Run("ParentLoader", func(t *testing.T) {
+		t.Parallel()
+
+		_, mock, tx := beginMockTx(t)
+		wantErr := tableNotFound("dependencies")
+		mock.ExpectQuery(parentChunkRegex("dependencies", 1)).
+			WithArgs(ids[0]).
+			WillReturnError(wantErr)
+
+		_, err := loadParentIDsForChildrenInTx(context.Background(), tx, depTables, ids)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("error must wrap the 1146 failure: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
 		}
 	})
 }
