@@ -103,7 +103,7 @@ func newCallCommand(top bool) *cobra.Command {
 // addOutputModeFlag gives a top-level alias of a bd bdp command bd bdp's
 // --output-mode.
 func addOutputModeFlag(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
+	cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
 }
 
 func runCallCommand(cmd *cobra.Command, args []string) error {
@@ -183,6 +183,7 @@ func dialCaller() (*caller, error) {
 	if err != nil {
 		return nil, HandleError("%v", err)
 	}
+	bdpAnswerScope = target.String()
 	return &caller{conn: conn, serverURL: target.String()}, nil
 }
 
@@ -348,6 +349,25 @@ func printCallAnswer(mode string, v json.RawMessage) error {
 			}
 		}
 		return bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintValue(w, shown) })
+	case "markdown":
+		// As text does: a success prints as its value, anything else as
+		// its problem or error.
+		var o struct {
+			Kind    string          `json:"kind"`
+			Value   json.RawMessage `json:"value"`
+			Error   json.RawMessage `json:"error"`
+			Problem json.RawMessage `json:"problem"`
+		}
+		if json.Unmarshal(v, &o) == nil {
+			switch {
+			case o.Kind == "success" && len(o.Value) > 0:
+				v = o.Value
+			case len(o.Problem) > 0:
+				v = o.Problem
+			case len(o.Error) > 0:
+				v = o.Error
+			}
+		}
 	}
 	return bdpPrint(os.Stdout, mode, v, false)
 }

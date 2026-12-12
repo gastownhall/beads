@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	bdhttp "github.com/steveyegge/beads/backend/http"
@@ -260,6 +261,16 @@ Examples:
 			if loadErr != nil && !errors.Is(loadErr, httpclient.ErrNotConnected) {
 				return HandleError("reading existing %s: %v", httpclient.TargetFileName, loadErr)
 			}
+			// A BDP service offers no project to pin, so the workspace is
+			// pinned to the service's URL instead (gastownhall/bdp#689,
+			// ruled A): pointing it at a different one is refused, loudly,
+			// unless --force says the move is meant.
+			if loadErr == nil && priorTarget.ExpectProjectID == "" && priorTarget.Protocol == string(wire.ProtocolBDP) &&
+				priorTarget.BaseURL != nil && !sameServiceURL(priorTarget.BaseURL, parsed) {
+				return HandleError(
+					"this workspace is already connected to the BDP service at %s; pass --force to connect it to %s instead",
+					priorTarget.BaseURL.Redacted(), redactedURL)
+			}
 			if loadErr == nil && priorTarget.ExpectProjectID != "" {
 				switch {
 				case effectiveExpectedProjectID == "":
@@ -408,6 +419,11 @@ Examples:
 		// needs intact.
 		if err := bdhttp.Attach(beadsDir, target); err != nil {
 			return HandleError("%v", err)
+		}
+		// A native BDP service runs bd's core commands through the router
+		// (bdp_routed.go), which needs to know what the service offers.
+		if target.V0NotOffered {
+			recordRoutedProfile(ctx, target)
 		}
 
 		if jsonOutput {
@@ -566,7 +582,7 @@ func (r connectProtocolReport) print() {
 		fmt.Printf("  bdp revision:   %s\n", r.bdpRevision)
 	}
 	if r.v0NotOffered {
-		fmt.Printf("  v0 operations:  not offered (bd's issue commands cannot run here; use `bd call <operation>`)\n")
+		fmt.Printf("  v0 operations:  not offered (bd show, list, create, update and delete are sent as BDP primitives; bd's other issue commands cannot run here)\n")
 	} else {
 		fmt.Printf("  v0 operations:  offered\n")
 	}
@@ -667,4 +683,13 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 		fmt.Printf("  ca_file:        %s\n", target.CAFile)
 	}
 	return nil
+}
+
+// sameServiceURL reports whether a and b name the same service: the same
+// scheme, host and port, and path, ignoring case where URLs do, a trailing
+// slash, and any user info. It is the pin a BDP-only workspace holds
+// (gastownhall/bdp#689).
+func sameServiceURL(a, b *url.URL) bool {
+	path := func(u *url.URL) string { return strings.TrimRight(u.EscapedPath(), "/") }
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host) && path(a) == path(b)
 }

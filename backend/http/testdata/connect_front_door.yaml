@@ -351,6 +351,20 @@ commands:
           exit: 3
           words: 'capability-not-supported'
           embedded_exit: 5
+  - command: bd bdp explain
+    cases:
+      - id: bdp-explain
+        class: refuses
+        note: 'bd bdp explain reads the capabilities and reflected operations of --scope or of the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, explain, update, bd-1, --title, x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp hosts only the as-built package, so explain says every command goes through it, and sends nothing but the two discovery reads; the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^  issue model\s+as-built only$'
+          embedded_exit: 5
   - command: bd bdp get
     cases:
       - id: bdp-get

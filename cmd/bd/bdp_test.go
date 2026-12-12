@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/bdproute"
 )
 
 // TestBDPSelectorBuildsTheSelectForm: --select and the --include, --omit and
@@ -143,12 +146,16 @@ func TestBDPProblemExitStatus(t *testing.T) {
 }
 
 // TestBDPListAgainstAService runs bd bdp list against a stand-in service:
-// only list (and, for a selector, the capabilities) goes on the wire, the
+// only enumerate (and, for a selector, the capabilities) goes on the wire, the
 // selector rides as `select` when the service advertises one and is applied
 // by bd when it does not, and --expand without the service's selector is
 // refused before list is sent.
 func TestBDPListAgainstAService(t *testing.T) {
 	const page = `{"items":[{"id":{"id":"a/b"},"type":"t","body":{"title":"x","status":"open"}}],"head":true}`
+	// morePage is a first answer with more: the channel holds every match,
+	// and the cursor is just after its one item (gastownhall/bdp#819).
+	const morePage = `{"items":[{"id":{"id":"a/b"},"type":"t","body":{"title":"x"}}],"channel":{"id":"sys/channels/c9"},"cursor":"p1"}`
+	const pulledPage = `{"items":[{"id":{"id":"a/c"},"type":"t","body":{"title":"y"}}]}`
 	serve := func(selector bool) (*httptest.Server, *[]string) {
 		var seen []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,9 +163,15 @@ func TestBDPListAgainstAService(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/sys/capabilities":
-				_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"core":{"get":{},"list":{"conditions":[],"selector":`+map[bool]string{true: "true", false: "false"}[selector]+`,"sort":false,"compactFilter":false}}}}`)
-			case "/-/list":
+				_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"core":{"get":{},"enumerate":{"conditions":[],"selector":`+map[bool]string{true: "true", false: "false"}[selector]+`,"sort":false,"compactFilter":false}}}}`)
+			case "/-/enumerate":
+				if r.URL.Query().Get("limit") == "1" {
+					_, _ = io.WriteString(w, morePage)
+					return
+				}
 				_, _ = io.WriteString(w, page)
+			case "/sys/channels/c9/-/pull":
+				_, _ = io.WriteString(w, pulledPage)
 			default:
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"code":"resource-not-found","status":404}`)
@@ -186,6 +199,10 @@ func TestBDPListAgainstAService(t *testing.T) {
 				bdpListExpand = append(bdpListExpand, args[i+1])
 			case "--where":
 				bdpListWhere = args[i+1]
+			case "--cursor":
+				bdpListCursor = args[i+1]
+			case "--limit":
+				bdpListLimit, _ = strconv.Atoi(args[i+1])
 			}
 		}
 		var runErr error
@@ -212,10 +229,10 @@ func TestBDPListAgainstAService(t *testing.T) {
 		}
 		var lists []string
 		for _, s := range *seen {
-			if strings.HasPrefix(s, "GET /-/list") {
+			if strings.HasPrefix(s, "GET /-/enumerate") {
 				lists = append(lists, s)
 			} else if s != "GET /" {
-				t.Errorf("sent %s, which is not list or discovery", s)
+				t.Errorf("sent %s, which is not enumerate or discovery", s)
 			}
 		}
 		if len(lists) != 1 || !strings.Contains(lists[0], "where="+url.QueryEscape(`[{"kind":"has","field":["title"]}]`)) {
@@ -254,9 +271,27 @@ func TestBDPListAgainstAService(t *testing.T) {
 			t.Errorf("exit %d, want %d", code, bdpExitLocal)
 		}
 		for _, s := range *seen {
-			if strings.HasPrefix(s, "GET /-/list") {
-				t.Errorf("list was sent: %s", s)
+			if strings.HasPrefix(s, "GET /-/enumerate") {
+				t.Errorf("enumerate was sent: %s", s)
 			}
+		}
+	})
+
+	t.Run("more remain: one cursor continues with a pull of the channel", func(t *testing.T) {
+		srv, seen := serve(true)
+		// The page is the service's, with bd's cursor, which holds the
+		// channel and the position, in place of the service's own.
+		cursor := bdproute.EncodeResume("sys/channels/c9", "p1")
+		out, code := run(t, srv.URL, "--limit", "1")
+		if want := strings.Replace(morePage, `"cursor":"p1"`, `"cursor":"`+cursor+`"`, 1); code != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("exit %d, out %s, want %s", code, out, want)
+		}
+		out, code = run(t, srv.URL, "--cursor", cursor)
+		if code != 0 || strings.TrimSpace(out) != pulledPage {
+			t.Errorf("exit %d, out %s, want %s", code, out, pulledPage)
+		}
+		if last := (*seen)[len(*seen)-1]; last != "GET /sys/channels/c9/-/pull?after=p1" {
+			t.Errorf("the next page sent %s, want the pull after the cursor", last)
 		}
 	})
 
@@ -265,4 +300,34 @@ func TestBDPListAgainstAService(t *testing.T) {
 			t.Errorf("exit %d, want %d", code, bdpExitLocal)
 		}
 	})
+}
+
+// The markdown mode prints an answer as markdown: a page as a table with a
+// line that says how many it holds, one resource as a document. A reference
+// into the scope the command dialed prints as its id alone.
+func TestBDPPrintMarkdown(t *testing.T) {
+	prev := bdpAnswerScope
+	bdpAnswerScope = "https://example.test"
+	t.Cleanup(func() { bdpAnswerScope = prev })
+
+	var buf bytes.Buffer
+	err := bdpPrint(&buf, "markdown", json.RawMessage(`{"items":[
+		{"id":{"id":"bd-1","rev":"r1"},"type":"issue/task","body":{"title":"Write rows","status":"open"}},
+		{"id":{"id":"notes/hi"},"type":"note","body":{"name":"Hello"}}],"cursor":"c1"}`), true)
+	const page = "| id         | type       | title      | status |\n" +
+		"| ---------- | ---------- | ---------- | ------ |\n" +
+		"| `bd-1`     | issue/task | Write rows | open   |\n" +
+		"| `notes/hi` | note       | Hello      |        |\n\n" +
+		"2 shown. More remain: `--cursor c1`\n"
+	if err != nil || buf.String() != page {
+		t.Errorf("a page (err = %v):\n%s\nwant:\n%s", err, buf.String(), page)
+	}
+
+	buf.Reset()
+	err = bdpPrint(&buf, "markdown", json.RawMessage(`{"id":{"scope":"https://example.test/","id":"a"},"type":"note",
+		"body":{"name":"A","next":{"scope":"https://example.test/","id":"b"},"tags":[{"k":"x","n":1},{"k":"y"}]}}`), false)
+	const one = "# A\n\n`a` · note\n\n- **next:** `b`\n\n## tags\n\n| k   | n   |\n| --- | --- |\n| x   | 1   |\n| y   |     |\n"
+	if err != nil || buf.String() != one {
+		t.Errorf("one resource (err = %v):\n%s\nwant:\n%s", err, buf.String(), one)
+	}
 }

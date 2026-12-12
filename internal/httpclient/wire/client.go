@@ -486,6 +486,13 @@ func (c *Client) resolve(path string, query url.Values) (*url.URL, error) {
 	u := c.base.JoinPath(path)
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
+		// Encode writes a space as "+", which only a form decoder reads
+		// back as a space. A BDP service may read a query by the URI rules,
+		// where "+" is a plus. "%20" is a space under both, and a literal
+		// plus is already "%2B".
+		if c.protocol == ProtocolBDP {
+			u.RawQuery = strings.ReplaceAll(u.RawQuery, "+", "%20")
+		}
 	}
 	return u, nil
 }

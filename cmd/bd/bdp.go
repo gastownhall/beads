@@ -14,10 +14,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/bdpmd"
+	"github.com/steveyegge/beads/internal/bdproute"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/uimd"
 )
 
 // bd bdp: the BDP primitives, one command each, as the bdp CLI specifies
@@ -44,8 +47,13 @@ const (
 	bdpExitLocal        = 5
 )
 
-// bdpOutputModes are the --output-mode values bdp-cli.md §2 defines.
-var bdpOutputModes = []string{"json", "raw", "text"}
+// bdpOutputModes are the --output-mode values bdp-cli.md §2 defines, and
+// markdown, which it does not: an experiment (internal/bdpmd).
+var bdpOutputModes = []string{"json", "raw", "text", "markdown"}
+
+// bdpAnswerScope is the URL of the scope the command dialed. The markdown
+// mode prints a reference into it as its id alone.
+var bdpAnswerScope string
 
 var bdpCmd = &cobra.Command{
 	Use:     "bdp",
@@ -65,6 +73,9 @@ are the top-level aliases of.
 
 Output (--output-mode): text (the default: a table for a list, a property
 view for one resource), json (pretty) or raw (compact JSON). --json is raw.
+markdown is an experiment: the answer as markdown, nested values and mixed
+lists included, derived from the answer alone. A terminal shows it rendered;
+a pipe, a file and an agent (BD_AGENT_MODE=1) get the markdown itself.
 Change the default with the bdp.output-mode setting: for every workspace,
 'output-mode: json' under 'bdp:' in ~/.config/bd/config.yaml; for one
 workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
@@ -92,10 +103,13 @@ var (
 var bdpListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "list: the scope's current resources, one page at a time",
-	Long: `list: the scope's current resources (BDP list, GET /-/list), one page at a
-time. The answer is a page, {items, cursor, head}: items are the resources,
-and cursor, when present, resumes after this page (--cursor). Without
---limit the service bounds the page by its own maxLimit.
+	Long: `list: the scope's current resources (BDP enumerate, GET /-/enumerate), one
+page at a time. The answer is a page, {items, cursor, channel}: items are
+the resources and, when more remain, channel holds them all and cursor is
+where this page stops. bd prints a cursor that holds both, and --cursor
+with it is one pull of the channel for the next page. Without --limit the
+service picks the page size. A service from before enumerate is sent BDP
+list, GET /-/list, instead, and its own cursor resumes the list.
 
 --where is a Filter, the flat conjunction of conditions list takes, as JSON.
 --include, --omit and --expand project each item (a selector). When the
@@ -129,7 +143,6 @@ Examples:
 			return bdpLocalError("--limit: want a count of 0 or more")
 		}
 		params.Limit = bdpListLimit
-		params.After = bdpListCursor
 		sel, err := bdpSelector(bdpListSelect, bdpListInclude, bdpListOmit, bdpListExpand)
 		if err != nil {
 			return bdpLocalError("%v", err)
@@ -157,14 +170,25 @@ Examples:
 			}
 		}
 
-		res, err := conn.List(ctx, params)
+		res, pulled, err := bdpFirstOrPull(ctx, conn, bdpListCursor, bdpListLimit, func(after string) (*wire.ListResult, error) {
+			params.After = after
+			if after != "" {
+				params.OldList = true
+			} else if rec, ok := loadRoutedProfile(serverURL); ok {
+				params.OldList = !rec.profile().Enumerates()
+			}
+			return conn.List(ctx, params)
+		})
 		if err != nil {
 			return bdpLocalError("%v", err)
 		}
 		if res.Page == nil {
-			return bdpReportProblem(os.Stdout, mode, "list", serverURL, res.Status, res.Problem)
+			return bdpReportProblem(os.Stdout, mode, bdpPagePrimitive(pulled, params.OldList, "enumerate"), serverURL, res.Status, res.Problem)
 		}
-		page := res.Page
+		page, err := bdpResumable(res.Page, pulled)
+		if err != nil {
+			return bdpLocalError("%v", err)
+		}
 		if local != nil {
 			if page, err = local.projectPage(page); err != nil {
 				return bdpLocalError("projecting the answer: %v", err)
@@ -179,7 +203,7 @@ Examples:
 
 func init() {
 	bdpCmd.PersistentFlags().StringVar(&bdpScopeFlag, "scope", "", "the BDP scope, by URL (default: the BDP service this workspace is connected to)")
-	bdpCmd.PersistentFlags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
+	bdpCmd.PersistentFlags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
 
 	bdpListCmd.Flags().StringVar(&bdpListWhere, "where", "", "a Filter as JSON: a list of conditions, all of which must hold")
 	bdpListCmd.Flags().IntVarP(&bdpListLimit, "limit", "n", 0, "cap the page at this many resources")
@@ -228,7 +252,7 @@ func bdpOutputMode(cmd *cobra.Command) (string, error) {
 // bdpLocalError reports a refusal that never reached the scope and exits
 // bdpExitLocal (bdp-cli.md §10: it has no Problem to print).
 func bdpLocalError(format string, args ...any) error {
-	fmt.Fprintf(os.Stderr, "Error: "+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "Error: "+format+"\n", args...) //nolint:gosec // G705: a terminal, not a browser context
 	return &exitError{Code: bdpExitLocal}
 }
 
@@ -283,7 +307,36 @@ func dialBDPScope(scope string) (*httpclient.Conn, string, error) {
 	if err != nil {
 		return nil, "", bdpLocalError("%v", err)
 	}
+	bdpAnswerScope = target.String()
 	return conn, target.String(), nil
+}
+
+// bdpFirstOrPull sends a windowed read's one request. With no cursor, or a
+// service's own cursor from before gastownhall/bdp#819, it is first(after).
+// With a cursor bd printed (bdproute.EncodeResume) it is the pull of the
+// channel that cursor holds, and pulled names that channel.
+func bdpFirstOrPull(ctx context.Context, conn *httpclient.Conn, cursor string, limit int, first func(after string) (*wire.ListResult, error)) (res *wire.ListResult, pulled string, err error) {
+	if !bdproute.IsResume(cursor) {
+		res, err = first(cursor)
+		return res, "", err
+	}
+	channel, after, err := bdproute.DecodeResume(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	res, err = conn.PullPage(ctx, channel, after, limit)
+	return res, channel, err
+}
+
+// bdpPagePrimitive names the primitive a windowed read sent, for a refusal.
+func bdpPagePrimitive(pulled string, old bool, current string) string {
+	switch {
+	case pulled != "":
+		return "pull"
+	case old && current == "enumerate":
+		return "list"
+	}
+	return current
 }
 
 // bdpSelectorAdvertised reports whether the service advertises a selector on
@@ -324,15 +377,22 @@ func bdpReportProblem(w io.Writer, mode, primitive, serverURL string, status int
 	case status >= 400 && status < 500:
 		code = bdpExitClientError
 	}
-	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s (%d%s)\n", serverURL, primitive, status, problemSummary(problem))
+	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s (%d%s)\n", serverURL, primitive, status, problemSummary(problem)) //nolint:gosec // G705: a terminal, not a browser context
 	return &exitError{Code: code}
 }
 
-// bdpPrint writes v in the output mode: indented JSON, compact JSON, or for
-// text a table when v is a page and a property view when it is one object.
+// bdpPrint writes v in the output mode: indented JSON, compact JSON, markdown,
+// or for text a table when v is a page and a property view when it is one
+// object.
 func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
 	var buf bytes.Buffer
 	switch {
+	case mode == "markdown":
+		md, err := bdpmd.Render(v, bdpmd.Options{Scope: bdpAnswerScope, Page: isPage})
+		if err != nil {
+			return err
+		}
+		return bdpWriteMarkdown(w, md)
 	case mode == "text" && isPage:
 		return bdpSanitized(w, func(w io.Writer) error { return bdpPrintPageTable(w, v) })
 	case mode == "text" && bytes.HasPrefix(bytes.TrimSpace(v), []byte("{")):
@@ -348,6 +408,18 @@ func bdpPrint(w io.Writer, mode string, v json.RawMessage, isPage bool) error {
 	}
 	buf.WriteByte('\n')
 	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+// bdpWriteMarkdown writes md. The markdown itself is the output: a pipe, a
+// file and an agent get it as it is. On a terminal a person gets it
+// rendered, by the renderer native bd show uses for a description.
+func bdpWriteMarkdown(w io.Writer, md []byte) error {
+	if w == io.Writer(os.Stdout) && ui.IsTerminal() && !ui.IsAgentMode() {
+		_, err := io.WriteString(w, uimd.RenderMarkdown(string(md))) //nolint:gosec // G705: a terminal, not a browser context
+		return err
+	}
+	_, err := w.Write(md)
 	return err
 }
 

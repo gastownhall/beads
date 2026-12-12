@@ -93,6 +93,12 @@ Examples:
 		localTime, _ := cmd.Flags().GetBool("local-time")
 		issueID := args[0]
 
+		// On a native BDP service the comments are one list
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpComments(rootCtx, issueID, localTime); handled {
+			return err
+		}
+
 		if err := ensureStoreActive(); err != nil {
 			return HandleErrorRespectJSON("getting comments: %v", err)
 		}
@@ -119,34 +125,39 @@ Examples:
 			return HandleErrorRespectJSON("getting comments: %v", err)
 		}
 
-		if comments == nil {
-			comments = make([]*types.Comment, 0)
-		}
-
-		if jsonOutput {
-			return outputJSON(comments)
-		}
-
-		if len(comments) == 0 {
-			fmt.Printf("No comments on %s\n", issueID)
-			return nil
-		}
-
-		fmt.Printf("\nComments on %s:\n\n", issueID)
-		for _, comment := range comments {
-			ts := comment.CreatedAt
-			if localTime {
-				ts = ts.Local()
-			}
-			fmt.Printf("[%s] at %s\n", comment.Author, ts.Format("2006-01-02 15:04"))
-			rendered := uimd.RenderMarkdown(comment.Text)
-			for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
-				fmt.Printf("  %s\n", line)
-			}
-			fmt.Println()
-		}
-		return nil
+		return printCommentsList(issueID, comments, localTime)
 	},
+}
+
+// printCommentsList prints the comments on issueID, as JSON under --json.
+func printCommentsList(issueID string, comments []*types.Comment, localTime bool) error {
+	if comments == nil {
+		comments = make([]*types.Comment, 0)
+	}
+
+	if jsonOutput {
+		return outputJSON(comments)
+	}
+
+	if len(comments) == 0 {
+		fmt.Printf("No comments on %s\n", issueID)
+		return nil
+	}
+
+	fmt.Printf("\nComments on %s:\n\n", issueID)
+	for _, comment := range comments {
+		ts := comment.CreatedAt
+		if localTime {
+			ts = ts.Local()
+		}
+		fmt.Printf("[%s] at %s\n", comment.Author, ts.Format("2006-01-02 15:04"))
+		rendered := uimd.RenderMarkdown(comment.Text)
+		for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
+			fmt.Printf("  %s\n", line)
+		}
+		fmt.Println()
+	}
+	return nil
 }
 
 var commentsMisplacedListCmd = &cobra.Command{
@@ -215,6 +226,19 @@ Examples:
 		}
 
 		author, _ := cmd.Flags().GetString("author")
+
+		// On a native BDP service the comment is one create
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpCommentAdd(rootCtx, "comments add", issueID, author, commentText, func(comment *types.Comment) error {
+			if jsonOutput {
+				return outputJSON(comment)
+			}
+			fmt.Printf("Comment added to %s\n", issueID)
+			return nil
+		}); handled {
+			return err
+		}
+
 		if author == "" {
 			author = getActorWithGit()
 		}

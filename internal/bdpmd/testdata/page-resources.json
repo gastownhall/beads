@@ -1,0 +1,9 @@
+{
+  "items": [
+    {"id": {"id": "bd-1", "rev": "r1"}, "type": "issue/task", "body": {"title": "Write rows", "status": "open", "priority": 2, "description": "long\ntext"}},
+    {"id": {"id": "bd-2", "rev": "r4"}, "type": "issue/bug", "body": {"title": "Schema is wrong", "status": "open", "priority": 0}},
+    {"id": {"id": "notes/hi", "rev": "r2"}, "type": "note", "body": {"name": "Hello"}}
+  ],
+  "cursor": "abc123",
+  "head": "r9"
+}

@@ -486,6 +486,12 @@ Examples:
 			}
 		}
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpRemember(rootCtx, insight); handled {
+			return err
+		}
+
 		memories, err := openMemories("remember requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -659,6 +665,12 @@ Examples:
 			search = args[0]
 		}
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpMemories(rootCtx, search); handled {
+			return err
+		}
+
 		memories, err := openMemories("memories requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -704,6 +716,12 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpForget(rootCtx, args[0]); handled {
+			return err
+		}
 
 		memories, err := openMemories("forget requires direct database access")
 		if err != nil {
@@ -751,6 +769,12 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpRecall(rootCtx, args[0]); handled {
+			return err
+		}
 
 		memories, err := openMemories("recall requires direct database access")
 		if err != nil {

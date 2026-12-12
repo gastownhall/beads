@@ -503,8 +503,8 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
-		t.Errorf("request = %s %s?%s format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("format"), got.Header.Get("Accept"))
+	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("transport") != "sse" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
+		t.Errorf("request = %s %s?%s transport=%q format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("transport"), got.Header.Get("format"), got.Header.Get("Accept"))
 	}
 	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {
 		t.Errorf("event = %d %q %s, want 8 and the v0 record", ev.Seq, ev.Name, ev.Data)
@@ -551,6 +551,65 @@ func TestBDPPrimitivesCarryNoBdHeaders(t *testing.T) {
 				t.Errorf("%s %s: sent bd header %s: %s", got.method, got.path, h, v)
 			}
 		}
+	}
+}
+
+// TestBDPCoreCapabilitiesReadsShowAsGet: Core renamed get to show
+// (gastownhall/bdp#806). A service that advertises only core.show offers
+// get, with show's members; when it advertises both, show's members win.
+func TestBDPCoreCapabilitiesReadsShowAsGet(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantGet string
+	}{
+		{"show only", `{"show":{"selector":true},"list":{}}`, `{"selector":true}`},
+		{"get only", `{"get":{"selector":false}}`, `{"selector":false}`},
+		{"both", `{"get":{"selector":false},"show":{"selector":true}}`, `{"selector":true}`},
+		{"neither", `{"list":{}}`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["get"]); got != tc.wantGet {
+				t.Errorf("core[get] = %q, want %q", got, tc.wantGet)
+			}
+		})
+	}
+}
+
+// TestBDPCoreCapabilitiesReadsEnumerateAsList: Core replaced list with
+// enumerate (gastownhall/bdp#819). bd asks for list either way, so a
+// service that advertises core.enumerate offers list, with enumerate's
+// members, and keeps core.enumerate, which is how bd knows which to send.
+func TestBDPCoreCapabilitiesReadsEnumerateAsList(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantList, wantEnumerate string
+	}{
+		{"enumerate only", `{"enumerate":{"sort":true,"maxLimit":200}}`, `{"sort":true,"maxLimit":200}`, `{"sort":true,"maxLimit":200}`},
+		{"list only", `{"list":{"sort":false}}`, `{"sort":false}`, ``},
+		{"both", `{"list":{"sort":false},"enumerate":{"sort":true}}`, `{"sort":true}`, `{"sort":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["list"]); got != tc.wantList {
+				t.Errorf("core[list] = %q, want %q", got, tc.wantList)
+			}
+			if got := string(core["enumerate"]); got != tc.wantEnumerate {
+				t.Errorf("core[enumerate] = %q, want %q", got, tc.wantEnumerate)
+			}
+		})
 	}
 }
 

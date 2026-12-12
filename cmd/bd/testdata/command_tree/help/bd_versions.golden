@@ -40,7 +40,8 @@ Usage:
   bd versions <id> [flags]
 
 Flags:
-  -h, --help   help for versions
+  -h, --help                 help for versions
+      --output-mode string   How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text
 
 Global Flags:
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)

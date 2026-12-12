@@ -146,6 +146,9 @@ to continue with a known gap, or rebuild from a full export.`,
 		if exitOnStdinEOF && !follow {
 			return HandleErrorRespectJSON("--exit-on-stdin-eof requires --follow")
 		}
+		if handled, err := bdpEvents(rootCtx, "events tail", since, limit, follow); handled {
+			return err
+		}
 		if exitOnStdinEOF {
 			ctx, cancel := contextWithReaderEOF(rootCtx, os.Stdin)
 			defer cancel()
@@ -166,6 +169,9 @@ present a pruned journal's surviving suffix as a complete history.`,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		limit, _ := cmd.Flags().GetInt("limit")
+		if handled, err := bdpEvents(rootCtx, "events export", 0, limit, false); handled {
+			return err
+		}
 		return runEventsTail(rootCtx, 0, limit, false)
 	},
 }

@@ -137,6 +137,11 @@ To read notes on an issue, use: bd show <id>`,
 			return HandleErrorRespectJSON("%v", err)
 		}
 
+		// On a native BDP service appending has no one-request form yet.
+		if handled, err := bdpNoteRefused(id); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runNoteProxiedServer(rootCtx, id, noteText)
 		}

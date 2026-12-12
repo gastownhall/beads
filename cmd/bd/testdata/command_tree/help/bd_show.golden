@@ -19,6 +19,10 @@ Flags:
       --include-dependents   Stream full dependent issues in JSON output (--json only; may be slow on hub beads)
       --local-time           Show timestamps in local time instead of UTC (date-only fields are always local)
       --long                 Show all available fields (extended metadata, agent identity, gate fields, etc.)
+      --no-inbound           Leave out the relationships that end at this issue, such as what it blocks (BDP services only, for now)
+      --no-outbound          Leave out the relationships that start at this issue, such as what it depends on (BDP services only, for now)
+      --no-relationships     Leave the issue's relationships out (BDP services only, for now: there bd show prints every relationship, inbound and outbound, by default)
+      --output-mode string   How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text
       --refs                 Show issues that reference this issue (reverse lookup)
       --short                Show compact one-line output per issue
       --thread               Show full conversation thread (for messages)

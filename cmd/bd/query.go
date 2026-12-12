@@ -89,6 +89,18 @@ Examples:
 			}
 		}()
 
+		// On a native BDP service the command is one call of the standard
+		// library's query (bdp_routed_query.go). --parse-only sends
+		// nothing, so it runs here as it always has.
+		if parseOnly, _ := cmd.Flags().GetBool("parse-only"); !parseOnly {
+			if handled, err := runRouted(cmd, "query", args); handled {
+				return err
+			}
+		}
+		if err := routedOnlyFlags(cmd, "cursor", "output-mode"); err != nil {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runQueryProxiedServer(cmd, rootCtx, args)
 		}

@@ -39,8 +39,8 @@ func TestBDPPullReadsTheChannelRaw(t *testing.T) {
 	if got.method != http.MethodGet || got.rawPath != "/streams/team-a/-/pull" || got.rawQuery != "after=6" {
 		t.Errorf("sent %s %s?%s", got.method, got.rawPath, got.rawQuery)
 	}
-	if got.header.Get("format") != "sse" || got.header.Get("Accept") != "text/event-stream" {
-		t.Errorf("headers format=%q accept=%q", got.header.Get("format"), got.header.Get("Accept"))
+	if got.header.Get("transport") != "sse" || got.header.Get("format") != "sse" || got.header.Get("Accept") != "text/event-stream" {
+		t.Errorf("headers transport=%q format=%q accept=%q", got.header.Get("transport"), got.header.Get("format"), got.header.Get("Accept"))
 	}
 }
 

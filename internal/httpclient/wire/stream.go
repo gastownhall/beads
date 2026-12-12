@@ -214,6 +214,11 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	req.Header.Set("Accept", "text/event-stream")
 	bdp := c.protocol == ProtocolBDP
 	if bdp {
+		// Core is renaming the read parameter format to transport
+		// (gastownhall/bdp#826), a hard cut with no alias. During the
+		// switch bd sends both: a service reads the name it knows, and an
+		// unknown header is ignored. format goes once services have moved.
+		req.Header.Set("transport", "sse")
 		req.Header.Set("format", "sse")
 	}
 	// A raw stream is BDP's own pull on a channel; the unwrapped one carries

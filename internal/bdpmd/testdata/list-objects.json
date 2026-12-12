@@ -1,0 +1,4 @@
+[
+  {"packageAuthority": {"scope": "uri", "id": "https://example.test/issue.lumen"}, "memberName": "close", "kind": "op"},
+  {"packageAuthority": {"id": "packages/issue"}, "memberName": "Issue", "kind": "type", "abstract": false}
+]

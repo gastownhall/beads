@@ -158,6 +158,14 @@ normal 'bd' subcommands for interactive/read operations.`,
 			return nil
 		}
 
+		// On a native BDP service the lines are one atomic batch
+		// (bdp_generic_writes.go).
+		if handled, err := bdpBatch(rootCtx, ops, cmd.Flags().Changed("message")); handled {
+			// The BDP form has printed what went wrong itself.
+			cmd.SilenceErrors = true
+			return err
+		}
+
 		if strings.TrimSpace(commitMsg) == "" {
 			commitMsg = fmt.Sprintf("bd: batch %d ops by %s", len(ops), getActor())
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -432,16 +433,80 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 }
 
-// asbuiltArgValue is the call-argument value for s, given on the command
-// line for a parameter of reflected type t. The CLI hands every value over as
-// the string typed; only here, where the parameter's type is known, is a
-// ref<T> (`ID` or `ID@REV`) read into the ResourceId object it is on the wire
-// (wire.ParseRef). Every other value goes on as the string it is.
+// asbuiltArgValue is the call argument for a value typed on the command
+// line, for a parameter of reflected type t. The CLI hands every value over
+// as the string typed; here, where the parameter's type is known, it becomes
+// the JSON value that type takes (gastownhall/bdp#684): a ref<T> (`ID` or
+// `ID@REV`) the ResourceId object (wire.ParseRef), an integer, number or
+// bool scalar a JSON number or boolean. A value that is not of its type is
+// refused before anything is sent. Any other type keeps the string.
 func asbuiltArgValue(t json.RawMessage, s string) (any, error) {
 	if wire.IsRefType(t) {
 		return wire.ParseRef(s)
 	}
+	switch asbuiltScalarOf(t) {
+	case "integer":
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an integer", s)
+		}
+		return n, nil
+	case "number":
+		v := strings.TrimSpace(s)
+		if _, err := strconv.ParseFloat(v, 64); err != nil || !json.Valid([]byte(v)) {
+			return nil, fmt.Errorf("%q is not a number", s)
+		}
+		return json.Number(v), nil
+	case "bool":
+		b, err := strconv.ParseBool(strings.TrimSpace(s))
+		if err != nil {
+			return nil, fmt.Errorf("%q is not true or false", s)
+		}
+		return b, nil
+	}
 	return s, nil
+}
+
+// asbuiltScalarOf is the JSON scalar a reflected type takes: "integer",
+// "number" or "bool", or "" for any other type. It reads Core's Scalar
+// (`{"kind":"scalar","of":...}`) and a json-type whose inline schema is a
+// bare scalar type (`{"type":"integer"}`), the form older services reflect.
+func asbuiltScalarOf(t json.RawMessage) string {
+	var ty struct {
+		Kind       string `json:"kind"`
+		Of         string `json:"of"`
+		JSONSchema struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"jsonSchema"`
+	}
+	if json.Unmarshal(t, &ty) != nil {
+		return ""
+	}
+	switch ty.Kind {
+	case "scalar":
+		switch ty.Of {
+		case "integer", "number", "bool":
+			return ty.Of
+		}
+	case "json-type":
+		if ty.JSONSchema.Kind != "inline" {
+			return ""
+		}
+		var schema struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(ty.JSONSchema.Text), &schema) != nil {
+			return ""
+		}
+		switch schema.Type {
+		case "integer", "number":
+			return schema.Type
+		case "boolean":
+			return "bool"
+		}
+	}
+	return ""
 }
 
 // asbuiltArrayValue is asbuiltArgValue for each element of an array
@@ -450,18 +515,18 @@ func asbuiltArrayValue(t json.RawMessage, values []string) (any, error) {
 	var arr struct {
 		Element json.RawMessage `json:"element"`
 	}
-	if json.Unmarshal(t, &arr) != nil || !wire.IsRefType(arr.Element) {
+	if json.Unmarshal(t, &arr) != nil || (!wire.IsRefType(arr.Element) && asbuiltScalarOf(arr.Element) == "") {
 		return values, nil
 	}
-	refs := make([]wire.Ref, 0, len(values))
+	out := make([]any, 0, len(values))
 	for _, v := range values {
-		r, err := wire.ParseRef(v)
+		e, err := asbuiltArgValue(arr.Element, v)
 		if err != nil {
 			return nil, err
 		}
-		refs = append(refs, r)
+		out = append(out, e)
 	}
-	return refs, nil
+	return out, nil
 }
 
 // asbuiltLeafHelp is an operation's --help body: its path, effect markers
@@ -541,6 +606,8 @@ func asbuiltTypeString(t json.RawMessage) string {
 		return "one of " + strings.Join(opts, " | ")
 	case ty.Kind == "ref":
 		return "ref (ID or ID@REV)"
+	case ty.Kind == "scalar" && asbuiltScalarOf(t) != "":
+		return asbuiltScalarOf(t)
 	case ty.Kind == "json-type":
 		return asbuiltJSONTypeString(t)
 	// The pre-RC4 arm (rc3.1 and older servers), which RC4's json-type replaced.

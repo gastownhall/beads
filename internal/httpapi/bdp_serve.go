@@ -143,6 +143,11 @@ func (s *Server) bdpMounts() []mount {
 		// capability-not-supported, not a bare 404 (core.lumen#Capabilities),
 		// so a client can tell "no such primitive here" from "no such
 		// resource".
+		// enumerate is Core's listing at the scope root since gastownhall/bdp#819
+		// (GET, and POST when the selection spills into a body); /-/list is
+		// what it replaced, kept so an older client is refused the same way.
+		{pattern: "GET " + BDPMountPath + "/-/enumerate", handler: s.bdpRoute("bdpEnumerate", s.bdpNotOffered("enumerate")), bdpOp: "bdpEnumerate"},
+		{pattern: "POST " + BDPMountPath + "/-/enumerate", handler: s.bdpRoute("bdpEnumerate", s.bdpNotOffered("enumerate")), bdpOp: "bdpEnumerate"},
 		{pattern: "GET " + BDPMountPath + "/-/list", handler: s.bdpRoute("bdpList", s.bdpNotOffered("list")), bdpOp: "bdpList"},
 		{pattern: "POST " + BDPMountPath + "/-/create", handler: s.bdpRoute("bdpCreate", s.bdpNotOffered("create")), bdpOp: "bdpCreate"},
 		{pattern: "GET " + BDPMountPath + "/-/export", handler: s.bdpRoute("bdpExport", s.bdpNotOffered("export")), bdpOp: "bdpExport"},

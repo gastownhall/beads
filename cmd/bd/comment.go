@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
 )
@@ -139,6 +140,18 @@ To list comments on an issue, use the plural form: bd comments <id>`,
 			cmdTextSources(cmd, textArgs))
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
+		}
+
+		// On a native BDP service the comment is one create
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpCommentAdd(rootCtx, "comment", id, "", commentText, func(comment *types.Comment) error {
+			if jsonOutput {
+				return outputJSON(comment)
+			}
+			fmt.Printf("%s Comment added to %s\n", ui.RenderPass("✓"), formatFeedbackID(id, ""))
+			return nil
+		}); handled {
+			return err
 		}
 
 		author := getActorWithGit()

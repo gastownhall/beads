@@ -190,6 +190,8 @@ release_cross_build(
         "//internal/ado:ado",
         "//internal/atomicfile:atomicfile",
         "//internal/audit:audit",
+        "//internal/bdpmd:bdpmd",
+        "//internal/bdproute:bdproute",
         "//internal/beads:beads",
         "//internal/ceiling:ceiling",
         "//internal/compact:compact",

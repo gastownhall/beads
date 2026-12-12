@@ -86,6 +86,9 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		return fail("search query is required")
 	}
 
+	if handled, err := bdpSearch(rootCtx, cmd, query); handled {
+		return err
+	}
 	req, err := searchListRequest(cmd, query)
 	if err != nil {
 		return fail("%v", err)
