@@ -7,17 +7,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
-// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give
-// TODAY on the direct route when one id's write fails and the other ids still
-// run. Native fix C1 (bdp-cli-conflict-20261107-fixes-c-exit-flags) makes it
-// 1; until that ruling it is a pin, and the PR that lands C1 changes this
-// line. The proxied route's twin is proxied_lookup_failure_test.go's exitsZero.
-const deferPerIDFailureExitCode = 0
+// deferPerIDFailureExitCode is the exit code bd defer and bd undefer give on
+// the direct route when one id's write fails and the other ids still run: a
+// failed write is a failure, so the command exits 1 once the other ids have
+// run (gastownhall/bdp#870, where a defer over bd connect that wrote nothing
+// exited 0). An undefer of an issue that is not deferred is a no-op, not a
+// failed write; protocol/exit_codes_test.go pins that case. The proxied
+// route's twin is proxied_lookup_failure_test.go's exitsZero.
+const deferPerIDFailureExitCode = 1
 
 // deferPerIDFailureStore fails the write for one id, which no real store does
 // on demand. The embedded nil DoltStorage makes any other call panic, so a
@@ -26,6 +29,7 @@ type deferPerIDFailureStore struct {
 	storage.DoltStorage
 	issues  map[string]*types.Issue
 	failID  string
+	failErr error // what the failing write returns; a plain error when nil
 	written []string
 }
 
@@ -45,6 +49,9 @@ func (s *deferPerIDFailureStore) GetIssue(_ context.Context, id string) (*types.
 
 func (s *deferPerIDFailureStore) UpdateIssue(_ context.Context, id string, _ map[string]interface{}, _ string) error {
 	if id == s.failID {
+		if s.failErr != nil {
+			return s.failErr
+		}
 		return errors.New("the write failed")
 	}
 	s.written = append(s.written, id)
@@ -122,6 +129,61 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 			}
 			if !slices.Equal(stub.written, []string{"t-good"}) {
 				t.Errorf("wrote %v, want the other id to have run", stub.written)
+			}
+		})
+	}
+}
+
+// TestDeferAndUndeferRefusedByHTTPBackendExitNonZero is gastownhall/bdp#870's
+// case: on a workspace connected with bd connect, the http backend refuses the
+// write, so nothing is written, and the command must not exit 0.
+func TestDeferAndUndeferRefusedByHTTPBackendExitNonZero(t *testing.T) {
+	refused := &httpclient.ErrHTTPUnsupported{
+		Unsup:     &storage.ErrUnsupported{Op: "UpdateIssue", Backend: httpclient.Backend},
+		ServerURL: "http://127.0.0.1:1",
+	}
+	for _, tc := range []struct {
+		name   string
+		run    func() error
+		status types.Status
+		says   string
+	}{
+		{
+			name:   "defer",
+			run:    func() error { return deferCmd.RunE(deferCmd, []string{"t-only"}) },
+			status: types.StatusOpen,
+			says:   "Error deferring t-only: " + refused.Error(),
+		},
+		{
+			name:   "undefer",
+			run:    func() error { return undeferCmd.RunE(undeferCmd, []string{"t-only"}) },
+			status: types.StatusDeferred,
+			says:   "Error undeferring t-only: " + refused.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &deferPerIDFailureStore{failID: "t-only", failErr: refused, issues: map[string]*types.Issue{
+				"t-only": {ID: "t-only", Status: tc.status},
+			}}
+			oldStore, oldDidWrite := store, commandDidWrite.Load()
+			store = stub
+			t.Cleanup(func() {
+				store = oldStore
+				commandDidWrite.Store(oldDidWrite)
+			})
+
+			var err error
+			stderr := captureStderrDuring(t, func() { err = tc.run() })
+
+			code, ok := exitCodeFromError(err)
+			if err == nil || !ok || code != 1 {
+				t.Errorf("bd %s refused by the http backend: err %v, want exit 1", tc.name, err)
+			}
+			if !strings.Contains(stderr, tc.says) {
+				t.Errorf("stderr = %q, want %q", stderr, tc.says)
+			}
+			if len(stub.written) != 0 {
+				t.Errorf("wrote %v, want nothing", stub.written)
 			}
 		})
 	}

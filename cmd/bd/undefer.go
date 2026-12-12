@@ -54,6 +54,10 @@ Examples:
 		}
 
 		undeferredIssues := []*types.Issue{}
+		// A lookup or write that fails is reported and the other ids still
+		// run, but the command then exits 1 (gastownhall/bdp#870). An id that
+		// is not deferred stays a no-op: there was nothing to undo.
+		hasError := false
 
 		if store == nil {
 			return HandleErrorWithHint("database not initialized", diagHint())
@@ -63,6 +67,7 @@ Examples:
 			issue, err := store.GetIssue(ctx, fullID)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error getting %s: %v\n", fullID, err)
+				hasError = true
 				continue
 			}
 
@@ -88,6 +93,7 @@ Examples:
 
 			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error undeferring %s: %v\n", fullID, err)
+				hasError = true
 				continue
 			}
 
@@ -108,9 +114,14 @@ Examples:
 		}
 
 		if jsonOutput && len(undeferredIssues) > 0 {
-			return outputJSON(undeferredIssues)
+			if err := outputJSON(undeferredIssues); err != nil {
+				return err
+			}
 		}
 
+		if hasError {
+			return SilentExit()
+		}
 		return nil
 	},
 }
