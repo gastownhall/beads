@@ -71,6 +71,36 @@ var trackedRuntimeDirPrefixes = []string{
 var sensitiveFileNames = []string{
 	".beads-credential-key",
 	"credential-key",
+	// The bd-managed Dolt server's root password, in that server's root
+	// directory (.beads/dolt/ by default, or a proxied-server root elsewhere
+	// under .beads/).
+	"root_password",
+}
+
+// sensitiveFilePrefixes start the names of files that are as sensitive as
+// sensitiveFileNames: the temp files the managed Dolt server's root password
+// is written through, one of which a crash can leave behind as a second
+// name for the password, and a root_password bd did not create in its root,
+// which it moves aside under a new name.
+var sensitiveFilePrefixes = []string{
+	".root_password.",
+	"root_password.unbound-",
+}
+
+// isSensitiveFileName reports whether base, a file's name, is one of
+// sensitiveFileNames or starts with one of sensitiveFilePrefixes.
+func isSensitiveFileName(base string) bool {
+	for _, sensitive := range sensitiveFileNames {
+		if base == sensitive {
+			return true
+		}
+	}
+	for _, prefix := range sensitiveFilePrefixes {
+		if strings.HasPrefix(base, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // corruptBackupPattern matches corrupt backup directories created by
@@ -128,11 +158,8 @@ func CheckTrackedRuntimeFiles(repoPath string) DoctorCheck {
 			flagged = append(flagged, line)
 
 			// Check for sensitive files
-			base := filepath.Base(rel)
-			for _, sensitive := range sensitiveFileNames {
-				if base == sensitive {
-					hasSensitive = true
-				}
+			if isSensitiveFileName(filepath.Base(rel)) {
+				hasSensitive = true
 			}
 		}
 	}
@@ -150,7 +177,7 @@ func CheckTrackedRuntimeFiles(repoPath string) DoctorCheck {
 	message := fmt.Sprintf("%d runtime/sensitive file(s) tracked by git", len(flagged))
 	if hasSensitive {
 		status = StatusError
-		message = fmt.Sprintf("%d tracked file(s) include sensitive data (credential key)", len(flagged))
+		message = fmt.Sprintf("%d tracked file(s) include sensitive data (credential key or Dolt root password)", len(flagged))
 	}
 
 	detail := strings.Join(flagged, ", ")
@@ -174,10 +201,8 @@ func shouldFlagTrackedFile(rel string) bool {
 	base := filepath.Base(rel)
 
 	// Check sensitive filenames anywhere in the tree
-	for _, sensitive := range sensitiveFileNames {
-		if base == sensitive {
-			return true
-		}
+	if isSensitiveFileName(base) {
+		return true
 	}
 
 	// Check corrupt backup directories

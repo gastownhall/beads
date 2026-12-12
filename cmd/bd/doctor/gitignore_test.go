@@ -2659,9 +2659,12 @@ func TestGitignoreTemplate_NoSensitivePatterns(t *testing.T) {
 	}
 
 	// .beads-credential-key is intentionally in the template to prevent the
-	// encryption key from being committed. Strip it before checking for
-	// accidental credential-related patterns.
+	// encryption key from being committed, and root_password to keep the
+	// managed Dolt server's root password out of git wherever its server root
+	// is under .beads. Strip them before checking for accidental
+	// credential-related patterns.
 	stripped := strings.ReplaceAll(strings.ToLower(GitignoreTemplate), ".beads-credential-key", "")
+	stripped = strings.ReplaceAll(stripped, "root_password", "")
 
 	for _, keyword := range sensitiveKeywords {
 		if strings.Contains(stripped, keyword) {
@@ -3434,4 +3437,47 @@ func TestEnsureGitignoreForBeadsDir_TightenFailureIsPermissionOnly(t *testing.T)
 			t.Errorf("template not written:\n%s", got)
 		}
 	})
+}
+
+// TestGitignoreTemplate_IgnoresRootPassword pins that the managed Dolt
+// server's root password is ignored wherever its server root is under .beads:
+// .beads/dolt/ (the default, ignored whole) and any other directory a
+// proxied-server root names, which bd init's commit of .beads/ would
+// otherwise pick up. The pattern is in the template (so new inits ignore it)
+// but not required by bd doctor in this release.
+func TestGitignoreTemplate_IgnoresRootPassword(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := gitCommand("init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	disableGlobalGitIgnore(t, repo)
+	beads := filepath.Join(repo, ".beads")
+	if err := os.MkdirAll(filepath.Join(beads, "server"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beads, ".gitignore"), []byte(GitignoreTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		".beads/dolt/root_password", ".beads/server/root_password",
+		// The temp files the password is written through, one of which a
+		// crash can leave behind as a second name for the live password.
+		".beads/server/.root_password.123456", ".beads/dolt/.root_password.abc",
+	} {
+		cmd := gitCommand("check-ignore", "-q", rel)
+		cmd.Dir = repo
+		if err := cmd.Run(); err != nil {
+			t.Errorf("%s is not ignored by GitignoreTemplate: %v", rel, err)
+		}
+	}
+	// The pattern is in the template so new inits ignore it, but it is NOT a
+	// required pattern in this release: bd doctor cannot run in proxied-server
+	// mode (the mode that uses it), and requiring it would only warn every
+	// server and shared workspace, whose default dolt/ root is already
+	// ignored, in this release.
+	for _, pattern := range requiredPatterns {
+		if pattern == "*root_password*" || pattern == "root_password" {
+			t.Errorf("requiredPatterns must not include %q while only proxied-server mode has a root password", pattern)
+		}
+	}
 }
