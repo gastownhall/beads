@@ -3,6 +3,7 @@ package issueops
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -227,6 +228,85 @@ func TestLoadParentIDsForChildrenInTxBatchesIDs(t *testing.T) {
 		}
 		if want := map[string]string{last: "bd-wisp-parent"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("parents = %v, want %v", got, want)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+}
+
+// TestBlockedDepLoadersTolerateMissingWispTable pins that a missing optional
+// wisp_dependencies table (error 1146) on the first chunk ends that table's
+// reads with the dependencies results and a nil error, while a missing
+// dependencies table is still an error.
+func TestBlockedDepLoadersTolerateMissingWispTable(t *testing.T) {
+	t.Parallel()
+
+	ids := blockedBatchIDs(queryBatchSize + 1)
+	first, last := ids[0], ids[queryBatchSize]
+
+	t.Run("loadBlockingDepsForIssueIDsInTx", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(blockingDepPattern("dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).AddRow(first, "bd-b1", "blocks", nil))
+		mock.ExpectQuery(blockingDepPattern("dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).AddRow(last, "bd-b2", "waits-for", nil))
+		mock.ExpectQuery(blockingDepPattern("wisp_dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnError(tableNotFound("wisp_dependencies"))
+
+		deps, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, blockedDepTables, ids)
+		if err != nil {
+			t.Fatalf("loadBlockingDepsForIssueIDsInTx without wisp_dependencies: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+		if len(deps) != 2 || deps[0].issueID != first || deps[0].dependsOnID != "bd-b1" ||
+			deps[1].issueID != last || deps[1].dependsOnID != "bd-b2" {
+			t.Fatalf("deps = %+v, want the two dependencies rows", deps)
+		}
+	})
+
+	t.Run("loadParentIDsForChildrenInTx", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(parentDepPattern("dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).AddRow(first, "bd-p0"))
+		mock.ExpectQuery(parentDepPattern("dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(parentDepCols).AddRow(last, "bd-p2"))
+		mock.ExpectQuery(parentDepPattern("wisp_dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnError(tableNotFound("wisp_dependencies"))
+
+		got, err := loadParentIDsForChildrenInTx(context.Background(), tx, blockedDepTables, ids)
+		if err != nil {
+			t.Fatalf("loadParentIDsForChildrenInTx without wisp_dependencies: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+		if want := map[string]string{first: "bd-p0", last: "bd-p2"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("parents = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("missing dependencies is an error", func(t *testing.T) {
+		t.Parallel()
+		missing := tableNotFound("dependencies")
+		_, mock, tx := beginMockTx(t)
+		mock.ExpectQuery(blockingDepPattern("dependencies", queryBatchSize)).WillReturnError(missing)
+		if _, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, blockedDepTables, ids); !errors.Is(err, missing) {
+			t.Fatalf("loadBlockingDepsForIssueIDsInTx without dependencies: err = %v, want %v", err, missing)
+		}
+		mock.ExpectQuery(parentDepPattern("dependencies", queryBatchSize)).WillReturnError(missing)
+		if _, err := loadParentIDsForChildrenInTx(context.Background(), tx, blockedDepTables, ids); !errors.Is(err, missing) {
+			t.Fatalf("loadParentIDsForChildrenInTx without dependencies: err = %v, want %v", err, missing)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("expectations: %v", err)
