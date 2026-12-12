@@ -1431,7 +1431,9 @@ var recognizedConfigKeys = map[string]bool{
 	"create.require-description": true, "beads.role": true,
 	"auto_compact_enabled": true, "schema_version": true,
 	"output.title-length": true,
-	"prime.max-memories":  true, "prime.max-memory-chars": true,
+	// The default --output-mode of bd bdp (yaml-only).
+	"bdp.output-mode":    true,
+	"prime.max-memories": true, "prime.max-memory-chars": true,
 	"prime.disabled": true,
 	// Per-repository opt-outs for git hook and .gitignore management (yaml-only).
 	config.HooksManageKey: true, config.GitignoreManageKey: true,

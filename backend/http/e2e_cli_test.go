@@ -51,7 +51,7 @@ func TestE2E_BDOverHTTP(t *testing.T) {
 	workspace := t.TempDir()
 
 	connect := runBD(t, bin, workspace, nil,
-		"connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json")
+		e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")...)
 	if connect.code != 0 {
 		t.Fatalf("bd connect failed (exit %d): stdout=%s stderr=%s", connect.code, connect.stdout, connect.stderr)
 	}
@@ -228,9 +228,11 @@ func TestE2E_BDOverHTTP(t *testing.T) {
 	if got := firstJSONField(t, claim.stdout, "id"); got != depID {
 		t.Errorf("bd ready --claim claimed %q, want %s (%s is externally blocked): %s", got, depID, extID, claim.stdout)
 	}
-	// --claim-next refuses whole over http, before anything closes, and names
-	// the commands that do the same work. It is asked again once extID is
-	// closed, because a closed holder of an external ref changes nothing.
+	// --claim-next refuses whole against this server, before anything closes,
+	// and names the commands that do the same work: the server does not apply
+	// the external-dependency policy, so its in-transaction claim could take
+	// externally blocked work. It is asked again once extID is closed, because
+	// a closed holder of an external ref changes nothing.
 	refuseClaimNext := func(when string) {
 		t.Helper()
 		r := runBD(t, bin, workspace, nil, "close", depID, "--claim-next")
@@ -408,7 +410,7 @@ func TestE2E_ReconnectRefusesADifferentProjectUnlessForced(t *testing.T) {
 	secondAddr := startE2EServerWithIdentity(t, "proj-e2e-s6-OTHER", "httpe2e_other")
 	workspace := t.TempDir()
 
-	first := runBD(t, bin, workspace, nil, "connect", "http://"+firstAddr, "--json")
+	first := runBD(t, bin, workspace, nil, e2eConnect(firstAddr, "--json")...)
 	if first.code != 0 {
 		t.Fatalf("first bd connect failed (exit %d): stdout=%s stderr=%s", first.code, first.stdout, first.stderr)
 	}
@@ -423,7 +425,7 @@ func TestE2E_ReconnectRefusesADifferentProjectUnlessForced(t *testing.T) {
 	// A bare re-connect to the DIFFERENT server, no --expect-project-id, no
 	// --force: must refuse, carrying the prior pin forward rather than
 	// adopting the new server's answer.
-	again := runBD(t, bin, workspace, nil, "connect", "http://"+secondAddr, "--json")
+	again := runBD(t, bin, workspace, nil, e2eConnect(secondAddr, "--json")...)
 	if again.code == 0 {
 		t.Fatalf("bare re-connect to a different project's server succeeded; want a refusal: stdout=%s", again.stdout)
 	}
@@ -439,7 +441,7 @@ func TestE2E_ReconnectRefusesADifferentProjectUnlessForced(t *testing.T) {
 	}
 
 	// --force gets past it and re-pins to the new server's project.
-	forced := runBD(t, bin, workspace, nil, "connect", "http://"+secondAddr, "--force", "--json")
+	forced := runBD(t, bin, workspace, nil, e2eConnect(secondAddr, "--force", "--json")...)
 	if forced.code != 0 {
 		t.Fatalf("bd connect --force to the other project failed (exit %d): stdout=%s stderr=%s", forced.code, forced.stdout, forced.stderr)
 	}
@@ -479,7 +481,7 @@ func TestE2E_SwitchingBackToDoltLeavesOriginalIdentityIntact(t *testing.T) {
 		t.Fatalf("write metadata.json: %v", err)
 	}
 
-	forced := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--force", "--json")
+	forced := runBD(t, bin, workspace, nil, e2eConnect(addr, "--force", "--json")...)
 	if forced.code != 0 {
 		t.Fatalf("bd connect --force failed (exit %d): stdout=%s stderr=%s", forced.code, forced.stdout, forced.stderr)
 	}
@@ -546,7 +548,7 @@ func TestE2E_ConnectClearRestoresThePreviousBackend(t *testing.T) {
 	}
 	sidecarPath := filepath.Join(beadsDir, "http_target.json")
 
-	forced := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--force", "--json")
+	forced := runBD(t, bin, workspace, nil, e2eConnect(addr, "--force", "--json")...)
 	if forced.code != 0 {
 		t.Fatalf("bd connect --force failed (exit %d): stdout=%s stderr=%s", forced.code, forced.stdout, forced.stderr)
 	}
@@ -645,7 +647,7 @@ func TestE2E_ForceConnectWritesSucceedDespiteDifferingLocalProjectID(t *testing.
 		t.Fatalf("write metadata.json: %v", err)
 	}
 
-	forced := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--force", "--json")
+	forced := runBD(t, bin, workspace, nil, e2eConnect(addr, "--force", "--json")...)
 	if forced.code != 0 {
 		t.Fatalf("bd connect --force failed (exit %d): stdout=%s stderr=%s", forced.code, forced.stdout, forced.stderr)
 	}
@@ -780,6 +782,7 @@ func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database str
 		Stdout:    io.Discard,
 		Stderr:    io.Discard,
 		Workspace: domain.ContextInfo{ProjectID: projectID, Database: database},
+		Protocol:  e2eServeProtocol(),
 	}
 	var err error
 	fail := func(name string) {

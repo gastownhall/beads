@@ -113,3 +113,84 @@ func TestIsBlockedBatchRefusesBeforeDialingWithoutTheCapability(t *testing.T) {
 		t.Error("a request without IncludeIsBlocked sent is_blocked")
 	}
 }
+
+// TestTheBlockedColumnRidesItsOwnCapability pins the client half of
+// dependencies.blocking.isBlockedColumn: a request asking for the stored
+// column (IsBlockedColumn beside IncludeIsBlocked) sends is_blocked_column=true
+// only to a server that advertises the token, is refused before the dial with
+// the typed refusal naming it otherwise (an older server answers 400
+// unknown_parameter, and dropping the member would pass the policy flag off as
+// the column), and is a validation refusal, also before the dial, when it
+// qualifies a flag the request did not ask for. ServesBlockedColumn reads the
+// same token from the handshake.
+func TestTheBlockedColumnRidesItsOwnCapability(t *testing.T) {
+	ctx := t.Context()
+	column := issueops.BlockingRequest{IDs: []string{"x-1"}, IncludeIsBlocked: true, IsBlockedColumn: true}
+
+	served := &apigen.ContextResponse{Capabilities: []string{"dependencies.blocking", wire.CapBlockingIsBlocked, wire.CapBlockingIsBlockedColumn}}
+	w := newCountingWire(`{"items":[{"id":"x-1","blocked_by":["external:p:c"],"blocks":[],"is_blocked":false}]}`)
+	store := New(testTarget(t), w, served)
+	if ok, err := store.ServesBlockedColumn(ctx); err != nil || !ok {
+		t.Errorf("ServesBlockedColumn against a server advertising %s = %v, %v; want true", wire.CapBlockingIsBlockedColumn, ok, err)
+	}
+	annotator, err := store.BlockingAnnotator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := annotator.AnnotateBlocking(ctx, column)
+	if err != nil {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn): %v", err)
+	}
+	q := w.query(t)
+	if got := q["is_blocked"]; !slices.Equal(got, []string{"true"}) {
+		t.Errorf("query[is_blocked] = %v, want [true]", got)
+	}
+	if got := q["is_blocked_column"]; !slices.Equal(got, []string{"true"}) {
+		t.Errorf("query[is_blocked_column] = %v, want [true]", got)
+	}
+	if len(result.Items) != 1 || result.Items[0].IsBlocked == nil || *result.Items[0].IsBlocked {
+		t.Errorf("result = %+v, want x-1 with is_blocked false (the column)", result.Items)
+	}
+
+	// Without IsBlockedColumn the member is never sent.
+	w.dialed = nil
+	if _, err := annotator.AnnotateBlocking(ctx, issueops.BlockingRequest{IDs: []string{"x-1"}, IncludeIsBlocked: true}); err != nil {
+		t.Fatalf("AnnotateBlocking(IncludeIsBlocked): %v", err)
+	}
+	if w.query(t).Has("is_blocked_column") {
+		t.Error("a request without IsBlockedColumn sent is_blocked_column")
+	}
+
+	// The column alone qualifies nothing: refused before the dial.
+	w.dialed = nil
+	_, err = annotator.AnnotateBlocking(ctx, issueops.BlockingRequest{IDs: []string{"x-1"}, IsBlockedColumn: true})
+	if !errors.Is(err, issueops.ErrValidation) {
+		t.Errorf("IsBlockedColumn without IncludeIsBlocked: error = %v, want ErrValidation", err)
+	}
+	if len(w.dialed) != 0 {
+		t.Errorf("a refused request dialed %d times", len(w.dialed))
+	}
+
+	// A server with the flag but not the column token.
+	masked := &apigen.ContextResponse{Capabilities: []string{"dependencies.blocking", wire.CapBlockingIsBlocked, wire.CapExternalDependencies}}
+	mw := newCountingWire(`{"items":[]}`)
+	old := New(testTarget(t), mw, masked)
+	if ok, err := old.ServesBlockedColumn(ctx); err != nil || ok {
+		t.Errorf("ServesBlockedColumn against a server without the token = %v, %v; want false", ok, err)
+	}
+	oldAnnotator, err := old.BlockingAnnotator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = oldAnnotator.AnnotateBlocking(ctx, column)
+	var unsup *storage.ErrUnsupported
+	if !errors.As(err, &unsup) {
+		t.Fatalf("AnnotateBlocking(IsBlockedColumn) against an older server: error = %v, want *storage.ErrUnsupported", err)
+	}
+	if unsup.Capability != wire.CapBlockingIsBlockedColumn {
+		t.Errorf("refusal capability = %q, want %s", unsup.Capability, wire.CapBlockingIsBlockedColumn)
+	}
+	if len(mw.dialed) != 0 {
+		t.Errorf("a refused column read dialed %d times", len(mw.dialed))
+	}
+}

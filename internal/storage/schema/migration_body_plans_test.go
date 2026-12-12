@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func TestMigrationBodyPlanUnregisteredIsByteIdentical(t *testing.T) {
 	planned := 0
 	for _, src := range []migrationSource{mainSource, ignoredSource} {
 		for _, mf := range src.list() {
-			data, err := src.files.ReadFile(src.dir + "/" + mf.name)
+			data, err := fs.ReadFile(src.files, src.dir+"/"+mf.name)
 			if err != nil {
 				t.Fatalf("reading %s/%s: %v", src.dir, mf.name, err)
 			}
@@ -203,7 +204,7 @@ func TestMigrationBodyPlansPreserveFrozenContract(t *testing.T) {
 			src = ignoredSource
 		}
 		t.Run(plan.dir+"/"+plan.name, func(t *testing.T) {
-			data, err := src.files.ReadFile(src.dir + "/" + plan.name)
+			data, err := fs.ReadFile(src.files, src.dir+"/"+plan.name)
 			if err != nil {
 				t.Fatal(err)
 			}

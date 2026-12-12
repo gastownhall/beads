@@ -242,7 +242,7 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 
 	expectIgnorePatternSeed(mock, LatestVersion())
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: both cursors at latest, both content_hash columns
@@ -256,6 +256,7 @@ func TestMigrateUpSeedsIgnorePatternsWhenNoWorkNeeded(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectIsBlockedRepairNotOwed(mock)
 	// The seed inserted rows and no migration pass follows to commit them, so
 	// MigrateUp must commit the heal itself, scoped and labeled.
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('dolt_ignore')")).
@@ -289,7 +290,7 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 
 	expectIgnorePatternSeedNoop(mock, LatestVersion())
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: no work, MigrateUp short-circuits.
@@ -302,6 +303,7 @@ func TestMigrateUpSkipsSeedCommitWhenNothingChanged(t *testing.T) {
 	expectContentHashColumnExists(mock)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
+	expectIsBlockedRepairNotOwed(mock)
 
 	applied, err := MigrateUp(context.Background(), db)
 	if err != nil {
@@ -388,7 +390,7 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 
 	expectIgnorePatternSeed(mock, latest-1)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	expectCursorProbe(mock, "schema_migrations", true)
@@ -445,6 +447,12 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 	// Per-step commit (#4566) snapshots the working set before the migration
 	// runs so it can force-stage only the tables this step newly dirties.
 	expectDoltStatusRows(mock)
+	if latest == 75 {
+		// The v75 pre-repair asks whether the store holds issues (this mocked
+		// world has none, so no owed key is recorded) and re-arms ignored 0032
+		// when the ignored cursor table exists (here it does not).
+		expectIsBlockedRepairOwedProbe(mock, false)
+	}
 	// The pending (latest) migration is 0063_create_provenance_events, a
 	// plain CREATE TABLE body with no bare CALL — execMigrationBody routes
 	// such bodies through ExecContext, not DrainCall.
@@ -482,6 +490,9 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	}
+	// gastownhall/beads#7037: no owed is_blocked repair at HEAD, so ignored
+	// 0032 is not re-armed.
+	expectIsBlockedRepairNotOwed(mock)
 	mock.ExpectExec("(?s)^CREATE TABLE IF NOT EXISTS ignored_schema_migrations").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectContentHashColumnExists(mock)
@@ -506,6 +517,39 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 		// The deferred restoration is the pass's last statement (#4470).
 		expectTransactionCommitRestore(mock, transactionCommit, restoreErr)
 	}
+}
+
+// expectIsBlockedRepairOwedProbe mocks recordIsBlockedRepairOwed, the v75
+// pre-repair, on a store with no issues: the issue probe, then the ignored
+// cursor table's existence probe (cursorTablePresent decides whether the
+// re-arm DELETE follows).
+func expectIsBlockedRepairOwedProbe(mock sqlmock.Sqlmock, cursorTablePresent bool) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM (SELECT 1 FROM issues LIMIT 1) AS any_issue")).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	present := 0
+	if cursorTablePresent {
+		present = 1
+	}
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+		WithArgs("ignored_schema_migrations").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(present))
+	if cursorTablePresent {
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM ignored_schema_migrations WHERE version >= ?")).
+			WithArgs(32).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+}
+
+// expectIsBlockedRepairNotOwed mocks isBlockedRepairOwedAtHead on a store
+// with no owed is_blocked repair: metadata is tracked at HEAD and holds no
+// owed key. migrationWorkNeeded asks it last on a converged store, and the
+// guarded pass asks it again before the ignored runner selects its steps.
+func expectIsBlockedRepairNotOwed(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES AS OF 'HEAD' LIKE 'metadata'")).
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}).AddRow("metadata"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM metadata AS OF 'HEAD' WHERE `key` = ?")).
+		WithArgs("is_blocked_repair_owed_0075").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 }
 
 // expectTransactionCommitSuspend mocks the session-setting read at the top of
@@ -623,7 +667,7 @@ func expectDirtyGuardMainIntersection(t *testing.T, mock sqlmock.Sqlmock, transa
 
 	expectIgnorePatternSeedNoop(mock, cursor)
 	// #4356: the open-time untrack reconcile runs right after the seed and
-	// before the no-work short-circuit. On a healthy database it is two reads
+	// before the no-work short-circuit. On a healthy database it is three reads
 	// and no writes.
 	expectIgnoredCursorHealNoop(mock)
 	// migrationWorkNeeded: main cursor behind -> work needed (short-circuits).
