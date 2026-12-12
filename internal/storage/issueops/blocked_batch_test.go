@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"reflect"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
@@ -77,6 +78,62 @@ func TestLoadBlockingDepsForIssueIDsInTxBatchesIDs(t *testing.T) {
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("expectations: %v", err)
+		}
+	})
+
+	t.Run("rows across the chunk boundary", func(t *testing.T) {
+		t.Parallel()
+		ids := blockedBatchIDs(queryBatchSize + 1)
+		first, mid, last := ids[0], ids[queryBatchSize-1], ids[queryBatchSize]
+		_, mock, tx := beginMockTx(t)
+		// dependencies: chunk 1 holds first (two blockers) and mid; chunk 2 holds last.
+		mock.ExpectQuery(blockingDepPattern("dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).
+				AddRow(first, "bd-b1", "blocks", nil).
+				AddRow(mid, "bd-b3", "conditional-blocks", `{"k":"v"}`).
+				AddRow(first, "bd-b2", "waits-for", nil))
+		mock.ExpectQuery(blockingDepPattern("dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).
+				AddRow(last, "bd-b4", "blocks", nil))
+		// wisp_dependencies: a wisp target and the other two types.
+		mock.ExpectQuery(blockingDepPattern("wisp_dependencies", queryBatchSize)).
+			WithArgs(idArgs(ids[:queryBatchSize])...).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).
+				AddRow(mid, "bd-wisp-w2", "waits-for", nil).
+				AddRow(first, "bd-wisp-w1", "blocks", nil))
+		mock.ExpectQuery(blockingDepPattern("wisp_dependencies", 1)).
+			WithArgs(last).
+			WillReturnRows(sqlmock.NewRows(blockingDepCols).
+				AddRow(last, "bd-wisp-w3", "conditional-blocks", nil))
+
+		deps, err := loadBlockingDepsForIssueIDsInTx(context.Background(), tx, blockedDepTables, ids)
+		if err != nil {
+			t.Fatalf("loadBlockingDepsForIssueIDsInTx(%d ids): %v", len(ids), err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+
+		// Per issue, in returned order: every row exactly once, durable
+		// (dependencies) rows before wisp_dependencies rows.
+		got := make(map[string][]string)
+		for _, rec := range deps {
+			got[rec.issueID] = append(got[rec.issueID], rec.dependsOnID+" "+rec.depType)
+		}
+		want := map[string][]string{
+			first: {"bd-b1 blocks", "bd-b2 waits-for", "bd-wisp-w1 blocks"},
+			mid:   {"bd-b3 conditional-blocks", "bd-wisp-w2 waits-for"},
+			last:  {"bd-b4 blocks", "bd-wisp-w3 conditional-blocks"},
+		}
+		if len(deps) != 7 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("deps by issue = %v (%d rows), want %v (7 rows)", got, len(deps), want)
+		}
+		for _, rec := range deps {
+			if rec.dependsOnID == "bd-b3" && (!rec.metadata.Valid || rec.metadata.String != `{"k":"v"}`) {
+				t.Fatalf("metadata for %s -> bd-b3 = %+v, want {\"k\":\"v\"}", rec.issueID, rec.metadata)
+			}
 		}
 	})
 
