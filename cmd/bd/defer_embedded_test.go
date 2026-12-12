@@ -197,6 +197,46 @@ func TestEmbeddedDefer(t *testing.T) {
 			stderr, err := bdStderrAllowError(t, bd, dir, "defer", issue.ID, "--until", "+1h")
 			assertStillClosed(t, stderr, err, issue.ID)
 		})
+
+		t.Run("mixed_batch", func(t *testing.T) {
+			closed := bdCreate(t, bd, dir, "Defer closed mixed batch", "--type", "task")
+			open := bdCreate(t, bd, dir, "Defer open mixed batch", "--type", "task")
+			bdClose(t, bd, dir, closed.ID, "--reason", "Shipped in abc")
+
+			// A closed issue is a per-issue state conflict: the open id is
+			// still deferred, the closed one is untouched, and the stdout
+			// --json array lists only what was actually deferred.
+			cmd := exec.Command(bd, "defer", closed.ID, open.ID, "--reason", "r", "--json")
+			cmd.Dir = dir
+			cmd.Env = bdEnv(dir)
+			stdout, stderr, err := runCommandBuffers(t, cmd)
+			if err == nil {
+				t.Errorf("bd defer with a closed id exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "Cannot defer "+closed.ID) || !strings.Contains(stderr.String(), "bd reopen "+closed.ID) {
+				t.Errorf("refusal must name %s and hint 'bd reopen %s', got:\n%s", closed.ID, closed.ID, stderr.String())
+			}
+			var deferred []map[string]interface{}
+			if err := json.Unmarshal(stdout.Bytes(), &deferred); err != nil {
+				t.Fatalf("parse defer --json output: %v\n%s", err, stdout.String())
+			}
+			if len(deferred) != 1 || deferred[0]["id"] != open.ID {
+				t.Errorf("defer --json listed %v, want exactly the open issue %s", deferred, open.ID)
+			}
+
+			gotOpen := bdShow(t, bd, dir, open.ID)
+			if gotOpen.Status != types.StatusDeferred {
+				t.Errorf("open issue %s status=%q; want deferred", open.ID, gotOpen.Status)
+			}
+			if !strings.HasSuffix(gotOpen.Notes, "r") {
+				t.Errorf("open issue %s notes=%q; want the reason appended", open.ID, gotOpen.Notes)
+			}
+			gotClosed := bdShow(t, bd, dir, closed.ID)
+			if gotClosed.Status != types.StatusClosed || gotClosed.CloseReason != "Shipped in abc" || gotClosed.ClosedAt == nil {
+				t.Errorf("closed issue %s changed: status=%q close_reason=%q closed_at=%v",
+					closed.ID, gotClosed.Status, gotClosed.CloseReason, gotClosed.ClosedAt)
+			}
+		})
 	})
 
 	// ===== Partial ID (mc-qec7j) =====

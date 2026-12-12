@@ -215,5 +215,44 @@ func TestProxiedServerDeferUndefer(t *testing.T) {
 				t.Errorf("bd defer set defer_until on refused %s: %v", k.ID, got.DeferUntil)
 			}
 		})
+
+		t.Run("mixed_batch", func(t *testing.T) {
+			// Same shape as TestEmbeddedDefer/refuse_closed/mixed_batch: the
+			// open id is deferred (and is the only element of the --json
+			// array), the closed one is untouched, and the command exits 1.
+			closed := bdProxiedCreate(t, bd, p.dir, "Defer closed mixed proxied", "--type", "task")
+			open := bdProxiedCreate(t, bd, p.dir, "Defer open mixed proxied", "--type", "task")
+			if out, err := bdProxiedRun(t, bd, p.dir, "close", closed.ID, "--reason", "Shipped in abc"); err != nil {
+				t.Fatalf("close %s: %v\n%s", closed.ID, err, out)
+			}
+
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "defer", closed.ID, open.ID, "--reason", "r", "--json")
+			if err == nil {
+				t.Errorf("bd defer with a closed id exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+			}
+			if !strings.Contains(stderr, "Cannot defer "+closed.ID) || !strings.Contains(stderr, "bd reopen "+closed.ID) {
+				t.Errorf("refusal must name %s and hint 'bd reopen %s', got:\n%s", closed.ID, closed.ID, stderr)
+			}
+			var deferred []map[string]interface{}
+			if err := json.Unmarshal([]byte(stdout), &deferred); err != nil {
+				t.Fatalf("parse defer --json output: %v\n%s", err, stdout)
+			}
+			if len(deferred) != 1 || deferred[0]["id"] != open.ID {
+				t.Errorf("defer --json listed %v, want exactly the open issue %s", deferred, open.ID)
+			}
+
+			gotOpen := bdProxiedShow(t, bd, p.dir, open.ID)
+			if gotOpen.Status != types.StatusDeferred {
+				t.Errorf("open issue %s status=%q; want deferred", open.ID, gotOpen.Status)
+			}
+			if !strings.HasSuffix(gotOpen.Notes, "r") {
+				t.Errorf("open issue %s notes=%q; want the reason appended", open.ID, gotOpen.Notes)
+			}
+			gotClosed := bdProxiedShow(t, bd, p.dir, closed.ID)
+			if gotClosed.Status != types.StatusClosed || gotClosed.CloseReason != "Shipped in abc" || gotClosed.ClosedAt == nil {
+				t.Errorf("closed issue %s changed: status=%q close_reason=%q closed_at=%v",
+					closed.ID, gotClosed.Status, gotClosed.CloseReason, gotClosed.ClosedAt)
+			}
+		})
 	})
 }
