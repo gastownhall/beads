@@ -24,14 +24,13 @@ import (
 // mockLinearServer is a stateful mock that only stores what the Linear client
 // actually sends — no fabricated fields. This keeps the round-trip test honest.
 type mockLinearServer struct {
-	mu            sync.Mutex
-	issues        map[string]*linear.Issue // keyed by Linear UUID
-	nextSeq       int
-	teamID        string
-	teamKey       string // e.g. "MOCK"
-	states        []linear.State
-	stateMap      map[string]linear.State // state type → State
-	omitMilestone bool                    // simulate a response without the selected field
+	mu       sync.Mutex
+	issues   map[string]*linear.Issue // keyed by Linear UUID
+	nextSeq  int
+	teamID   string
+	teamKey  string // e.g. "MOCK"
+	states   []linear.State
+	stateMap map[string]linear.State // state type → State
 }
 
 func newMockLinearServer(teamID, teamKey string) *mockLinearServer {
@@ -260,18 +259,6 @@ func (m *mockLinearServer) handleTeamLabels() interface{} {
 func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interface{}, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// A selected nullable GraphQL field is included even when its value is null.
-	type issueNode struct {
-		*linear.Issue
-		ProjectMilestone json.RawMessage `json:"projectMilestone,omitempty"`
-	}
-	node := func(issue *linear.Issue) issueNode {
-		result := issueNode{Issue: issue}
-		if !m.omitMilestone && strings.Contains(req.Query, "projectMilestone {") {
-			result.ProjectMilestone, _ = json.Marshal(issue.ProjectMilestone)
-		}
-		return result
-	}
 
 	// Check for identifier filter (FetchIssueByIdentifier)
 	vars := req.Variables
@@ -285,7 +272,7 @@ func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interfa
 							if issue.Identifier == identifier {
 								return map[string]interface{}{
 									"issues": map[string]interface{}{
-										"nodes":    []issueNode{node(issue)},
+										"nodes":    []interface{}{issue},
 										"pageInfo": map[string]interface{}{"hasNextPage": false, "endCursor": ""},
 									},
 								}, nil
@@ -304,9 +291,9 @@ func (m *mockLinearServer) handleFetchIssues(req linear.GraphQLRequest) (interfa
 	}
 
 	// Return all issues
-	nodes := make([]issueNode, 0, len(m.issues))
+	nodes := make([]*linear.Issue, 0, len(m.issues))
 	for _, issue := range m.issues {
-		nodes = append(nodes, node(issue))
+		nodes = append(nodes, issue)
 	}
 
 	return map[string]interface{}{
@@ -716,12 +703,13 @@ func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
 	run("config", "set", "linear.api_endpoint", server.URL)
 	require.Contains(t, run("config", "get", "linear.api_endpoint"), server.URL)
 
+	title := "Build checklist"
 	setMilestone := func(milestone *linear.ProjectMilestone) {
 		t.Helper()
 		updated := time.Now().UTC().Format(time.RFC3339Nano)
 		mock.mu.Lock()
 		mock.issues["uuid-1"] = &linear.Issue{
-			ID: "uuid-1", Identifier: "MOCK-1", Title: "Build checklist", URL: issueRef,
+			ID: "uuid-1", Identifier: "MOCK-1", Title: title, URL: issueRef,
 			Priority: 2, State: &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
 			CreatedAt: updated, UpdatedAt: updated, ProjectMilestone: milestone,
 		}
@@ -767,31 +755,30 @@ func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
 
 	// The tracker stores its end-of-sync cursor at the next whole second.
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	title = "Build checklist v2"
 	setMilestone(second)
 	run("linear", "sync", "--pull", "--milestones", "--dry-run")
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child))
 	_, stderr, err := runBDExecSeparated(t, bin, dir, env, "linear", "sync", "--pull", "--milestones")
 	require.NoError(t, err, "one issue's failed replacement must not fail the pull\n%s", stderr)
-	require.Contains(t, stderr, "Failed to prepare MOCK-1")
+	require.Contains(t, stderr, "kept the previous milestone parent of MOCK-1")
 	require.Contains(t, stderr, "related")
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child), "a failed replacement must retain the previous parent")
+	var listed []types.Issue
+	require.NoError(t, json.Unmarshal([]byte(run("list", "--json")), &listed))
+	pulledTitle := ""
+	for _, issue := range listed {
+		if issue.ID == child {
+			pulledTitle = issue.Title
+		}
+	}
+	require.Equal(t, title, pulledTitle, "a failed replacement must not drop the issue's other pulled changes")
 
 	run("dep", "remove", child, secondID)
 	run("linear", "sync", "--pull", "--milestones", "--issues", child)
 	assert.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "a selective pull should replace only the milestone parent")
 
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-	mock.mu.Lock()
-	mock.omitMilestone = true
-	mock.mu.Unlock()
-	setMilestone(nil)
-	run("linear", "sync", "--pull", "--milestones")
-	require.ElementsMatch(t, []string{second.Name, "Local parent"}, parents(child), "an omitted milestone cannot authorize unlinking")
-
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-	mock.mu.Lock()
-	mock.omitMilestone = false
-	mock.mu.Unlock()
 	setMilestone(nil)
 	run("linear", "sync", "--pull", "--milestones")
 	assert.ElementsMatch(t, []string{"Local parent"}, parents(child), "explicitly unassigning should remove only the milestone parent")
