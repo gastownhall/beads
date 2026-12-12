@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by other users (a directory group-writable only through your own private
   group counts as yours; bd removes group write from `~/.beads`, its own
   directories and a workspace's `.beads` when you own them, with a note).
-  `HOME` must be an absolute path. A workspace picks this up at its next
+  With no usable home directory (`HOME` unset or relative, or a read-only home), bd keeps these directories under `bd-<uid>` in `$XDG_RUNTIME_DIR` (when it is a private directory of yours), else in an absolute `$TMPDIR`, else in `/tmp`; it must be a 0700 directory of your own. When bd moves between the two places, files you put in the old `secure_file_priv` directory stay there. A workspace picks this up at its next
   proxied server start (`bd dolt stop` stops a running one). bd refuses to
   open a workspace whose config it cannot set the value in (placeholders that
   expand to a second spelling, a `system_variables` that is a YAML alias or an

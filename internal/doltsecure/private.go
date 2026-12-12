@@ -40,12 +40,184 @@ func ParentDir(rootDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: resolve %s: %w", Variable, rootDir, err)
 	}
-	home, err := Home()
+	root, _, err := Root()
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(abs)))
-	return filepath.Join(home, ".beads", baseDirName, hex.EncodeToString(sum[:8])), nil
+	return filepath.Join(root, baseDirName, hex.EncodeToString(sum[:8])), nil
+}
+
+// Root is the per-user directory that holds bd's private directories:
+// ~/.beads when the home directory is absolute and ~/.beads exists and can
+// be written (or can be created there); otherwise (no HOME, a relative one,
+// a read-only home: containers, a nix build's /homeless-shelter, a systemd
+// DynamicUser or ProtectHome unit) fallback is set and it is
+// <temp dir>/bd-<uid>, which EnsureDir requires to be a directory the user
+// owns with mode 0700, never a symlink. It creates nothing.
+func Root() (root string, fallback bool, err error) {
+	if home, herr := Home(); herr == nil {
+		dot := filepath.Join(home, ".beads")
+		if info, serr := os.Stat(dot); serr == nil {
+			if info.IsDir() && dirWritable(dot) {
+				return dot, false, nil
+			}
+		} else if errors.Is(serr, fs.ErrNotExist) && dirWritable(home) {
+			return dot, false, nil
+		}
+	}
+	return FallbackRoot(), true, nil
+}
+
+// FallbackRoot is <temp dir>/bd-<uid>, the private per-user directory Root
+// falls back to.
+//
+// The directory it is in is $XDG_RUNTIME_DIR when that is set to an
+// absolute directory the user owns that no one else can write (a per-user
+// runtime directory, emptied at logout), else $TMPDIR when that is absolute,
+// else /tmp: a relative TMPDIR would name a different directory in every
+// working directory.
+func FallbackRoot() string {
+	return filepath.Join(fallbackParent(), fmt.Sprintf("bd-%d", os.Getuid()))
+}
+
+func fallbackParent() string {
+	if runtime.GOOS == "windows" {
+		return os.TempDir()
+	}
+	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" && filepath.IsAbs(d) {
+		if info, err := os.Lstat(d); err == nil && info.IsDir() && info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm()&0o022 == 0 {
+			if uid, ok := fileOwner(info); ok && uid == os.Getuid() {
+				return filepath.Clean(d)
+			}
+		}
+	}
+	if d := os.Getenv("TMPDIR"); d != "" && filepath.IsAbs(d) {
+		return filepath.Clean(d)
+	}
+	return "/tmp"
+}
+
+// ensureFallbackRoot creates dir (FallbackRoot) 0700, or checks it: a real
+// directory (not a symlink) the user owns, with mode exactly 0700, in a temp
+// directory no other user can replace it in. Anything else is refused, with
+// what to remove.
+func ensureFallbackRoot(dir string) error {
+	tmp := filepath.Dir(dir)
+	if runtime.GOOS == "windows" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("%s: create %s: %w", Variable, dir, err)
+		}
+		return nil
+	}
+	if err := checkAncestors(tmp); err != nil {
+		return err
+	}
+	if err := mkdirPrivate(dir); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", Variable, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%s: %s is not a directory of bd's own (a symlink or a file); refusing to start the server: remove it", Variable, dir)
+	}
+	if uid, ok := fileOwner(info); ok && uid != os.Getuid() {
+		return fmt.Errorf("%s: %s belongs to another user; refusing to start the server: set TMPDIR to a directory you own (or HOME to one you can write), or have it removed", Variable, dir)
+	}
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("%s: %s has mode %#o, not 0700; refusing to start the server: remove it (bd recreates it), or chmod 700 %s", Variable, dir, info.Mode().Perm(), dir)
+	}
+	return nil
+}
+
+// ensureRoot creates or checks root (Root): ~/.beads as below, or the
+// fallback directory.
+func ensureRoot(root string, fallback bool) error {
+	if fallback {
+		return ensureFallbackRoot(root)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return fmt.Errorf("%s: create %s: %w", Variable, root, err)
+		}
+		return nil
+	}
+	// Check what holds ~/.beads before changing anything in it.
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		return fmt.Errorf("%s: create %s: %w", Variable, filepath.Dir(root), err)
+	}
+	if err := checkAncestors(filepath.Dir(root)); err != nil {
+		return err
+	}
+	if err := ensureDotBeads(root); err != nil {
+		return err
+	}
+	return checkAncestors(root)
+}
+
+// PrivateDir creates or checks, and returns, <Root>/private: a directory only
+// the user can enter (0700, owned, not a symlink) for small secrets of bd's
+// own, such as the key internal/managedroot binds files with. When Root is
+// inside a git work tree (a home directory kept as a dotfiles repository),
+// the fallback root is used instead, so such a secret is never in a place a
+// commit could pick up.
+func PrivateDir() (string, error) {
+	root, fallback, err := Root()
+	if err != nil {
+		return "", err
+	}
+	if !fallback {
+		// Judge where ~/.beads really is: a symlinked ~/.beads into a
+		// dotfiles repository is inside that work tree too.
+		resolved := root
+		if r, rerr := filepath.EvalSymlinks(root); rerr == nil {
+			resolved = r
+		}
+		if inGitWorkTree(resolved) || inGitWorkTree(root) {
+			root, fallback = FallbackRoot(), true
+		}
+	}
+	if err := ensureRoot(root, fallback); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "private")
+	if runtime.GOOS == "windows" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("%s: create %s: %w", Variable, dir, err)
+		}
+		return dir, nil
+	}
+	if err := ensurePrivate(dir); err != nil {
+		return "", err
+	}
+	writePrivateGitignore(dir)
+	return dir, nil
+}
+
+// writePrivateGitignore keeps a .gitignore of "*" in dir, so nothing bd
+// keeps there is ever picked up by a commit of a repository that holds it.
+// It replaces whatever is there (a symlink included) and never writes
+// through it.
+func writePrivateGitignore(dir string) {
+	path := filepath.Join(dir, ".gitignore")
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		if b, rerr := os.ReadFile(path); rerr == nil && string(b) == "*\n" { //nolint:gosec // G304: fixed name in bd's private directory
+			return
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".gitignore.tmp-*")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	_, werr := tmp.WriteString("*\n")
+	cerr := tmp.Close()
+	if werr == nil && cerr == nil {
+		_ = os.Rename(name, path)
+	}
 }
 
 // Home is the user's home directory, which holds every private directory.
@@ -91,6 +263,10 @@ func EnsureDir(rootDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	root, fallback, err := Root()
+	if err != nil {
+		return "", err
+	}
 	if runtime.GOOS == "windows" {
 		// No Unix owners or modes to check: the directories inherit the
 		// user profile's ACL.
@@ -100,18 +276,7 @@ func EnsureDir(rootDir string) (string, error) {
 		return filepath.Join(parent, FilesDirName), nil
 	}
 	base := filepath.Dir(parent)
-	dotBeads := filepath.Dir(base)
-	// Check what holds ~/.beads before changing anything in it.
-	if err := os.MkdirAll(filepath.Dir(dotBeads), 0o700); err != nil {
-		return "", fmt.Errorf("%s: create %s: %w", Variable, filepath.Dir(dotBeads), err)
-	}
-	if err := checkAncestors(filepath.Dir(dotBeads)); err != nil {
-		return "", err
-	}
-	if err := ensureDotBeads(dotBeads); err != nil {
-		return "", err
-	}
-	if err := checkAncestors(dotBeads); err != nil {
+	if err := ensureRoot(root, fallback); err != nil {
 		return "", err
 	}
 	for _, dir := range []string{base, parent} {
