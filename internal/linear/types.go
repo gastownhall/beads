@@ -6,7 +6,6 @@
 package linear
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -137,31 +136,6 @@ type Issue struct {
 	CreatedAt        string            `json:"createdAt"`
 	UpdatedAt        string            `json:"updatedAt"`
 	CompletedAt      string            `json:"completedAt,omitempty"`
-
-	milestoneReturned bool
-}
-
-// HasMilestoneData distinguishes an explicit null in the GraphQL result
-// (unassigned) from a missing field (insufficient information to unlink).
-func (i *Issue) HasMilestoneData() bool {
-	return i.ProjectMilestone != nil || i.milestoneReturned
-}
-
-func (i *Issue) UnmarshalJSON(data []byte) error {
-	type issueFields Issue
-	wire := struct {
-		*issueFields
-		Milestone json.RawMessage `json:"projectMilestone"`
-	}{issueFields: (*issueFields)(i)}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	i.milestoneReturned = wire.Milestone != nil
-	i.ProjectMilestone = nil
-	if i.milestoneReturned {
-		return json.Unmarshal(wire.Milestone, &i.ProjectMilestone)
-	}
-	return nil
 }
 
 // State represents a workflow state in Linear.

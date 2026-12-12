@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -541,13 +540,10 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 	if opts.Milestones && st != nil {
 		hooks.AfterConvert = func(ctx context.Context, extIssue *tracker.TrackerIssue, conv *tracker.IssueConversion, ref string, existing *types.Issue, syncOpts tracker.SyncOptions) error {
 			li, ok := extIssue.Raw.(*linear.Issue)
-			if !ok || li == nil || !li.HasMilestoneData() {
+			if !ok || li == nil {
 				return nil
 			}
 			if syncOpts.DryRun || opts.DryRun {
-				return nil
-			}
-			if !pullIncludesLinearParents(syncOpts) {
 				return nil
 			}
 			var milestoneRef string
@@ -559,7 +555,12 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 				}
 			}
 			if existing != nil {
-				return reconcileLinearImportedParent(ctx, st, existing.ID, milestoneRef, linearMilestoneExternalRefPrefix, hookActor)
+				// A failed swap keeps the previous parent but must not cost the
+				// issue its other pulled changes, so warn instead of failing it.
+				if err := reconcileLinearImportedParent(ctx, st, existing.ID, milestoneRef, linearMilestoneExternalRefPrefix, hookActor); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: kept the previous milestone parent of %s: %v\n", extIssue.Identifier, err)
+				}
+				return nil
 			}
 			if milestoneRef == "" {
 				return nil
@@ -581,11 +582,6 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 }
 
 const linearMilestoneExternalRefPrefix = "linear:project-milestone:"
-
-func pullIncludesLinearParents(opts tracker.SyncOptions) bool {
-	return (len(opts.DependencyTypes) == 0 || slices.Contains(opts.DependencyTypes, types.DepParentChild)) &&
-		(len(opts.DependencySources) == 0 || slices.Contains(opts.DependencySources, tracker.DependencySourceParent))
-}
 
 func reconcileLinearImportedParent(ctx context.Context, st tracker.Store, childID, parentRef, refPrefix, actor string) error {
 	reconciler, ok := st.(tracker.ImportedParentStore)
