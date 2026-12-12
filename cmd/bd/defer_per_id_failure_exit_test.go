@@ -189,3 +189,26 @@ func TestDeferRefusesClosedIssue(t *testing.T) {
 		})
 	}
 }
+
+// TestDeferNonClosedIssuesUnchanged pins that the closed-issue refusal
+// (bd-g416b2) leaves every other status alone: open, in-progress and
+// already-deferred issues are all deferred, nothing is refused, and the
+// command exits 0.
+func TestDeferNonClosedIssuesUnchanged(t *testing.T) {
+	stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+		"t-open":     {ID: "t-open", Status: types.StatusOpen},
+		"t-progress": {ID: "t-progress", Status: types.StatusInProgress},
+		"t-deferred": {ID: "t-deferred", Status: types.StatusDeferred},
+	}}
+	args := []string{"t-open", "t-progress", "t-deferred"}
+	code, stderr := runDeferWithStub(t, stub, args...)
+	if code != 0 {
+		t.Errorf("bd defer %v: exit %d, want 0\nstderr:\n%s", args, code, stderr)
+	}
+	if strings.Contains(stderr, "Cannot defer") {
+		t.Errorf("bd defer refused an issue that is not closed\nstderr:\n%s", stderr)
+	}
+	if !slices.Equal(stub.written, args) {
+		t.Errorf("wrote %v, want %v", stub.written, args)
+	}
+}
