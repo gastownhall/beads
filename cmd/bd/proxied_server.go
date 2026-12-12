@@ -171,7 +171,7 @@ func validateManagedProxiedServerConfigAtInit(beadsDir, explicitPath, explicitRo
 //			proxy.BackendLocalServer,
 //			false, // autoSyncToOriginRemote — wired in a future iteration
 //			"root",
-//			"", // rootPassword: proxy is loopback-only, no auth
+//			"", // rootPassword: read from the server root (server.RootPasswordFileName)
 //			doltBin,
 //		)
 //	}

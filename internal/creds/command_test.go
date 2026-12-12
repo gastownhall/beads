@@ -212,6 +212,9 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
 		{key: "BD_TOKEN_BUDGET", ok: true},
 		{key: "BEADS_DOLT_SECURE_FILE_PRIV", reason: "security opt-outs must come from your shell environment"},
+		{key: "BEADS_SHARED_SERVER_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", reason: "server data directories must come from your shell environment"},
+		{key: "beads_dolt_data_dir", reason: "server data directories must come from your shell environment"},
 		{key: "beads_dolt_secure_file_priv", reason: "security opt-outs must come from your shell environment"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
@@ -228,8 +231,8 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 // profile and MemStats destinations bd writes on exit, and the log the proxied
 // Dolt server appends to. A committed value would choose a file on the
 // caller's machine for bd to overwrite. The profiling switch that names no
-// path, and the directories bd keeps state of its own naming in, stay
-// admitted.
+// path stays admitted; the server data directories are refused for their own
+// reason.
 func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 	const outputReason = "output file settings must come from your shell environment"
 	for _, tc := range []struct {
@@ -243,9 +246,9 @@ func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 		{key: "BEADS_MEM_STATS", reason: outputReason},
 		{key: "BEADS_PROXIED_SERVER_LOG", reason: outputReason},
 		{key: "BEADS_MEM_PROFILE_NOGC", ok: true},
-		{key: "BEADS_DOLT_DATA_DIR", ok: true},
-		{key: "BEADS_SHARED_SERVER_DIR", ok: true},
-		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", ok: true},
+		{key: "BEADS_DOLT_DATA_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_SHARED_SERVER_DIR", reason: "server data directories must come from your shell environment"},
+		{key: "BEADS_PROXIED_SERVER_ROOT_PATH", reason: "server data directories must come from your shell environment"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			ok, reason := AllowedProjectEnvKey(tc.key)

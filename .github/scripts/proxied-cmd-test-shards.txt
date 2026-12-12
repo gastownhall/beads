@@ -175,6 +175,7 @@
 
 34 19 TestProxiedServerCreate
 34 19 TestProxiedServerMolCurrent
+34 19 TestProxiedServerRootPasswordIgnoresEnvCredentials
 34 19 TestProxiedServerServeBatchClose
 34 19 TestProxiedServerShow3
 34 19 TestServerModeTypesAgreeWithCreate
@@ -198,6 +199,7 @@
 
 34 22 TestProxiedServerGateCreateInheritsRepoMetadata
 34 22 TestProxiedServerRecomputeBlocked
+34 22 TestProxiedServerRootPasswordSecuresAStoreWithPendingMigrations
 34 22 TestProxiedServerServeEdgeCounts
 34 22 TestProxiedServerTag
 34 22 TestProxiedServerUpdateB

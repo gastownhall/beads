@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/managedroot"
 	"github.com/steveyegge/beads/internal/proxiedopen"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
@@ -81,9 +82,12 @@ not intended to be invoked directly by users.`,
 // dbProxyChildExit maps the error ListenAndServe returned to the child's
 // exit. A lost spawn race exits with LockHeldExitCode. A database server that
 // refused to start because bd cannot confine its SQL file access
-// (server.ErrFileConfinement) exits with ConfinementRefusedExitCode, which
-// tells the spawning bd not to spawn it again, after writing the reason to
-// stderr, the server log. Anything else is returned as it is.
+// (server.ErrFileConfinement) exits with ConfinementRefusedExitCode, and one
+// whose root password could not be applied (managedroot.IsApplyError) exits
+// with RootPasswordExitCode. Both tell the spawning bd not to spawn it again,
+// after writing the reason to stderr, the server log: the root-password line
+// starts with proxy.RootPasswordFailurePrefix, which the spawning bd reads
+// back. Anything else is returned as it is.
 func dbProxyChildExit(cmd *cobra.Command, stderr io.Writer, err error) error {
 	switch {
 	case errors.Is(err, proxy.ErrLockHeld):
@@ -93,8 +97,19 @@ func dbProxyChildExit(cmd *cobra.Command, stderr io.Writer, err error) error {
 		// The line above is the error; cobra's own line would only repeat it.
 		cmd.SilenceErrors = true
 		return &exitError{Code: proxy.ConfinementRefusedExitCode}
+	case managedroot.IsApplyError(err):
+		_, _ = fmt.Fprintln(stderr, rootPasswordFailureLine(err))
+		cmd.SilenceErrors = true
+		return &exitError{Code: proxy.RootPasswordExitCode}
 	}
 	return err
+}
+
+// rootPasswordFailureLine is the line db-proxy-child prints for a root
+// password failure: proxy.RootPasswordFailurePrefix and the error, on one
+// line.
+func rootPasswordFailureLine(err error) string {
+	return proxy.RootPasswordFailurePrefix + strings.Join(strings.Fields(err.Error()), " ")
 }
 
 // dbProxyChildProxyOpts builds the child's proxy options from its flags.
