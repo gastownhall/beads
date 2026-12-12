@@ -516,6 +516,77 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	}
 }
 
+// TestBDPWatchEventsRefusesWithoutPullSSE: the watch reads the changefeed
+// with pull's sse transport, so before it pulls it reads the scope's
+// capabilities, and a scope whose pull does not offer sse is refused here,
+// naming what it does offer, rather than sent a request it answers 400
+// (gastownhall/bdp#854).
+func TestBDPWatchEventsRefusesWithoutPullSSE(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		core string
+		says string
+	}{
+		{"pull with page only", `{"call":{"async":false},"pull":{"sse":false,"jsonl":false,"filter":false,"selector":false}}`, "its pull offers page only"},
+		{"pull with page and jsonl", `{"call":{"async":false},"pull":{"sse":false,"jsonl":true,"filter":false,"selector":false}}`, "its pull offers page and jsonl"},
+		{"no pull", `{"call":{"async":false}}`, "it does not offer pull"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/sys/capabilities" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":`+tc.core+`,"scope":{}}}`)
+					return
+				}
+				problemJSON(w, http.StatusBadRequest, `{"type":"about:blank","title":"unsupported transport","status":400}`)
+			})
+			stream, err := c.WatchEvents(context.Background(), 0)
+			if stream != nil {
+				stream.Close()
+			}
+			var refused *ChangefeedNotStreamedError
+			if !errors.Is(err, ErrChangefeedNotStreamed) || !errors.As(err, &refused) || refused.ServerURL == "" {
+				t.Fatalf("got %v, want ChangefeedNotStreamedError", err)
+			}
+			if !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("error %q does not say %q", err, tc.says)
+			}
+			for i := 0; i < rec.count(); i++ {
+				if p := rec.at(t, i).path; p != "/sys/capabilities" {
+					t.Errorf("request %d went to %s: a scope without pull.sse must not be pulled", i+1, p)
+				}
+			}
+		})
+	}
+}
+
+// TestBDPWatchEventsReadsPullSSEOnce: a scope that offers pull.sse is pulled,
+// and a reconnect on the same client does not read the capabilities again.
+func TestBDPWatchEventsReadsPullSSEOnce(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sys/capabilities" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"pull":{"sse":true,"jsonl":false,"filter":false,"selector":false}},"scope":{}}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+	})
+	for i := 0; i < 2; i++ {
+		stream, err := c.WatchEvents(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("connect %d: %v", i+1, err)
+		}
+		stream.Close()
+	}
+	var paths []string
+	for i := 0; i < rec.count(); i++ {
+		paths = append(paths, rec.at(t, i).path)
+	}
+	if want := []string{"/sys/capabilities", "/" + BDPChangesPullPath, "/" + BDPChangesPullPath}; !reflect.DeepEqual(paths, want) {
+		t.Errorf("requests %v, want %v", paths, want)
+	}
+}
+
 // TestBDPPrimitivesCarryNoBdHeaders: only what carries bd's own wire (a call
 // of a v0 operation, the changefeed pull) is stamped with the bd headers. A
 // BDP primitive of the service's own names no bd wire shape, so even on a
