@@ -31,6 +31,18 @@ type IssueUpdater interface {
 	ApplyIssueUpdate(context.Context, string, map[string]interface{}, []string, string) error
 }
 
+// ParentSwapper is the optional Store capability for keeping a child's
+// imported parent-child edges in step with an external tracker in one
+// transaction. Both in-tree adapters (directStore, uowStore) implement it.
+type ParentSwapper interface {
+	// SwapParents removes childID's parent-child edges to the ids in remove
+	// and, when add != "", gives childID a parent-child edge to add, all in
+	// one transaction. An id in remove whose edge is gone, or is not
+	// parent-child, is left alone. An existing parent-child edge to add is
+	// kept. If any write fails, nothing changes and the error is returned.
+	SwapParents(ctx context.Context, childID string, remove []string, add, actor string) error
+}
+
 // ExternalRefHistoryStore is an optional capability used for precise
 // relink/conflict detection.
 type ExternalRefHistoryStore interface {
@@ -76,6 +88,7 @@ type directStore struct{ storage.Storage }
 
 var _ Store = (*directStore)(nil)
 var _ IssueUpdater = (*directStore)(nil)
+var _ ParentSwapper = (*directStore)(nil)
 
 func (s *directStore) ApplyIssueUpdate(ctx context.Context, id string, updates map[string]interface{}, labels []string, actor string) error {
 	dolt, ok := s.Storage.(storage.IssueLifecycleStore)

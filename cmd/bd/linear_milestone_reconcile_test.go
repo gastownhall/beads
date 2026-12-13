@@ -1,0 +1,242 @@
+//go:build cgo && integration
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/linear"
+	"github.com/steveyegge/beads/internal/storage/dolt"
+	"github.com/steveyegge/beads/internal/tracker"
+	"github.com/steveyegge/beads/internal/types"
+)
+
+// linearMilestoneReconcileFixture wires the mock Linear server, a disposable
+// Dolt store and the --milestones pull hooks used by the milestone-parent
+// reconcile tests (bd-rfjghy).
+type linearMilestoneReconcileFixture struct {
+	ctx      context.Context
+	t        *testing.T
+	store    *dolt.DoltStore
+	mock     *mockLinearServer
+	lt       *linear.Tracker
+	warnings []string
+}
+
+func newLinearMilestoneReconcileFixture(t *testing.T) *linearMilestoneReconcileFixture {
+	t.Helper()
+	ctx := context.Background()
+	teamID := "test-team-uuid"
+	// linear.api_key is a secret, read from config.yaml or LINEAR_API_KEY and
+	// never from the database (config.IsYamlOnlyKey).
+	t.Setenv("LINEAR_API_KEY", "test-api-key")
+	// The endpoint trust gate needs a workspace to key the pin on.
+	setupEndpointTrustWorkspaceForTest(t)
+	store, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	mock := newMockLinearServer(teamID, "MOCK")
+	server := httptest.NewServer(mock)
+	t.Cleanup(server.Close)
+	// The store-config linear.api_endpoint is shared configuration; a private
+	// source must confirm the endpoint before the key goes out.
+	t.Setenv("LINEAR_API_ENDPOINT", server.URL)
+	for k, v := range map[string]string{
+		"linear.team_id":      teamID,
+		"linear.api_endpoint": server.URL,
+		"issue_prefix":        "bd",
+	} {
+		if err := store.SetConfig(ctx, k, v); err != nil {
+			t.Fatalf("SetConfig(%s): %v", k, err)
+		}
+	}
+
+	lt := &linear.Tracker{}
+	lt.SetTeamIDs([]string{teamID})
+	if err := lt.Init(ctx, store); err != nil {
+		t.Fatalf("Tracker.Init: %v", err)
+	}
+	return &linearMilestoneReconcileFixture{ctx: ctx, t: t, store: store, mock: mock, lt: lt}
+}
+
+// setIssue (re)writes one mock Linear issue. at is the row's UpdatedAt: an
+// incremental pull only processes a changed row whose UpdatedAt moved past the
+// previous pull's linear.last_sync (older rows fall to the engine's overlap
+// guard before any hook runs), so changed rows pass time.Now().
+func (f *linearMilestoneReconcileFixture) setIssue(uuid, identifier, title string, ms *linear.ProjectMilestone, at time.Time) {
+	f.t.Helper()
+	f.mock.mu.Lock()
+	defer f.mock.mu.Unlock()
+	f.mock.issues[uuid] = &linear.Issue{
+		ID:               uuid,
+		Identifier:       identifier,
+		Title:            title,
+		URL:              "https://linear.app/mock/issue/" + identifier,
+		Priority:         2,
+		State:            &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
+		Description:      "reconcile fixture",
+		ProjectMilestone: ms,
+		CreatedAt:        at.Add(-time.Hour).Format(time.RFC3339),
+		UpdatedAt:        at.Format(time.RFC3339),
+	}
+}
+
+// pull runs one full pull with the --milestones hooks and a warning
+// collector. The hooks get tracker.NewStore(store) — the same adapted seam
+// trackerStoreForCommand hands them in direct mode, where the ParentSwapper
+// capability lives.
+func (f *linearMilestoneReconcileFixture) pull(opts tracker.SyncOptions) *tracker.SyncResult {
+	f.t.Helper()
+	eng := tracker.NewEngine(f.lt, f.store, "test-actor")
+	eng.PullHooks = buildLinearPullHooksForStore(f.ctx, tracker.NewStore(f.store), linearPullHookOptions{
+		Milestones: true,
+		Actor:      "test-actor",
+		Warn:       func(msg string) { f.warnings = append(f.warnings, msg) },
+	})
+	result, err := eng.Sync(f.ctx, opts)
+	if err != nil {
+		f.t.Fatalf("pull: %v", err)
+	}
+	return result
+}
+
+// createPlainEpic inserts a local epic with no Linear milestone identity.
+func (f *linearMilestoneReconcileFixture) createPlainEpic(id, title string) *types.Issue {
+	f.t.Helper()
+	epic := &types.Issue{ID: id, Title: title, Status: types.StatusOpen, Priority: 2, IssueType: types.TypeEpic}
+	if err := f.store.CreateIssue(f.ctx, epic, "test-actor"); err != nil {
+		f.t.Fatalf("CreateIssue(%s): %v", id, err)
+	}
+	return epic
+}
+
+func (f *linearMilestoneReconcileFixture) issueByRef(ref string) *types.Issue {
+	f.t.Helper()
+	issue, err := f.store.GetIssueByExternalRef(f.ctx, ref)
+	if err != nil {
+		f.t.Fatalf("GetIssueByExternalRef(%s): %v", ref, err)
+	}
+	return issue
+}
+
+// dependencyRows renders the issue's outgoing dependency rows — including
+// each row's surrogate id, type, creator and creation stamp — for no-write
+// comparisons. A delete-and-re-add of the same edge would change the stamp
+// and show up here.
+func (f *linearMilestoneReconcileFixture) dependencyRows(issueID string) []string {
+	f.t.Helper()
+	deps, err := f.store.GetDependencyRecords(f.ctx, issueID)
+	if err != nil {
+		f.t.Fatalf("GetDependencyRecords(%s): %v", issueID, err)
+	}
+	rows := make([]string, 0, len(deps))
+	for _, d := range deps {
+		rows = append(rows, fmt.Sprintf("%s|%s|%s|%s", d.DependsOnID, d.Type, d.CreatedBy, d.CreatedAt.Format(time.RFC3339Nano)))
+	}
+	sort.Strings(rows)
+	return rows
+}
+
+// parentIDs returns the sorted bead IDs of the issue's parent-child edge
+// targets, whatever kind of issue the parent is.
+func (f *linearMilestoneReconcileFixture) parentIDs(issueID string) []string {
+	f.t.Helper()
+	deps, err := f.store.GetDependenciesWithMetadata(f.ctx, issueID)
+	if err != nil {
+		f.t.Fatalf("GetDependenciesWithMetadata(%s): %v", issueID, err)
+	}
+	var out []string
+	for _, d := range deps {
+		if d.DependencyType == types.DepParentChild {
+			out = append(out, d.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// milestoneParentIDs returns the sorted bead IDs of the issue's parent-child
+// edges whose target is a Linear milestone epic.
+func (f *linearMilestoneReconcileFixture) milestoneParentIDs(issueID string) []string {
+	f.t.Helper()
+	deps, err := f.store.GetDependenciesWithMetadata(f.ctx, issueID)
+	if err != nil {
+		f.t.Fatalf("GetDependenciesWithMetadata(%s): %v", issueID, err)
+	}
+	var out []string
+	for _, d := range deps {
+		if d.DependencyType != types.DepParentChild {
+			continue
+		}
+		issue := d.Issue
+		if isLinearMilestoneIssue(&issue) {
+			out = append(out, d.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (f *linearMilestoneReconcileFixture) addDependency(from, to string, depType types.DependencyType) {
+	f.t.Helper()
+	if err := f.store.AddDependency(f.ctx, &types.Dependency{IssueID: from, DependsOnID: to, Type: depType}, "test-actor"); err != nil {
+		f.t.Fatalf("AddDependency(%s -> %s, %s): %v", from, to, depType, err)
+	}
+}
+
+func (f *linearMilestoneReconcileFixture) removeDependency(from, to string) {
+	f.t.Helper()
+	if err := f.store.RemoveDependency(f.ctx, from, to, "test-actor"); err != nil {
+		f.t.Fatalf("RemoveDependency(%s -> %s): %v", from, to, err)
+	}
+}
+
+func assertStringSlicesEqual(t *testing.T, label string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %v, want %v", label, got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("%s = %v, want %v", label, got, want)
+		}
+	}
+}
+
+// TestLinearPullMilestoneMoveReplacesOldEpic (AC-1): a --milestones pull that
+// finds an issue moved to another Linear milestone leaves exactly the new
+// milestone epic as its imported milestone parent.
+func TestLinearPullMilestoneMoveReplacesOldEpic(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, time.Now().UTC().Add(-time.Hour))
+	f.pull(tracker.SyncOptions{Pull: true})
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	// A hand-added parent-child edge to a plain local epic must survive the
+	// reconcile.
+	plain := f.createPlainEpic("bd-plain-epic", "Plain epic")
+	f.addDependency(child.ID, plain.ID, types.DepParentChild)
+
+	// Move MOCK-1 to milestone M2. The bumped UpdatedAt is past the previous
+	// pull's linear.last_sync so the pull processes the row.
+	f.setIssue("uuid-1", "MOCK-1", "v2", m2, time.Now().UTC().Add(10*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	e2 := f.issueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "milestone parents after move", f.milestoneParentIDs(child.ID), []string{e2.ID})
+	assertStringSlicesEqual(t, "all parents after move", f.parentIDs(child.ID), []string{e2.ID, plain.ID})
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v2" {
+		t.Fatalf("title after move = %+v (%v), want %q", issue, err, "v2")
+	}
+}

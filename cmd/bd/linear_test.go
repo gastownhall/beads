@@ -2145,3 +2145,111 @@ func (s *linearSyncStore) PreviousExternalRef(context.Context, string, time.Time
 	}
 	return *s.issue.ExternalRef, true, nil
 }
+
+// TestPlanLinearMilestoneParents pins the pure planning behind the pull
+// hook's milestone-parent reconcile (bd-rfjghy): keep when unchanged, replace
+// when the milestone moved, remove-only when Linear reports none.
+func TestPlanLinearMilestoneParents(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		current    []string
+		want       string
+		wantRemove []string
+		wantAdd    string
+	}{
+		{
+			name:       "keep: parent already matches",
+			current:    []string{"e2"},
+			want:       "e2",
+			wantRemove: nil,
+			wantAdd:    "",
+		},
+		{
+			name:       "replace: moved milestone",
+			current:    []string{"e1"},
+			want:       "e2",
+			wantRemove: []string{"e1"},
+			wantAdd:    "e2",
+		},
+		{
+			name:       "replace keeps want when also carrying stale parents",
+			current:    []string{"e1", "e3"},
+			want:       "e2",
+			wantRemove: []string{"e1", "e3"},
+			wantAdd:    "e2",
+		},
+		{
+			name:       "no add when want already present among stale parents",
+			current:    []string{"e1", "e2"},
+			want:       "e2",
+			wantRemove: []string{"e1"},
+			wantAdd:    "",
+		},
+		{
+			name:       "remove-only: milestone cleared",
+			current:    []string{"e1"},
+			want:       "",
+			wantRemove: []string{"e1"},
+			wantAdd:    "",
+		},
+		{
+			name:       "no parents, no milestone: empty plan",
+			current:    nil,
+			want:       "",
+			wantRemove: nil,
+			wantAdd:    "",
+		},
+		{
+			name:       "no parents, new milestone: add-only plan",
+			current:    nil,
+			want:       "e2",
+			wantRemove: nil,
+			wantAdd:    "e2",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			remove, add := planLinearMilestoneParents(tc.current, tc.want)
+			if len(remove) != len(tc.wantRemove) {
+				t.Fatalf("remove = %v, want %v", remove, tc.wantRemove)
+			}
+			for i := range remove {
+				if remove[i] != tc.wantRemove[i] {
+					t.Fatalf("remove = %v, want %v", remove, tc.wantRemove)
+				}
+			}
+			if add != tc.wantAdd {
+				t.Fatalf("add = %q, want %q", add, tc.wantAdd)
+			}
+		})
+	}
+}
+
+// TestLinearMilestoneParentIDsFiltersNonMilestoneEdges pins that only
+// parent-child edges whose target is a Linear milestone epic count as
+// imported milestone parents; a plain epic or a blocks edge never does.
+func TestLinearMilestoneParentIDsFiltersNonMilestoneEdges(t *testing.T) {
+	t.Parallel()
+	milestoneRef := linearMilestoneExternalRef("m1")
+	milestoneMeta := json.RawMessage(`{"linear":{"kind":"project_milestone","project_milestone":{"id":"m2"}}}`)
+	rows := []*types.IssueWithDependencyMetadata{
+		{Issue: types.Issue{ID: "epic-by-ref", IssueType: types.TypeEpic, ExternalRef: &milestoneRef}, DependencyType: types.DepParentChild},
+		{Issue: types.Issue{ID: "epic-by-metadata", IssueType: types.TypeEpic, Metadata: milestoneMeta}, DependencyType: types.DepParentChild},
+		{Issue: types.Issue{ID: "plain-epic", IssueType: types.TypeEpic}, DependencyType: types.DepParentChild},
+		{Issue: types.Issue{ID: "epic-by-ref-blocks", IssueType: types.TypeEpic, ExternalRef: &milestoneRef}, DependencyType: types.DepBlocks},
+	}
+	// The helper preserves row order; only milestone-epic parent-child rows
+	// survive the filter.
+	got := linearMilestoneParentIDs(rows)
+	want := []string{"epic-by-ref", "epic-by-metadata"}
+	if len(got) != len(want) {
+		t.Fatalf("linearMilestoneParentIDs = %v, want %v", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("linearMilestoneParentIDs = %v, want %v", got, want)
+		}
+	}
+}

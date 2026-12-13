@@ -34,6 +34,7 @@ type uowStore struct{ provider uow.UnitOfWorkProvider }
 
 var _ Store = (*uowStore)(nil)
 var _ IssueUpdater = (*uowStore)(nil)
+var _ ParentSwapper = (*uowStore)(nil)
 
 func (s *uowStore) GetConfig(ctx context.Context, key string) (string, error) {
 	return uow.RunTxRead(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
