@@ -254,4 +254,82 @@ func TestEmbeddedUnclaimBatchAndRefusals(t *testing.T) {
 			t.Errorf("expected status open after same-identity unclaim, got %s", got.Status)
 		}
 	})
+
+	// The refusal matrix (GH#8796, AC-8): every exit code and resulting row is
+	// what the raw verb produced, through the Releaser role. (a) and (c) still
+	// name the holder; only (d) and (e) changed wording, to the role's
+	// sentences pinned above.
+	t.Run("unclaim_refusal_matrix", func(t *testing.T) {
+		held := func(t *testing.T) *types.Issue {
+			t.Helper()
+			issue := bdCreate(t, bd, dir, "Matrix "+t.Name(), "--type", "task")
+			bdUpdate(t, bd, dir, issue.ID, "--claim", "--actor", "alice")
+			return issue
+		}
+		unchanged := func(t *testing.T, id string) {
+			t.Helper()
+			got := bdShow(t, bd, dir, id)
+			if got.Assignee != "alice" || got.Status != types.StatusInProgress {
+				t.Errorf("%s = %s/%q after the refused release, want in_progress/alice", id, got.Status, got.Assignee)
+			}
+		}
+
+		t.Run("(a) another actor's claim without --force", func(t *testing.T) {
+			issue := held(t)
+			out, code := bdRunFailCode(t, bd, dir, "unclaim", issue.ID, "--actor", "bob")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1:\n%s", code, out)
+			}
+			if !strings.Contains(out, "held by alice") {
+				t.Errorf("refusal does not name the holder:\n%s", out)
+			}
+			unchanged(t, issue.ID)
+		})
+
+		t.Run("(b) the same with --force releases", func(t *testing.T) {
+			issue := held(t)
+			bdUnclaim(t, bd, dir, issue.ID, "--force", "--actor", "bob")
+			got := bdShow(t, bd, dir, issue.ID)
+			if got.Assignee != "" || got.Status != types.StatusOpen {
+				t.Errorf("%s = %s/%q after --force, want open/unassigned", issue.ID, got.Status, got.Assignee)
+			}
+		})
+
+		t.Run("(c) a mismatched --if-assignee", func(t *testing.T) {
+			issue := held(t)
+			out, code := bdRunFailCode(t, bd, dir, "unclaim", issue.ID, "--actor", "supervisor", "--if-assignee", "carol")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1:\n%s", code, out)
+			}
+			if !strings.Contains(out, "alice") {
+				t.Errorf("refusal does not name the holder:\n%s", out)
+			}
+			unchanged(t, issue.ID)
+		})
+
+		t.Run("(d) an unassigned open row", func(t *testing.T) {
+			issue := bdCreate(t, bd, dir, "Matrix unassigned", "--type", "task")
+			out, code := bdRunFailCode(t, bd, dir, "unclaim", issue.ID)
+			if code != 1 {
+				t.Fatalf("exit %d, want 1:\n%s", code, out)
+			}
+			if !strings.Contains(out, "has no assignee to release") {
+				t.Errorf("refusal is not the role's unheld sentence:\n%s", out)
+			}
+		})
+
+		t.Run("(e) a closed row", func(t *testing.T) {
+			issue := held(t)
+			// The row is alice's; the harness actor is not, so close it the
+			// way the front-door seed closes claimed rows.
+			bdClose(t, bd, dir, issue.ID, "--force")
+			out, code := bdRunFailCode(t, bd, dir, "unclaim", issue.ID)
+			if code != 1 {
+				t.Fatalf("exit %d, want 1:\n%s", code, out)
+			}
+			if !strings.Contains(out, `has status "closed", which is neither "open" nor "in_progress"`) {
+				t.Errorf("refusal is not the role's status sentence:\n%s", out)
+			}
+		})
+	})
 }
