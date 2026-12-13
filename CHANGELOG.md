@@ -1741,6 +1741,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace (GH#8796).** They called raw store verbs the http backend
+  refuses (`UnclaimIssue`, `AddIssueComment`, `AddDependency`), so a worker
+  could not give up a claim and triage could not record a duplicate. They now
+  go through the issueops roles on every backend: `bd unclaim` (with
+  `--force`, `--if-assignee` and `--reason`) through `Releaser`, its reason
+  through `Commenter`; `bd duplicate` and `bd supersede` as one
+  `BatchApplier` plan that adds the edge and force-closes the source
+  together. Local behavior changes with them: a refused duplicate or
+  supersede now writes nothing (the edge used to land before a failed
+  close); a template refuses with the template read-only sentence, as
+  `bd close` does, instead of being linked and closed; a dotted child marked
+  as a duplicate of, or superseded by, its own ancestor refuses with the
+  dotted-child rule; both record a `dependency_added` event, and their Dolt
+  commit message names the command. `bd unclaim` on a closed or otherwise
+  non-releasable issue now says `<id> has status "<status>", which is
+  neither "open" nor "in_progress"`, and on an unassigned issue
+  `<id> has no assignee to release`; exit codes and the refused set are
+  unchanged. With auto-commit on, `bd unclaim --reason` records the release
+  and its comment as two Dolt commits. The proxied-server route is
+  unchanged. Thanks to @Quisharoo for the report and for #8797, which this
+  builds on.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

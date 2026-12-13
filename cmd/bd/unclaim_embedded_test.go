@@ -172,16 +172,24 @@ func TestEmbeddedUnclaimBatchAndRefusals(t *testing.T) {
 		// Close the issue first
 		bdClose(t, bd, dir, issue.ID)
 		out := bdUnclaimFail(t, bd, dir, issue.ID)
-		if !strings.Contains(out, "cannot unclaim closed issue") {
+		// The Releaser role's ErrNotReleasable sentence (GH#8796).
+		if !strings.Contains(out, issue.ID+` has status "closed", which is neither "open" nor "in_progress"`) {
 			t.Errorf("expected error about closed issue, got: %s", out)
+		}
+		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusClosed {
+			t.Errorf("refused unclaim of a closed issue changed its status to %s", got.Status)
 		}
 	})
 
 	t.Run("unclaim_unassigned_issue", func(t *testing.T) {
 		issue := bdCreate(t, bd, dir, "Unassigned test", "--type", "task")
 		out := bdUnclaimFail(t, bd, dir, issue.ID)
-		if !strings.Contains(out, "is not assigned") {
+		// The Releaser role's ErrNotClaimed sentence (GH#8796).
+		if !strings.Contains(out, issue.ID+" has no assignee to release") {
 			t.Errorf("expected error about unassigned issue, got: %s", out)
+		}
+		if got := bdShow(t, bd, dir, issue.ID); got.Status != types.StatusOpen || got.Assignee != "" {
+			t.Errorf("refused unclaim of an unassigned issue changed it to %s/%q", got.Status, got.Assignee)
 		}
 	})
 
@@ -227,6 +235,29 @@ func TestEmbeddedUnclaimBatchAndRefusals(t *testing.T) {
 		}
 		if got.Status != types.StatusOpen {
 			t.Errorf("expected status open after --force unclaim, got %s", got.Status)
+		}
+	})
+
+	// A mismatched --if-assignee is the compare-and-set refusing: nothing
+	// changes, bd exits nonzero, and the error names the actual holder.
+	t.Run("unclaim_if_assignee_mismatch_rejected", func(t *testing.T) {
+		issue := bdCreate(t, bd, dir, "CAS release", "--type", "task")
+		bdUpdate(t, bd, dir, issue.ID, "--claim", "--actor", "alice")
+
+		out := bdUnclaimFail(t, bd, dir, issue.ID, "--if-assignee", "carol", "--actor", "bob")
+		if !strings.Contains(out, "alice") {
+			t.Errorf("mismatch refusal should name the holder alice, got: %s", out)
+		}
+		got := bdShow(t, bd, dir, issue.ID)
+		if got.Assignee != "alice" || got.Status != types.StatusInProgress {
+			t.Errorf("refused --if-assignee release changed %s to %s/%q", issue.ID, got.Status, got.Assignee)
+		}
+
+		// Naming the real holder releases it, though bob is not the holder.
+		bdUnclaim(t, bd, dir, issue.ID, "--if-assignee", "alice", "--actor", "bob")
+		got = bdShow(t, bd, dir, issue.ID)
+		if got.Assignee != "" || got.Status != types.StatusOpen {
+			t.Errorf("--if-assignee alice left %s as %s/%q, want open/unassigned", issue.ID, got.Status, got.Assignee)
 		}
 	})
 
