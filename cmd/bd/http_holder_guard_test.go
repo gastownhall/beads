@@ -372,11 +372,56 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
-	// No CLI command releases over http today (`bd unclaim` reaches
-	// UnclaimIssue, which the http backend does not serve), so the release
-	// rule is pinned at the server, through each person's gateway: the
-	// stranger's release is refused with the ownership code, and the holder's
-	// succeeds although neither body named the holder.
+	t.Run("unclaim", func(t *testing.T) {
+		id := claimed(t, "held for CLI release")
+		mark := bob.gateway.mark()
+		if _, stderr, err := bob.run(t, bd, "unclaim", id); err == nil || !bob.gateway.sawWrite(mark, "/issues/"+id+":release") {
+			t.Fatalf("want refusal from server, got %v: %s", err, stderr)
+		}
+		if _, _, err := alice.run(t, bd, "unclaim", id, "--if-assignee", bobSubject); err == nil {
+			t.Fatal("released despite a stale holder")
+		}
+		if status, holder := alice.row(t, bd, id); status != "in_progress" || holder != aliceSubject {
+			t.Fatalf("refused release changed %s to %s/%q", id, status, holder)
+		}
+		alice.mustRun(t, bd, "unclaim", id, "--if-assignee", aliceSubject, "--reason", "handoff", "--json")
+		if out := alice.mustRun(t, bd, "comments", id, "--json"); !strings.Contains(out, "handoff") {
+			t.Fatalf("missing release reason: %s", out)
+		}
+		alice.mustRun(t, bd, "update", id, "--claim")
+		alice.mustRun(t, bd, "unclaim", id)
+		if status, holder := alice.row(t, bd, id); status != "open" || holder != "" {
+			t.Fatalf("after unclaim %s = %s/%q", id, status, holder)
+		}
+	})
+
+	for _, tc := range []struct{ command, flag, edge string }{
+		{"duplicate", "--of", "duplicates"},
+		{"supersede", "--with", "supersedes"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			id := claimed(t, "old issue")
+			target := alice.create(t, bd, "canonical issue")
+			if _, _, err := bob.run(t, bd, tc.command, id, tc.flag, target); err == nil {
+				t.Fatal("non-holder closed the issue")
+			}
+			if out := alice.mustRun(t, bd, "show", id, "--json"); strings.Contains(out, target) {
+				t.Fatalf("refused close left an edge: %s", out)
+			}
+			alice.mustRun(t, bd, tc.command, id, tc.flag, target)
+			if status, _ := alice.row(t, bd, id); status != "closed" {
+				t.Fatalf("%s is %s after %s", id, status, tc.command)
+			}
+			if status, _ := alice.row(t, bd, target); status != "open" {
+				t.Fatalf("target %s is %s", target, status)
+			}
+			out := alice.mustRun(t, bd, "show", id, "--json")
+			if !strings.Contains(out, target) || !strings.Contains(out, tc.edge) {
+				t.Fatalf("missing %s edge to %s: %s", tc.edge, target, out)
+			}
+		})
+	}
+
 	t.Run("release", func(t *testing.T) {
 		id := claimed(t, "held for release")
 		release := func(c *holderGuardClient) (int, string) {

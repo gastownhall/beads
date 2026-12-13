@@ -8,6 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var duplicateCmd = &cobra.Command{
@@ -72,7 +73,6 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 
 	ctx := getRootContext()
 	store := getStore()
-	actor := getActor()
 
 	// Resolve partial IDs
 	var duplicateID, canonicalID string
@@ -97,20 +97,8 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("canonical issue not found: %s", canonicalID)
 	}
 
-	// Add a "duplicates" dependency edge (duplicate → canonical)
-	dep := &types.Dependency{
-		IssueID:     duplicateID,
-		DependsOnID: canonicalID,
-		Type:        types.DepDuplicates,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add duplicate link: %w", err)
-	}
-
-	// Close the duplicate issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close duplicate: %w", err)
+	if err := linkAndClose(duplicateID, canonicalID, types.DepDuplicates); err != nil {
+		return err
 	}
 
 	commandDidWrite.Store(true)
@@ -142,7 +130,6 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	ctx := getRootContext()
 	store := getStore()
-	actor := getActor()
 
 	// Resolve partial IDs
 	var oldID, newID string
@@ -167,20 +154,8 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("replacement issue not found: %s", newID)
 	}
 
-	// Add a "supersedes" dependency edge (old → new)
-	dep := &types.Dependency{
-		IssueID:     oldID,
-		DependsOnID: newID,
-		Type:        types.DepSupersedes,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add supersede link: %w", err)
-	}
-
-	// Close the superseded issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close superseded issue: %w", err)
+	if err := linkAndClose(oldID, newID, types.DepSupersedes); err != nil {
+		return err
 	}
 
 	commandDidWrite.Store(true)
@@ -195,4 +170,37 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s Marked %s as superseded by %s (closed)\n", ui.RenderPass("✓"), oldID, newID)
 	return nil
+}
+
+// Commit the edge and closure together so a refused close cannot leave a
+// duplicate or supersession link on an open issue.
+func linkAndClose(source, target string, kind types.DependencyType) error {
+	ctx, err := issueOpsContext(getRootContext())
+	if err != nil {
+		return err
+	}
+	st := getStore()
+	// Older servers do not enforce the holder check during a close.
+	if storeIsRemoteBackend(st) && !closeAssigneeGuardIsServers(st) {
+		issue, err := st.GetIssue(ctx, source)
+		if err != nil {
+			return err
+		}
+		if err := closeDirectGuard(source, issue, st, false); err != nil {
+			return err
+		}
+	}
+	applier, err := st.BatchApplier()
+	if err != nil {
+		return err
+	}
+	from := issueops.Ref{ID: source}
+	_, err = applier.ApplyBatch(ctx, issueops.ApplyBatchRequest{
+		Actor: getActor(),
+		Items: []issueops.ApplyItem{
+			{Kind: issueops.ItemDepAdd, DepAdd: &issueops.DepAddItem{Source: from, Target: issueops.Ref{ID: target}, Type: kind}},
+			{Kind: issueops.ItemClose, Close: &issueops.CloseItem{Target: from}},
+		},
+	})
+	return err
 }
