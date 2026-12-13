@@ -503,6 +503,7 @@ func serveListen(opts serveOptions, cfg httpapi.Config) error {
 	// reports what this bind does not protect, which is a property of the
 	// listener both arms share.
 	warnServePosture(os.Stderr, opts)
+	warnServeProtocol(os.Stderr, cfg.Protocol)
 
 	srv, err := httpapi.Listen(cfg)
 	if err != nil {
@@ -536,6 +537,19 @@ func warnServePosture(w io.Writer, opts serveOptions) {
 		"bd serve: WARNING: %s is bound beyond loopback with bearer authentication but NO TLS. "+
 			"Tokens and issue data travel in plaintext; deploy it inside a trusted network boundary.\n",
 		opts.Addr)
+}
+
+// warnServeProtocol says that BDP is served as an experiment. bd serve
+// --protocol bdp is bd's own test server and a playtest host, with no
+// compatibility promise (engdocs/design/bdp.md); v0 prints nothing.
+func warnServeProtocol(w io.Writer, protocol httpapi.ServeProtocol) {
+	if protocol == httpapi.ServeProtocolV0 {
+		return
+	}
+	fmt.Fprintf(w,
+		"bd serve: NOTE: BDP at %s is EXPERIMENTAL, a test server with no compatibility promise; "+
+			"/v0 is the supported contract.\n",
+		httpapi.BDPMountPath)
 }
 
 // serveSource names which of httpapi.Config's two database sources a workspace

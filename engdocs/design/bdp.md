@@ -8,6 +8,12 @@ beads' own HTTP contract stays `/v0`, defined by
 `internal/httpapi/spec/openapi.v0.yaml` and
 [bd-serve-v0.md](bd-serve-v0.md).
 
+**Support.** BDP in `bd serve` is experimental, and stays so for now
+(2026-12-13). It is bd's own test server, for the served test tiers below and
+for playtests, and carries no compatibility promise; bd serve says so when it
+starts. `/v0` remains the supported contract. The bar for supporting BDP here
+later is `/v0`'s quality and capability.
+
 `bd serve --protocol bdp|both` answers BDP as one scope mounted at
 `/v-bdp`, beside `/v0` (`internal/httpapi/bdp_serve.go`). The mount is not
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
