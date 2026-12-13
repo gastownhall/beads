@@ -97,6 +97,28 @@ With `--milestones`, bd creates or reuses one local epic per Linear
 milestone epic. Milestone epics are marked as Linear milestone records and are
 skipped by later Linear pushes.
 
+Each `--milestones` pull also reconciles an already-imported issue's milestone
+parent with Linear. Only parent-child links to milestone epics are touched; a
+parent epic you linked by hand is always kept.
+
+| Linear milestone | Local milestone parent |
+|------------------|------------------------|
+| unchanged        | kept (no dependency row is rewritten) |
+| moved to another | replaced by the new milestone's epic |
+| cleared          | removed |
+
+The old link is removed and the new one is added in one transaction. If the
+store refuses the change (for example, the issue already has a `blocks`
+dependency on the new milestone epic), the pull keeps the old parent, still
+applies the issue's other Linear fields, and prints a warning that names the
+bead and the command to rerun after you resolve the conflict:
+
+```bash
+bd linear sync --pull --milestones --issues <bead-id>
+```
+
+A `--dry-run` pull changes no dependency, epic or issue row.
+
 ### Push Only (bd → Linear)
 
 Export local issues to Linear without pulling:
