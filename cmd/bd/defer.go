@@ -91,6 +91,10 @@ Examples:
 		}
 
 		deferredIssues := []*types.Issue{}
+		// A write that fails is reported and the other ids still run, but the
+		// command must not then exit 0: over bd connect a refused write left
+		// a script believing the issue was deferred (gastownhall/bdp#870).
+		hasError := false
 
 		if store == nil {
 			return HandleErrorWithHint("database not initialized", diagHint())
@@ -107,10 +111,12 @@ Examples:
 				issue, err := store.GetIssue(ctx, fullID)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", fullID, err)
+					hasError = true
 					continue
 				}
 				if issue == nil {
 					fmt.Fprintf(os.Stderr, "Issue %s not found\n", fullID)
+					hasError = true
 					continue
 				}
 				notes := issue.Notes
@@ -122,6 +128,7 @@ Examples:
 
 			if err := store.UpdateIssue(ctx, fullID, updates, currentActor()); err != nil {
 				fmt.Fprintf(os.Stderr, "Error deferring %s: %v\n", fullID, err)
+				hasError = true
 				continue
 			}
 
@@ -143,6 +150,9 @@ Examples:
 
 		if len(args) > 0 {
 			commandDidWrite.Store(true)
+		}
+		if hasError {
+			return SilentExit()
 		}
 		return nil
 	},
