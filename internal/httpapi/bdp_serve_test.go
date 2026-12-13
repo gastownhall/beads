@@ -126,9 +126,13 @@ func TestBDPDiscoveryRevisionIsThePins(t *testing.T) {
 	}
 }
 
-// TestBDPCapabilities: /sys/capabilities is a rep of Core's Capabilities that
-// advertises `get` (the floor every scope offers), `call`, sync only, and
-// `pull` on the changefeed, page and sse only, and nothing it does not offer.
+// TestBDPCapabilities: /sys/capabilities is a rep of Core's Capabilities
+// that advertises exactly what the scope serves: show, enumerate, pull,
+// create, put, patch, delete, export, call, and import when the server has
+// the import role; never revisions, push or cancel. Every write offers the
+// state guard and none the revision guard, as an unversioned, reusable scope
+// must (core.lumen#IdModel: a reusable scope offering delete advertises
+// delete.precondition).
 func TestBDPCapabilities(t *testing.T) {
 	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth})
 	status, _, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+"/sys/capabilities", "")
@@ -141,19 +145,26 @@ func TestBDPCapabilities(t *testing.T) {
 	}
 	b, _ := body["body"].(map[string]any)
 	core, _ := b["core"].(map[string]any)
-	if _, ok := core["get"]; !ok {
-		t.Error("core.get is absent; Core requires every scope to offer get")
+	want := map[string]string{
+		"show":      `{"selector":false}`,
+		"enumerate": `{"compactFilter":false,"conditions":["compare","matches","has","missing","contains","contains-any","excludes","is-type","not"],"matchModes":["substring","glob","regex"],"maxLimit":1000,"selector":false,"sort":false}`,
+		"pull":      `{"filter":false,"jsonl":false,"selector":false,"sse":true}`,
+		"create":    `{"clientProposedId":true,"idempotencyKey":false,"serverAllocatesId":true}`,
+		"put":       `{"ifAbsent":true,"ifRevision":false,"precondition":true,"revive":false}`,
+		"patch":     `{"ifRevision":false,"precondition":true}`,
+		"delete":    `{"dryRun":true,"ifRevision":false,"precondition":true}`,
+		"export":    `{"revisions":false,"selector":false}`,
+		"import":    `{"historyRestore":false}`,
+		"call":      `{"async":false}`,
 	}
-	call, ok := core["call"].(map[string]any)
-	if !ok || call["async"] != false {
-		t.Errorf("core.call = %v, want {async: false}", core["call"])
-	}
-	pull, ok := core["pull"].(map[string]any)
-	if !ok || pull["sse"] != true || pull["jsonl"] != false || pull["filter"] != false || pull["selector"] != false {
-		t.Errorf("core.pull = %v, want {sse: true, jsonl: false, filter: false, selector: false}", core["pull"])
+	for name, caps := range want {
+		got, _ := json.Marshal(core[name])
+		if string(got) != caps {
+			t.Errorf("core.%s = %s, want %s", name, got, caps)
+		}
 	}
 	for name := range core {
-		if name != "get" && name != "call" && name != "pull" {
+		if _, ok := want[name]; !ok {
 			t.Errorf("core.%s is advertised, but this scope does not offer it", name)
 		}
 	}
@@ -161,15 +172,26 @@ func TestBDPCapabilities(t *testing.T) {
 	if scope["revisionModel"] != "unversioned" || scope["idModel"] != "reusable" {
 		t.Errorf("scope traits = %v", scope)
 	}
-	if sc, ok := scope["storageClasses"].([]any); !ok || len(sc) != 0 {
-		t.Errorf("scope.storageClasses = %v, want []", scope["storageClasses"])
+	if sc, _ := json.Marshal(scope["storageClasses"]); string(sc) != `["durable","ephemeral"]` {
+		t.Errorf("scope.storageClasses = %s, want [durable ephemeral]", sc)
+	}
+
+	// A store-shaped source without the import role offers no import.
+	ts = newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP}))
+	_, _, body = ts.bdpDo(t, http.MethodGet, BDPMountPath+"/sys/capabilities", "")
+	b, _ = body["body"].(map[string]any)
+	if core, _ := b["core"].(map[string]any); core["import"] != nil {
+		t.Errorf("core.import = %v without an Importer", core["import"])
+	}
+	if status, _, body := ts.bdpDo(t, http.MethodPost, BDPMountPath+"/-/import", ""); status != http.StatusMethodNotAllowed || body["code"] != "capability-not-supported" {
+		t.Errorf("POST /-/import without an Importer = %d %v", status, body["code"])
 	}
 }
 
 // TestBDPRefusesInCoresVocabulary: under the scope, an absent resource and an
 // un-offered primitive are Core Problems, not v0 problems.
 func TestBDPRefusesInCoresVocabulary(t *testing.T) {
-	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth})
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth}))
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -181,20 +203,22 @@ func TestBDPRefusesInCoresVocabulary(t *testing.T) {
 		{http.MethodGet, "/sys/packages/asbuilt/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
 		// The call address before gastownhall/bdp#727 is no longer an alias.
 		{http.MethodPost, "/v0/getIssue/-/call", http.StatusNotFound, "resource-not-found"},
-		// A Core primitive the scope does not offer is refused as such.
-		{http.MethodGet, "/-/enumerate", http.StatusMethodNotAllowed, "capability-not-supported"},
-		{http.MethodPost, "/-/enumerate", http.StatusMethodNotAllowed, "capability-not-supported"},
+		// Core's listing before gastownhall/bdp#819 is not offered; its
+		// successor's selection is not taken in a body.
 		{http.MethodGet, "/-/list", http.StatusMethodNotAllowed, "capability-not-supported"},
-		{http.MethodPost, "/-/create", http.StatusMethodNotAllowed, "capability-not-supported"},
-		{http.MethodGet, "/-/export", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPost, "/-/enumerate", http.StatusRequestEntityTooLarge, "request-too-large"},
+		// Neither is import, on a source without the import role.
 		{http.MethodPost, "/-/import", http.StatusMethodNotAllowed, "capability-not-supported"},
-		// So are the resource-level writes, on any id, a /sys resource too.
-		{http.MethodPut, "/notes/a", http.StatusMethodNotAllowed, "capability-not-supported"},
-		{http.MethodPatch, "/notes/a", http.StatusMethodNotAllowed, "capability-not-supported"},
-		{http.MethodDelete, "/notes/a", http.StatusMethodNotAllowed, "capability-not-supported"},
+		// The writes: a system resource is read-only; another path is no
+		// resource of this scope's, whose resources are issues.
+		{http.MethodPut, "/notes/a", http.StatusBadRequest, "invalid-parameter"},
+		{http.MethodPatch, "/notes/a", http.StatusNotFound, "resource-not-found"},
+		{http.MethodDelete, "/notes/a", http.StatusNotFound, "resource-not-found"},
 		{http.MethodDelete, "/sys/changes", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodDelete, "/sys/capabilities", http.StatusMethodNotAllowed, "capability-not-supported"},
+		{http.MethodPut, "/sys/capabilities", http.StatusMethodNotAllowed, "capability-not-supported"},
 		// And revisions, on any id: this scope keeps none.
+		{http.MethodGet, "/bd-1/-/revisions", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodGet, "/notes/a/-/revisions", http.StatusMethodNotAllowed, "capability-not-supported"},
 		{http.MethodGet, "/sys/capabilities/-/revisions", http.StatusMethodNotAllowed, "capability-not-supported"},
 		// An action that is not one, and a fence forged with %2D, are not.

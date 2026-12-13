@@ -13,7 +13,8 @@ beads' own HTTP contract stays `/v0`, defined by
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
 within a scope, and `/bdp/bdp/openapi` would stutter. It answers the floor
 Core requires of every scope, discovery (`GET /v-bdp/`) and
-`/sys/capabilities`, and advertises `get`, sync `call` and `pull`. Every v0 operation
+`/sys/capabilities`, and advertises the Core primitives it serves over bd's
+issues (below), sync `call` and `pull`. Every v0 operation
 but the streaming `watchEvents` is callable as
 `sys/packages/asbuilt/<operationId>` (`internal/httpapi/bdp_call.go`), the
 member address `/sys/packages/<binding>/<name>` that stdlib.lumen gives a
@@ -72,18 +73,42 @@ where there is one. Type-owned writes (asdesired, "Type-owned writes") are
 dispatched inside the service (`internal/httpapi/bdp_dispatch.go`):
 `stdlib/create` runs its type's registered create, `stdlib/update` and
 `stdlib/delete` group their refs by each ref's effective registration (the
-longest registered prefix of its type path), and a registered operation
-hands a replacing subtype's ref on and answers `failed` for a ref of another
-type. The registrations are data (`bdpTypeRegistrations`: `issue` registers
-`issue/create` and `issue/update`) until the catalog exports type metadata.
-Points neither Core nor asdesired settles are marked `OPEN(asdesired)` in
-the code.
+type's own, else its nearest supertype's along its `refines` chain; type
+paths are Core's kebab-case ones, `issue/task`, compared exactly), and a
+registered operation hands a replacing subtype's ref on and answers `failed`
+for a ref of another type. The registrations are data
+(`bdpTypeRegistrations`: `issue/issue` registers `issue/create` and
+`issue/update`) until the catalog exports type metadata. A refusal because
+of the issue's state (a blocked close, a claimed issue, a template) is the
+operation's own failure, not a 412: a single-target call answers 409 with a
+`failure` Reply at bd's code kebab-cased (`not-closable`), and a per-ref
+operation answers that ref `blocked` with the code as its `reason`. Points
+neither Core nor asdesired settles are marked `OPEN(asdesired)` or
+`OPEN(core)` in the code.
 
-bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch`,
-`delete` or `revisions`. Their scope-level actions (`/-/list`, `/-/create`,
-`/-/export`, `/-/import`), a `PUT`, `PATCH` or `DELETE` on any path under the
-scope, and a `GET` of any `{id}/-/revisions` answer `capability-not-supported` (405), as Core requires of an un-offered
-primitive, rather than the unrouted 404.
+**[EXPERIMENTAL] Core's primitives over issues (OPS-1506).** bd serve hosts
+bd's issues as Core resources (`internal/httpapi/bdp_core.go`,
+`bdp_bulk.go`), and nothing else: dependencies stay reachable through the
+operations, and a write naming any type but an issue type is
+`invalid-parameter`. An issue's id is its bd id (`GET /v-bdp/bd-42`), its
+type path `issue/<type>` (`issue/issue` with none), its body issue.lumen's
+members read off bd's columns (`bdp_issue_rep.go`), and its plane its
+`storageClass`. Each primitive is one call into bd's domain roles: `show`
+is `BatchGetter.GetMany`; `enumerate` is one `Reader.List` in the keyset
+order, its cursor the v0 list cursor and its channel
+(`sys/enumerations/<selection>`) pulled from that cursor; `create` is
+`Lifecycle.Create`; `put` and `patch` (a JSON Patch over the
+representation, `bdp_jsonpatch.go`) are `Lifecycle.Update` under the row's
+version, or a create when `put` finds no issue; `delete` is
+`Deleter.Delete`; `export` is `issueops.ReadExport` as jsonl; and `import`
+is one `Importer.ImportBatch`, offered when the server has the import role.
+`enumerate`'s `where` and the `?precondition=` guard of `put`, `patch` and
+`delete` share one Filter evaluator (`bdp_filter.go`), whose `is-a` follows
+the type's `refines` chain and which pushes down to the query layer what it
+can. The scope is `unversioned` and `reusable`, so no write takes `If-Match`,
+`delete` of an absent id is the idempotent success, and `revisions` stays
+`capability-not-supported` (405) on any `{id}/-/revisions`, as does Core's
+older `/-/list`.
 
 `bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in
 gastownhall/bdp) specifies them: each sends only its primitive, takes the

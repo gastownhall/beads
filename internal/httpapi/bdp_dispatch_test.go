@@ -61,16 +61,18 @@ func (d *dispatchRecorder) got(name string) [][]string {
 }
 
 // dispatchServer serves the generic writes and three registered operations
-// over a test registry: issue registers issue/close for delete (as if it were
-// issue's delete), issue/bug replaces it with issue/undefer, and issue
-// registers issue/create and issue/update. The refs' types come from types.
+// over a test registry: issue/issue registers issue/close for delete (as if
+// it were Issue's delete), issue/bug replaces it with issue/undefer, and
+// issue/issue registers issue/create and issue/update. The hierarchy is the
+// scope's own (bdpSupertypes): issue/task and issue/bug refine issue/issue.
+// The refs' types come from types.
 func dispatchServer(t *testing.T, d *dispatchRecorder, types map[string]string) *testServer {
 	t.Helper()
 	reg := &bdpRegistry{
 		generic: bdpGenericWrites,
 		types: map[string]map[string]string{
-			"issue":     {"create": "issue/create", "update": "issue/update", "delete": "issue/close"},
-			"issue/bug": {"delete": "issue/undefer"},
+			"issue/issue": {"create": "issue/create", "update": "issue/update", "delete": "issue/close"},
+			"issue/bug":   {"delete": "issue/undefer"},
 		},
 		properties: map[string]map[string]string{
 			"issue/create": {"title": "title", "acceptance": "acceptanceCriteria"},
@@ -95,6 +97,8 @@ func dispatchServer(t *testing.T, d *dispatchRecorder, types map[string]string) 
 	})
 }
 
+// dispatchTypes are the refs' types. t2's path is not kebab-case, so it is
+// no type this scope hosts: paths compare exactly (core.lumen#§2.1).
 var dispatchTypes = map[string]string{
 	"t1": "issue/task", "t2": "issue/Task", "b1": "issue/bug", "d1": "dependency/related", "m1": "memo",
 }
@@ -131,7 +135,7 @@ func TestBDPGenericDeleteDispatchesByEffectiveRegistration(t *testing.T) {
 		{"b1", "deleted", "issue/undefer", ""},
 		{"d1", "deleted", "stdlib/delete", ""},
 		{"x", "failed", "", "invalid-parameter"},
-		{"t2", "deleted", "issue/close", ""},
+		{"t2", "deleted", "stdlib/delete", ""},
 		{"nope", "deleted", "stdlib/delete", ""},
 	}
 	for i, w := range want {
@@ -140,14 +144,14 @@ func TestBDPGenericDeleteDispatchesByEffectiveRegistration(t *testing.T) {
 			t.Errorf("outcome %d = %s %s by %s %s, want %+v", i, id, st, by, code, w)
 		}
 	}
-	if got := d.got("issue/close"); !slices.EqualFunc(got, [][]string{{"t1", "t2"}}, slices.Equal) {
-		t.Errorf("issue/close was handed %v, want one call with [t1 t2]", got)
+	if got := d.got("issue/close"); !slices.EqualFunc(got, [][]string{{"t1"}}, slices.Equal) {
+		t.Errorf("issue/close was handed %v, want one call with [t1]", got)
 	}
 	if got := d.got("issue/undefer"); !slices.EqualFunc(got, [][]string{{"b1"}}, slices.Equal) {
 		t.Errorf("issue/undefer was handed %v, want one call with [b1]", got)
 	}
-	if got := d.got("stdlib/delete"); !slices.EqualFunc(got, [][]string{{"d1", "nope"}}, slices.Equal) {
-		t.Errorf("the generic delete was handed %v, want [d1 nope]", got)
+	if got := d.got("stdlib/delete"); !slices.EqualFunc(got, [][]string{{"d1", "t2", "nope"}}, slices.Equal) {
+		t.Errorf("the generic delete was handed %v, want [d1 t2 nope]", got)
 	}
 }
 
@@ -218,11 +222,12 @@ func TestBDPGenericUpdatePassesEveryOtherArgumentUnchanged(t *testing.T) {
 
 // TestBDPGenericCreateRunsTheTypesCreate: stdlib/create runs the registered
 // create of its type (or a supertype's), with the arguments unchanged, and
-// the generic create for a type with none.
+// the generic create for a type with none, a path that is not the exact
+// kebab-case one included.
 func TestBDPGenericCreateRunsTheTypesCreate(t *testing.T) {
 	d := newDispatchRecorder()
 	ts := dispatchServer(t, d, dispatchTypes)
-	for typ, want := range map[string]string{"issue/task": "issue/create", "issue": "issue/create", "ISSUE/Bug": "issue/create", "memo": "stdlib/create"} {
+	for typ, want := range map[string]string{"issue/task": "issue/create", "issue/issue": "issue/create", "ISSUE/Bug": "stdlib/create", "issue/Task": "stdlib/create", "issue": "stdlib/create", "memo": "stdlib/create"} {
 		status, body := ts.bdpPkgCall(t, "stdlib/create", "type", `"`+typ+`"`, "body", `{"title":"a"}`)
 		got, _ := bdpSuccessValue(t, status, body).(map[string]any)
 		if got["by"] != want {
@@ -282,16 +287,27 @@ func TestBDPRegisteredCreateRefusesAnotherType(t *testing.T) {
 	}
 }
 
-// TestBDPEffectiveRegistration pins the lookup: the longest registered
-// prefix of the type path, compared case-insensitively.
+// TestBDPEffectiveRegistration pins the lookup: the type's own
+// registration, else its nearest supertype's along its refines chain, with
+// paths compared exactly. A path prefix is not a supertype.
 func TestBDPEffectiveRegistration(t *testing.T) {
-	g := bdpRegistry{types: map[string]map[string]string{
-		"issue":     {"update": "issue/update"},
-		"issue/bug": {"update": "bug/update"},
-	}}
+	refines := map[string][]string{
+		"issue/task":       {"issue/issue"},
+		"issue/bug":        {"issue/issue"},
+		"issue/critical":   {"issue/bug", "issue/issue"},
+		"issue/bug/nested": nil,
+	}
+	g := bdpRegistry{
+		types: map[string]map[string]string{
+			"issue/issue": {"update": "issue/update"},
+			"issue/bug":   {"update": "bug/update"},
+		},
+		supertypes: func(typ string) []string { return refines[typ] },
+	}
 	for typ, want := range map[string]string{
-		"issue": "issue/update", "issue/task": "issue/update", "issue/bug": "bug/update",
-		"issue/bug/critical": "bug/update", "Issue/Bug": "bug/update", "issues": "", "": "", "memo/issue": "",
+		"issue/issue": "issue/update", "issue/task": "issue/update", "issue/bug": "bug/update",
+		"issue/critical": "bug/update", "issue/bug/nested": "", "Issue/Bug": "", "issue/Task": "",
+		"issue": "", "": "", "memo/issue": "",
 	} {
 		if got := g.effective(typ, "update"); got != want {
 			t.Errorf("effective(%q) = %q, want %q", typ, got, want)
@@ -299,5 +315,27 @@ func TestBDPEffectiveRegistration(t *testing.T) {
 	}
 	if got := g.effective("issue/task", "delete"); got != "" {
 		t.Errorf("no type registers delete, got %q", got)
+	}
+	if !g.isSubtypeOf("issue/critical", "issue/issue") || g.isSubtypeOf("issue/bug/nested", "issue/bug") {
+		t.Error("isSubtypeOf follows the refines chain, never the path")
+	}
+}
+
+// TestBDPSupertypesAreTheScopes: every issue type this scope hosts refines
+// issue/issue, and nothing else does; the root refines nothing.
+func TestBDPSupertypesAreTheScopes(t *testing.T) {
+	for typ, want := range map[string][]string{
+		"issue/task": {"issue/issue"}, "issue/my-type": {"issue/issue"}, "issue/issue": nil,
+		"issue/Task": nil, "issue/a/b": nil, "issue/": nil, "issue": nil, "memo/x": nil,
+	} {
+		if got := bdpSupertypes(typ); !slices.Equal(got, want) {
+			t.Errorf("bdpSupertypes(%q) = %v, want %v", typ, got, want)
+		}
+	}
+	if got := bdpIssueTypePath("task"); got != "issue/task" {
+		t.Errorf("bdpIssueTypePath(task) = %q", got)
+	}
+	if got := bdpIssueTypePath(""); got != "issue/issue" {
+		t.Errorf("bdpIssueTypePath(\"\") = %q", got)
 	}
 }

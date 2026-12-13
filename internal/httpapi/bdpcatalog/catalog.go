@@ -102,6 +102,14 @@ func (c *Catalog) ValidateType(expr string, value json.RawMessage) error {
 	return nil
 }
 
+// Declares reports whether a type expression names types the catalog's
+// bundles declare (or Lumen's built-ins), so that ValidateType can check a
+// value against it.
+func (c *Catalog) Declares(expr string) bool {
+	_, err := c.schemas.typeSchema(expr)
+	return err == nil
+}
+
 // Op is the operation at path, or nil.
 func (c *Catalog) Op(path string) *Operation { return c.ops[path] }
 

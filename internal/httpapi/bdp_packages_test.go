@@ -197,7 +197,7 @@ func TestBDPPackageErrorsFaultAtCoreCodes(t *testing.T) {
 		{"stale revision", issueops.ErrVersionMismatch, 412, "revision-mismatch", ""},
 		{"cycle", issueops.ErrDependencyCycle, 400, "validation-failed", ""},
 		{"invalid", fmt.Errorf("%w: title is blank", issueops.ErrValidation), 400, "invalid-parameter", ""},
-		{"state refusal", issueops.ErrCloseOpenChildren, 412, "precondition-failed", "not_closable"},
+		{"dependents", issueops.ErrDependentsOutsideRequest, 409, "referential-integrity", ""},
 		{"own code", bdpFail("referential-integrity", "a dependent remains"), 409, "referential-integrity", ""},
 		{"internal", fmt.Errorf("disk on fire"), 503, "temporarily-unavailable", ""},
 	} {
@@ -221,5 +221,56 @@ func TestBDPPackageErrorsFaultAtCoreCodes(t *testing.T) {
 				t.Errorf("v0 = %v, want code %s", v0, tc.v0)
 			}
 		})
+	}
+}
+
+// TestBDPStateRefusalIsTheCallsFailure: a refusal because of the issue's
+// state is not a failed guard (412) but the operation's own failure: a
+// single-target call answers 409 with a failure Reply carrying the failure
+// code, and bd's own problem beside it (asdesired, "A refusal because of the
+// issue's state is the operation's own failure, not 412").
+func TestBDPStateRefusalIsTheCallsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+		v0   string
+	}{
+		{"open children", issueops.ErrCloseOpenChildren, "not-closable", "not_closable"},
+		{"claimed", issueops.ErrAlreadyClaimed, "already-claimed", "already_claimed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestServer(t, Config{Protocol: ServeProtocolBDP, bdpOps: map[string]bdpPackageOp{
+				"stdlib/count": func(*Server, *http.Request, *bdpPkgCall) (any, error) { return nil, tc.err },
+			}})
+			status, body := ts.bdpPkgCall(t, "stdlib/count")
+			outcome, _ := body["outcome"].(map[string]any)
+			failure, _ := outcome["error"].(map[string]any)
+			if status != http.StatusConflict || outcome["kind"] != "failure" || failure["code"] != tc.code {
+				t.Fatalf("%d %v, want 409 failure %s", status, body, tc.code)
+			}
+			if v0, _ := failure["v0"].(map[string]any); v0["code"] != tc.v0 {
+				t.Errorf("v0 = %v, want code %s", failure["v0"], tc.v0)
+			}
+		})
+	}
+}
+
+// TestBDPStateRefusalIsTheRefsOutcome: in an operation that answers one
+// outcome per ref, a state refusal is that ref's `blocked` outcome, its
+// reason the failure code; any other error stays `failed` with its Problem.
+func TestBDPStateRefusalIsTheRefsOutcome(t *testing.T) {
+	ref := json.RawMessage(`{"id":"bd-1"}`)
+	blocked, _ := json.Marshal(bdpFailedOutcome(ref, issueops.ErrCloseOpenChildren))
+	var got map[string]any
+	_ = json.Unmarshal(blocked, &got)
+	if got["status"] != "blocked" || got["reason"] != "not-closable" || got["problem"] != nil {
+		t.Errorf("state refusal outcome = %s, want blocked with reason not-closable", blocked)
+	}
+	failed, _ := json.Marshal(bdpFailedOutcome(ref, storage.ErrNotFound))
+	got = nil
+	_ = json.Unmarshal(failed, &got)
+	if p, _ := got["problem"].(map[string]any); got["status"] != "failed" || p["code"] != "resource-not-found" {
+		t.Errorf("miss outcome = %s, want failed resource-not-found", failed)
 	}
 }

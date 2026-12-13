@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -32,9 +33,12 @@ import (
 //     whose operation faults as a whole settles each of its refs `failed`
 //     with that Problem, and the other groups stand.
 //
-// A type path is its single-inheritance chain (core.lumen#PathString), so a
-// type's supertypes are its path's prefixes: `issue/task` is an `issue`, and
-// the effective registration is the one on the longest registered prefix.
+// A type path is Core's (core.lumen.md#§2.1): each segment is the type's
+// name kebab-cased, so issue.lumen's `Task` is `issue/task` and its `Issue`
+// is `issue/issue`. Paths are compared exactly, never case-folded, and a
+// type's supertypes are its `refines` chain, never a path prefix
+// (asdesired, "Type membership follows refines, never the path"): the
+// effective registration is the type's own, else its nearest supertype's.
 // Nothing below names an operation: the registrations are data
 // (bdpTypeRegistrations), and the dispatch reads them.
 
@@ -52,11 +56,11 @@ var bdpGenericWrites = map[string]string{
 // `bdp.delete` metadata, which the generated catalog does not export yet
 // (asdesired "Still open" 9: "reflect would carry once the catalog exports
 // type metadata"). Until it does, this is the one registration the design
-// states, issue.Issue's (asdesired "Changes to existing types": `bdp.create:
-// issue/create` and `bdp.update: issue/update`; no type registers a delete,
+// states, issue/issue's (asdesired "What registers today": `issue/issue`
+// registers `issue/create` and `issue/update`; no type registers a delete,
 // "Still open" 3), and it moves into the catalog when the catalog carries it.
 var bdpTypeRegistrations = map[string]map[string]string{
-	"issue": {"create": "issue/create", "update": "issue/update"},
+	bdpIssueRootType: {"create": "issue/create", "update": "issue/update"},
 }
 
 // bdpTypedProperties are, per registered operation, its typed parameters
@@ -99,11 +103,14 @@ var bdpIssueTypedProperties = map[string]string{
 var bdpGenericMember = map[string]string{"create": "body", "update": "set"}
 
 // bdpRegistry is the registration data a dispatch reads, so a test can
-// dispatch over registrations of its own.
+// dispatch over registrations (and a type hierarchy) of its own.
 type bdpRegistry struct {
 	generic    map[string]string
 	types      map[string]map[string]string
 	properties map[string]map[string]string
+	// supertypes is a type's `refines` chain, nearest first; nil is
+	// bdpSupertypes, the hierarchy this scope hosts.
+	supertypes func(typ string) []string
 }
 
 func (s *Server) bdpRegistry() bdpRegistry {
@@ -113,29 +120,24 @@ func (s *Server) bdpRegistry() bdpRegistry {
 	return bdpRegistry{generic: bdpGenericWrites, types: bdpTypeRegistrations, properties: bdpTypedProperties}
 }
 
-// bdpTypeSegments splits a type path into its lowercased segments.
-//
-// OPEN(asdesired): Core writes type paths in lower case (`issue/task`,
-// core.lumen#PathString), asdesired in the declared names' case
-// (`issue/Task`). Type paths are compared case-insensitively, segment by
-// segment.
-func bdpTypeSegments(typ string) []string {
-	return strings.Split(strings.ToLower(strings.Trim(typ, "/")), "/")
+// chain is typ and then its supertypes, nearest first.
+func (g bdpRegistry) chain(typ string) []string {
+	if typ == "" {
+		return nil
+	}
+	super := g.supertypes
+	if super == nil {
+		super = bdpSupertypes
+	}
+	return append([]string{typ}, super(typ)...)
 }
 
-// effective is a type's effective registration for verb; "" when no prefix
-// of the type registers one.
+// effective is a type's effective registration for verb: its own, else its
+// nearest supertype's; "" when none registers one. Paths match exactly.
 func (g bdpRegistry) effective(typ, verb string) string {
-	if typ == "" {
-		return ""
-	}
-	seg := bdpTypeSegments(typ)
-	for n := len(seg); n > 0; n-- {
-		prefix := strings.Join(seg[:n], "/")
-		if regs, ok := g.types[prefix]; ok {
-			if op := regs[verb]; op != "" {
-				return op
-			}
+	for _, t := range g.chain(typ) {
+		if op := g.types[t][verb]; op != "" {
+			return op
 		}
 	}
 	return ""
@@ -174,18 +176,9 @@ func bdpGenericVerb(g bdpRegistry, op string) (string, bool) {
 	return "", false
 }
 
-// isSubtypeOf reports whether typ is super or below it.
-func isSubtypeOf(typ, super string) bool {
-	t, s := bdpTypeSegments(typ), bdpTypeSegments(super)
-	if len(t) < len(s) {
-		return false
-	}
-	for i := range s {
-		if t[i] != s[i] {
-			return false
-		}
-	}
-	return true
+// isSubtypeOf reports whether typ is super or refines it.
+func (g bdpRegistry) isSubtypeOf(typ, super string) bool {
+	return slices.Contains(g.chain(typ), super)
 }
 
 // bdpInvoke runs a bound call, dispatching type-owned writes.
@@ -315,7 +308,7 @@ func (s *Server) bdpRegisteredCreate(r *http.Request, g bdpRegistry, call *bdpPk
 // bdpWithin reports whether typ sits under a type that registers op for verb.
 func bdpWithin(g bdpRegistry, typ, op, verb string) bool {
 	for _, t := range g.registeringTypes(op, verb) {
-		if isSubtypeOf(typ, t) {
+		if g.isSubtypeOf(typ, t) {
 			return true
 		}
 	}
@@ -373,7 +366,7 @@ func (s *Server) bdpRefTypes(r *http.Request, refs []bdpRef) ([]string, error) {
 }
 
 // bdpStoreRefTypes reads the issues the refs name, in one snapshot. An
-// issue's type path is `issue/<issue_type>`.
+// issue's type path is bdpIssueTypePath's.
 func (s *Server) bdpStoreRefTypes(r *http.Request, refs []bdpRef) ([]string, error) {
 	out := make([]string, len(refs))
 	ids := make([]string, 0, len(refs))
@@ -405,16 +398,6 @@ func (s *Server) bdpStoreRefTypes(r *http.Request, refs []bdpRef) ([]string, err
 		out[i] = byID[ref.ID]
 	}
 	return out, nil
-}
-
-// bdpIssueTypePath is the type path of an issue of bd type t: `issue/<t>`,
-// as Core spells `type Task is Issue` (core.lumen#PathString's
-// `issue/task`).
-func bdpIssueTypePath(t string) string {
-	if t == "" {
-		return "issue"
-	}
-	return "issue/" + strings.ToLower(t)
 }
 
 // bdpRefGroup is the refs one operation is handed, by their positions.
@@ -600,13 +583,25 @@ func bdpOutcomeList(result any) ([]any, bool) {
 	return out, true
 }
 
-// bdpFailedOutcome is a ref's `failed` outcome (UpdateOutcome, and
-// DeleteOutcome as asdesired extends it), carrying the Problem.
+// bdpFailedOutcome is a ref's outcome for an error: `blocked`, with the
+// failure code in `reason`, when bd refused the write for the issue's state
+// (asdesired, "A refusal because of the issue's state is the operation's own
+// failure"), and otherwise `failed` (UpdateOutcome, and DeleteOutcome as
+// asdesired extends it), carrying the Problem.
 //
 // OPEN(asdesired): the vendored stdlib.DeleteOutcome has no `failed` status
 // or `problem` member yet; asdesired's "Changes to existing types" adds both
 // "as UpdateOutcome has", and this answers in that shape.
+// OPEN(core): failure codes pending #638 (bdpFailureError).
 func bdpFailedOutcome(ref json.RawMessage, err error) any {
+	if failure := bdpStateRefusal(err); failure != nil {
+		return struct {
+			Ref    json.RawMessage `json:"ref"`
+			Status string          `json:"status"`
+			Reason string          `json:"reason"`
+			V0     json.RawMessage `json:"v0,omitempty"`
+		}{Ref: ref, Status: "blocked", Reason: failure.Code, V0: failure.V0}
+	}
 	return struct {
 		Ref     json.RawMessage `json:"ref"`
 		Status  string          `json:"status"`

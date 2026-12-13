@@ -298,13 +298,11 @@ func bdpInvalid(name, format string, args ...any) error {
 //   - a second edge between one pair is identity-taken: a Dependency is
 //     unique per (source, target) (issue.lumen §1.2).
 //
-// OPEN(asdesired): bd refuses some writes for the issue's state, not a guard
-// the caller sent: a blocked or open-child close, a claim of a claimed issue,
-// a template, a pinned issue, another actor's claim. Core has no code for an
-// operation's own state refusal outside a guard; these fault
-// precondition-failed (412, retry after-state-change), the nearest Core code,
-// with bd's own v0 problem in the Problem's `v0` member so a client can tell
-// them apart.
+// A refusal because of the issue's state, not a guard the caller sent (a
+// blocked or open-child close, a claim of a claimed issue, a template, a
+// pinned issue, another actor's claim), is not a Problem at all: it is the
+// operation's own failure (bdpStateRefusal), answered by the caller of this
+// function in its own shape.
 //
 // Anything else is the off-surface 5xx band, as bdpFaultCode maps it.
 func bdpClassify(err error) (status int, problem bdpV0Upstream) {
@@ -330,12 +328,16 @@ func bdpClassify(err error) (status int, problem bdpV0Upstream) {
 		code = "precondition-failed"
 	case errors.Is(err, issueops.ErrDependencyCycle), errors.Is(err, issueops.ErrSelfDependency):
 		code = "validation-failed"
+	case errors.Is(err, issueops.ErrDependentsOutsideRequest):
+		// OPEN(core): bd refuses to delete an issue other issues depend on,
+		// unless forced. Core's nearest is a delete restricted by a
+		// dependent, referential-integrity (409); bd's dependencies are not
+		// Core relationships yet (asdesired, the dependency pass).
+		return bdpProblemFor("referential-integrity", err.Error(), nil)
 	case errors.Is(err, issueops.ErrValidation), errors.Is(err, issueops.ErrPrefixMismatch):
 		// A validation error's text is the domain's account of the caller's
 		// own input, the detail v0 also surfaces for it.
 		return bdpProblemFor("invalid-parameter", err.Error(), v0raw)
-	case v0.Problem.Status == http.StatusConflict:
-		code = "precondition-failed"
 	}
 	detail := ""
 	if v0.Problem.Detail != nil {
@@ -352,6 +354,47 @@ func bdpClassify(err error) (status int, problem bdpV0Upstream) {
 		},
 		V0: v0raw,
 	}
+}
+
+// bdpFailureError is an operation's own failure: bd refused the write
+// because of the issue's state, not because a guard the caller sent failed
+// (asdesired, "A refusal because of the issue's state is the operation's own
+// failure, not 412"). Code is the failure code; V0 is bd's own problem.
+//
+// OPEN(core): failure codes pending #638. Where each operation declares its
+// failure codes is gastownhall/bdp#638's ruling (with #672). Until then the
+// code is bd's v0 code kebab-cased (`not_closable` is `not-closable`,
+// `template_read_only` is `template-read-only`).
+type bdpFailureError struct {
+	Code   string          `json:"code"`
+	Detail string          `json:"detail,omitempty"`
+	V0     json.RawMessage `json:"v0,omitempty"`
+}
+
+// bdpStateRefusal reads err as a state refusal: a domain error bd answers
+// on /v0 with a 409 that no Core code above claims (bdpClassify). It is nil
+// for any other error.
+func bdpStateRefusal(err error) *bdpFailureError {
+	var fe *bdpFaultError
+	if err == nil || errors.As(err, &fe) {
+		return nil
+	}
+	switch {
+	case errors.Is(err, issueops.ErrAlreadyExists), errors.Is(err, issueops.ErrIdempotencyExpired),
+		errors.Is(err, issueops.ErrVersionMismatch), errors.Is(err, issueops.ErrStatusMismatch),
+		errors.Is(err, issueops.ErrAssigneeMismatch), errors.Is(err, issueops.ErrDependentsOutsideRequest):
+		return nil
+	}
+	v0 := ClassifyError(err)
+	if v0.Problem.Status != http.StatusConflict || v0.Problem.Code == "" {
+		return nil
+	}
+	raw, _ := json.Marshal(v0.Problem)
+	out := &bdpFailureError{Code: strings.ReplaceAll(v0.Problem.Code, "_", "-"), V0: raw}
+	if v0.Problem.Detail != nil {
+		out.Detail = *v0.Problem.Detail
+	}
+	return out
 }
 
 // bdpProblemFor is the Problem at a declared Core code.
@@ -386,7 +429,12 @@ func (s *Server) bdpAnswer(w http.ResponseWriter, r *http.Request, req bdpCallRe
 			reply.Outcome = bdpSuccess{Kind: "success", Value: raw}
 		}
 	}
-	if err != nil {
+	if failure := bdpStateRefusal(err); failure != nil {
+		// The operation's own "no": call's 409, its Reply a failure.
+		status = http.StatusConflict
+		rec.code = Code(failure.Code)
+		reply.Outcome = bdpPkgFailure{Kind: "failure", Error: *failure}
+	} else if err != nil {
 		var problem bdpV0Upstream
 		status, problem = bdpClassify(err)
 		rec.code = Code(problem.Code)
@@ -402,6 +450,12 @@ func (s *Server) bdpAnswer(w http.ResponseWriter, r *http.Request, req bdpCallRe
 type bdpPkgFault struct {
 	Kind    string        `json:"kind"`
 	Problem bdpV0Upstream `json:"problem"`
+}
+
+// bdpPkgFailure is a failure outcome: the operation's own declared "no".
+type bdpPkgFailure struct {
+	Kind  string          `json:"kind"`
+	Error bdpFailureError `json:"error"`
 }
 
 // bdpRefProblem is the Problem a per-ref outcome carries (UpdateOutcome's,
