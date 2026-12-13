@@ -1741,6 +1741,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace.** All three failed there with "not supported by the http
+  backend". `bd unclaim` now releases through the server's `issues.release`,
+  so the server decides who holds the issue: a non-holder is refused with the
+  same "is held by ...; coordinate with the holder" sentence as a local
+  workspace (`--force` still releases), `--if-assignee` refuses a mismatch
+  with the local "assignee mismatch" wording, and `--reason` records its
+  comment through the server. `bd duplicate` and `bd supersede` send the edge
+  and the close as one `issues:batchApply`, so a refused close (a template
+  source, say) leaves neither the edge nor the close behind. Against a server
+  that does not advertise `issues.release` or `issues.batchApply` the command
+  is refused before any request is sent, naming the token. (#8796)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
