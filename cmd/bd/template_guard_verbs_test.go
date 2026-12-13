@@ -18,17 +18,20 @@ import (
 // guard, if any, each verb's route runs. Today the role's close guards refuse
 // close on both routes; the CLI pre-read (validateIssueUpdatable) refuses
 // priority and note on both, and tag directly, where the proxied tag is
-// refused by issueops.Lifecycle.Update; defer, undefer, relate and reopen
-// reach writes with no template guard on both routes, and duplicate and
-// supersede do directly, while the proxied front door refuses them for every
-// target (proxy.transform.unsupported). bd update, assign,
+// refused by issueops.Lifecycle.Update; duplicate and supersede refuse
+// directly through the batch close guard, as bd close does (B6: they link and
+// close as one BatchApplier plan, so the refused close leaves no edge), while
+// the proxied front door refuses them for every target
+// (proxy.transform.unsupported); defer, undefer, relate and reopen reach
+// writes with no template guard on both routes. bd update, assign,
 // label and set-state are pinned elsewhere (the
 // template_label_edits_pass_update_and_assign_refuse subtests of
 // TestEmbeddedLabelEditReportsListAndTemplate and TestProxiedServerLabelC)
 // and are not repeated here.
 //
-// The want column records behavior, not a ruling. Until the B8 ruling
-// (templates refused on every route, or allowed) every "writes" cell is a pin:
+// The want column records behavior, not a ruling. Until the B8 ruling on
+// defer, undefer, relate and reopen (templates refused on every route, or
+// allowed) every "writes" cell is a pin:
 // the native-fix PR that changes one flips exactly that cell and cites its
 // decision record. TestTemplateGuardJudgeCatchesWrongOutcomes proves the
 // table can fail.
@@ -113,7 +116,7 @@ var templateGuardVerbs = []templateGuardVerb{
 			return after.Status == types.StatusClosed && after.hasDep(peer, types.DepDuplicates)
 		},
 		unsupported: "duplicate --of is not supported in proxied-server mode",
-		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardUnsupported},
+		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardRefuses, templateGuardProxied: templateGuardUnsupported},
 	},
 	{
 		name: "supersede",
@@ -122,7 +125,7 @@ var templateGuardVerbs = []templateGuardVerb{
 			return after.Status == types.StatusClosed && after.hasDep(peer, types.DepSupersedes)
 		},
 		unsupported: "supersede --with is not supported in proxied-server mode",
-		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardUnsupported},
+		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardRefuses, templateGuardProxied: templateGuardUnsupported},
 	},
 	{
 		name:   "relate",
