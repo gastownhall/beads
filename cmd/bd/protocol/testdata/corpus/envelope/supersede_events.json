@@ -22,6 +22,14 @@
       "issue_id": "corpus-superseded",
       "new_value": "",
       "old_value": ""
+    },
+    {
+      "actor": "protocol-test",
+      "created_at": "<TS>",
+      "event_type": "dependency_added",
+      "issue_id": "corpus-superseded",
+      "new_value": "Added dependency: corpus-superseded supersedes corpus-canonical",
+      "old_value": ""
     }
   ],
   "schema_version": 1

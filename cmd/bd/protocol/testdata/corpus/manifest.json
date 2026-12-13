@@ -81,7 +81,7 @@
     },
     "envelope/duplicate_events": {
       "cmd": "bd history corpus-duplicate --events --json",
-      "sha256": "e5fc98f5912c721eeecc5cfac707a7065482acfbe12166fe6359a2c2261e026d"
+      "sha256": "64325084d62a5dd5d3fb33e9b743cd57a835cf98a5df6845000785137604a6aa"
     },
     "envelope/error": {
       "cmd": "bd show nonexistent-xyz-corpus --json",
@@ -153,7 +153,7 @@
     },
     "envelope/supersede_events": {
       "cmd": "bd history corpus-superseded --events --json",
-      "sha256": "96eca81af7fdedfde942c363eb9c7e5dcd88b9cda99bd3048994685522dc8a89"
+      "sha256": "2ee58461684c36bfcf567867fc50913470d1371adc60f6d107e706512332dda1"
     },
     "envelope/tag": {
       "cmd": "bd tag corpus-tag corpus-tag-label --json",
@@ -273,7 +273,7 @@
     },
     "flat/duplicate_events": {
       "cmd": "bd history corpus-duplicate --events --json",
-      "sha256": "afab750744c115ff5a156fc3234a99a68b24bbfa5842c748613a8a9bfd772b25"
+      "sha256": "0bcc39586586cbfbfbd628088b362a8e13380e1684bbb2a781cad3fbbcaf6b7f"
     },
     "flat/error": {
       "cmd": "bd show nonexistent-xyz-corpus --json",
@@ -345,7 +345,7 @@
     },
     "flat/supersede_events": {
       "cmd": "bd history corpus-superseded --events --json",
-      "sha256": "0470c27ba0a753fd8ea5ec8c5a03ded1077737e19d427cb7e6b440b4ce1701bb"
+      "sha256": "d05010ba8b84905971c5deaff8468515c84de269cfde81cab9c7ca64fd7b9128"
     },
     "flat/tag": {
       "cmd": "bd tag corpus-tag corpus-tag-label --json",
