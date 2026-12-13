@@ -1001,3 +1001,35 @@ func TestLinearPullMilestonesReconcilesMovedAndRemovedParent(t *testing.T) {
 		t.Errorf("title = %q, want v3: the pull did not apply the row", got)
 	}
 }
+
+// TestLinearPullMilestonesUnchangedKeepsDependencyRows: AC-3. A pull of an
+// issue whose milestone did not change leaves every dependency row as it was
+// (no remove-and-re-add: created_at/created_by/metadata are unchanged).
+func TestLinearPullMilestonesUnchangedKeepsDependencyRows(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.milestonePull()
+	child := h.beadID(1)
+	before, err := h.store.GetDependencyRecords(h.ctx, child)
+	if err != nil {
+		t.Fatalf("GetDependencyRecords: %v", err)
+	}
+	if len(before) != 1 {
+		t.Fatalf("first pull dependency records = %+v, want the milestone parent", before)
+	}
+
+	h.setIssue(1, testMilestoneM1, "one, retitled")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("pull result = %+v", result)
+	}
+	if got := h.issue(linearMilestoneTestRef(1)).Title; got != "one, retitled" {
+		t.Fatalf("title = %q: the pull did not apply the row", got)
+	}
+	after, err := h.store.GetDependencyRecords(h.ctx, child)
+	if err != nil {
+		t.Fatalf("GetDependencyRecords: %v", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("dependency rows changed on an unchanged milestone:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
