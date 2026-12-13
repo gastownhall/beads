@@ -845,12 +845,15 @@ func (h *linearMilestoneHarness) setIssue(n int, ms *linear.ProjectMilestone, ti
 	}
 }
 
-// pull runs one engine pull with the Linear pull hooks and returns the result
-// and the warnings text runLinearSync would print on stderr.
+// pull runs one engine pull with the Linear pull hooks, collecting hook
+// warnings the way runLinearSync does (stderr, here a buffer, and
+// result.Warnings), and returns the result and the stderr text.
 func (h *linearMilestoneHarness) pull(syncOpts tracker.SyncOptions, hookOpts linearPullHookOptions) (*tracker.SyncResult, string) {
 	h.t.Helper()
 	var stderr bytes.Buffer
+	warnings := newLinearPullWarnings(&stderr)
 	hookOpts.Actor = "test-actor"
+	hookOpts.Warn = warnings.warn
 	eng := tracker.NewEngine(h.lt, h.store, "test-actor")
 	eng.OnWarning = func(msg string) { fmt.Fprintf(&stderr, "Warning: %s\n", msg) }
 	eng.PullHooks = buildLinearPullHooksForStore(h.ctx, h.store, hookOpts)
@@ -859,6 +862,7 @@ func (h *linearMilestoneHarness) pull(syncOpts tracker.SyncOptions, hookOpts lin
 	if err != nil {
 		h.t.Fatalf("pull: %v", err)
 	}
+	warnings.appendTo(result)
 	return result, stderr.String()
 }
 
@@ -1057,4 +1061,54 @@ func TestLinearPullMilestonesKeepsNonMilestoneParent(t *testing.T) {
 	h.setIssue(1, nil, "one")
 	h.milestonePull()
 	h.expectEdges("after clear", child, pc(plain.ID))
+}
+
+// TestLinearPullMilestonesFailedSwapWarnsAndPullsFields: AC-5. When the swap
+// to the new milestone epic fails (the issue already has a blocks edge to it),
+// the issue keeps its old parent and the blocks edge, its other fields are
+// still pulled, the sync succeeds, and exactly one warning names the bead and
+// the selective-pull repair command, on stderr and in the result's warnings
+// (which --json prints).
+func TestLinearPullMilestonesFailedSwapWarnsAndPullsFields(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.addEdge(child, e2, types.DepBlocks)
+	blocks := e2 + ":" + string(types.DepBlocks)
+	h.expectEdges("seed", child, pc(e1), blocks)
+
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	result, stderr := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true})
+	h.expectEdges("after failed swap", child, pc(e1), blocks)
+	if got := h.issue(linearMilestoneTestRef(1)).Title; got != "one, moved" {
+		t.Errorf("title = %q, want %q: a failed swap must not drop the row's other fields", got, "one, moved")
+	}
+	if !result.Success {
+		t.Errorf("result.Success = false: %+v", result)
+	}
+	repair := "bd linear sync --pull --milestones --issues " + child
+	if len(result.Warnings) != 1 {
+		t.Fatalf("result.Warnings = %q, want exactly one", result.Warnings)
+	}
+	if w := result.Warnings[0]; !strings.Contains(w, child) || !strings.Contains(w, repair) {
+		t.Errorf("warning %q does not name %s and %q", w, child, repair)
+	}
+	if n := strings.Count(stderr, "Warning: "); n != 1 || !strings.Contains(stderr, repair) {
+		t.Errorf("stderr = %q, want exactly one warning naming %q", stderr, repair)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var decoded struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if len(decoded.Warnings) != 1 || !strings.Contains(decoded.Warnings[0], repair) {
+		t.Errorf("--json warnings = %q, want exactly one naming %q", decoded.Warnings, repair)
+	}
 }
