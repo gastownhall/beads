@@ -3,18 +3,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/linear"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/tracker"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/stretchr/testify/assert"
@@ -674,6 +678,13 @@ func TestLinearPullMilestonesCreatesEpicHierarchy(t *testing.T) {
 	}
 }
 
+// TestLinearCLIPullReconcilesMilestoneParents drives the milestone-parent
+// reconciliation end to end through the bd CLI over embedded Dolt: a move, a
+// dry run that changes nothing, a failed swap (the child already has a related
+// edge to the new milestone epic) that keeps the old parent but still pulls the
+// new title, the selective pull the warning names, and an unassignment. A
+// hand-added non-milestone parent survives every step. Contributed with PR
+// #8792.
 func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
 	const teamID = "12345678-1234-1234-1234-123456789abc"
 	const issueRef = "https://linear.app/mock/issue/MOCK-1"
@@ -761,7 +772,8 @@ func TestLinearCLIPullReconcilesMilestoneParents(t *testing.T) {
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child))
 	_, stderr, err := runBDExecSeparated(t, bin, dir, env, "linear", "sync", "--pull", "--milestones")
 	require.NoError(t, err, "one issue's failed replacement must not fail the pull\n%s", stderr)
-	require.Contains(t, stderr, "kept the previous milestone parent of MOCK-1")
+	require.Contains(t, stderr, child)
+	require.Contains(t, stderr, "bd linear sync --pull --milestones --issues "+child)
 	require.Contains(t, stderr, "related")
 	require.ElementsMatch(t, []string{first.Name, "Local parent"}, parents(child), "a failed replacement must retain the previous parent")
 	var listed []types.Issue
@@ -868,4 +880,473 @@ func buildLinearPullHooksForTest(ctx context.Context, store interface {
 	}
 
 	return hooks
+}
+
+// linearMilestoneHarness drives --milestones pulls against a mock Linear team
+// and a real local store, for the milestone-parent reconciliation tests
+// (bd-rfjghy).
+type linearMilestoneHarness struct {
+	t     *testing.T
+	ctx   context.Context
+	store *dolt.DoltStore
+	mock  *mockLinearServer
+	lt    *linear.Tracker
+	clock time.Time
+}
+
+var (
+	testMilestoneM1 = &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	testMilestoneM2 = &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+)
+
+func newLinearMilestoneHarness(t *testing.T) *linearMilestoneHarness {
+	t.Helper()
+	ctx := context.Background()
+	teamID := "test-team-uuid"
+	t.Setenv("LINEAR_API_KEY", "test-api-key")
+	setupEndpointTrustWorkspaceForTest(t)
+	targetStore, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	mock := newMockLinearServer(teamID, "MOCK")
+	server := httptest.NewServer(mock)
+	t.Cleanup(server.Close)
+	t.Setenv("LINEAR_API_ENDPOINT", server.URL)
+	for k, v := range map[string]string{
+		"linear.team_id":      teamID,
+		"linear.api_endpoint": server.URL,
+		"issue_prefix":        "bd",
+	} {
+		if err := targetStore.SetConfig(ctx, k, v); err != nil {
+			t.Fatalf("SetConfig(%s): %v", k, err)
+		}
+	}
+	lt := &linear.Tracker{}
+	lt.SetTeamIDs([]string{teamID})
+	if err := lt.Init(ctx, targetStore); err != nil {
+		t.Fatalf("Tracker.Init: %v", err)
+	}
+	return &linearMilestoneHarness{t: t, ctx: ctx, store: targetStore, mock: mock, lt: lt}
+}
+
+func linearMilestoneTestRef(n int) string {
+	return fmt.Sprintf("https://linear.app/mock/issue/MOCK-%d", n)
+}
+
+// setIssue writes MOCK-n into the mock stamped now, after the previous pull's
+// last_sync (which the engine records at the next whole second) and strictly
+// later than any earlier call, so the next pull applies the row instead of
+// skipping it as an overlap-window echo.
+func (h *linearMilestoneHarness) setIssue(n int, ms *linear.ProjectMilestone, title string) {
+	h.t.Helper()
+	if raw, err := h.store.GetLocalMetadata(h.ctx, "linear.last_sync"); err != nil {
+		h.t.Fatalf("read linear.last_sync: %v", err)
+	} else if raw != "" {
+		lastSync, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			h.t.Fatalf("parse linear.last_sync %q: %v", raw, err)
+		}
+		if wait := time.Until(lastSync); wait >= 0 {
+			time.Sleep(wait + 10*time.Millisecond)
+		}
+	}
+	if now := time.Now().UTC(); now.After(h.clock) {
+		h.clock = now
+	} else {
+		h.clock = h.clock.Add(time.Millisecond)
+	}
+	h.mock.mu.Lock()
+	defer h.mock.mu.Unlock()
+	h.mock.issues[fmt.Sprintf("uuid-%d", n)] = &linear.Issue{
+		ID: fmt.Sprintf("uuid-%d", n), Identifier: fmt.Sprintf("MOCK-%d", n), Title: title, URL: linearMilestoneTestRef(n), Priority: 2,
+		State:            &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
+		ProjectMilestone: ms,
+		CreatedAt:        h.clock.Add(-time.Hour).Format(time.RFC3339Nano),
+		UpdatedAt:        h.clock.Format(time.RFC3339Nano),
+	}
+}
+
+// pull runs one engine pull with the Linear pull hooks, collecting hook
+// warnings the way runLinearSync does (stderr, here a buffer, and
+// result.Warnings), and returns the result and the stderr text.
+func (h *linearMilestoneHarness) pull(syncOpts tracker.SyncOptions, hookOpts linearPullHookOptions) (*tracker.SyncResult, string) {
+	h.t.Helper()
+	var stderr bytes.Buffer
+	warnings := newLinearPullWarnings(&stderr)
+	hookOpts.Actor = "test-actor"
+	hookOpts.Warn = warnings.warn
+	eng := tracker.NewEngine(h.lt, h.store, "test-actor")
+	eng.OnWarning = func(msg string) { fmt.Fprintf(&stderr, "Warning: %s\n", msg) }
+	eng.PullHooks = buildLinearPullHooksForStore(h.ctx, h.store, hookOpts)
+	syncOpts.Pull = true
+	result, err := eng.Sync(h.ctx, syncOpts)
+	if err != nil {
+		h.t.Fatalf("pull: %v", err)
+	}
+	warnings.appendTo(result)
+	return result, stderr.String()
+}
+
+func (h *linearMilestoneHarness) milestonePull() *tracker.SyncResult {
+	h.t.Helper()
+	result, _ := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true})
+	return result
+}
+
+func (h *linearMilestoneHarness) issue(ref string) *types.Issue {
+	h.t.Helper()
+	issue, err := h.store.GetIssueByExternalRef(h.ctx, ref)
+	if err != nil {
+		h.t.Fatalf("GetIssueByExternalRef(%s): %v", ref, err)
+	}
+	return issue
+}
+
+func (h *linearMilestoneHarness) beadID(n int) string { return h.issue(linearMilestoneTestRef(n)).ID }
+
+func (h *linearMilestoneHarness) epicID(ms *linear.ProjectMilestone) string {
+	return h.issue(linearMilestoneExternalRef(ms.ID)).ID
+}
+
+// edges returns the sorted "target:type" outgoing edges of id.
+func (h *linearMilestoneHarness) edges(id string) []string {
+	h.t.Helper()
+	deps, err := h.store.GetDependenciesWithMetadata(h.ctx, id)
+	if err != nil {
+		h.t.Fatalf("GetDependenciesWithMetadata(%s): %v", id, err)
+	}
+	out := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		out = append(out, dep.ID+":"+string(dep.DependencyType))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (h *linearMilestoneHarness) expectEdges(step, id string, want ...string) {
+	h.t.Helper()
+	want = append([]string{}, want...)
+	sort.Strings(want)
+	if got := h.edges(id); !reflect.DeepEqual(got, want) {
+		h.t.Fatalf("%s: edges of %s = %v, want %v", step, id, got, want)
+	}
+}
+
+func (h *linearMilestoneHarness) addEdge(from, to string, typ types.DependencyType) {
+	h.t.Helper()
+	if err := h.store.AddDependency(h.ctx, &types.Dependency{IssueID: from, DependsOnID: to, Type: typ}, "test-actor"); err != nil {
+		h.t.Fatalf("AddDependency(%s -> %s %s): %v", from, to, typ, err)
+	}
+}
+
+func pc(id string) string { return id + ":" + string(types.DepParentChild) }
+
+// TestLinearPullMilestonesMoveReplacesParent: AC-1. A --milestones pull of an
+// issue Linear moved from M1 to M2 leaves M2's epic as its only milestone
+// parent.
+func TestLinearPullMilestonesMoveReplacesParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.expectEdges("first pull", child, pc(e1))
+
+	h.setIssue(1, testMilestoneM2, "one")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("move pull result = %+v", result)
+	}
+	h.expectEdges("after move", child, pc(e2))
+}
+
+// TestLinearPullMilestonesClearRemovesParent: AC-2. A --milestones pull of an
+// issue Linear took out of its milestone removes the milestone parent and
+// keeps the epic.
+func TestLinearPullMilestonesClearRemovesParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.milestonePull()
+	e1, child := h.epicID(testMilestoneM1), h.beadID(1)
+	h.expectEdges("first pull", child, pc(e1))
+
+	h.setIssue(1, nil, "one")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("clear pull result = %+v", result)
+	}
+	h.expectEdges("after clear", child)
+	if got := h.epicID(testMilestoneM1); got != e1 {
+		t.Fatalf("milestone epic %s replaced by %s", e1, got)
+	}
+}
+
+// TestLinearPullMilestonesReconcilesMovedAndRemovedParent: after an issue moves
+// to a different Linear milestone (or loses its milestone), a --milestones pull
+// must leave exactly the current milestone epic as its parent (bd-rfjghy).
+//
+// Adopted from the triage repro. Its mock timestamps are stamped by the
+// harness (now, strictly increasing): a row stamped hours before the previous
+// pull's last_sync is skipped as an overlap-window echo, so the repro's
+// original past timestamps never reached the hook at all.
+func TestLinearPullMilestonesReconcilesMovedAndRemovedParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	ref := linearMilestoneTestRef(1)
+	milestoneParents := func() []string {
+		t.Helper()
+		deps, err := h.store.GetDependenciesWithMetadata(h.ctx, h.issue(ref).ID)
+		if err != nil {
+			t.Fatalf("deps: %v", err)
+		}
+		var out []string
+		for _, d := range deps {
+			if d.DependencyType == types.DepParentChild && d.ExternalRef != nil && isLinearMilestoneExternalRef(*d.ExternalRef) {
+				out = append(out, *d.ExternalRef)
+			}
+		}
+		return out
+	}
+
+	h.setIssue(1, testMilestoneM1, "v1")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 1 || got[0] != linearMilestoneExternalRef("milestone-1") {
+		t.Fatalf("after first pull milestone parents = %v, want [milestone-1]", got)
+	}
+
+	h.setIssue(1, testMilestoneM2, "v2")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 1 || got[0] != linearMilestoneExternalRef("milestone-2") {
+		t.Errorf("after move milestone parents = %v, want only [milestone-2]", got)
+	}
+
+	h.setIssue(1, nil, "v3")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 0 {
+		t.Errorf("after unassignment milestone parents = %v, want none", got)
+	}
+	if got := h.issue(ref).Title; got != "v3" {
+		t.Errorf("title = %q, want v3: the pull did not apply the row", got)
+	}
+}
+
+// TestLinearPullMilestonesUnchangedKeepsDependencyRows: AC-3. A pull of an
+// issue whose milestone did not change leaves every dependency row as it was
+// (no remove-and-re-add: created_at/created_by/metadata are unchanged).
+func TestLinearPullMilestonesUnchangedKeepsDependencyRows(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.milestonePull()
+	child := h.beadID(1)
+	before, err := h.store.GetDependencyRecords(h.ctx, child)
+	if err != nil {
+		t.Fatalf("GetDependencyRecords: %v", err)
+	}
+	if len(before) != 1 {
+		t.Fatalf("first pull dependency records = %+v, want the milestone parent", before)
+	}
+
+	h.setIssue(1, testMilestoneM1, "one, retitled")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("pull result = %+v", result)
+	}
+	if got := h.issue(linearMilestoneTestRef(1)).Title; got != "one, retitled" {
+		t.Fatalf("title = %q: the pull did not apply the row", got)
+	}
+	after, err := h.store.GetDependencyRecords(h.ctx, child)
+	if err != nil {
+		t.Fatalf("GetDependencyRecords: %v", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("dependency rows changed on an unchanged milestone:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// TestLinearPullMilestonesKeepsNonMilestoneParent: AC-4. A parent-child edge
+// to an issue that is not a Linear milestone epic survives a milestone move
+// and a milestone clear.
+func TestLinearPullMilestonesKeepsNonMilestoneParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	plain := &types.Issue{Title: "plain epic", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeEpic}
+	if err := h.store.CreateIssue(h.ctx, plain, "test-actor"); err != nil {
+		t.Fatalf("CreateIssue(plain epic): %v", err)
+	}
+	h.addEdge(child, plain.ID, types.DepParentChild)
+	h.expectEdges("seed", child, pc(e1), pc(plain.ID))
+
+	h.setIssue(1, testMilestoneM2, "one")
+	h.milestonePull()
+	h.expectEdges("after move", child, pc(e2), pc(plain.ID))
+
+	h.setIssue(1, nil, "one")
+	h.milestonePull()
+	h.expectEdges("after clear", child, pc(plain.ID))
+}
+
+// TestLinearPullMilestonesReplacesHandAddedMilestoneParent: AC-4. The pull
+// keys milestone parents on milestone-epic identity, not on who linked them:
+// a parent-child link someone added by hand to a different milestone epic
+// (E3) is replaced on a move and removed on a clear like the imported one,
+// while a hand-added link to a plain epic survives both.
+func TestLinearPullMilestonesReplacesHandAddedMilestoneParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	m3 := &linear.ProjectMilestone{ID: "milestone-3", Name: "M3"}
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.setIssue(3, m3, "three")
+	h.milestonePull()
+	e1, e2, e3, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.epicID(m3), h.beadID(1)
+	plain := &types.Issue{Title: "plain epic", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeEpic}
+	if err := h.store.CreateIssue(h.ctx, plain, "test-actor"); err != nil {
+		t.Fatalf("CreateIssue(plain epic): %v", err)
+	}
+	h.addEdge(child, plain.ID, types.DepParentChild)
+	h.addEdge(child, e3, types.DepParentChild)
+	h.expectEdges("seed", child, pc(e1), pc(e3), pc(plain.ID))
+
+	h.setIssue(1, testMilestoneM2, "one")
+	h.milestonePull()
+	h.expectEdges("after move", child, pc(e2), pc(plain.ID))
+
+	h.setIssue(1, nil, "one")
+	h.milestonePull()
+	h.expectEdges("after clear", child, pc(plain.ID))
+	if got := h.epicID(m3); got != e3 {
+		t.Fatalf("milestone epic %s replaced by %s", e3, got)
+	}
+}
+
+// TestLinearPullMilestonesFailedSwapWarnsAndPullsFields: AC-5. When the swap
+// to the new milestone epic fails (the issue already has a blocks edge to it),
+// the issue keeps its old parent and the blocks edge, its other fields are
+// still pulled, the sync succeeds, and exactly one warning names the bead and
+// the selective-pull repair command, on stderr and in the result's warnings
+// (which --json prints).
+func TestLinearPullMilestonesFailedSwapWarnsAndPullsFields(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.addEdge(child, e2, types.DepBlocks)
+	blocks := e2 + ":" + string(types.DepBlocks)
+	h.expectEdges("seed", child, pc(e1), blocks)
+
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	result, stderr := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true})
+	h.expectEdges("after failed swap", child, pc(e1), blocks)
+	if got := h.issue(linearMilestoneTestRef(1)).Title; got != "one, moved" {
+		t.Errorf("title = %q, want %q: a failed swap must not drop the row's other fields", got, "one, moved")
+	}
+	if !result.Success {
+		t.Errorf("result.Success = false: %+v", result)
+	}
+	repair := "bd linear sync --pull --milestones --issues " + child
+	if len(result.Warnings) != 1 {
+		t.Fatalf("result.Warnings = %q, want exactly one", result.Warnings)
+	}
+	if w := result.Warnings[0]; !strings.Contains(w, child) || !strings.Contains(w, repair) {
+		t.Errorf("warning %q does not name %s and %q", w, child, repair)
+	}
+	if n := strings.Count(stderr, "Warning: "); n != 1 || !strings.Contains(stderr, repair) {
+		t.Errorf("stderr = %q, want exactly one warning naming %q", stderr, repair)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var decoded struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	if len(decoded.Warnings) != 1 || !strings.Contains(decoded.Warnings[0], repair) {
+		t.Errorf("--json warnings = %q, want exactly one naming %q", decoded.Warnings, repair)
+	}
+}
+
+// TestLinearPullMilestonesSelectivePullRepairsAfterConflict: AC-6. From the
+// AC-5 state, once the conflicting blocks edge is removed, the selective pull
+// the warning names (--issues <bead-id>) leaves the new milestone epic as the
+// issue's only milestone parent.
+func TestLinearPullMilestonesSelectivePullRepairsAfterConflict(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.addEdge(child, e2, types.DepBlocks)
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	if result, _ := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true}); len(result.Warnings) != 1 {
+		t.Fatalf("conflicting pull warnings = %q, want one", result.Warnings)
+	}
+	h.expectEdges("after failed swap", child, pc(e1), e2+":"+string(types.DepBlocks))
+
+	if err := h.store.RemoveDependency(h.ctx, child, e2, "test-actor"); err != nil {
+		t.Fatalf("RemoveDependency(%s -> %s): %v", child, e2, err)
+	}
+	result, _ := h.pull(tracker.SyncOptions{IssueIDs: []string{child}}, linearPullHookOptions{Milestones: true})
+	if !result.Success || len(result.Warnings) != 0 {
+		t.Fatalf("selective repair pull result = %+v", result)
+	}
+	h.expectEdges("after selective repair", child, pc(e2))
+}
+
+// TestLinearPullMilestonesDryRunChangesNothing: AC-7. A --milestones
+// --dry-run pull of a moved and a cleared issue changes no dependency, epic or
+// issue row (the moved-to milestone's epic is not even created).
+func TestLinearPullMilestonesDryRunChangesNothing(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM1, "two")
+	h.milestonePull()
+	snapshot := func() map[string]string {
+		t.Helper()
+		issues, err := h.store.SearchIssues(h.ctx, "", types.IssueFilter{})
+		if err != nil {
+			t.Fatalf("SearchIssues: %v", err)
+		}
+		out := make(map[string]string, len(issues))
+		for _, issue := range issues {
+			out[issue.ID] = fmt.Sprintf("%s|%s|%s|%v", issue.Title, issue.IssueType, issue.UpdatedAt.UTC().Format(time.RFC3339Nano), h.edges(issue.ID))
+		}
+		return out
+	}
+	before := snapshot()
+
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	h.setIssue(2, nil, "two, cleared")
+	result, _ := h.pull(tracker.SyncOptions{DryRun: true}, linearPullHookOptions{Milestones: true, DryRun: true})
+	if !result.Success {
+		t.Fatalf("dry-run result = %+v", result)
+	}
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("dry run changed local rows:\nbefore %v\nafter  %v", before, after)
+	}
+	if _, err := h.store.GetIssueByExternalRef(h.ctx, linearMilestoneExternalRef(testMilestoneM2.ID)); err == nil {
+		t.Fatal("dry run created the M2 milestone epic")
+	}
+
+	// Hook-level dry run on a live engine pull: the engine writes the rows'
+	// fields, but the milestone reconcile creates no epic and changes no
+	// parent.
+	e1 := h.epicID(testMilestoneM1)
+	one, two := h.beadID(1), h.beadID(2)
+	result, _ = h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true, DryRun: true})
+	if !result.Success {
+		t.Fatalf("hook-dry pull result = %+v", result)
+	}
+	if got := h.issue(linearMilestoneTestRef(1)).Title; got != "one, moved" {
+		t.Fatalf("title after hook-dry pull = %q, want %q: the engine pull did not apply the row", got, "one, moved")
+	}
+	if got := h.issue(linearMilestoneTestRef(2)).Title; got != "two, cleared" {
+		t.Fatalf("title after hook-dry pull = %q, want %q: the engine pull did not apply the row", got, "two, cleared")
+	}
+	h.expectEdges("moved issue after hook-dry pull", one, pc(e1))
+	h.expectEdges("cleared issue after hook-dry pull", two, pc(e1))
+	if _, err := h.store.GetIssueByExternalRef(h.ctx, linearMilestoneExternalRef(testMilestoneM2.ID)); err == nil {
+		t.Fatal("hook-dry pull created the M2 milestone epic")
+	}
 }

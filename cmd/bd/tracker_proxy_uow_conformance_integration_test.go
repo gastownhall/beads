@@ -75,69 +75,6 @@ func TestManagedLocalProxiedTrackerUOWConformance(t *testing.T) {
 			return nil
 		}, f)
 	})
-
-	t.Run("imported parent reconciliation", func(t *testing.T) {
-		ctx := context.Background()
-		p := bdManagedLocalInit(t, bd, "trkparent", 5*time.Minute)
-		provider, err := newProxiedServerUOWProvider(ctx, p.beadsDir, "")
-		if err != nil {
-			t.Fatalf("open managed-local proxy UOW provider: %v", err)
-		}
-		t.Cleanup(func() { _ = provider.Close(ctx) })
-		store := tracker.NewUOWStore(provider)
-		reconciler := store.(tracker.ImportedParentStore)
-
-		const prefix = "linear:project-milestone:"
-		oldRef, newRef := prefix+"old", prefix+"new"
-		child := &types.Issue{Title: "issue", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2}
-		oldParent := &types.Issue{Title: "old milestone", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 2, ExternalRef: &oldRef}
-		newParent := &types.Issue{Title: "new milestone", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 2, ExternalRef: &newRef}
-		localParent := &types.Issue{Title: "manual parent", IssueType: types.TypeEpic, Status: types.StatusOpen, Priority: 2}
-		for _, issue := range []*types.Issue{child, oldParent, newParent, localParent} {
-			if err := store.CreateIssue(ctx, issue, "test"); err != nil {
-				t.Fatalf("create %s: %v", issue.Title, err)
-			}
-		}
-		add := func(parentID string, typ types.DependencyType) {
-			t.Helper()
-			dep := &types.Dependency{IssueID: child.ID, DependsOnID: parentID, Type: typ}
-			if err := store.AddDependency(ctx, dep, "test"); err != nil {
-				t.Fatalf("add %s edge to %s: %v", typ, parentID, err)
-			}
-		}
-		add(oldParent.ID, types.DepParentChild)
-		add(localParent.ID, types.DepParentChild)
-		add(newParent.ID, types.DepRelated)
-
-		link := tracker.ImportedParent{ChildID: child.ID, ParentID: newParent.ID, RefPrefix: prefix}
-		if err := reconciler.ReconcileImportedParent(ctx, link, "test"); err == nil {
-			t.Fatal("expected a type conflict when replacing the parent")
-		}
-		deps, err := store.GetDependenciesWithMetadata(ctx, child.ID)
-		if err != nil {
-			t.Fatalf("load dependencies after rollback: %v", err)
-		}
-		if len(deps) != 3 {
-			t.Fatalf("failed replacement should preserve all three links, got %v", deps)
-		}
-
-		link.ParentID = ""
-		if err := reconciler.ReconcileImportedParent(ctx, link, "test"); err != nil {
-			t.Fatalf("remove imported parent: %v", err)
-		}
-		deps, err = store.GetDependenciesWithMetadata(ctx, child.ID)
-		if err != nil {
-			t.Fatalf("load dependencies after successful removal: %v", err)
-		}
-		if len(deps) != 2 {
-			t.Fatalf("expected manual parent and unrelated edge, got %v", deps)
-		}
-		for _, dep := range deps {
-			if dep.ID == oldParent.ID {
-				t.Fatalf("stale imported parent %s survived", dep.ID)
-			}
-		}
-	})
 }
 
 // seedTrackerConformance plants the shared pre-pull state for both legs.

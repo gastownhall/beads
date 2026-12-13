@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -2144,4 +2145,49 @@ func (s *linearSyncStore) PreviousExternalRef(context.Context, string, time.Time
 		return "", false, nil
 	}
 	return *s.issue.ExternalRef, true, nil
+}
+
+func TestPlanLinearMilestoneParents(t *testing.T) {
+	tests := []struct {
+		name       string
+		current    []string
+		want       string
+		wantRemove []string
+		wantAdd    string
+	}{
+		{name: "keep", current: []string{"e1"}, want: "e1"},
+		{name: "replace", current: []string{"e1"}, want: "e2", wantRemove: []string{"e1"}, wantAdd: "e2"},
+		{name: "remove", current: []string{"e1"}, want: "", wantRemove: []string{"e1"}},
+		{name: "already present among several", current: []string{"e1", "e2"}, want: "e2", wantRemove: []string{"e1"}},
+		{name: "first milestone", current: nil, want: "e1", wantAdd: "e1"},
+		{name: "nothing", current: nil, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remove, add := planLinearMilestoneParents(tt.current, tt.want)
+			if !reflect.DeepEqual(remove, tt.wantRemove) || add != tt.wantAdd {
+				t.Fatalf("planLinearMilestoneParents(%v, %q) = (%v, %q), want (%v, %q)", tt.current, tt.want, remove, add, tt.wantRemove, tt.wantAdd)
+			}
+		})
+	}
+}
+
+// TestLinearMilestoneReconcileWarningQuotesTheIssueArg pins the repair command
+// the failed-reconciliation warning prints: a plain-word bead ID goes in as
+// it is, and an ID no shell takes as one word goes in as a placeholder named
+// escaped after the command (remedy.CommandArg), never pasted raw.
+func TestLinearMilestoneReconcileWarningQuotesTheIssueArg(t *testing.T) {
+	failure := errors.New("type conflict")
+	w := linearMilestoneReconcileWarning("bd-1", "ENG-1", []string{"bd-2"}, failure)
+	if want := "then run: bd linear sync --pull --milestones --issues bd-1"; !strings.HasSuffix(w, want) {
+		t.Errorf("warning = %q, want it to end %q", w, want)
+	}
+	const hostile = "bd-1'$(touch pwned)"
+	w = linearMilestoneReconcileWarning(hostile, "ENG-1", nil, failure)
+	if strings.Contains(w, "--issues "+hostile) {
+		t.Errorf("warning = %q pastes the raw bead ID into the bd command", w)
+	}
+	if want := "--issues <issue-id>  (<issue-id>: "; !strings.Contains(w, want) {
+		t.Errorf("warning = %q, want the placeholder and its note %q", w, want)
+	}
 }
