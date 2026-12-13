@@ -146,15 +146,18 @@ to continue with a known gap, or rebuild from a full export.`,
 		if exitOnStdinEOF && !follow {
 			return HandleErrorRespectJSON("--exit-on-stdin-eof requires --follow")
 		}
-		if handled, err := bdpEvents(rootCtx, "events tail", since, limit, follow); handled {
+		ctx := rootCtx
+		if exitOnStdinEOF {
+			var cancel context.CancelFunc
+			ctx, cancel = contextWithReaderEOF(rootCtx, os.Stdin)
+			defer cancel()
+		}
+		// On a BDP service --follow reads the change feed live, so the
+		// stdin watch stops it there too.
+		if handled, err := bdpEvents(ctx, "events tail", since, limit, follow); handled {
 			return err
 		}
-		if exitOnStdinEOF {
-			ctx, cancel := contextWithReaderEOF(rootCtx, os.Stdin)
-			defer cancel()
-			return runEventsTail(ctx, since, limit, follow)
-		}
-		return runEventsTail(rootCtx, since, limit, follow)
+		return runEventsTail(ctx, since, limit, follow)
 	},
 }
 
