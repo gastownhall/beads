@@ -278,3 +278,32 @@ func TestLinearPullMilestoneUnassignRemovesEpic(t *testing.T) {
 		t.Fatalf("milestone epic type = %q, want %q", epic.IssueType, types.TypeEpic)
 	}
 }
+
+// TestLinearPullMilestoneParentAlreadyMatchingWritesNothing (AC-3): when
+// Linear still reports the same milestone, the pull leaves the imported
+// parent edge exactly as it is — no delete-and-re-add, so the row keeps its
+// surrogate id, creator and creation stamp. This test is a pin: the base
+// append-only hook also leaves the row alone (the duplicate append is
+// filtered), and it guards the reconcile against rewriting matching edges.
+func TestLinearPullMilestoneParentAlreadyMatchingWritesNothing(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, time.Now().UTC().Add(-time.Hour))
+	f.pull(tracker.SyncOptions{Pull: true})
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+	before := f.dependencyRows(child.ID)
+
+	// Same milestone, changed title: the row is processed but its imported
+	// parent already matches.
+	f.setIssue("uuid-1", "MOCK-1", "v2", m1, time.Now().UTC().Add(10*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	assertStringSlicesEqual(t, "dependency rows after matching pull", f.dependencyRows(child.ID), before)
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v2" {
+		t.Fatalf("title after matching pull = %+v (%v), want %q", issue, err, "v2")
+	}
+}
