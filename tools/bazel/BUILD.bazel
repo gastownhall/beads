@@ -218,6 +218,7 @@ release_cross_build(
         "//internal/gittraceenv:gittraceenv",
         "//internal/hooks:hooks",
         "//internal/httpapi/apigen:apigen",
+        "//internal/httpapi/bdpcatalog:bdpcatalog",
         "//internal/httpapi/spec:spec",
         "//internal/httpapi/wireshape/cmd/gendigest:gendigest",
         "//internal/httpapi/wireshape:wireshape",

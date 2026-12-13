@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gastownhall/bdp/specs/generated/schema/memory.schema.json",
+  "$defs": {
+    "markdown": {
+      "description": "Markdown text — a nominal string (lowers to a nominal over string).",
+      "type": "string"
+    },
+    "Memory": {
+      "description": "Memory — a unit of arbitrary knowledge.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Constraint": {
+      "description": "Constraint — an obligation expressed as a Memory.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "subrequirementOf": {
+          "description": "Computed: the Constraint's parent, if it has one (see [[#constraint-subrequirement-of-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Policy": {
+      "description": "Policy — an independently maintained rule (e.g. a data-handling policy).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "subrequirementOf": {
+          "description": "Computed: the Constraint's parent, if it has one (see [[#constraint-subrequirement-of-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Requirement": {
+      "description": "Requirement — a necessary condition, often a subrequirement of a Specification.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "subrequirementOf": {
+          "description": "Computed: the Constraint's parent, if it has one (see [[#constraint-subrequirement-of-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Scenario": {
+      "description": "Scenario — an expected-behaviour case, often a subrequirement of a Specification.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "subrequirementOf": {
+          "description": "Computed: the Constraint's parent, if it has one (see [[#constraint-subrequirement-of-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Specification": {
+      "description": "Specification — a composite Constraint decomposed into Requirement and Scenario subrequirements.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "An optional named-content label (`--title`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "description": "The Markdown content (`--body`). It may be empty.",
+          "$ref": "#/$defs/markdown"
+        },
+        "status": {
+          "description": "An optional descriptive label (`--status`). It adds no workflow transition.",
+          "type": "string",
+          "minLength": 1
+        },
+        "supersededBy": {
+          "description": "Computed: the Memory's successor, if it has one (see [[#memory-superseded-by-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "subrequirementOf": {
+          "description": "Computed: the Constraint's parent, if it has one (see [[#constraint-subrequirement-of-computed]]).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "References": {
+      "description": "References — a context pointer linking a Memory and any resource, the Memory on EITHER end.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "SupersededBy": {
+      "description": "SupersededBy — normative succession: OLD (source) has been replaced by NEW (target).",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: acyclic"
+    },
+    "Requires": {
+      "description": "Requires — a necessary-dependency Link between two Constraints.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Subrequirement": {
+      "description": "Subrequirement — CHILD (target) is a subrequirement of PARENT (source), nested arbitrarily deep.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: acyclic"
+    },
+    "SubjectTo": {
+      "description": "SubjectTo — a declaration that SUBJECT (source) is governed by CONSTRAINT (target).",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "MemorySummary": {
+      "description": "MemorySummary — the lean row view of a Memory for lists and traversals.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "MemoryView": {
+      "description": "MemoryView — the lean single-Memory view.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "body": {
+          "$ref": "#/$defs/markdown"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "ReferenceError": {
+      "description": "Domain refusals of `createReference`.",
+      "enum": [
+        "ineligible-endpoints",
+        "self-link"
+      ]
+    },
+    "SupersedeError": {
+      "description": "Domain refusals of `supersedeMemory`.",
+      "enum": [
+        "existing-successor",
+        "would-cycle",
+        "ineligible-endpoint"
+      ]
+    },
+    "RequiresError": {
+      "description": "Domain refusals of `createRequires`.",
+      "enum": [
+        "ineligible-endpoints",
+        "self-link"
+      ]
+    },
+    "SubrequirementError": {
+      "description": "Domain refusals of `createSubrequirement` (≤1 incoming; acyclic).",
+      "enum": [
+        "existing-parent",
+        "would-cycle",
+        "ineligible-endpoints"
+      ]
+    },
+    "SubjectToError": {
+      "description": "Domain refusals of `createSubjectTo`.",
+      "enum": [
+        "ineligible-target",
+        "self-link",
+        "ownership-unsupported"
+      ]
+    }
+  }
+}

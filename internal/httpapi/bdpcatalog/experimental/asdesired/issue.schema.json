@@ -1,0 +1,3060 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gastownhall/bdp/specs/generated/schema/issue.schema.json",
+  "$defs": {
+    "text": {
+      "description": "Free text — a nominal string.",
+      "type": "string"
+    },
+    "Issue": {
+      "description": "Issue — a unit of work.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Bug": {
+      "description": "Bug — a defect.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Feature": {
+      "description": "Feature — a new capability.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Task": {
+      "description": "Task — a unit of work with no finer classification.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Chore": {
+      "description": "Chore — maintenance or housekeeping work.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Decision": {
+      "description": "Decision — a decision record (often linked by `Supersedes` / `RelatesTo`).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Spike": {
+      "description": "Spike — a timeboxed investigation to reduce uncertainty.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Story": {
+      "description": "Story — a user story: a feature from the user's perspective.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Epic": {
+      "description": "Epic — a parent that aggregates child issues. Its rollups are COMPUTED over the `ParentChild` edges, not stored columns.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "totalChildren": {
+          "description": "Computed: how many children the epic has.",
+          "type": "integer"
+        },
+        "closedChildren": {
+          "description": "Computed: how many of them are closed.",
+          "type": "integer"
+        },
+        "closeable": {
+          "description": "Computed: every child is closed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Milestone": {
+      "description": "Milestone — marks completion of a set of related issues; holds no work of its own.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeable": {
+          "description": "Computed: every issue that targets the milestone is closed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Message": {
+      "description": "Message — an inter-agent message. Carries a sender; lives on the ephemeral (wisp) plane (see §1.1.2).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "sender": {
+          "description": "The native sender string, not a ref.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Molecule": {
+      "description": "Molecule — a swarm/patrol/work coordination unit; `advanceMolecule` (§2.B) steps it.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "molType": {
+          "description": "The coordination kind: `swarm`, `patrol` or `work` (empty means `work`).",
+          "$ref": "#/$defs/MolType"
+        },
+        "workType": {
+          "description": "The assignment model: `mutex` or `open_competition` (empty means `mutex`).",
+          "$ref": "#/$defs/WorkType"
+        },
+        "isTemplate": {
+          "description": "Marks a read-only template molecule.",
+          "type": "boolean"
+        },
+        "bondedFrom": {
+          "description": "The compound lineage: the constituent protos.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BondRef"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Gate": {
+      "description": "Gate — an async coordination primitive: it waits on a condition and clears.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "awaitType": {
+          "description": "The condition type: `gh:run`, `gh:pr`, `timer`, `human` or `mail`.",
+          "type": "string"
+        },
+        "awaitId": {
+          "description": "The condition's identifier, such as a run id or a PR number.",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "The longest wait before escalation.",
+          "$ref": "core.schema.json#/$defs/Duration"
+        },
+        "waiters": {
+          "description": "Mail addresses notified when the gate clears.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sourceFormula": {
+          "description": "The formula where the step was defined (its cooking origin).",
+          "type": "string"
+        },
+        "sourceLocation": {
+          "description": "The path within that formula, such as `steps[0]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "Event": {
+      "description": "Event — an operational state change (append-only); lives on the ephemeral (wisp) plane.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "The issue's one-line title; required, 1–255 characters.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "status": {
+          "description": "A free, provider-configured status label such as `open` or `in_progress`.",
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "description": "0 (P0, the highest) to 4; never absent, and 2 by default on the CLI.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "description": {
+          "description": "The body of the issue.",
+          "type": "string"
+        },
+        "acceptanceCriteria": {
+          "description": "What must be true for the issue to be done.",
+          "type": "string"
+        },
+        "design": {
+          "description": "Design notes.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free working notes.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Who owns the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "assignee": {
+          "description": "Who is working the issue, as a native human string, not a BDP ref.",
+          "type": "string",
+          "maxLength": 255
+        },
+        "estimatedMinutes": {
+          "description": "The estimated effort in minutes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "specId": {
+          "description": "The specification this issue implements.",
+          "type": "string"
+        },
+        "externalRef": {
+          "description": "A reference into an external tracker.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "The adapter or system a cross-system import came through (native federation origin).",
+          "type": "string"
+        },
+        "startedAt": {
+          "description": "When work started; set by `claimIssue`.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedAt": {
+          "description": "When the issue closed; null while it is open. This is the canonical closed signal.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closeReason": {
+          "description": "Why the issue closed.",
+          "type": "string"
+        },
+        "deferUntil": {
+          "description": "Hide the issue from ready work until this time.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "dueAt": {
+          "description": "When the issue is due.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "pinned": {
+          "description": "Marks a persistent context marker rather than a work item.",
+          "type": "boolean"
+        },
+        "isBlocked": {
+          "description": "Computed: the issue is the source of an open hard-blocking edge whose target (the blocker) is unclosed.",
+          "type": "boolean"
+        },
+        "blockedByCount": {
+          "description": "Computed: how many such blockers there are.",
+          "type": "integer"
+        },
+        "labels": {
+          "description": "Computed: the `Label` annotations whose `target` is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          },
+          "uniqueItems": true
+        },
+        "comments": {
+          "description": "Computed: the `Comment` annotations whose `target` is this issue, ordered by `(createdAt, id)`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "dependencies": {
+          "description": "Computed: the `Dependency` edges whose source is this issue.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance; never authored.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Computed: the current revision's `provenance.committedAt`, the last-write time; never authored.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "closedBySession": {
+          "description": "Read-only: the session that closed the issue.",
+          "type": "string"
+        },
+        "arrivalSeq": {
+          "description": "Read-only: the commit-ordered create sequence, for ephemeral-plane rows.",
+          "type": "integer"
+        },
+        "leaseExpiresAt": {
+          "description": "Read-only: when the current claim lease expires; absent when unclaimed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "heartbeatAt": {
+          "description": "Read-only: the last heartbeat on the current claim.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "leaseGrantedNode": {
+          "description": "Read-only: the node that granted the current lease.",
+          "type": "string"
+        },
+        "compactionLevel": {
+          "description": "Read-only: how many times the issue has been compacted.",
+          "type": "integer"
+        },
+        "compactedAt": {
+          "description": "Read-only: when the issue was last compacted.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "eventKind": {
+          "description": "The namespaced kind, such as `patrol.muted` or `agent.started`.",
+          "type": "string"
+        },
+        "actor": {
+          "description": "The entity URI that caused the event.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The entity URI or issue id affected.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "Event-specific JSON.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "status",
+        "priority"
+      ],
+      "additionalProperties": false
+    },
+    "MolType": {
+      "description": "MolType — molecule coordination kind.",
+      "enum": [
+        "swarm",
+        "patrol",
+        "work"
+      ]
+    },
+    "WorkType": {
+      "description": "WorkType — assignment model.",
+      "enum": [
+        "mutex",
+        "open_competition"
+      ]
+    },
+    "BondRef": {
+      "description": "BondRef — a reference to a constituent proto in a compound molecule's lineage.",
+      "$ref": "core.schema.json#/$defs/ResourceRef"
+    },
+    "Dependency": {
+      "description": "Dependency — a relationship FROM an Issue, carried as a first-class edge resource.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: unique"
+    },
+    "ReadyAffecting": {
+      "description": "ReadyAffecting — an edge that affects an issue's ready-work status; both endpoints are Issues.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "HardBlocking": {
+      "description": "HardBlocking — a hard dependency (⊂ ready-affecting).",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Blocks": {
+      "description": "Blocks — the default hard dependency: the SOURCE depends on the TARGET.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: acyclic"
+    },
+    "ConditionalBlocks": {
+      "description": "ConditionalBlocks — \"B runs only if A fails\"; a conditional block. ACYCLIC.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: acyclic"
+    },
+    "WaitsFor": {
+      "description": "WaitsFor — a fanout gate: wait for dynamically-discovered children.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "ParentChild": {
+      "description": "ParentChild — hierarchy: `source` is the parent of `target`.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true,
+      "$comment": "store-enforced, not expressible here: acyclic"
+    },
+    "Related": {
+      "description": "Related — a generic relation between two issues.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "DiscoveredFrom": {
+      "description": "DiscoveredFrom — this issue was discovered while working the target.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "RepliesTo": {
+      "description": "RepliesTo — conversation threading: a reply to the target.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "RelatesTo": {
+      "description": "RelatesTo — a loose knowledge-graph edge.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Duplicates": {
+      "description": "Duplicates — a deduplication link: this issue duplicates the target.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Supersedes": {
+      "description": "Supersedes — a replacement link: the target is superseded by this issue. NOT a version relation.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "AuthoredBy": {
+      "description": "AuthoredBy — creator relationship; target is a principal, not an Issue.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "AssignedTo": {
+      "description": "AssignedTo — assignment relationship; target is a principal.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "ApprovedBy": {
+      "description": "ApprovedBy — approval relationship; target is a principal.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Attests": {
+      "description": "Attests — skill attestation (\"source attests target has a skill\"); target is a skill/claim.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Tracks": {
+      "description": "Tracks — a convoy→issue tracking edge; non-blocking.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Until": {
+      "description": "Until — active until the target closes (e.g. muted until an issue resolves).",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "CausedBy": {
+      "description": "CausedBy — triggered by the target (audit trail); target is often an event.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Validates": {
+      "description": "Validates — a validation relationship.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "DelegatedFrom": {
+      "description": "DelegatedFrom — work delegated from the target (a parent/principal); completion cascades up.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "createdBy": {
+          "description": "Computed: the create actor, projected from provenance (as `Issue.createdBy`); never authored.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The conversation grouping carried from the native row (authored).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "ClaimError": {
+      "description": "Domain refusals of `claimIssue`.",
+      "enum": [
+        "already-claimed",
+        "closed"
+      ]
+    },
+    "ClaimNextError": {
+      "description": "Domain refusal of `claimNextIssue`.",
+      "enum": [
+        "none-ready"
+      ]
+    },
+    "ReleaseError": {
+      "description": "Domain refusals of `releaseIssue`.",
+      "enum": [
+        "not-claimed",
+        "not-owner"
+      ]
+    },
+    "HeartbeatError": {
+      "description": "Domain refusals of `heartbeatIssue`.",
+      "enum": [
+        "not-claimed",
+        "not-owner",
+        "lease-expired"
+      ]
+    },
+    "CloseError": {
+      "description": "Domain refusals of `closeIssue`.",
+      "oneOf": [
+        {
+          "const": "already-closed"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "openChildren": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "not-closable"
+            }
+          },
+          "required": [
+            "kind",
+            "openChildren"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "ReopenError": {
+      "description": "Domain refusal of `reopenIssue`.",
+      "enum": [
+        "not-closed"
+      ]
+    },
+    "AdvanceError": {
+      "description": "Domain refusals of `advanceMolecule`.",
+      "enum": [
+        "not-a-molecule",
+        "no-next-step",
+        "gate-unmet"
+      ]
+    },
+    "CasError": {
+      "description": "Domain refusal of `compareAndSetMetadata` (optimistic concurrency).",
+      "enum": [
+        "expectation-mismatch"
+      ]
+    },
+    "DepAddError": {
+      "description": "Domain refusals of `addDependency`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "source": {
+              "$ref": "core.schema.json#/$defs/ResourceRef"
+            },
+            "blocker": {
+              "$ref": "core.schema.json#/$defs/ResourceRef"
+            },
+            "blockerIsAncestor": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "would-cycle"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "blocker",
+            "blockerIsAncestor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "existingType": {
+              "$ref": "core.schema.json#/$defs/PathString"
+            },
+            "requestedType": {
+              "$ref": "core.schema.json#/$defs/PathString"
+            },
+            "kind": {
+              "const": "already-exists"
+            }
+          },
+          "required": [
+            "kind",
+            "existingType",
+            "requestedType"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    }
+  }
+}

@@ -1,0 +1,412 @@
+package httpapi
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/issueops"
+)
+
+// The catalog-driven call layer (OPS-1506, slice 1). [EXPERIMENTAL]
+//
+// bd serve serves the stdlib and issue operations of a callables catalog at
+// their own member addresses, POST /v-bdp/sys/packages/<package>/<name>/-/call
+// (gastownhall/bdp#727's member address), beside the asbuilt tunnel
+// (bdp_call.go). Everything that is the same for every operation is driven by
+// the catalog (internal/httpapi/bdpcatalog), never by code per operation:
+//
+//   - Routing. One mount per catalog operation this build implements
+//     (bdpServedOps); an operation the catalog declares but bd does not
+//     implement is not mounted, so it answers Core's unrouted
+//     resource-not-found, as any absent operation does.
+//   - Binding. The call's `arguments` are bound to the operation's declared
+//     parameters: an argument the operation does not declare, a repeat, a
+//     missing required parameter, or a value outside its parameter's type
+//     (the catalog's Lumen type, lowered to JSON Schema over the catalog's
+//     bundles) is refused invalid-parameter (core.lumen Appendix D.8,
+//     d8-400) as a bare Problem: the operation never ran.
+//   - Type-owned writes (bdp_dispatch.go): stdlib/create, stdlib/update and
+//     stdlib/delete run the type's registered operation, and a registered
+//     operation hands each ref to the operation its type registers.
+//   - Answers. An implementation returns a value, which is the Reply's
+//     `success`, or an error, which is the Reply's `fault`: a Core Problem at
+//     the Core code bdpClassify maps it to.
+//
+// The catalog is asdesired's, vendored experimentally at a pinned commit of
+// gastownhall/bdp#871 (bdpcatalog/experimental/asdesired/PIN). The RC5 repin
+// (OPS-1491) replaces it with the checkpoint's catalog; nothing here names an
+// operation, so a re-pin changes this layer's input, not its code.
+
+// bdpPackagePrefix is the member address prefix of a package operation.
+const bdpPackagePrefix = "sys/packages/"
+
+// bdpPackageOp implements one catalog operation. It returns the Reply's
+// success value, marshaled to JSON, or an error that faults the call.
+type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
+
+// bdpServedOps are the catalog operations this build implements, by catalog
+// path. The slices that implement them register here.
+var bdpServedOps = map[string]bdpPackageOp{}
+
+// bdpPackageOps is the operation table this server serves: Config's
+// override when a test sets one, else bdpServedOps.
+func (s *Server) bdpPackageOps() map[string]bdpPackageOp {
+	if s.cfg.bdpOps != nil {
+		return s.cfg.bdpOps
+	}
+	return bdpServedOps
+}
+
+// bdpCatalog is the catalog the call layer serves. A vendored catalog that
+// does not load is a build defect, caught by bdpcatalog's own tests.
+func bdpCatalog() *bdpcatalog.Catalog {
+	c, err := bdpcatalog.Asdesired()
+	if err != nil {
+		panic("httpapi: the vendored asdesired catalog does not load: " + err.Error())
+	}
+	return c
+}
+
+// bdpPackageMounts are one mount per served catalog operation, in the
+// catalog's order. An implementation the catalog does not declare is a
+// build defect.
+func (s *Server) bdpPackageMounts() []mount {
+	cat := bdpCatalog()
+	ops := s.bdpPackageOps()
+	var out []mount
+	for _, op := range cat.Ops() {
+		if ops[op.Path] == nil {
+			continue
+		}
+		name := "bdpCall:" + bdpPackagePrefix + op.Path
+		out = append(out, mount{
+			pattern: "POST " + BDPMountPath + "/" + bdpPackagePrefix + op.Path + "/-/call",
+			handler: s.bdpRoute(name, s.bdpPackageCall(op)),
+			bdpOp:   name,
+		})
+	}
+	var stray []string
+	for path := range ops {
+		if cat.Op(path) == nil {
+			stray = append(stray, path)
+		}
+	}
+	if len(stray) > 0 {
+		sort.Strings(stray)
+		panic("httpapi: BDP operations the catalog does not declare: " + strings.Join(stray, ", "))
+	}
+	return out
+}
+
+// bdpPkgCall is one bound call: the operation and its arguments by name, each
+// valid for its parameter's type.
+type bdpPkgCall struct {
+	op   *bdpcatalog.Operation
+	args map[string]json.RawMessage
+	// order is the argument names as the caller gave them.
+	order []string
+	// base is the scope's base URL as this request reached it.
+	base string
+}
+
+// has reports whether the caller gave the argument.
+func (c *bdpPkgCall) has(name string) bool {
+	_, ok := c.args[name]
+	return ok
+}
+
+// raw is the argument's JSON, or nil.
+func (c *bdpPkgCall) raw(name string) json.RawMessage { return c.args[name] }
+
+// decode unmarshals the argument into v; an absent argument leaves v alone.
+func (c *bdpPkgCall) decode(name string, v any) error {
+	raw, ok := c.args[name]
+	if !ok {
+		return nil
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return bdpInvalid(name, "%v", err)
+	}
+	return nil
+}
+
+// with is a copy of the call on op, with the arguments replaced.
+func (c *bdpPkgCall) with(op *bdpcatalog.Operation, args map[string]json.RawMessage, order []string) *bdpPkgCall {
+	return &bdpPkgCall{op: op, args: args, order: order, base: c.base}
+}
+
+// bdpPackageCall answers POST /v-bdp/sys/packages/<path>/-/call for op.
+func (s *Server) bdpPackageCall(op *bdpcatalog.Operation) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		req, ok := s.bdpReadCallRequest(w, r)
+		if !ok {
+			return
+		}
+		call, problem := bdpBind(op, req, bdpBase(r))
+		if problem != "" {
+			s.failBDP(w, r, "invalid-parameter", problem)
+			return
+		}
+		value, err := s.bdpInvoke(r, call)
+		s.bdpAnswer(w, r, req, value, err)
+	}
+}
+
+// bdpReadCallRequest decodes a call's body as core.lumen#Request, refusing
+// what the sync-only call layer cannot run. It answers the refusal itself.
+func (s *Server) bdpReadCallRequest(w http.ResponseWriter, r *http.Request) (bdpCallRequest, bool) {
+	var req bdpCallRequest
+	if r.URL.Query().Get("mode") == "async" {
+		s.failBDP(w, r, "invalid-parameter", "mode: this scope is sync-only (core.call.async is false)")
+		return req, false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBDPCallBodyBytes))
+	if err := dec.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.failBDP(w, r, "request-too-large", fmt.Sprintf("the call body is larger than %d bytes", int64(maxBDPCallBodyBytes)))
+			return req, false
+		}
+		s.failBDP(w, r, "malformed-request", "the call body is not a Request: "+err.Error())
+		return req, false
+	}
+	if req.Arguments == nil {
+		s.failBDP(w, r, "malformed-request", "the call body names no arguments")
+		return req, false
+	}
+	if req.Async {
+		s.failBDP(w, r, "invalid-parameter", "async: this scope is sync-only (core.call.async is false)")
+		return req, false
+	}
+	return req, true
+}
+
+// bdpBind binds a Request's arguments to op's parameters. A non-empty problem
+// is why the call cannot run.
+func bdpBind(op *bdpcatalog.Operation, req bdpCallRequest, base string) (*bdpPkgCall, string) {
+	call := &bdpPkgCall{op: op, args: map[string]json.RawMessage{}, base: base}
+	for _, a := range req.Arguments {
+		p := op.Param(a.Name)
+		if p == nil {
+			return nil, fmt.Sprintf("%s declares no parameter %q", op.Path, a.Name)
+		}
+		if call.has(a.Name) {
+			return nil, fmt.Sprintf("argument %q is given more than once", a.Name)
+		}
+		value := bytes.TrimSpace(a.Value)
+		if len(value) == 0 {
+			return nil, fmt.Sprintf("argument %q has no value", a.Name)
+		}
+		if err := op.Validate(p, value); err != nil {
+			return nil, fmt.Sprintf("argument %q is not a %s: %v", a.Name, p.Type, err)
+		}
+		if p.Type == "Scope" {
+			if problem := bdpLocalScope(a.Name, value, base); problem != "" {
+				return nil, problem
+			}
+		}
+		call.args[a.Name] = value
+		call.order = append(call.order, a.Name)
+	}
+	for _, p := range op.Params {
+		if !p.Required || call.has(p.Name) {
+			continue
+		}
+		// OPEN(asdesired): every stdlib operation declares a required `scope:
+		// Scope`, and the CLI fills it from --scope. A call that omits it is
+		// read as Scope's `null` arm, this scope: refusing it would refuse
+		// every client that, like bd's asbuilt calls, sends only what the
+		// operation needs. Neither Core nor asdesired says whether a required
+		// Scope may be omitted.
+		if p.Type == "Scope" {
+			continue
+		}
+		return nil, fmt.Sprintf("%s requires argument %q", op.Path, p.Name)
+	}
+	return call, ""
+}
+
+// bdpLocalScope accepts a Scope that names this scope: Scope's `null` arm,
+// or this scope's own base URL. bd serve hosts one scope and forwards to
+// none, so any other scope is a value it cannot honor (invalid-parameter).
+func bdpLocalScope(name string, value json.RawMessage, base string) string {
+	if string(value) == "null" {
+		return ""
+	}
+	var url string
+	if json.Unmarshal(value, &url) == nil && strings.TrimSuffix(url, "/") == base {
+		return ""
+	}
+	return fmt.Sprintf("argument %q: this scope answers only for itself (null, or %s), not %s", name, base, value)
+}
+
+// bdpRef is a ref<T> on the wire: core.lumen#ResourceId.
+type bdpRef struct {
+	Scope json.RawMessage `json:"scope,omitempty"`
+	ID    string          `json:"id"`
+	Rev   string          `json:"rev,omitempty"`
+}
+
+// local reports whether the ref names a resource in this scope.
+func (ref bdpRef) local(base string) bool {
+	return len(ref.Scope) == 0 || bdpLocalScope("ref", ref.Scope, base) == ""
+}
+
+// bdpFaultError is an error an implementation raises with its Core code.
+type bdpFaultError struct {
+	code   string
+	detail string
+	// v0 is the v0 problem the fault stands for, when there is one.
+	v0 json.RawMessage
+}
+
+func (e *bdpFaultError) Error() string { return e.code + ": " + e.detail }
+
+// bdpFail is an implementation's fault at a Core code.
+func bdpFail(code, format string, args ...any) error {
+	if _, ok := bdpCodes[code]; !ok {
+		panic("httpapi: undeclared BDP problem code " + code)
+	}
+	return &bdpFaultError{code: code, detail: fmt.Sprintf(format, args...)}
+}
+
+// bdpInvalid is invalid-parameter naming the argument.
+func bdpInvalid(name, format string, args ...any) error {
+	return bdpFail("invalid-parameter", "argument %q: %s", name, fmt.Sprintf(format, args...))
+}
+
+// bdpClassify maps an implementation's error to a Core Problem.
+//
+// A *bdpFaultError carries its own code. A domain error is mapped by what it
+// means in Core's register (core.lumen#ProblemCode, Appendix D.8):
+//
+//   - a miss is resource-not-found (404);
+//   - an occupied or retired id on create is identity-taken (409);
+//   - a request the domain finds invalid is invalid-parameter (400);
+//   - a stale revision guard is revision-mismatch (412), a stale status or
+//     assignee guard precondition-failed (412);
+//   - a dependency that would close a cycle, or depend on itself, breaks the
+//     type's `acyclic` constraint: validation-failed (400);
+//   - a second edge between one pair is identity-taken: a Dependency is
+//     unique per (source, target) (issue.lumen §1.2).
+//
+// OPEN(asdesired): bd refuses some writes for the issue's state, not a guard
+// the caller sent: a blocked or open-child close, a claim of a claimed issue,
+// a template, a pinned issue, another actor's claim. Core has no code for an
+// operation's own state refusal outside a guard; these fault
+// precondition-failed (412, retry after-state-change), the nearest Core code,
+// with bd's own v0 problem in the Problem's `v0` member so a client can tell
+// them apart.
+//
+// Anything else is the off-surface 5xx band, as bdpFaultCode maps it.
+func bdpClassify(err error) (status int, problem bdpV0Upstream) {
+	var fe *bdpFaultError
+	if errors.As(err, &fe) {
+		return bdpProblemFor(fe.code, fe.detail, fe.v0)
+	}
+	v0 := ClassifyError(err)
+	var v0raw json.RawMessage
+	if v0.Problem.Code != string(CodeInternal) {
+		v0raw, _ = json.Marshal(v0.Problem)
+	}
+	code := ""
+	switch {
+	case errors.Is(err, storage.ErrNotFound), errors.Is(err, sql.ErrNoRows),
+		errors.Is(err, issueops.ErrDependencySourceNotFound), errors.Is(err, issueops.ErrDependencyTargetNotFound):
+		code = "resource-not-found"
+	case errors.Is(err, issueops.ErrAlreadyExists), errors.Is(err, issueops.ErrIdempotencyExpired):
+		code = "identity-taken"
+	case errors.Is(err, issueops.ErrVersionMismatch):
+		code = "revision-mismatch"
+	case errors.Is(err, issueops.ErrStatusMismatch), errors.Is(err, issueops.ErrAssigneeMismatch):
+		code = "precondition-failed"
+	case errors.Is(err, issueops.ErrDependencyCycle), errors.Is(err, issueops.ErrSelfDependency):
+		code = "validation-failed"
+	case errors.Is(err, issueops.ErrValidation), errors.Is(err, issueops.ErrPrefixMismatch):
+		// A validation error's text is the domain's account of the caller's
+		// own input, the detail v0 also surfaces for it.
+		return bdpProblemFor("invalid-parameter", err.Error(), v0raw)
+	case v0.Problem.Status == http.StatusConflict:
+		code = "precondition-failed"
+	}
+	detail := ""
+	if v0.Problem.Detail != nil {
+		detail = *v0.Problem.Detail
+	}
+	if code != "" {
+		return bdpProblemFor(code, detail, v0raw)
+	}
+	st, c := bdpFaultCode(v0.Problem.Status)
+	return st, bdpV0Upstream{
+		bdpProblem: bdpProblem{
+			Type: bdpProblemTypePrefix + c, Title: bdpCodes[c].title, Status: st,
+			Code: c, Retry: bdpRetry(st), Detail: detail,
+		},
+		V0: v0raw,
+	}
+}
+
+// bdpProblemFor is the Problem at a declared Core code.
+func bdpProblemFor(code, detail string, v0 json.RawMessage) (int, bdpV0Upstream) {
+	c, ok := bdpCodes[code]
+	if !ok {
+		panic("httpapi: undeclared BDP problem code " + code)
+	}
+	return c.status, bdpV0Upstream{
+		bdpProblem: bdpProblem{
+			Type: bdpProblemTypePrefix + code, Title: c.title, Status: c.status,
+			Code: code, Retry: bdpRetry(c.status), Detail: detail,
+		},
+		V0: v0,
+	}
+}
+
+// bdpAnswer writes the Reply for an implementation's result.
+func (s *Server) bdpAnswer(w http.ResponseWriter, r *http.Request, req bdpCallRequest, value any, err error) {
+	rec := requestInfo(r.Context())
+	callID := bdpNewCallID()
+	reply := bdpReply{Cause: req.CausedBy, CallID: callID}
+	if reply.Cause == "" {
+		reply.Cause = callID
+	}
+	status := http.StatusOK
+	if err == nil {
+		raw, merr := json.Marshal(value)
+		if merr != nil {
+			err = fmt.Errorf("marshaling the answer: %w", merr)
+		} else {
+			reply.Outcome = bdpSuccess{Kind: "success", Value: raw}
+		}
+	}
+	if err != nil {
+		var problem bdpV0Upstream
+		status, problem = bdpClassify(err)
+		rec.code = Code(problem.Code)
+		reply.Outcome = bdpPkgFault{Kind: "fault", Problem: problem}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+// bdpPkgFault is a fault outcome whose Problem carries a v0 problem only when
+// there is one.
+type bdpPkgFault struct {
+	Kind    string        `json:"kind"`
+	Problem bdpV0Upstream `json:"problem"`
+}
+
+// bdpRefProblem is the Problem a per-ref outcome carries (UpdateOutcome's,
+// DeleteOutcome's `problem`) for an error.
+func bdpRefProblem(err error) bdpV0Upstream {
+	_, p := bdpClassify(err)
+	return p
+}

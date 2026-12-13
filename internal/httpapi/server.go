@@ -449,6 +449,14 @@ type Config struct {
 	// operational log. Both default to the process streams.
 	Stdout io.Writer
 	Stderr io.Writer
+
+	// The BDP catalog-driven call layer's seams, for tests only
+	// (bdp_packages.go, bdp_dispatch.go): an operation table in place of
+	// bdpServedOps, registrations in place of bdpTypeRegistrations, and a
+	// ref-type resolver in place of the store's. Nil serves the build's own.
+	bdpOps      map[string]bdpPackageOp
+	bdpRegistry *bdpRegistry
+	bdpTyper    func(r *http.Request, refs []bdpRef) ([]string, error)
 }
 
 // Server is one bound listener and the routes behind it. Build it with Listen,

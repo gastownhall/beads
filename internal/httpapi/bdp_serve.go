@@ -101,6 +101,19 @@ var bdpCodes = map[string]struct {
 	"malformed-request":        {http.StatusBadRequest, "Malformed request"},
 	"invalid-parameter":        {http.StatusBadRequest, "Invalid parameter"},
 	"request-too-large":        {http.StatusRequestEntityTooLarge, "Request too large"},
+	// The rest of Core's register, which the catalog-driven call layer and
+	// the Core primitives answer (bdp_packages.go, bdpClassify).
+	"forbidden":               {http.StatusForbidden, "Forbidden"},
+	"resource-erased":         {http.StatusGone, "Resource erased"},
+	"revision-mismatch":       {http.StatusPreconditionFailed, "Revision mismatch"},
+	"precondition-failed":     {http.StatusPreconditionFailed, "Precondition failed"},
+	"identity-taken":          {http.StatusConflict, "Identity taken"},
+	"referential-integrity":   {http.StatusConflict, "Referential integrity"},
+	"validation-failed":       {http.StatusBadRequest, "Validation failed"},
+	"cursor-expired":          {http.StatusGone, "Cursor expired"},
+	"limit-exceeded":          {http.StatusBadRequest, "Limit exceeded"},
+	"rate-limited":            {http.StatusTooManyRequests, "Rate limited"},
+	"temporarily-unavailable": {http.StatusServiceUnavailable, "Temporarily unavailable"},
 }
 
 // failBDP writes a Core Problem and records its code for the request line.
@@ -128,7 +141,7 @@ func (s *Server) failBDP(w http.ResponseWriter, r *http.Request, code, detail st
 // books and what lets the mount-table census tell a BDP mount from a stray.
 func (s *Server) bdpMounts() []mount {
 	discovery := s.bdpRoute("bdpDiscovery", s.bdpDiscovery)
-	return []mount{
+	out := []mount{
 		// The base URL with and without its slash: a client joins `/` onto
 		// http://HOST/v-bdp and gets /v-bdp/, and an operator types /v-bdp.
 		{pattern: "GET " + BDPMountPath, handler: discovery, bdpOp: "bdpDiscovery"},
@@ -158,9 +171,11 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "PUT " + BDPMountPath + "/", handler: s.bdpRoute("bdpPut", s.bdpNotOffered("put")), bdpOp: "bdpPut"},
 		{pattern: "PATCH " + BDPMountPath + "/", handler: s.bdpRoute("bdpPatch", s.bdpNotOffered("patch")), bdpOp: "bdpPatch"},
 		{pattern: "DELETE " + BDPMountPath + "/", handler: s.bdpRoute("bdpDelete", s.bdpNotOffered("delete")), bdpOp: "bdpDelete"},
-		// Everything else under the scope: Core's own unrouted answer.
-		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}
+	// The catalog's operations this build serves (bdp_packages.go).
+	out = append(out, s.bdpPackageMounts()...)
+	// Everything else under the scope: Core's own unrouted answer.
+	return append(out, mount{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"})
 }
 
 // bdpRoute is the request pipeline every BDP mount runs: the request deadline
