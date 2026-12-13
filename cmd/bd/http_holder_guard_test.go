@@ -41,11 +41,21 @@ import (
 	"github.com/steveyegge/beads/internal/httpapi"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	storeissueops "github.com/steveyegge/beads/internal/storage/issueops"
 )
 
 // holderGuardServe starts an in-process bd serve over a fresh embedded store
 // and returns its base URL.
 func holderGuardServe(t *testing.T) *url.URL {
+	t.Helper()
+	base, _ := holderGuardServeWithStore(t)
+	return base
+}
+
+// holderGuardServeWithStore is holderGuardServe that also hands back the
+// served store, for a case that must plant state no CLI verb reaches (a
+// template's is_template column, say) through the store's own connection.
+func holderGuardServeWithStore(t *testing.T) (*url.URL, *embeddeddolt.EmbeddedDoltStore) {
 	t.Helper()
 	ctx := context.Background()
 	beadsDir := t.TempDir()
@@ -115,7 +125,7 @@ func holderGuardServe(t *testing.T) *url.URL {
 	if err != nil {
 		t.Fatalf("parse the bound address: %v", err)
 	}
-	return base
+	return base, st
 }
 
 // holderGuardGateway is a double of a hosted gateway's body policy: every
@@ -287,7 +297,7 @@ func (c *holderGuardClient) row(t *testing.T, bd, id string) (status, assignee s
 
 func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	bd := buildEmbeddedBD(t)
-	upstream := holderGuardServe(t)
+	upstream, reference := holderGuardServeWithStore(t)
 
 	const (
 		aliceSubject = "sp_alice-0001"
@@ -595,6 +605,61 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 		if out := alice.mustRun(t, bd, "show", src, "--json"); !strings.Contains(out, dst) {
 			t.Errorf("after bd supersede %s carries no edge to %s:\n%s", src, dst, out)
+		}
+	})
+
+	// A template's close is the one guard no force bypasses, so a duplicate
+	// or supersede naming a template is refused ATOMICALLY: neither the edge
+	// nor the close lands, and the refusal keeps the local close prefix with
+	// the server's reason. The CLI marks the is_template column directly —
+	// no verb reaches it.
+	markTemplate := func(id string) {
+		t.Helper()
+		if err := reference.RunEventsMaintenanceTx(context.Background(), func(ctx context.Context, tx storeissueops.DBTX) error {
+			res, err := tx.ExecContext(ctx, "UPDATE issues SET is_template = 1 WHERE id = ?", id)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("mark %s a template: %d rows affected (err %v), want 1", id, n, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("mark %s a template: %v", id, err)
+		}
+	}
+	t.Run("duplicate refuses atomically", func(t *testing.T) {
+		for _, cmd := range []struct {
+			name   string
+			prefix string
+			args   func(src, dst string) []string
+		}{
+			{"duplicate", "failed to close duplicate:", func(src, dst string) []string { return []string{"duplicate", src, "--of", dst} }},
+			{"supersede", "failed to close superseded issue:", func(src, dst string) []string { return []string{"supersede", src, "--with", dst} }},
+		} {
+			t.Run(cmd.name, func(t *testing.T) {
+				src := alice.create(t, bd, "the "+cmd.name+" template")
+				dst := alice.create(t, bd, "the "+cmd.name+" target")
+				markTemplate(src)
+
+				mark := alice.gateway.mark()
+				stdout, stderr, err := alice.run(t, bd, cmd.args(src, dst)...)
+				if err == nil {
+					t.Fatalf("bd %s of a template succeeded\nstdout:\n%s\nstderr:\n%s", cmd.name, stdout, stderr)
+				}
+				if !strings.Contains(stderr, cmd.prefix) {
+					t.Errorf("the refusal does not carry %q:\n%s", cmd.prefix, stderr)
+				}
+				if !alice.gateway.sawWrite(mark, ":batchApply") {
+					t.Errorf("the refused bd %s never reached the server:\n%s", cmd.name, stderr)
+				}
+				if status, _ := alice.row(t, bd, src); status != "open" {
+					t.Errorf("after the refused bd %s the template %s is %s, want open", cmd.name, src, status)
+				}
+				if out := alice.mustRun(t, bd, "show", src, "--json"); strings.Contains(out, dst) {
+					t.Errorf("after the refused bd %s the template %s carries an edge to %s:\n%s", cmd.name, src, dst, out)
+				}
+			})
 		}
 	})
 }
