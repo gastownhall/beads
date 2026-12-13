@@ -2416,6 +2416,12 @@
     },
     {
       "schema": "EventRecord",
+      "member": "model_id",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "EventRecord",
       "member": "op",
       "type": "string",
       "required": true
@@ -2426,6 +2432,12 @@
       "type": "integer",
       "format": "int64",
       "required": true
+    },
+    {
+      "schema": "EventRecord",
+      "member": "session_id",
+      "type": "string",
+      "required": false
     },
     {
       "schema": "EventRecord",

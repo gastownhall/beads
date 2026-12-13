@@ -237,6 +237,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The events journal records which model and which session made each
+  mutation.** `bd_events_journal` gains `model_id` and `session_id` columns
+  beside `actor` (migration 0076 plus its ignored-series twin 0033, so
+  upgraded workspaces and fresh clones converge on the same shape). An actor
+  is an address that stays the same while the model serving it changes and
+  while it runs many sessions; these two say which model and which session
+  wrote a row. The model is `BEADS_MODEL`, as the vendor spells it. The
+  session is resolved as `closed_by_session` is: `--session` on `bd close`
+  and `bd update`, else `CLAUDE_SESSION_ID`, else `CLAUDE_CODE_SESSION_ID`.
+  `bd events tail` / `bd events export` JSON gains additive,
+  omit-when-empty `model_id` and `session_id` members. Rows written through
+  `bd serve` carry neither yet. The HTTP client's journal rows now also
+  carry `actor`, which they dropped.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

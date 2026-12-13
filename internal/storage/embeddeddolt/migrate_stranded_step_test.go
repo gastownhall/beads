@@ -153,6 +153,14 @@ func TestEmbeddedMigrateFinishesStrandedOwnStep(t *testing.T) {
 				// shape, not the stranded step's.
 				dirty = slices.DeleteFunc(dirty, func(name string) bool { return name == "leases" })
 			}
+			if stranded > 64 {
+				// The same shape one table on: a seed at or above 64 tracks
+				// bd_events_journal, which a store in service never does
+				// (MigrateUp commits the pattern that ignores it before a
+				// pass), so a later step that alters the table (0076 adds two
+				// columns) leaves it dirty on an unstranded seed too.
+				dirty = slices.DeleteFunc(dirty, func(name string) bool { return name == "bd_events_journal" })
+			}
 			if len(dirty) != 0 {
 				t.Fatalf("working set after retry is dirty: %v, want clean (the stranded step's tables must be committed)", dirty)
 			}
@@ -597,8 +605,11 @@ func TestEmbeddedMigrateFinishedStrandedStepLeavesDoltIgnoreItDidNotWrite(t *tes
 		"SELECT COUNT(*) FROM dolt_ignore AS OF 'HEAD' WHERE pattern = 'operator_scratch_%'"); n != 1 {
 		t.Fatalf("operator's dolt_ignore row at HEAD after the pass = %d, want 1 (the pass's final commit carries it)", n)
 	}
-	// leases is the seed's shape, as in TestEmbeddedMigrateFinishesStrandedOwnStep.
-	dirty := slices.DeleteFunc(dirtyTableNames(t, ctx, conn), func(name string) bool { return name == "leases" })
+	// leases and bd_events_journal are the seed's shape, as in
+	// TestEmbeddedMigrateFinishesStrandedOwnStep.
+	dirty := slices.DeleteFunc(dirtyTableNames(t, ctx, conn), func(name string) bool {
+		return name == "leases" || name == "bd_events_journal"
+	})
 	if len(dirty) != 0 {
 		t.Fatalf("working set after the pass = %v, want clean", dirty)
 	}

@@ -80,7 +80,13 @@ func runRename(cmd *cobra.Command, args []string) error {
 		return HandleError("invalid new ID format %q: must be prefix-suffix (e.g., bd-dolt)", newID)
 	}
 
-	ctx := context.Background()
+	// The command's context, so the journal rows of the rename and of every
+	// reference it rewrites carry the model and the session
+	// (journalProvenanceFor). A caller that set none gets a bare one.
+	ctx := rootCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ensureStoreActive(); err != nil {
 		return HandleError("failed to get storage: %v", err)
 	}

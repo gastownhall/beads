@@ -266,6 +266,7 @@
 
 40 11 TestABumpUnderOneStoreIDMovesTheEpochSeenThroughEveryStoreID
 40 11 TestAdaptiveInsert_GciShape
+40 11 TestAdaptiveJournal_PreProvenanceShape
 40 11 TestEmbeddedBatchCreateFirstVersionCarriesCreationTimeEdges
 40 11 TestEmbeddedClaimerRefusalMessagesCarryTheirFragments
 40 11 TestEmbeddedGuardedUpdateMintsOnceAfterItsPatches
@@ -653,6 +654,7 @@
 40 34 TestEmbeddedIssueOperationsCreateAggregatesRelations
 40 34 TestEmbeddedReaderReadyDeferredAndEphemeralGates
 40 34 TestEmbeddedReaderReadyPageIsThePrefixOfTheUnboundedAnswerCountsIncluded
+40 34 TestEventsJournal_ProvenanceMatrixOnEmbedded
 40 34 TestMergeWithStrategy_TheirsResolvesAndCommits
 40 34 TestMissingRequiredColumnRefusesAtOpen
 40 34 TestQuerierContract

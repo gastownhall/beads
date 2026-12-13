@@ -269,8 +269,9 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Close() })
 
-	// The v72 shape a previous release leaves: 0073 and 0074 never ran, so
-	// neither plane has the column, neither id tombstone table exists and the
+	// The v72 shape a previous release leaves: 0073, 0074 and 0076 never
+	// ran, so neither plane has arrival_seq, neither id tombstone table
+	// exists, the events journal has neither model_id nor session_id and the
 	// cursor stops at 72. Committed, as that release's own migration pass
 	// committed it.
 	for _, stmt := range []string{
@@ -278,6 +279,8 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 		"ALTER TABLE wisps DROP COLUMN arrival_seq",
 		"DROP TABLE id_tombstones",
 		"DROP TABLE wisp_id_tombstones",
+		"ALTER TABLE bd_events_journal DROP COLUMN model_id",
+		"ALTER TABLE bd_events_journal DROP COLUMN session_id",
 		"DELETE FROM schema_migrations WHERE version >= 73",
 		"CALL DOLT_COMMIT('-Am', 'test: the schema a v72 release leaves')",
 	} {
@@ -285,8 +288,8 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if schema.LatestVersion() != 75 {
-		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select), 0074 (the id tombstone tables) and 0075 (an inert repair marker); LatestVersion() = %d, retarget it", schema.LatestVersion())
+	if schema.LatestVersion() != 76 {
+		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select), 0074 (the id tombstone tables), 0075 (an inert repair marker) and 0076 (the events journal's model_id and session_id); LatestVersion() = %d, retarget it", schema.LatestVersion())
 	}
 
 	bd := buildBDForInitTests(t)
@@ -323,7 +326,7 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("bd %v succeeded on a schema its reads cannot query\nstdout:\n%s\nstderr:\n%s", args, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "schema version mismatch: database is at v72, binary expects v75") ||
+		if !strings.Contains(stderr, "schema version mismatch: database is at v72, binary expects v76") ||
 			!strings.Contains(stderr, "bd migrate schema") {
 			t.Errorf("bd %v refusal does not name the behind schema and its remedy:\n%s", args, stderr)
 		}
@@ -339,5 +342,18 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 	stdout, stderr, code = run("list")
 	if code != 0 || !strings.Contains(stdout, "rdb-1") {
 		t.Fatalf("bd list after bd migrate schema: exit %d, want the issue listed\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	// The pass that brought the cursor to latest ran 0076 over a journal
+	// that had neither column, through the server's door.
+	for _, col := range []string{"model_id", "session_id"} {
+		var n int
+		if err := admin.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bd_events_journal' AND COLUMN_NAME = ?",
+			col).Scan(&n); err != nil {
+			t.Fatalf("probe bd_events_journal.%s: %v", col, err)
+		}
+		if n != 1 {
+			t.Errorf("bd_events_journal.%s after bd migrate schema: found %d, want 1", col, n)
+		}
 	}
 }

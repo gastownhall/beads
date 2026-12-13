@@ -36,8 +36,9 @@ import (
 //     (eventsjournal.Apply decides which opens that is). A probe that could
 //     not run at all is not a shape verdict: JournalActivationError degrades
 //     it to the canonical shape with a warning instead of refusing.
-//   - OPTIONAL columns {actor, issue_json, dep_json, comment_json} may be
-//     missing on an old-lineage table. The writer drops whichever of them the
+//   - OPTIONAL columns {actor, model_id, session_id, issue_json, dep_json,
+//     comment_json} may be missing on an old-lineage table, or on one this
+//     binary has not migrated yet. The writer drops whichever of them the
 //     probe did not find; the reader returns "" for them. One warning is
 //     logged per probe (i.e. once per store instance, not once per write),
 //     and ignored/0028 (PR A2) is what actually converges the shape — this
@@ -62,9 +63,10 @@ const journalTableName = "bd_events_journal"
 var requiredJournalColumns = []string{"seq", "ts", "op", "issue_id"}
 
 // optionalJournalColumns are the columns a pre-merge lineage may lack. Order
-// matches the canonical INSERT column order a healthy table has carried since
-// migration 0066/ignored 0025 added actor.
-var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "comment_json"}
+// matches the INSERT column order the writer uses on a healthy table: actor
+// since migration 0066/ignored 0025, model_id and session_id since migration
+// 0076/ignored 0033.
+var optionalJournalColumns = []string{"actor", "model_id", "session_id", "issue_json", "dep_json", "comment_json"}
 
 // JournalShape records which OPTIONAL bd_events_journal columns exist on one
 // store's table. A nil *JournalShape is never handed to a caller; probing a
@@ -72,6 +74,8 @@ var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "commen
 // ProbeJournalShape).
 type JournalShape struct {
 	HasActor       bool
+	HasModelID     bool
+	HasSessionID   bool
 	HasIssueJSON   bool
 	HasDepJSON     bool
 	HasCommentJSON bool
@@ -88,6 +92,12 @@ func (s *JournalShape) missingOptional() []string {
 	if !s.HasActor {
 		missing = append(missing, "actor")
 	}
+	if !s.HasModelID {
+		missing = append(missing, "model_id")
+	}
+	if !s.HasSessionID {
+		missing = append(missing, "session_id")
+	}
 	if !s.HasIssueJSON {
 		missing = append(missing, "issue_json")
 	}
@@ -101,7 +111,7 @@ func (s *JournalShape) missingOptional() []string {
 }
 
 // canonicalJournalShape is every optional column present — the shape every
-// workspace created from main migration 0064 plus ignored 0022/0025 has, and
+// workspace migrated through main 0076 or ignored 0033 has, and
 // the default journalShapeFor returns for a transaction nobody scoped. That
 // default matters: it is what every call site written before this file
 // existed (and every test that activates the journal through the ctx-only
@@ -109,6 +119,8 @@ func (s *JournalShape) missingOptional() []string {
 // adaptive I/O is additive and changes nothing for a canonical table.
 var canonicalJournalShape = &JournalShape{
 	HasActor:       true,
+	HasModelID:     true,
+	HasSessionID:   true,
 	HasIssueJSON:   true,
 	HasDepJSON:     true,
 	HasCommentJSON: true,
@@ -168,6 +180,18 @@ func JournalShapeProbeCountForTest() int64 { return journalShapeProbeCount.Load(
 func ProbeJournalShape(ctx context.Context, q DBTX) (*JournalShape, error) {
 	journalShapeProbeCount.Add(1)
 
+	shape, err := readJournalShape(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	warnJournalShapeDegraded(shape)
+	return shape, nil
+}
+
+// readJournalShape is ProbeJournalShape's query and verdict without its
+// warning and its count, for a caller that only needs to know which columns
+// it may name (journalReadShapeFor).
+func readJournalShape(ctx context.Context, q DBTX) (*JournalShape, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, journalTableName)
@@ -200,11 +224,12 @@ func ProbeJournalShape(ctx context.Context, q DBTX) (*JournalShape, error) {
 
 	shape := &JournalShape{
 		HasActor:       present["actor"],
+		HasModelID:     present["model_id"],
+		HasSessionID:   present["session_id"],
 		HasIssueJSON:   present["issue_json"],
 		HasDepJSON:     present["dep_json"],
 		HasCommentJSON: present["comment_json"],
 	}
-	warnJournalShapeDegraded(shape)
 	return shape, nil
 }
 
@@ -281,7 +306,7 @@ var journalShapes sync.Map // map[DBTX]*JournalShape
 // never a fresh probe.
 //
 // A nil tx or nil shape is a no-op; journalShapeFor then returns
-// canonicalJournalShape, today's fixed eight-column behavior.
+// canonicalJournalShape, the full ten-column list.
 func ScopeEventsJournalShape(tx DBTX, shape *JournalShape) func() {
 	if tx == nil || shape == nil {
 		return func() {}
@@ -299,6 +324,36 @@ func journalShapeFor(tx DBTX) *JournalShape {
 		if shape, ok := v.(*JournalShape); ok && shape != nil {
 			return shape
 		}
+	}
+	return canonicalJournalShape
+}
+
+// journalReadShapeFor returns the shape a read of the journal selects by: the
+// shape scoped to tx when a store scoped one, and otherwise what the table
+// itself says.
+//
+// A store scopes a shape only while its journal is enabled and its activation
+// probe succeeded. A read does not need the journal enabled (bd events tail
+// reads what an earlier period wrote), so such a read has no scoped shape, and
+// guessing canonicalJournalShape for it names every optional column. That
+// guess fails on a table that lacks one: a clone whose main cursor arrived
+// at-latest by a pull while its clone-local journal table still waits for the
+// ignored series, which runs only on a write-intent open. The read would fail
+// there with an unknown-column error until some write ran. So an unscoped
+// read asks, once, and names what is there. When the probe itself fails the
+// read falls back to the canonical list, which is what it used before.
+//
+// Only reads ask. A write that reaches insertEventRow unscoped keeps the
+// canonical guess (journalShapeFor): its store's activation probe failed, and
+// JournalActivationError says what that costs.
+func journalReadShapeFor(ctx context.Context, tx DBTX) *JournalShape {
+	if v, ok := journalShapes.Load(tx); ok {
+		if shape, ok := v.(*JournalShape); ok && shape != nil {
+			return shape
+		}
+	}
+	if shape, err := readJournalShape(ctx, tx); err == nil {
+		return shape
 	}
 	return canonicalJournalShape
 }
