@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -457,6 +458,50 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "issue "+unheldID+" is not assigned") {
 			t.Errorf("the unheld refusal is not the local sentence:\n%s", stderr)
+		}
+	})
+
+	// A conditional release names the holder it expects, and the server's
+	// compare-and-set is the only judge: a missed expectation writes nothing
+	// and exits 1 (not 13), while naming the real holder releases even for a
+	// caller who does not hold the claim — the expectation replaces the fence.
+	t.Run("unclaim --if-assignee", func(t *testing.T) {
+		id := claimed(t, "held under a name")
+
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id, "--if-assignee", "carol")
+		if err == nil {
+			t.Fatalf("a missed --if-assignee released the claim\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 13 {
+			t.Errorf("a missed --if-assignee exited 13, want 1:\n%s", stderr)
+		} else if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			t.Errorf("a missed --if-assignee exited %v, want 1:\n%s", err, stderr)
+		}
+		if !strings.Contains(stderr, "Error unclaiming "+id+": assignee mismatch: "+id+" is held by \""+aliceSubject+"\", expected \"carol\"") {
+			t.Errorf("the mismatch does not name the holder and the expectation in the local words:\n%s", stderr)
+		}
+		if !bob.gateway.sawWrite(mark, ":release") {
+			t.Errorf("the missed --if-assignee never reached the server: the CLI refused it on its own\nstderr:\n%s", stderr)
+		}
+		if writes := bob.gateway.writesSince(mark); len(writes) != 1 {
+			t.Errorf("a missed --if-assignee sent writes %v, want only the refused release", writes)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the missed --if-assignee %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		mark = bob.gateway.mark()
+		stdout, stderr, err = bob.run(t, bd, "unclaim", id, "--if-assignee", aliceSubject)
+		if err != nil {
+			t.Fatalf("a matching --if-assignee failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, ":release") {
+			t.Errorf("the matching --if-assignee never reached the server:\n%s", stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the matching --if-assignee %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
 }

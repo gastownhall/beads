@@ -21,6 +21,14 @@ func NotOwnerReleaseRefusal(id, holder string) error {
 		storage.ErrNotOwner, id, remedy.PrintedValue(holder))
 }
 
+// AssigneeMismatchReleaseRefusal is the pinned refusal for a conditional
+// release whose expected holder no longer holds the issue, shared by every
+// route that releases (see NotOwnerReleaseRefusal). holder and expected are
+// quoted, because both are spellings a caller must be able to copy exactly.
+func AssigneeMismatchReleaseRefusal(id, holder, expected string) error {
+	return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, holder, expected)
+}
+
 // UnclaimIssueInTx atomically releases a claimed issue: it clears the assignee,
 // resets status to "open", clears started_at, deletes the issue's lease row
 // (see UpsertLeaseInTx) and rewrites row_lock so a concurrent reclaim or close
@@ -194,7 +202,7 @@ func UnclaimIssueIfAssigneeInTx(ctx context.Context, tx DBTX, id string, actor s
 	// the same transaction, so this check and the CAS WHERE clause see the
 	// same row state.
 	if !actorMatches(oldIssue.Assignee, expectedAssignee) {
-		return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, oldIssue.Assignee, expectedAssignee)
+		return AssigneeMismatchReleaseRefusal(id, oldIssue.Assignee, expectedAssignee)
 	}
 
 	now := time.Now().UTC()
@@ -235,7 +243,7 @@ func UnclaimIssueIfAssigneeInTx(ctx context.Context, tx DBTX, id string, actor s
 			return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 		}
 		if !actorMatches(current.Assignee, expectedAssignee) {
-			return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, current.Assignee, expectedAssignee)
+			return AssigneeMismatchReleaseRefusal(id, current.Assignee, expectedAssignee)
 		}
 		return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 	}

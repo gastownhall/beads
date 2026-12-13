@@ -49,7 +49,7 @@ func unclaimIssueRemote(ctx context.Context, issueStore storage.DoltStorage, ful
 	}
 	result, err := releaser.Release(ctx, req)
 	if err != nil {
-		classified := releaseRefusalInLocalWords(ctx, issueStore, fullID, err)
+		classified := releaseRefusalInLocalWords(ctx, issueStore, fullID, ifAssignee, err)
 		if classified == nil {
 			classified = err
 		}
@@ -97,7 +97,7 @@ func unclaimIssueRemote(ctx context.Context, issueStore storage.DoltStorage, ful
 // status that explains the refusal, the server's own words stand — never
 // `held by ""`. Capability-absent, not-found and transport errors are not
 // classified here at all.
-func releaseRefusalInLocalWords(ctx context.Context, issueStore storage.DoltStorage, fullID string, err error) error {
+func releaseRefusalInLocalWords(ctx context.Context, issueStore storage.DoltStorage, fullID, expected string, err error) error {
 	switch {
 	case errors.Is(err, storage.ErrAlreadyClaimed):
 		row, rerr := issueStore.GetIssue(ctx, fullID)
@@ -105,6 +105,15 @@ func releaseRefusalInLocalWords(ctx context.Context, issueStore storage.DoltStor
 			return nil
 		}
 		return storeissueops.NotOwnerReleaseRefusal(fullID, row.Assignee)
+	case errors.Is(err, storage.ErrAssigneeMismatch):
+		// The wire's precondition_failed carries the guard's verdict but not
+		// the row's holder; the re-read names both sides of the mismatch. An
+		// already-released row (empty holder) keeps the server's words.
+		row, rerr := issueStore.GetIssue(ctx, fullID)
+		if rerr != nil || row == nil || row.Assignee == "" {
+			return nil
+		}
+		return storeissueops.AssigneeMismatchReleaseRefusal(fullID, row.Assignee, expected)
 	case errors.Is(err, issueops.ErrNotReleasable):
 		row, rerr := issueStore.GetIssue(ctx, fullID)
 		if rerr != nil || row == nil {
