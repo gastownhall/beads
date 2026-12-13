@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -351,4 +352,69 @@ func TestLinearPullMilestoneReconcileKeepsNonMilestoneParents(t *testing.T) {
 	f.pull(tracker.SyncOptions{Pull: true})
 	assertStringSlicesEqual(t, "milestone parents after clear", f.milestoneParentIDs(child.ID), nil)
 	assertStringSlicesEqual(t, "all parents after clear", f.parentIDs(child.ID), []string{plain.ID})
+}
+
+// TestLinearPullMilestoneSwapConflictWarnsAndKeeps (AC-5): when the parent
+// swap cannot complete — here the child already blocks the target milestone
+// epic, so the pair cannot also carry a parent-child edge — the pull keeps
+// the imported parents as they are (the swap is one transaction), warns once
+// with the repair command, and still pulls the row's other fields.
+func TestLinearPullMilestoneSwapConflictWarnsAndKeeps(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	first := time.Now().UTC().Add(-time.Hour)
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, first)
+	// A second issue in M2 ensures milestone epic E2 exists locally before
+	// the move, so a conflicting edge to it can be seeded.
+	f.setIssue("uuid-3", "MOCK-3", "m2 issue", m2, first)
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	e2 := f.issueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	// The child blocks E2: the pair cannot carry both edge types, so the
+	// swap's add fails and the whole swap rolls back.
+	f.addDependency(child.ID, e2.ID, types.DepBlocks)
+
+	f.setIssue("uuid-1", "MOCK-1", "v2", m2, time.Now().UTC().Add(10*time.Second))
+	result := f.pull(tracker.SyncOptions{Pull: true})
+
+	if !result.Success {
+		t.Fatalf("pull result: %+v", result)
+	}
+	// MOCK-1 itself must not be among the skipped rows (MOCK-3, unchanged
+	// since the first pull, legitimately overlap-skips); the title check
+	// below is the proof it was processed.
+	if len(f.warnings) != 1 {
+		t.Fatalf("warnings = %d (%v), want exactly 1", len(f.warnings), f.warnings)
+	}
+	warning := f.warnings[0]
+	for _, want := range []string{child.ID, "MOCK-1", e1.ID, "bd linear sync --pull --milestones --issues " + child.ID} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("warning %q does not mention %q", warning, want)
+		}
+	}
+	assertStringSlicesEqual(t, "milestone parents after failed swap", f.milestoneParentIDs(child.ID), []string{e1.ID})
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v2" {
+		t.Fatalf("title after failed swap = %+v (%v), want %q (other fields still pull)", issue, err, "v2")
+	}
+	// The conflicting blocks edge is untouched.
+	deps, err := f.store.GetDependenciesWithMetadata(f.ctx, child.ID)
+	if err != nil {
+		t.Fatalf("GetDependenciesWithMetadata(%s): %v", child.ID, err)
+	}
+	blocksKept := false
+	for _, dep := range deps {
+		if dep.ID == e2.ID && dep.DependencyType == types.DepBlocks {
+			blocksKept = true
+		}
+	}
+	if !blocksKept {
+		t.Fatalf("blocks edge to %s was removed by the failed swap", e2.ID)
+	}
 }

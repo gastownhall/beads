@@ -629,7 +629,16 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 				}
 				return nil
 			}
-			return swapper.SwapParents(ctx, existing.ID, remove, add, hookActor)
+			if err := swapper.SwapParents(ctx, existing.ID, remove, add, hookActor); err != nil {
+				// A failed swap keeps the imported parents as they are (the
+				// swap is one transaction) and the row still pulls: other
+				// fields must not stall behind a stale milestone edge.
+				warnLinearPull(opts.Warn,
+					"Linear milestone parent swap for %s (%s) failed; keeping %v: %v; repair with: bd linear sync --pull --milestones --issues %s",
+					existing.ID, extIssue.Identifier, remove, err, existing.ID)
+				return nil
+			}
+			return nil
 		}
 	}
 
