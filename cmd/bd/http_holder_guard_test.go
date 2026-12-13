@@ -41,6 +41,7 @@ import (
 	"github.com/steveyegge/beads/internal/httpapi"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // holderGuardServe starts an in-process bd serve over a fresh embedded store
@@ -294,7 +295,7 @@ func (c *holderGuardClient) row(t *testing.T, bd, id string) (status, assignee s
 
 func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	bd := buildEmbeddedBD(t)
-	upstream, _ := holderGuardServeStore(t)
+	upstream, served := holderGuardServeStore(t)
 
 	const (
 		aliceSubject = "sp_alice-0001"
@@ -522,4 +523,98 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 			t.Errorf("comments on %s = %+v, want exactly one %q by %q", id, comments, "handing back", aliceSubject)
 		}
 	})
+
+	// bd duplicate and bd supersede send the edge and the close as ONE served
+	// batch (issues:batchApply), never a separate dependency or close request.
+	edgeTo := func(t *testing.T, src, dst string) string {
+		t.Helper()
+		out := alice.mustRun(t, bd, "show", src, "--json")
+		var rows []struct {
+			Dependencies []struct {
+				ID   string `json:"id"`
+				Type string `json:"dependency_type"`
+			} `json:"dependencies"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse show %s: %v\n%s", src, err, out)
+		}
+		for _, dep := range rows[0].Dependencies {
+			if dep.ID == dst {
+				return dep.Type
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		cmd, flag, depType, text string
+		jsonKeys                 [2]string
+	}{
+		{"duplicate", "--of", "duplicates", "as duplicate of", [2]string{"duplicate", "canonical"}},
+		{"supersede", "--with", "supersedes", "as superseded by", [2]string{"superseded", "replacement"}},
+	} {
+		t.Run("AC-6 "+tc.cmd, func(t *testing.T) {
+			for _, asJSON := range []bool{false, true} {
+				src := alice.create(t, bd, tc.cmd+" source")
+				dst := alice.create(t, bd, tc.cmd+" target")
+				args := []string{tc.cmd, src, tc.flag, dst}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				mark := alice.gateway.mark()
+				stdout, stderr, err := alice.run(t, bd, args...)
+				if code := exitCode(err); code != 0 {
+					t.Fatalf("bd %s exited %d (%v)\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, err, stdout, stderr)
+				}
+				if writes := alice.gateway.writesSince(mark); len(writes) != 1 || writes[0] != "POST /v0/beads/issues:batchApply" {
+					t.Errorf("bd %s's writes = %q, want exactly one POST …/issues:batchApply", tc.cmd, writes)
+				}
+				if asJSON {
+					var got map[string]any
+					if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
+						t.Fatalf("parse bd %s --json: %v\n%s", tc.cmd, err, stdout)
+					}
+					if got[tc.jsonKeys[0]] != src || got[tc.jsonKeys[1]] != dst || got["status"] != "closed" {
+						t.Errorf("bd %s --json printed %v, want %s=%s %s=%s status=closed", tc.cmd, got, tc.jsonKeys[0], src, tc.jsonKeys[1], dst)
+					}
+				} else if want := "Marked " + src + " " + tc.text + " " + dst + " (closed)"; !strings.Contains(stdout, want) {
+					t.Errorf("stdout lacks %q:\n%s", want, stdout)
+				}
+				if status, _ := alice.row(t, bd, src); status != "closed" {
+					t.Errorf("after bd %s, %s is %s, want closed", tc.cmd, src, status)
+				}
+				if got := edgeTo(t, src, dst); got != tc.depType {
+					t.Errorf("after bd %s, %s's edge to %s is %q, want %q", tc.cmd, src, dst, got, tc.depType)
+				}
+			}
+		})
+	}
+
+	// A refused close refuses the whole batch: a template's close is refused
+	// whatever the force, and the edge must not land without it.
+	for _, tc := range []struct{ cmd, flag, prefix string }{
+		{"duplicate", "--of", "failed to close duplicate: "},
+		{"supersede", "--with", "failed to close superseded issue: "},
+	} {
+		t.Run("AC-7 "+tc.cmd+" refuses atomically", func(t *testing.T) {
+			tmpl := &types.Issue{Title: tc.cmd + " template", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, IsTemplate: true}
+			if err := served.CreateIssue(context.Background(), tmpl, "test"); err != nil {
+				t.Fatalf("seed a template: %v", err)
+			}
+			dst := alice.create(t, bd, tc.cmd+" target of a template")
+
+			stdout, stderr, err := alice.run(t, bd, tc.cmd, tmpl.ID, tc.flag, dst)
+			if code := exitCode(err); code != 1 {
+				t.Fatalf("bd %s on a template exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", tc.cmd, code, err, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.prefix) {
+				t.Errorf("stderr lacks %q:\n%s", tc.prefix, stderr)
+			}
+			if status, _ := alice.row(t, bd, tmpl.ID); status != "open" {
+				t.Errorf("after the refused bd %s, template %s is %s, want open", tc.cmd, tmpl.ID, status)
+			}
+			if got := edgeTo(t, tmpl.ID, dst); got != "" {
+				t.Errorf("after the refused bd %s, template %s carries a %q edge to %s: the batch was not atomic", tc.cmd, tmpl.ID, got, dst)
+			}
+		})
+	}
 }
