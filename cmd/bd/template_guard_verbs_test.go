@@ -18,10 +18,12 @@ import (
 // guard, if any, each verb's route runs. Today the role's close guards refuse
 // close on both routes; the CLI pre-read (validateIssueUpdatable) refuses
 // priority and note on both, and tag directly, where the proxied tag is
-// refused by issueops.Lifecycle.Update; defer, undefer, relate and reopen
-// reach writes with no template guard on both routes, and duplicate and
-// supersede do directly, while the proxied front door refuses them for every
-// target (proxy.transform.unsupported). bd update, assign,
+// refused by issueops.Lifecycle.Update; duplicate and supersede refuse
+// directly through the close guard of their one-batch plan, whose Force does
+// not bypass the template refusal (B6, GH#8796), while the proxied front
+// door refuses them for every target (proxy.transform.unsupported); and
+// defer, undefer, relate and reopen reach writes with no template guard on
+// both routes. bd update, assign,
 // label and set-state are pinned elsewhere (the
 // template_label_edits_pass_update_and_assign_refuse subtests of
 // TestEmbeddedLabelEditReportsListAndTemplate and TestProxiedServerLabelC)

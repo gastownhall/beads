@@ -849,6 +849,7 @@ go_test(
         "dolt_test.go",
         "dolt_worktree_remote_test.go",
         "duplicate_embedded_test.go",
+        "duplicate_supersede_guards_embedded_test.go",
         "duplicates_embedded_test.go",
         "duplicates_proxied_integration_test.go",
         "duplicates_test.go",
