@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,6 +83,27 @@ func TestServedBDPCorePrimitivesOverAStore(t *testing.T) {
 	body, _ := rep["body"].(map[string]any)
 	if status != http.StatusOK || rep["type"] != "issue/task" || body["title"] != "seed task" || body["assignee"] != "ann" || rep["storageClass"] != "durable" {
 		t.Fatalf("show = %d %s", status, raw)
+	}
+
+	// The catalog operation returns the same resource as Core and reports
+	// an absent ref separately in the same round trip.
+	status, _, raw = send(http.MethodPost, "/sys/packages/stdlib/show/-/call",
+		`{"arguments":[{"name":"refs","value":[{"id":"bdc-a1"},{"id":"bdc-absent"}]}]}`, "application/json")
+	var reply struct {
+		Outcome struct {
+			Kind  string
+			Value struct {
+				Found   []struct{ Resource json.RawMessage }
+				Missing []struct{ Ref struct{ ID string } }
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil || status != http.StatusOK || reply.Outcome.Kind != "success" {
+		t.Fatalf("stdlib/show = %d %s", status, raw)
+	}
+	value := reply.Outcome.Value
+	if len(value.Found) != 1 || len(value.Missing) != 1 || value.Missing[0].Ref.ID != "bdc-absent" || !reflect.DeepEqual(decode(value.Found[0].Resource), rep) {
+		t.Fatalf("stdlib/show differs from Core: %s", raw)
 	}
 
 	// enumerate, filtered, paged through its channel

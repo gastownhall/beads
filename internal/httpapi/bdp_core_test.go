@@ -864,3 +864,44 @@ func TestBDPImportRefusesABrokenStream(t *testing.T) {
 		t.Errorf("a refused import wrote %d batches", len(m.imports))
 	}
 }
+
+func TestBDPShowMany(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	ts := bdpCoreServer(t, m)
+	status, body := ts.bdpPkgCall(t, "stdlib/show", "refs", `[{"id":"bd-2"},{"id":"bd-99"},{"id":"bd-1"},{"id":"bd-2"}]`)
+	result := bdpSuccessValue(t, status, body).(map[string]any)
+	found := result["found"].([]any)
+	missing := result["missing"].([]any)
+	if len(found) != 3 || len(missing) != 1 || missing[0].(map[string]any)["ref"].(map[string]any)["id"] != "bd-99" {
+		t.Fatalf("show result = %v", result)
+	}
+	for i, id := range []string{"bd-2", "bd-1", "bd-2"} {
+		hit := found[i].(map[string]any)
+		resource := hit["resource"].(map[string]any)
+		if hit["ref"].(map[string]any)["id"] != id || resource["id"].(map[string]any)["id"] != id || resource["body"].(map[string]any)["title"] != m.get(id).Title {
+			t.Errorf("hit %d: %v", i, hit)
+		}
+	}
+	for _, args := range [][]string{
+		{"refs", `[{"id":"bd-1","scope":"https://example.org"}]`},
+		{"refs", `[{"id":"bd-1","rev":"v1"}]`},
+		{"refs", `[{"id":"bd-1"}]`, "current", "true"},
+		{"refs", `[{"id":"bd-1"}]`, "asOf", `"rev"`},
+	} {
+		status, body = ts.bdpPkgCall(t, "stdlib/show", args...)
+		if status != http.StatusBadRequest || bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+			t.Errorf("show %v: %d %v", args, status, body)
+		}
+	}
+}
+
+func TestBDPShowCurrent(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	q := &roleQuerier{page: issueops.IssuePage{Items: []*issueops.IssueWithCounts{{Issue: m.get("bd-1")}}}}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, BatchGetter: m, Querier: q}))
+	status, body := ts.bdpPkgCall(t, "stdlib/show", "current", "true")
+	result := bdpSuccessValue(t, status, body).(map[string]any)
+	if len(result["found"].([]any)) != 1 || len(result["missing"].([]any)) != 0 || len(q.queryRequests()) != 1 {
+		t.Fatalf("show current = %v, queries %v", result, q.queryRequests())
+	}
+}

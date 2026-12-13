@@ -54,7 +54,9 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 
 // bdpServedOps are the catalog operations this build implements, by catalog
 // path. The slices that implement them register here.
-var bdpServedOps = map[string]bdpPackageOp{}
+var bdpServedOps = map[string]bdpPackageOp{
+	"stdlib/show": (*Server).bdpShowMany,
+}
 
 // bdpPackageOps is the operation table this server serves: Config's
 // override when a test sets one, else bdpServedOps.

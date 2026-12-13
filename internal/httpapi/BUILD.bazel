@@ -20,6 +20,7 @@ go_library(
         "bdp_packages.go",
         "bdp_reflect.go",
         "bdp_serve.go",
+        "bdp_show.go",
         "blocked.go",
         "blocking.go",
         "claim.go",
