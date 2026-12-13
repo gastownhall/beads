@@ -1765,12 +1765,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so the server decides who holds the issue: a non-holder is refused with the
   same "is held by ...; coordinate with the holder" sentence as a local
   workspace (`--force` still releases), `--if-assignee` refuses a mismatch
-  with the local "assignee mismatch" wording, and `--reason` records its
-  comment through the server. `bd duplicate` and `bd supersede` send the edge
-  and the close as one `issues:batchApply`, so a refused close (a template
-  source, say) leaves neither the edge nor the close behind. Against a server
-  that does not advertise `issues.release` or `issues.batchApply` the command
-  is refused before any request is sent, naming the token. (#8796)
+  with the local "assignee mismatch" wording (an issue nobody holds is
+  refused as "not assigned"), and `--reason` records its comment through the
+  server's `issues.addComment`. `bd duplicate` and `bd supersede` send the
+  edge and the close as one `issues:batchApply`, so a refused close (a
+  template source) leaves neither the edge nor the close behind. The close
+  is forced, as the local route's close is unguarded: a claimed, blocked or
+  pinned source closes, whoever runs the command. Against a server that does
+  not advertise `issues.release` or `issues.batchApply` the command refuses
+  before sending any write, naming the missing token; against one without
+  `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
+  the reason was not recorded. (#8796)
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
