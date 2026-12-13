@@ -32,4 +32,26 @@ func TestHTTPWorkspaceUnclaimDuplicateSupersede(t *testing.T) {
 			t.Errorf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
+
+	for _, tc := range []struct {
+		name string
+		args func(b, c string) []string
+	}{
+		{"duplicate", func(b, c string) []string { return []string{"duplicate", b, "--of", c} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := alice.create(t, bd, tc.name+" B")
+			c := alice.create(t, bd, tc.name+" C")
+			stdout, stderr, err := alice.run(t, bd, tc.args(b, c)...)
+			if err != nil || strings.Contains(stderr, "not supported by the http backend") {
+				t.Errorf("bd %s failed: %v\nstdout:\n%s\nstderr:\n%s", tc.name, err, stdout, stderr)
+			}
+			if status, _ := alice.row(t, bd, b); status != "closed" {
+				t.Errorf("after bd %s, %s is %s, want closed", tc.name, b, status)
+			}
+			if status, _ := alice.row(t, bd, c); status != "open" {
+				t.Errorf("after bd %s, %s is %s, want open", tc.name, c, status)
+			}
+		})
+	}
 }

@@ -262,9 +262,10 @@ func IsDottedChildDependency(issueID, dependsOnID string, depType DependencyType
 // Other edge writers do not apply it yet, so they can still store an edge the
 // roles refuse. The known ones are `bd relate`; the edges a create writes with
 // its issue (`bd create --deps`/`--waits-for`, and Lifecycle.Create's ParentID,
-// Dependencies and WaitsFor); `bd duplicate`, `bd supersede` and
+// Dependencies and WaitsFor); `bd supersede` and
 // `bd duplicates --auto-merge`'s link and reparenting; and the tracker engine's
-// createDependencies. The molecule, template and swarm writers have not been
+// createDependencies. `bd duplicate` left the list when it became one batch
+// apply (GH#8796). The molecule, template and swarm writers have not been
 // audited against it. bd-25s1wh tracks the gap.
 func CheckDottedChildDependency(issueID, dependsOnID string, depType DependencyType) error {
 	if IsDottedChildDependency(issueID, dependsOnID, depType) {

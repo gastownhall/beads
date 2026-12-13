@@ -113,7 +113,7 @@ var templateGuardVerbs = []templateGuardVerb{
 			return after.Status == types.StatusClosed && after.hasDep(peer, types.DepDuplicates)
 		},
 		unsupported: "duplicate --of is not supported in proxied-server mode",
-		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardWrites, templateGuardProxied: templateGuardUnsupported},
+		want:        map[templateGuardRoute]templateGuardVerdict{templateGuardDirect: templateGuardRefuses, templateGuardProxied: templateGuardUnsupported},
 	},
 	{
 		name: "supersede",

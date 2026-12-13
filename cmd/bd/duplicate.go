@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var duplicateCmd = &cobra.Command{
@@ -57,6 +61,53 @@ func init() {
 	rootCmd.AddCommand(supersedeCmd)
 }
 
+// closeWithEdge marks sourceID a duplicate or supersession of targetID and
+// closes it, as ONE BatchApplier plan on every backend (GH#8796): a dep_add
+// item plus a forced close, so the edge and the close land together or not at
+// all, over bd connect's served surface the same as embedded. The forced close
+// keeps today's refused set — the raw close it replaces was unguarded, and the
+// served raw close already sends force — while the batch's own guards (the
+// template guard, the dotted-child rule) still apply.
+func closeWithEdge(ctx context.Context, st storage.DoltStorage, actor, sourceID, targetID string, depType types.DependencyType, provenance, linkPrefix, closePrefix string) error {
+	opsCtx, err := issueOpsContext(ctx)
+	if err != nil {
+		return err
+	}
+	applier, err := st.BatchApplier()
+	if err != nil {
+		return fmt.Errorf("%s: %w", linkPrefix, err)
+	}
+	_, err = applier.ApplyBatch(opsCtx, issueops.ApplyBatchRequest{
+		Actor: actor,
+		Items: []issueops.ApplyItem{
+			{
+				Kind: issueops.ItemDepAdd,
+				DepAdd: &issueops.DepAddItem{
+					Source: issueops.Ref{ID: sourceID},
+					Target: issueops.Ref{ID: targetID},
+					Type:   depType,
+				},
+			},
+			{
+				Kind: issueops.ItemClose,
+				Close: &issueops.CloseItem{
+					Target: issueops.Ref{ID: sourceID},
+					Force:  true,
+				},
+			},
+		},
+		Provenance: provenance,
+	})
+	if err != nil {
+		var itemErr *issueops.ItemError
+		if errors.As(err, &itemErr) && itemErr.Kind == issueops.ItemClose {
+			return fmt.Errorf("%s: %w", closePrefix, itemErr.Err)
+		}
+		return fmt.Errorf("%s: %w", linkPrefix, err)
+	}
+	return nil
+}
+
 func runDuplicate(cmd *cobra.Command, args []string) error {
 	if usesProxiedServer() {
 		return HandleErrorRespectJSON("duplicate is not supported in proxied-server mode")
@@ -97,20 +148,11 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("canonical issue not found: %s", canonicalID)
 	}
 
-	// Add a "duplicates" dependency edge (duplicate → canonical)
-	dep := &types.Dependency{
-		IssueID:     duplicateID,
-		DependsOnID: canonicalID,
-		Type:        types.DepDuplicates,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add duplicate link: %w", err)
-	}
-
-	// Close the duplicate issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close duplicate: %w", err)
+	// Edge plus close as one atomic plan (see closeWithEdge).
+	if err := closeWithEdge(ctx, store, actor, duplicateID, canonicalID, types.DepDuplicates,
+		fmt.Sprintf("bd: duplicate %s of %s", duplicateID, canonicalID),
+		"failed to add duplicate link", "failed to close duplicate"); err != nil {
+		return err
 	}
 
 	commandDidWrite.Store(true)

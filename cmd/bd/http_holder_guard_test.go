@@ -420,6 +420,35 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// duplicate and supersede apply as ONE batch (a dep_add item plus a forced
+	// close), so the gateway sees a single :batchApply write. The forced close
+	// keeps today's refused set: a non-holder may still close a claimed source,
+	// as the raw close did on every local backend.
+	for _, tc := range []struct{ command, flag, edge string }{
+		{"duplicate", "--of", "duplicates"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			id := claimed(t, "old issue")
+			target := alice.create(t, bd, "canonical issue")
+
+			mark := bob.gateway.mark()
+			bob.mustRun(t, bd, tc.command, id, tc.flag, target)
+			if !bob.gateway.sawWrite(mark, ":batchApply") {
+				t.Errorf("bd %s never reached the server as one batch", tc.command)
+			}
+			if status, _ := alice.row(t, bd, id); status != "closed" {
+				t.Fatalf("%s is %s after bd %s", id, status, tc.command)
+			}
+			if status, _ := alice.row(t, bd, target); status != "open" {
+				t.Fatalf("target %s is %s after bd %s", target, status, tc.command)
+			}
+			out := alice.mustRun(t, bd, "show", id, "--json")
+			if !strings.Contains(out, target) || !strings.Contains(out, tc.edge) {
+				t.Fatalf("missing %s edge to %s: %s", tc.edge, target, out)
+			}
+		})
+	}
+
 	// The raw release endpoint keeps its own pin beside the CLI route above:
 	// it now pins the server rule under the CLI rather than standing in for
 	// it. The stranger's release is refused with the ownership code, and the
