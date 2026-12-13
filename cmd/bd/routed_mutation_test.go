@@ -580,12 +580,13 @@ func TestAutoRouteMissWithoutMetadataIgnoresEnv(t *testing.T) {
 
 // TestRoutedWriteRetryCommitsFailedCommit pins that the retry of a routed write
 // whose commit failed commits it. The write reaches the target's working set
-// before the commit runs, so the retry finds the issue already released or
-// closed and refuses; nothing else commits a routed target, so the refusal
-// commits the pending write first. The run whose commit failed reports no
-// success: bd unclaim neither prints the release nor emits it in --json. The
-// launcher and the rig are embedded, and the commit fails on an invalid
-// auto-commit mode, after the write.
+// before the commit runs, so the retry finds the issue already closed and
+// refuses; nothing else commits a routed target, so the refusal commits the
+// pending write first. The launcher and the rig are embedded, and the commit
+// fails on an invalid auto-commit mode, after the write. bd unclaim resolves
+// that mode before its release (GH#8796), so its rows pin the other half: the
+// invalid mode refuses with nothing written and reports no release, and the
+// retry releases and commits.
 func TestRoutedWriteRetryCommitsFailedCommit(t *testing.T) {
 	saveStorageMode(t)
 	saveAndRestoreGlobals(t)
@@ -661,8 +662,50 @@ func TestRoutedWriteRetryCommitsFailedCommit(t *testing.T) {
 	dbPath = filepath.Join(townBeadsDir, "dolt")
 	t.Chdir(tmpDir)
 
+	// bd unclaim resolves its dolt.auto-commit mode before it writes (the
+	// release goes through the Releaser role under issueOpsContext), so an
+	// invalid mode refuses the run with nothing written, and the retry is an
+	// ordinary release that commits.
 	unclaim := func(id string) error { return unclaimCmd.RunE(unclaimCmd, []string{id}) }
 	released := func(issue *types.Issue) bool { return issue.Assignee == "" && issue.Status == types.StatusOpen }
+	for _, tc := range []struct {
+		name string
+		id   string
+		json bool
+	}{
+		{"unclaim", "gt-rel1", false},
+		{"unclaim --json", "gt-rel2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jsonOutput = tc.json
+			var err error
+			run := func() (string, string) {
+				return captureStdio(t, func() { err = unclaim(tc.id) })
+			}
+
+			doltAutoCommit = "bogus"
+			stdout, stderr := run()
+			if err == nil || !strings.Contains(stdout+stderr, "invalid --dolt-auto-commit=") {
+				t.Fatalf("run with an invalid mode: err = %v, stdout = %q, stderr = %q; want the mode refusal", err, stdout, stderr)
+			}
+			if strings.Contains(stdout, "Unclaimed") {
+				t.Fatalf("run with an invalid mode reported a release: %q", stdout)
+			}
+			if issue := committedIssue(t, rigBeadsDir, "rig", tc.id); released(issue) {
+				t.Fatalf("%s: the rig's HEAD holds a release from the refused run", tc.id)
+			}
+
+			doltAutoCommit = string(doltAutoCommitOn)
+			_, stderr = run()
+			if err != nil {
+				t.Fatalf("retry: err = %v, stderr = %q; want the release", err, stderr)
+			}
+			if !released(committedIssue(t, rigBeadsDir, "rig", tc.id)) {
+				t.Fatalf("%s: the retry left the release uncommitted", tc.id)
+			}
+		})
+	}
+
 	closed := func(issue *types.Issue) bool { return issue.Status == types.StatusClosed }
 	cases := []struct {
 		name    string
@@ -672,8 +715,6 @@ func TestRoutedWriteRetryCommitsFailedCommit(t *testing.T) {
 		written func(*types.Issue) bool
 		refusal string // the retry's, on the write it finds pending
 	}{
-		{"unclaim", "gt-rel1", false, unclaim, released, "issue gt-rel1 is not assigned"},
-		{"unclaim --json", "gt-rel2", true, unclaim, released, "issue gt-rel2 is not assigned"},
 		{"human respond", "gt-resp", false, func(id string) error {
 			return humanRespondCmd.RunE(humanRespondCmd, []string{id, "approved"})
 		}, closed, "issue gt-resp is already closed"},

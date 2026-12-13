@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var unclaimCmd = &cobra.Command{
@@ -71,6 +74,14 @@ Examples:
 		}
 
 		ctx := rootCtx
+		// The release and its --reason comment go through the issueops roles
+		// on every backend, so a bd connect workspace (whose store refuses the
+		// raw unclaim and comment verbs) releases exactly as a local one does
+		// (GH#8796). The roles honor dolt.auto-commit through this context.
+		opsCtx, err := issueOpsContext(ctx)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 
 		unclaimedIssues := []*types.Issue{}
 		hasError := false
@@ -90,12 +101,7 @@ Examples:
 			fullID := result.ResolvedID
 			issueStore := result.Store
 
-			var unclaimErr error
-			if conditional {
-				unclaimErr = issueStore.UnclaimIssueIfAssignee(ctx, fullID, currentActor(), ifAssignee)
-			} else {
-				unclaimErr = issueStore.UnclaimIssue(ctx, fullID, currentActor(), force)
-			}
+			unclaimErr := releaseClaim(opsCtx, issueStore, fullID, force, conditional, ifAssignee)
 			if unclaimErr != nil {
 				fmt.Fprintf(os.Stderr, "Error unclaiming %s: %s\n", fullID, remedy.PrintedMessage(unclaimErr))
 				hasError = true
@@ -113,7 +119,7 @@ Examples:
 			}
 
 			if reason != "" {
-				if _, err := issueStore.AddIssueComment(ctx, fullID, currentActor(), reason); err != nil {
+				if _, err := addCommentDirect(ctx, issueStore, fullID, currentActor(), reason); err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to add reason comment: %v\n", err)
 				}
 			}
@@ -154,6 +160,26 @@ Examples:
 		}
 		return nil
 	},
+}
+
+// releaseClaim releases one claim through the store's Releaser role.
+// --if-assignee is the role's compare-and-set (ExpectedAssignee, never with
+// Force); otherwise --force bypasses the ownership fence. The caller has
+// already rejected the flag combinations the role would refuse as invalid.
+func releaseClaim(ctx context.Context, st storage.DoltStorage, id string, force, conditional bool, ifAssignee string) error {
+	releaser, err := st.Releaser()
+	if err != nil {
+		return err
+	}
+	req := issueops.ReleaseRequest{Actor: currentActor(), IssueID: id}
+	if conditional {
+		expected := ifAssignee
+		req.ExpectedAssignee = &expected
+	} else {
+		req.Force = force
+	}
+	_, err = releaser.Release(ctx, req)
+	return err
 }
 
 func init() {
