@@ -93,12 +93,18 @@ func (f *linearMilestoneReconcileFixture) setIssue(uuid, identifier, title strin
 // capability lives.
 func (f *linearMilestoneReconcileFixture) pull(opts tracker.SyncOptions) *tracker.SyncResult {
 	f.t.Helper()
+	return f.pullWithHooks(opts, linearPullHookOptions{Milestones: true, Actor: "test-actor"})
+}
+
+// pullWithHooks runs one pull with explicit hook options (a warning
+// collector is attached when the caller passes none).
+func (f *linearMilestoneReconcileFixture) pullWithHooks(opts tracker.SyncOptions, hookOpts linearPullHookOptions) *tracker.SyncResult {
+	f.t.Helper()
+	if hookOpts.Warn == nil {
+		hookOpts.Warn = func(msg string) { f.warnings = append(f.warnings, msg) }
+	}
 	eng := tracker.NewEngine(f.lt, f.store, "test-actor")
-	eng.PullHooks = buildLinearPullHooksForStore(f.ctx, tracker.NewStore(f.store), linearPullHookOptions{
-		Milestones: true,
-		Actor:      "test-actor",
-		Warn:       func(msg string) { f.warnings = append(f.warnings, msg) },
-	})
+	eng.PullHooks = buildLinearPullHooksForStore(f.ctx, tracker.NewStore(f.store), hookOpts)
 	result, err := eng.Sync(f.ctx, opts)
 	if err != nil {
 		f.t.Fatalf("pull: %v", err)
@@ -457,5 +463,56 @@ func TestLinearPullMilestoneSelectivePullRepairs(t *testing.T) {
 	assertStringSlicesEqual(t, "all parents after repair", f.parentIDs(child.ID), []string{e2.ID})
 	if len(f.warnings) != warningsBefore {
 		t.Fatalf("repair pull warnings = %v, want none", f.warnings[warningsBefore:])
+	}
+}
+
+// assertNoIssueByRef fails when a local row exists for ref: a dry run must
+// write nothing.
+func (f *linearMilestoneReconcileFixture) assertNoIssueByRef(ref string) {
+	f.t.Helper()
+	if issue, err := f.store.GetIssueByExternalRef(f.ctx, ref); err == nil {
+		f.t.Fatalf("issue for %s exists as %s; the dry run must write nothing", ref, issue.ID)
+	}
+}
+
+// TestLinearPullMilestoneDryRunWritesNothing (AC-7): a dry-run pull writes
+// nothing through the milestone hook — no milestone epic is ensured, no
+// parent is swapped — for both dry-run surfaces (SyncOptions.DryRun and the
+// hook options' own DryRun). Pin: the base hook had the same gate; the hook
+// writes directly to the store (epic ensure, parent swap), so this guards
+// those writes against leaking into previews.
+func TestLinearPullMilestoneDryRunWritesNothing(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, time.Now().UTC().Add(-time.Hour))
+	f.pull(tracker.SyncOptions{Pull: true})
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	// Engine-level dry run: nothing at all is written — no v2 title, no E2
+	// epic, no parent change.
+	f.setIssue("uuid-1", "MOCK-1", "v2", m2, time.Now().UTC().Add(10*time.Second))
+	if result := f.pull(tracker.SyncOptions{Pull: true, DryRun: true}); !result.Success {
+		t.Fatalf("dry-run pull result: %+v", result)
+	}
+	f.assertNoIssueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "milestone parents after dry run", f.milestoneParentIDs(child.ID), []string{e1.ID})
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v1" {
+		t.Fatalf("title after dry run = %+v (%v), want %q", issue, err, "v1")
+	}
+
+	// Hook-level dry run on a live engine pull: the engine writes the row's
+	// fields (title), the milestone reconcile still writes nothing.
+	if result := f.pullWithHooks(tracker.SyncOptions{Pull: true}, linearPullHookOptions{Milestones: true, Actor: "test-actor", DryRun: true}); !result.Success {
+		t.Fatalf("hook-dry pull result: %+v", result)
+	}
+	f.assertNoIssueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "milestone parents after hook-dry pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v2" {
+		t.Fatalf("title after hook-dry pull = %+v (%v), want %q", issue, err, "v2")
 	}
 }
