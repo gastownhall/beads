@@ -22,7 +22,7 @@ import (
 // bdpMemStore is an in-memory issue store behind the roles Core's
 // primitives call: Reader, BatchGetter, Lifecycle, Deleter and Importer. It
 // keeps bd's keyset order (created_at DESC, id ASC), mints a RowVersion on
-// every write and honours ExpectedVersion, and records each request.
+// every write and honors ExpectedVersion, and records each request.
 type bdpMemStore struct {
 	mu      sync.Mutex
 	issues  map[string]*types.Issue
@@ -540,7 +540,7 @@ func TestBDPCreate(t *testing.T) {
 
 // TestBDPPut: put replaces an issue's settable state through one guarded
 // update, ignores the read-only members a show round-trip carries, writes
-// nothing when nothing changes, creates at an absent id, and honours
+// nothing when nothing changes, creates at an absent id, and honors
 // If-None-Match: * and ?precondition=.
 func TestBDPPut(t *testing.T) {
 	m := newBDPMemStore(bdpSampleIssues()...)

@@ -972,10 +972,10 @@ func bdpISODuration(d time.Duration) string {
 	m := d / time.Minute
 	d -= m * time.Minute
 	if h > 0 {
-		fmt.Fprintf(&b, "%dH", h)
+		b.WriteString(strconv.FormatInt(int64(h), 10) + "H")
 	}
 	if m > 0 {
-		fmt.Fprintf(&b, "%dM", m)
+		b.WriteString(strconv.FormatInt(int64(m), 10) + "M")
 	}
 	if d > 0 || (h == 0 && m == 0) {
 		b.WriteString(strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + "S")

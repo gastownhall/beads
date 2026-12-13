@@ -189,7 +189,7 @@ func bdpQuery(r *http.Request, primitive string, allowed ...string) (map[string]
 		switch {
 		case contains(allowed, name):
 		case name == "select" || name == "include" || name == "omit" || name == "expand":
-			return nil, bdpFail("invalid-parameter", "%s: %s: this scope honours no projection (selector: false)", primitive, name)
+			return nil, bdpFail("invalid-parameter", "%s: %s: this scope honors no projection (selector: false)", primitive, name)
 		case name == "sort":
 			return nil, bdpFail("invalid-parameter", "%s: sort: this scope offers no server-side sort (sort: false)", primitive)
 		default:
@@ -550,7 +550,7 @@ func (s *Server) bdpCreate(w http.ResponseWriter, r *http.Request) {
 			// OPEN(core): bd mints ids under the workspace's own prefix, and
 			// a child id under its parent's only with a parent-child edge;
 			// minting a leaf under an arbitrary prefix is not a bd operation.
-			s.failBDP(w, r, "invalid-parameter", "requestedId: this scope honours the exact arm only, not prefix")
+			s.failBDP(w, r, "invalid-parameter", "requestedId: this scope honors the exact arm only, not prefix")
 			return
 		default:
 			s.failBDP(w, r, "invalid-parameter", "requestedId.kind: exact or prefix")
@@ -597,7 +597,7 @@ type bdpWriteGuards struct {
 func bdpReadGuards(r *http.Request, q map[string]string, primitive string) (bdpWriteGuards, error) {
 	var g bdpWriteGuards
 	if r.Header.Get("If-Match") != "" {
-		return g, bdpFail("invalid-parameter", "%s: If-Match: this scope is unversioned and honours no revision guard (ifRevision: false)", primitive)
+		return g, bdpFail("invalid-parameter", "%s: If-Match: this scope is unversioned and honors no revision guard (ifRevision: false)", primitive)
 	}
 	if v := r.Header.Get("If-None-Match"); v != "" {
 		if primitive != "put" || strings.TrimSpace(v) != "*" {

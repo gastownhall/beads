@@ -29,7 +29,7 @@ import (
 // EnumerateCaps advertises them (core.lumen#ConditionKind).
 var bdpConditionKinds = []string{"compare", "matches", "has", "missing", "contains", "contains-any", "excludes", "is-type", "not"}
 
-// bdpMatchModes are the `matches` modes it honours.
+// bdpMatchModes are the `matches` modes it honors.
 var bdpMatchModes = []string{"substring", "glob", "regex"}
 
 // bdpFilterRoots are the filterable roots: the representation's closed
