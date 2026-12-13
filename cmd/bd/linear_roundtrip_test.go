@@ -1112,3 +1112,30 @@ func TestLinearPullMilestonesFailedSwapWarnsAndPullsFields(t *testing.T) {
 		t.Errorf("--json warnings = %q, want exactly one naming %q", decoded.Warnings, repair)
 	}
 }
+
+// TestLinearPullMilestonesSelectivePullRepairsAfterConflict: AC-6. From the
+// AC-5 state, once the conflicting blocks edge is removed, the selective pull
+// the warning names (--issues <bead-id>) leaves the new milestone epic as the
+// issue's only milestone parent.
+func TestLinearPullMilestonesSelectivePullRepairsAfterConflict(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.addEdge(child, e2, types.DepBlocks)
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	if result, _ := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true}); len(result.Warnings) != 1 {
+		t.Fatalf("conflicting pull warnings = %q, want one", result.Warnings)
+	}
+	h.expectEdges("after failed swap", child, pc(e1), e2+":"+string(types.DepBlocks))
+
+	if err := h.store.RemoveDependency(h.ctx, child, e2, "test-actor"); err != nil {
+		t.Fatalf("RemoveDependency(%s -> %s): %v", child, e2, err)
+	}
+	result, _ := h.pull(tracker.SyncOptions{IssueIDs: []string{child}}, linearPullHookOptions{Milestones: true})
+	if !result.Success || len(result.Warnings) != 0 {
+		t.Fatalf("selective repair pull result = %+v", result)
+	}
+	h.expectEdges("after selective repair", child, pc(e2))
+}
