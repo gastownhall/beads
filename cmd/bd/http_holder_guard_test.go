@@ -397,6 +397,29 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// The compare-and-swap half of the release: a stale --if-assignee must be
+	// refused by the server with the row unchanged, and the holder's own
+	// --if-assignee releases and leaves the reason comment through the served
+	// comment operation.
+	t.Run("unclaim --if-assignee", func(t *testing.T) {
+		id := claimed(t, "held for a compare-and-swap release")
+
+		if _, _, err := alice.run(t, bd, "unclaim", id, "--if-assignee", "someone-else"); err == nil {
+			t.Fatal("released despite a stale holder")
+		}
+		if status, holder := alice.row(t, bd, id); status != "in_progress" || holder != aliceSubject {
+			t.Fatalf("refused release changed %s to %s/%q", id, status, holder)
+		}
+
+		alice.mustRun(t, bd, "unclaim", id, "--if-assignee", aliceSubject, "--reason", "handing off", "--json")
+		if status, holder := alice.row(t, bd, id); status != "open" || holder != "" {
+			t.Fatalf("after unclaim %s = %s/%q, want open/unassigned", id, status, holder)
+		}
+		if out := alice.mustRun(t, bd, "comments", id, "--json"); !strings.Contains(out, "handing off") {
+			t.Fatalf("missing release reason: %s", out)
+		}
+	})
+
 	// The raw release endpoint keeps its own pin beside the CLI route above:
 	// it now pins the server rule under the CLI rather than standing in for
 	// it. The stranger's release is refused with the ownership code, and the
