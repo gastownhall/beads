@@ -122,10 +122,8 @@ func (s *Server) sweepRequest(w http.ResponseWriter, r *http.Request) (issueops.
 	// protect_referenced DEFAULTS ON over HTTP, and the default is set here
 	// rather than left to the zero value on purpose.
 	//
-	// This is the only destructive operation on the surface, and a configured
-	// bearer is not a per-caller right: one shared token admits a client to
-	// everything published here, so being authenticated says nothing about
-	// whether this particular deletion was meant. A remote caller that omits
+	// Permission to sweep says nothing about whether a particular deletion
+	// was meant. A remote caller that omits
 	// the member must not get weaker protection than the operator typing `bd
 	// prune`, which protects unless --ignore-references is passed. Leaving the
 	// zero value would have inverted exactly that: locally you opt OUT of
@@ -166,22 +164,12 @@ func (s *Server) sweepRequest(w http.ResponseWriter, r *http.Request) (issueops.
 	}
 	request.Tier = issueops.SweepTier(*tier)
 
-	if raw, ok := members[sweepActorMember]; ok {
-		var value *string
-		if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-			s.fail(w, r, InvalidArgument(sweepActorMember, ReasonInvalidValue,
-				"`"+sweepActorMember+"` must be a string"))
+	if _, present := members[sweepActorMember]; present || requestInfo(r.Context()).boundActor != "" {
+		actor, ok := s.bodyActor(w, r, members)
+		if !ok {
 			return issueops.SweepRequest{}, false
 		}
-		// The claim's rules, unchanged: trim, then refuse empty, over-long and
-		// any control character. `param` reads "actor" there too, so the two
-		// operations are one vocabulary for a client.
-		trimmed, res := validateActor(*value)
-		if res != nil {
-			s.fail(w, r, *res)
-			return issueops.SweepRequest{}, false
-		}
-		request.Actor = trimmed
+		request.Actor = actor
 	}
 
 	if raw, ok := members[sweepClosedBeforeMember]; ok {

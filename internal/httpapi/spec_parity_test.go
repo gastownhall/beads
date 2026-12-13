@@ -2168,11 +2168,12 @@ func TestSpecSecurityMatchesRouteTable(t *testing.T) {
 			t.Errorf("%s is guarded by the route table but declares no security in the spec", rt.op)
 		}
 
-		// And the 401 travels with the declaration, so a generated client of a
-		// guarded operation always has the status in its response set.
-		_, has401 := mapAt(t, so.op, "responses")["401"]
-		if declared != has401 {
-			t.Errorf("%s declares security = %v but documents a 401 = %v; the two must move together", rt.op, declared, has401)
+		// A generated client needs both credential and scope refusals.
+		for _, status := range []string{"401", "403"} {
+			_, documented := mapAt(t, so.op, "responses")[status]
+			if declared != documented {
+				t.Errorf("%s declares security = %v but documents a %s = %v", rt.op, declared, status, documented)
+			}
 		}
 	}
 }

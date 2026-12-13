@@ -42,7 +42,7 @@ var (
 // function decodes a body, refuses the shapes the document refuses, and
 // marshals what came back.
 //
-// It shares the claim's posture exactly: the actor is caller-ASSERTED
+// It shares the claim's posture exactly: an unbound actor is caller-asserted
 // provenance and not authenticated identity, hooks do not fire, and the
 // per-command auto-commit machinery never runs. The only durable effect is the
 // single storage commit the role makes inside its own transaction.

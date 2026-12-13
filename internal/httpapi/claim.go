@@ -43,20 +43,8 @@ const (
 )
 
 // handleClaim is v0's compare-and-set claim of a single issue for a
-// caller-named actor, and the write whose posture every later one adopted.
-//
-// ACTOR SEMANTICS, stated because adopting this endpoint depends on them. The
-// actor is caller-ASSERTED provenance for the audit trail and is NOT the
-// authenticated principal, even where a bearer is required: the token a
-// deployment configures is shared and surface-wide, so it names nobody and
-// cannot confirm or contradict the actor a request sends. Any client that
-// reaches this endpoint can claim as any name, exactly as any local process
-// can pass any --actor to the CLI. The CAS is therefore a correctness fence
-// against CONCURRENT claims, not an authorization boundary — it guarantees
-// that two racing claimants cannot both win, and guarantees nothing about who
-// either of them really is. What bounds the blast radius of that posture is
-// the bind: loopback by default, and beyond loopback only with a token file
-// (or the explicit --insecure-no-auth).
+// token-bound or caller-supplied actor. Without a binding any admitted
+// client can choose the actor. The CAS arbitrates concurrent claims.
 //
 // Two things a CLI claim does that this deliberately does not: hooks do not
 // fire (a user-controlled subprocess per mutation is an unbounded latency
@@ -159,29 +147,7 @@ func (s *Server) claimActor(w http.ResponseWriter, r *http.Request) (string, boo
 		return "", false
 	}
 
-	raw, ok := members[claimActorMember]
-	if !ok {
-		s.fail(w, r, InvalidArgument(claimActorMember, ReasonInvalidValue,
-			"`"+claimActorMember+"` is required"))
-		return "", false
-	}
-	// Through a POINTER, so that `null` reaches the type-mismatch branch:
-	// unmarshaling JSON null into a string is a no-op, which would have let a
-	// null slide down to the actor rules and be reported as "empty after
-	// trimming" — the right status, code, param and reason attached to prose
-	// that misdescribes what the client sent.
-	var actor *string
-	if err := json.Unmarshal(raw, &actor); err != nil || actor == nil {
-		s.fail(w, r, InvalidArgument(claimActorMember, ReasonInvalidValue,
-			"`"+claimActorMember+"` must be a string"))
-		return "", false
-	}
-	trimmed, res := validateActor(*actor)
-	if res != nil {
-		s.fail(w, r, *res)
-		return "", false
-	}
-	return trimmed, true
+	return s.bodyActor(w, r, members)
 }
 
 // decodeJSONObjectBody reads the body as a JSON object of raw members. Decoding

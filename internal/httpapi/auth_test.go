@@ -339,9 +339,36 @@ func TestTokenFileAuthNeverHoldsRawTokens(t *testing.T) {
 	if !mustVerify(t, auth, secret) {
 		t.Fatal("token refused")
 	}
-	for _, d := range *auth.digests.Load() {
-		if bytes.Contains(d[:], []byte(secret)) {
+	for _, d := range *auth.entries.Load() {
+		if bytes.Contains(d.digest[:], []byte(secret)) {
 			t.Error("the cached accepted set carries the raw token")
 		}
+	}
+}
+
+func TestTokenPolicyReload(t *testing.T) {
+	auth, path, clock := newAuthForTest(t, "legacy token\nlegacy token\nold key=value\nsecret actor=worker ops=getContext\n")
+	if !mustVerify(t, auth, "old key=value") || !mustVerify(t, auth, "legacy token") || mustVerify(t, auth, "legacy") {
+		t.Fatal("changed legacy whole-line credential")
+	}
+	for _, line := range []string{"secret actor=", "secret actor=a actor=b", "secret ops=", "secret ops=getContext,", "secret ops=getcontext", "secret ops=getContext ops=getIssue", "secret actor=a unknown=value", "secret\nsecret actor=a", "secret ops=getContext\nsecret", "secret actor=" + strings.Repeat("x", maxActorBytes+1)} {
+		writeTokenFile(t, path, line+"\n")
+		clock.advance(time.Second)
+		entry, err := auth.lookup("secret")
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("expected a redacted reload error, got %v", err)
+		}
+		if entry == nil || entry.actor != "worker" || !entry.ops[OpGetContext] || entry.ops[OpClaimIssue] {
+			t.Fatal("failed reload changed last-good policy")
+		}
+		if _, err := NewTokenFileAuth(path); err == nil {
+			t.Error("accepted invalid policy at startup")
+		}
+	}
+	writeTokenFile(t, path, "secret ops=claimIssue actor=other\n")
+	clock.advance(time.Second)
+	entry, err := auth.lookup("secret")
+	if err != nil || entry == nil || entry.actor != "other" || entry.ops[OpGetContext] || !entry.ops[OpClaimIssue] {
+		t.Fatalf("policy did not rotate: %v", err)
 	}
 }
