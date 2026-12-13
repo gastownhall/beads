@@ -2,8 +2,6 @@ package tracker
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
@@ -31,20 +29,6 @@ type Store interface {
 // IssueUpdater is the optional atomic lifecycle-plus-label update capability.
 type IssueUpdater interface {
 	ApplyIssueUpdate(context.Context, string, map[string]interface{}, []string, string) error
-}
-
-// ImportedParent identifies a parent relationship owned by the tracker.
-// An empty ParentID removes the relationship. RefPrefix limits which old
-// parent edges can be removed, independently of the child's other parents.
-type ImportedParent struct {
-	ChildID   string
-	ParentID  string
-	RefPrefix string
-}
-
-// ImportedParentStore replaces a tracker-owned parent in one transaction.
-type ImportedParentStore interface {
-	ReconcileImportedParent(context.Context, ImportedParent, string) error
 }
 
 // ExternalRefHistoryStore is an optional capability used for precise
@@ -92,7 +76,6 @@ type directStore struct{ storage.Storage }
 
 var _ Store = (*directStore)(nil)
 var _ IssueUpdater = (*directStore)(nil)
-var _ ImportedParentStore = (*directStore)(nil)
 
 func (s *directStore) ApplyIssueUpdate(ctx context.Context, id string, updates map[string]interface{}, labels []string, actor string) error {
 	dolt, ok := s.Storage.(storage.IssueLifecycleStore)
@@ -117,51 +100,4 @@ func (s *directStore) ApplyIssueUpdate(ctx context.Context, id string, updates m
 
 func (s *directStore) GetDependenciesWithMetadata(ctx context.Context, id string) ([]*types.IssueWithDependencyMetadata, error) {
 	return s.Storage.GetDependenciesWithMetadata(ctx, id)
-}
-
-func (s *directStore) ReconcileImportedParent(ctx context.Context, link ImportedParent, actor string) error {
-	return s.Storage.RunInTransaction(ctx, "bd: reconcile imported parent "+link.ChildID, func(tx storage.Transaction) error {
-		deps, err := tx.GetDependencyRecords(ctx, link.ChildID)
-		if err != nil {
-			return err
-		}
-		var parents []*types.Issue
-		for _, dep := range deps {
-			if dep.Type != types.DepParentChild {
-				continue
-			}
-			parent, err := tx.GetIssue(ctx, dep.DependsOnID)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			parents = append(parents, parent)
-		}
-		return reconcileImportedParent(ctx, link, actor, parents, tx.AddDependency, tx.RemoveDependency)
-	})
-}
-
-func reconcileImportedParent(ctx context.Context, link ImportedParent, actor string, parents []*types.Issue,
-	add func(context.Context, *types.Dependency, string) error,
-	remove func(context.Context, string, string, string) error,
-) error {
-	hasParent := false
-	for _, parent := range parents {
-		if parent.ID == link.ParentID {
-			hasParent = true
-			continue
-		}
-		if link.RefPrefix == "" || parent.ExternalRef == nil || !strings.HasPrefix(strings.TrimSpace(*parent.ExternalRef), link.RefPrefix) {
-			continue
-		}
-		if err := remove(ctx, link.ChildID, parent.ID, actor); err != nil {
-			return err
-		}
-	}
-	if link.ParentID == "" || hasParent {
-		return nil
-	}
-	return add(ctx, &types.Dependency{IssueID: link.ChildID, DependsOnID: link.ParentID, Type: types.DepParentChild}, actor)
 }

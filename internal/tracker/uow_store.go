@@ -34,7 +34,6 @@ type uowStore struct{ provider uow.UnitOfWorkProvider }
 
 var _ Store = (*uowStore)(nil)
 var _ IssueUpdater = (*uowStore)(nil)
-var _ ImportedParentStore = (*uowStore)(nil)
 
 func (s *uowStore) GetConfig(ctx context.Context, key string) (string, error) {
 	return uow.RunTxRead(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
@@ -171,31 +170,5 @@ func (s *uowStore) AddDependency(ctx context.Context, dep *types.Dependency, act
 	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
 		_, err := uw.DependencyUseCase().AddDependencies(ctx, []*types.Dependency{dep}, actor, domain.BulkAddDepsOpts{})
 		return "bd: tracker dependency", err
-	})
-}
-
-func (s *uowStore) ReconcileImportedParent(ctx context.Context, link ImportedParent, actor string) error {
-	return uow.RunTx(ctx, s.provider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		deps := uw.DependencyUseCase()
-		related, err := deps.ListWithIssueMetadata(ctx, link.ChildID, domain.DepListFilter{
-			Direction: domain.DepDirectionOut,
-			Types:     []types.DependencyType{types.DepParentChild},
-		})
-		if err != nil {
-			return "", err
-		}
-		var parents []*types.Issue
-		for _, dependency := range related {
-			parents = append(parents, &dependency.Issue)
-		}
-		add := func(ctx context.Context, dep *types.Dependency, actor string) error {
-			_, err := deps.AddDependencies(ctx, []*types.Dependency{dep}, actor, domain.BulkAddDepsOpts{SuppressEvents: true})
-			return err
-		}
-		remove := func(ctx context.Context, childID, parentID, actor string) error {
-			_, err := deps.RemoveDependencyBySourceWithOptions(ctx, childID, parentID, actor, domain.RemoveDepBySourceOpts{SuppressEvent: true})
-			return err
-		}
-		return "bd: reconcile imported parent " + link.ChildID, reconcileImportedParent(ctx, link, actor, parents, add, remove)
 	})
 }

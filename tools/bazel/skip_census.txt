@@ -290,6 +290,7 @@
 //internal/storage/versioncontrolops:versioncontrolops_dolt_test TestDirToFileURLWindowsDrivePathCanonical other
 //internal/testutil:testutil_dolt_test TestDoltServerFingerprint/container other
 //internal/testutil:testutil_dolt_test TestSweepStaleDoltContainers other
+//internal/tracker/conformance:conformance_noshort_test TestRunWithEngineAndUOWFixture/imported_parent_reconciliation other
 //tests/regression:regression_test TestCreateWithDepsExplicitBlocks other
 //tests/regression:regression_test TestDeferredParentExcludesChildren other
 //tests/regression:regression_test TestDeleteAndRestoreRoundTrip other

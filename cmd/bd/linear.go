@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/steveyegge/beads/internal/endpointtrust"
 	"github.com/steveyegge/beads/internal/linear"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/tracker"
 	"github.com/steveyegge/beads/internal/types"
@@ -347,10 +350,12 @@ func runLinearSync(cmd *cobra.Command, args []string) error {
 	engine.OnMessage = func(msg string) { fmt.Println("  " + msg) }
 	engine.OnWarning = func(msg string) { fmt.Fprintf(os.Stderr, "Warning: %s\n", msg) }
 
+	pullWarnings := newLinearPullWarnings(os.Stderr)
 	engine.PullHooks = buildLinearPullHooksForStore(ctx, trackerStore, linearPullHookOptions{
 		Milestones: milestones,
 		DryRun:     dryRun,
 		Actor:      currentActor(),
+		Warn:       pullWarnings.warn,
 	})
 
 	opts := tracker.SyncOptions{
@@ -389,6 +394,7 @@ func runLinearSync(cmd *cobra.Command, args []string) error {
 	}
 
 	result, err := engine.Sync(ctx, opts)
+	pullWarnings.appendTo(result)
 	if err != nil {
 		if jsonOutput {
 			if jerr := outputJSON(result); jerr != nil {
@@ -479,6 +485,36 @@ type linearPullHookOptions struct {
 	Milestones bool
 	DryRun     bool
 	Actor      string
+	// Warn reports a pull-hook warning that does not fail the row. nil prints
+	// "Warning: <msg>" to stderr only.
+	Warn func(string)
+}
+
+// linearPullWarnings collects pull-hook warnings: each is printed to out as it
+// happens, like engine.OnWarning, and joins the sync result's warnings (the
+// human Warnings: block and --json "warnings") through appendTo.
+type linearPullWarnings struct {
+	out  io.Writer
+	msgs []string
+}
+
+func newLinearPullWarnings(out io.Writer) *linearPullWarnings {
+	return &linearPullWarnings{out: out}
+}
+
+func (w *linearPullWarnings) warn(msg string) {
+	w.msgs = append(w.msgs, msg)
+	if w.out != nil {
+		fmt.Fprintf(w.out, "Warning: %s\n", msg)
+	}
+}
+
+func (w *linearPullWarnings) appendTo(result *tracker.SyncResult) {
+	if result == nil || len(w.msgs) == 0 {
+		return
+	}
+	result.Warnings = append(result.Warnings, w.msgs...)
+	w.msgs = nil
 }
 
 // buildLinearPullHooks creates PullHooks for Linear-specific pull behavior.
@@ -538,6 +574,12 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 	}
 
 	if opts.Milestones && st != nil {
+		warn := opts.Warn
+		if warn == nil {
+			warn = func(msg string) { fmt.Fprintf(os.Stderr, "Warning: %s\n", msg) }
+		}
+		swapper, _ := tracker.NewStore(st).(tracker.ParentSwapper)
+		var warnedNoSwap bool
 		hooks.AfterConvert = func(ctx context.Context, extIssue *tracker.TrackerIssue, conv *tracker.IssueConversion, ref string, existing *types.Issue, syncOpts tracker.SyncOptions) error {
 			li, ok := extIssue.Raw.(*linear.Issue)
 			if !ok || li == nil {
@@ -546,27 +588,45 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 			if syncOpts.DryRun || opts.DryRun {
 				return nil
 			}
-			var milestoneRef string
+			// Every Linear pull query requests projectMilestone, so a nil
+			// milestone on a fetched issue means Linear reports none.
+			wantID, milestoneRef := "", ""
 			if li.ProjectMilestone != nil {
 				var err error
-				milestoneRef, err = ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
+				wantID, milestoneRef, err = ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
 				if err != nil {
 					return err
 				}
+				if strings.TrimSpace(ref) == "" {
+					return fmt.Errorf("missing external ref for Linear issue %s", extIssue.Identifier)
+				}
 			}
-			if existing != nil {
-				// A failed swap keeps the previous parent but must not cost the
-				// issue its other pulled changes, so warn instead of failing it.
-				if err := reconcileLinearImportedParent(ctx, st, existing.ID, milestoneRef, linearMilestoneExternalRefPrefix, hookActor); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: kept the previous milestone parent of %s: %v\n", extIssue.Identifier, err)
+			// An existing issue's imported milestone parents follow Linear:
+			// kept, replaced or removed in one store transaction. A failed
+			// reconciliation warns and keeps the old parents; the row's other
+			// fields are still pulled. The swap adds the new parent itself, so
+			// no pending dependency is appended for the engine to retry.
+			if existing != nil && swapper != nil {
+				current, err := linearMilestoneParentIDs(ctx, st, existing.ID)
+				if err != nil {
+					warn(linearMilestoneReconcileWarning(existing.ID, extIssue.Identifier, nil, err))
+					return nil
+				}
+				remove, add := planLinearMilestoneParents(current, wantID)
+				if len(remove) == 0 && add == "" {
+					return nil
+				}
+				if err := swapper.SwapParents(ctx, existing.ID, remove, add, hookActor); err != nil {
+					warn(linearMilestoneReconcileWarning(existing.ID, extIssue.Identifier, current, err))
 				}
 				return nil
 			}
-			if milestoneRef == "" {
-				return nil
+			if existing != nil && !warnedNoSwap {
+				warnedNoSwap = true
+				warn("this store cannot replace parents transactionally; stale Linear milestone parents are not removed on pull")
 			}
-			if strings.TrimSpace(ref) == "" {
-				return fmt.Errorf("missing external ref for Linear issue %s", extIssue.Identifier)
+			if wantID == "" {
+				return nil
 			}
 			conv.Dependencies = append(conv.Dependencies, tracker.DependencyInfo{
 				FromExternalID: ref,
@@ -583,22 +643,6 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 
 const linearMilestoneExternalRefPrefix = "linear:project-milestone:"
 
-func reconcileLinearImportedParent(ctx context.Context, st tracker.Store, childID, parentRef, refPrefix, actor string) error {
-	reconciler, ok := st.(tracker.ImportedParentStore)
-	if !ok {
-		return fmt.Errorf("tracker store cannot reconcile imported parents")
-	}
-	link := tracker.ImportedParent{ChildID: childID, RefPrefix: refPrefix}
-	if parentRef != "" {
-		parent, err := st.GetIssueByExternalRef(ctx, parentRef)
-		if err != nil {
-			return err
-		}
-		link.ParentID = parent.ID
-	}
-	return reconciler.ReconcileImportedParent(ctx, link, actor)
-}
-
 func linearMilestoneExternalRef(id string) string {
 	return linearMilestoneExternalRefPrefix + strings.TrimSpace(id)
 }
@@ -607,10 +651,68 @@ func isLinearMilestoneExternalRef(ref string) bool {
 	return strings.HasPrefix(strings.TrimSpace(ref), linearMilestoneExternalRefPrefix)
 }
 
-func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear.ProjectMilestone, actor string, generateID func(context.Context, *types.Issue) error) (string, error) {
+// linearMilestoneParentIDs returns the ids of issueID's parent-child parents
+// that are Linear milestone epics (isLinearMilestoneIssue: the same predicate
+// that keeps milestone epics out of push).
+func linearMilestoneParentIDs(ctx context.Context, st tracker.Store, issueID string) ([]string, error) {
+	deps, err := st.GetDependenciesWithMetadata(ctx, issueID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, dep := range deps {
+		if dep == nil || dep.DependencyType != types.DepParentChild || !isLinearMilestoneIssue(&dep.Issue) {
+			continue
+		}
+		out = append(out, dep.ID)
+	}
+	return out, nil
+}
+
+// linearMilestoneReconcileWarning is the pull warning for an issue whose
+// milestone parents could not be reconciled with Linear. The store error is
+// quoted verbatim: its Go type may not survive the proxied wire. The bead ID
+// is the store's: it goes into the bd command as one shell word, or as a
+// placeholder named escaped after it (remedy.CommandArg).
+func linearMilestoneReconcileWarning(beadID, identifier string, kept []string, err error) string {
+	keptText := "its current milestone parent"
+	switch len(kept) {
+	case 0:
+	case 1:
+		keptText = "milestone parent " + kept[0]
+	default:
+		keptText = "milestone parents " + strings.Join(kept, ", ")
+	}
+	issueArg, note := remedy.CommandArg(runtime.GOOS, beadID, "<issue-id>")
+	return fmt.Sprintf("%s (Linear %s) keeps %s: reconciling it with Linear's milestone failed: %v; resolve the conflict, then run: bd linear sync --pull --milestones --issues %s%s",
+		beadID, identifier, keptText, err, issueArg, note)
+}
+
+// planLinearMilestoneParents plans the reconciliation of an issue's current
+// milestone-epic parents with the epic Linear wants (want == "" when Linear
+// reports no milestone): remove = current minus want, add = want unless it is
+// already a parent. An empty plan writes nothing.
+func planLinearMilestoneParents(current []string, want string) (remove []string, add string) {
+	have := false
+	for _, id := range current {
+		if id == want {
+			have = true
+			continue
+		}
+		remove = append(remove, id)
+	}
+	if want != "" && !have {
+		add = want
+	}
+	return remove, add
+}
+
+// ensureLinearMilestoneEpic finds or creates the local epic for ms and returns
+// its issue ID and external ref.
+func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear.ProjectMilestone, actor string, generateID func(context.Context, *types.Issue) error) (string, string, error) {
 	milestoneID := strings.TrimSpace(ms.ID)
 	if milestoneID == "" {
-		return "", fmt.Errorf("Linear project milestone is missing id")
+		return "", "", fmt.Errorf("Linear project milestone is missing id")
 	}
 	title := strings.TrimSpace(ms.Name)
 	if title == "" {
@@ -621,12 +723,12 @@ func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear
 
 	metadata, err := mergedLinearMilestoneMetadata(nil, ms)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	existing, err := findLinearMilestoneEpic(ctx, st, ref, milestoneID, title)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if existing != nil {
 		updates := map[string]interface{}{}
@@ -644,17 +746,17 @@ func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear
 		}
 		mergedMetadata, err := mergedLinearMilestoneMetadata(existing.Metadata, ms)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if string(existing.Metadata) != string(mergedMetadata) {
 			updates["metadata"] = mergedMetadata
 		}
 		if len(updates) > 0 {
 			if err := st.UpdateIssue(ctx, existing.ID, updates, actor); err != nil {
-				return "", fmt.Errorf("updating Linear milestone epic %s: %w", existing.ID, err)
+				return "", "", fmt.Errorf("updating Linear milestone epic %s: %w", existing.ID, err)
 			}
 		}
-		return ref, nil
+		return existing.ID, ref, nil
 	}
 
 	externalRef := ref
@@ -669,13 +771,20 @@ func ensureLinearMilestoneEpic(ctx context.Context, st tracker.Store, ms *linear
 	}
 	if generateID != nil {
 		if err := generateID(ctx, epic); err != nil {
-			return "", fmt.Errorf("generating Linear milestone epic ID: %w", err)
+			return "", "", fmt.Errorf("generating Linear milestone epic ID: %w", err)
 		}
 	}
 	if err := st.CreateIssue(ctx, epic, actor); err != nil {
-		return "", fmt.Errorf("creating Linear milestone epic %q: %w", title, err)
+		return "", "", fmt.Errorf("creating Linear milestone epic %q: %w", title, err)
 	}
-	return ref, nil
+	if epic.ID != "" {
+		return epic.ID, ref, nil
+	}
+	created, err := st.GetIssueByExternalRef(ctx, ref)
+	if err != nil {
+		return "", "", fmt.Errorf("looking up created Linear milestone epic %q: %w", title, err)
+	}
+	return created.ID, ref, nil
 }
 
 func findLinearMilestoneEpic(ctx context.Context, st tracker.Store, ref, milestoneID, title string) (*types.Issue, error) {
