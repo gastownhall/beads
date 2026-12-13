@@ -18,6 +18,11 @@ package main
 // local actor that is NOT the subject. The holder's own writes must succeed,
 // and a non-holder's must reach the server and be refused there, naming the
 // holder.
+//
+// bd duplicate and bd supersede are the exception: their close is forced, as
+// the local route's direct close is unguarded, and neither command has a
+// --force to override a refusal. So a non-holder's bd duplicate closes the
+// holder's claim on every route (the "forces the close" cases).
 
 import (
 	"bytes"
@@ -615,6 +620,30 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// The supervisor's "already released" case: the server's compare-and-set
+	// refuses an issue nobody holds with a bare precondition_failed, and the
+	// re-read shows no holder to name, so the CLI prints the local route's
+	// sentence for an unheld issue, never the raw wire problem or `held by ""`.
+	t.Run("AC-3 unclaim --if-assignee of an unheld issue", func(t *testing.T) {
+		id := alice.create(t, bd, "never claimed, conditionally released")
+
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id, "--if-assignee", "carol")
+		if code := exitCode(err); code != 1 {
+			t.Fatalf("bd unclaim --if-assignee of an unheld issue exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if want := "Error unclaiming " + id + ": issue " + id + " is not assigned"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+		for _, raw := range []string{"precondition_failed", `held by ""`} {
+			if strings.Contains(stderr, raw) {
+				t.Errorf("stderr carries %q:\n%s", raw, stderr)
+			}
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the refused unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
+		}
+	})
+
 	// --reason is stored through the served comment operation, once, and
 	// --json prints the re-read rows as the local route does.
 	t.Run("AC-4 unclaim --reason --json", func(t *testing.T) {
@@ -717,6 +746,38 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 				if got := edgeTo(t, src, dst); got != tc.depType {
 					t.Errorf("after bd %s, %s's edge to %s is %q, want %q", tc.cmd, src, dst, got, tc.depType)
 				}
+			}
+		})
+	}
+
+	// The batch's close is FORCED, as the local route's direct close is
+	// unguarded: a source alice holds and an open issue blocks still closes
+	// with its edge when bob runs the command, as it does on a local
+	// workspace. An unforced close would be refused by both the assignee
+	// fence and the blocker policy, and neither command has a --force.
+	for _, tc := range []struct{ cmd, flag, depType string }{
+		{"duplicate", "--of", "duplicates"},
+		{"supersede", "--with", "supersedes"},
+	} {
+		t.Run("AC-6 "+tc.cmd+" forces the close", func(t *testing.T) {
+			src := claimed(t, tc.cmd+" source alice holds")
+			blocker := alice.create(t, bd, tc.cmd+" open blocker of the source")
+			alice.mustRun(t, bd, "dep", "add", src, blocker, "--json")
+			dst := alice.create(t, bd, tc.cmd+" target of a held source")
+
+			mark := bob.gateway.mark()
+			stdout, stderr, err := bob.run(t, bd, tc.cmd, src, tc.flag, dst)
+			if code := exitCode(err); code != 0 {
+				t.Fatalf("bob's bd %s of alice's blocked claim exited %d (%v), want 0\nstdout:\n%s\nstderr:\n%s", tc.cmd, code, err, stdout, stderr)
+			}
+			if writes := bob.gateway.writesSince(mark); len(writes) != 1 || writes[0] != "POST /v0/beads/issues:batchApply" {
+				t.Errorf("bd %s's writes = %q, want exactly one POST …/issues:batchApply", tc.cmd, writes)
+			}
+			if status, _ := alice.row(t, bd, src); status != "closed" {
+				t.Errorf("after bob's bd %s, alice's claim %s is %s, want closed", tc.cmd, src, status)
+			}
+			if got := edgeTo(t, src, dst); got != tc.depType {
+				t.Errorf("after bob's bd %s, %s's edge to %s is %q, want %q", tc.cmd, src, dst, got, tc.depType)
 			}
 		})
 	}

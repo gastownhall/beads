@@ -241,8 +241,8 @@ bd connect https://bd.example.com --expect-project-id my-project
 # steps rather than one transaction (ledger row L14, linked below).
 # `bd unclaim` releases through the server (`issues.release`), which decides
 # who holds the issue, and `bd duplicate` / `bd supersede` add the edge and
-# close the source in one `issues:batchApply`; a server that does not
-# advertise the token refuses before anything is sent.
+# close the source in one `issues:batchApply`; against a server that does not
+# advertise the token, the command refuses before sending any write.
 bd create "Fix auth bug" -p 1 -t bug
 bd ready --json
 bd close bd-a1b2 "Fixed"
