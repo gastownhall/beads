@@ -418,6 +418,32 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// --if-assignee is the release's compare-and-set on the holder, asked of
+	// the server: a stale holder changes nothing, the right one releases, and
+	// --reason lands as a comment through the Commenter role.
+	t.Run("unclaim --if-assignee --reason", func(t *testing.T) {
+		id := claimed(t, "held for CAS release")
+
+		stdout, stderr, err := alice.run(t, bd, "unclaim", id, "--if-assignee", bobSubject)
+		if err == nil {
+			t.Fatalf("released despite a stale holder\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Errorf("a stale --if-assignee exited %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("a refused --if-assignee release changed %s to %s/%q", id, status, assignee)
+		}
+
+		alice.mustRun(t, bd, "unclaim", id, "--if-assignee", aliceSubject, "--reason", "handing off")
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after --if-assignee %s, %s = %s/%q, want open/unassigned", aliceSubject, id, status, assignee)
+		}
+		if out := alice.mustRun(t, bd, "comments", id, "--json"); !strings.Contains(out, "handing off") {
+			t.Errorf("the release reason is not a comment on %s:\n%s", id, out)
+		}
+	})
+
 	// The release rule pinned at the server itself, under bd unclaim above,
 	// through each person's gateway: the stranger's release is refused with
 	// the ownership code, and the holder's succeeds although neither body
