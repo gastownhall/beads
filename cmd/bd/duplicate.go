@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
-	"github.com/steveyegge/beads/issueops"
+	publicops "github.com/steveyegge/beads/issueops"
 )
 
 var duplicateCmd = &cobra.Command{
@@ -73,6 +76,7 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 
 	ctx := getRootContext()
 	store := getStore()
+	actor := getActor()
 
 	// Resolve partial IDs
 	var duplicateID, canonicalID string
@@ -97,8 +101,29 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("canonical issue not found: %s", canonicalID)
 	}
 
-	if err := linkAndClose(duplicateID, canonicalID, types.DepDuplicates); err != nil {
-		return err
+	if storeIsRemoteBackend(store) {
+		if err := markClosedWithEdgeRemote(ctx, store, actor, duplicateID, canonicalID, types.DepDuplicates); err != nil {
+			if remoteMarkCloseRefused(err) {
+				return fmt.Errorf("failed to close duplicate: %w", err)
+			}
+			return fmt.Errorf("failed to add duplicate link: %w", err)
+		}
+	} else {
+		// Add a "duplicates" dependency edge (duplicate → canonical)
+		dep := &types.Dependency{
+			IssueID:     duplicateID,
+			DependsOnID: canonicalID,
+			Type:        types.DepDuplicates,
+		}
+		if err := store.AddDependency(ctx, dep, actor); err != nil {
+			return fmt.Errorf("failed to add duplicate link: %w", err)
+		}
+
+		// Close the duplicate issue through the lifecycle operation so it records
+		// the complete closure state.
+		if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
+			return fmt.Errorf("failed to close duplicate: %w", err)
+		}
 	}
 
 	commandDidWrite.Store(true)
@@ -130,6 +155,7 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	ctx := getRootContext()
 	store := getStore()
+	actor := getActor()
 
 	// Resolve partial IDs
 	var oldID, newID string
@@ -154,8 +180,29 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("replacement issue not found: %s", newID)
 	}
 
-	if err := linkAndClose(oldID, newID, types.DepSupersedes); err != nil {
-		return err
+	if storeIsRemoteBackend(store) {
+		if err := markClosedWithEdgeRemote(ctx, store, actor, oldID, newID, types.DepSupersedes); err != nil {
+			if remoteMarkCloseRefused(err) {
+				return fmt.Errorf("failed to close superseded issue: %w", err)
+			}
+			return fmt.Errorf("failed to add supersede link: %w", err)
+		}
+	} else {
+		// Add a "supersedes" dependency edge (old → new)
+		dep := &types.Dependency{
+			IssueID:     oldID,
+			DependsOnID: newID,
+			Type:        types.DepSupersedes,
+		}
+		if err := store.AddDependency(ctx, dep, actor); err != nil {
+			return fmt.Errorf("failed to add supersede link: %w", err)
+		}
+
+		// Close the superseded issue through the lifecycle operation so it records
+		// the complete closure state.
+		if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
+			return fmt.Errorf("failed to close superseded issue: %w", err)
+		}
 	}
 
 	commandDidWrite.Store(true)
@@ -172,35 +219,43 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// Commit the edge and closure together so a refused close cannot leave a
-// duplicate or supersession link on an open issue.
-func linkAndClose(source, target string, kind types.DependencyType) error {
-	ctx, err := issueOpsContext(getRootContext())
-	if err != nil {
-		return err
-	}
-	st := getStore()
-	// Older servers do not enforce the holder check during a close.
-	if storeIsRemoteBackend(st) && !closeAssigneeGuardIsServers(st) {
-		issue, err := st.GetIssue(ctx, source)
-		if err != nil {
-			return err
-		}
-		if err := closeDirectGuard(source, issue, st, false); err != nil {
-			return err
-		}
-	}
+// markClosedWithEdgeRemote is bd duplicate and bd supersede on a remote
+// backend (a `bd connect` workspace): the depType edge src→dst and src's close
+// travel as ONE served batch (issues:batchApply), so they land together or not
+// at all. The http store does not serve the raw AddDependency the local route
+// calls, and two separate requests could leave the edge behind a refused
+// close.
+//
+// The close is forced, as the local route's direct CloseIssue is unguarded: it
+// bypasses blocker and open-child policy, the pin and the assignee fence, but
+// never the template guard. A server that does not advertise issues.batchApply
+// is refused by the client's capability preflight before any request is sent.
+func markClosedWithEdgeRemote(ctx context.Context, st storage.DoltStorage, actor, src, dst string, depType types.DependencyType) error {
 	applier, err := st.BatchApplier()
 	if err != nil {
 		return err
 	}
-	from := issueops.Ref{ID: source}
-	_, err = applier.ApplyBatch(ctx, issueops.ApplyBatchRequest{
-		Actor: getActor(),
-		Items: []issueops.ApplyItem{
-			{Kind: issueops.ItemDepAdd, DepAdd: &issueops.DepAddItem{Source: from, Target: issueops.Ref{ID: target}, Type: kind}},
-			{Kind: issueops.ItemClose, Close: &issueops.CloseItem{Target: from}},
+	_, err = applier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor: actor,
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemDepAdd, DepAdd: &publicops.DepAddItem{
+				Source: publicops.Ref{ID: src},
+				Target: publicops.Ref{ID: dst},
+				Type:   depType,
+			}},
+			{Kind: publicops.ItemClose, Close: &publicops.CloseItem{
+				Target: publicops.Ref{ID: src},
+				Force:  true,
+			}},
 		},
 	})
 	return err
+}
+
+// remoteMarkCloseRefused reports whether markClosedWithEdgeRemote's error is
+// the batch's refusal of the close item, which the commands report with their
+// close prefix; every other refusal is reported as the link's.
+func remoteMarkCloseRefused(err error) bool {
+	var itemErr *publicops.ItemError
+	return errors.As(err, &itemErr) && itemErr.Kind == publicops.ItemClose
 }
