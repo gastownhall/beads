@@ -1760,7 +1760,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neither "open" nor "in_progress"`, and on an unassigned issue
   `<id> has no assignee to release`; exit codes and the refused set are
   unchanged. With auto-commit on, `bd unclaim --reason` records the release
-  and its comment as two Dolt commits. The proxied-server route is
+  and its comment as two Dolt commits. Hook scripts see the change too:
+  `bd unclaim` now runs `on_update` for the release itself (before, only a
+  `--reason` comment ran it, so `--reason` now runs it twice), and
+  `bd duplicate` and `bd supersede` run `on_close` before the new edge's
+  `on_update`, the reverse of the old order. The proxied-server route is
   unchanged. Thanks to @Quisharoo for the report and for #8797, which this
   builds on.
 
