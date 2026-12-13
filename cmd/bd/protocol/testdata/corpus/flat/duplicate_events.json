@@ -21,5 +21,13 @@
     "issue_id": "corpus-duplicate",
     "new_value": "",
     "old_value": ""
+  },
+  {
+    "actor": "protocol-test",
+    "created_at": "<TS>",
+    "event_type": "dependency_added",
+    "issue_id": "corpus-duplicate",
+    "new_value": "Added dependency: corpus-duplicate duplicates corpus-canonical",
+    "old_value": ""
   }
 ]

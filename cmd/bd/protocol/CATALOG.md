@@ -84,11 +84,11 @@ and a non-blocking edge (a plain subject hides a role result that adds
 | `note`, `note_events` | `bd note corpus-note … --json` | B3 |
 | `q_parent`, `q_parent_show`, `q_parent_events` | `bd q … --parent corpus-parent --json` | B4: `bd q` ignores `--json` and prints the bare new id (the blob is that stdout as a JSON string); `q_parent_show` is the child it made. The parent is a pinned id outside the workspace prefix, which `bd q --parent` accepts and `bd create --parent` refuses. |
 | `todo_add`, `todo_add_events` | `bd todo add … --json` | B5: the minted id reads `<MINTED:todo_add>`; no envelope even under `BD_JSON_ENVELOPE=1` |
-| `duplicate`, `duplicate_events`, `supersede`, `supersede_events` | `bd duplicate … --of …`, `bd supersede … --with …` | B6 |
+| `duplicate`, `duplicate_events`, `supersede`, `supersede_events` | `bd duplicate … --of …`, `bd supersede … --with …` | B6: both link and close as one `BatchApplier` plan (a `dep_add`, then a forced close; GH#8796), so each `_events` blob holds a `dependency_added` event and the plan is the command's one Dolt commit |
 | `dep_relate`, `dep_relate_events`, `dep_unrelate`, `dep_unrelate_events` | `bd dep relate/unrelate … --json` | B7: no envelope; no Dolt commit of their own (ledger `0`) |
 | `defer`, `defer_events`, `undefer`, `undefer_events` | `bd defer … --reason … --until 2099-01-01 --json`, `bd undefer … --json` | B8 |
 | `close_claim_next`, `close_claim_next_events` | `bd close corpus-closer --claim-next --json` | B10: claims `corpus-root`, the only P0 |
-| `unclaim`, `unclaim_events` | `bd unclaim corpus-root --json` | B9 |
+| `unclaim`, `unclaim_events` | `bd unclaim corpus-root --json` | B9: the release goes through the `Releaser` role and `--reason` through `Commenter`, on every backend (GH#8796) |
 | `ready_explain` | `bd ready --explain --json` | D4 (one blocked and one resolved blocker) |
 | `info` | `bd info --json` | D5 (direct route) |
 | `show_refs`, `show_children` | `bd show … --refs/--children --json` | D6 |
