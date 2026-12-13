@@ -812,10 +812,23 @@ func linearMilestoneTestRef(n int) string {
 	return fmt.Sprintf("https://linear.app/mock/issue/MOCK-%d", n)
 }
 
-// setIssue writes MOCK-n into the mock stamped now (and strictly later than
-// any earlier call), past the previous pull's last_sync, so the next pull
-// applies it instead of skipping it as an overlap-window echo.
+// setIssue writes MOCK-n into the mock stamped now, after the previous pull's
+// last_sync (which the engine records at the next whole second) and strictly
+// later than any earlier call, so the next pull applies the row instead of
+// skipping it as an overlap-window echo.
 func (h *linearMilestoneHarness) setIssue(n int, ms *linear.ProjectMilestone, title string) {
+	h.t.Helper()
+	if raw, err := h.store.GetLocalMetadata(h.ctx, "linear.last_sync"); err != nil {
+		h.t.Fatalf("read linear.last_sync: %v", err)
+	} else if raw != "" {
+		lastSync, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			h.t.Fatalf("parse linear.last_sync %q: %v", raw, err)
+		}
+		if wait := time.Until(lastSync); wait >= 0 {
+			time.Sleep(wait + 10*time.Millisecond)
+		}
+	}
 	if now := time.Now().UTC(); now.After(h.clock) {
 		h.clock = now
 	} else {
@@ -887,6 +900,7 @@ func (h *linearMilestoneHarness) edges(id string) []string {
 
 func (h *linearMilestoneHarness) expectEdges(step, id string, want ...string) {
 	h.t.Helper()
+	want = append([]string{}, want...)
 	sort.Strings(want)
 	if got := h.edges(id); !reflect.DeepEqual(got, want) {
 		h.t.Fatalf("%s: edges of %s = %v, want %v", step, id, got, want)
@@ -918,4 +932,72 @@ func TestLinearPullMilestonesMoveReplacesParent(t *testing.T) {
 		t.Fatalf("move pull result = %+v", result)
 	}
 	h.expectEdges("after move", child, pc(e2))
+}
+
+// TestLinearPullMilestonesClearRemovesParent: AC-2. A --milestones pull of an
+// issue Linear took out of its milestone removes the milestone parent and
+// keeps the epic.
+func TestLinearPullMilestonesClearRemovesParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.milestonePull()
+	e1, child := h.epicID(testMilestoneM1), h.beadID(1)
+	h.expectEdges("first pull", child, pc(e1))
+
+	h.setIssue(1, nil, "one")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("clear pull result = %+v", result)
+	}
+	h.expectEdges("after clear", child)
+	if got := h.epicID(testMilestoneM1); got != e1 {
+		t.Fatalf("milestone epic %s replaced by %s", e1, got)
+	}
+}
+
+// TestLinearPullMilestonesReconcilesMovedAndRemovedParent: after an issue moves
+// to a different Linear milestone (or loses its milestone), a --milestones pull
+// must leave exactly the current milestone epic as its parent (bd-rfjghy).
+//
+// Adopted from the triage repro. Its mock timestamps are stamped by the
+// harness (now, strictly increasing): a row stamped hours before the previous
+// pull's last_sync is skipped as an overlap-window echo, so the repro's
+// original past timestamps never reached the hook at all.
+func TestLinearPullMilestonesReconcilesMovedAndRemovedParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	ref := linearMilestoneTestRef(1)
+	milestoneParents := func() []string {
+		t.Helper()
+		deps, err := h.store.GetDependenciesWithMetadata(h.ctx, h.issue(ref).ID)
+		if err != nil {
+			t.Fatalf("deps: %v", err)
+		}
+		var out []string
+		for _, d := range deps {
+			if d.DependencyType == types.DepParentChild && d.ExternalRef != nil && isLinearMilestoneExternalRef(*d.ExternalRef) {
+				out = append(out, *d.ExternalRef)
+			}
+		}
+		return out
+	}
+
+	h.setIssue(1, testMilestoneM1, "v1")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 1 || got[0] != linearMilestoneExternalRef("milestone-1") {
+		t.Fatalf("after first pull milestone parents = %v, want [milestone-1]", got)
+	}
+
+	h.setIssue(1, testMilestoneM2, "v2")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 1 || got[0] != linearMilestoneExternalRef("milestone-2") {
+		t.Errorf("after move milestone parents = %v, want only [milestone-2]", got)
+	}
+
+	h.setIssue(1, nil, "v3")
+	h.milestonePull()
+	if got := milestoneParents(); len(got) != 0 {
+		t.Errorf("after unassignment milestone parents = %v, want none", got)
+	}
+	if got := h.issue(ref).Title; got != "v3" {
+		t.Errorf("title = %q, want v3: the pull did not apply the row", got)
+	}
 }

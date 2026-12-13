@@ -541,18 +541,24 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 		swapper, _ := tracker.NewStore(st).(tracker.ParentSwapper)
 		hooks.AfterConvert = func(ctx context.Context, extIssue *tracker.TrackerIssue, conv *tracker.IssueConversion, ref string, existing *types.Issue, syncOpts tracker.SyncOptions) error {
 			li, ok := extIssue.Raw.(*linear.Issue)
-			if !ok || li == nil || li.ProjectMilestone == nil {
+			if !ok || li == nil {
 				return nil
 			}
 			if syncOpts.DryRun || opts.DryRun {
 				return nil
 			}
-			wantID, milestoneRef, err := ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(ref) == "" {
-				return fmt.Errorf("missing external ref for Linear issue %s", extIssue.Identifier)
+			// Every Linear pull query requests projectMilestone, so a nil
+			// milestone on a fetched issue means Linear reports none.
+			wantID, milestoneRef := "", ""
+			if li.ProjectMilestone != nil {
+				var err error
+				wantID, milestoneRef, err = ensureLinearMilestoneEpic(ctx, st, li.ProjectMilestone, hookActor, generateID)
+				if err != nil {
+					return err
+				}
+				if strings.TrimSpace(ref) == "" {
+					return fmt.Errorf("missing external ref for Linear issue %s", extIssue.Identifier)
+				}
 			}
 			// An existing issue's imported milestone parents follow Linear:
 			// kept, replaced or removed in one store transaction.
@@ -566,6 +572,9 @@ func buildLinearPullHooksForStore(ctx context.Context, st tracker.Store, opts li
 					return nil
 				}
 				return swapper.SwapParents(ctx, existing.ID, remove, add, hookActor)
+			}
+			if wantID == "" {
+				return nil
 			}
 			conv.Dependencies = append(conv.Dependencies, tracker.DependencyInfo{
 				FromExternalID: ref,
