@@ -131,6 +131,29 @@ func TestEmbeddedDuplicate(t *testing.T) {
 		bdDuplicateFail(t, bd, dir, issue.ID, "--of", issue.ID)
 	})
 
+	// ===== Error: a dotted child as a duplicate of its own parent =====
+
+	// The link and the close are one batch (GH#8796), so the batch's
+	// dotted-child rule refuses the edge and nothing is written: the child
+	// stays open with no edge.
+	t.Run("error_dotted_child_of_parent", func(t *testing.T) {
+		parent := bdCreate(t, bd, dir, "Dotted parent", "--type", "epic")
+		child := bdCreate(t, bd, dir, "Dotted child", "--type", "task", "--parent", parent.ID)
+		if !strings.HasPrefix(child.ID, parent.ID+".") {
+			t.Fatalf("child %s is not a dotted child of %s", child.ID, parent.ID)
+		}
+		out := bdDuplicateFail(t, bd, dir, child.ID, "--of", parent.ID)
+		if !strings.Contains(out, "failed to add duplicate link") || !strings.Contains(out, "is already a child of "+parent.ID) {
+			t.Errorf("expected the dotted-child refusal, got: %s", out)
+		}
+		if got := bdShow(t, bd, dir, child.ID); got.Status != "open" {
+			t.Errorf("refused duplicate left %s %s, want open", child.ID, got.Status)
+		}
+		if deps := bdDep(t, bd, dir, "list", child.ID); strings.Contains(deps, "duplicates") {
+			t.Errorf("refused duplicate left an edge on %s: %s", child.ID, deps)
+		}
+	})
+
 	// ===== Error: nonexistent canonical =====
 
 	t.Run("error_nonexistent_canonical", func(t *testing.T) {
