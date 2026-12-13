@@ -147,11 +147,11 @@ var legitimatelyUnsupported = map[string]string{
 	//
 	// THE TWO UNCLAIMS ARE NO LONGER PART OF THAT SENTENCE. The two raw
 	// unclaim methods stay unwired, and `bd unclaim` reaches the Releaser
-	// role instead (GH#8796). The wire publishes releaseIssue (#5507) and the RELEASER ROLE dials it
-	// (releaser.go), including the compare-and-set on the holder that is exactly
-	// UnclaimIssueIfAssignee's question — so these are ordinary raw front doors
-	// now, kept unwired for CreateIssue's rule rather than for the absence of an
-	// operation. What has not moved is the LEASE row the release deletes: the
+	// role instead (GH#8796). The wire publishes releaseIssue (#5507) and the
+	// RELEASER ROLE dials it (releaser.go), including the compare-and-set on
+	// the holder that is exactly UnclaimIssueIfAssignee's question — so these
+	// are ordinary raw front doors now, kept unwired for CreateIssue's rule
+	// rather than for the absence of an operation. What has not moved is the LEASE row the release deletes: the
 	// role owns that as part of its post-state, and neither of these front doors
 	// can say anything about it, which is why the raw reaper keeps the original
 	// reason. The HEARTBEAT has left this list: issues.heartbeat publishes the
