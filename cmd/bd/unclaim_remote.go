@@ -58,7 +58,11 @@ func unclaimIssueRemote(ctx context.Context, issueStore storage.DoltStorage, ful
 	}
 
 	if reason != "" {
-		if _, err := issueStore.AddIssueComment(ctx, fullID, currentActor(), reason); err != nil {
+		// The comment rides through the served comment operation, as the
+		// comment commands do (see addCommentDirect): the gateway stamps the
+		// author with the caller's verified subject. A failed comment is a
+		// warning; the release stands, as on the local route.
+		if _, err := addCommentDirect(ctx, issueStore, fullID, currentActor(), reason); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to add reason comment: %v\n", err)
 		}
 	}

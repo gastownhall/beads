@@ -504,4 +504,48 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 			t.Errorf("after the matching --if-assignee %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
+
+	// The reason rides as a comment through the served comment operation,
+	// authored by the stamped subject, and --json prints the re-read row the
+	// embedded route prints.
+	t.Run("unclaim --reason --json", func(t *testing.T) {
+		id := claimed(t, "released with a reason")
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "unclaim", id, "--reason", "handing back", "--json")
+		if err != nil {
+			t.Fatalf("the reasoned unclaim failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		writes := alice.gateway.writesSince(mark)
+		if len(writes) != 2 || !strings.Contains(writes[0], ":release") || !strings.Contains(writes[1], "/comments") {
+			t.Errorf("the reasoned unclaim sent writes %v, want the release then one comment", writes)
+		}
+
+		var rows []struct {
+			Status   string `json:"status"`
+			Assignee string `json:"assignee"`
+			Comments []struct {
+				Author string `json:"author"`
+				Text   string `json:"text"`
+			} `json:"comments"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse the unclaim's --json output: %v\n%s", err, stdout)
+		}
+		if rows[0].Status != "open" || rows[0].Assignee != "" {
+			t.Errorf("the --json row = %s/%q, want open/unassigned", rows[0].Status, rows[0].Assignee)
+		}
+
+		out := alice.mustRun(t, bd, "show", id, "--json", "--include-comments")
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse show %s: %v\n%s", id, err, out)
+		}
+		if len(rows[0].Comments) != 1 {
+			t.Fatalf("the unclaim left %d comments, want exactly one:\n%s", len(rows[0].Comments), out)
+		}
+		if got := rows[0].Comments[0]; got.Author != aliceSubject || got.Text != "handing back" {
+			t.Errorf("the reason comment = %q by %q, want %q by %q (the gateway stamps the author)",
+				got.Text, got.Author, "handing back", aliceSubject)
+		}
+	})
 }
