@@ -90,6 +90,23 @@ Examples:
 			fullID := result.ResolvedID
 			issueStore := result.Store
 
+			// A remote-backend store (a `bd connect` workspace) releases
+			// through the served Releaser role: the raw seam below is refused
+			// by the http backend, and the server both judges the holder and
+			// commits the write, so neither the routed-commit path nor its
+			// recovery applies. See unclaim_remote.go.
+			if storeIsRemoteBackend(issueStore) {
+				released, ok := unclaimIssueRemote(ctx, issueStore, fullID, reason, force, conditional, ifAssignee)
+				if ok && jsonOutput && released != nil {
+					unclaimedIssues = append(unclaimedIssues, released)
+				}
+				if !ok {
+					hasError = true
+				}
+				result.Close()
+				continue
+			}
+
 			var unclaimErr error
 			if conditional {
 				unclaimErr = issueStore.UnclaimIssueIfAssignee(ctx, fullID, currentActor(), ifAssignee)

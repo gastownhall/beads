@@ -204,6 +204,14 @@ func (g *holderGuardGateway) mark() int {
 	return len(g.writes)
 }
 
+// writesSince returns the writes forwarded since mark, for asserting a
+// command's exact write footprint rather than only the presence of one.
+func (g *holderGuardGateway) writesSince(mark int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.writes[mark:]...)
+}
+
 // holderGuardClient is one person's http workspace: a `bd connect` to their
 // own gateway, with a local actor that is not the gateway's subject.
 type holderGuardClient struct {
@@ -372,35 +380,29 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
-	// No CLI command releases over http today (`bd unclaim` reaches
-	// UnclaimIssue, which the http backend does not serve), so the release
-	// rule is pinned at the server, through each person's gateway: the
-	// stranger's release is refused with the ownership code, and the holder's
-	// succeeds although neither body named the holder.
-	t.Run("release", func(t *testing.T) {
+	// `bd unclaim` releases through the served Releaser role: the holder's
+	// own release is the server's to authorize (it compares the stamped
+	// actor), and it must be the only write the command sends.
+	t.Run("unclaim", func(t *testing.T) {
 		id := claimed(t, "held for release")
-		release := func(c *holderGuardClient) (int, string) {
-			t.Helper()
-			resp, err := http.Post(c.gateway.url+"/v0/beads/issues/"+id+":release", "application/json",
-				strings.NewReader(`{"actor":"`+c.name+`-local"}`))
-			if err != nil {
-				t.Fatalf("[%s] POST release: %v", c.name, err)
-			}
-			defer resp.Body.Close()
-			body, _ := io.ReadAll(resp.Body)
-			return resp.StatusCode, string(body)
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "unclaim", id)
+		if err != nil {
+			t.Fatalf("the holder's unclaim failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 		}
-		if status, body := release(bob); status != http.StatusConflict || !strings.Contains(body, `"already_claimed"`) {
-			t.Errorf("a non-holder's release = %d %s, want 409 already_claimed", status, body)
+		if strings.Contains(stderr, "not supported by the http backend") {
+			t.Errorf("the unclaim was refused by the http backend:\n%s", stderr)
 		}
-		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
-			t.Errorf("after the refused release %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		writes := alice.gateway.writesSince(mark)
+		if len(writes) != 1 || !strings.Contains(writes[0], ":release") {
+			t.Errorf("the unclaim sent %d writes %v, want exactly one :release", len(writes), writes)
 		}
-		if status, body := release(alice); status != http.StatusOK {
-			t.Errorf("the holder's release = %d %s, want 200", status, body)
+		if !strings.Contains(stdout, "✓ Unclaimed "+id) {
+			t.Errorf("the unclaim does not print the release line:\n%s", stdout)
 		}
 		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
-			t.Errorf("after the holder's release %s = %s/%q, want open/unassigned", id, status, assignee)
+			t.Errorf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
 }
