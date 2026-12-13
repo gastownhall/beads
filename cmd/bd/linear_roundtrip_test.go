@@ -3,17 +3,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/linear"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/tracker"
 	"github.com/steveyegge/beads/internal/types"
 )
@@ -755,4 +759,163 @@ func buildLinearPullHooksForTest(ctx context.Context, store interface {
 	}
 
 	return hooks
+}
+
+// linearMilestoneHarness drives --milestones pulls against a mock Linear team
+// and a real local store, for the milestone-parent reconciliation tests
+// (bd-rfjghy).
+type linearMilestoneHarness struct {
+	t     *testing.T
+	ctx   context.Context
+	store *dolt.DoltStore
+	mock  *mockLinearServer
+	lt    *linear.Tracker
+	clock time.Time
+}
+
+var (
+	testMilestoneM1 = &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	testMilestoneM2 = &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+)
+
+func newLinearMilestoneHarness(t *testing.T) *linearMilestoneHarness {
+	t.Helper()
+	ctx := context.Background()
+	teamID := "test-team-uuid"
+	t.Setenv("LINEAR_API_KEY", "test-api-key")
+	setupEndpointTrustWorkspaceForTest(t)
+	targetStore, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	mock := newMockLinearServer(teamID, "MOCK")
+	server := httptest.NewServer(mock)
+	t.Cleanup(server.Close)
+	t.Setenv("LINEAR_API_ENDPOINT", server.URL)
+	for k, v := range map[string]string{
+		"linear.team_id":      teamID,
+		"linear.api_endpoint": server.URL,
+		"issue_prefix":        "bd",
+	} {
+		if err := targetStore.SetConfig(ctx, k, v); err != nil {
+			t.Fatalf("SetConfig(%s): %v", k, err)
+		}
+	}
+	lt := &linear.Tracker{}
+	lt.SetTeamIDs([]string{teamID})
+	if err := lt.Init(ctx, targetStore); err != nil {
+		t.Fatalf("Tracker.Init: %v", err)
+	}
+	return &linearMilestoneHarness{t: t, ctx: ctx, store: targetStore, mock: mock, lt: lt}
+}
+
+func linearMilestoneTestRef(n int) string {
+	return fmt.Sprintf("https://linear.app/mock/issue/MOCK-%d", n)
+}
+
+// setIssue writes MOCK-n into the mock stamped now (and strictly later than
+// any earlier call), past the previous pull's last_sync, so the next pull
+// applies it instead of skipping it as an overlap-window echo.
+func (h *linearMilestoneHarness) setIssue(n int, ms *linear.ProjectMilestone, title string) {
+	if now := time.Now().UTC(); now.After(h.clock) {
+		h.clock = now
+	} else {
+		h.clock = h.clock.Add(time.Millisecond)
+	}
+	h.mock.mu.Lock()
+	defer h.mock.mu.Unlock()
+	h.mock.issues[fmt.Sprintf("uuid-%d", n)] = &linear.Issue{
+		ID: fmt.Sprintf("uuid-%d", n), Identifier: fmt.Sprintf("MOCK-%d", n), Title: title, URL: linearMilestoneTestRef(n), Priority: 2,
+		State:            &linear.State{ID: "state-started", Name: "In Progress", Type: "started"},
+		ProjectMilestone: ms,
+		CreatedAt:        h.clock.Add(-time.Hour).Format(time.RFC3339Nano),
+		UpdatedAt:        h.clock.Format(time.RFC3339Nano),
+	}
+}
+
+// pull runs one engine pull with the Linear pull hooks and returns the result
+// and the warnings text runLinearSync would print on stderr.
+func (h *linearMilestoneHarness) pull(syncOpts tracker.SyncOptions, hookOpts linearPullHookOptions) (*tracker.SyncResult, string) {
+	h.t.Helper()
+	var stderr bytes.Buffer
+	hookOpts.Actor = "test-actor"
+	eng := tracker.NewEngine(h.lt, h.store, "test-actor")
+	eng.OnWarning = func(msg string) { fmt.Fprintf(&stderr, "Warning: %s\n", msg) }
+	eng.PullHooks = buildLinearPullHooksForStore(h.ctx, h.store, hookOpts)
+	syncOpts.Pull = true
+	result, err := eng.Sync(h.ctx, syncOpts)
+	if err != nil {
+		h.t.Fatalf("pull: %v", err)
+	}
+	return result, stderr.String()
+}
+
+func (h *linearMilestoneHarness) milestonePull() *tracker.SyncResult {
+	h.t.Helper()
+	result, _ := h.pull(tracker.SyncOptions{}, linearPullHookOptions{Milestones: true})
+	return result
+}
+
+func (h *linearMilestoneHarness) issue(ref string) *types.Issue {
+	h.t.Helper()
+	issue, err := h.store.GetIssueByExternalRef(h.ctx, ref)
+	if err != nil {
+		h.t.Fatalf("GetIssueByExternalRef(%s): %v", ref, err)
+	}
+	return issue
+}
+
+func (h *linearMilestoneHarness) beadID(n int) string { return h.issue(linearMilestoneTestRef(n)).ID }
+
+func (h *linearMilestoneHarness) epicID(ms *linear.ProjectMilestone) string {
+	return h.issue(linearMilestoneExternalRef(ms.ID)).ID
+}
+
+// edges returns the sorted "target:type" outgoing edges of id.
+func (h *linearMilestoneHarness) edges(id string) []string {
+	h.t.Helper()
+	deps, err := h.store.GetDependenciesWithMetadata(h.ctx, id)
+	if err != nil {
+		h.t.Fatalf("GetDependenciesWithMetadata(%s): %v", id, err)
+	}
+	out := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		out = append(out, dep.ID+":"+string(dep.DependencyType))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (h *linearMilestoneHarness) expectEdges(step, id string, want ...string) {
+	h.t.Helper()
+	sort.Strings(want)
+	if got := h.edges(id); !reflect.DeepEqual(got, want) {
+		h.t.Fatalf("%s: edges of %s = %v, want %v", step, id, got, want)
+	}
+}
+
+func (h *linearMilestoneHarness) addEdge(from, to string, typ types.DependencyType) {
+	h.t.Helper()
+	if err := h.store.AddDependency(h.ctx, &types.Dependency{IssueID: from, DependsOnID: to, Type: typ}, "test-actor"); err != nil {
+		h.t.Fatalf("AddDependency(%s -> %s %s): %v", from, to, typ, err)
+	}
+}
+
+func pc(id string) string { return id + ":" + string(types.DepParentChild) }
+
+// TestLinearPullMilestonesMoveReplacesParent: AC-1. A --milestones pull of an
+// issue Linear moved from M1 to M2 leaves M2's epic as its only milestone
+// parent.
+func TestLinearPullMilestonesMoveReplacesParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	h.expectEdges("first pull", child, pc(e1))
+
+	h.setIssue(1, testMilestoneM2, "one")
+	if result := h.milestonePull(); !result.Success {
+		t.Fatalf("move pull result = %+v", result)
+	}
+	h.expectEdges("after move", child, pc(e2))
 }

@@ -2145,3 +2145,28 @@ func (s *linearSyncStore) PreviousExternalRef(context.Context, string, time.Time
 	}
 	return *s.issue.ExternalRef, true, nil
 }
+
+func TestPlanLinearMilestoneParents(t *testing.T) {
+	tests := []struct {
+		name       string
+		current    []string
+		want       string
+		wantRemove []string
+		wantAdd    string
+	}{
+		{name: "keep", current: []string{"e1"}, want: "e1"},
+		{name: "replace", current: []string{"e1"}, want: "e2", wantRemove: []string{"e1"}, wantAdd: "e2"},
+		{name: "remove", current: []string{"e1"}, want: "", wantRemove: []string{"e1"}},
+		{name: "already present among several", current: []string{"e1", "e2"}, want: "e2", wantRemove: []string{"e1"}},
+		{name: "first milestone", current: nil, want: "e1", wantAdd: "e1"},
+		{name: "nothing", current: nil, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remove, add := planLinearMilestoneParents(tt.current, tt.want)
+			if !reflect.DeepEqual(remove, tt.wantRemove) || add != tt.wantAdd {
+				t.Fatalf("planLinearMilestoneParents(%v, %q) = (%v, %q), want (%v, %q)", tt.current, tt.want, remove, add, tt.wantRemove, tt.wantAdd)
+			}
+		})
+	}
+}
