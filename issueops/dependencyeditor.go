@@ -255,15 +255,16 @@ func IsDottedChildDependency(issueID, dependsOnID string, depType DependencyType
 // rule. Every DependencyEditor implementation applies it to each requested edge
 // and every BatchApplier applies it to each dep_add item once its refs resolve,
 // so `bd dep add`, an HTTP dependencies:add, and a batch apply (including
-// `bd create --graph`'s own edges) refuse the same edge the same way. Two CLI
+// `bd create --graph`'s own edges, and `bd duplicate`/`bd supersede`, which
+// link and close as one batch) refuse the same edge the same way. Two CLI
 // paths that write an edge through a store verb instead of a role call it
 // themselves: `bd link` and `bd batch`'s `dep add`.
 //
 // Other edge writers do not apply it yet, so they can still store an edge the
 // roles refuse. The known ones are `bd relate`; the edges a create writes with
 // its issue (`bd create --deps`/`--waits-for`, and Lifecycle.Create's ParentID,
-// Dependencies and WaitsFor); `bd duplicate`, `bd supersede` and
-// `bd duplicates --auto-merge`'s link and reparenting; and the tracker engine's
+// Dependencies and WaitsFor); `bd duplicates --auto-merge`'s link and
+// reparenting; and the tracker engine's
 // createDependencies. The molecule, template and swarm writers have not been
 // audited against it. bd-25s1wh tracks the gap.
 func CheckDottedChildDependency(issueID, dependsOnID string, depType DependencyType) error {

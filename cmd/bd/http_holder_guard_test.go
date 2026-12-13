@@ -444,6 +444,35 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
+	// bd duplicate and bd supersede link and close as ONE batch
+	// (issues:batchApply). The close is forced, as the raw close it replaced
+	// was, so a claim on the source does not refuse it: bob may mark alice's
+	// claimed issue as a duplicate, exactly as on a local workspace.
+	for _, tc := range []struct{ command, flag, edge string }{
+		{"duplicate", "--of", "duplicates"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			id := claimed(t, "old issue for "+tc.command)
+			target := alice.create(t, bd, "canonical issue for "+tc.command)
+
+			mark := bob.gateway.mark()
+			bob.mustRun(t, bd, tc.command, id, tc.flag, target)
+			if !bob.gateway.sawWrite(mark, ":batchApply") {
+				t.Errorf("bd %s did not reach the server as one batch", tc.command)
+			}
+			if status, _ := alice.row(t, bd, id); status != "closed" {
+				t.Errorf("%s is %s after bd %s, want closed", id, status, tc.command)
+			}
+			if status, _ := alice.row(t, bd, target); status != "open" {
+				t.Errorf("target %s is %s after bd %s, want open", target, status, tc.command)
+			}
+			out := alice.mustRun(t, bd, "show", id, "--json")
+			if !strings.Contains(out, target) || !strings.Contains(out, tc.edge) {
+				t.Errorf("missing %s edge from %s to %s:\n%s", tc.edge, id, target, out)
+			}
+		})
+	}
+
 	// The release rule pinned at the server itself, under bd unclaim above,
 	// through each person's gateway: the stranger's release is refused with
 	// the ownership code, and the holder's succeeds although neither body

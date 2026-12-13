@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var duplicateCmd = &cobra.Command{
@@ -97,20 +101,12 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("canonical issue not found: %s", canonicalID)
 	}
 
-	// Add a "duplicates" dependency edge (duplicate → canonical)
-	dep := &types.Dependency{
-		IssueID:     duplicateID,
-		DependsOnID: canonicalID,
-		Type:        types.DepDuplicates,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add duplicate link: %w", err)
-	}
-
-	// Close the duplicate issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close duplicate: %w", err)
+	// Add a "duplicates" edge (duplicate → canonical) and close the duplicate,
+	// as one batch.
+	if err := closeWithEdge(ctx, store, actor, duplicateID, canonicalID, types.DepDuplicates,
+		fmt.Sprintf("bd: duplicate %s of %s", duplicateID, canonicalID),
+		"failed to add duplicate link", "failed to close duplicate"); err != nil {
+		return err
 	}
 
 	commandDidWrite.Store(true)
@@ -195,4 +191,47 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s Marked %s as superseded by %s (closed)\n", ui.RenderPass("✓"), oldID, newID)
 	return nil
+}
+
+// closeWithEdge records the edge source → target of depType and closes source,
+// as ONE BatchApplier plan on every backend (GH#8796). The plan is atomic, so a
+// refused close leaves no edge behind, and it reaches a bd connect workspace,
+// whose store refuses the raw AddDependency verb.
+//
+// The close is forced because the raw close it replaced was unguarded:
+// blockers, open children, the pin and the assignee fence do not refuse a
+// duplicate or a superseded issue, exactly as before. Force never bypasses the
+// template guard, so a template refuses as `bd close` refuses it.
+//
+// An error names the half that refused with today's prefixes: closePrefix for
+// the close item, linkPrefix for the edge or the plan itself.
+func closeWithEdge(ctx context.Context, st storage.DoltStorage, actor, sourceID, targetID string, depType types.DependencyType, provenance, linkPrefix, closePrefix string) error {
+	opsCtx, err := issueOpsContext(ctx)
+	if err != nil {
+		return err
+	}
+	applier, err := st.BatchApplier()
+	if err != nil {
+		return fmt.Errorf("%s: %w", linkPrefix, err)
+	}
+	source := issueops.Ref{ID: sourceID}
+	_, err = applier.ApplyBatch(opsCtx, issueops.ApplyBatchRequest{
+		Actor:      actor,
+		Provenance: provenance,
+		Items: []issueops.ApplyItem{
+			{Kind: issueops.ItemDepAdd, DepAdd: &issueops.DepAddItem{Source: source, Target: issueops.Ref{ID: targetID}, Type: depType}},
+			{Kind: issueops.ItemClose, Close: &issueops.CloseItem{Target: source, Force: true}},
+		},
+	})
+	if err == nil {
+		return nil
+	}
+	var itemErr *issueops.ItemError
+	if errors.As(err, &itemErr) && itemErr.Err != nil {
+		if itemErr.Kind == issueops.ItemClose {
+			return fmt.Errorf("%s: %w", closePrefix, itemErr.Err)
+		}
+		return fmt.Errorf("%s: %w", linkPrefix, itemErr.Err)
+	}
+	return fmt.Errorf("%s: %w", linkPrefix, err)
 }
