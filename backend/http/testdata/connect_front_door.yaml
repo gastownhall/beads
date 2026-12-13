@@ -2170,11 +2170,11 @@ commands:
   - command: bd unclaim
     cases:
       - id: unclaim
-        class: refuses
+        class: works
         native_fix: [B9]
+        note: 'B9 releases through the Releaser role (releaseIssue); the seed claims e2e-tunclaim for the harness actor'
         args: [unclaim, e2e-tunclaim, '--json']
-        exit: 1
-        words: 'operation "UnclaimIssue" not supported by the http backend'
+        verify: [[show, e2e-tunclaim, '--json']]
   - command: bd undefer
     cases:
       - id: undefer
