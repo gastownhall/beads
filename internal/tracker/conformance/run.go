@@ -218,6 +218,83 @@ func Run(t *testing.T, build func(*testing.T, *Fixture) Setup) {
 		}
 	})
 
+	// The optional ParentSwapper capability: the one-transaction reconcile of
+	// a child's imported parent-child edges that the Linear milestone pull
+	// drives. Stores without the capability (the map-backed harness store)
+	// skip; the in-tree direct and proxied adapters must pass.
+	t.Run("imported_parent_reconciliation", func(t *testing.T) {
+		s, _ := newSetup(t)
+		swapper, ok := s.Store.(tracker.ParentSwapper)
+		if !ok {
+			t.Skip("store does not implement ParentSwapper")
+		}
+		mk := func(id string, issueType types.IssueType) *types.Issue {
+			issue := &types.Issue{ID: id, Title: id, Status: types.StatusOpen, Priority: 2, IssueType: issueType}
+			if err := s.Store.CreateIssue(ctx, issue, "conformance"); err != nil {
+				t.Fatalf("CreateIssue(%s): %v", id, err)
+			}
+			return issue
+		}
+		child := mk("conf-child", types.TypeTask)
+		e1 := mk("conf-parent-1", types.TypeEpic)
+		e2 := mk("conf-parent-2", types.TypeEpic)
+
+		edges := func() map[string]types.DependencyType {
+			deps, err := s.Store.GetDependenciesWithMetadata(ctx, child.ID)
+			if err != nil {
+				t.Fatalf("GetDependenciesWithMetadata(%s): %v", child.ID, err)
+			}
+			out := map[string]types.DependencyType{}
+			for _, dep := range deps {
+				out[dep.ID] = dep.DependencyType
+			}
+			return out
+		}
+		seed := func(target string, depType types.DependencyType) {
+			t.Helper()
+			if err := s.Store.AddDependency(ctx, &types.Dependency{IssueID: child.ID, DependsOnID: target, Type: depType}, "conformance"); err != nil {
+				t.Fatalf("seed %s edge to %s: %v", depType, target, err)
+			}
+		}
+
+		seed(e1.ID, types.DepParentChild)
+
+		// Clean replace: the old imported parent goes, the new one arrives.
+		if err := swapper.SwapParents(ctx, child.ID, []string{e1.ID}, e2.ID, "conformance"); err != nil {
+			t.Fatalf("clean swap: %v", err)
+		}
+		if got := edges(); len(got) != 1 || got[e2.ID] != types.DepParentChild {
+			t.Fatalf("edges after clean swap = %v, want only %s parent-child", got, e2.ID)
+		}
+
+		// Keep: swapping to the parent already in place writes nothing.
+		if err := swapper.SwapParents(ctx, child.ID, nil, e2.ID, "conformance"); err != nil {
+			t.Fatalf("keep swap: %v", err)
+		}
+		if got := edges(); len(got) != 1 || got[e2.ID] != types.DepParentChild {
+			t.Fatalf("edges after keep swap = %v, want only %s parent-child", got, e2.ID)
+		}
+
+		// Removal-only: no replacement parent.
+		if err := swapper.SwapParents(ctx, child.ID, []string{e2.ID}, "", "conformance"); err != nil {
+			t.Fatalf("removal-only swap: %v", err)
+		}
+		if got := edges(); len(got) != 0 {
+			t.Fatalf("edges after removal-only swap = %v, want none", got)
+		}
+
+		// Conflicting add: the child blocks e2, so the pair cannot also carry
+		// a parent-child edge; the whole swap fails and nothing changes.
+		seed(e1.ID, types.DepParentChild)
+		seed(e2.ID, types.DepBlocks)
+		if err := swapper.SwapParents(ctx, child.ID, []string{e1.ID}, e2.ID, "conformance"); err == nil {
+			t.Fatal("conflicting swap succeeded; want the one-edge-type-per-pair refusal")
+		}
+		if got := edges(); len(got) != 2 || got[e1.ID] != types.DepParentChild || got[e2.ID] != types.DepBlocks {
+			t.Fatalf("edges after failed swap = %v, want e1 parent-child and e2 blocks unchanged", got)
+		}
+	})
+
 	// The API-only front door is handed a store opener it is free to ignore.
 	// This is a harness-contract check, not evidence that a real command skips
 	// persistence: today's adopters supply synthetic callbacks that never call

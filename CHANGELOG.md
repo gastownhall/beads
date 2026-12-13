@@ -1741,6 +1741,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd linear sync --pull --milestones` now replaces stale milestone epic
+  parents instead of only appending the new one.** An issue moved between
+  Linear milestones used to keep both epic parents, and an issue whose
+  milestone was removed kept the stale one, so the local epic hierarchy
+  never reflected the change. The pull now reconciles each issue's imported
+  milestone parent to what Linear reports — kept when unchanged, replaced
+  on a move, removed on unassign — in one transaction on both direct and
+  proxied stores. Links that are not to a milestone epic are never touched
+  (a hand-added link to another milestone epic is replaced, by
+  `linear:project-milestone:` identity). A swap that cannot complete — for
+  example the issue already `blocks` the target milestone epic — changes
+  nothing, warns naming the issue and the repair command
+  (`bd linear sync --pull --milestones --issues <bead-id>`), and still pulls
+  the issue's other fields.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
