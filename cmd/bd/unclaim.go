@@ -8,6 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var unclaimCmd = &cobra.Command{
@@ -91,7 +92,18 @@ Examples:
 			issueStore := result.Store
 
 			var unclaimErr error
-			if conditional {
+			if storeIsRemoteBackend(issueStore) {
+				// The server checks the authenticated holder inside the release.
+				releaser, err := issueStore.Releaser()
+				unclaimErr = err
+				if err == nil {
+					req := issueops.ReleaseRequest{IssueID: fullID, Actor: currentActor(), Force: force}
+					if conditional {
+						req.ExpectedAssignee = &ifAssignee
+					}
+					_, unclaimErr = releaser.Release(ctx, req)
+				}
+			} else if conditional {
 				unclaimErr = issueStore.UnclaimIssueIfAssignee(ctx, fullID, currentActor(), ifAssignee)
 			} else {
 				unclaimErr = issueStore.UnclaimIssue(ctx, fullID, currentActor(), force)
@@ -113,7 +125,7 @@ Examples:
 			}
 
 			if reason != "" {
-				if _, err := issueStore.AddIssueComment(ctx, fullID, currentActor(), reason); err != nil {
+				if _, err := addCommentDirect(ctx, issueStore, fullID, currentActor(), reason); err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to add reason comment: %v\n", err)
 				}
 			}
