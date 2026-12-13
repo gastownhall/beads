@@ -418,3 +418,44 @@ func TestLinearPullMilestoneSwapConflictWarnsAndKeeps(t *testing.T) {
 		t.Fatalf("blocks edge to %s was removed by the failed swap", e2.ID)
 	}
 }
+
+// TestLinearPullMilestoneSelectivePullRepairs (AC-6): the repair path the
+// failed-swap warning names works. After a failed swap keeps the stale
+// parents, removing the conflicting edge and re-pulling just the one issue
+// (bd linear sync --pull --milestones --issues <bead-id>) reconciles its
+// parents: a selective pull goes through the same milestone hook, and its
+// rows are not bulk-fetch rows, so the overlap guard cannot skip them.
+func TestLinearPullMilestoneSelectivePullRepairs(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	first := time.Now().UTC().Add(-time.Hour)
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, first)
+	f.setIssue("uuid-3", "MOCK-3", "m2 issue", m2, first)
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	e2 := f.issueByRef(linearMilestoneExternalRef("milestone-2"))
+	f.addDependency(child.ID, e2.ID, types.DepBlocks)
+
+	f.setIssue("uuid-1", "MOCK-1", "v2", m2, time.Now().UTC().Add(10*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+	// Precondition: the swap failed and kept the stale parent.
+	assertStringSlicesEqual(t, "milestone parents after failed swap", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	// Remove the conflicting edge and repair with a selective pull.
+	f.removeDependency(child.ID, e2.ID)
+	warningsBefore := len(f.warnings)
+	result := f.pull(tracker.SyncOptions{Pull: true, IssueIDs: []string{child.ID}})
+	if !result.Success {
+		t.Fatalf("selective pull result: %+v", result)
+	}
+	assertStringSlicesEqual(t, "milestone parents after repair", f.milestoneParentIDs(child.ID), []string{e2.ID})
+	assertStringSlicesEqual(t, "all parents after repair", f.parentIDs(child.ID), []string{e2.ID})
+	if len(f.warnings) != warningsBefore {
+		t.Fatalf("repair pull warnings = %v, want none", f.warnings[warningsBefore:])
+	}
+}
