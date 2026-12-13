@@ -240,3 +240,41 @@ func TestLinearPullMilestoneMoveReplacesOldEpic(t *testing.T) {
 		t.Fatalf("title after move = %+v (%v), want %q", issue, err, "v2")
 	}
 }
+
+// TestLinearPullMilestoneUnassignRemovesEpic (AC-2): a --milestones pull that
+// finds an issue with no Linear milestone removes its imported milestone
+// parent, keeps unrelated parents, and leaves the milestone epic row itself
+// in place (only the edge goes).
+func TestLinearPullMilestoneUnassignRemovesEpic(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, time.Now().UTC().Add(-time.Hour))
+	f.pull(tracker.SyncOptions{Pull: true})
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	plain := f.createPlainEpic("bd-plain-epic", "Plain epic")
+	f.addDependency(child.ID, plain.ID, types.DepParentChild)
+
+	// Unassign MOCK-1. The bumped UpdatedAt is past the previous pull's
+	// linear.last_sync so the pull processes the row.
+	f.setIssue("uuid-1", "MOCK-1", "v2", nil, time.Now().UTC().Add(10*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	assertStringSlicesEqual(t, "milestone parents after unassign", f.milestoneParentIDs(child.ID), nil)
+	assertStringSlicesEqual(t, "all parents after unassign", f.parentIDs(child.ID), []string{plain.ID})
+	if issue, err := f.store.GetIssue(f.ctx, child.ID); err != nil || issue.Title != "v2" {
+		t.Fatalf("title after unassign = %+v (%v), want %q", issue, err, "v2")
+	}
+	// The epic row survives; only the stale edge was removed.
+	epic, err := f.store.GetIssue(f.ctx, e1.ID)
+	if err != nil {
+		t.Fatalf("milestone epic %s was deleted: %v", e1.ID, err)
+	}
+	if epic.IssueType != types.TypeEpic {
+		t.Fatalf("milestone epic type = %q, want %q", epic.IssueType, types.TypeEpic)
+	}
+}

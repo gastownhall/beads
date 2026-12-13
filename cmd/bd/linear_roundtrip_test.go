@@ -756,3 +756,46 @@ func buildLinearPullHooksForTest(ctx context.Context, store interface {
 
 	return hooks
 }
+
+// TestLinearPullMilestonesReconcilesMovedAndRemovedParent is the user-visible
+// repro from the #8792 claim (refs #3184/#3528): after a --milestones pull,
+// an issue moved to another Linear milestone keeps BOTH epic parents and an
+// unassigned issue keeps the stale one, so the tracker never reflects the
+// milestone change. The reconcile replaces the moved issue's imported parent
+// and removes the unassigned issue's.
+//
+// The changed rows' UpdatedAt values are bumped past the previous pull's
+// linear.last_sync (the design's own test plan): an incremental pull only
+// processes rows the overlap window has not already covered, and the
+// milestone hook runs after those skip guards. A repro whose bumps predate
+// the last sync fails as Skipped rows — no milestone hook runs at all —
+// which is the engine's documented overlap behavior, not this bug.
+func TestLinearPullMilestonesReconcilesMovedAndRemovedParent(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	moved := "https://linear.app/mock/issue/MOCK-1"
+	cleared := "https://linear.app/mock/issue/MOCK-2"
+
+	first := time.Now().UTC().Add(-time.Hour)
+	f.setIssue("uuid-1", "MOCK-1", "moved issue", m1, first)
+	f.setIssue("uuid-2", "MOCK-2", "cleared issue", m1, first)
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	movedIssue := f.issueByRef(moved)
+	clearedIssue := f.issueByRef(cleared)
+	assertStringSlicesEqual(t, "moved issue parents after first pull", f.milestoneParentIDs(movedIssue.ID), []string{e1.ID})
+	assertStringSlicesEqual(t, "cleared issue parents after first pull", f.milestoneParentIDs(clearedIssue.ID), []string{e1.ID})
+
+	// Move MOCK-1 to M2 and unassign MOCK-2, bumping both rows past the
+	// stored linear.last_sync.
+	second := time.Now().UTC().Add(10 * time.Second)
+	f.setIssue("uuid-1", "MOCK-1", "moved issue", m2, second)
+	f.setIssue("uuid-2", "MOCK-2", "cleared issue", nil, second)
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	e2 := f.issueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "moved issue parents after second pull", f.milestoneParentIDs(movedIssue.ID), []string{e2.ID})
+	assertStringSlicesEqual(t, "cleared issue parents after second pull", f.milestoneParentIDs(clearedIssue.ID), nil)
+}
