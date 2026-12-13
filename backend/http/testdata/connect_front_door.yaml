@@ -2079,11 +2079,11 @@ commands:
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
+        note: 'B6 links and closes as one batch (dep_add, then a forced close), so the edge and the close land together or not at all'
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
