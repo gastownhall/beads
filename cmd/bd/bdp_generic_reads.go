@@ -611,12 +611,8 @@ func (ws *bdpWorkspace) followChanges(ctx context.Context, cursor string, enc *j
 		}
 		var prob *wire.ProblemError
 		if errors.As(err, &prob) {
-			code := bdpExitClientError
-			if prob.Status == 404 || prob.Status == 405 || prob.Status == 501 {
-				code = bdpExitNotSupported
-			}
 			fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused to stream %s: %v\n", ws.serverURL, bdpChangesChannel, err) //nolint:gosec // G705: a terminal, not a browser context
-			return &exitError{Code: code}
+			return &exitError{Code: bdpProblemErrorExit(prob)}
 		}
 		return bdpLocalError("%v", err)
 	}

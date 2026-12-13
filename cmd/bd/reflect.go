@@ -32,8 +32,9 @@ status.
   --member-type  only members of this kind: operation, type or channel
   --authority    only members of the package this authority URL names
 
-Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-no reflect or does not take calls; 1 bd could not make the call.
+Exit status: as bd call's: 0 success or canceled; 4 failure; for a fault or
+a refusal, 3 capability-not-supported, 4 any other 4xx, 5 anything else (a
+501 with no code included); 1 bd could not make the call.
 
 Examples:
   bd reflect

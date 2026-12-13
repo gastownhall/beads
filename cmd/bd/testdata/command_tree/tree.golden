@@ -292,7 +292,8 @@ bd asbuilt
     | output and the same exit status.
     |
     | The tree is read from the service every time; nothing is cached. A service
-    | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+    | that takes no calls or has no reflection has no tree, and bd asbuilt exits as
+    | bd call would on that answer (3 for capability-not-supported).
     | bd stdlib reflect prints the reflection itself.
     |
     | Examples:
@@ -600,9 +601,10 @@ bd bdp
     | workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
     | the BD_BDP_OUTPUT_MODE environment variable.
     |
-    | Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
-    | refused the request (a 4xx); 5 anything else, including a request bd refused
-    | before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+    | Exit status: 0 ok; 3 the service answered capability-not-supported, at
+    | whatever status; 4 the service refused the request with any other 4xx; 5
+    | anything else, including a 501 with no code and a request bd refused before
+    | sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
     | request bd could not make.
   persistent-flag --output-mode type=string default="" usage="text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
   persistent-flag --scope type=string default="" usage="the BDP scope, by URL (default: the BDP service this workspace is connected to)"
@@ -642,8 +644,11 @@ bd bdp call
     | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
     | setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no such operation or does not take calls; 1 bd could not make the call.
+    | Exit status, by the Outcome: 0 success or canceled; 4 failure; a fault
+    | exits as its problem does. By the problem, for a fault or a refusal: 3
+    | capability-not-supported; 4 any other 4xx (not found, conflict, bad
+    | arguments); 5 anything else, a 501 with no code included. 1 bd could not
+    | make the call.
     |
     | Examples:
     |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
@@ -819,9 +824,10 @@ bd bdp pull
     | JSON, as sent; --json is raw) or json (each event pretty). The
     | bdp.output-mode setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
-    | channel or does not offer pull; 4 the service refused the request; 1 bd could
-    | not open the stream.
+    | Exit status: 0 the stream ended or was interrupted; 3 the service answered
+    | capability-not-supported; 4 any other 4xx (no such channel, a bad cursor); 5
+    | any other refusal, a 501 with no code included; 1 bd could not open the
+    | stream.
     |
     | Examples:
     |   bd pull
@@ -1076,8 +1082,11 @@ bd call
     | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
     | setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no such operation or does not take calls; 1 bd could not make the call.
+    | Exit status, by the Outcome: 0 success or canceled; 4 failure; a fault
+    | exits as its problem does. By the problem, for a fault or a refusal: 3
+    | capability-not-supported; 4 any other 4xx (not found, conflict, bad
+    | arguments); 5 anything else, a 501 with no code included. 1 bd could not
+    | make the call.
     |
     | Examples:
     |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
@@ -6605,9 +6614,10 @@ bd pull
     | JSON, as sent; --json is raw) or json (each event pretty). The
     | bdp.output-mode setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
-    | channel or does not offer pull; 4 the service refused the request; 1 bd could
-    | not open the stream.
+    | Exit status: 0 the stream ended or was interrupted; 3 the service answered
+    | capability-not-supported; 4 any other 4xx (no such channel, a bad cursor); 5
+    | any other refusal, a 501 with no code included; 1 bd could not open the
+    | stream.
     |
     | Examples:
     |   bd pull
@@ -6988,8 +6998,9 @@ bd reflect
     |   --member-type  only members of this kind: operation, type or channel
     |   --authority    only members of the package this authority URL names
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no reflect or does not take calls; 1 bd could not make the call.
+    | Exit status: as bd call's: 0 success or canceled; 4 failure; for a fault or
+    | a refusal, 3 capability-not-supported, 4 any other 4xx, 5 anything else (a
+    | 501 with no code included); 1 bd could not make the call.
     |
     | Examples:
     |   bd reflect

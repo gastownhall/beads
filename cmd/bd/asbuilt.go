@@ -93,7 +93,8 @@ Running an operation is bd call <operation> with those arguments: the same
 output and the same exit status.
 
 The tree is read from the service every time; nothing is cached. A service
-that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+that takes no calls or has no reflection has no tree, and bd asbuilt exits as
+bd call would on that answer (3 for capability-not-supported).
 bd stdlib reflect prints the reflection itself.
 
 Examples:
@@ -210,9 +211,10 @@ type reflectedParam struct {
 }
 
 // reflectOperations asks the service for b's operations. A service that has
-// no reflect, or takes no calls, is reported here (exit 3), as is a reflect
-// that answers anything but a list (exit 4 or 1). who names the command, for
-// that report.
+// no reflect, or takes no calls, is reported here, as is a reflect that
+// answers anything but a list; each exits as bd call would (bdp-cli.md §10),
+// or 1 for a value that is not a list. who names the command, for that
+// report.
 func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, error) {
 	res, err := c.call(reflectOp, []wire.CallArgument{
 		{Name: "memberType", Value: "operation"},
@@ -224,11 +226,15 @@ func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, er
 	if res.Outcome == nil && res.NotOffered {
 		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so %s has no operations to show (%d%s)\n",
 			c.serverURL, reflectOp, who, res.Status, problemSummary(res.Problem))
-		return nil, &exitError{Code: callExitNotOffered}
+		return nil, &exitError{Code: bdpProblemExit(res.Status, res.Problem)}
 	}
 	if res.Kind != "success" {
-		// Say what reflect answered, exactly as bd call would.
-		return nil, reportCallResult(reflectOp, c.serverURL, res, c.mode)
+		// Say what reflect answered, exactly as bd call would. A canceled
+		// reflect exits 0 as bd call's does, but there is no tree to run.
+		if err := reportCallResult(reflectOp, c.serverURL, res, c.mode); err != nil {
+			return nil, err
+		}
+		return nil, &exitError{Code: 0}
 	}
 	var o struct {
 		Value []reflectedMember `json:"value"`
