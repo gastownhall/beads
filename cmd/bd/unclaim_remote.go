@@ -23,7 +23,8 @@ import (
 //
 // expected is the --if-assignee value, or nil for an unconditional release.
 // A server that does not advertise issues.release is refused by the client's
-// capability preflight before any request is sent.
+// capability preflight before the release is sent: the handshake and the id
+// resolution have read from it, but nothing is written.
 func unclaimRemote(ctx context.Context, st storage.DoltStorage, id string, force bool, expected *string) error {
 	releaser, err := st.Releaser()
 	if err != nil {
@@ -51,46 +52,56 @@ func unclaimRemote(ctx context.Context, st storage.DoltStorage, id string, force
 // When that read fails, or does not explain the refusal, the server's refusal
 // is returned as it came: a refusal never prints `held by ""`.
 //
+// A conditional release (--if-assignee) of an issue the read shows nobody
+// holds, the "already released" case, prints the local route's sentence for
+// an unheld issue, `issue <id> is not assigned`: the read explains the
+// refusal, and an empty holder is not one to name.
+//
 // Capability-absent, not-found and transport errors are returned unchanged.
 func remoteUnclaimRefusal(ctx context.Context, st storage.DoltStorage, id string, expected *string, err error) error {
 	notOwner := errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrAlreadyClaimed)
-	mismatch := errors.Is(err, storage.ErrAssigneeMismatch)
+	mismatch := errors.Is(err, storage.ErrAssigneeMismatch) && expected != nil
 	notReleasable := errors.Is(err, publicops.ErrNotReleasable) || errors.Is(err, publicops.ErrNotClaimed)
 	if !notOwner && !mismatch && !notReleasable {
 		return err
 	}
+	holder, row := releaseRefusalHolder(ctx, st, id, err, notReleasable)
 
-	holder := ""
+	switch {
+	case mismatch && holder != "":
+		return issueops.AssigneeMismatchRefusal(id, holder, *expected)
+	case notOwner && holder != "":
+		return issueops.NotOwnerRefusal(id, holder)
+	case notOwner || row == nil:
+		// A foreign holder the read no longer shows, or no read at all.
+		return err
+	case notReleasable && row.Status == types.StatusClosed:
+		return fmt.Errorf("cannot unclaim closed issue %s", id)
+	case row.Assignee == "":
+		return fmt.Errorf("issue %s is not assigned", id)
+	}
+	return err
+}
+
+// releaseRefusalHolder is remoteUnclaimRefusal's ONE read. holder is the one
+// a *ClaimConflictError carries, else the assignee of the row read after the
+// refusal. The read is skipped when the error already named a holder and
+// wantRow is unset (a not_releasable refusal is explained by the row's
+// status, so it always reads). row is nil when no read was made or it failed.
+func releaseRefusalHolder(ctx context.Context, st storage.DoltStorage, id string, err error, wantRow bool) (holder string, row *types.Issue) {
 	var conflict *publicops.ClaimConflictError
 	if errors.As(err, &conflict) {
 		holder = conflict.Assignee
 	}
-	var row *types.Issue
-	if holder == "" || notReleasable {
-		if got, gerr := st.GetIssue(ctx, id); gerr == nil && got != nil {
-			row = got
-			if holder == "" {
-				holder = got.Assignee
-			}
-		}
+	if holder != "" && !wantRow {
+		return holder, nil
 	}
-
-	switch {
-	case mismatch && expected != nil:
-		if holder != "" {
-			return issueops.AssigneeMismatchRefusal(id, holder, *expected)
-		}
-	case notOwner:
-		if holder != "" {
-			return issueops.NotOwnerRefusal(id, holder)
-		}
-	case notReleasable && row != nil:
-		if row.Status == types.StatusClosed {
-			return fmt.Errorf("cannot unclaim closed issue %s", id)
-		}
-		if row.Assignee == "" {
-			return fmt.Errorf("issue %s is not assigned", id)
-		}
+	got, gerr := st.GetIssue(ctx, id)
+	if gerr != nil || got == nil {
+		return holder, nil
 	}
-	return err
+	if holder == "" {
+		holder = got.Assignee
+	}
+	return holder, got
 }

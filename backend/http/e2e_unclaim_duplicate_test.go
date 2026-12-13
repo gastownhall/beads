@@ -12,7 +12,8 @@ import (
 // unclaim releases through issues.release and duplicate/supersede apply one
 // issues:batchApply, neither of which is a baseline operation. Against a
 // server whose handshake does not advertise the token the command is refused
-// before any request is sent, naming the token, and nothing is written. The
+// before any write is sent, naming the token: only the handshake and the id
+// resolution reach the server, as reads, and nothing is written. The
 // MC production server's capability list carries both, so all three work
 // against it.
 func TestE2E_UnclaimDuplicateSupersedeCapabilityFloor(t *testing.T) {

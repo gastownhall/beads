@@ -229,7 +229,9 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 // The close is forced, as the local route's direct CloseIssue is unguarded: it
 // bypasses blocker and open-child policy, the pin and the assignee fence, but
 // never the template guard. A server that does not advertise issues.batchApply
-// is refused by the client's capability preflight before any request is sent.
+// is refused by the client's capability preflight before the batch is sent:
+// the handshake and the id resolution have read from it, but nothing is
+// written.
 func markClosedWithEdgeRemote(ctx context.Context, st storage.DoltStorage, actor, src, dst string, depType types.DependencyType) error {
 	applier, err := st.BatchApplier()
 	if err != nil {
