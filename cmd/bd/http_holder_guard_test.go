@@ -426,6 +426,7 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	// as the raw close did on every local backend.
 	for _, tc := range []struct{ command, flag, edge string }{
 		{"duplicate", "--of", "duplicates"},
+		{"supersede", "--with", "supersedes"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			id := claimed(t, "old issue")

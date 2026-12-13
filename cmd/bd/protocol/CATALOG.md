@@ -84,7 +84,7 @@ and a non-blocking edge (a plain subject hides a role result that adds
 | `note`, `note_events` | `bd note corpus-note … --json` | B3 |
 | `q_parent`, `q_parent_show`, `q_parent_events` | `bd q … --parent corpus-parent --json` | B4: `bd q` ignores `--json` and prints the bare new id (the blob is that stdout as a JSON string); `q_parent_show` is the child it made. The parent is a pinned id outside the workspace prefix, which `bd q --parent` accepts and `bd create --parent` refuses. |
 | `todo_add`, `todo_add_events` | `bd todo add … --json` | B5: the minted id reads `<MINTED:todo_add>`; no envelope even under `BD_JSON_ENVELOPE=1` |
-| `duplicate`, `duplicate_events`, `supersede`, `supersede_events` | `bd duplicate … --of …`, `bd supersede … --with …` | B6: routed — `bd duplicate` now reaches the BatchApplier role on every backend as one `[dep_add, close(Force)]` plan (GH#8796), so its blob is the role's output and its events blob gains a `dependency_added` event |
+| `duplicate`, `duplicate_events`, `supersede`, `supersede_events` | `bd duplicate … --of …`, `bd supersede … --with …` | B6: routed — both commands now reach the BatchApplier role on every backend as one `[dep_add, close(Force)]` plan (GH#8796), so their blobs are the role's output and each events blob gains a `dependency_added` event |
 | `dep_relate`, `dep_relate_events`, `dep_unrelate`, `dep_unrelate_events` | `bd dep relate/unrelate … --json` | B7: no envelope; no Dolt commit of their own (ledger `0`) |
 | `defer`, `defer_events`, `undefer`, `undefer_events` | `bd defer … --reason … --until 2099-01-01 --json`, `bd undefer … --json` | B8 |
 | `close_claim_next`, `close_claim_next_events` | `bd close corpus-closer --claim-next --json` | B10: claims `corpus-root`, the only P0 |

@@ -209,20 +209,11 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("replacement issue not found: %s", newID)
 	}
 
-	// Add a "supersedes" dependency edge (old → new)
-	dep := &types.Dependency{
-		IssueID:     oldID,
-		DependsOnID: newID,
-		Type:        types.DepSupersedes,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add supersede link: %w", err)
-	}
-
-	// Close the superseded issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close superseded issue: %w", err)
+	// Edge plus close as one atomic plan (see closeWithEdge).
+	if err := closeWithEdge(ctx, store, actor, oldID, newID, types.DepSupersedes,
+		fmt.Sprintf("bd: supersede %s with %s", oldID, newID),
+		"failed to add supersede link", "failed to close superseded issue"); err != nil {
+		return err
 	}
 
 	commandDidWrite.Store(true)

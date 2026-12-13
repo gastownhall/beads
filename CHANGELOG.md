@@ -1741,6 +1741,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on `bd connect`
+  workspaces (GH#8796).** All three called raw storage methods the http
+  backend refuses by design, so a connected workspace could not release a
+  claim or mark a duplicate or supersession. `bd unclaim` (with
+  `--reason`, `--force` and `--if-assignee`) now routes through the
+  Releaser and Commenter roles on every backend, and `bd duplicate` /
+  `bd supersede` apply as one `BatchApplier` plan — the edge plus a forced
+  close — so a refusal rolls the whole plan back instead of leaving a link
+  on an open issue. The routing changes local behavior in the same ways on
+  every backend: a template source now refuses with the read-only sentence
+  and writes nothing (as `bd close` does); a dotted child marked as a
+  duplicate of, or superseded by, its own ancestor refuses with
+  `DottedChildDependencyError`; duplicate and supersede record a
+  `dependency_added` event and their Dolt commit message is the plan's
+  provenance; three `bd unclaim` refusal texts name the status or the
+  missing assignee (a closed row and an unassigned row now read the same
+  as the served release); and on embedded with auto-commit on,
+  `bd unclaim X --reason r` makes two version commits (release, then
+  comment) instead of one. Exit codes and row states do not change.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

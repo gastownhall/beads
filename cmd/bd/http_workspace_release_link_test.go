@@ -38,6 +38,7 @@ func TestHTTPWorkspaceUnclaimDuplicateSupersede(t *testing.T) {
 		args func(b, c string) []string
 	}{
 		{"duplicate", func(b, c string) []string { return []string{"duplicate", b, "--of", c} }},
+		{"supersede", func(b, c string) []string { return []string{"supersede", b, "--with", c} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := alice.create(t, bd, tc.name+" B")

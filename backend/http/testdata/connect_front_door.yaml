@@ -2079,11 +2079,11 @@ commands:
   - command: bd supersede
     cases:
       - id: supersede
-        class: refuses
+        class: works
         native_fix: [B6]
+        note: 'B6: the CLI routes every backend through one BatchApplier plan (dep_add plus a forced close), so the supersession reaches :batchApply over http (GH#8796)'
         args: [supersede, e2e-tsup, '--with', e2e-tsupw, '--json']
-        exit: 1
-        words: 'operation "AddDependency" not supported by the http backend'
+        verify: [[show, e2e-tsup, '--json'], [show, e2e-tsupw, '--json']]
   - command: bd swarm create
     cases:
       - id: swarm-create
