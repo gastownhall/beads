@@ -372,11 +372,35 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
-	// No CLI command releases over http today (`bd unclaim` reaches
-	// UnclaimIssue, which the http backend does not serve), so the release
-	// rule is pinned at the server, through each person's gateway: the
-	// stranger's release is refused with the ownership code, and the holder's
-	// succeeds although neither body named the holder.
+	// `bd unclaim` reaches the served release (GH#8796), so the holder rule is
+	// the server's here too: the stranger's release reaches the server and is
+	// refused there with the ownership code, the holder's succeeds, and each
+	// gateway sees the :release write.
+	t.Run("unclaim", func(t *testing.T) {
+		id := claimed(t, "held for CLI release")
+
+		mark := bob.gateway.mark()
+		if _, stderr, err := bob.run(t, bd, "unclaim", id); err == nil || !bob.gateway.sawWrite(mark, "/issues/"+id+":release") {
+			t.Fatalf("want the server's refusal of a non-holder's unclaim, got %v: %s", err, stderr)
+		}
+		if status, holder := alice.row(t, bd, id); status != "in_progress" || holder != aliceSubject {
+			t.Fatalf("refused unclaim changed %s to %s/%q", id, status, holder)
+		}
+
+		mark = alice.gateway.mark()
+		alice.mustRun(t, bd, "unclaim", id)
+		if !alice.gateway.sawWrite(mark, "/issues/"+id+":release") {
+			t.Errorf("the holder's unclaim never reached the server")
+		}
+		if status, holder := alice.row(t, bd, id); status != "open" || holder != "" {
+			t.Fatalf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, holder)
+		}
+	})
+
+	// The raw release endpoint keeps its own pin beside the CLI route above:
+	// it now pins the server rule under the CLI rather than standing in for
+	// it. The stranger's release is refused with the ownership code, and the
+	// holder's succeeds although neither body named the holder.
 	t.Run("release", func(t *testing.T) {
 		id := claimed(t, "held for release")
 		release := func(c *holderGuardClient) (int, string) {
