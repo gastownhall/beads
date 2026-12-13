@@ -779,6 +779,13 @@ func bdpValidateBody(typ string, body map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	// Check the complete representation before bd can auto-stamp a close
+	// (issue-closed-requires-closed-at). Only the literal closed status counts.
+	if status, err := bdpDecodeString(body["status"]); err == nil && status == string(types.StatusClosed) {
+		if stamp, err := bdpDecodeString(body["closedAt"]); err != nil || stamp == "" {
+			return bdpFail("validation-failed", "body.status closed requires closedAt. Use closeIssue to close an issue")
+		}
+	}
 	if err := bdpCatalog().ValidateType(bdpBodyTypeName(typ), raw); err != nil {
 		return bdpFail("validation-failed", "body: not a valid %s: %v", typ, err)
 	}

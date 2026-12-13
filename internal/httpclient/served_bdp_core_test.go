@@ -119,6 +119,15 @@ func TestServedBDPCorePrimitivesOverAStore(t *testing.T) {
 		t.Errorf("after put the store holds %+v", got)
 	}
 
+	// A raw status change must not trigger the store's automatic close.
+	status, _, raw = send(http.MethodPatch, "/bdc-a2", `[{"op":"replace","path":"/body/status","value":"closed"}]`, "application/json-patch+json")
+	if status != http.StatusBadRequest || !strings.Contains(string(raw), "validation-failed") || !strings.Contains(string(raw), "closeIssue") {
+		t.Fatalf("patch closed without closedAt = %d %s", status, raw)
+	}
+	if got, err := env.getIssue(ctx, "bdc-a2"); err != nil || got.Status != types.StatusOpen || got.ClosedAt != nil {
+		t.Fatalf("after refused patch: %+v, %v", got, err)
+	}
+
 	// patch, under a guard that holds and then one that does not
 	guard := url.QueryEscape(`[{"kind":"compare","field":["body","priority"],"op":"eq","value":2}]`)
 	status, _, raw = send(http.MethodPatch, "/bdc-a2?precondition="+guard,

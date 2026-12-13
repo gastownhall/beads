@@ -308,10 +308,11 @@ func bdpExpect(t *testing.T, what string, status int, raw []byte, wantStatus int
 }
 
 func bdpSampleIssues() []*types.Issue {
+	closed := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	return []*types.Issue{
 		{ID: "bd-1", Title: "one", IssueType: types.TypeTask, Priority: 1, Assignee: "ann"},
 		{ID: "bd-2", Title: "two", IssueType: types.TypeBug, Priority: 2},
-		{ID: "bd-3", Title: "three", IssueType: types.TypeTask, Priority: 1, Status: types.StatusClosed},
+		{ID: "bd-3", Title: "three", IssueType: types.TypeTask, Priority: 1, Status: types.StatusClosed, ClosedAt: &closed},
 		{ID: "bd-4", Title: "four", IssueType: types.TypeGate, Priority: 3, AwaitID: "gh:1", Ephemeral: true},
 		{ID: "bd-5", Title: "five", IssueType: types.TypeTask, Priority: 0, Pinned: true},
 	}
@@ -538,6 +539,24 @@ func TestBDPCreate(t *testing.T) {
 	bdpExpect(t, "create with a service-only provenance member", status, raw, http.StatusBadRequest, "invalid-parameter")
 }
 
+func TestBDPClosedRequiresClosedAt(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	ts := bdpCoreServer(t, m)
+	const body = `{"type":"issue/task","body":{"title":"x","status":"closed","priority":1}}`
+	status, _, raw := ts.bdpSend(t, http.MethodPost, "/-/create", body, nil)
+	bdpExpect(t, "create closed", status, raw, http.StatusBadRequest, "validation-failed")
+	for _, path := range []string{"/bd-1", "/bd-3", "/bd-99"} {
+		status, _, raw = ts.bdpSend(t, http.MethodPut, path, body, nil)
+		bdpExpect(t, "put closed "+path, status, raw, http.StatusBadRequest, "validation-failed")
+	}
+	jp := map[string]string{"Content-Type": "application/json-patch+json"}
+	status, _, raw = ts.bdpSend(t, http.MethodPatch, "/bd-3", `[{"op":"remove","path":"/body/closedAt"}]`, jp)
+	bdpExpect(t, "remove closedAt", status, raw, http.StatusBadRequest, "validation-failed")
+	if len(m.creates)+len(m.updates) != 0 {
+		t.Fatal("invalid writes reached the store")
+	}
+}
+
 // TestBDPPut: put replaces an issue's settable state through one guarded
 // update, ignores the read-only members a show round-trip carries, writes
 // nothing when nothing changes, creates at an absent id, and honors
@@ -580,7 +599,7 @@ func TestBDPPut(t *testing.T) {
 	guard := url.QueryEscape(`[{"kind":"compare","field":["body","status"],"op":"eq","value":"closed"}]`)
 	status, _, raw = ts.bdpSend(t, http.MethodPut, "/bd-2?precondition="+guard, `{"type":"issue/bug","body":{"title":"x","status":"open","priority":2}}`, nil)
 	bdpExpect(t, "put under a failing precondition", status, raw, http.StatusPreconditionFailed, "precondition-failed")
-	status, _, raw = ts.bdpSend(t, http.MethodPut, "/bd-3?precondition="+guard, `{"type":"issue/task","body":{"title":"x","status":"closed","priority":1}}`, nil)
+	status, _, raw = ts.bdpSend(t, http.MethodPut, "/bd-3?precondition="+guard, `{"type":"issue/task","body":{"title":"x","status":"closed","closedAt":"2026-02-01T00:00:00Z","priority":1}}`, nil)
 	if status != http.StatusOK || m.get("bd-3").Title != "x" {
 		t.Errorf("put under a holding precondition = %d %s", status, raw)
 	}
@@ -597,7 +616,7 @@ func TestBDPPut(t *testing.T) {
 	m.mu.Lock()
 	m.updateErr = issueops.ErrCloseOpenChildren
 	m.mu.Unlock()
-	status, _, raw = ts.bdpSend(t, http.MethodPut, "/bd-2", `{"type":"issue/bug","body":{"title":"two","status":"closed","priority":2}}`, nil)
+	status, _, raw = ts.bdpSend(t, http.MethodPut, "/bd-2", `{"type":"issue/bug","body":{"title":"two","status":"closed","closedAt":"2026-02-01T00:00:00Z","priority":2}}`, nil)
 	bdpExpect(t, "put refused for the issue's state", status, raw, http.StatusConflict, "not-closable")
 	if v0, _ := bdpJSON(t, raw)["v0"].(map[string]any); v0["code"] != "not_closable" {
 		t.Errorf("state refusal carries v0 %v", v0)
@@ -783,7 +802,8 @@ func TestBDPImportRestoresAnExport(t *testing.T) {
 		`{"id":{"id":"bd-6"},"type":"issue/task","body":{"title":"six","status":"open","priority":2,"color":"red"}}`,
 		`{"id":{"id":"bd-7"},"type":"issue/task","retired":true,"body":null}`,
 		`{"id":{"id":"bd-8"},"type":"issue/task","body":{"title":"eight","status":"open","priority":2}}`,
-		`{"kind":"export-end","count":4}`,
+		`{"id":{"id":"bd-9"},"type":"issue/task","body":{"title":"nine","status":"closed","priority":2}}`,
+		`{"kind":"export-end","count":5}`,
 	}, "\n")
 	status, _, raw = ts.bdpSend(t, http.MethodPost, "/-/import", stream, jsonl)
 	if status != http.StatusOK {
@@ -794,10 +814,10 @@ func TestBDPImportRestoresAnExport(t *testing.T) {
 	for _, r := range ack["results"].([]any) {
 		kinds = append(kinds, r.(map[string]any)["kind"].(string))
 	}
-	if strings.Join(kinds, ",") != "accepted,conflicted,conflicted,conflicted,accepted,accepted" {
+	if strings.Join(kinds, ",") != "accepted,conflicted,conflicted,conflicted,accepted,conflicted,accepted" {
 		t.Errorf("results = %v (%s)", kinds, raw)
 	}
-	if tallies := ack["tallies"].(map[string]any); tallies["imported"] != float64(1) || len(tallies["conflicts"].([]any)) != 3 {
+	if tallies := ack["tallies"].(map[string]any); tallies["imported"] != float64(1) || len(tallies["conflicts"].([]any)) != 4 {
 		t.Errorf("tallies = %v", tallies)
 	}
 
