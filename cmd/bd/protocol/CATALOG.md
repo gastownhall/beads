@@ -88,7 +88,7 @@ and a non-blocking edge (a plain subject hides a role result that adds
 | `dep_relate`, `dep_relate_events`, `dep_unrelate`, `dep_unrelate_events` | `bd dep relate/unrelate … --json` | B7: no envelope; no Dolt commit of their own (ledger `0`) |
 | `defer`, `defer_events`, `undefer`, `undefer_events` | `bd defer … --reason … --until 2099-01-01 --json`, `bd undefer … --json` | B8 |
 | `close_claim_next`, `close_claim_next_events` | `bd close corpus-closer --claim-next --json` | B10: claims `corpus-root`, the only P0 |
-| `unclaim`, `unclaim_events` | `bd unclaim corpus-root --json` | B9 |
+| `unclaim`, `unclaim_events` | `bd unclaim corpus-root --json` | B9: routed — `bd unclaim` now reaches the Releaser role on every backend (GH#8796), so the blob and its events are the role's output |
 | `ready_explain` | `bd ready --explain --json` | D4 (one blocked and one resolved blocker) |
 | `info` | `bd info --json` | D5 (direct route) |
 | `show_refs`, `show_children` | `bd show … --refs/--children --json` | D6 |

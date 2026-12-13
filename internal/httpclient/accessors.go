@@ -39,17 +39,17 @@ import (
 // wave starts the list again, which is what it is for.
 //
 // "UNCONSUMED" AND "UNWIRED" ARE NOT THE SAME THING, and this comment used to
-// spell them as one. A name leaves the second list when its ACCESSOR lands here;
-// its entry in cmd/bd's httpUnconsumedCapabilities leaves only when a `bd`
-// command reaches the role over http. Counter's went with wave 2a because
+// spell them as one. A name leaves the second list when its ACCESSOR lands
+// here; it stays unconsumed only while no `bd` command reaches the role — on
+// ANY backend, not only over http. Counter's went with wave 2a because
 // `bd count` became served; GraphCounter's stayed, because no `bd` command
 // reaches that role on ANY backend. Wave 2b splits the same way and TWO of its
 // three went: Commenter's, because `bd comment` is served, and IssueRelations',
 // because `bd dep list` reaches that role on every shape but the multi-anchor
 // default — the command was already classified served and was failing LATE, so
 // wiring the accessor turned a refusal into an answer rather than moving a row.
-// Only Releaser's stayed, RESCOPED from "no accessor" to the front door it
-// actually waits on.
+// Releaser's left too, when `bd unclaim` began reaching the role over http
+// (GH#8796).
 //
 // WorkspaceConfig used to be on neither list because it was PARTLY wired — its
 // reads served and its two write verbs refusing — and it is now simply wired:

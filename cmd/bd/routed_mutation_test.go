@@ -664,6 +664,62 @@ func TestRoutedWriteRetryCommitsFailedCommit(t *testing.T) {
 	unclaim := func(id string) error { return unclaimCmd.RunE(unclaimCmd, []string{id}) }
 	released := func(issue *types.Issue) bool { return issue.Assignee == "" && issue.Status == types.StatusOpen }
 	closed := func(issue *types.Issue) bool { return issue.Status == types.StatusClosed }
+
+	// `bd unclaim` resolves its issue-operations context BEFORE it touches the
+	// row (GH#8796): an invalid auto-commit mode refuses before anything is
+	// written, so the retry releases instead of finding a pending release it
+	// must rescue. That is a different contract from the verbs below, whose
+	// write lands and whose commit is rescued on the error path, so the two
+	// unclaim rows live in their own subtest.
+	t.Run("unclaim resolves its ops context before the write", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			id   string
+			json bool
+		}{
+			{"unclaim", "gt-rel1", false},
+			{"unclaim --json", "gt-rel2", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				jsonOutput = tc.json
+				var err error
+				run := func() (string, string) {
+					return captureStdio(t, func() { err = unclaim(tc.id) })
+				}
+
+				doltAutoCommit = "bogus"
+				stdout, stderr := run()
+				if err == nil {
+					t.Fatalf("run whose commit policy was invalid: err = %v; want a failure", err)
+				}
+				// The refusal rides HandleErrorRespectJSON (the assign.go
+				// precedent): plain text on stderr, or — under --json — the
+				// {error, schema_version} envelope on stdout.
+				if !strings.Contains(stdout+stderr, `invalid --dolt-auto-commit=`) {
+					t.Fatalf("run whose commit policy was invalid: stdout = %q, stderr = %q; want the policy failure", stdout, stderr)
+				}
+				if tc.json && !strings.Contains(stdout, `"error"`) {
+					t.Fatalf("run whose commit policy was invalid under --json: stdout = %q; want the error envelope", stdout)
+				}
+				if !tc.json && stdout != "" {
+					t.Fatalf("run whose commit policy was invalid: stdout = %q; want no output", stdout)
+				}
+				if released(committedIssue(t, rigBeadsDir, "rig", tc.id)) {
+					t.Fatalf("%s: the rig's HEAD holds a release whose policy was invalid", tc.id)
+				}
+
+				doltAutoCommit = string(doltAutoCommitOn)
+				_, stderr = run()
+				if err != nil {
+					t.Fatalf("retry: err = %v, stderr = %q; want the release to succeed", err, stderr)
+				}
+				if !released(committedIssue(t, rigBeadsDir, "rig", tc.id)) {
+					t.Fatalf("%s: the retry left the release uncommitted", tc.id)
+				}
+			})
+		}
+	})
+
 	cases := []struct {
 		name    string
 		id      string
@@ -672,8 +728,6 @@ func TestRoutedWriteRetryCommitsFailedCommit(t *testing.T) {
 		written func(*types.Issue) bool
 		refusal string // the retry's, on the write it finds pending
 	}{
-		{"unclaim", "gt-rel1", false, unclaim, released, "issue gt-rel1 is not assigned"},
-		{"unclaim --json", "gt-rel2", true, unclaim, released, "issue gt-rel2 is not assigned"},
 		{"human respond", "gt-resp", false, func(id string) error {
 			return humanRespondCmd.RunE(humanRespondCmd, []string{id, "approved"})
 		}, closed, "issue gt-resp is already closed"},

@@ -8,6 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var unclaimCmd = &cobra.Command{
@@ -78,6 +79,19 @@ Examples:
 			return HandleErrorWithHint("database not initialized",
 				diagHint())
 		}
+		// The release runs through the Releaser role on EVERY backend
+		// (GH#8796): the raw unclaim verbs are among those the http backend
+		// refuses by design, while the role is served on every shape, and
+		// ReleaseIssueInTx wraps the same raw bodies — so local refusals keep
+		// their exit codes and row states, and only three wordings change.
+		// Resolving the ops context here, before any id is touched, applies
+		// dolt.auto-commit deferral to the role's commit and refuses an
+		// invalid policy before anything is written (the addCommentDirect
+		// precedent).
+		opsCtx, err := issueOpsContext(ctx)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 		for _, id := range args {
 			// Resolve with routing, opening a routed target writable so the
 			// unclaim commits where the issue lives (as bd update --claim does).
@@ -90,11 +104,21 @@ Examples:
 			fullID := result.ResolvedID
 			issueStore := result.Store
 
-			var unclaimErr error
+			req := issueops.ReleaseRequest{IssueID: fullID, Actor: currentActor()}
 			if conditional {
-				unclaimErr = issueStore.UnclaimIssueIfAssignee(ctx, fullID, currentActor(), ifAssignee)
+				// Copied, not aliased: the role's contract promises an
+				// implementation never writes through a caller's request.
+				expected := ifAssignee
+				req.ExpectedAssignee = &expected
 			} else {
-				unclaimErr = issueStore.UnclaimIssue(ctx, fullID, currentActor(), force)
+				req.Force = force
+			}
+			releaser, releaserErr := issueStore.Releaser()
+			var unclaimErr error
+			if releaserErr != nil {
+				unclaimErr = releaserErr
+			} else {
+				_, unclaimErr = releaser.Release(opsCtx, req)
 			}
 			if unclaimErr != nil {
 				fmt.Fprintf(os.Stderr, "Error unclaiming %s: %s\n", fullID, remedy.PrintedMessage(unclaimErr))
@@ -113,7 +137,11 @@ Examples:
 			}
 
 			if reason != "" {
-				if _, err := issueStore.AddIssueComment(ctx, fullID, currentActor(), reason); err != nil {
+				// The reason comment rides the Commenter role — the raw
+				// AddIssueComment is another http refusal — and stays a
+				// warning: a release that landed is not undone by a comment
+				// that did not.
+				if _, err := addCommentDirect(ctx, issueStore, fullID, currentActor(), reason); err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to add reason comment: %v\n", err)
 				}
 			}

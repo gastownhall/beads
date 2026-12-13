@@ -172,7 +172,9 @@ func TestEmbeddedUnclaimBatchAndRefusals(t *testing.T) {
 		// Close the issue first
 		bdClose(t, bd, dir, issue.ID)
 		out := bdUnclaimFail(t, bd, dir, issue.ID)
-		if !strings.Contains(out, "cannot unclaim closed issue") {
+		// The Releaser role names the status it refused on (GH#8796): the raw
+		// verb's "cannot unclaim closed issue" became the role's sentence.
+		if !strings.Contains(out, `has status "closed", which is neither "open" nor "in_progress"`) {
 			t.Errorf("expected error about closed issue, got: %s", out)
 		}
 	})
@@ -180,7 +182,9 @@ func TestEmbeddedUnclaimBatchAndRefusals(t *testing.T) {
 	t.Run("unclaim_unassigned_issue", func(t *testing.T) {
 		issue := bdCreate(t, bd, dir, "Unassigned test", "--type", "task")
 		out := bdUnclaimFail(t, bd, dir, issue.ID)
-		if !strings.Contains(out, "is not assigned") {
+		// The Releaser role's wording (GH#8796) for an unheld row on the
+		// unconditional path; the raw verb said "is not assigned".
+		if !strings.Contains(out, "has no assignee to release") {
 			t.Errorf("expected error about unassigned issue, got: %s", out)
 		}
 	})
