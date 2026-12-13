@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -276,6 +277,16 @@ func (c *holderGuardClient) row(t *testing.T, bd, id string) (status, assignee s
 	return rows[0].Status, rows[0].Assignee
 }
 
+// holderGuardExitCode is a finished bd process's exit status, or -1 when err
+// is not an exit (the process never ran).
+func holderGuardExitCode(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
+}
+
 func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	bd := buildEmbeddedBD(t)
 	upstream := holderGuardServe(t)
@@ -372,11 +383,45 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
-	// No CLI command releases over http today (`bd unclaim` reaches
-	// UnclaimIssue, which the http backend does not serve), so the release
-	// rule is pinned at the server, through each person's gateway: the
-	// stranger's release is refused with the ownership code, and the holder's
-	// succeeds although neither body named the holder.
+	// bd unclaim releases through the Releaser role, which dials the server's
+	// release (GH#8796): the server decides who holds the claim, from the
+	// subject each gateway stamps, so the stranger's release is refused there
+	// and the holder's succeeds although neither local actor is the subject.
+	t.Run("unclaim", func(t *testing.T) {
+		id := claimed(t, "held for CLI release")
+
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id)
+		if err == nil {
+			t.Fatalf("a non-holder's unclaim succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if code := holderGuardExitCode(err); code != 1 {
+			t.Errorf("a non-holder's unclaim exited %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, "/issues/"+id+":release") {
+			t.Errorf("the non-holder's unclaim never reached the server's release\nstderr:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "Error unclaiming "+id) || strings.Contains(stderr, "not supported by the http backend") {
+			t.Errorf("the non-holder's unclaim does not carry the server's refusal:\n%s", stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the refused unclaim %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		mark = alice.gateway.mark()
+		alice.mustRun(t, bd, "unclaim", id)
+		if !alice.gateway.sawWrite(mark, "/issues/"+id+":release") {
+			t.Errorf("the holder's unclaim never reached the server's release")
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
+		}
+	})
+
+	// The release rule pinned at the server itself, under bd unclaim above,
+	// through each person's gateway: the stranger's release is refused with
+	// the ownership code, and the holder's succeeds although neither body
+	// named the holder.
 	t.Run("release", func(t *testing.T) {
 		id := claimed(t, "held for release")
 		release := func(c *holderGuardClient) (int, string) {
