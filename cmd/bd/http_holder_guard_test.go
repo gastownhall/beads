@@ -450,6 +450,7 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	// claimed issue as a duplicate, exactly as on a local workspace.
 	for _, tc := range []struct{ command, flag, edge string }{
 		{"duplicate", "--of", "duplicates"},
+		{"supersede", "--with", "supersedes"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			id := claimed(t, "old issue for "+tc.command)
