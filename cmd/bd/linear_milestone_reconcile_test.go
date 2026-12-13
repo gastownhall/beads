@@ -307,3 +307,48 @@ func TestLinearPullMilestoneParentAlreadyMatchingWritesNothing(t *testing.T) {
 		t.Fatalf("title after matching pull = %+v (%v), want %q", issue, err, "v2")
 	}
 }
+
+// TestLinearPullMilestoneReconcileKeepsNonMilestoneParents (AC-4): the
+// reconcile only owns parent-child edges whose target is a Linear milestone
+// epic. A hand-added parent edge to a plain local epic survives a milestone
+// move and a milestone clear; a hand-added edge to a DIFFERENT milestone epic
+// counts as an imported parent and is replaced with the milestone Linear
+// reports.
+func TestLinearPullMilestoneReconcileKeepsNonMilestoneParents(t *testing.T) {
+	f := newLinearMilestoneReconcileFixture(t)
+	m1 := &linear.ProjectMilestone{ID: "milestone-1", Name: "M1"}
+	m2 := &linear.ProjectMilestone{ID: "milestone-2", Name: "M2"}
+	m3 := &linear.ProjectMilestone{ID: "milestone-3", Name: "M3"}
+	ref := "https://linear.app/mock/issue/MOCK-1"
+
+	first := time.Now().UTC().Add(-time.Hour)
+	f.setIssue("uuid-1", "MOCK-1", "v1", m1, first)
+	// A second issue in M3 ensures milestone epic E3 exists locally.
+	f.setIssue("uuid-3", "MOCK-3", "m3 issue", m3, first)
+	f.pull(tracker.SyncOptions{Pull: true})
+
+	child := f.issueByRef(ref)
+	e1 := f.issueByRef(linearMilestoneExternalRef("milestone-1"))
+	e3 := f.issueByRef(linearMilestoneExternalRef("milestone-3"))
+	assertStringSlicesEqual(t, "milestone parents after first pull", f.milestoneParentIDs(child.ID), []string{e1.ID})
+
+	// Hand-added parents: a plain local epic and a link to another milestone
+	// epic. The plain epic is not the pull's to manage; the E3 link is, by
+	// milestone-epic identity.
+	plain := f.createPlainEpic("bd-plain-epic", "Plain epic")
+	f.addDependency(child.ID, plain.ID, types.DepParentChild)
+	f.addDependency(child.ID, e3.ID, types.DepParentChild)
+
+	// Move to M2.
+	f.setIssue("uuid-1", "MOCK-1", "v2", m2, time.Now().UTC().Add(10*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+	e2 := f.issueByRef(linearMilestoneExternalRef("milestone-2"))
+	assertStringSlicesEqual(t, "milestone parents after move", f.milestoneParentIDs(child.ID), []string{e2.ID})
+	assertStringSlicesEqual(t, "all parents after move", f.parentIDs(child.ID), []string{e2.ID, plain.ID})
+
+	// Clear the milestone: only the plain epic remains.
+	f.setIssue("uuid-1", "MOCK-1", "v3", nil, time.Now().UTC().Add(20*time.Second))
+	f.pull(tracker.SyncOptions{Pull: true})
+	assertStringSlicesEqual(t, "milestone parents after clear", f.milestoneParentIDs(child.ID), nil)
+	assertStringSlicesEqual(t, "all parents after clear", f.parentIDs(child.ID), []string{plain.ID})
+}
