@@ -1139,3 +1139,39 @@ func TestLinearPullMilestonesSelectivePullRepairsAfterConflict(t *testing.T) {
 	}
 	h.expectEdges("after selective repair", child, pc(e2))
 }
+
+// TestLinearPullMilestonesDryRunChangesNothing: AC-7. A --milestones
+// --dry-run pull of a moved and a cleared issue changes no dependency, epic or
+// issue row (the moved-to milestone's epic is not even created).
+func TestLinearPullMilestonesDryRunChangesNothing(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM1, "two")
+	h.milestonePull()
+	snapshot := func() map[string]string {
+		t.Helper()
+		issues, err := h.store.SearchIssues(h.ctx, "", types.IssueFilter{})
+		if err != nil {
+			t.Fatalf("SearchIssues: %v", err)
+		}
+		out := make(map[string]string, len(issues))
+		for _, issue := range issues {
+			out[issue.ID] = fmt.Sprintf("%s|%s|%s|%v", issue.Title, issue.IssueType, issue.UpdatedAt.UTC().Format(time.RFC3339Nano), h.edges(issue.ID))
+		}
+		return out
+	}
+	before := snapshot()
+
+	h.setIssue(1, testMilestoneM2, "one, moved")
+	h.setIssue(2, nil, "two, cleared")
+	result, _ := h.pull(tracker.SyncOptions{DryRun: true}, linearPullHookOptions{Milestones: true, DryRun: true})
+	if !result.Success {
+		t.Fatalf("dry-run result = %+v", result)
+	}
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("dry run changed local rows:\nbefore %v\nafter  %v", before, after)
+	}
+	if _, err := h.store.GetIssueByExternalRef(h.ctx, linearMilestoneExternalRef(testMilestoneM2.ID)); err == nil {
+		t.Fatal("dry run created the M2 milestone epic")
+	}
+}
