@@ -98,15 +98,8 @@ func bdpScopeReadError(what, serverURL string, err error) error {
 	if !errors.As(err, &pe) {
 		return bdpLocalError("reading %s from the BDP service at %s: %v", what, serverURL, err)
 	}
-	code := bdpExitOther
-	switch {
-	case pe.Code == "capability-not-supported":
-		code = bdpExitNotSupported
-	case pe.Status >= 400 && pe.Status < 500:
-		code = bdpExitClientError
-	}
 	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s: %v\n", serverURL, what, err) //nolint:gosec // G705: a terminal, not a browser context
-	return &exitError{Code: code}
+	return &exitError{Code: bdpProblemErrorExit(pe)}
 }
 
 // bdpPrintScope writes the text view: the scope's URL and the descriptor's

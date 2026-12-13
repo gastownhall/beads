@@ -82,9 +82,10 @@ Change the default with the bdp.output-mode setting: for every workspace,
 workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
 the BD_BDP_OUTPUT_MODE environment variable.
 
-Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
-refused the request (a 4xx); 5 anything else, including a request bd refused
-before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+Exit status: 0 ok; 3 the service answered capability-not-supported, at
+whatever status; 4 the service refused the request with any other 4xx; 5
+anything else, including a 501 with no code and a request bd refused before
+sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
 request bd could not make.`,
 	Annotations: map[string]string{skipStoreAnnotation: "1"},
 }
@@ -359,27 +360,80 @@ func bdpSelectorAdvertised(ctx context.Context, conn *httpclient.Conn, primitive
 }
 
 // bdpReportProblem prints a refusal's Problem in the output mode and picks
-// the exit status by bdp-cli.md §10: 3 for capability-not-supported, 4 for
-// any other 4xx, 5 for the rest.
+// the exit status by bdp-cli.md §10 (bdpProblemExit).
 func bdpReportProblem(w io.Writer, mode, primitive, serverURL string, status int, problem json.RawMessage) error {
 	if err := bdpPrint(w, mode, problem, false); err != nil {
 		// A Problem that is not JSON was wrapped by the client, so this is
 		// only a write failure.
 		return bdpLocalError("printing the answer: %v", err)
 	}
+	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s (%d%s)\n", serverURL, primitive, status, problemSummary(problem)) //nolint:gosec // G705: a terminal, not a browser context
+	return &exitError{Code: bdpProblemExit(status, problem)}
+}
+
+// bdpProblemExit is the exit status of a service's Problem, by bdp-cli.md
+// §10, for every command that reports one: 3 when its code is
+// capability-not-supported, at whatever status it comes (Core sends it as
+// 405, never 501); 4 for any other 4xx; 5 for the rest. It keys on the
+// code, never on the status alone: a bare 501, or a 404 or 405 with no
+// code, is not 3. status is the HTTP status the Problem came with; when it
+// is 0, the Problem's own status member stands in for it.
+func bdpProblemExit(status int, problem json.RawMessage) int {
 	var p struct {
-		Code string `json:"code"`
+		Code   string `json:"code"`
+		Status int    `json:"status"`
 	}
 	_ = json.Unmarshal(problem, &p)
-	code := bdpExitOther
-	switch {
-	case p.Code == "capability-not-supported":
-		code = bdpExitNotSupported
-	case status >= 400 && status < 500:
-		code = bdpExitClientError
+	if status == 0 {
+		status = p.Status
 	}
-	fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s (%d%s)\n", serverURL, primitive, status, problemSummary(problem)) //nolint:gosec // G705: a terminal, not a browser context
-	return &exitError{Code: code}
+	return bdpProblemCodeExit(status, p.Code)
+}
+
+// bdpProblemErrorExit is bdpProblemExit for a Problem the client already
+// read into a *wire.ProblemError.
+func bdpProblemErrorExit(pe *wire.ProblemError) int {
+	return bdpProblemCodeExit(pe.Status, pe.Code)
+}
+
+func bdpProblemCodeExit(status int, code string) int {
+	switch {
+	case code == "capability-not-supported":
+		return bdpExitNotSupported
+	case status >= 400 && status < 500:
+		return bdpExitClientError
+	}
+	return bdpExitOther
+}
+
+// bdpOutcomeExit is the exit status of a call's Outcome, by bdp-cli.md §10:
+// success and canceled (a settled fate the caller asked for) 0, failure (a
+// declared domain error) 4, and a fault its Problem's own status. status is
+// the HTTP status the Outcome came with, which a fault's Problem's own
+// status member overrides. An arm this client does not know (the union is
+// open) is 5.
+func bdpOutcomeExit(status int, outcome json.RawMessage) int {
+	var o struct {
+		Kind    string          `json:"kind"`
+		Problem json.RawMessage `json:"problem"`
+	}
+	_ = json.Unmarshal(outcome, &o)
+	switch o.Kind {
+	case "success", "canceled":
+		return 0
+	case "failure":
+		return bdpExitClientError
+	case "fault":
+		var p struct {
+			Status int `json:"status"`
+		}
+		_ = json.Unmarshal(o.Problem, &p)
+		if p.Status != 0 {
+			status = p.Status
+		}
+		return bdpProblemExit(status, o.Problem)
+	}
+	return bdpExitOther
 }
 
 // bdpPrint writes v in the output mode: indented JSON, compact JSON, markdown,
