@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -40,11 +41,20 @@ import (
 	"github.com/steveyegge/beads/internal/httpapi"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // holderGuardServe starts an in-process bd serve over a fresh embedded store
 // and returns its base URL.
 func holderGuardServe(t *testing.T) *url.URL {
+	t.Helper()
+	base, _ := holderGuardServeStore(t)
+	return base
+}
+
+// holderGuardServeStore is holderGuardServe that also returns the served
+// store, for a case that seeds a row no CLI command can write (a template).
+func holderGuardServeStore(t *testing.T) (*url.URL, *embeddeddolt.EmbeddedDoltStore) {
 	t.Helper()
 	ctx := context.Background()
 	beadsDir := t.TempDir()
@@ -114,7 +124,7 @@ func holderGuardServe(t *testing.T) *url.URL {
 	if err != nil {
 		t.Fatalf("parse the bound address: %v", err)
 	}
-	return base
+	return base, st
 }
 
 // holderGuardGateway is a double of a hosted gateway's body policy: every
@@ -198,6 +208,13 @@ func (g *holderGuardGateway) sawWrite(mark int, fragment string) bool {
 	return false
 }
 
+// writesSince is the gateway's write log since mark: "METHOD /path" each.
+func (g *holderGuardGateway) writesSince(mark int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.writes[mark:]...)
+}
+
 func (g *holderGuardGateway) mark() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -278,7 +295,7 @@ func (c *holderGuardClient) row(t *testing.T, bd, id string) (status, assignee s
 
 func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 	bd := buildEmbeddedBD(t)
-	upstream := holderGuardServe(t)
+	upstream, served := holderGuardServeStore(t)
 
 	const (
 		aliceSubject = "sp_alice-0001"
@@ -372,80 +389,255 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 		}
 	})
 
-	t.Run("unclaim", func(t *testing.T) {
-		id := claimed(t, "held for CLI release")
-		mark := bob.gateway.mark()
-		if _, stderr, err := bob.run(t, bd, "unclaim", id); err == nil || !bob.gateway.sawWrite(mark, "/issues/"+id+":release") {
-			t.Fatalf("want refusal from server, got %v: %s", err, stderr)
+	exitCode := func(err error) int {
+		if err == nil {
+			return 0
 		}
-		if _, _, err := alice.run(t, bd, "unclaim", id, "--if-assignee", bobSubject); err == nil {
-			t.Fatal("released despite a stale holder")
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
 		}
-		if status, holder := alice.row(t, bd, id); status != "in_progress" || holder != aliceSubject {
-			t.Fatalf("refused release changed %s to %s/%q", id, status, holder)
+		return -1
+	}
+	notOwnerWords := func(id string) string {
+		return "Error unclaiming " + id + ": issue claimed by a different actor: " + id +
+			" is held by " + aliceSubject + "; coordinate with the holder"
+	}
+
+	// bd unclaim releases through the served release operation
+	// (issues.release): the holder's own release succeeds although its local
+	// actor is not the subject the claim stamped.
+	t.Run("AC-1 unclaim by the holder", func(t *testing.T) {
+		id := claimed(t, "held for the holder's unclaim")
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "unclaim", id)
+		if code := exitCode(err); code != 0 {
+			t.Fatalf("the holder's bd unclaim exited %d (%v)\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
 		}
-		alice.mustRun(t, bd, "unclaim", id, "--if-assignee", aliceSubject, "--reason", "handoff", "--json")
-		if out := alice.mustRun(t, bd, "comments", id, "--json"); !strings.Contains(out, "handoff") {
-			t.Fatalf("missing release reason: %s", out)
+		if strings.Contains(stderr, "not supported by the http backend") {
+			t.Errorf("bd unclaim reached an unsupported store method:\n%s", stderr)
 		}
-		alice.mustRun(t, bd, "update", id, "--claim")
-		alice.mustRun(t, bd, "unclaim", id)
-		if status, holder := alice.row(t, bd, id); status != "open" || holder != "" {
-			t.Fatalf("after unclaim %s = %s/%q", id, status, holder)
+		if want := "Unclaimed " + id; !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+		if writes := alice.gateway.writesSince(mark); len(writes) != 1 || writes[0] != "POST /v0/beads/issues/"+id+":release" {
+			t.Errorf("bd unclaim's writes = %q, want exactly one POST …/issues/%s:release", writes, id)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
 
-	for _, tc := range []struct{ command, flag, edge string }{
-		{"duplicate", "--of", "duplicates"},
-		{"supersede", "--with", "supersedes"},
+	// A non-holder's release reaches the server and is refused there, in the
+	// local route's sentence naming the holder; --force releases it.
+	t.Run("AC-2 unclaim by a non-holder", func(t *testing.T) {
+		id := claimed(t, "held against a stranger's unclaim")
+
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id)
+		if code := exitCode(err); code != 1 {
+			t.Fatalf("a non-holder's bd unclaim exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, ":release") {
+			t.Errorf("the non-holder's unclaim never reached the server: the CLI refused it on its own\nstderr:\n%s", stderr)
+		}
+		if want := notOwnerWords(id); !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the refused unclaim %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		stdout, stderr, err = bob.run(t, bd, "unclaim", id, "--force")
+		if code := exitCode(err); code != 0 {
+			t.Fatalf("a forced bd unclaim exited %d (%v)\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the forced unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
+		}
+	})
+
+	// The wire's not_releasable flattens "closed" with "holds no claim"; the
+	// CLI re-reads the row and prints the local route's plain refusal for each.
+	t.Run("AC-2 unclaim of a closed or unheld issue", func(t *testing.T) {
+		closedID := claimed(t, "claimed then closed")
+		alice.mustRun(t, bd, "close", closedID, "--reason", "done")
+		stdout, stderr, err := alice.run(t, bd, "unclaim", closedID)
+		if code := exitCode(err); code != 1 {
+			t.Fatalf("a closed issue's bd unclaim exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if want := "cannot unclaim closed issue " + closedID; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+
+		unheldID := alice.create(t, bd, "never claimed")
+		stdout, stderr, err = bob.run(t, bd, "unclaim", unheldID)
+		if code := exitCode(err); code != 1 {
+			t.Fatalf("an unheld issue's bd unclaim exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if want := "issue " + unheldID + " is not assigned"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+	})
+
+	// --if-assignee is the server's compare-and-set: a mismatch names the
+	// holder and the expectation and exits 1 (not 13); a match releases.
+	t.Run("AC-3 unclaim --if-assignee", func(t *testing.T) {
+		id := claimed(t, "held for a conditional unclaim")
+
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id, "--if-assignee", "carol")
+		if code := exitCode(err); code != 1 {
+			t.Fatalf("a mismatched bd unclaim --if-assignee exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if want := `assignee mismatch: ` + id + ` is held by "` + aliceSubject + `", expected "carol"`; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the mismatched unclaim %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		stdout, stderr, err = bob.run(t, bd, "unclaim", id, "--if-assignee", aliceSubject)
+		if code := exitCode(err); code != 0 {
+			t.Fatalf("a matching bd unclaim --if-assignee exited %d (%v)\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the matching unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
+		}
+	})
+
+	// --reason is stored through the served comment operation, once, and
+	// --json prints the re-read rows as the local route does.
+	t.Run("AC-4 unclaim --reason --json", func(t *testing.T) {
+		id := claimed(t, "held for an unclaim with a reason")
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "unclaim", id, "--reason", "handing back", "--json")
+		if code := exitCode(err); code != 0 {
+			t.Fatalf("bd unclaim --reason --json exited %d (%v)\nstdout:\n%s\nstderr:\n%s", code, err, stdout, stderr)
+		}
+		if strings.Contains(stderr, "failed to add reason comment") {
+			t.Errorf("the reason comment was not stored:\n%s", stderr)
+		}
+		if !alice.gateway.sawWrite(mark, "/issues/"+id+"/comments") {
+			t.Errorf("the reason never reached the served comment operation; writes: %q", alice.gateway.writesSince(mark))
+		}
+		var rows []struct {
+			ID       string `json:"id"`
+			Status   string `json:"status"`
+			Assignee string `json:"assignee"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse bd unclaim --json: %v\n%s", err, stdout)
+		}
+		if rows[0].ID != id || rows[0].Status != "open" || rows[0].Assignee != "" {
+			t.Errorf("bd unclaim --json printed %+v, want %s open and unassigned", rows[0], id)
+		}
+
+		out := alice.mustRun(t, bd, "comments", id, "--json")
+		var comments []struct {
+			Author string `json:"author"`
+			Text   string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &comments); err != nil {
+			t.Fatalf("parse bd comments --json: %v\n%s", err, out)
+		}
+		if len(comments) != 1 || comments[0].Text != "handing back" || comments[0].Author != aliceSubject {
+			t.Errorf("comments on %s = %+v, want exactly one %q by %q", id, comments, "handing back", aliceSubject)
+		}
+	})
+
+	// bd duplicate and bd supersede send the edge and the close as ONE served
+	// batch (issues:batchApply), never a separate dependency or close request.
+	edgeTo := func(t *testing.T, src, dst string) string {
+		t.Helper()
+		out := alice.mustRun(t, bd, "show", src, "--json")
+		var rows []struct {
+			Dependencies []struct {
+				ID   string `json:"id"`
+				Type string `json:"dependency_type"`
+			} `json:"dependencies"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("parse show %s: %v\n%s", src, err, out)
+		}
+		for _, dep := range rows[0].Dependencies {
+			if dep.ID == dst {
+				return dep.Type
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		cmd, flag, depType, text string
+		jsonKeys                 [2]string
+	}{
+		{"duplicate", "--of", "duplicates", "as duplicate of", [2]string{"duplicate", "canonical"}},
+		{"supersede", "--with", "supersedes", "as superseded by", [2]string{"superseded", "replacement"}},
 	} {
-		t.Run(tc.command, func(t *testing.T) {
-			id := claimed(t, "old issue")
-			target := alice.create(t, bd, "canonical issue")
-			if _, _, err := bob.run(t, bd, tc.command, id, tc.flag, target); err == nil {
-				t.Fatal("non-holder closed the issue")
-			}
-			if out := alice.mustRun(t, bd, "show", id, "--json"); strings.Contains(out, target) {
-				t.Fatalf("refused close left an edge: %s", out)
-			}
-			alice.mustRun(t, bd, tc.command, id, tc.flag, target)
-			if status, _ := alice.row(t, bd, id); status != "closed" {
-				t.Fatalf("%s is %s after %s", id, status, tc.command)
-			}
-			if status, _ := alice.row(t, bd, target); status != "open" {
-				t.Fatalf("target %s is %s", target, status)
-			}
-			out := alice.mustRun(t, bd, "show", id, "--json")
-			if !strings.Contains(out, target) || !strings.Contains(out, tc.edge) {
-				t.Fatalf("missing %s edge to %s: %s", tc.edge, target, out)
+		t.Run("AC-6 "+tc.cmd, func(t *testing.T) {
+			for _, asJSON := range []bool{false, true} {
+				src := alice.create(t, bd, tc.cmd+" source")
+				dst := alice.create(t, bd, tc.cmd+" target")
+				args := []string{tc.cmd, src, tc.flag, dst}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				mark := alice.gateway.mark()
+				stdout, stderr, err := alice.run(t, bd, args...)
+				if code := exitCode(err); code != 0 {
+					t.Fatalf("bd %s exited %d (%v)\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, err, stdout, stderr)
+				}
+				if writes := alice.gateway.writesSince(mark); len(writes) != 1 || writes[0] != "POST /v0/beads/issues:batchApply" {
+					t.Errorf("bd %s's writes = %q, want exactly one POST …/issues:batchApply", tc.cmd, writes)
+				}
+				if asJSON {
+					var got map[string]any
+					if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
+						t.Fatalf("parse bd %s --json: %v\n%s", tc.cmd, err, stdout)
+					}
+					if got[tc.jsonKeys[0]] != src || got[tc.jsonKeys[1]] != dst || got["status"] != "closed" {
+						t.Errorf("bd %s --json printed %v, want %s=%s %s=%s status=closed", tc.cmd, got, tc.jsonKeys[0], src, tc.jsonKeys[1], dst)
+					}
+				} else if want := "Marked " + src + " " + tc.text + " " + dst + " (closed)"; !strings.Contains(stdout, want) {
+					t.Errorf("stdout lacks %q:\n%s", want, stdout)
+				}
+				if status, _ := alice.row(t, bd, src); status != "closed" {
+					t.Errorf("after bd %s, %s is %s, want closed", tc.cmd, src, status)
+				}
+				if got := edgeTo(t, src, dst); got != tc.depType {
+					t.Errorf("after bd %s, %s's edge to %s is %q, want %q", tc.cmd, src, dst, got, tc.depType)
+				}
 			}
 		})
 	}
 
-	t.Run("release", func(t *testing.T) {
-		id := claimed(t, "held for release")
-		release := func(c *holderGuardClient) (int, string) {
-			t.Helper()
-			resp, err := http.Post(c.gateway.url+"/v0/beads/issues/"+id+":release", "application/json",
-				strings.NewReader(`{"actor":"`+c.name+`-local"}`))
-			if err != nil {
-				t.Fatalf("[%s] POST release: %v", c.name, err)
+	// A refused close refuses the whole batch: a template's close is refused
+	// whatever the force, and the edge must not land without it.
+	for _, tc := range []struct{ cmd, flag, prefix string }{
+		{"duplicate", "--of", "failed to close duplicate: "},
+		{"supersede", "--with", "failed to close superseded issue: "},
+	} {
+		t.Run("AC-7 "+tc.cmd+" refuses atomically", func(t *testing.T) {
+			tmpl := &types.Issue{Title: tc.cmd + " template", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, IsTemplate: true}
+			if err := served.CreateIssue(context.Background(), tmpl, "test"); err != nil {
+				t.Fatalf("seed a template: %v", err)
 			}
-			defer resp.Body.Close()
-			body, _ := io.ReadAll(resp.Body)
-			return resp.StatusCode, string(body)
-		}
-		if status, body := release(bob); status != http.StatusConflict || !strings.Contains(body, `"already_claimed"`) {
-			t.Errorf("a non-holder's release = %d %s, want 409 already_claimed", status, body)
-		}
-		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
-			t.Errorf("after the refused release %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
-		}
-		if status, body := release(alice); status != http.StatusOK {
-			t.Errorf("the holder's release = %d %s, want 200", status, body)
-		}
-		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
-			t.Errorf("after the holder's release %s = %s/%q, want open/unassigned", id, status, assignee)
-		}
-	})
+			dst := alice.create(t, bd, tc.cmd+" target of a template")
+
+			stdout, stderr, err := alice.run(t, bd, tc.cmd, tmpl.ID, tc.flag, dst)
+			if code := exitCode(err); code != 1 {
+				t.Fatalf("bd %s on a template exited %d (%v), want 1\nstdout:\n%s\nstderr:\n%s", tc.cmd, code, err, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.prefix) {
+				t.Errorf("stderr lacks %q:\n%s", tc.prefix, stderr)
+			}
+			if status, _ := alice.row(t, bd, tmpl.ID); status != "open" {
+				t.Errorf("after the refused bd %s, template %s is %s, want open", tc.cmd, tmpl.ID, status)
+			}
+			if got := edgeTo(t, tmpl.ID, dst); got != "" {
+				t.Errorf("after the refused bd %s, template %s carries a %q edge to %s: the batch was not atomic", tc.cmd, tmpl.ID, got, dst)
+			}
+		})
+	}
 }

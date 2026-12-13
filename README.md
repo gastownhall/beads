@@ -219,6 +219,10 @@ bd connect https://bd.example.com --expect-project-id my-project
 # database. So does `bd ready --claim`, except against an older server or while
 # any issue holds an unsatisfied external ref: then it lists and claims in two
 # steps rather than one transaction (ledger row L14, linked below).
+# `bd unclaim` releases through the server (`issues.release`), which decides
+# who holds the issue, and `bd duplicate` / `bd supersede` add the edge and
+# close the source in one `issues:batchApply`; a server that does not
+# advertise the token refuses before anything is sent.
 bd create "Fix auth bug" -p 1 -t bug
 bd ready --json
 bd close bd-a1b2 "Fixed"
@@ -229,12 +233,6 @@ bd connect http://127.0.0.1:8080
 # Forget the server and restore this workspace's previous backend selection
 bd connect --clear
 ```
-
-Use `bd unclaim <id>` to release your claim on a connected workspace.
-With `--if-assignee <holder>`, the server checks the current holder as part
-of the release. Both `bd duplicate <id> --of <canonical>` and
-`bd supersede <id> --with <replacement>` use a single batch to link and
-close the source issue. If the close fails, the link is rolled back.
 
 HTTP mode is not a byte-for-byte mirror of local mode, though: some
 operations are knowingly refused (the wire has no way to express them) or
