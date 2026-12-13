@@ -288,8 +288,8 @@ func routedRunInput(mode, command string, in bdproute.Input, planFlags []string,
 		ownOperation := bdproute.Commands[command].Operation != "" &&
 			(rt.Carrier == "call "+bdproute.Commands[command].Operation || rt.Carrier == "pull")
 		// A list the service's own list cannot order goes as the standard
-		// library's query, and several ids go as its showResources (showMany
-		// or getMany on a service that has not moved to the new name).
+		// library's query, and several ids go as its show (stdlib/show, or
+		// an earlier name on a service that has not moved to it).
 		calls := func(ops ...string) bool {
 			for _, op := range ops {
 				if rt.Carrier == "call "+op {
@@ -298,12 +298,13 @@ func routedRunInput(mode, command string, in bdproute.Input, planFlags []string,
 			}
 			return false
 		}
-		listQuery := command == "list" && rt.Carrier == "call "+bdproute.QueryOperation
-		showMany := command == "show" && calls(bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation)
-		// Several ids to delete go as the standard library's
-		// deleteResources (deleteMany on a service that has not moved), and
-		// several to update as one atomic batch of patches.
-		deleteMany := command == "delete" && calls(bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation)
+		listQuery := command == "list" && rt.Carrier == "call "+bdproute.StdlibQueryOperation
+		showMany := command == "show" && calls(bdproute.ShowOperation, bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation)
+		// Several ids to delete go as the standard library's delete
+		// (stdlib/delete, or an earlier name on a service that has not
+		// moved to it), and several to update as one atomic batch of
+		// patches.
+		deleteMany := command == "delete" && calls(bdproute.DeleteOperation, bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation)
 		updateMany := command == "update" && rt.Carrier == "call "+bdproute.BatchOperation
 		if !listOperation && !ownOperation && !listQuery && !showMany && !deleteMany && !updateMany && rt.Carrier != bdproute.Commands[command].Primitive {
 			return req, false, nil, bdpLocalError("bd %s would be sent as %q, which bd does not send yet", command, rt.Carrier)
@@ -520,9 +521,9 @@ func routedSend(ctx context.Context, conn *httpclient.Conn, mode, serverURL stri
 		switch req.Operation {
 		case bdproute.QueryOperation:
 			return routedSendQuery(ctx, conn, mode, serverURL, req)
-		case bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation:
+		case bdproute.ShowOperation, bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation:
 			return routedSendGetMany(ctx, conn, mode, serverURL, req)
-		case bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation:
+		case bdproute.DeleteOperation, bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation:
 			return routedSendDeleteMany(ctx, conn, mode, serverURL, req)
 		case bdproute.BatchOperation:
 			return routedSendUpdateMany(ctx, conn, mode, serverURL, req)

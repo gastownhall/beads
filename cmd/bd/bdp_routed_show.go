@@ -278,16 +278,17 @@ func routedPrintShow(out, errw io.Writer, mode string, req bdproute.Request, rep
 	return nil
 }
 
-// routedSendGetMany is bd show with several ids: one call of
-// showResources, or of showMany or getMany on a service that has not moved
-// to the new name (req.Operation, as the route picked it), with the ids
+// routedSendGetMany is bd show with several ids: one call of the standard
+// library's show, stdlib/show, or of an earlier name on a service that has
+// not moved to it (req.Operation, qualified by its package, as the route
+// picked it), with the ids
 // under the argument that operation names them by. The
 // resources it found print one after another in text and markdown, and as
 // one JSON array in the JSON modes, in the order they were asked for. An
 // id that did not resolve is named on stderr, as natively, and the exit
 // is 1 only when none did.
 func routedSendGetMany(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
-	showOp := wire.StdlibCallPrefix + req.Operation
+	showOp := wire.PackagesPath + req.Operation
 	refs := make([]map[string]string, 0, len(req.Refs))
 	for _, id := range req.Refs {
 		refs = append(refs, map[string]string{"id": id})

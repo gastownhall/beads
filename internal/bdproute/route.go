@@ -58,8 +58,7 @@ func (c Class) Label() string {
 // Carrier names for a Rule. The empty carrier is the command's primitive.
 const (
 	// CarrierRoutine is the command's own standard-library operation
-	// (showResources, query, createResource, updateResource,
-	// deleteResources).
+	// (stdlib/show, query, stdlib/create, stdlib/update, stdlib/delete).
 	CarrierRoutine = "routine"
 	// CarrierUndeclared marks issue behavior no package operation
 	// declares yet.
@@ -73,7 +72,9 @@ type Rule struct {
 	Step string
 	// Carrier is what must carry the step when the primitive cannot: empty
 	// (the primitive), CarrierRoutine, CarrierUndeclared, or an operation
-	// name (query, graph, claimIssue, listReadyWork).
+	// qualified by its package (stdlib/query, stdlib/graph,
+	// issue/claimIssue, issue/listReadyWork): Profile.HasOperation finds
+	// it only in that package.
 	Carrier string
 	// Needs are capability members the primitive must advertise to carry
 	// the flag, as "<primitive>.<member>" (list.sort, get.selector) or
@@ -95,7 +96,7 @@ type Command struct {
 	// Primitive is the Core primitive the command lowers to.
 	Primitive string
 	// Routine is the standard-library operation that carries what the
-	// primitive cannot.
+	// primitive cannot: a facade, by its qualified name (Facade), or query.
 	Routine string
 	// Operation is the standard-library operation the whole command is,
 	// for a command that has no primitive of its own (query). It is
@@ -107,6 +108,14 @@ type Command struct {
 	TakesIDs bool
 }
 
+// The standard library's update and create, by their qualified names (see
+// Facade): the routines of bd update and bd create. The issue package's
+// own update and create are issue/update and issue/create.
+const (
+	UpdateOperation = PackageStdlib + "/update"
+	CreateOperation = PackageStdlib + "/create"
+)
+
 // Commands is the routed commands, by name: create, read (show, list),
 // update and delete; history, a resource's revisions; query, the standard
 // library's richer read; and export, the store as a stream.
@@ -114,11 +123,11 @@ var Commands = map[string]Command{
 	"query":   {Primitive: "call", Operation: QueryOperation, Step: "read set"},
 	"export":  {Primitive: "export", Step: "read set"},
 	"history": {Primitive: "revisions", Step: "read one", TakesIDs: true},
-	"show":    {Primitive: "get", Routine: ShowResourcesOperation, Step: "read one", TakesIDs: true},
-	"list":    {Primitive: "list", Routine: "query", Step: "read set"},
-	"create":  {Primitive: "create", Routine: "createResource", Step: "write fields"},
-	"update":  {Primitive: "patch", Routine: "updateResource", Step: "write fields", TakesIDs: true},
-	"delete":  {Primitive: "delete", Routine: DeleteResourcesOperation, Step: "retire", TakesIDs: true},
+	"show":    {Primitive: "get", Routine: ShowOperation, Step: "read one", TakesIDs: true},
+	"list":    {Primitive: "list", Routine: StdlibQueryOperation, Step: "read set"},
+	"create":  {Primitive: "create", Routine: CreateOperation, Step: "write fields"},
+	"update":  {Primitive: "patch", Routine: UpdateOperation, Step: "write fields", TakesIDs: true},
+	"delete":  {Primitive: "delete", Routine: DeleteOperation, Step: "retire", TakesIDs: true},
 }
 
 // Step is one line of a plan.
@@ -220,7 +229,7 @@ type Route struct {
 }
 
 // foldsIntoRoutine says the command's routine is a facade that carries
-// everything the command can say (createResource, updateResource), so two
+// everything the command can say (stdlib/create, stdlib/update), so two
 // carriers, or an operation beside plain field writes, become the routine.
 // The read and delete commands have no such facade: two carriers there have
 // no single request.
@@ -386,7 +395,7 @@ func Choose(p Plan, pr Profile) Route {
 	if p.Command == "update" && p.IDs > 1 && len(carriers) == 1 && len(carriers[CarrierRoutine]) == 1 && len(issue) == 0 {
 		// Several ids and nothing else the primitive cannot carry: the same
 		// patch for each, as one atomic batch (gastownhall/bdp#810). The
-		// batch is in the standard library today; updateResource is not.
+		// batch is in the standard library today; stdlib/update is not.
 		switch {
 		case pr.Reflect && pr.ReflectsStdlib(BatchOperation):
 			return Route{Carrier: "call " + BatchOperation, With: append(with, "one patch for each id, in one atomic batch: all change or none")}
@@ -416,17 +425,25 @@ func Choose(p Plan, pr Profile) Route {
 }
 
 // earlierRoutineNames maps a routine to the names services offered it
-// under before, newest first: getMany became showMany when Core renamed get
-// to show (gastownhall/bdp#806), and showMany and deleteMany became the
-// plural showResources and deleteResources (gastownhall/bdp#820).
+// under before, newest first, each qualified by its package. getMany
+// became showMany when Core renamed get to show (gastownhall/bdp#806); the
+// stdlib draft named showMany and deleteMany showResources and
+// deleteResources (gastownhall/bdp#820); and the facade became stdlib/show,
+// /delete, /update and /create under bdp-cli §6.2's naming rule
+// (gastownhall/bdp#739). updateResource and createResource were promised
+// before stdlib took update and create, by the issue package's text.
 var earlierRoutineNames = map[string][]string{
-	ShowResourcesOperation:   {ShowManyOperation, GetManyOperation},
-	DeleteResourcesOperation: {DeleteManyOperation},
+	ShowOperation:   {ShowResourcesOperation, ShowManyOperation, GetManyOperation},
+	DeleteOperation: {DeleteResourcesOperation, DeleteManyOperation},
+	UpdateOperation: {PackageStdlib + "/updateResource", PackageIssue + "/updateResource"},
+	CreateOperation: {PackageStdlib + "/createResource", PackageIssue + "/createResource"},
 }
 
-// routineName is the name bd calls routine under on pr: the newest name
-// the service offers, or routine itself when it offers none of them, for
-// the refusal to name.
+// routineName is the qualified name bd calls routine under on pr: the
+// newest name the service offers, or routine itself when it offers none of
+// them, for the refusal to name. routine and its earlier names are each
+// looked up in their own package, so a stdlib routine never resolves to an
+// issue operation of the same bare name.
 func routineName(pr Profile, routine string) string {
 	for _, name := range append([]string{routine}, earlierRoutineNames[routine]...) {
 		if pr.HasOperation(name) {

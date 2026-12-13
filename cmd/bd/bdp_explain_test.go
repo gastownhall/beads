@@ -154,7 +154,7 @@ Route
 	if err := explainPrint(&out, "text", "bd update a b --title x", profile, refused, bdproute.Choose(refused, profile)); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Route\n  refused (bd would exit 3)\n    for 2 ids bd needs the operation batch, one patch for each id, or updateResource, and this service offers neither\n"; !strings.HasSuffix(out.String(), want) {
+	if want := "Route\n  refused (bd would exit 3)\n    for 2 ids bd needs the operation batch, one patch for each id, or stdlib/update, and this service offers neither\n"; !strings.HasSuffix(out.String(), want) {
 		t.Errorf("refused explanation ends:\n%s\nwant it to end:\n%s", out.String(), want)
 	}
 

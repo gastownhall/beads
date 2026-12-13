@@ -16,17 +16,21 @@ import (
 
 // The standard library operations those commands call.
 const (
-	CountOperation = "count"
-	// ShowResourcesOperation reads one resource or several by id in one
-	// request (stdlib draft, gastownhall/bdp#820). Services offered it as
-	// showMany (ShowManyOperation) and before that as getMany
-	// (GetManyOperation); bd calls the newest name a service offers.
-	ShowResourcesOperation = "showResources"
-	ShowManyOperation      = "showMany"
-	GetManyOperation       = "getMany"
-	DuplicatesOperation    = "duplicates"
-	SimilarOperation       = "similar"
-	LintOperation          = "lint"
+	CountOperation      = "count"
+	DuplicatesOperation = "duplicates"
+	SimilarOperation    = "similar"
+	LintOperation       = "lint"
+)
+
+// The standard library's show, by its qualified name (see Facade): it
+// reads one resource or several by id in one request. Services offered it
+// as showResources (the stdlib draft, gastownhall/bdp#820), as showMany and,
+// before that, as getMany; bd calls the newest name a service offers.
+const (
+	ShowOperation          = PackageStdlib + "/show"
+	ShowResourcesOperation = PackageStdlib + "/showResources"
+	ShowManyOperation      = PackageStdlib + "/showMany"
+	GetManyOperation       = PackageStdlib + "/getMany"
 )
 
 // asQuery turns a lowered list into one call of the standard library's
@@ -176,16 +180,17 @@ func GroupPath(by string) []string {
 }
 
 // LowerShowMany is bd show with several ids: one call of the standard
-// library's getMany (Choose's "call getMany"). The relationships of each
-// are not asked for: getMany takes a selector for all of its hits, and the
-// relationships clause is a get's.
+// library's show (Choose's "call stdlib/show", or an earlier name the
+// caller puts in Operation). The relationships of each are not asked for:
+// show takes a selector for all of its hits, and the relationships clause
+// is a get's.
 func LowerShowMany(in Input) (Request, error) {
-	req := Request{Primitive: "call", Operation: GetManyOperation, Refs: append([]string(nil), in.IDs...)}
+	req := Request{Primitive: "call", Operation: ShowOperation, Refs: append([]string(nil), in.IDs...)}
 	for _, f := range flagNames(in) {
 		switch f {
 		case "no-relationships", "no-outbound", "no-inbound":
 		default:
-			return Request{}, &RefusalError{fmt.Sprintf("--%s is not sent with several ids yet: getMany reads the resources and nothing beside them", f)}
+			return Request{}, &RefusalError{fmt.Sprintf("--%s is not sent with several ids yet: the standard library's show reads the resources and nothing beside them", f)}
 		}
 	}
 	for _, id := range req.Refs {

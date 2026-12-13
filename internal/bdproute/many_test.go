@@ -24,7 +24,8 @@ func asJSON(t *testing.T, v any) string {
 }
 
 // Several ids in one update are one atomic batch where the service
-// reflects batch, updateResource where it reflects only that, and refused
+// reflects batch, stdlib/updateResource (an earlier name of stdlib/update)
+// where it reflects only that, and refused
 // where it reflects neither.
 func TestChooseUpdateOfSeveralIDs(t *testing.T) {
 	plan, err := BuildPlan("update", []string{"title"}, 2)
@@ -34,12 +35,12 @@ func TestChooseUpdateOfSeveralIDs(t *testing.T) {
 	if r := Choose(plan, batching(t)); r.Carrier != "call batch" || len(r.Refused) != 0 {
 		t.Errorf("with batch: carrier %q, refused %q; want call batch", r.Carrier, r.Refused)
 	}
-	if r := Choose(plan, stage2(t)); r.Carrier != "call updateResource" {
-		t.Errorf("with updateResource and no batch: carrier %q, want call updateResource", r.Carrier)
+	if r := Choose(plan, stage2(t)); r.Carrier != "call stdlib/updateResource" {
+		t.Errorf("with updateResource and no batch: carrier %q, want call stdlib/updateResource", r.Carrier)
 	}
 	r := Choose(plan, store(t))
-	if len(r.Refused) != 1 || !strings.Contains(r.Refused[0], "batch") || !strings.Contains(r.Refused[0], "updateResource") {
-		t.Errorf("with neither: %q, want one refusal naming batch and updateResource", r.Refused)
+	if len(r.Refused) != 1 || !strings.Contains(r.Refused[0], "batch") || !strings.Contains(r.Refused[0], "stdlib/update") {
+		t.Errorf("with neither: %q, want one refusal naming batch and stdlib/update", r.Refused)
 	}
 	// A label change beside several ids is not one patch each.
 	labeled, err := BuildPlan("update", []string{"add-label"}, 2)
@@ -107,8 +108,8 @@ func TestLowerUpdateMany(t *testing.T) {
 	}
 }
 
-// A delete of several ids lowers to one deleteMany. Without --force it is
-// deleteMany's own dry run, as bd delete previews natively; --force is the
+// A delete of several ids lowers to one stdlib/delete. Without --force it
+// is delete's own dry run, as bd delete previews natively; --force is the
 // delete, with cascade where the service's delete takes it.
 func TestLowerDeleteMany(t *testing.T) {
 	for _, tc := range []struct {
@@ -117,10 +118,10 @@ func TestLowerDeleteMany(t *testing.T) {
 		flags map[string][]string
 		want  string
 	}{
-		{"a preview", batching(t), nil, `{"primitive":"call","dryRun":true,"operation":"deleteMany","refs":["a","b"]}`},
-		{"--dry-run", batching(t), map[string][]string{"dry-run": {"true"}}, `{"primitive":"call","dryRun":true,"operation":"deleteMany","refs":["a","b"]}`},
-		{"--force", batching(t), map[string][]string{"force": {"true"}}, `{"primitive":"call","cascade":true,"operation":"deleteMany","refs":["a","b"]}`},
-		{"--force without delete.cascade", stage2(t), map[string][]string{"force": {"true"}}, `{"primitive":"call","operation":"deleteMany","refs":["a","b"]}`},
+		{"a preview", batching(t), nil, `{"primitive":"call","dryRun":true,"operation":"stdlib/delete","refs":["a","b"]}`},
+		{"--dry-run", batching(t), map[string][]string{"dry-run": {"true"}}, `{"primitive":"call","dryRun":true,"operation":"stdlib/delete","refs":["a","b"]}`},
+		{"--force", batching(t), map[string][]string{"force": {"true"}}, `{"primitive":"call","cascade":true,"operation":"stdlib/delete","refs":["a","b"]}`},
+		{"--force without delete.cascade", stage2(t), map[string][]string{"force": {"true"}}, `{"primitive":"call","operation":"stdlib/delete","refs":["a","b"]}`},
 	} {
 		req, err := LowerDeleteMany(Input{Command: "delete", IDs: []string{"a", "b", "a"}, Flags: tc.flags, Now: lowerNow}, tc.pr)
 		if err != nil {

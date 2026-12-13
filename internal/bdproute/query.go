@@ -20,6 +20,10 @@ import (
 // QueryOperation is the standard library operation bd query calls.
 const QueryOperation = "query"
 
+// StdlibQueryOperation is query qualified by its package: the carrier a
+// list takes when its own list cannot say what it asks.
+const StdlibQueryOperation = PackageStdlib + "/" + QueryOperation
+
 // Expr is an expression of bd query's language, as its parser read it. It
 // is a copy of that tree with nothing of the parser in it, so this package
 // stays free of the store.
