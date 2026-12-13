@@ -18,7 +18,7 @@ var (
 )
 
 var reflectCmd = &cobra.Command{
-	Use:     "reflect [--memberType operation|type|channel] [--authority <url>]",
+	Use:     "reflect [--member-type operation|type|channel] [--authority <url>]",
 	GroupID: "advanced",
 	Short:   "Experimental: list the package members the connected BDP service offers",
 	Long: `Experimental: list the package members (operations, types and channels)
@@ -29,16 +29,16 @@ bd call sys/packages/stdlib/reflect, with the same output (text by default,
 a table of the members; --output-mode json or raw for the outcome) and exit
 status.
 
-  --memberType  only members of this kind: operation, type or channel
-  --authority   only members of the package this authority URL names
+  --member-type  only members of this kind: operation, type or channel
+  --authority    only members of the package this authority URL names
 
 Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
 no reflect or does not take calls; 1 bd could not make the call.
 
 Examples:
   bd reflect
-  bd reflect --memberType operation
-  bd reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml`,
+  bd reflect --member-type operation
+  bd reflect --member-type operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml`,
 	Args:          cobra.NoArgs,
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -55,13 +55,7 @@ Examples:
 		if err != nil {
 			return HandleError("%v", err)
 		}
-		var args []wire.CallArgument
-		if cmd.Flags().Changed("memberType") {
-			args = append(args, wire.CallArgument{Name: "memberType", Value: reflectMemberType})
-		}
-		if cmd.Flags().Changed("authority") {
-			args = append(args, wire.CallArgument{Name: "authority", Value: reflectAuthority})
-		}
+		args := reflectArguments(cmd)
 		c, err := dialCaller()
 		if err != nil {
 			return err
@@ -71,8 +65,25 @@ Examples:
 	},
 }
 
+// reflectArguments are the arguments bd reflect sends: one per flag given.
+// The flag is dashed (--member-type); the parameter keeps stdlib.lumen's
+// spelling, memberType. --memberType is the flag's deprecated spelling.
+func reflectArguments(cmd *cobra.Command) []wire.CallArgument {
+	var args []wire.CallArgument
+	if cmd.Flags().Changed("member-type") || cmd.Flags().Changed("memberType") {
+		args = append(args, wire.CallArgument{Name: "memberType", Value: reflectMemberType})
+	}
+	if cmd.Flags().Changed("authority") {
+		args = append(args, wire.CallArgument{Name: "authority", Value: reflectAuthority})
+	}
+	return args
+}
+
 func init() {
-	reflectCmd.Flags().StringVar(&reflectMemberType, "memberType", "", "only members of this kind: operation, type or channel")
+	reflectCmd.Flags().StringVar(&reflectMemberType, "member-type", "", "only members of this kind: operation, type or channel")
+	reflectCmd.Flags().StringVar(&reflectMemberType, "memberType", "", "DEPRECATED: use --member-type")
+	_ = reflectCmd.Flags().MarkHidden("memberType") // Only fails if flag missing (caught in tests)
+	reflectCmd.MarkFlagsMutuallyExclusive("member-type", "memberType")
 	reflectCmd.Flags().StringVar(&reflectAuthority, "authority", "", "only members of the package this authority URL names")
 	addOutputModeFlag(reflectCmd)
 	rootCmd.AddCommand(reflectCmd)

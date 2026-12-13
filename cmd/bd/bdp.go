@@ -67,9 +67,10 @@ BDP scope, not only bd serve.
 The target is --scope <url> when given, otherwise the BDP service this
 workspace is connected to (bd connect <url> --protocol bdp).
 
-Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
-delete. Operations and channels: call and pull, which bd call and bd pull
-are the top-level aliases of.
+Reads: get (alias show), list, revisions, and scope (what the scope says of
+itself). Writes: create, put, update (alias patch), delete. Operations and
+channels: call and pull, which bd call and bd pull are the top-level aliases
+of.
 
 Output (--output-mode): text (the default: a table for a list, a property
 view for one resource), json (pretty) or raw (compact JSON). --json is raw.

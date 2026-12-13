@@ -585,9 +585,10 @@ bd bdp
     | The target is --scope <url> when given, otherwise the BDP service this
     | workspace is connected to (bd connect <url> --protocol bdp).
     |
-    | Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
-    | delete. Operations and channels: call and pull, which bd call and bd pull
-    | are the top-level aliases of.
+    | Reads: get (alias show), list, revisions, and scope (what the scope says of
+    | itself). Writes: create, put, update (alias patch), delete. Operations and
+    | channels: call and pull, which bd call and bd pull are the top-level aliases
+    | of.
     |
     | Output (--output-mode): text (the default: a table for a list, a property
     | view for one resource), json (pretty) or raw (compact JSON). --json is raw.
@@ -892,6 +893,30 @@ bd bdp revisions
   flag --limit -n type=int default="0" usage="cap the page at this many revisions"
   flag --omit type=stringArray default="[]" usage="drop this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
   flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
+
+bd bdp scope
+  use: "scope"
+  short: "scope: the scope's service descriptor and capabilities"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | scope: what the scope says of itself, from its two discovery reads: the
+    | service descriptor (GET /: the BDP version it speaks, and its revision) and
+    | the capabilities (GET /sys/capabilities: the primitives it offers under
+    | core, each with its limits, and what it says of the scope under scope).
+    |
+    | Text shows the descriptor's members, then each capability with its limits.
+    | json and raw print both answers as the service sent them, as
+    | {"service": <descriptor>, "capabilities": <capabilities>}.
+    |
+    | The operations, types and channels the scope's packages offer are listed
+    | by bd reflect.
+    |
+    | Examples:
+    |   bd bdp scope
+    |   bd bdp scope --output-mode json
+    |   bd bdp scope --scope https://example.com/bdp
 
 bd bdp update
   use: "update <id> [modifiers]"
@@ -6945,7 +6970,7 @@ bd recompute-blocked
     |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N, "rows_abstained": M}
 
 bd reflect
-  use: "reflect [--memberType operation|type|channel] [--authority <url>]"
+  use: "reflect [--member-type operation|type|channel] [--authority <url>]"
   short: "Experimental: list the package members the connected BDP service offers"
   group: "advanced"
   hidden: false
@@ -6960,18 +6985,19 @@ bd reflect
     | a table of the members; --output-mode json or raw for the outcome) and exit
     | status.
     |
-    |   --memberType  only members of this kind: operation, type or channel
-    |   --authority   only members of the package this authority URL names
+    |   --member-type  only members of this kind: operation, type or channel
+    |   --authority    only members of the package this authority URL names
     |
     | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
     | no reflect or does not take calls; 1 bd could not make the call.
     |
     | Examples:
     |   bd reflect
-    |   bd reflect --memberType operation
-    |   bd reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
+    |   bd reflect --member-type operation
+    |   bd reflect --member-type operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
   flag --authority type=string default="" usage="only members of the package this authority URL names"
-  flag --memberType type=string default="" usage="only members of this kind: operation, type or channel"
+  flag --member-type type=string default="" annotations={cobra_annotation_mutually_exclusive=["member-type memberType"]} usage="only members of this kind: operation, type or channel"
+  flag --memberType type=string default="" hidden annotations={cobra_annotation_mutually_exclusive=["member-type memberType"]} usage="DEPRECATED: use --member-type"
   flag --output-mode type=string default="" usage="text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd remember
