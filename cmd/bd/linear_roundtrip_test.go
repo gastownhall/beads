@@ -1033,3 +1033,28 @@ func TestLinearPullMilestonesUnchangedKeepsDependencyRows(t *testing.T) {
 		t.Fatalf("dependency rows changed on an unchanged milestone:\nbefore %+v\nafter  %+v", before, after)
 	}
 }
+
+// TestLinearPullMilestonesKeepsNonMilestoneParent: AC-4. A parent-child edge
+// to an issue that is not a Linear milestone epic survives a milestone move
+// and a milestone clear.
+func TestLinearPullMilestonesKeepsNonMilestoneParent(t *testing.T) {
+	h := newLinearMilestoneHarness(t)
+	h.setIssue(1, testMilestoneM1, "one")
+	h.setIssue(2, testMilestoneM2, "two")
+	h.milestonePull()
+	e1, e2, child := h.epicID(testMilestoneM1), h.epicID(testMilestoneM2), h.beadID(1)
+	plain := &types.Issue{Title: "plain epic", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeEpic}
+	if err := h.store.CreateIssue(h.ctx, plain, "test-actor"); err != nil {
+		t.Fatalf("CreateIssue(plain epic): %v", err)
+	}
+	h.addEdge(child, plain.ID, types.DepParentChild)
+	h.expectEdges("seed", child, pc(e1), pc(plain.ID))
+
+	h.setIssue(1, testMilestoneM2, "one")
+	h.milestonePull()
+	h.expectEdges("after move", child, pc(e2), pc(plain.ID))
+
+	h.setIssue(1, nil, "one")
+	h.milestonePull()
+	h.expectEdges("after clear", child, pc(plain.ID))
+}
