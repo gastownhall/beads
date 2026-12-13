@@ -155,6 +155,10 @@ type Client struct {
 	// protocol is Options.Protocol, validated; "" is ProtocolV0.
 	protocol     Protocol
 	v0NotOffered bool
+
+	// pullSSE is whether the scope's pull offers sse, read once, before the
+	// first BDP event watch (stream.go's checkPullSSE).
+	pullSSE pullSSECache
 }
 
 // New builds a client for base.
