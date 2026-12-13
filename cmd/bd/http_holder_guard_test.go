@@ -405,4 +405,58 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 			t.Errorf("after the holder's unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
 		}
 	})
+
+	// The stranger's release is the server's refusal, but the wire's
+	// already_claimed carries no holder, so the CLI re-reads the row to name
+	// the holder in the local route's words — and --force releases a foreign
+	// claim, as it does locally. Closed and unheld rows keep the local route's
+	// plain refusals rather than the server's flattened not_releasable prose.
+	t.Run("unclaim refusals", func(t *testing.T) {
+		id := claimed(t, "held by another")
+
+		mark := bob.gateway.mark()
+		stdout, stderr, err := bob.run(t, bd, "unclaim", id)
+		if err == nil {
+			t.Fatalf("a non-holder's unclaim succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !bob.gateway.sawWrite(mark, ":release") {
+			t.Errorf("the non-holder's unclaim never reached the server: the CLI refused it on its own\nstderr:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "Error unclaiming "+id+": issue claimed by a different actor: "+id+" is held by "+aliceSubject) {
+			t.Errorf("the refusal is not the local NotOwner sentence naming the holder %q:\n%s", aliceSubject, stderr)
+		}
+		if strings.Contains(stderr, `held by ""`) {
+			t.Errorf("the refusal names an empty holder:\n%s", stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "in_progress" || assignee != aliceSubject {
+			t.Errorf("after the refused unclaim %s = %s/%q, want in_progress/%q", id, status, assignee, aliceSubject)
+		}
+
+		stdout, stderr, err = bob.run(t, bd, "unclaim", id, "--force")
+		if err != nil {
+			t.Fatalf("a non-holder's --force unclaim failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if status, assignee := alice.row(t, bd, id); status != "open" || assignee != "" {
+			t.Errorf("after the forced unclaim %s = %s/%q, want open/unassigned", id, status, assignee)
+		}
+
+		closedID := claimed(t, "released then closed")
+		alice.mustRun(t, bd, "close", closedID, "--reason", "done")
+		stdout, stderr, err = alice.run(t, bd, "unclaim", closedID)
+		if err == nil {
+			t.Fatalf("the closed issue's unclaim succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, "cannot unclaim closed issue "+closedID) {
+			t.Errorf("the closed refusal is not the local sentence:\n%s", stderr)
+		}
+
+		unheldID := alice.create(t, bd, "never claimed")
+		stdout, stderr, err = bob.run(t, bd, "unclaim", unheldID)
+		if err == nil {
+			t.Fatalf("the unheld issue's unclaim succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+		if !strings.Contains(stderr, "issue "+unheldID+" is not assigned") {
+			t.Errorf("the unheld refusal is not the local sentence:\n%s", stderr)
+		}
+	})
 }

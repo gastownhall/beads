@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	storeissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/issueops"
@@ -47,7 +49,11 @@ func unclaimIssueRemote(ctx context.Context, issueStore storage.DoltStorage, ful
 	}
 	result, err := releaser.Release(ctx, req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error unclaiming %s: %s\n", fullID, remedy.PrintedMessage(err))
+		classified := releaseRefusalInLocalWords(ctx, issueStore, fullID, err)
+		if classified == nil {
+			classified = err
+		}
+		fmt.Fprintf(os.Stderr, "Error unclaiming %s: %s\n", fullID, remedy.PrintedMessage(classified))
 		return nil, false
 	}
 
@@ -72,4 +78,45 @@ func unclaimIssueRemote(ctx context.Context, issueStore storage.DoltStorage, ful
 	}
 	fmt.Printf("%s Unclaimed %s%s\n", ui.RenderPass("✓"), fullID, reasonMsg)
 	return nil, true
+}
+
+// releaseRefusalInLocalWords maps a served release refusal onto the local
+// route's pinned refusal sentences, or returns nil to print the server's
+// refusal as it came. The two sentinels that need it are the two the wire
+// under-specifies for a reader of stderr:
+//
+//   - ErrAlreadyClaimed (already_claimed): the wire's ClaimConflictError
+//     deliberately carries no holder (L-release-notowner), so the refusal is
+//     re-read once and the holder named in the shared NotOwner sentence.
+//   - ErrNotReleasable (not_releasable): the wire flattens "closed" and
+//     "holds no claim" into one code (L-release-notclaimed), so the row says
+//     which plain refusal this is.
+//
+// The re-read is only for the message: the server has already decided, and
+// nothing is written on this path. When the read fails, or shows no holder or
+// status that explains the refusal, the server's own words stand — never
+// `held by ""`. Capability-absent, not-found and transport errors are not
+// classified here at all.
+func releaseRefusalInLocalWords(ctx context.Context, issueStore storage.DoltStorage, fullID string, err error) error {
+	switch {
+	case errors.Is(err, storage.ErrAlreadyClaimed):
+		row, rerr := issueStore.GetIssue(ctx, fullID)
+		if rerr != nil || row == nil || row.Assignee == "" {
+			return nil
+		}
+		return storeissueops.NotOwnerReleaseRefusal(fullID, row.Assignee)
+	case errors.Is(err, issueops.ErrNotReleasable):
+		row, rerr := issueStore.GetIssue(ctx, fullID)
+		if rerr != nil || row == nil {
+			return nil
+		}
+		if row.Status == types.StatusClosed {
+			return fmt.Errorf("cannot unclaim closed issue %s", fullID)
+		}
+		if row.Assignee == "" {
+			return fmt.Errorf("issue %s is not assigned", fullID)
+		}
+		return nil
+	}
+	return nil
 }

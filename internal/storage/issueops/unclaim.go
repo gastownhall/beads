@@ -11,6 +11,16 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+// NotOwnerReleaseRefusal is the pinned refusal for releasing a claim held by
+// another actor, shared by every route that releases: the embedded seam below
+// returns it, and a remote route (the served Releaser) rebuilds it from its
+// own re-read so the http text cannot drift from the local text. holder is
+// spelled by remedy.PrintedValue, like the values in the seam's own errors.
+func NotOwnerReleaseRefusal(id, holder string) error {
+	return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
+		storage.ErrNotOwner, id, remedy.PrintedValue(holder))
+}
+
 // UnclaimIssueInTx atomically releases a claimed issue: it clears the assignee,
 // resets status to "open", clears started_at, deletes the issue's lease row
 // (see UpsertLeaseInTx) and rewrites row_lock so a concurrent reclaim or close
@@ -59,8 +69,7 @@ func UnclaimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, for
 	// verbatim, so a caller naming its own identity under a different layer's
 	// spelling (ga-5ksp5) is not refused as a stranger.
 	if !force && !actorMatches(oldIssue.Assignee, actor) {
-		return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
-			storage.ErrNotOwner, id, remedy.PrintedValue(oldIssue.Assignee))
+		return NotOwnerReleaseRefusal(id, oldIssue.Assignee)
 	}
 
 	now := time.Now().UTC()
@@ -101,8 +110,7 @@ func UnclaimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, for
 			return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 		}
 		if !force && !actorMatches(current.Assignee, actor) {
-			return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
-				storage.ErrNotOwner, id, remedy.PrintedValue(current.Assignee))
+			return NotOwnerReleaseRefusal(id, current.Assignee)
 		}
 		return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 	}
