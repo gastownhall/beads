@@ -468,6 +468,20 @@ commands:
           exit: 3
           words: 'capability-not-supported'
           embedded_exit: 5
+  - command: bd bdp scope
+    cases:
+      - id: bdp-scope
+        class: refuses
+        note: 'bd bdp scope reads the service descriptor and the capabilities of --scope or of the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, scope]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp answers both discovery reads, GET / and GET /sys/capabilities, which bd bdp scope shows as the descriptor''s members and then each capability (text, the default output mode); the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^capabilities:$'
+          embedded_exit: 5
   - command: bd bdp update
     cases:
       - id: bdp-update
