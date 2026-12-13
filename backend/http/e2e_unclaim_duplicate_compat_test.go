@@ -71,3 +71,65 @@ func TestE2E_UnclaimCompat(t *testing.T) {
 		}
 	})
 }
+
+// TestE2E_DuplicateSupersedeCompat is the same floor for `bd duplicate` and
+// `bd supersede`: both write through issues:batchApply, so an older server
+// without the token refuses them before the dial, and the MC production
+// capability list — which carries it — closes the source with its edge.
+func TestE2E_DuplicateSupersedeCompat(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	bin := buildBD(t)
+	addr := startE2EServer(t)
+
+	t.Run("older server without issues.batchApply", func(t *testing.T) {
+		for _, cmd := range []struct {
+			name string
+			args func(src, dst string) []string
+		}{
+			{"duplicate", func(src, dst string) []string { return []string{"duplicate", src, "--of", dst} }},
+			{"supersede", func(src, dst string) []string { return []string{"supersede", src, "--with", dst} }},
+		} {
+			t.Run(cmd.name, func(t *testing.T) {
+				proxyAddr, counter := startMaskingProxy(t, addr, dropCapabilities("issues.batchApply"))
+				f := newHTTPFixture(t, bin, proxyAddr)
+				src := f.create("aged-out "+cmd.name+" source", "-t", "task")
+				dst := f.create("aged-out "+cmd.name+" target", "-t", "task")
+
+				counter.reset()
+				r := f.run(nil, cmd.args(src, dst)...)
+				if r.code != 1 {
+					t.Fatalf("bd %s against a server without issues.batchApply exited %d, want 1: %s",
+						cmd.name, r.code, r.stdout)
+				}
+				if !strings.Contains(r.stdout+r.stderr, "issues.batchApply") {
+					t.Errorf("the refusal does not name the missing capability: stdout=%s stderr=%s", r.stdout, r.stderr)
+				}
+				for _, p := range counter.snapshot() {
+					if !strings.HasPrefix(p, "GET ") {
+						t.Errorf("the refused bd %s sent %s; the refusal must come before any write", cmd.name, p)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("mc production capability list", func(t *testing.T) {
+		proxyAddr, _ := startMaskingProxy(t, addr, mcContextMask)
+		f := newHTTPFixture(t, bin, proxyAddr)
+		dup, canonical := f.create("MC duplicate", "-t", "task"), f.create("MC canonical", "-t", "task")
+		f.mustRun(nil, "duplicate", dup, "--of", canonical)
+
+		sup, replacement := f.create("MC superseded", "-t", "task"), f.create("MC replacement", "-t", "task")
+		f.mustRun(nil, "supersede", sup, "--with", replacement)
+
+		for _, tc := range []struct{ src, dst string }{{dup, canonical}, {sup, replacement}} {
+			rows := jsonRows(t, f.mustRun(nil, "show", tc.src, "--json").stdout)
+			if len(rows) != 1 || rows[0]["status"] != "closed" {
+				t.Fatalf("after the batch %s = %v, want closed", tc.src, rows)
+			}
+			if out := f.mustRun(nil, "show", tc.src, "--json").stdout; !strings.Contains(out, tc.dst) {
+				t.Errorf("after the batch %s carries no edge to %s:\n%s", tc.src, tc.dst, out)
+			}
+		}
+	})
+}

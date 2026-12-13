@@ -548,4 +548,53 @@ func TestHTTPWorkspaceHolderChecksAreTheServers(t *testing.T) {
 				got.Text, got.Author, "handing back", aliceSubject)
 		}
 	})
+
+	// `bd duplicate` and `bd supersede` land the edge and the close as ONE
+	// all-or-nothing batch request — a refused close cannot leave the link
+	// behind — and send no separate dependency write or :close.
+	t.Run("duplicate", func(t *testing.T) {
+		src := alice.create(t, bd, "the duplicate")
+		dst := alice.create(t, bd, "the canonical")
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "duplicate", src, "--of", dst)
+		if err != nil {
+			t.Fatalf("bd duplicate failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if writes := alice.gateway.writesSince(mark); len(writes) != 1 || !strings.Contains(writes[0], ":batchApply") {
+			t.Errorf("bd duplicate sent writes %v, want exactly one :batchApply", writes)
+		}
+		if !strings.Contains(stdout, "✓ Marked "+src+" as duplicate of "+dst+" (closed)") {
+			t.Errorf("bd duplicate does not print the local line:\n%s", stdout)
+		}
+		if status, _ := alice.row(t, bd, src); status != "closed" {
+			t.Errorf("after bd duplicate %s is %s, want closed", src, status)
+		}
+		if out := alice.mustRun(t, bd, "show", src, "--json"); !strings.Contains(out, dst) {
+			t.Errorf("after bd duplicate %s carries no edge to %s:\n%s", src, dst, out)
+		}
+	})
+
+	t.Run("supersede", func(t *testing.T) {
+		src := alice.create(t, bd, "the superseded")
+		dst := alice.create(t, bd, "the replacement")
+
+		mark := alice.gateway.mark()
+		stdout, stderr, err := alice.run(t, bd, "supersede", src, "--with", dst)
+		if err != nil {
+			t.Fatalf("bd supersede failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		if writes := alice.gateway.writesSince(mark); len(writes) != 1 || !strings.Contains(writes[0], ":batchApply") {
+			t.Errorf("bd supersede sent writes %v, want exactly one :batchApply", writes)
+		}
+		if !strings.Contains(stdout, "✓ Marked "+src+" as superseded by "+dst+" (closed)") {
+			t.Errorf("bd supersede does not print the local line:\n%s", stdout)
+		}
+		if status, _ := alice.row(t, bd, src); status != "closed" {
+			t.Errorf("after bd supersede %s is %s, want closed", src, status)
+		}
+		if out := alice.mustRun(t, bd, "show", src, "--json"); !strings.Contains(out, dst) {
+			t.Errorf("after bd supersede %s carries no edge to %s:\n%s", src, dst, out)
+		}
+	})
 }

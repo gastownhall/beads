@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var duplicateCmd = &cobra.Command{
@@ -97,20 +101,33 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("canonical issue not found: %s", canonicalID)
 	}
 
-	// Add a "duplicates" dependency edge (duplicate → canonical)
-	dep := &types.Dependency{
-		IssueID:     duplicateID,
-		DependsOnID: canonicalID,
-		Type:        types.DepDuplicates,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add duplicate link: %w", err)
-	}
+	// Add a "duplicates" dependency edge (duplicate → canonical), then close
+	// the duplicate. On a remote-backend store (a `bd connect` workspace) both
+	// land as ONE all-or-nothing batch through the served BatchApplier — the
+	// raw AddDependency/CloseIssue seam is refused by the http backend, and
+	// two separate writes would leave the link behind a refused close.
+	if storeIsRemoteBackend(store) {
+		if err := markClosedWithEdgeRemote(ctx, store, actor, duplicateID, canonicalID, types.DepDuplicates); err != nil {
+			if itemCloseRefused(err) {
+				return fmt.Errorf("failed to close duplicate: %w", err)
+			}
+			return fmt.Errorf("failed to add duplicate link: %w", err)
+		}
+	} else {
+		dep := &types.Dependency{
+			IssueID:     duplicateID,
+			DependsOnID: canonicalID,
+			Type:        types.DepDuplicates,
+		}
+		if err := store.AddDependency(ctx, dep, actor); err != nil {
+			return fmt.Errorf("failed to add duplicate link: %w", err)
+		}
 
-	// Close the duplicate issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close duplicate: %w", err)
+		// Close the duplicate issue through the lifecycle operation so it
+		// records the complete closure state.
+		if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
+			return fmt.Errorf("failed to close duplicate: %w", err)
+		}
 	}
 
 	commandDidWrite.Store(true)
@@ -167,20 +184,31 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("replacement issue not found: %s", newID)
 	}
 
-	// Add a "supersedes" dependency edge (old → new)
-	dep := &types.Dependency{
-		IssueID:     oldID,
-		DependsOnID: newID,
-		Type:        types.DepSupersedes,
-	}
-	if err := store.AddDependency(ctx, dep, actor); err != nil {
-		return fmt.Errorf("failed to add supersede link: %w", err)
-	}
+	// Add a "supersedes" dependency edge (old → new), then close the
+	// superseded issue. On a remote-backend store both land as ONE
+	// all-or-nothing batch through the served BatchApplier — see runDuplicate.
+	if storeIsRemoteBackend(store) {
+		if err := markClosedWithEdgeRemote(ctx, store, actor, oldID, newID, types.DepSupersedes); err != nil {
+			if itemCloseRefused(err) {
+				return fmt.Errorf("failed to close superseded issue: %w", err)
+			}
+			return fmt.Errorf("failed to add supersede link: %w", err)
+		}
+	} else {
+		dep := &types.Dependency{
+			IssueID:     oldID,
+			DependsOnID: newID,
+			Type:        types.DepSupersedes,
+		}
+		if err := store.AddDependency(ctx, dep, actor); err != nil {
+			return fmt.Errorf("failed to add supersede link: %w", err)
+		}
 
-	// Close the superseded issue through the lifecycle operation so it records
-	// the complete closure state.
-	if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
-		return fmt.Errorf("failed to close superseded issue: %w", err)
+		// Close the superseded issue through the lifecycle operation so it
+		// records the complete closure state.
+		if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
+			return fmt.Errorf("failed to close superseded issue: %w", err)
+		}
 	}
 
 	commandDidWrite.Store(true)
@@ -195,4 +223,46 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s Marked %s as superseded by %s (closed)\n", ui.RenderPass("✓"), oldID, newID)
 	return nil
+}
+
+// markClosedWithEdgeRemote lands a duplicate/supersede — the depType edge
+// src→dst, then src's close — as ONE all-or-nothing batch on a remote-backend
+// store (a `bd connect` workspace). The items keep the local route's order,
+// and the close carries Force so the direct route's unguarded close keeps its
+// meaning; the template guard is never bypassed, by any force (AC-7 pins it).
+// The server commits the batch; there is no routed commit to make here.
+func markClosedWithEdgeRemote(ctx context.Context, store storage.DoltStorage, actor, src, dst string, depType types.DependencyType) error {
+	applier, err := store.BatchApplier()
+	if err != nil {
+		return err
+	}
+	_, err = applier.ApplyBatch(ctx, issueops.ApplyBatchRequest{
+		Actor: actor,
+		Items: []issueops.ApplyItem{
+			{
+				Kind: issueops.ItemDepAdd,
+				DepAdd: &issueops.DepAddItem{
+					Source: issueops.Ref{ID: src},
+					Target: issueops.Ref{ID: dst},
+					Type:   depType,
+				},
+			},
+			{
+				Kind: issueops.ItemClose,
+				Close: &issueops.CloseItem{
+					Target: issueops.Ref{ID: src},
+					Force:  true,
+				},
+			},
+		},
+	})
+	return err
+}
+
+// itemCloseRefused reports whether err is the batch's close item refusing —
+// the item wrapper names the kind, so the prefix a caller prints stays correct
+// even if the item order changes.
+func itemCloseRefused(err error) bool {
+	var item *issueops.ItemError
+	return errors.As(err, &item) && item.Kind == issueops.ItemClose
 }

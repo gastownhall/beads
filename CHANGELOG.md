@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on an http
+  workspace (`bd connect`).** All three called raw store methods the http
+  backend refuses, failing with `operation "UnclaimIssue" (or
+  "AddDependency") not supported by the http backend`. A release now goes
+  through the served release operation, with `--reason` as a comment and
+  the local refusal words naming the holder; the duplicate/supersede edge
+  and its close land as one all-or-nothing batch, so a refused close (a
+  template, say) cannot leave the link behind. Local routes are
+  unchanged.
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
