@@ -95,8 +95,10 @@ type Request struct {
 	Cascade bool `json:"cascade,omitempty"`
 	DryRun  bool `json:"dryRun,omitempty"`
 
-	// Operation is the standard library operation a call names (query),
-	// and Query its predicate (stdlib.lumen#QueryExpr).
+	// Operation is the operation a call names: a standard library
+	// operation by its name (query, batch), or a facade qualified by its
+	// package (stdlib/show, stdlib/delete: Facade). Query is a query's
+	// predicate (stdlib.lumen#QueryExpr).
 	Operation string `json:"operation,omitempty"`
 	Query     Node   `json:"query,omitempty"`
 	// Channel is the channel a pull reads: the rest of an earlier query.
@@ -105,7 +107,7 @@ type Request struct {
 	// Revisions asks an export for every revision, not the current state.
 	Revisions bool `json:"revisions,omitempty"`
 
-	// Refs is the ids a getMany reads or a deleteMany removes.
+	// Refs is the ids a show reads or a delete removes.
 	Refs []string `json:"refs,omitempty"`
 
 	// Items is a batch's invocations, in order, and Atomic says all of

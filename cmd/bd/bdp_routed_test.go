@@ -429,7 +429,7 @@ func TestRoutedProfileRecord(t *testing.T) {
 		t.Fatal("no record after saving one")
 	}
 	pr := rec.profile()
-	if !pr.Advertises("get.selector") || pr.Advertises("list.sort") || pr.Model != bdproute.ModelIssue || !pr.HasOperation("closeIssue") {
+	if !pr.Advertises("get.selector") || pr.Advertises("list.sort") || pr.Model != bdproute.ModelIssue || !pr.HasOperation("issue/closeIssue") || pr.HasOperation("closeIssue") {
 		t.Errorf("the record does not rebuild the profile: %+v", pr)
 	}
 	if _, ok := loadRoutedProfile("http://other.example"); ok {

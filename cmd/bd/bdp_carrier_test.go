@@ -160,10 +160,10 @@ func TestGenericOperationArguments(t *testing.T) {
 }
 
 // manyNameCase is one service for TestRoutedShowManyName and
-// TestRoutedDeleteManyName: the names of the operation it offers, and the
-// start of the one request bd sends, with the operation's path and the
-// name of the argument that carries the ids. An empty want is a refusal
-// that names every name, newest first.
+// TestRoutedDeleteManyName: the standard library members it reflects, by
+// their member names, and the start of the one request bd sends, with the
+// operation's path and the name of the argument that carries the ids. An
+// empty want is a refusal that names every name, newest first.
 type manyNameCase struct {
 	name    string
 	members []string
@@ -171,7 +171,8 @@ type manyNameCase struct {
 }
 
 // runManyNames runs line on a service offering each case's names, beside
-// the standard library's query, and checks what bd sent or refused.
+// the standard library's query, and checks what bd sent or refused. names
+// are the qualified names the refusal gives, newest first.
 func runManyNames(t *testing.T, core string, cmd *cobra.Command, line []string, answer string, names []string, cases []manyNameCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -200,48 +201,81 @@ func runManyNames(t *testing.T, core string, cmd *cobra.Command, line []string, 
 	}
 }
 
-// bd show with several ids is one call of the standard library's
-// showResources, with the ids as resources, or of showMany or getMany,
-// with them as refs, on a service that has not moved to the new name. The
-// newest name a service offers wins, and with none bd refuses, naming
-// showResources first.
+// bd show with several ids is one call of the standard library's show,
+// stdlib/show (bdp-cli §6.2, gastownhall/bdp#739), with the ids as refs. A
+// service that has not moved to it is sent an earlier name: the draft's
+// showResources, with the ids as resources, or showMany or getMany, with
+// them as refs. The newest name a service offers wins, and with none bd
+// refuses, naming stdlib/show first.
 func TestRoutedShowManyName(t *testing.T) {
 	const (
+		showNew   = `POST /sys/packages/stdlib/show/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}]}`
 		resources = `POST /sys/packages/stdlib/showResources/-/call {"arguments":[{"name":"resources","value":[{"id":"a"},{"id":"b"}]}]}`
 		showMany  = `POST /sys/packages/stdlib/showMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}]}`
 		getMany   = `POST /sys/packages/stdlib/getMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}]}`
 	)
-	show, shows, get := bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation
 	runManyNames(t, readsCore, showCmd, []string{"show", "a", "b"},
 		`{"outcome":{"kind":"success","value":{"found":[],"missing":[{"ref":{"id":"a"}},{"ref":{"id":"b"}}]}}}`,
-		[]string{show, shows, get}, []manyNameCase{
-			{"new only", []string{show}, resources},
-			{"showMany only", []string{shows}, showMany},
-			{"getMany only", []string{get}, getMany},
-			{"all three", []string{get, shows, show}, resources},
-			{"new and getMany", []string{get, show}, resources},
-			{"both old", []string{get, shows}, showMany},
+		[]string{bdproute.ShowOperation, bdproute.ShowResourcesOperation, bdproute.ShowManyOperation, bdproute.GetManyOperation},
+		[]manyNameCase{
+			{"new only", []string{"show"}, showNew},
+			{"new and today's", []string{"showMany", "show"}, showNew},
+			{"every name", []string{"getMany", "showMany", "showResources", "show"}, showNew},
+			{"draft only", []string{"showResources"}, resources},
+			{"showMany only", []string{"showMany"}, showMany},
+			{"getMany only", []string{"getMany"}, getMany},
+			{"draft and getMany", []string{"getMany", "showResources"}, resources},
+			{"both old", []string{"getMany", "showMany"}, showMany},
 			{"neither", nil, ""},
 		})
 }
 
 // bd delete with several ids is one call of the standard library's
-// deleteResources, with the ids as resources, or of deleteMany, with them
-// as refs, on a service that has not moved to the new name. The new name
-// wins where a service offers both, and with neither bd refuses, naming
-// deleteResources first.
+// delete, stdlib/delete (bdp-cli §6.2, gastownhall/bdp#739), with the ids
+// as refs. A service that has not moved to it is sent an earlier name: the
+// draft's deleteResources, with the ids as resources, or deleteMany, with
+// them as refs. The newest name wins, and with none bd refuses, naming
+// stdlib/delete first.
 func TestRoutedDeleteManyName(t *testing.T) {
 	const (
+		deleteNew  = `POST /sys/packages/stdlib/delete/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}`
 		resources  = `POST /sys/packages/stdlib/deleteResources/-/call {"arguments":[{"name":"resources","value":[{"id":"a"},{"id":"b"}]}`
 		deleteMany = `POST /sys/packages/stdlib/deleteMany/-/call {"arguments":[{"name":"refs","value":[{"id":"a"},{"id":"b"}]}`
 	)
-	del, old := bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation
 	runManyNames(t, writesCore, deleteCmd, []string{"delete", "a", "b", "--force"},
 		`{"outcome":{"kind":"success","value":[{"ref":{"id":"a"},"status":"deleted","rev":"r9"},{"ref":{"id":"b"},"status":"deleted","rev":"r9"}]}}`,
-		[]string{del, old}, []manyNameCase{
-			{"new only", []string{del}, resources},
-			{"old only", []string{old}, deleteMany},
-			{"both", []string{old, del}, resources},
+		[]string{bdproute.DeleteOperation, bdproute.DeleteResourcesOperation, bdproute.DeleteManyOperation},
+		[]manyNameCase{
+			{"new only", []string{"delete"}, deleteNew},
+			{"new and today's", []string{"deleteMany", "delete"}, deleteNew},
+			{"draft only", []string{"deleteResources"}, resources},
+			{"today's only", []string{"deleteMany"}, deleteMany},
+			{"draft and today's", []string{"deleteMany", "deleteResources"}, resources},
 			{"neither", nil, ""},
 		})
+}
+
+// A stdlib facade is never sent to the issue package's operation of the
+// same bare name: on a service whose issue package alone reflects show
+// and delete, several ids are refused, and nothing is sent.
+func TestRoutedFacadeIgnoresIssueNames(t *testing.T) {
+	for _, tc := range []struct {
+		core string
+		cmd  *cobra.Command
+		line []string
+		op   string
+	}{
+		{readsCore, showCmd, []string{"show", "a", "b"}, bdproute.ShowOperation},
+		{writesCore, deleteCmd, []string{"delete", "a", "b", "--force"}, bdproute.DeleteOperation},
+	} {
+		svc := newGenericService(t, tc.core, []bdproute.Member{
+			{Authority: stdlibAuthority, Name: "query"},
+			{Authority: bdproute.AuthorityIssue, Name: "show"},
+			{Authority: bdproute.AuthorityIssue, Name: "delete"},
+		})
+		reqs, _, errOut, code := svc.run(false, routedOn(t, svc, tc.cmd, tc.line[0], tc.line[1:]...))
+		if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "operation "+tc.op+",") {
+			t.Errorf("%s on issue/%s only: exit %d, requests %q, stderr %q; want a refusal naming %s", tc.line[0], tc.line[0], code, reqs, errOut, tc.op)
+		}
+	}
 }

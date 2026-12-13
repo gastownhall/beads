@@ -470,7 +470,7 @@ func TestGenericEdit(t *testing.T) {
 func TestGenericNoteIsRefused(t *testing.T) {
 	svc := newGenericService(t, writesCore, writesMembers)
 	reqs, _, errOut, code := svc.run(false, func() (bool, error) { return bdpNoteRefused("bd-1") })
-	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "updateResource") || !strings.Contains(errOut, "bd update bd-1 --notes TEXT") {
+	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "stdlib/update") || !strings.Contains(errOut, "bd update bd-1 --notes TEXT") {
 		t.Errorf("note: exit %d, requests %q, stderr %q", code, reqs, errOut)
 	}
 }

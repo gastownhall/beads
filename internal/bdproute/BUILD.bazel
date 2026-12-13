@@ -26,6 +26,7 @@ go_test(
         "generic_test.go",
         "lower_test.go",
         "many_test.go",
+        "names_test.go",
         "query_test.go",
         "route_test.go",
         "table_test.go",
