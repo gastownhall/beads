@@ -1,0 +1,520 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gastownhall/bdp/specs/generated/schema/stdlib.schema.json",
+  "$defs": {
+    "text": {
+      "description": "Free text — a nominal string.",
+      "type": "string"
+    },
+    "Annotation": {
+      "description": "Annotation — a rev-neutral resource that points AT a target resource and carries its own payload.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The annotated resource, as a soft reference.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "Comment": {
+      "description": "Comment — free-text commentary on a target resource.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The annotated resource, as a soft reference.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "body": {
+          "description": "The comment text.",
+          "type": "string"
+        },
+        "author": {
+          "description": "Computed: the creating actor, projected from the Comment's provenance. It is not a write input.",
+          "type": "string"
+        },
+        "inReplyTo": {
+          "description": "Optional: a soft reference to the parent comment.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "target",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Label": {
+      "description": "Label — a named tag on a target resource.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The annotated resource, as a soft reference.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "name": {
+          "description": "The tag. Together with `target`, it is the natural key, which 0.2.3 enforces with a package-layer upsert guard (§1.2).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "QueryExpr": {
+      "description": "The full query predicate — the rich form of `enumerate`'s flat [[core.lumen#Filter]].",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/QueryExpr"
+              }
+            },
+            "kind": {
+              "const": "all"
+            }
+          },
+          "required": [
+            "kind",
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/QueryExpr"
+              }
+            },
+            "kind": {
+              "const": "any"
+            }
+          },
+          "required": [
+            "kind",
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expr": {
+              "$ref": "#/$defs/QueryExpr"
+            },
+            "kind": {
+              "const": "not"
+            }
+          },
+          "required": [
+            "kind",
+            "expr"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "$ref": "core.schema.json#/$defs/listCondition"
+            },
+            "kind": {
+              "const": "cond"
+            }
+          },
+          "required": [
+            "kind",
+            "condition"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "edge": {
+              "$ref": "core.schema.json#/$defs/PathString"
+            },
+            "direction": {
+              "enum": [
+                "out",
+                "in"
+              ],
+              "default": "out"
+            },
+            "where": {
+              "$ref": "#/$defs/QueryExpr"
+            },
+            "kind": {
+              "const": "via"
+            }
+          },
+          "required": [
+            "kind",
+            "edge"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "SearchMode": {
+      "description": "How a search matches — `lexical` (substring / full-text, the floor for any `search` service).",
+      "enum": [
+        "lexical",
+        "semantic",
+        "hybrid"
+      ]
+    },
+    "SearchHit": {
+      "description": "One ranked search result — the matched resource.",
+      "type": "object",
+      "properties": {
+        "resource": {
+          "description": "The matched resource.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "score": {
+          "description": "Its relevance: higher is better. The scale is set by the service and is comparable only within one response.",
+          "type": "number"
+        },
+        "snippet": {
+          "description": "An optional highlighted excerpt.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "resource",
+        "score"
+      ],
+      "additionalProperties": false
+    },
+    "GraphNode": {
+      "description": "One resource reached by a traversal, with the fewest hops from any root at which it was found.",
+      "type": "object",
+      "properties": {
+        "resource": {
+          "description": "The resource.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "depth": {
+          "description": "The fewest hops from any root at which it was found.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resource",
+        "depth"
+      ],
+      "additionalProperties": false
+    },
+    "GraphEdge": {
+      "description": "One relationship traversed — the edge resource itself and its endpoints.",
+      "type": "object",
+      "properties": {
+        "edge": {
+          "description": "The edge resource.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "type": {
+          "description": "Its type path.",
+          "$ref": "core.schema.json#/$defs/PathString"
+        },
+        "source": {
+          "description": "Its source endpoint.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "target": {
+          "description": "Its target endpoint.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "edge",
+        "type",
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "Subgraph": {
+      "description": "The result of a `graph` traversal — the reachable nodes and the edges among them.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          }
+        }
+      },
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "additionalProperties": false
+    },
+    "BatchItem": {
+      "description": "One invocation inside a `batch` — the op to run and its `arguments`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A caller label, echoed on the matching result.",
+          "type": "string"
+        },
+        "op": {
+          "description": "The op to run: a primitive name like `create`, `patch` or `delete`, or an operation path like `issue/claim`.",
+          "$ref": "core.schema.json#/$defs/PathString"
+        },
+        "arguments": {
+          "description": "Its inputs, in the same name/value shape as [[core.lumen#Request]].",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "BatchResult": {
+      "description": "The fate of one `BatchItem`, correlated by `id` — the item's own `Outcome` (success / failure / fault / canceled).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The item's caller label.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "How the item settled.",
+          "$ref": "core.schema.json#/$defs/Outcome"
+        }
+      },
+      "required": [
+        "id",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "ShowManyResult": {
+      "description": "The result of `showMany` — the hits, each tagged with the ref passed, and the refs that did not resolve.",
+      "type": "object",
+      "properties": {
+        "found": {
+          "description": "The resolved hits, in request order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShowManyHit"
+          }
+        },
+        "missing": {
+          "description": "The refs that did not resolve — absent, or retired (unpinned).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MissingRef"
+          }
+        }
+      },
+      "required": [
+        "found",
+        "missing"
+      ],
+      "additionalProperties": false
+    },
+    "ShowManyHit": {
+      "description": "One resolved hit in [[stdlib.lumen#showMany]].",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "description": "The ref the caller passed (an alias name is preserved here, though `resource.id` is the canonical target).",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "resource": {
+          "description": "The resolved representation, projected by `select`.",
+          "$ref": "core.schema.json#/$defs/rep"
+        }
+      },
+      "required": [
+        "ref",
+        "resource"
+      ],
+      "additionalProperties": false
+    },
+    "MissingRef": {
+      "description": "One ref that did not resolve in [[stdlib.lumen#showMany]].",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "description": "The ref that did not resolve.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "retired": {
+          "description": "True when the target is retired (a tombstone, unpinned 410).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "KvEntry": {
+      "description": "A general-purpose scoped key-value entry.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The entry's value, opaque text. The key is the resource `id`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "DuplicateGroup": {
+      "description": "A set of resources sharing identical content.",
+      "type": "object",
+      "properties": {
+        "members": {
+          "description": "The duplicates.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "contentKey": {
+          "description": "Optionally, the shared content key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "additionalProperties": false
+    },
+    "SimilarPair": {
+      "description": "One scored pair of similar resources.",
+      "type": "object",
+      "properties": {
+        "a": {
+          "description": "One resource of the pair.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "b": {
+          "description": "The other.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "score": {
+          "description": "How similar they are.",
+          "type": "number"
+        },
+        "reason": {
+          "description": "Optionally, why they were judged similar.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "score"
+      ],
+      "additionalProperties": false
+    },
+    "LintResult": {
+      "description": "One resource's lint findings — the resource and its list of issues (missing sections, warnings).",
+      "type": "object",
+      "properties": {
+        "resource": {
+          "description": "The resource checked.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "findings": {
+          "description": "What is wrong, such as missing sections or warnings.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "resource",
+        "findings"
+      ],
+      "additionalProperties": false
+    },
+    "DeleteOutcome": {
+      "description": "The fate of one requested target in [[stdlib.lumen#deleteMany]].",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "description": "The target this outcome is for.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "status": {
+          "description": "`deleted` (tombstone minted), `would-delete` (a `dryRun` projection of a real retirement).",
+          "enum": [
+            "deleted",
+            "would-delete",
+            "skipped",
+            "not-found",
+            "blocked"
+          ]
+        },
+        "rev": {
+          "description": "The tombstone revision — minted now on `deleted`.",
+          "$ref": "core.schema.json#/$defs/Rev"
+        },
+        "retired": {
+          "description": "Every id retired for this target — the target itself plus, under `cascade`.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "reason": {
+          "description": "Why, when `blocked`, `skipped`, or `not-found` (e.g. `referential-integrity` for a restricted cascade).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "status"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

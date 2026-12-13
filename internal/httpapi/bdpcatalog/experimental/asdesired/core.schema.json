@@ -1,0 +1,3308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gastownhall/bdp/specs/generated/schema/core.schema.json",
+  "$defs": {
+    "BdpScope": {
+      "description": "The URL of a BDP scope (a store).",
+      "$ref": "#/$defs/AbsoluteUri"
+    },
+    "Scope": {
+      "description": "The decoder ring for every id — the namespace an `id` resolves in, and so how to read the `id`.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/BdpScope"
+        },
+        {
+          "const": "uri"
+        }
+      ]
+    },
+    "Rev": {
+      "description": "A resource-version token — opaque by definition; compared for exact equality only, never inspected.",
+      "type": "string"
+    },
+    "RevResult": {
+      "description": "The wire body of a bare-`Rev` return (a `-> Rev` callable such as `removeDependency`).",
+      "type": "object",
+      "properties": {
+        "rev": {
+          "description": "The minted revision.",
+          "$ref": "#/$defs/Rev"
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "additionalProperties": false
+    },
+    "DeleteResult": {
+      "description": "The wire body of [[core.lumen#delete]] — a SUPERSET of [[core.lumen#RevResult]].",
+      "type": "object",
+      "properties": {
+        "rev": {
+          "description": "The target's tombstone `Rev` — minted now, or the existing one on an idempotent re-delete.",
+          "$ref": "#/$defs/Rev"
+        },
+        "cascaded": {
+          "description": "The `cascade`-typed structural dependents reaped (transitively) because the target was retired under `cascade`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "dryRun": {
+          "description": "Echoes the request.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cascaded",
+        "dryRun"
+      ],
+      "additionalProperties": false
+    },
+    "Digest": {
+      "description": "A content-addressed rev (sha256 / commit) — a Rev that is a digest.",
+      "$ref": "#/$defs/Rev"
+    },
+    "ResourceId": {
+      "description": "The identity of a resource — a scope, an id within it, and an optional revision.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "description": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local).",
+          "$ref": "#/$defs/Scope"
+        },
+        "id": {
+          "description": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`).",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The specific revision; absent ⇒ the current one.",
+          "$ref": "#/$defs/Rev"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceRef": {
+      "description": "A reference to a resource is just its id.",
+      "$ref": "#/$defs/ResourceId"
+    },
+    "ref": {
+      "description": "A typed (phantom) reference — the by-reference form.",
+      "$ref": "#/$defs/ResourceRef"
+    },
+    "pinned": {
+      "description": "A reference pinned to one exact revision (`rev` present).",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "description": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local).",
+          "$ref": "#/$defs/Scope"
+        },
+        "id": {
+          "description": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`).",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The specific revision; absent ⇒ the current one.",
+          "$ref": "#/$defs/Rev"
+        }
+      },
+      "required": [
+        "id",
+        "rev"
+      ],
+      "additionalProperties": false
+    },
+    "unpinned": {
+      "description": "An unpinned reference (`rev` absent) — floats to the current revision.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "description": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local).",
+          "$ref": "#/$defs/Scope"
+        },
+        "id": {
+          "description": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`).",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The specific revision; absent ⇒ the current one.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/Rev"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "rep": {
+      "description": "The representation of a versioned resource — the protocol envelope around a typed `body: T`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's identity (scope + id); on a representation `rev` is the resolved revision.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "authority": {
+          "description": "The authoritative body that defines `type` — a bead's defining document, or a registry like IANA for content.",
+          "$ref": "#/$defs/Authority"
+        },
+        "type": {
+          "description": "The type path, resolved within `authority`'s namespace.",
+          "$ref": "#/$defs/PathString"
+        },
+        "body": {
+          "description": "The typed body — the domain payload."
+        },
+        "metadata": {
+          "description": "Opaque per-resource sidecar the protocol does not interpret.",
+          "$ref": "#/$defs/Metadata"
+        },
+        "provenance": {
+          "description": "Who caused this revision, how its period began, and when.",
+          "$ref": "#/$defs/Provenance"
+        },
+        "createdAt": {
+          "description": "The resource's birth time, denormalized onto every revision.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "storageClass": {
+          "description": "How the resource is kept — durable, ephemeral, or intrinsic.",
+          "$ref": "#/$defs/StorageClass"
+        },
+        "retired": {
+          "description": "True on a tombstone — the final, retired revision ([[core.lumen#delete]]); its `body` is `null`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Resource": {
+      "description": "An untyped representation — `rep<any>`. Used where the body type is unknown or open (a mixed listing, a generic read).",
+      "$ref": "#/$defs/rep"
+    },
+    "ProjectedResource": {
+      "description": "A possibly-projected representation — the read envelope whose payload MAY be omitted by a `selector`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's identity — never dropped by a projection.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "authority": {
+          "description": "The authoritative body that defines `type`; absent ⇒ ad-hoc / duck-typed, or omitted by projection.",
+          "$ref": "#/$defs/Authority__projected"
+        },
+        "type": {
+          "description": "The type path — never dropped by a projection.",
+          "$ref": "#/$defs/PathString"
+        },
+        "body": {
+          "description": "The typed body — present on an unprojected read; MAY be omitted by a projection."
+        },
+        "metadata": {
+          "description": "Opaque per-resource sidecar; MAY be omitted by a projection.",
+          "$ref": "#/$defs/Metadata"
+        },
+        "provenance": {
+          "description": "Who caused this revision; MAY be omitted by a projection.",
+          "$ref": "#/$defs/Provenance__projected"
+        },
+        "createdAt": {
+          "description": "The resource's birth time; MAY be omitted by a projection.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "storageClass": {
+          "description": "How the resource is kept; MAY be omitted by a projection.",
+          "$ref": "#/$defs/StorageClass"
+        },
+        "retired": {
+          "description": "True on a tombstone; MAY be omitted by a projection.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "Bead": {
+      "description": "A bead body — a nominally typed JSON record under an authoritative body, read and updated property by property.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "Content": {
+      "description": "A vacuous type marker: a body type tagged `is Content` is a media-type resource with an opaque body.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "PathString": {
+      "description": "A slash-delimited path — `\"issue/task\"` (a bead type) or `\"text/plain\"` (a content media type).",
+      "type": "string"
+    },
+    "Authority": {
+      "description": "The authoritative body that defines and specifies this type.",
+      "$ref": "#/$defs/ResourceRef"
+    },
+    "Metadata": {
+      "description": "Opaque, open per-resource (or per-call) sidecar — data the protocol does not interpret.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "Markdown": {
+      "description": "Human-readable text in Markdown (CommonMark), carried and never interpreted.",
+      "type": "string"
+    },
+    "Provenance": {
+      "description": "Who took part in the change that made a revision, how the Resource's present period began, and when.",
+      "type": "object",
+      "properties": {
+        "principals": {
+          "description": "The principals who took part in the change. May be empty for observed or baseline revisions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Principal"
+          }
+        },
+        "inception": {
+          "description": "How the Resource's present period began — freshly created, imported, revived, or unknown.",
+          "enum": [
+            "create",
+            "import",
+            "revive",
+            "unknown"
+          ]
+        },
+        "committedAt": {
+          "description": "When this revision committed; server-supplied, never request input.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "previousRevision": {
+          "description": "The before-image pointer — the basis for compensation.",
+          "$ref": "#/$defs/Rev"
+        },
+        "message": {
+          "description": "An optional free-text note describing the change.",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Per-revision opaque data (data, open).",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "principals",
+        "inception",
+        "committedAt"
+      ],
+      "additionalProperties": false
+    },
+    "Principal": {
+      "description": "An identity that took part in a change — a person, agent or service account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The principal's identity URI. Need not be resolvable.",
+          "$ref": "#/$defs/AbsoluteUri"
+        },
+        "displayName": {
+          "description": "A saved human label — never identity, never a matching key.",
+          "type": "string"
+        },
+        "roles": {
+          "description": "Open set of roles this principal played in the change (initiator, contributor, submitter, …).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "basis": {
+          "description": "How the service established this identity.",
+          "$ref": "#/$defs/IdentityBasis"
+        },
+        "authority": {
+          "description": "The service that channel-authenticated this identity.",
+          "$ref": "#/$defs/AbsoluteUri"
+        }
+      },
+      "required": [
+        "id",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "IdentityBasis": {
+      "description": "How a service established a principal's identity.",
+      "oneOf": [
+        {
+          "const": "writer-supplied"
+        },
+        {
+          "const": "channel-authenticated"
+        },
+        {
+          "const": "unknown"
+        },
+        {
+          "type": "string",
+          "not": {
+            "enum": [
+              "writer-supplied",
+              "channel-authenticated",
+              "unknown"
+            ]
+          }
+        }
+      ]
+    },
+    "CallerProvenance": {
+      "description": "The caller-suppliable part of provenance, sent on `call` and on every write.",
+      "type": "object",
+      "properties": {
+        "principals": {
+          "description": "The principals the caller attests took part. Optional — a caller may send only a `message`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerPrincipal"
+          }
+        },
+        "message": {
+          "description": "An optional free-text note describing the change.",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Per-call opaque data (data, open).",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CallerPrincipal": {
+      "description": "The caller-suppliable subset of [[core.lumen#Principal]] — an attested identity with its optional label and roles.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The principal's identity URI. Need not be resolvable.",
+          "$ref": "#/$defs/AbsoluteUri"
+        },
+        "displayName": {
+          "description": "A saved human label — never identity, never a matching key.",
+          "type": "string"
+        },
+        "roles": {
+          "description": "Open set of roles this principal played in the change (initiator, contributor, …). A role grants no permission.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "StorageClass": {
+      "description": "How a Resource is kept — whether it is persisted, not whether it is versioned (that is the scope's revision model).",
+      "enum": [
+        "durable",
+        "ephemeral",
+        "intrinsic"
+      ]
+    },
+    "Timestamp": {
+      "description": "RFC 3339 date-time; uppercase `T` and `Z`.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Duration": {
+      "description": "A time span as an ISO 8601 duration, such as `P30D` or `PT15M`.",
+      "type": "string",
+      "format": "duration"
+    },
+    "AbsoluteUri": {
+      "description": "Any absolute URI — a Problem `type`, a Principal `id`; need not resolve. NOT a resource reference (those are `ref<T>`).",
+      "type": "string",
+      "format": "uri"
+    },
+    "AbsoluteHttpUrl": {
+      "description": "An absolute, dereferenceable http(s) URL — a `Location` response header, a service link, an export stream's scope URL.",
+      "type": "string",
+      "format": "uri"
+    },
+    "SemVer": {
+      "description": "A semantic-version string.",
+      "type": "string"
+    },
+    "integer": {
+      "description": "A whole number — JSON `number` restricted to an integer value.",
+      "type": "integer"
+    },
+    "rel": {
+      "description": "The relationship construct and its declaration form.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "target": {
+          "$ref": "#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "additionalProperties": true
+    },
+    "Alias": {
+      "description": "A named pointer — a second name for a resource.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The resource this name stands for — a SOFT, SINGLE-HOP reference to a resource in the SAME scope.",
+          "$ref": "#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "ParameterDeclaration": {
+      "description": "One parameter of an operation — its name, its type, and whether it is required.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "about": {
+          "description": "What the parameter means, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        },
+        "metadata": {
+          "description": "An open bag for tools (`extern.*` namespaces); BDP never interprets it.",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "BeadSchema": {
+      "description": "A type written down as a value — the structural, ref-preserving type representation.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "of": {
+              "enum": [
+                "string",
+                "number",
+                "integer",
+                "bool",
+                "bytes"
+              ]
+            },
+            "constraints": {
+              "type": "object",
+              "properties": {
+                "minimum": {
+                  "type": "number"
+                },
+                "maximum": {
+                  "type": "number"
+                },
+                "exclusiveMinimum": {
+                  "type": "number"
+                },
+                "exclusiveMaximum": {
+                  "type": "number"
+                },
+                "multipleOf": {
+                  "type": "number"
+                },
+                "minLength": {
+                  "type": "integer"
+                },
+                "maxLength": {
+                  "type": "integer"
+                },
+                "pattern": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "kind": {
+              "const": "scalar"
+            }
+          },
+          "required": [
+            "kind",
+            "of"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "value": {},
+            "kind": {
+              "const": "literal"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "properties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "$ref": "#/$defs/BeadSchema"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "access": {
+                    "enum": [
+                      "computed",
+                      "readonly"
+                    ]
+                  },
+                  "about": {
+                    "$ref": "#/$defs/Markdown"
+                  },
+                  "metadata": {
+                    "$ref": "#/$defs/Metadata"
+                  }
+                },
+                "required": [
+                  "name",
+                  "type",
+                  "required"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "open": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "record"
+            }
+          },
+          "required": [
+            "kind",
+            "properties",
+            "open"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arms": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/BeadSchema"
+                  }
+                },
+                "required": [
+                  "tag"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "kind": {
+              "const": "d-u"
+            }
+          },
+          "required": [
+            "kind",
+            "arms"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BeadSchema"
+              }
+            },
+            "kind": {
+              "const": "union"
+            }
+          },
+          "required": [
+            "kind",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "element": {
+              "$ref": "#/$defs/BeadSchema"
+            },
+            "constraints": {
+              "type": "object",
+              "properties": {
+                "minItems": {
+                  "type": "integer"
+                },
+                "maxItems": {
+                  "type": "integer"
+                },
+                "uniqueItems": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "kind": {
+              "const": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "element"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "element": {
+              "$ref": "#/$defs/BeadSchema"
+            },
+            "on": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LocalName"
+              }
+            },
+            "kind": {
+              "const": "set"
+            }
+          },
+          "required": [
+            "kind",
+            "element"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/TypeRef"
+            },
+            "kind": {
+              "const": "ref"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonSchema": {
+              "$ref": "#/$defs/JsonSchemaSource"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "json-type"
+            }
+          },
+          "required": [
+            "kind",
+            "jsonSchema"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "JsonSchemaSource": {
+      "description": "Where a `JsonType`'s JSON Schema document comes from — carried by value or by URL.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "inline"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "url"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "LocalName": {
+      "description": "A short identifier token for a view or a well-known name; leading letter.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+    },
+    "TypeRef": {
+      "description": "The immutable, portable, globally-unique identifier for a type.",
+      "type": "object",
+      "properties": {
+        "authority": {
+          "description": "The authoritative body that defines the type; absent ⇒ relative to the current document.",
+          "$ref": "#/$defs/Authority"
+        },
+        "type": {
+          "description": "The type path within `authority`'s namespace (the single-`is` chain).",
+          "$ref": "#/$defs/PathString"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "PackageMember": {
+      "description": "The abstract identity base shared by a package's three member kinds — a BeadType, an Operation, or a Channel.",
+      "type": "object",
+      "properties": {
+        "packageAuthority": {
+          "description": "The member's authoritative body — a URL; the member's identity-authority (NOT the bead's envelope authority).",
+          "$ref": "#/$defs/Authority"
+        },
+        "memberName": {
+          "description": "The member's own hierarchical name within its authority — its IDENTITY, not a reference.",
+          "$ref": "#/$defs/PathString"
+        },
+        "about": {
+          "description": "What the member is and does, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        }
+      },
+      "required": [
+        "memberName"
+      ],
+      "additionalProperties": false
+    },
+    "BeadType": {
+      "description": "A type DEFINITION, reflected as a bead — a definition in the classical sense.",
+      "type": "object",
+      "properties": {
+        "packageAuthority": {
+          "description": "The member's authoritative body — a URL; the member's identity-authority (NOT the bead's envelope authority).",
+          "$ref": "#/$defs/Authority"
+        },
+        "memberName": {
+          "description": "The member's own hierarchical name within its authority — its IDENTITY, not a reference.",
+          "$ref": "#/$defs/PathString"
+        },
+        "about": {
+          "description": "What the member is and does, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        },
+        "refines": {
+          "description": "The immediate parent in the refinement hierarchy (MAY be cross-authority); absent ⇒ a root type.",
+          "$ref": "#/$defs/TypeRef"
+        },
+        "abstract": {
+          "description": "True for a type that cannot be instantiated directly (only refined).",
+          "type": "boolean"
+        },
+        "bodySchema": {
+          "description": "The written-down structure of the type.",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "supertypes": {
+          "description": "SERVICE-COMPUTED — the transitive `refines` chain to the root (the type's ancestors), each a frozen TypeRef.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeRef"
+          }
+        }
+      },
+      "required": [
+        "memberName",
+        "bodySchema"
+      ],
+      "additionalProperties": false
+    },
+    "RelationshipType": {
+      "description": "A relationship-type DEFINITION — the BeadType refinement that describes a `rel<F, T>` type.",
+      "type": "object",
+      "properties": {
+        "packageAuthority": {
+          "description": "The member's authoritative body — a URL; the member's identity-authority (NOT the bead's envelope authority).",
+          "$ref": "#/$defs/Authority"
+        },
+        "memberName": {
+          "description": "The member's own hierarchical name within its authority — its IDENTITY, not a reference.",
+          "$ref": "#/$defs/PathString"
+        },
+        "about": {
+          "description": "What the member is and does, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        },
+        "refines": {
+          "description": "The immediate parent in the refinement hierarchy (MAY be cross-authority); absent ⇒ a root type.",
+          "$ref": "#/$defs/TypeRef"
+        },
+        "abstract": {
+          "description": "True for a type that cannot be instantiated directly (only refined).",
+          "type": "boolean"
+        },
+        "bodySchema": {
+          "description": "The written-down structure of the type.",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "supertypes": {
+          "description": "SERVICE-COMPUTED — the transitive `refines` chain to the root (the type's ancestors), each a frozen TypeRef.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeRef"
+          }
+        },
+        "source": {
+          "description": "The source endpoint type F — the owning endpoint that asserts the relationship.",
+          "$ref": "#/$defs/TypeRef"
+        },
+        "target": {
+          "description": "The target endpoint type T. Absent ⇒ inherited.",
+          "$ref": "#/$defs/TypeRef"
+        },
+        "referentialIntegrity": {
+          "description": "The declared referential-integrity disposition ([[core.lumen#rel]]); absent ⇒ inherited, `dangle` at the root.",
+          "enum": [
+            "cascade",
+            "dangle"
+          ]
+        },
+        "unique": {
+          "description": "`unique` — keyed by the natural key (the declaring type, source, target); id derives deterministically.",
+          "type": "boolean"
+        },
+        "acyclic": {
+          "description": "`acyclic` — the relation is a DAG (implies irreflexive).",
+          "type": "boolean"
+        },
+        "symmetric": {
+          "description": "`symmetric` — the relation is symmetric.",
+          "type": "boolean"
+        },
+        "reflexive": {
+          "description": "`reflexive` — the relation is reflexive (default irreflexive).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "memberName",
+        "bodySchema"
+      ],
+      "additionalProperties": false
+    },
+    "Page": {
+      "description": "One window of a sequence — some values, and how to get the rest.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "The values in this window, in order (`ChangeEvent` for the changefeed).",
+          "type": "array",
+          "items": {}
+        },
+        "cursor": {
+          "description": "Where the next `pull` of this sequence resumes (its `after`); opaque.",
+          "$ref": "#/$defs/Cursor"
+        },
+        "channel": {
+          "description": "The channel holding the whole sequence from its first value, read with `pull`; on a first answer only.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "head": {
+          "description": "Caught up with an infinite sequence?",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "ResourcePage": {
+      "description": "A `Page` of (possibly projected) representations — what `enumerate` and `revisions` answer.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "The values in this window, in order (`ChangeEvent` for the changefeed).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectedResource"
+          }
+        },
+        "cursor": {
+          "description": "Where the next `pull` of this sequence resumes (its `after`); opaque.",
+          "$ref": "#/$defs/Cursor"
+        },
+        "channel": {
+          "description": "The channel holding the whole sequence from its first value, read with `pull`; on a first answer only.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "head": {
+          "description": "Caught up with an infinite sequence?",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "Transport": {
+      "description": "The transport encoding a caller selects (the `--transport` arm).",
+      "enum": [
+        "page",
+        "jsonl",
+        "sse"
+      ]
+    },
+    "ReadRequest": {
+      "description": "The input to a primitive that returns a sequence — where to resume, how much, the pattern, and shaping.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "Resume at an opaque cursor (exact).",
+          "$ref": "#/$defs/Cursor"
+        },
+        "from": {
+          "description": "Start at a known ordinal (xor `after`).",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "limit": {
+          "description": "Cap the window size.",
+          "type": "integer"
+        },
+        "transport": {
+          "description": "The pattern `pull` answers in (`page`/`jsonl`/`sse`); no other read takes one.",
+          "$ref": "#/$defs/Transport"
+        },
+        "filter": {
+          "description": "Filter the stream.",
+          "$ref": "#/$defs/Filter"
+        },
+        "select": {
+          "description": "Project each event.",
+          "$ref": "#/$defs/selector"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Cursor": {
+      "description": "Opaque, transport-independent resume token, bound to one stream and the selection it came from; refused elsewhere.",
+      "type": "string"
+    },
+    "Ordinal": {
+      "description": "An event's position in its stream; monotone within one Channel.",
+      "type": "integer"
+    },
+    "PushEvent": {
+      "description": "One event offered to [[core.lumen#push]].",
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "description": "The pusher-assigned position, for a keyed (idempotent) append; absent, the channel assigns one.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "body": {
+          "description": "The event payload — the channel's `pushSchema` type."
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "PushAck": {
+      "description": "What [[core.lumen#push]] returns — the high-water ordinal accepted, a per-event result.",
+      "type": "object",
+      "properties": {
+        "acceptedThrough": {
+          "description": "The high-water ordinal durably appended by this call; the pusher re-offers from `acceptedThrough + 1`.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "results": {
+          "description": "Per offered event, in order — appended, deduped (idempotent re-push), or deferred under backpressure.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PushResult"
+          }
+        },
+        "credit": {
+          "description": "How many more events the channel will accept right now (admission credit); `0` means hold and retry.",
+          "type": "integer"
+        },
+        "retryAfter": {
+          "description": "How long to wait before re-offering the deferred tail (seconds; maps to HTTP `Retry-After`).",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "acceptedThrough",
+        "results",
+        "credit"
+      ],
+      "additionalProperties": false
+    },
+    "PushResult": {
+      "description": "The fate of one offered event.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "$ref": "#/$defs/Ordinal"
+            },
+            "kind": {
+              "const": "accepted"
+            }
+          },
+          "required": [
+            "kind",
+            "ordinal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "$ref": "#/$defs/Ordinal"
+            },
+            "kind": {
+              "const": "deduped"
+            }
+          },
+          "required": [
+            "kind",
+            "ordinal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "const": "deferred"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Channel": {
+      "description": "A channel-descriptor bead body — its two event schemas, direction, and delivery characteristics.",
+      "type": "object",
+      "properties": {
+        "packageAuthority": {
+          "description": "The member's authoritative body — a URL; the member's identity-authority (NOT the bead's envelope authority).",
+          "$ref": "#/$defs/Authority"
+        },
+        "memberName": {
+          "description": "The member's own hierarchical name within its authority — its IDENTITY, not a reference.",
+          "$ref": "#/$defs/PathString"
+        },
+        "about": {
+          "description": "What the member is and does, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        },
+        "pushSchema": {
+          "description": "What `push` accepts; null on a source (pull-only).",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "pullSchema": {
+          "description": "What `pull` delivers; null on a sink (push-only).",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "direction": {
+          "description": "The advertised facet — source · sink · duplex.",
+          "enum": [
+            "source",
+            "sink",
+            "duplex"
+          ]
+        },
+        "retention": {
+          "description": "How far back a cursor can resume.",
+          "$ref": "#/$defs/Retention"
+        },
+        "cardinality": {
+          "description": "Delivery cardinality — single or broadcast.",
+          "enum": [
+            "single",
+            "broadcast"
+          ]
+        },
+        "finite": {
+          "description": "True when the channel ends after a last value; absent or false, it is infinite.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "memberName",
+        "direction",
+        "retention",
+        "cardinality"
+      ],
+      "additionalProperties": false
+    },
+    "Retention": {
+      "description": "How far back a cursor can resume; below the floor a cursor faults `cursor-expired`.",
+      "oneOf": [
+        {
+          "const": "forever"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "enum": [
+                "time",
+                "count",
+                "size"
+              ]
+            },
+            "amount": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "window"
+            }
+          },
+          "required": [
+            "kind",
+            "by",
+            "amount"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "window": {
+              "$ref": "#/$defs/Retention"
+            },
+            "kind": {
+              "const": "compacted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Operation": {
+      "description": "An operation-descriptor bead body — the call contract and the behavioural guarantees. Its resource is `rep<Operation>`.",
+      "type": "object",
+      "properties": {
+        "packageAuthority": {
+          "description": "The member's authoritative body — a URL; the member's identity-authority (NOT the bead's envelope authority).",
+          "$ref": "#/$defs/Authority"
+        },
+        "memberName": {
+          "description": "The member's own hierarchical name within its authority — its IDENTITY, not a reference.",
+          "$ref": "#/$defs/PathString"
+        },
+        "about": {
+          "description": "What the member is and does, for a reader.",
+          "$ref": "#/$defs/Markdown"
+        },
+        "signature": {
+          "description": "The call contract.",
+          "$ref": "#/$defs/Signature"
+        },
+        "pure": {
+          "description": "Known to neither read nor write external state.",
+          "type": "boolean"
+        },
+        "safe": {
+          "description": "Known not to write (reads allowed); pure ⟹ safe.",
+          "type": "boolean"
+        },
+        "idempotent": {
+          "description": "Known to be idempotent.",
+          "type": "boolean"
+        },
+        "atomic": {
+          "description": "Known to commit as a single transaction. deferred to the scheduler.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "memberName",
+        "signature"
+      ],
+      "additionalProperties": false
+    },
+    "Signature": {
+      "description": "An operation's call contract — its interface, kept separate from the implementation and the effect markers.",
+      "type": "object",
+      "properties": {
+        "parameters": {
+          "description": "The input record — the operation's parameter declarations.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ParameterDeclaration"
+          }
+        },
+        "success": {
+          "description": "The success type (T).",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "failure": {
+          "description": "The declared failure type (E).",
+          "$ref": "#/$defs/BeadSchema"
+        },
+        "returns": {
+          "description": "The return clause as a whole — its description and tool bag.",
+          "type": "object",
+          "properties": {
+            "about": {
+              "$ref": "#/$defs/Markdown"
+            },
+            "metadata": {
+              "$ref": "#/$defs/Metadata"
+            }
+          },
+          "additionalProperties": false
+        },
+        "creates": {
+          "description": "Whether the operation mints a resource — informational metadata only.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Cause": {
+      "description": "A correlation token shared down a causal chain.",
+      "type": "string"
+    },
+    "CallId": {
+      "description": "A correlation token naming one call — a node in the call tree; `calledBy` points at the parent call.",
+      "type": "string"
+    },
+    "Transaction": {
+      "description": "A correlation token naming one atomic commit — shared by every change that commits together.",
+      "type": "string"
+    },
+    "IdempotencyKey": {
+      "description": "Caller-chosen key that makes a retried write safe to collapse onto the first effect.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,256}$"
+    },
+    "Request": {
+      "description": "What a caller sends to `call`. `arguments` is a name/value list whose shape the Operation's `parameters` dictate.",
+      "type": "object",
+      "properties": {
+        "arguments": {
+          "description": "The positional-by-name arguments, shaped by the Operation's `parameters`.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "causedBy": {
+          "description": "The cause that triggered this call (correlation).",
+          "$ref": "#/$defs/Cause"
+        },
+        "calledBy": {
+          "description": "The parent call — its CallId (correlation, diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "provenance": {
+          "description": "The caller's part of provenance only — attested principals, message, metadata.",
+          "$ref": "#/$defs/CallerProvenance"
+        },
+        "idempotencyKey": {
+          "description": "Collapses a retried call onto the first effect.",
+          "$ref": "#/$defs/IdempotencyKey"
+        },
+        "metadata": {
+          "description": "Opaque per-call sidecar.",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "arguments",
+        "idempotencyKey"
+      ],
+      "additionalProperties": false
+    },
+    "Reply": {
+      "description": "What a `call` returns — flat, no context wrapper. `outcome` keeps the domain `Result` nested in `Outcome`.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "What happened — the domain Result or a non-domain fate.",
+          "$ref": "#/$defs/Outcome"
+        },
+        "cause": {
+          "description": "The cause this call ran under (correlation).",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "This call's id (correlation).",
+          "$ref": "#/$defs/CallId"
+        },
+        "transaction": {
+          "description": "The commit this call belonged to, if any.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "metadata": {
+          "description": "Opaque per-reply sidecar.",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "outcome",
+        "cause",
+        "callId"
+      ],
+      "additionalProperties": false
+    },
+    "Result": {
+      "description": "A callable's own verdict — succeeded with a value, or failed with its declared error.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {},
+            "kind": {
+              "const": "success"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "error": {},
+            "kind": {
+              "const": "failure"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "Outcome": {
+      "description": "What happened to an invocation — the domain Result, or a non-domain fate.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Result"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "problem": {
+              "$ref": "#/$defs/Problem"
+            },
+            "kind": {
+              "const": "fault"
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "canceled"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "success",
+                  "failure",
+                  "fault",
+                  "canceled"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "ProblemCode": {
+      "description": "The closed set of Core problem codes — Appendix D.9's registry AS A TYPE.",
+      "enum": [
+        "malformed-request",
+        "invalid-parameter",
+        "unauthenticated",
+        "forbidden",
+        "resource-not-found",
+        "resource-erased",
+        "revision-mismatch",
+        "precondition-failed",
+        "identity-taken",
+        "referential-integrity",
+        "validation-failed",
+        "cursor-expired",
+        "request-too-large",
+        "unsupported-media-type",
+        "limit-exceeded",
+        "rate-limited",
+        "capability-not-supported",
+        "channel-not-pullable",
+        "channel-not-pushable",
+        "temporarily-unavailable"
+      ]
+    },
+    "Problem": {
+      "description": "An RFC 9457 problem document — what a `fault` carries, and the body of a failing response from the data primitives.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "A URI naming the problem type.",
+          "$ref": "#/$defs/AbsoluteUri"
+        },
+        "title": {
+          "description": "A short human summary.",
+          "type": "string"
+        },
+        "status": {
+          "description": "The HTTP status code.",
+          "type": "integer"
+        },
+        "code": {
+          "description": "A stable, machine-readable problem code.",
+          "$ref": "#/$defs/ProblemCode"
+        },
+        "retry": {
+          "description": "Whether a retry can help.",
+          "enum": [
+            "never",
+            "after-state-change",
+            "after-delay"
+          ]
+        },
+        "detail": {
+          "description": "An optional human detail.",
+          "type": "string"
+        },
+        "instance": {
+          "description": "An optional URI for the specific occurrence.",
+          "$ref": "#/$defs/AbsoluteUri"
+        }
+      },
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code",
+        "retry"
+      ],
+      "additionalProperties": true
+    },
+    "RequestedId": {
+      "description": "A caller-proposed identity at `create` ([[core.lumen#CreateCaps]] `clientProposedId`).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Which arm — `exact` proposes `value` as the id verbatim (fail-if-exists ⇒ `identity-taken`).",
+          "enum": [
+            "exact",
+            "prefix"
+          ]
+        },
+        "value": {
+          "description": "The exact id (`kind = \"exact\"`) or the prefix to mint a leaf under (`kind = \"prefix\"`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "selector": {
+      "description": "A read projection over a representation — include/omit subtrees (JSON Pointer) and expand.",
+      "type": "object",
+      "properties": {
+        "include": {
+          "description": "Keep only these subtrees (JSON Pointer); everything else is dropped.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonPointer"
+          }
+        },
+        "omit": {
+          "description": "Drop these subtrees; everything else is kept.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonPointer"
+          }
+        },
+        "expand": {
+          "description": "Expand these named references inline instead of leaving them as refs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocalName"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "JsonPointer": {
+      "description": "A JSON Pointer (RFC 6901) into a representation.",
+      "type": "string"
+    },
+    "JsonPatchOp": {
+      "description": "One RFC 6902 operation.",
+      "type": "object",
+      "properties": {
+        "op": {
+          "description": "The RFC 6902 operation to perform.",
+          "enum": [
+            "add",
+            "remove",
+            "replace",
+            "move",
+            "copy",
+            "test"
+          ]
+        },
+        "path": {
+          "description": "The target location, as a JSON Pointer.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value, for `add` / `replace` / `test`."
+        },
+        "from": {
+          "description": "The source location, for `move` / `copy`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "JsonPatch": {
+      "description": "An ordered list of JSON Patch operations — the `patch` body, and a change-event patch payload.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JsonPatchOp"
+      }
+    },
+    "WriteBody": {
+      "description": "The request body of `create` and `put`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/PathString"
+        },
+        "authority": {
+          "$ref": "#/$defs/Authority"
+        },
+        "body": {},
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
+        },
+        "requestedId": {
+          "$ref": "#/$defs/RequestedId"
+        },
+        "id": {
+          "$ref": "#/$defs/ResourceId"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "storageClass": {
+          "$ref": "#/$defs/StorageClass"
+        },
+        "retired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Envelope": {
+      "description": "The query-tier body-form envelope — the ONE place a write guard rides a body.",
+      "type": "object",
+      "properties": {
+        "precondition": {
+          "description": "The state-guard Filter (the `?precondition=` guard, relocated to the body when over-budget).",
+          "$ref": "#/$defs/Filter"
+        },
+        "representation": {
+          "description": "For `put` — the full representation to write (`{ type, authority?, body, metadata? }`).",
+          "$ref": "#/$defs/WriteBody"
+        },
+        "patch": {
+          "description": "For `patch` — the RFC 6902 JSON Patch array, as a JSON value inside this envelope.",
+          "$ref": "#/$defs/JsonPatch"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Filter": {
+      "description": "The low-bar list filter — a flat conjunction (and) of simple field conditions, exactly the query-string-expressible set.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/listCondition"
+      }
+    },
+    "listCondition": {
+      "description": "One flat field condition.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "op": {
+              "enum": [
+                "eq",
+                "ne",
+                "lt",
+                "le",
+                "gt",
+                "ge",
+                "in"
+              ]
+            },
+            "value": {},
+            "kind": {
+              "const": "compare"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "op",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "using": {
+              "enum": [
+                "substring",
+                "glob",
+                "regex"
+              ]
+            },
+            "kind": {
+              "const": "matches"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "pattern",
+            "using"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "kind": {
+              "const": "has"
+            }
+          },
+          "required": [
+            "kind",
+            "field"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "kind": {
+              "const": "missing"
+            }
+          },
+          "required": [
+            "kind",
+            "field"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "value": {},
+            "kind": {
+              "const": "contains"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "values": {
+              "type": "array",
+              "items": {}
+            },
+            "kind": {
+              "const": "contains-any"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "values"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "value": {},
+            "kind": {
+              "const": "excludes"
+            }
+          },
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/TypeRef"
+            },
+            "match": {
+              "enum": [
+                "exact",
+                "is-a"
+              ],
+              "default": "is-a"
+            },
+            "kind": {
+              "const": "is-type"
+            }
+          },
+          "required": [
+            "kind",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/listCondition"
+            },
+            "kind": {
+              "const": "not"
+            }
+          },
+          "required": [
+            "kind",
+            "condition"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "FieldPath": {
+      "description": "A field path as a segment array (disambiguates dotted keys); selector/patch keep JSON Pointer.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "SortKey": {
+      "description": "One ordering term for `enumerate` — a field to order by, and the direction.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "The field to order by — a root-addressed `FieldPath` (e.g. `[\"body\",\"status\"]`), as in a `Filter` condition.",
+          "$ref": "#/$defs/FieldPath"
+        },
+        "direction": {
+          "description": "Ascending (the default) or descending.",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "additionalProperties": false
+    },
+    "RelativeId": {
+      "description": "A type-path as a local id segment, relative to the scope.",
+      "type": "string"
+    },
+    "ChangeEvent": {
+      "description": "Core's report of one committed change to one Resource — Created / Updated / Deleted.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Created"
+        },
+        {
+          "$ref": "#/$defs/Updated"
+        },
+        {
+          "$ref": "#/$defs/Deleted"
+        },
+        {
+          "$ref": "#/$defs/CallEnter"
+        },
+        {
+          "$ref": "#/$defs/CallLeave"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "ChangeEnvelope": {
+      "description": "Fields common to EVERY arm — position, time, and the correlation tokens.",
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        }
+      },
+      "required": [
+        "ordinal",
+        "at",
+        "transaction"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceChange": {
+      "description": "What the resource arms (Created / Updated / Deleted) add to [[core.lumen#ChangeEnvelope]].",
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "subject": {
+          "description": "The changed resource — { scope, id, rev }; `rev` is the new (or tombstone) revision.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "subjectType": {
+          "description": "The subject's type path (= `type.id`), denormalized for filtering.",
+          "$ref": "#/$defs/PathString"
+        },
+        "subjectAuthority": {
+          "description": "The authoritative body that defines the subject's type — a document or registry, denormalized. Absent ⇒ ad-hoc.",
+          "$ref": "#/$defs/Authority"
+        }
+      },
+      "required": [
+        "ordinal",
+        "at",
+        "transaction",
+        "subject"
+      ],
+      "additionalProperties": false
+    },
+    "Created": {
+      "description": "A resource admitted. Full post-image; its provenance is the representation's provenance.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "created"
+        },
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "subject": {
+          "description": "The changed resource — { scope, id, rev }; `rev` is the new (or tombstone) revision.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "subjectType": {
+          "description": "The subject's type path (= `type.id`), denormalized for filtering.",
+          "$ref": "#/$defs/PathString"
+        },
+        "subjectAuthority": {
+          "description": "The authoritative body that defines the subject's type — a document or registry, denormalized. Absent ⇒ ad-hoc.",
+          "$ref": "#/$defs/Authority"
+        },
+        "representation": {
+          "description": "The full post-image of the new resource; its provenance is the change's provenance.",
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "at",
+        "transaction",
+        "subject",
+        "representation"
+      ],
+      "additionalProperties": false
+    },
+    "Updated": {
+      "description": "A resource changed.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "updated"
+        },
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "subject": {
+          "description": "The changed resource — { scope, id, rev }; `rev` is the new (or tombstone) revision.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "subjectType": {
+          "description": "The subject's type path (= `type.id`), denormalized for filtering.",
+          "$ref": "#/$defs/PathString"
+        },
+        "subjectAuthority": {
+          "description": "The authoritative body that defines the subject's type — a document or registry, denormalized. Absent ⇒ ad-hoc.",
+          "$ref": "#/$defs/Authority"
+        },
+        "content": {
+          "description": "The change payload — a full post-image or a patch delta (see [[core.lumen#ChangeContent]]).",
+          "$ref": "#/$defs/ChangeContent"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "at",
+        "transaction",
+        "subject",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "Deleted": {
+      "description": "A resource retired — the tombstone. No post-image, so provenance is explicit; `subject.rev` is the tombstone revision.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "deleted"
+        },
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "subject": {
+          "description": "The changed resource — { scope, id, rev }; `rev` is the new (or tombstone) revision.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "subjectType": {
+          "description": "The subject's type path (= `type.id`), denormalized for filtering.",
+          "$ref": "#/$defs/PathString"
+        },
+        "subjectAuthority": {
+          "description": "The authoritative body that defines the subject's type — a document or registry, denormalized. Absent ⇒ ad-hoc.",
+          "$ref": "#/$defs/Authority"
+        },
+        "provenance": {
+          "description": "Explicit provenance for the retirement — there is no post-image to carry it.",
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "at",
+        "transaction",
+        "subject",
+        "provenance"
+      ],
+      "additionalProperties": false
+    },
+    "CallEnter": {
+      "description": "An operation frame opened — the open boundary of an unsafe call on the changefeed.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "call-enter"
+        },
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "operation": {
+          "description": "The operation whose frame opened.",
+          "$ref": "#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "at",
+        "transaction",
+        "operation"
+      ],
+      "additionalProperties": false
+    },
+    "CallLeave": {
+      "description": "An operation frame closed — the close boundary of an unsafe call.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "call-leave"
+        },
+        "ordinal": {
+          "description": "Position in the changefeed, assigned on append.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "at": {
+          "description": "When the event committed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "transaction": {
+          "description": "The commit this event belongs to — and, for a read's frame, the OCC snapshot the operation saw. Always present.",
+          "$ref": "#/$defs/Transaction"
+        },
+        "cause": {
+          "description": "The cause this event ran under.",
+          "$ref": "#/$defs/Cause"
+        },
+        "causedBy": {
+          "description": "The parent cause — the cause-tree back-pointer.",
+          "$ref": "#/$defs/Cause"
+        },
+        "callId": {
+          "description": "The call this event belongs to — its CallId (its own, for a frame arm) (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "calledBy": {
+          "description": "The parent call — the call-tree back-pointer (diagnostic-tier).",
+          "$ref": "#/$defs/CallId"
+        },
+        "outcome": {
+          "description": "How the call settled — the domain Result or a non-domain fate, with its value.",
+          "$ref": "#/$defs/Outcome"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "at",
+        "transaction",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "ChangeContent": {
+      "description": "The change payload for Updated — full-vs-patch, the encoding axis (orthogonal to lifecycle).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "representation": {
+              "$ref": "#/$defs/Resource"
+            },
+            "kind": {
+              "const": "full"
+            }
+          },
+          "required": [
+            "kind",
+            "representation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "patch": {
+              "$ref": "#/$defs/JsonPatch"
+            },
+            "provenance": {
+              "$ref": "#/$defs/Provenance"
+            },
+            "kind": {
+              "const": "patch"
+            }
+          },
+          "required": [
+            "kind",
+            "patch",
+            "provenance"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "ExportRecord": {
+      "description": "One line of an export.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ExportBegin"
+        },
+        {
+          "$ref": "#/$defs/Resource"
+        },
+        {
+          "$ref": "#/$defs/ExportEnd"
+        }
+      ]
+    },
+    "ExportBegin": {
+      "description": "The opening line — the Scope and the cursor the export was cut at (where a consumer resumes the changefeed).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "The discriminator that tells a begin line from a resource line.",
+          "const": "export-begin"
+        },
+        "scope": {
+          "description": "The scope this export covers.",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        },
+        "cursor": {
+          "description": "The cut the export was taken at — where a consumer resumes the changefeed.",
+          "$ref": "#/$defs/Cursor"
+        },
+        "filtered": {
+          "description": "Present and `true` only when `where` was applied: whole resources, a subset.",
+          "type": "boolean"
+        },
+        "projected": {
+          "description": "Present and `true` only when `select` was applied: cut-down resources.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "scope",
+        "cursor"
+      ],
+      "additionalProperties": false
+    },
+    "ExportEnd": {
+      "description": "The closing line — a count of the Resource records.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "The discriminator that marks the closing line.",
+          "const": "export-end"
+        },
+        "count": {
+          "description": "The number of resource records — lets a reader detect a truncated file.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "ImportStrategy": {
+      "description": "How `import` merges — strategy and id remap.",
+      "type": "object",
+      "properties": {
+        "dedup": {
+          "description": "Skip a record already present instead of faulting (idempotent re-import).",
+          "type": "boolean"
+        },
+        "allowStale": {
+          "description": "Admit a record whose revision is behind the store's current one.",
+          "type": "boolean"
+        },
+        "dryRun": {
+          "description": "Validate and report, but write nothing.",
+          "type": "boolean"
+        },
+        "idRoot": {
+          "description": "Remap incoming ids under this id-root prefix.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImportConflict": {
+      "description": "One rejected import record.",
+      "type": "object",
+      "properties": {
+        "ordinal": {
+          "description": "The stream ordinal of the rejected record — its position in the export.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "id": {
+          "description": "The resource id, when the record parsed far enough to carry one.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "revision": {
+          "description": "The record's revision, when known — context for a revision conflict.",
+          "$ref": "#/$defs/Rev"
+        },
+        "reason": {
+          "description": "Why the record was rejected.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ordinal",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "ImportReport": {
+      "description": "The import tally — counts and any conflicted records.",
+      "type": "object",
+      "properties": {
+        "imported": {
+          "description": "How many records were written.",
+          "type": "integer"
+        },
+        "skipped": {
+          "description": "How many records were skipped as already present (content `dedup`).",
+          "type": "integer"
+        },
+        "conflicts": {
+          "description": "Rejected records ([[core.lumen#ImportConflict]]) — each keyed by stream ordinal, with id/revision as context.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportConflict"
+          }
+        }
+      },
+      "required": [
+        "imported",
+        "skipped",
+        "conflicts"
+      ],
+      "additionalProperties": false
+    },
+    "ImportResult": {
+      "description": "The fate of one offered export record, in stream order.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "$ref": "#/$defs/Ordinal"
+            },
+            "kind": {
+              "const": "accepted"
+            }
+          },
+          "required": [
+            "kind",
+            "ordinal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "$ref": "#/$defs/Ordinal"
+            },
+            "kind": {
+              "const": "deduped"
+            }
+          },
+          "required": [
+            "kind",
+            "ordinal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "const": "deferred"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ordinal": {
+              "$ref": "#/$defs/Ordinal"
+            },
+            "id": {
+              "$ref": "#/$defs/ResourceRef"
+            },
+            "revision": {
+              "$ref": "#/$defs/Rev"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "conflicted"
+            }
+          },
+          "required": [
+            "kind",
+            "ordinal",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind"
+      }
+    },
+    "ImportAck": {
+      "description": "What [[core.lumen#import]] returns — the push-style acknowledgement for a resumable, backpressured bulk load.",
+      "type": "object",
+      "properties": {
+        "acceptedThrough": {
+          "description": "The high-water record ordinal PROCESSED (applied-or-rejected) by this call.",
+          "$ref": "#/$defs/Ordinal"
+        },
+        "credit": {
+          "description": "How many more records the scope will accept right now (admission credit); `0` means hold and retry.",
+          "type": "integer"
+        },
+        "retryAfter": {
+          "description": "How long to wait before re-offering the deferred tail (seconds; maps to HTTP `Retry-After`).",
+          "type": "integer"
+        },
+        "results": {
+          "description": "Per offered record, in stream order — applied, deduped, deferred, or conflicted.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportResult"
+          }
+        },
+        "complete": {
+          "description": "Present and `true` on the call that consumed `ExportEnd` — the import is whole.",
+          "type": "boolean"
+        },
+        "tallies": {
+          "description": "The folded tally ([[core.lumen#ImportReport]]) — authoritative on the final (`complete`) ack.",
+          "$ref": "#/$defs/ImportReport"
+        }
+      },
+      "required": [
+        "acceptedThrough",
+        "credit",
+        "results",
+        "tallies"
+      ],
+      "additionalProperties": false
+    },
+    "ImportId": {
+      "description": "A caller-minted token identifying one resumable import across its requests.",
+      "type": "string"
+    },
+    "ServiceDescriptor": {
+      "description": "The bounded discovery signpost returned by `GET /` (a scope's base URL).",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "The BDP version this service speaks — a full SemVer (e.g. `\"0.2.3\"`, `\"0.2.3-rc5\"`).",
+          "$ref": "#/$defs/SemVer"
+        },
+        "revision": {
+          "description": "The spec revision behind `version` — the commit of the spec text this service was built against.",
+          "$ref": "#/$defs/Rev"
+        },
+        "supportedVersions": {
+          "description": "Every BDP version this service can speak, one entry each. See [[core.lumen#SupportedVersion]].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupportedVersion"
+          }
+        },
+        "scope": {
+          "description": "The scope's identity, echoed for confirmation. Absent on a base URL that fronts no single scope.",
+          "$ref": "#/$defs/BdpScope"
+        },
+        "base": {
+          "description": "The scope's base URL, echoed so a client can confirm the origin it reached.",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        },
+        "links": {
+          "description": "Typed links to the rest of the service. See [[core.lumen#ServiceLinks]].",
+          "$ref": "#/$defs/ServiceLinks"
+        }
+      },
+      "required": [
+        "version",
+        "links"
+      ],
+      "additionalProperties": false
+    },
+    "SupportedVersion": {
+      "description": "One BDP version a service can speak, and where its specification text is published.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "The BDP version — a full SemVer (`major.minor.patch`, optional pre-release suffix).",
+          "$ref": "#/$defs/SemVer"
+        },
+        "spec": {
+          "description": "Where that version's specification text is published; may name a commit or a release tag.",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        }
+      },
+      "required": [
+        "version",
+        "spec"
+      ],
+      "additionalProperties": false
+    },
+    "ServiceLinks": {
+      "description": "The discovery link set — RFC 8631 web-service link relations to the service's other resources.",
+      "type": "object",
+      "properties": {
+        "serviceDesc": {
+          "description": "RFC 8631 `service-desc` — the machine contract (the OpenAPI document, `/bdp/openapi`).",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        },
+        "serviceMeta": {
+          "description": "RFC 8631 `service-meta` — the scope's live `Capabilities` (`/sys/capabilities`).",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        },
+        "serviceDoc": {
+          "description": "RFC 8631 `service-doc` — human-readable documentation.",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        },
+        "changes": {
+          "description": "`changes` (BDP extension relation `tag:bdp.dev,2026:rel/changes`) — the scope's changefeed Channel (`/sys/changes`).",
+          "$ref": "#/$defs/AbsoluteHttpUrl"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Capabilities": {
+      "description": "What a scope advertises through discovery — read it by `show` on the well-known `/sys/capabilities` resource.",
+      "type": "object",
+      "properties": {
+        "core": {
+          "description": "The base (`core`) primitive capabilities — what every BDP caller can use by name.",
+          "$ref": "#/$defs/CoreCapabilities"
+        },
+        "scope": {
+          "description": "Scope-wide traits that are not per-primitive — storage classes and the revision model.",
+          "$ref": "#/$defs/ScopeCapabilities"
+        }
+      },
+      "required": [
+        "core",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "CoreCapabilities": {
+      "description": "The `core` primitive capabilities, à la carte.",
+      "type": "object",
+      "properties": {
+        "show": {
+          "description": "Always present — point reads are the floor. See [[core.lumen#ShowCaps]].",
+          "$ref": "#/$defs/ShowCaps"
+        },
+        "enumerate": {
+          "description": "Present iff `enumerate` is offered. See [[core.lumen#EnumerateCaps]].",
+          "$ref": "#/$defs/EnumerateCaps"
+        },
+        "pull": {
+          "description": "Present iff the `pull` OPERATION is offered — this advertises the operation, not a channel inventory.",
+          "$ref": "#/$defs/PullCaps"
+        },
+        "create": {
+          "description": "Present iff `create` is offered. See [[core.lumen#CreateCaps]].",
+          "$ref": "#/$defs/CreateCaps"
+        },
+        "put": {
+          "description": "Present iff `put` is offered. See [[core.lumen#PutCaps]].",
+          "$ref": "#/$defs/PutCaps"
+        },
+        "patch": {
+          "description": "Present iff `patch` is offered. See [[core.lumen#PatchCaps]].",
+          "$ref": "#/$defs/PatchCaps"
+        },
+        "delete": {
+          "description": "Present iff `delete` is offered. See [[core.lumen#DeleteCaps]].",
+          "$ref": "#/$defs/DeleteCaps"
+        },
+        "revisions": {
+          "description": "Present iff prior revisions are addressable (`revisions`); offered only by a `versioned` scope.",
+          "$ref": "#/$defs/RevisionsCaps"
+        },
+        "export": {
+          "description": "Present iff `export` is offered. See [[core.lumen#ExportCaps]].",
+          "$ref": "#/$defs/ExportCaps"
+        },
+        "import": {
+          "description": "Present iff `import` is offered. See [[core.lumen#ImportCaps]].",
+          "$ref": "#/$defs/ImportCaps"
+        },
+        "push": {
+          "description": "Present iff `push` is offered. See [[core.lumen#PushCaps]].",
+          "$ref": "#/$defs/PushCaps"
+        },
+        "call": {
+          "description": "Present iff `call` is offered — the invoke primitive. See [[core.lumen#CallCaps]].",
+          "$ref": "#/$defs/CallCaps"
+        }
+      },
+      "required": [
+        "show"
+      ],
+      "additionalProperties": false
+    },
+    "ScopeCapabilities": {
+      "description": "A scope's scope-wide traits — the capabilities that are not per-primitive.",
+      "type": "object",
+      "properties": {
+        "storageClasses": {
+          "description": "Which persistence classes the scope can honor — a set over `durable` / `ephemeral`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StorageClass"
+          }
+        },
+        "revisionModel": {
+          "description": "Whether the scope mints revisions, scope-wide. See [[core.lumen#RevisionModel]].",
+          "$ref": "#/$defs/RevisionModel"
+        },
+        "idModel": {
+          "description": "Whether a retired id is permanently spent, scope-wide. See [[core.lumen#IdModel]].",
+          "$ref": "#/$defs/IdModel"
+        },
+        "aliases": {
+          "description": "Present iff the scope supports alias resources and the scope-root overlay.",
+          "$ref": "#/$defs/AliasCaps"
+        },
+        "bodyFormSpill": {
+          "description": "Present and `true` iff the scope accepts the optional body-form spill for an over-budget request.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "storageClasses",
+        "revisionModel",
+        "idModel"
+      ],
+      "additionalProperties": false
+    },
+    "AliasCaps": {
+      "description": "Advertised for `aliases`: its presence signals that alias resources and the root overlay are active.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "RevisionModel": {
+      "description": "A scope's revision model — a scope-wide trait, stated outright (no implicit default).",
+      "enum": [
+        "versioned",
+        "unversioned"
+      ]
+    },
+    "IdModel": {
+      "description": "A scope's id model — a scope-wide trait, stated outright (no implicit default).",
+      "enum": [
+        "permanent",
+        "reusable"
+      ]
+    },
+    "ShowCaps": {
+      "description": "Limits advertised for `show`.",
+      "type": "object",
+      "properties": {
+        "selector": {
+          "description": "Whether a `select` projection is honored on a read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "EnumerateCaps": {
+      "description": "Limits advertised for `enumerate`.",
+      "type": "object",
+      "properties": {
+        "conditions": {
+          "description": "The list-condition operators the low-bar filter supports.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConditionKind"
+          }
+        },
+        "selector": {
+          "description": "Whether a `select` projection is honored.",
+          "type": "boolean"
+        },
+        "sort": {
+          "description": "Whether server-side `sort` (the `?sort=` ordering param, a `[SortKey]`) is offered.",
+          "type": "boolean"
+        },
+        "compactFilter": {
+          "description": "Whether the compact `?where=` dialect is accepted, in addition to the URL-encoded JSON Filter floor every scope accepts.",
+          "type": "boolean"
+        },
+        "matchModes": {
+          "description": "The `matches` modes the scope honours, when it says; absent, only `conditions` is known.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "substring",
+              "glob",
+              "regex"
+            ]
+          }
+        },
+        "maxLimit": {
+          "description": "The maximum page size, when capped.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conditions",
+        "selector",
+        "sort",
+        "compactFilter"
+      ],
+      "additionalProperties": false
+    },
+    "ConditionKind": {
+      "description": "One operator in the low-bar `enumerate` filter.",
+      "enum": [
+        "compare",
+        "matches",
+        "has",
+        "missing",
+        "contains",
+        "contains-any",
+        "excludes",
+        "is-type",
+        "not"
+      ]
+    },
+    "PullCaps": {
+      "description": "Limits advertised for `pull` (the changefeed and declared streams).",
+      "type": "object",
+      "properties": {
+        "sse": {
+          "description": "Whether live `sse` transport is offered.",
+          "type": "boolean"
+        },
+        "jsonl": {
+          "description": "Whether bulk `jsonl` transport is offered.",
+          "type": "boolean"
+        },
+        "filter": {
+          "description": "Whether a `where` filter is honored on the stream.",
+          "type": "boolean"
+        },
+        "selector": {
+          "description": "Whether a `select` projection is honored on each item.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sse",
+        "jsonl",
+        "filter",
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "CreateCaps": {
+      "description": "Limits advertised for `create`.",
+      "type": "object",
+      "properties": {
+        "serverAllocatesId": {
+          "description": "Whether the server will allocate the id (no `requestedId`).",
+          "type": "boolean"
+        },
+        "clientProposedId": {
+          "description": "Whether a caller-proposed id (`requestedId`) is honored.",
+          "type": "boolean"
+        },
+        "idempotencyKey": {
+          "description": "Whether `create` honors an `Idempotency-Key` header (replay within a scope-defined window).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "serverAllocatesId",
+        "clientProposedId",
+        "idempotencyKey"
+      ],
+      "additionalProperties": false
+    },
+    "PutCaps": {
+      "description": "Limits advertised for `put` — which write guards it honors.",
+      "type": "object",
+      "properties": {
+        "ifRevision": {
+          "description": "Whether the `ifRevision` (If-Match) guard is honored.",
+          "type": "boolean"
+        },
+        "ifAbsent": {
+          "description": "Whether the `ifAbsent` (If-None-Match: *) create-if-absent guard is honored.",
+          "type": "boolean"
+        },
+        "precondition": {
+          "description": "Whether the `?precondition=` state guard is honored.",
+          "type": "boolean"
+        },
+        "revive": {
+          "description": "Whether `revive` (`?revive=true`) is honored, bringing a deleted resource back.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ifRevision",
+        "ifAbsent",
+        "precondition",
+        "revive"
+      ],
+      "additionalProperties": false
+    },
+    "PatchCaps": {
+      "description": "Limits advertised for `patch`. The `precondition` operator set is ⊆ [[core.lumen#EnumerateCaps]] `conditions`.",
+      "type": "object",
+      "properties": {
+        "ifRevision": {
+          "description": "Whether the `ifRevision` (If-Match) precondition is honored.",
+          "type": "boolean"
+        },
+        "precondition": {
+          "description": "Whether the `?precondition=` state guard is honored.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ifRevision",
+        "precondition"
+      ],
+      "additionalProperties": false
+    },
+    "DeleteCaps": {
+      "description": "Limits advertised for `delete`. The `precondition` operator set is ⊆ [[core.lumen#EnumerateCaps]] `conditions`.",
+      "type": "object",
+      "properties": {
+        "ifRevision": {
+          "description": "Whether the `ifRevision` (If-Match) precondition is honored.",
+          "type": "boolean"
+        },
+        "precondition": {
+          "description": "Whether the `?precondition=` state guard is honored.",
+          "type": "boolean"
+        },
+        "referentialIntegrity": {
+          "description": "Present and `true` iff the scope ENFORCES `cascade`-typed structural integrity ([[core.lumen#rel]]).",
+          "type": "boolean"
+        },
+        "cascade": {
+          "description": "Present and `true` iff `delete` accepts `?cascade=true` to REAP `cascade`-typed dependents.",
+          "type": "boolean"
+        },
+        "dryRun": {
+          "description": "Present and `true` iff `delete` accepts `?dryRun=true` to preview the outcome without committing.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ifRevision",
+        "precondition"
+      ],
+      "additionalProperties": false
+    },
+    "RevisionsCaps": {
+      "description": "Limits advertised for `revisions`; present only on a `versioned` scope (prior revisions are addressable).",
+      "type": "object",
+      "properties": {
+        "selector": {
+          "description": "Whether a `select` projection is honored on `revisions`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "ExportCaps": {
+      "description": "Limits advertised for `export`.",
+      "type": "object",
+      "properties": {
+        "revisions": {
+          "description": "Whether the export can include prior revisions (history), not only the current state.",
+          "type": "boolean"
+        },
+        "selector": {
+          "description": "Whether a `select` projection is honored on the export — advertised per-op, as the other reads advertise their own.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "revisions",
+        "selector"
+      ],
+      "additionalProperties": false
+    },
+    "ImportCaps": {
+      "description": "Limits advertised for `import`.",
+      "type": "object",
+      "properties": {
+        "historyRestore": {
+          "description": "Whether importing prior revisions (history restore) is honored.",
+          "type": "boolean"
+        },
+        "window": {
+          "description": "The admission window — how many export records the scope will accept before backpressure, when bounded.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "historyRestore"
+      ],
+      "additionalProperties": false
+    },
+    "PushCaps": {
+      "description": "Limits advertised for `push`.",
+      "type": "object",
+      "properties": {
+        "maxBatch": {
+          "description": "The maximum number of events accepted in one batch, when capped.",
+          "type": "integer"
+        },
+        "window": {
+          "description": "The admission window — how many events the channel will take before backpressure, when bounded.",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CallCaps": {
+      "description": "Limits advertised for `call` — the invoke primitive.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "ResourceId__projected": {
+      "description": "The identity of a resource — a scope, an id within it, and an optional revision.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "description": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local).",
+          "$ref": "#/$defs/Scope"
+        },
+        "id": {
+          "description": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`).",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The specific revision; absent ⇒ the current one.",
+          "$ref": "#/$defs/Rev"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResourceRef__projected": {
+      "description": "A reference to a resource is just its id.",
+      "$ref": "#/$defs/ResourceId__projected"
+    },
+    "Authority__projected": {
+      "description": "The authoritative body that defines and specifies this type.",
+      "$ref": "#/$defs/ResourceRef__projected"
+    },
+    "Principal__projected": {
+      "description": "An identity that took part in a change — a person, agent or service account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The principal's identity URI. Need not be resolvable.",
+          "$ref": "#/$defs/AbsoluteUri"
+        },
+        "displayName": {
+          "description": "A saved human label — never identity, never a matching key.",
+          "type": "string"
+        },
+        "roles": {
+          "description": "Open set of roles this principal played in the change (initiator, contributor, submitter, …).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "basis": {
+          "description": "How the service established this identity.",
+          "$ref": "#/$defs/IdentityBasis"
+        },
+        "authority": {
+          "description": "The service that channel-authenticated this identity.",
+          "$ref": "#/$defs/AbsoluteUri"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Provenance__projected": {
+      "description": "Who took part in the change that made a revision, how the Resource's present period began, and when.",
+      "type": "object",
+      "properties": {
+        "principals": {
+          "description": "The principals who took part in the change. May be empty for observed or baseline revisions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Principal__projected"
+          }
+        },
+        "inception": {
+          "description": "How the Resource's present period began — freshly created, imported, revived, or unknown.",
+          "enum": [
+            "create",
+            "import",
+            "revive",
+            "unknown"
+          ]
+        },
+        "committedAt": {
+          "description": "When this revision committed; server-supplied, never request input.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "previousRevision": {
+          "description": "The before-image pointer — the basis for compensation.",
+          "$ref": "#/$defs/Rev"
+        },
+        "message": {
+          "description": "An optional free-text note describing the change.",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "Per-revision opaque data (data, open).",
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

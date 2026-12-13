@@ -50,6 +50,35 @@ cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
 off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
 
+**[EXPERIMENTAL] The catalog-driven call layer (OPS-1506).** bd serve
+also serves the stdlib and issue operations of a callables catalog at their
+own member addresses, `POST /v-bdp/sys/packages/<package>/<name>/-/call`
+(`internal/httpapi/bdp_packages.go`). The catalog is asdesired's
+(gastownhall/bdp#871), vendored at a pinned commit into
+`internal/httpapi/bdpcatalog/experimental/asdesired/` by
+`scripts/bdp-asdesired-vendor.sh`, whose `PIN` records the commit and each
+file's sha256 (`TestExperimentalCatalogMatchesPin`). It is not a bdp
+checkpoint and does not touch `third_party/bdp`: the RC5 repin (OPS-1491)
+replaces it with the checkpoint's own catalog. Everything that is the same
+for every operation is read from the catalog, never written per operation:
+one mount per operation this build implements (`bdpServedOps`; a declared
+but unimplemented one is Core's unrouted 404); each argument bound to a
+declared parameter and checked against its type, the catalog's Lumen type
+lowered to JSON Schema over the vendored bundles (`internal/httpapi/bdpcatalog`),
+with an undeclared, repeated, missing or ill-typed argument a bare
+`invalid-parameter` Problem before anything runs; and an implementation's
+error mapped to a Core code (`bdpClassify`), bd's v0 problem riding in `v0`
+where there is one. Type-owned writes (asdesired, "Type-owned writes") are
+dispatched inside the service (`internal/httpapi/bdp_dispatch.go`):
+`stdlib/create` runs its type's registered create, `stdlib/update` and
+`stdlib/delete` group their refs by each ref's effective registration (the
+longest registered prefix of its type path), and a registered operation
+hands a replacing subtype's ref on and answers `failed` for a ref of another
+type. The registrations are data (`bdpTypeRegistrations`: `issue` registers
+`issue/create` and `issue/update`) until the catalog exports type metadata.
+Points neither Core nor asdesired settles are marked `OPEN(asdesired)` in
+the code.
+
 bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch`,
 `delete` or `revisions`. Their scope-level actions (`/-/list`, `/-/create`,
 `/-/export`, `/-/import`), a `PUT`, `PATCH` or `DELETE` on any path under the

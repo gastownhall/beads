@@ -30,3 +30,8 @@ CHANGELOG.md merge=changelog
 # keeps the global text=auto from normalising a vendored CRLF file into a blob
 # that differs from the pinned one.
 third_party/bdp/spec/** -text linguist-vendored=true linguist-generated=true
+
+# [EXPERIMENTAL] internal/httpapi/bdpcatalog/experimental/ is a byte copy of
+# asdesired's generated catalog at one commit of gastownhall/bdp#871, written
+# by scripts/bdp-asdesired-vendor.sh and locked by its PIN; never edit it.
+internal/httpapi/bdpcatalog/experimental/**/*.json -text linguist-vendored=true linguist-generated=true

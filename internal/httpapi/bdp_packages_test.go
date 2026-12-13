@@ -1,0 +1,225 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/issueops"
+)
+
+// bdpPkgCallRaw POSTs a Request to a package operation and returns the
+// status and the decoded body.
+func (ts *testServer) bdpPkgCallRaw(t *testing.T, path, body string) (int, map[string]any) {
+	t.Helper()
+	resp, err := ts.client.Post(ts.base+BDPMountPath+"/"+bdpPackagePrefix+path+"/-/call", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("call %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("call %s: body is not JSON: %v\n%s", path, err, raw)
+	}
+	return resp.StatusCode, out
+}
+
+// bdpPkgCall calls path with the arguments given as name/JSON pairs.
+func (ts *testServer) bdpPkgCall(t *testing.T, path string, args ...string) (int, map[string]any) {
+	t.Helper()
+	if len(args)%2 != 0 {
+		t.Fatal("args are name/value pairs")
+	}
+	var parts []string
+	for i := 0; i < len(args); i += 2 {
+		parts = append(parts, fmt.Sprintf(`{"name":%q,"value":%s}`, args[i], args[i+1]))
+	}
+	return ts.bdpPkgCallRaw(t, path, `{"arguments":[`+strings.Join(parts, ",")+`]}`)
+}
+
+// bdpSuccessValue is a Reply's success value; it fails the test otherwise.
+func bdpSuccessValue(t *testing.T, status int, body map[string]any) any {
+	t.Helper()
+	outcome, _ := body["outcome"].(map[string]any)
+	if status != http.StatusOK || outcome["kind"] != "success" {
+		t.Fatalf("want a 200 success Reply, got %d %v", status, body)
+	}
+	return outcome["value"]
+}
+
+// bdpFaultProblem is a Reply's fault Problem; it fails the test otherwise.
+func bdpFaultProblem(t *testing.T, body map[string]any) map[string]any {
+	t.Helper()
+	outcome, _ := body["outcome"].(map[string]any)
+	if outcome["kind"] != "fault" {
+		t.Fatalf("want a fault Reply, got %v", body)
+	}
+	p, _ := outcome["problem"].(map[string]any)
+	return p
+}
+
+// echoOp answers with the arguments it was bound, by name.
+func echoOp(_ *Server, _ *http.Request, c *bdpPkgCall) (any, error) {
+	out := map[string]json.RawMessage{}
+	for k, v := range c.args {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// TestBDPPackageOpsAreRoutedFromTheCatalog: a served catalog operation answers
+// at its member address with the Reply its implementation gives; a catalog
+// operation this build does not serve, and a path the catalog does not
+// declare, are Core's unrouted resource-not-found.
+func TestBDPPackageOpsAreRoutedFromTheCatalog(t *testing.T) {
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, bdpOps: map[string]bdpPackageOp{
+		"stdlib/show":    echoOp,
+		"issue/dep/list": echoOp,
+	}})
+
+	status, body := ts.bdpPkgCall(t, "stdlib/show", "refs", `[{"id":"bd-1"}]`)
+	got, _ := bdpSuccessValue(t, status, body).(map[string]any)
+	if refs, _ := got["refs"].([]any); len(refs) != 1 {
+		t.Errorf("stdlib/show got %v, want its refs bound", got)
+	}
+	if body["callId"] == "" || body["cause"] != body["callId"] {
+		t.Errorf("a call naming no cause is its own cause: %v", body)
+	}
+
+	// A nested member path is one mount too.
+	status, body = ts.bdpPkgCall(t, "issue/dep/list", "direction", `"down"`)
+	bdpSuccessValue(t, status, body)
+
+	for _, path := range []string{"issue/ready", "stdlib/nosuch", "nosuch/show"} {
+		status, body := ts.bdpPkgCall(t, path)
+		if status != http.StatusNotFound || body["code"] != "resource-not-found" {
+			t.Errorf("%s: %d %v, want 404 resource-not-found", path, status, body)
+		}
+	}
+}
+
+// TestBDPPackageMountsPanicOnAnUndeclaredOperation: an implementation the
+// catalog does not declare is a build defect, not a silent extra route.
+func TestBDPPackageMountsPanicOnAnUndeclaredOperation(t *testing.T) {
+	s := &Server{cfg: Config{Protocol: ServeProtocolBDP, bdpOps: map[string]bdpPackageOp{"stdlib/nosuch": echoOp}}}
+	defer func() {
+		if recover() == nil {
+			t.Error("mounting an operation the catalog does not declare did not panic")
+		}
+	}()
+	s.bdpPackageMounts()
+}
+
+// TestBDPPackageArgumentsAreBoundToTheCatalog: each argument is checked
+// against the operation's declared parameters and their types, and a call
+// that cannot be bound is a bare invalid-parameter Problem: the operation
+// never runs.
+func TestBDPPackageArgumentsAreBoundToTheCatalog(t *testing.T) {
+	var mu sync.Mutex
+	ran := 0
+	counting := func(s *Server, r *http.Request, c *bdpPkgCall) (any, error) {
+		mu.Lock()
+		ran++
+		mu.Unlock()
+		return []any{}, nil
+	}
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, bdpOps: map[string]bdpPackageOp{
+		"stdlib/label/add": counting,
+		"stdlib/count":     counting,
+	}})
+	base := ts.base + BDPMountPath
+	for _, tc := range []struct {
+		name, path string
+		args       []string
+		want       string
+	}{
+		{"undeclared argument", "stdlib/label/add", []string{"refs", `[{"id":"a"}]`, "labels", `["x"]`, "colour", `"red"`}, `declares no parameter "colour"`},
+		{"missing required", "stdlib/label/add", []string{"refs", `[{"id":"a"}]`}, `requires argument "labels"`},
+		{"wrong type", "stdlib/label/add", []string{"refs", `"a"`, "labels", `["x"]`}, `argument "refs" is not a [ ref<any> ]`},
+		{"wrong item type", "stdlib/label/add", []string{"refs", `[{"id":"a"}]`, "labels", `[1]`}, `/0`},
+		{"repeat", "stdlib/label/add", []string{"refs", `[{"id":"a"}]`, "labels", `["x"]`, "labels", `["y"]`}, `given more than once`},
+		{"another scope", "stdlib/count", []string{"scope", `"http://elsewhere.example/v-bdp"`}, `answers only for itself`},
+	} {
+		status, body := ts.bdpPkgCall(t, tc.path, tc.args...)
+		if status != http.StatusBadRequest || body["code"] != "invalid-parameter" {
+			t.Errorf("%s: %d %v, want 400 invalid-parameter", tc.name, status, body)
+			continue
+		}
+		if detail, _ := body["detail"].(string); !strings.Contains(detail, tc.want) {
+			t.Errorf("%s: detail %q, want it to say %q", tc.name, detail, tc.want)
+		}
+	}
+	mu.Lock()
+	if ran != 0 {
+		t.Errorf("an unbindable call ran its operation %d times", ran)
+	}
+	mu.Unlock()
+
+	// A required Scope may be omitted (this scope), given null, or given as
+	// this scope's own base URL.
+	for _, args := range [][]string{nil, {"scope", `null`}, {"scope", `"` + base + `"`}} {
+		status, body := ts.bdpPkgCall(t, "stdlib/count", args...)
+		bdpSuccessValue(t, status, body)
+	}
+
+	// The envelope's own refusals are the asbuilt call's.
+	status, body := ts.bdpPkgCallRaw(t, "stdlib/count", `{"arguments":[],"async":true}`)
+	if status != http.StatusBadRequest || body["code"] != "invalid-parameter" {
+		t.Errorf("async: %d %v", status, body)
+	}
+	status, body = ts.bdpPkgCallRaw(t, "stdlib/count", `{}`)
+	if status != http.StatusBadRequest || body["code"] != "malformed-request" {
+		t.Errorf("no arguments: %d %v", status, body)
+	}
+}
+
+// TestBDPPackageErrorsFaultAtCoreCodes: an implementation's error is the
+// Reply's fault, at the Core code its meaning maps to.
+func TestBDPPackageErrorsFaultAtCoreCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		v0     string
+	}{
+		{"miss", storage.ErrNotFound, 404, "resource-not-found", "not_found"},
+		{"occupied id", issueops.ErrAlreadyExists, 409, "identity-taken", ""},
+		{"stale revision", issueops.ErrVersionMismatch, 412, "revision-mismatch", ""},
+		{"cycle", issueops.ErrDependencyCycle, 400, "validation-failed", ""},
+		{"invalid", fmt.Errorf("%w: title is blank", issueops.ErrValidation), 400, "invalid-parameter", ""},
+		{"state refusal", issueops.ErrCloseOpenChildren, 412, "precondition-failed", "not_closable"},
+		{"own code", bdpFail("referential-integrity", "a dependent remains"), 409, "referential-integrity", ""},
+		{"internal", fmt.Errorf("disk on fire"), 503, "temporarily-unavailable", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestServer(t, Config{Protocol: ServeProtocolBDP, bdpOps: map[string]bdpPackageOp{
+				"stdlib/count": func(*Server, *http.Request, *bdpPkgCall) (any, error) { return nil, tc.err },
+			}})
+			status, body := ts.bdpPkgCall(t, "stdlib/count")
+			p := bdpFaultProblem(t, body)
+			if status != tc.status || p["code"] != tc.code || p["status"] != float64(tc.status) {
+				t.Fatalf("%d %v, want %d %s", status, p, tc.status, tc.code)
+			}
+			if p["type"] != bdpProblemTypePrefix+tc.code {
+				t.Errorf("type = %v", p["type"])
+			}
+			v0, _ := p["v0"].(map[string]any)
+			if tc.v0 == "" && v0 != nil {
+				t.Errorf("v0 = %v, want none", v0)
+			}
+			if tc.v0 != "" && v0["code"] != tc.v0 {
+				t.Errorf("v0 = %v, want code %s", v0, tc.v0)
+			}
+		})
+	}
+}
