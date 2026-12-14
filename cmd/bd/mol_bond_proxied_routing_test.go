@@ -590,6 +590,56 @@ func TestMolBondProxiedDryRunPreviewsRoutedHome(t *testing.T) {
 	}
 }
 
+// TestMolBondProxiedRefusesBadVarsBeforeRoutedReopen: a --var the spawned proto
+// cannot consume, or one that leaves a required var missing, is refused before
+// the routed rig is opened for writing, dry run or not.
+func TestMolBondProxiedRefusesBadVarsBeforeRoutedReopen(t *testing.T) {
+	f := newMolBondProxiedFixture(t)
+	data, err := json.Marshal(&formula.Formula{
+		Formula: "mbp-required-var",
+		Version: 1,
+		Type:    formula.TypeWorkflow,
+		Vars:    map[string]*formula.VarDef{"env": {Required: true}},
+		Steps:   []*formula.Step{{ID: "step1", Title: "Deploy to {{env}}", Type: "task"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal formula: %v", err)
+	}
+	f.writeFormula("mbp-required-var", data)
+	before := f.rigIssueIDs("gt-mol1")
+
+	for _, tc := range []struct {
+		name, formula, want string
+	}{
+		{name: "unknown", formula: molBondProxiedFormula, want: "unknown variables: evn"},
+		{name: "missing_required", formula: "mbp-required-var", want: "missing required variables: env (use --var)"},
+	} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dry_run=%v", tc.name, dryRun), func(t *testing.T) {
+				reopens := f.reopens
+				runErr, _, stderr := f.bond(molBondInput{
+					argA: tc.formula, argB: "gt-mol1",
+					vars:   map[string]string{"evn": "prod"},
+					dryRun: dryRun,
+				})
+				if runErr == nil {
+					t.Fatal("bond accepted the vars")
+				}
+				if !strings.Contains(stderr, tc.want) {
+					t.Errorf("stderr lacks %q:\n%s", tc.want, stderr)
+				}
+				if f.reopens != reopens {
+					t.Errorf("refused bond reopened the routed home writable %d time(s)", f.reopens-reopens)
+				}
+			})
+		}
+	}
+	if after := f.rigIssueIDs("gt-mol1"); len(after) != len(before) {
+		t.Errorf("refused bonds changed the rig: %v -> %v", before, after)
+	}
+	f.assertServedUnwritten("refused vars")
+}
+
 // TestMolBondProxiedRefusesCrossStorePairs: operands in different logical
 // stores (the served database and a rig, or two rigs) are refused with the
 // different-stores error before any writable open, dry run or not.

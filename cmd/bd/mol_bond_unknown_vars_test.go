@@ -95,6 +95,12 @@ func TestCheckMolBondVars(t *testing.T) {
 			vars:     map[string]string{"who": "ace"},
 		},
 		{
+			name: "a --ref var named like a handlebars keyword is consumable",
+			a:    armProto(), b: molOperand("m-1"),
+			childRef: "arm-{{index}}",
+			vars:     map[string]string{"index": "3"},
+		},
+		{
 			name: "a --ref var does not excuse a typo beside it",
 			a:    armProto(), b: molOperand("m-1"),
 			childRef: "arm-{{who}}",
@@ -143,10 +149,11 @@ func TestCheckMolBondVars(t *testing.T) {
 			wantErr:  []string{"unknown variables: who"},
 		},
 		{
-			name: "a missing required var is left to the spawn's own check",
-			a:    cookedProtoOperand(varSubgraph("Deploy {{env}}", map[string]formula.VarDef{"env": {}})),
-			b:    molOperand("m-1"),
-			vars: map[string]string{"evn": "prod"},
+			name:    "a missing required var is reported before the unknown one",
+			a:       cookedProtoOperand(varSubgraph("Deploy {{env}}", map[string]formula.VarDef{"env": {}})),
+			b:       molOperand("m-1"),
+			vars:    map[string]string{"evn": "prod"},
+			wantErr: []string{"missing required variables: env (use --var)"},
 		},
 	}
 	for _, tt := range tests {

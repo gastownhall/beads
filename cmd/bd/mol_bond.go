@@ -125,7 +125,7 @@ func runMolBond(cmd *cobra.Command, args []string) error {
 	defer plan.Close()
 
 	// Checked before the writable reopen, so a refused --var never opens a
-	// routed rig for writing, and dry-run refuses exactly what execution does.
+	// routed rig for writing, and dry-run refuses it as execution does.
 	if err := checkMolBondPlanVars(plan, in); err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
@@ -613,14 +613,8 @@ func buildAttachCloneOpts(subgraph *TemplateSubgraph, mol *types.Issue, bondType
 	// extractRequiredVariables returns the unfiltered list when VarDefs is nil,
 	// so a legacy template still requires every var it mentions.
 	vars = applyVariableDefaults(vars, subgraph)
-	var missingVars []string
-	for _, v := range extractRequiredVariables(subgraph) {
-		if _, ok := vars[v]; !ok {
-			missingVars = append(missingVars, v)
-		}
-	}
-	if len(missingVars) > 0 {
-		return CloneOptions{}, fmt.Errorf("missing required variables: %s (use --var)", strings.Join(missingVars, ", "))
+	if err := checkMissingBondVars(subgraph, vars); err != nil {
+		return CloneOptions{}, err
 	}
 
 	makeEphemeral := mol.Ephemeral
@@ -977,8 +971,10 @@ func materializeMolBondOperand(ctx context.Context, activeStore storage.DoltStor
 // bond spawns onto a molecule, or either one cooked into a compound proto.
 // When an arm is spawned, a name --ref uses is consumed too. A bond with no
 // proto operand is not checked, and neither is one whose proto was loaded from
-// the database, exactly as for pour. A missing required var is left to the
-// spawn's own check, so it is reported first, as pour reports it.
+// the database, exactly as for pour. A spawn that also lacks a required var
+// reports that first, as pour does, with the error the spawn itself gives.
+// Without any --var there is nothing to check here, and a missing required var
+// is left to the spawn.
 func checkMolBondVars(opA, opB *molBondOperand, childRef string, vars map[string]string) error {
 	if len(vars) == 0 {
 		return nil
@@ -993,32 +989,38 @@ func checkMolBondVars(opA, opB *molBondOperand, childRef string, vars map[string
 	case 0:
 		return nil
 	case 1:
-		if missingRequiredVars(protos[0], vars) {
-			return nil
+		if protos[0].DeclaredVarsKnown {
+			if err := checkMissingBondVars(protos[0], applyVariableDefaults(vars, protos[0])); err != nil {
+				return err
+			}
 		}
 		vars = varsNotNamedIn(vars, childRef)
 	}
 	return checkUnknownVars(protos[0], protos[1:], vars)
 }
 
-// missingRequiredVars reports whether the spawn of subgraph would refuse vars
-// for a missing required variable (buildAttachCloneOpts).
-func missingRequiredVars(subgraph *TemplateSubgraph, vars map[string]string) bool {
-	withDefaults := applyVariableDefaults(vars, subgraph)
+// checkMissingBondVars refuses a spawn of subgraph when vars, with defaults
+// already applied, lacks a required variable.
+func checkMissingBondVars(subgraph *TemplateSubgraph, vars map[string]string) error {
+	var missing []string
 	for _, name := range extractRequiredVariables(subgraph) {
-		if _, ok := withDefaults[name]; !ok {
-			return true
+		if _, ok := vars[name]; !ok {
+			missing = append(missing, name)
 		}
 	}
-	return false
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("missing required variables: %s (use --var)", strings.Join(missing, ", "))
 }
 
-// varsNotNamedIn returns vars without the names text references as
-// {{handlebars}}.
+// varsNotNamedIn returns vars without the names substituteVariables would
+// replace in text. It matches variablePattern itself, not extractVariables,
+// which skips names such as index and key that substitution does replace.
 func varsNotNamedIn(vars map[string]string, text string) map[string]string {
 	named := make(map[string]bool)
-	for _, name := range extractVariables(text) {
-		named[name] = true
+	for _, match := range variablePattern.FindAllStringSubmatch(text, -1) {
+		named[match[1]] = true
 	}
 	out := make(map[string]string, len(vars))
 	for name, value := range vars {
