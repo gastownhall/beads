@@ -252,7 +252,9 @@ func TestEmbeddedImportUpsertAndPrefixSync(t *testing.T) {
 		}
 
 		jsonlPath := filepath.Join(t.TempDir(), "counts.jsonl")
-		now := time.Now().UTC()
+		// Whole seconds, as bd export writes them: the store rounds a fraction,
+		// which can leave the stored row newer than the same file (stale skip).
+		now := time.Now().UTC().Truncate(time.Second)
 		issue := types.Issue{ID: "imcnt-aaa", Title: "Before", Status: types.StatusOpen, IssueType: types.TypeTask, CreatedAt: now, UpdatedAt: now}
 		writeJSONLFile(t, jsonlPath, []types.Issue{issue})
 		if got := importCounts(jsonlPath); got != (counts{Created: 1}) {
