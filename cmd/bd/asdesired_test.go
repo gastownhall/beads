@@ -16,6 +16,17 @@ func TestAsdesiredProjection(t *testing.T) {
 		path string
 		args []wire.CallArgument
 	}{
+		{[]string{"count", "--json"}, "stdlib/count", asdesiredCountArgs(false)},
+		{[]string{"count", "--include-ephemeral", "--json"}, "stdlib/count", nil},
+		{[]string{"count", "--by-type"}, "", nil},
+		{[]string{"types", "--json"}, "stdlib/types", nil},
+		{[]string{"types", "--sections"}, "", nil},
+		{[]string{"ping", "--json"}, "ops/ping", nil},
+		{[]string{"config", "get", "issue_prefix", "--json"}, "ops/config/get", []wire.CallArgument{{Name: "key", Value: "issue_prefix"}}},
+		{[]string{"config", "list", "--json"}, "ops/config/list", nil},
+		{[]string{"config", "get"}, "", nil},
+		{[]string{"mol", "progress", "bd-a1", "--json"}, "issue/mol/progress", []wire.CallArgument{ref}},
+		{[]string{"mol", "progress"}, "", nil},
 		{[]string{"comments", "bd-a1", "--json"}, "stdlib/comments", []wire.CallArgument{ref}},
 		{[]string{"label", "list", "bd-a1", "--json"}, "stdlib/label/list", []wire.CallArgument{ref}},
 		{[]string{"state", "bd-a1", "mode", "--json"}, "issue/state", []wire.CallArgument{ref, {Name: "dimension", Value: "mode"}}},

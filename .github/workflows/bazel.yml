@@ -1046,11 +1046,10 @@ jobs:
           if [ -n "$DETAILS" ]; then args+=("$DETAILS"); fi
           python3 tools/bazel/equivalence.py --bep "$RUNNER_TEMP/bazel-bep.json" "${args[@]}"
 
-      # The embedded lane already runs this test on the farm. Where that
-      # lane is off, run just the two-parser parity check after equivalence
-      # so its filtered XML cannot hide missing tests in the main lane.
+      # Require named passes for both parsers independently of tier selection.
+      # Run after equivalence so filtered XML cannot hide missing tests.
       - name: Check current and projected CLI over the experimental BDP catalog
-        if: ${{ needs.rbe.outputs.enabled != 'true' || inputs.dolt-tiers == 'off' }}
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/asdesired.log"
@@ -1058,10 +1057,17 @@ jobs:
             --test_env=BEADS_TEST_SKIP= --test_env=BEADS_TEST_EMBEDDED_DOLT=1 \
             --test_env=BEADS_HTTP_TEST_REQUIRED=1 \
             --test_filter='^TestE2E_AsdesiredFrontDoor$' --test_output=all 2>&1 | tee "$log"
-          for parser in current projected; do
-            grep -Eq -- "--- PASS: TestE2E_AsdesiredFrontDoor/[^/]+/$parser " "$log" || exit 1
-          done
           if grep -q -- '--- SKIP: TestE2E_AsdesiredFrontDoor' "$log"; then exit 1; fi
+          expected=$(sed -nE 's/.*asdesired: ([0-9]+) of .* works cases selected for each CLI.*/\1/p' "$log")
+          [[ "$expected" =~ ^[1-9][0-9]*$ ]] || exit 1
+          for parser in current projected; do
+            sed -nE "s@.*--- PASS: TestE2E_AsdesiredFrontDoor/([^/]+)/$parser .*@\1@p" "$log" |
+              sort -u > "$RUNNER_TEMP/asdesired-$parser"
+            actual=$(wc -l < "$RUNNER_TEMP/asdesired-$parser")
+            echo "asdesired $parser passed $actual of $expected selected cases" >> "$GITHUB_STEP_SUMMARY"
+            [[ "$actual" -eq "$expected" ]] || exit 1
+          done
+          diff -u "$RUNNER_TEMP/asdesired-current" "$RUNNER_TEMP/asdesired-projected"
 
       # Runs last: it rewrites BUILD files in the checkout. main moves BUILD
       # inputs (imports, go.mod) without touching Bazel, so drift shows up here

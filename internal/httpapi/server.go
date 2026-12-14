@@ -429,6 +429,10 @@ type Config struct {
 	// offer `import`, and /sys/capabilities says so. A Provider source takes
 	// it from the provider; setting it beside one is refused.
 	Importer issueops.Importer
+	// CustomTypes resolves the registered type names for stdlib/types on
+	// roles-backed servers. Settings alone omits normalized and YAML types.
+	// A provider supplies this read through its own unit of work.
+	CustomTypes func(context.Context) ([]string, error)
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's
@@ -851,7 +855,7 @@ func anyRoleFiresHooks(cfg Config) bool {
 
 func checkDatabaseSource(cfg Config) error {
 	switch {
-	case cfg.Provider != nil && (anyRoleSet(cfg) || cfg.EventsJournal != nil || cfg.Importer != nil):
+	case cfg.Provider != nil && (anyRoleSet(cfg) || cfg.EventsJournal != nil || cfg.Importer != nil || cfg.CustomTypes != nil):
 		return errors.New("httpapi: both a unit-of-work provider and issue roles were set; pass exactly one database source")
 	case cfg.Provider == nil && !everyRoleSet(cfg):
 		return errors.New("httpapi: no database source: set Provider, or " + roleSourceNames + " together")

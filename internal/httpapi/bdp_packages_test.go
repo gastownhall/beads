@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -272,5 +273,93 @@ func TestBDPStateRefusalIsTheRefsOutcome(t *testing.T) {
 	_ = json.Unmarshal(failed, &got)
 	if p, _ := got["problem"].(map[string]any); got["status"] != "failed" || p["code"] != "resource-not-found" {
 		t.Errorf("miss outcome = %s, want failed resource-not-found", failed)
+	}
+}
+
+func TestBDPAsdesiredPing(t *testing.T) {
+	store := newBDPMemStore()
+	ts := bdpCoreServer(t, store)
+	status, body := ts.bdpPkgCall(t, "ops/ping")
+	report, _ := bdpSuccessValue(t, status, body).(map[string]any)
+	if report["status"] != "ok" || len(store.lists) != 1 || store.lists[0].Limit == nil || *store.lists[0].Limit != 1 {
+		t.Fatalf("expected a bounded health probe, got %v with %v", report, store.lists)
+	}
+}
+
+func TestBDPAsdesiredConfigDisclosure(t *testing.T) {
+	settings := &roleSettings{value: "do-not-disclose", settings: map[string]string{"issue_prefix": "bd", "github.token": "do-not-disclose"}}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth, Settings: settings}))
+	for _, path := range []string{"ops/config/get", "ops/config/list"} {
+		var args []string
+		if path == "ops/config/get" {
+			args = []string{"key", `"github.token"`}
+		}
+		_, body := ts.bdpPkgCall(t, path, args...)
+		if strings.Contains(fmt.Sprint(body), "do-not-disclose") || bdpFaultProblem(t, body)["code"] != "capability-not-supported" {
+			t.Fatalf("%s must withhold the whole result", path)
+		}
+	}
+}
+
+func TestBDPTypes(t *testing.T) {
+	ts := newTestServer(t, rolesConfig(Config{
+		Protocol: ServeProtocolBoth,
+		CustomTypes: func(context.Context) ([]string, error) {
+			return []string{"review-note", "alert"}, nil
+		},
+	}))
+	status, body := ts.bdpPkgCall(t, "stdlib/types")
+	value := bdpSuccessValue(t, status, body)
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := bdpCatalog()
+	if err := catalog.ValidateType(catalog.Op("stdlib/types").Returns, raw); err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Type       string
+		Supertypes []string
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	n := len(rows)
+	if n != len(bdpIssueSubtypes)+3 || rows[0].Type != "issue/issue" ||
+		rows[n-2].Type != "issue/review-note" || rows[n-1].Type != "issue/alert" {
+		t.Fatalf("expected issue root, built-ins and ordered custom types: %s", raw)
+	}
+	for _, row := range rows[1:] {
+		if len(row.Supertypes) != 1 || row.Supertypes[0] != "issue/issue" {
+			t.Errorf("wrong issue refinement: %v", row)
+		}
+	}
+}
+
+func TestBDPTypesProviderAndSections(t *testing.T) {
+	p := &fakeProvider{readConfig: emptyConfig{}}
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, Provider: p})
+	_, body := ts.bdpPkgCall(t, "stdlib/types", "sections", "true")
+	if bdpFaultProblem(t, body)["code"] != "invalid-parameter" || len(p.openedUOWs()) != 0 {
+		t.Fatalf("expected sections refusal before reading config: %v", body)
+	}
+	status, body := ts.bdpPkgCall(t, "stdlib/types")
+	bdpSuccessValue(t, status, body)
+	if len(p.openedUOWs()) != 1 {
+		t.Fatal("expected a single configuration read")
+	}
+}
+
+func TestBDPTypesRefusesLossyName(t *testing.T) {
+	ts := newTestServer(t, rolesConfig(Config{
+		Protocol: ServeProtocolBoth,
+		CustomTypes: func(context.Context) ([]string, error) {
+			return []string{"Review_Note"}, nil
+		},
+	}))
+	_, body := ts.bdpPkgCall(t, "stdlib/types")
+	if bdpFaultProblem(t, body)["code"] != "capability-not-supported" {
+		t.Fatalf("expected refusal, not a renamed type: %v", body)
 	}
 }

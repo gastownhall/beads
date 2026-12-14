@@ -45,6 +45,13 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			if len(bdpChangedFlags(cmd, "include-ephemeral")) != 0 {
+				return HandleErrorRespectJSON("experimental count supports only --include-ephemeral")
+			}
+			include, _ := cmd.Flags().GetBool("include-ephemeral")
+			return runAsdesiredRead(rootCtx, t, desiredCount, asdesiredCountArgs(include), false)
+		}
 		if handled, err := bdpCount(rootCtx, cmd); handled {
 			return err
 		}
@@ -218,13 +225,7 @@ func executeCount(ctx context.Context, counter issueops.Counter, request issueop
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		if jsonOutput {
-			return outputJSON(struct {
-				Count int64 `json:"count"`
-			}{Count: result.Total})
-		}
-		fmt.Println(result.Total)
-		return nil
+		return printCountTotal(result.Total)
 	}
 
 	result, err := counter.CountByGroup(ctx, issueops.CountByGroupRequest{Filter: request, GroupBy: groupBy})
@@ -261,6 +262,16 @@ func executeCount(ctx context.Context, counter issueops.Counter, request issueop
 	for _, g := range groups {
 		fmt.Printf("%s: %d\n", g.Group, g.Count)
 	}
+	return nil
+}
+
+func printCountTotal(total int64) error {
+	if jsonOutput {
+		return outputJSON(struct {
+			Count int64 `json:"count"`
+		}{Count: total})
+	}
+	fmt.Println(total)
 	return nil
 }
 

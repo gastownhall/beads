@@ -5,18 +5,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/beads"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 const (
-	desiredComments = "stdlib/comments"
-	desiredRecall   = "memory/recall"
-	desiredLabels   = "stdlib/label/list"
-	desiredState    = "issue/state"
+	desiredPing        = "ops/ping"
+	desiredConfigGet   = "ops/config/get"
+	desiredConfigList  = "ops/config/list"
+	desiredTypes       = "stdlib/types"
+	desiredMolProgress = "issue/mol/progress"
+	desiredCount       = "stdlib/count"
+	desiredComments    = "stdlib/comments"
+	desiredRecall      = "memory/recall"
+	desiredLabels      = "stdlib/label/list"
+	desiredState       = "issue/state"
 )
 
 func asdesiredEnabled() bool { return wire.AsdesiredEnabled() }
@@ -51,6 +61,19 @@ func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension s
 
 func runAsdesiredRecall(ctx context.Context, t httpclient.Target, key string) error {
 	return runAsdesiredRead(ctx, t, desiredRecall, []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: key}}}, false)
+}
+
+// Native count omits wisps by default. An absent catalog predicate
+// includes both planes, so make the CLI's narrower default explicit.
+func asdesiredCountArgs(includeEphemeral bool) []wire.CallArgument {
+	if includeEphemeral {
+		return nil
+	}
+	return []wire.CallArgument{{Name: "where", Value: map[string]any{
+		"kind": "cond", "condition": map[string]any{
+			"kind": "compare", "field": []string{"storageClass"}, "op": "eq", "value": "durable",
+		},
+	}}}
 }
 
 func init() {
@@ -98,7 +121,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.CompletionOptions.DisableDefaultCmd = true
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
-	for _, path := range []string{desiredLabels, desiredState, desiredRecall, desiredComments} {
+	for _, path := range []string{desiredLabels, desiredState, desiredRecall, desiredComments, desiredCount, desiredMolProgress, desiredTypes, desiredConfigGet, desiredConfigList, desiredPing} {
 		op := c.Op(path)
 		if op == nil || !op.Safe || len(strings.Fields(op.CLI)) == 0 {
 			return nil, fmt.Errorf("%s has no safe catalog command", path)
@@ -108,6 +131,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			leaf = asbuiltChild(leaf, segment, path)
 		}
 		leaf.Short = op.About
+		var includeEphemeral bool
 		var params []*bdpcatalog.Parameter
 		for _, p := range op.Params {
 			if p.Name == "scope" {
@@ -116,7 +140,18 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			var hints struct {
 				Extern struct{ CLI struct{ Positional *int } }
 			}
-			if json.Unmarshal(p.Metadata, &hints) != nil || hints.Extern.CLI.Positional == nil || *hints.Extern.CLI.Positional != len(params) {
+			if len(p.Metadata) != 0 && json.Unmarshal(p.Metadata, &hints) != nil {
+				return nil, fmt.Errorf("%s: invalid metadata for %s", path, p.Name)
+			}
+			if !p.Required && hints.Extern.CLI.Positional == nil {
+				// Unimplemented optional parameters stay absent. Cobra
+				// rejects their flags instead of quietly dropping them.
+				if path == desiredCount && p.Name == "where" && p.Type == "QueryExpr" {
+					leaf.Flags().BoolVar(&includeEphemeral, "include-ephemeral", false, "Include ephemeral issues")
+				}
+				continue
+			}
+			if hints.Extern.CLI.Positional == nil || *hints.Extern.CLI.Positional != len(params) {
 				return nil, fmt.Errorf("%s: unsupported CLI position for %s", path, p.Name)
 			}
 			params = append(params, p)
@@ -137,12 +172,15 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 						return err
 					}
 					value = ref
-				case p.Type == "text":
+				case p.Type == "text" || p.Type == "string":
 					value = words[i]
 				default:
 					return fmt.Errorf("unsupported CLI type %s", p.Type)
 				}
 				args = append(args, wire.CallArgument{Name: p.Name, Value: value})
+			}
+			if op.Path == desiredCount {
+				args = asdesiredCountArgs(includeEphemeral)
 			}
 			return run(op.Path, args)
 		}
@@ -155,29 +193,60 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
 	var ref wire.Ref
 	var dimension string
+	var key string
 	for _, arg := range args {
 		switch arg.Name {
 		case "ref", "key":
 			ref, _ = arg.Value.(wire.Ref)
+			key, _ = arg.Value.(string)
 		case "dimension":
 			dimension, _ = arg.Value.(string)
 		}
 	}
 	switch path {
+	case desiredConfigGet:
+		if key == "" || key == "backup.enabled" || key == "beads.role" || config.IsYamlOnlyKey(key) || config.IsSecretKey(key) {
+			return HandleErrorRespectJSON("experimental config get requires a non-secret database setting")
+		}
+	case desiredCount, desiredTypes, desiredConfigList, desiredPing:
+		// No resource reference.
 	case desiredRecall:
 		if err := bdpOutputModeElsewhere(); err != nil {
 			return err
 		}
-	case desiredState, desiredLabels, desiredComments:
+		fallthrough
+	case desiredState, desiredLabels, desiredComments, desiredMolProgress:
+		if ref.ID == "" || ref.Pinned() {
+			return HandleErrorRespectJSON("%s requires a local unversioned ID", path)
+		}
 	default:
 		return HandleErrorRespectJSON("unsupported operation %s", path)
 	}
-	if ref.ID == "" || ref.Pinned() {
-		return HandleErrorRespectJSON("%s requires a local unversioned ID", path)
+	catalog, err := bdpcatalog.Asdesired()
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	op := catalog.Op(path)
+	if op == nil || !op.Safe {
+		return HandleErrorRespectJSON("missing safe catalog operation %s", path)
+	}
+	// Measure the local stages just as bd ping does. Its query interval
+	// includes the project check and the full round trip to the store.
+	var start time.Time
+	var resolveMs, storeMs int64
+	if path == desiredPing {
+		start = time.Now()
+		if beads.FindBeadsDir() == "" {
+			return pingFail(start, "no .beads directory found")
+		}
+		resolveMs = time.Since(start).Milliseconds()
 	}
 	conn, err := httpclient.Dial(t, httpclient.DialOptions{UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix})
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
+	}
+	if path == desiredPing {
+		storeMs = time.Since(start).Milliseconds()
 	}
 	// A direct catalog call bypasses the store's normal identity check.
 	// Verify the connected project before sending any issue reference.
@@ -195,10 +264,30 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 	if gone {
 		return printRecallResult(ref.ID, "", false)
 	}
-	if len(valueJSON) == 0 || string(valueJSON) == "null" {
-		return HandleErrorRespectJSON("invalid %s result", path)
+	if err := catalog.ValidateType(op.Returns, valueJSON); err != nil {
+		return HandleErrorRespectJSON("invalid %s result: %v", path, err)
 	}
 	switch path {
+	case desiredPing:
+		var report struct{ Status string }
+		if json.Unmarshal(valueJSON, &report) != nil || report.Status != "ok" {
+			return pingFail(start, "service health check failed: "+report.Status)
+		}
+		return printPing(resolveMs, storeMs, time.Since(start).Milliseconds())
+	case desiredConfigGet, desiredConfigList:
+		return printAsdesiredConfig(key, valueJSON)
+	case desiredTypes:
+		return printAsdesiredTypes(valueJSON)
+	case desiredMolProgress:
+		return printAsdesiredProgress(ref.ID, valueJSON)
+	case desiredCount:
+		var result struct {
+			Total *int64 `json:"total"`
+		}
+		if json.Unmarshal(valueJSON, &result) != nil || result.Total == nil || *result.Total < 0 {
+			return HandleErrorRespectJSON("invalid %s result: expected a nonnegative total", path)
+		}
+		return printCountTotal(*result.Total)
 	case desiredComments:
 		return printAsdesiredComments(ref.ID, valueJSON, localTime)
 	case desiredRecall:
@@ -221,4 +310,45 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 		return HandleErrorRespectJSON("%s: %v", path, err)
 	}
 	return printState(ref.ID, dimension, value)
+}
+
+func printAsdesiredConfig(key string, raw json.RawMessage) error {
+	type entry struct{ Key, Value, Source string }
+	if key != "" {
+		var row entry
+		if json.Unmarshal(raw, &row) != nil || row.Key != key || row.Source == "client" {
+			return HandleErrorRespectJSON("invalid workspace setting for %s", key)
+		}
+		return printConfigSetting(row.Key, row.Value)
+	}
+	var rows []entry
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	stored := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if _, duplicate := stored[row.Key]; duplicate || row.Source == "client" || config.IsSecretKey(row.Key) {
+			return HandleErrorRespectJSON("invalid workspace configuration list")
+		}
+		stored[row.Key] = row.Value
+	}
+	return printStoredConfig(stored)
+}
+
+func printAsdesiredProgress(id string, raw json.RawMessage) error {
+	var view struct {
+		Molecule                     wire.Ref
+		Title                        string
+		Total, Completed, InProgress int
+		Current                      wire.Ref
+		FirstClosedAt, LastClosedAt  *time.Time
+	}
+	if json.Unmarshal(raw, &view) != nil || view.Molecule.ID != id || view.Molecule.Pinned() || view.Current.Pinned() {
+		return HandleErrorRespectJSON("invalid molecule progress for %s", id)
+	}
+	return printMolProgress(&types.MoleculeProgressStats{
+		MoleculeID: id, MoleculeTitle: view.Title, Total: view.Total, Completed: view.Completed,
+		InProgress: view.InProgress, CurrentStepID: view.Current.ID,
+		FirstClosed: view.FirstClosedAt, LastClosed: view.LastClosedAt,
+	})
 }

@@ -377,6 +377,12 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		}
 	}
 	cases := []struct{ id, op string }{
+		{"count", "stdlib/count"},
+		{"ping", "ops/ping"},
+		{"config-get", "ops/config/get"},
+		{"config-list", "ops/config/list"},
+		{"types", "stdlib/types"},
+		{"mol-progress", "issue/mol/progress"},
 		{"label-list", "stdlib/label/list"},
 		{"state", "issue/state"},
 		{"comments", "stdlib/comments"},

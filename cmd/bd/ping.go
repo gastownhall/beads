@@ -34,6 +34,9 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredRead(rootCtx, t, desiredPing, nil, false)
+		}
 		// On a native BDP service the ping is one read of the service's
 		// signpost (bdp_generic_cmds.go).
 		if handled, err := bdpPing(rootCtx); handled {
@@ -78,21 +81,24 @@ Examples:
 			return pingFail(start, fmt.Sprintf("query failed: %v", err))
 		}
 		totalMs := time.Since(start).Milliseconds()
-		queryMs := totalMs - storeMs
-
-		if jsonOutput {
-			return outputJSON(map[string]interface{}{
-				"status":     "ok",
-				"resolve_ms": resolveMs,
-				"store_ms":   storeMs - resolveMs,
-				"query_ms":   queryMs,
-				"total_ms":   totalMs,
-			})
-		}
-
-		fmt.Fprintf(os.Stdout, "%s bd ping: ok (%dms)\n", ui.RenderPass("✓"), totalMs)
-		return nil
+		return printPing(resolveMs, storeMs, totalMs)
 	},
+}
+
+func printPing(resolveMs, storeMs, totalMs int64) error {
+	queryMs := totalMs - storeMs
+	if jsonOutput {
+		return outputJSON(map[string]interface{}{
+			"status":     "ok",
+			"resolve_ms": resolveMs,
+			"store_ms":   storeMs - resolveMs,
+			"query_ms":   queryMs,
+			"total_ms":   totalMs,
+		})
+	}
+
+	fmt.Fprintf(os.Stdout, "%s bd ping: ok (%dms)\n", ui.RenderPass("✓"), totalMs)
+	return nil
 }
 
 func pingFail(start time.Time, reason string) error {

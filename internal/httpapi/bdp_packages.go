@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -56,30 +57,192 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // bdpServedOps are the catalog operations this build implements, by catalog
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
+	"ops/ping":             (*Server).bdpPing,
+	"ops/config/get":       (*Server).bdpConfigGet,
+	"ops/config/list":      (*Server).bdpConfigList,
+	"stdlib/types":         (*Server).bdpTypes,
+	"stdlib/count":         (*Server).bdpCount,
 	"stdlib/comments":      (*Server).bdpComments,
 	"stdlib/show":          (*Server).bdpShowMany,
 	"stdlib/label/list":    (*Server).bdpLabelList,
 	"stdlib/label/listAll": (*Server).bdpLabelListAll,
 	"issue/state":          (*Server).bdpIssueState,
+	"issue/mol/progress":   (*Server).bdpMolProgress,
 	"memory/recall":        (*Server).bdpRecall,
 	"memory/memories":      (*Server).bdpMemories,
+}
+
+// Probe the database even when the workspace is empty. Reaching the HTTP
+// listener alone says nothing about the availability of the store.
+func (s *Server) bdpPing(r *http.Request, _ *bdpPkgCall) (any, error) {
+	rd, err := s.reader(r)
+	if err != nil {
+		return nil, err
+	}
+	limit := 1
+	start := time.Now()
+	if _, err := rd.List(r.Context(), issueops.ListRequest{
+		AllFlag: true, IncludeAllTypes: true, SkipCounts: true, Limit: &limit,
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "ok", "timings": map[string]int64{"query": time.Since(start).Milliseconds()}}, nil
+}
+
+// ConfigEntry requires a string value and has no redacted arm. Fail the
+// entire request if the HTTP disclosure policy withholds a value.
+type bdpConfigEntry struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+func (s *Server) bdpConfigGet(r *http.Request, c *bdpPkgCall) (any, error) {
+	var key string
+	if err := c.decode("key", &key); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(key) == "" || strings.ContainsFunc(key, isControlChar) {
+		return nil, bdpInvalid("key", "supply a nonblank key without control characters")
+	}
+	if wireSetting(key, "").Redacted {
+		return nil, bdpFail("capability-not-supported", "ConfigEntry cannot represent a withheld value")
+	}
+	settings, err := s.workspaceConfig(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := settings.GetSetting(r.Context(), issueops.GetSettingRequest{Key: key})
+	if err != nil {
+		return nil, err
+	}
+	entry := wireSetting(result.Key, result.Value)
+	if entry.Key != key || entry.Value == nil {
+		return nil, bdpFail("capability-not-supported", "ConfigEntry requires an available value")
+	}
+	return bdpConfigEntry{Key: key, Value: *entry.Value}, nil
+}
+
+func (s *Server) bdpConfigList(r *http.Request, _ *bdpPkgCall) (any, error) {
+	settings, err := s.workspaceConfig(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := settings.ListSettings(r.Context(), issueops.ListSettingsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]bdpConfigEntry, 0, len(result.Settings))
+	for key, value := range result.Settings {
+		entry := wireSetting(key, value)
+		if entry.Value == nil {
+			return nil, bdpFail("capability-not-supported", "ConfigEntry requires an available value for every setting")
+		}
+		entries = append(entries, bdpConfigEntry{Key: key, Value: *entry.Value})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Key < entries[j].Key })
+	return entries, nil
+}
+
+// Without a predicate stdlib/count includes both planes. Push the native
+// CLI's durable-only predicate down to Counter. Never widen an unsupported
+// predicate into an unfiltered count.
+func (s *Server) bdpCount(r *http.Request, c *bdpPkgCall) (any, error) {
+	if c.has("groupBy") {
+		return nil, bdpInvalid("groupBy", "grouped counts are not supported")
+	}
+	req := issueops.CountRequest{IncludeEphemeral: true}
+	if c.has("where") {
+		var expr struct {
+			Kind      string
+			Condition struct {
+				Kind  string
+				Field []string
+				Op    string
+				Value string
+			}
+		}
+		dec := json.NewDecoder(bytes.NewReader(c.args["where"]))
+		dec.DisallowUnknownFields()
+		err := dec.Decode(&expr)
+		test := expr.Condition
+		if err != nil || expr.Kind != "cond" || test.Kind != "compare" || len(test.Field) != 1 ||
+			test.Field[0] != "storageClass" || test.Op != "eq" || test.Value != "durable" {
+			return nil, bdpInvalid("where", "only storageClass = durable is supported")
+		}
+		req.IncludeEphemeral = false
+	}
+	counter, err := s.counter(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := counter.Count(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]int64{"total": result.Total}, nil
+}
+
+func (c *bdpPkgCall) localID() (string, error) {
+	var ref bdpRef
+	if err := c.decode("ref", &ref); err != nil {
+		return "", err
+	}
+	if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" {
+		return "", bdpInvalid("ref", "supply a local id without a revision")
+	}
+	return ref.ID, nil
+}
+
+func (s *Server) bdpMolProgress(r *http.Request, c *bdpPkgCall) (any, error) {
+	id, err := c.localID()
+	if err != nil {
+		return nil, err
+	}
+	getter, err := s.batchGetter(r)
+	if err != nil {
+		return nil, err
+	}
+	relations, err := s.relations(r)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := s.edgeReader(r)
+	if err != nil {
+		return nil, err
+	}
+	reader := issueops.MoleculeReader{BatchGetter: getter, Relations: relations, EdgeReader: edges}
+	stats, err := issueops.ReadMoleculeProgress(r.Context(), reader, id)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"molecule": bdpRepID{ID: stats.MoleculeID}, "title": stats.MoleculeTitle,
+		"total": stats.Total, "completed": stats.Completed, "inProgress": stats.InProgress,
+	}
+	if stats.CurrentStepID != "" {
+		out["current"] = bdpRepID{ID: stats.CurrentStepID}
+	}
+	if stats.FirstClosed != nil {
+		out["firstClosedAt"] = stats.FirstClosed.UTC()
+	}
+	if stats.LastClosed != nil {
+		out["lastClosedAt"] = stats.LastClosed.UTC()
+	}
+	return out, nil
 }
 
 // A detail read finds both durable issues and wisps, including their sorted
 // labels and, when requested, full comments. A batch read omits these.
 func (s *Server) bdpReadDetails(r *http.Request, c *bdpPkgCall, includeComments bool) (*issueops.IssueDetails, error) {
-	var ref bdpRef
-	if err := c.decode("ref", &ref); err != nil {
+	id, err := c.localID()
+	if err != nil {
 		return nil, err
-	}
-	if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" {
-		return nil, bdpInvalid("ref", "supply a local id without a revision")
 	}
 	rd, err := s.reader(r)
 	if err != nil {
 		return nil, err
 	}
-	return rd.Get(r.Context(), issueops.GetRequest{ID: ref.ID, IncludeComments: includeComments})
+	return rd.Get(r.Context(), issueops.GetRequest{ID: id, IncludeComments: includeComments})
 }
 
 // bdpComments preserves the issue reader's order and the identity, author
@@ -596,4 +759,64 @@ type bdpPkgFailure struct {
 func bdpRefProblem(err error) bdpV0Upstream {
 	_, p := bdpClassify(err)
 	return p
+}
+
+// stdlib/types lists the resource types this scope hosts. Keep the custom
+// refinements in configuration order, as bd types displays them.
+func (s *Server) bdpTypes(r *http.Request, c *bdpPkgCall) (any, error) {
+	var sections bool
+	if err := c.decode("sections", &sections); err != nil {
+		return nil, err
+	}
+	if sections {
+		return nil, bdpInvalid("sections", "TypeSummary cannot represent required sections")
+	}
+	custom, err := s.bdpCustomTypes(r)
+	if err != nil {
+		return nil, err
+	}
+	type summary struct {
+		Type       string   `json:"type"`
+		Supertypes []string `json:"supertypes,omitempty"`
+	}
+	rows := []summary{{Type: bdpIssueRootType}}
+	var names []string
+	for name := range bdpIssueSubtypes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range custom {
+		path := bdpIssueTypePath(name)
+		word, err := bdpIssueTypeFromPath(path)
+		if err != nil || name == "" || string(word) != name || word.IsBuiltIn() || strings.ContainsAny(name, "\t\r\n") {
+			return nil, bdpFail("capability-not-supported", "custom type %q has no distinct lossless issue path", name)
+		}
+		names = append(names, name)
+	}
+	for _, name := range names {
+		path := bdpIssueTypePath(name)
+		rows = append(rows, summary{Type: path, Supertypes: bdpSupertypes(path)})
+	}
+	return rows, nil
+}
+
+func (s *Server) bdpCustomTypes(r *http.Request) ([]string, error) {
+	ctx := r.Context()
+	if s.provider == nil {
+		if s.cfg.CustomTypes == nil {
+			return nil, bdpFail("capability-not-supported", "custom type lookup unavailable")
+		}
+		return s.cfg.CustomTypes(ctx)
+	}
+	var names []string
+	err := s.WithUOW(ctx, requestInfo(ctx), func(uw uow.UnitOfWork) error {
+		cfg := uw.ConfigUseCase()
+		if cfg == nil {
+			return bdpFail("capability-not-supported", "custom type lookup unavailable")
+		}
+		var err error
+		names, err = cfg.GetCustomTypes(ctx)
+		return err
+	})
+	return names, err
 }

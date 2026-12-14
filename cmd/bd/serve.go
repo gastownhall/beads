@@ -324,6 +324,7 @@ func runServe() error {
 			Releaser:          roles.releaser,
 			Lifecycle:         roles.lifecycle,
 			Settings:          roles.settings,
+			CustomTypes:       store.GetCustomTypes,
 			Stats:             roles.stats,
 			CycleDetector:     roles.cycles,
 			EdgeReader:        roles.edges,

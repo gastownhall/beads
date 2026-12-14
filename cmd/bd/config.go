@@ -18,6 +18,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/gitenv"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remotecache"
 	"github.com/steveyegge/beads/internal/storage"
@@ -575,6 +576,10 @@ var configGetCmd = &cobra.Command{
 
 		key := args[0]
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredRead(rootCtx, t, desiredConfigGet, []wire.CallArgument{arg("key", key)}, false)
+		}
+
 		if key == "backup.enabled" {
 			// backup.enabled has an auto-detected effective value that
 			// differs from the stored value: when unset it auto-enables
@@ -660,21 +665,25 @@ var configGetCmd = &cobra.Command{
 			return HandleError("getting config: %v", err)
 		}
 
-		if jsonOutput {
-			return outputJSON(map[string]string{
-				"key":   result.Key,
-				"value": result.Value,
-			})
-		}
-		// "(not set)" also prints for a key stored as the empty string: the
-		// role answers "" for both, and issueops.SettingResult.Value says why.
-		if result.Value == "" {
-			fmt.Printf("%s (not set)\n", result.Key)
-		} else {
-			fmt.Printf("%s\n", result.Value)
-		}
-		return nil
+		return printConfigSetting(result.Key, result.Value)
 	},
+}
+
+func printConfigSetting(key, value string) error {
+	if jsonOutput {
+		return outputJSON(map[string]string{
+			"key":   key,
+			"value": value,
+		})
+	}
+	// "(not set)" also prints for a key stored as the empty string: the
+	// role answers "" for both, and issueops.SettingResult.Value says why.
+	if value == "" {
+		fmt.Printf("%s (not set)\n", key)
+	} else {
+		fmt.Printf("%s\n", value)
+	}
+	return nil
 }
 
 // runConfigGetBackupEnabled reports the EFFECTIVE value of
@@ -729,6 +738,9 @@ var configListCmd = &cobra.Command{
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredRead(rootCtx, t, desiredConfigList, nil, false)
+		}
 		settings, err := openWorkspaceConfig("config list requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -737,34 +749,36 @@ var configListCmd = &cobra.Command{
 		if err != nil {
 			return HandleError("listing config: %v", err)
 		}
-		stored := result.Settings
-
-		if jsonOutput {
-			return outputJSON(stored)
-		}
-
-		if len(stored) == 0 {
-			fmt.Println("No configuration set")
-			return nil
-		}
-
-		keys := make([]string, 0, len(stored))
-		for k := range stored {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-
-		fmt.Println("\nConfiguration:")
-		for _, k := range keys {
-			fmt.Printf("  %s = %s\n", k, stored[k])
-		}
-
-		// The OTHER sources, reported beside the stored ones rather than merged
-		// into them: the role answers for the database, and config.yaml and the
-		// environment are files and variables of THIS process.
-		showConfigYAMLOverrides(stored)
-		return nil
+		return printStoredConfig(result.Settings)
 	},
+}
+
+func printStoredConfig(stored map[string]string) error {
+	if jsonOutput {
+		return outputJSON(stored)
+	}
+
+	if len(stored) == 0 {
+		fmt.Println("No configuration set")
+		return nil
+	}
+
+	keys := make([]string, 0, len(stored))
+	for k := range stored {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	fmt.Println("\nConfiguration:")
+	for _, k := range keys {
+		fmt.Printf("  %s = %s\n", k, stored[k])
+	}
+
+	// The OTHER sources, reported beside the stored ones rather than merged
+	// into them: the role answers for the database, and config.yaml and the
+	// environment are files and variables of THIS process.
+	showConfigYAMLOverrides(stored)
+	return nil
 }
 
 // showConfigYAMLOverrides warns when config.yaml or env vars override database settings.

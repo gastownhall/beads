@@ -27,6 +27,32 @@ import (
 
 const countPath = "/v0/beads/issues:count"
 
+func TestBDPAsdesiredCount(t *testing.T) {
+	counter := &roleCounter{total: 7}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth, Counter: counter}))
+	const durable = `{"kind":"cond","condition":{"kind":"compare","field":["storageClass"],"op":"eq","value":"durable"}}`
+	for _, args := range [][]string{nil, {"where", durable}} {
+		status, body := ts.bdpPkgCall(t, "stdlib/count", args...)
+		got, _ := bdpSuccessValue(t, status, body).(map[string]any)
+		if len(got) != 1 || got["total"] != float64(7) {
+			t.Fatalf("unexpected count reply %v", got)
+		}
+	}
+	for _, args := range [][]string{
+		{"where", strings.Replace(durable, "durable", "ephemeral", 1)},
+		{"groupBy", `["type"]`},
+	} {
+		_, body := ts.bdpPkgCall(t, "stdlib/count", args...)
+		if p := bdpFaultProblem(t, body); p["code"] != "invalid-parameter" {
+			t.Fatalf("expected refusal for %v, got %v", args, p)
+		}
+	}
+	reqs := counter.countRequests()
+	if len(reqs) != 2 || !reqs[0].IncludeEphemeral || reqs[1].IncludeEphemeral {
+		t.Fatalf("want all issues then durable only, got %+v", reqs)
+	}
+}
+
 func newCountServer(t *testing.T, counter *roleCounter) *testServer {
 	t.Helper()
 	return newTestServer(t, rolesConfig(Config{Counter: counter}))
