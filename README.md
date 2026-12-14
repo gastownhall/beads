@@ -257,7 +257,9 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 
 Use full, unversioned issue IDs and literal memory keys. Label edits accept
 one issue and one label at a time. Quote multiword comment text as a single
-argument. Both parsers write to the connected project. `forget` and `dep remove`
+argument. Both parsers reject the reserved issue IDs `list`, `add`, `rm` and
+`delete` on comment writes. To read comments, use `comments ID`. Both parsers
+write to the connected project. `forget` and `dep remove`
 require `--json` because the deletion result omits the previous memory text and
 issue titles. Use exact local issue IDs for both ends of a dependency.
 For `dep add` and `link` use two positional IDs, the default `blocks` type

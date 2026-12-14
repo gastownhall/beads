@@ -100,6 +100,15 @@ func TestAsdesiredProjection(t *testing.T) {
 		{[]string{"comments", "add", "bd-a1", "hello there", "--json"}, desiredComment, []wire.CallArgument{arg("target", wire.Ref{ID: "bd-a1"}), arg("body", "hello there")}},
 		{[]string{"comments", "add", "bd-a1", "hello", "--author", "other"}, "", nil},
 		{[]string{"comment", "bd-a1", "hello", "--json"}, desiredComment, []wire.CallArgument{arg("target", wire.Ref{ID: "bd-a1"}), arg("body", "hello")}},
+		{[]string{"comments", "list"}, "", nil},
+		{[]string{"comment", "list", "bd-a1"}, "", nil},
+		{[]string{"comment", "add", "hello"}, "", nil},
+		{[]string{"comment", "rm", "hello"}, "", nil},
+		{[]string{"comment", "delete", "hello"}, "", nil},
+		{[]string{"comments", "add", "list", "hello"}, "", nil},
+		{[]string{"comments", "add", "add", "hello"}, "", nil},
+		{[]string{"comments", "add", "rm", "hello"}, "", nil},
+		{[]string{"comments", "add", "delete", "hello"}, "", nil},
 		{[]string{"label", "add", "bd-a1"}, "", nil},
 	} {
 		jsonOutput = false

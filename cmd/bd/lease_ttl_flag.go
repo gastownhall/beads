@@ -102,6 +102,10 @@ func leaseTTLRemoteRefusal(s storage.DoltStorage, ttl time.Duration, command str
 	if ttl <= 0 || !storeIsRemoteBackend(s) {
 		return nil
 	}
+	return unsupportedRemoteLeaseTTL(command)
+}
+
+func unsupportedRemoteLeaseTTL(command string) error {
 	return fmt.Errorf("--ttl is not supported on the remote bd serve route: its %s request carries no lease length, so the server would grant its default lease", command)
 }
 

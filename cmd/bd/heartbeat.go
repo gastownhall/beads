@@ -10,6 +10,17 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
+func validateCatalogHeartbeatTTL(cmd *cobra.Command, args []string) error {
+	ttl, err := leaseTTLFromFlags(cmd, "", false)
+	if err != nil {
+		return err
+	}
+	if ttl > 0 {
+		return HandleErrorRespectJSON("heartbeat %s: %v", args[0], unsupportedRemoteLeaseTTL("heartbeat"))
+	}
+	return nil
+}
+
 var heartbeatCmd = &cobra.Command{
 	Use:     "heartbeat <id>",
 	Aliases: []string{"hb"},
@@ -42,7 +53,15 @@ Examples:
   bd heartbeat bd-123
   bd hb bd-123
   bd heartbeat --ttl 2h bd-123`,
-	Args:          cobra.ExactArgs(1),
+	Args: cobra.MatchAll(cobra.ExactArgs(1), func(cmd *cobra.Command, args []string) error {
+		// Reject before the root pre-run opens the connected store.
+		if cmd.Flags().Changed(leaseTTLFlagName) {
+			if _, ok := asdesiredTarget(); ok {
+				return validateCatalogHeartbeatTTL(cmd, args)
+			}
+		}
+		return nil
+	}),
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,7 +84,7 @@ Examples:
 		id := args[0]
 		if t, ok := asdesiredTarget(); ok {
 			if leaseTTL > 0 {
-				return HandleErrorRespectJSON("heartbeat %s: --ttl is not supported on the remote bd serve route: its heartbeat request carries no lease length, so the server would grant its default lease", id)
+				return HandleErrorRespectJSON("heartbeat %s: %v", id, unsupportedRemoteLeaseTTL("heartbeat"))
 			}
 			return runAsdesiredIssueRef(ctx, t, desiredHeartbeat, id, false)
 		}

@@ -95,14 +95,17 @@ bazel test //backend/http:http_test --config=ci ${BAZEL_SOLE_RUN:+"$BAZEL_SOLE_R
   --test_env=BEADS_HTTP_TEST_REQUIRED=1 \
   --test_filter='^TestE2E_AsdesiredFrontDoor$' --test_output=all 2>&1 | tee "$log"
 if grep -q -- '--- SKIP: TestE2E_AsdesiredFrontDoor' "$log"; then exit 1; fi
-expected=$(sed -nE 's/.*asdesired: ([0-9]+) of .* works cases selected for each CLI.*/\1/p' "$log")
+expected=$(sed -nE 's/.*asdesired: ([0-9]+) selected for each CLI.*/\1/p' "$log")
 [[ "$expected" =~ ^[1-9][0-9]*$ ]] || exit 1
+sed -nE 's/.*asdesired selected case: ([a-z0-9-]+).*/\1/p' "$log" |
+  sort -u > "$RUNNER_TEMP/asdesired-expected"
 for parser in current projected; do
   sed -nE "s@.*--- PASS: TestE2E_AsdesiredFrontDoor/([^/]+)/$parser .*@\1@p" "$log" |
     sort -u > "$RUNNER_TEMP/asdesired-$parser"
   actual=$(wc -l < "$RUNNER_TEMP/asdesired-$parser")
   echo "asdesired $parser passed $actual of $expected selected cases" >> "$GITHUB_STEP_SUMMARY"
   [[ "$actual" -eq "$expected" ]] || exit 1
+  diff -u "$RUNNER_TEMP/asdesired-expected" "$RUNNER_TEMP/asdesired-$parser"
 done
 diff -u "$RUNNER_TEMP/asdesired-current" "$RUNNER_TEMP/asdesired-projected"`,
 		"bazel test //... --config=ci": `set -o pipefail

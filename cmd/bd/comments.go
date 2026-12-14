@@ -180,13 +180,14 @@ func printCommentsList(issueID string, comments []*types.Comment, localTime bool
 	return nil
 }
 
-var commentsMisplacedListCmd = &cobra.Command{
-	Use:           "list",
-	Short:         "Invalid — use bd comments <issue-id> to list comments",
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return HandleErrorRespectJSON(`"bd comments list" is not valid.
+func newCommentsMisplacedListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "list",
+		Short:         "Invalid — use bd comments <issue-id> to list comments",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return HandleErrorRespectJSON(`"bd comments list" is not valid.
 
 To list comments on an issue, run:
   bd comments <issue-id>
@@ -195,7 +196,9 @@ Example:
   bd comments bd-123
 
 See: bd comments --help`)
-	},
+		},
+	}
+
 }
 
 // validateCommentsAddArgs runs as cobra's Args validation for "comments add",
@@ -366,7 +369,7 @@ func addCommentDirect(ctx context.Context, st storage.DoltStorage, issueID, auth
 }
 
 func init() {
-	commentsCmd.AddCommand(commentsMisplacedListCmd)
+	commentsCmd.AddCommand(newCommentsMisplacedListCmd())
 	commentsCmd.AddCommand(commentsAddCmd)
 	commentsCmd.Flags().Bool("local-time", false, "Show timestamps in local time instead of UTC")
 	commentsAddCmd.Flags().StringP("file", "f", "", "Read comment text from file")

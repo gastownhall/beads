@@ -374,14 +374,35 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		if r.c.Class == classWorks {
 			works++
 			byID[r.c.ID] = r
+		} else if r.c.Class == classRefuses && r.c.ID == "heartbeat-ttl" {
+			byID[r.c.ID] = r
 		}
 	}
-	cases := []struct {
+	type selection struct {
 		id, op string
 		write  bool
-	}{
-		{"status", "issue/status", false},
-		{"count", "stdlib/count", false},
+	}
+	// Variants keep the original checks (including write verification)
+	// but are counted separately from the unmodified corpus.
+	variants := 0
+	variant := func(base selection, id string, args ...string) selection {
+		r, ok := byID[base.id]
+		if _, exists := byID[id]; exists || !ok || r.c.Class != classWorks {
+			t.Fatalf("invalid variant %s of %s", id, base.id)
+		}
+		r.c.ID, r.c.Args = id, args
+		byID[id] = r
+		variants++
+		return selection{id, base.op, base.write}
+	}
+	status := selection{"status", "issue/status", false}
+	count := selection{"count", "stdlib/count", false}
+	setState := selection{"set-state", "issue/setState", true}
+	cases := []selection{
+		status,
+		variant(status, "stats", "stats", "--json"),
+		count,
+		variant(count, "count-all", "count", "--include-ephemeral", "--json"),
 		{"ping", "ops/ping", false},
 		{"config-get", "ops/config/get", false},
 		{"config-list", "ops/config/list", false},
@@ -390,6 +411,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"label-list", "stdlib/label/list", false},
 		{"state", "issue/state", false},
 		{"comments", "stdlib/comments", false},
+		{"comments-list", "", false}, // local usage error, never an issue lookup
 		{"recall", "memory/recall", false},
 		{"config-set", "ops/config/set", true},
 		{"config-unset", "ops/config/unset", true},
@@ -398,17 +420,26 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"comment", "stdlib/comment", true},
 		{"comments-add", "stdlib/comment", true},
 		{"forget", "memory/forget", true},
-		{"set-state", "issue/setState", true},
+		setState,
+		variant(setState, "set-state-reason", "set-state", "e2e-tstate", "mode=slow", "--reason", "waiting for review", "--json"),
+		{"heartbeat-ttl", "", false}, // refuse before renewing the lease
 		{"heartbeat", "issue/heartbeat", true},
 		{"dep-add", "issue/dep/add", true},
 		{"link", "stdlib/link", true},
 		{"dep-remove", "issue/dep/remove", true},
 	}
-	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
+	selectedWorks := 0
+	for _, tc := range cases {
+		if byID[tc.id].c.Class == classWorks {
+			selectedWorks++
+		}
+		t.Logf("asdesired selected case: %s", tc.id)
+	}
+	t.Logf("asdesired: %d selected for each CLI (%d of %d works, %d refusals, %d variants, %d total corpus cases)", len(cases), selectedWorks-variants, works, len(cases)-selectedWorks, variants, len(runs))
 	// Share only the observed requests, never the backing stores.
 	calls := newFrontDoorCalls()
 	// The two parsers start from independent copies of the same seed.
-	// Writes use distinct targets and follow all read-only cases.
+	// The second state change follows the original write and its replay.
 	for _, mode := range []string{"current", "projected"} {
 		m := prepareFrontDoorMatrix(t, f)
 		for _, tc := range cases {
@@ -417,6 +448,9 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				// The original heartbeat case checks the response only. Also
 				// compare the persisted lease on both independent stores.
 				r.c.Verify = [][]string{{"show", r.c.Args[1], "--json"}}
+			}
+			if (tc.id == "heartbeat-ttl") != (r.c.Class == classRefuses) {
+				t.Fatalf("unexpected fixture class for %q", tc.id)
 			}
 			if !ok || r.c.Fresh || tc.write != (len(r.c.Verify) > 0) {
 				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
@@ -434,7 +468,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				case "config-unset":
 					// The fixture creates the row. Replay against absence.
 					replay.c.Setup = nil
-				case "set-state":
+				case "set-state", "set-state-reason":
 					replay.c.ExpectStdout = `"changed"\s*:\s*false`
 				case "dep-add", "link":
 					replay.c.ExpectStdout = `"status"\s*:\s*"added"`
@@ -741,7 +775,8 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	}
 
 	checkStore := (m.asdesired != "" && len(c.Verify) == 0) || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
-	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
+	localOnly := m.asdesired != "" && (c.ID == "comments-list" || c.ID == "heartbeat-ttl")
+	checkLocal := localOnly || c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
 	if checkStore {
@@ -788,7 +823,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 			}
 			counter.reset()
 		}
-		if m.asdesired != "" {
+		if m.asdesired != "" && !localOnly {
 			counter.mu.Lock()
 			counter.capturePath = "/v-bdp/sys/packages/" + m.expectedOp + "/-/call"
 			counter.mu.Unlock()
@@ -803,11 +838,17 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		body, provenance := counter.callBody, counter.provenance
 		counter.capturePath = ""
 		counter.mu.Unlock()
-		if err := m.calls.record(c.ID, body, provenance); err != nil {
-			failf("%v", err)
-		}
-		if err := checkAsdesiredCall(requests, m.expectedOp, 1); err != nil {
-			failf("%v; wire: %v", err, requests)
+		if localOnly {
+			if len(requests) != 0 {
+				failf("%s reached the server: %v", c.ID, requests)
+			}
+		} else {
+			if err := m.calls.record(c.ID, body, provenance); err != nil {
+				failf("%v", err)
+			}
+			if err := checkAsdesiredCall(requests, m.expectedOp, 1); err != nil {
+				failf("%v; wire: %v", err, requests)
+			}
 		}
 	}
 	t.Logf("bd %s\nserved (%d requests: %s): %s", strings.Join(c.Args, " "), len(requests), strings.Join(requests, ", "), sr)
@@ -827,6 +868,11 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	switch c.Class {
 	case classWorks:
 		lr := run(twin, c.Args)
+		if m.asdesired != "" && c.ID == "comments-list" {
+			if !strings.Contains(sr.stderr, "bd comments <issue-id>") || sr.stderr != lr.stderr {
+				failf("missing or different usage hint: served %q, embedded %q", sr.stderr, lr.stderr)
+			}
+		}
 		if sr.code != c.wantExit() || lr.code != c.wantExit() {
 			failf("exit: served %d, embedded %d, want %d on both\nserved: %s\nembedded: %s", sr.code, lr.code, c.wantExit(), sr, lr)
 			return fails

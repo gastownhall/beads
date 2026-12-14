@@ -282,6 +282,11 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			if !p.Required && hints.Extern.CLI.Positional == nil {
 				// Unimplemented optional parameters stay absent. Cobra
 				// rejects their flags instead of quietly dropping them.
+				if path == desiredHeartbeat && p.Name == "ttl" && p.Type == "Duration" {
+					// Recognize the pinned flag to give the same refusal as
+					// the native route. Never silently grant a default lease.
+					addLeaseTTLFlag(leaf, heartbeatLeaseTTLUsage)
+				}
 				if path == desiredSetState && p.Name == "reason" && p.Type == "text" {
 					leaf.Flags().StringVar(&reason, "reason", "", p.About)
 				}
@@ -296,6 +301,9 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			params = append(params, p)
 		}
 		leaf.Args = cobra.ExactArgs(len(params))
+		if path == desiredHeartbeat {
+			leaf.Args = cobra.MatchAll(leaf.Args, validateCatalogHeartbeatTTL)
+		}
 		leaf.RunE = func(_ *cobra.Command, words []string) error {
 			var args []wire.CallArgument
 			for i, p := range params {
@@ -342,14 +350,22 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 				}
 			}
 		}
+		if path == desiredComments {
+			// Like the ordinary CLI, reject "list" locally instead of
+			// treating a misplaced subcommand as an issue ID.
+			leaf.AddCommand(newCommentsMisplacedListCmd())
+		}
 		if path == desiredComment {
+			// Keep the catalog arity and both native reserved-ID guards.
+			arity := leaf.Args
+			leaf.Args = cobra.MatchAll(arity, validateCommentArgs)
 			for _, alias := range op.CLIAliases {
 				if alias != "/comments/add" {
 					continue
 				}
 				group := asbuiltChild(top, "comments", path)
 				add := asbuiltChild(group, "add", path)
-				add.Short, add.Args, add.RunE = leaf.Short, leaf.Args, leaf.RunE
+				add.Short, add.Args, add.RunE = leaf.Short, cobra.MatchAll(arity, validateCommentsAddArgs), leaf.RunE
 			}
 		}
 	}
