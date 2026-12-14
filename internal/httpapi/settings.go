@@ -171,9 +171,8 @@ func (s *Server) handleSetSetting(w http.ResponseWriter, r *http.Request) {
 // handleUnsetSetting answers DELETE /v0/beads/config/{key}.
 //
 // NO 404, which is the one place this diverges from DELETE
-// /v0/beads/memories/{key}. That role reports whether a row was found; this one
-// cannot — the storage seam discards the affected-row count on all three legs —
-// and an absent key and a key stored empty are one answer on this plane anyway.
+// /v0/beads/memories/{key}. That role reports whether a row was found.
+// The v0 setting route does not require a backend to report a count.
 // So the operation states an intended END STATE, and a caller clearing
 // configuration it is not sure was ever written does not have to classify an
 // error to learn it was already absent.

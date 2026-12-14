@@ -60,6 +60,7 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
 	"ops/ping":             (*Server).bdpPing,
+	"ops/config/unset":     (*Server).bdpConfigUnset,
 	"ops/config/set":       (*Server).bdpConfigSet,
 	"ops/config/get":       (*Server).bdpConfigGet,
 	"ops/config/list":      (*Server).bdpConfigList,
@@ -159,6 +160,31 @@ func (s *Server) bdpConfigSet(r *http.Request, c *bdpPkgCall) (any, error) {
 		return nil, bdpFail("internal-error", "cannot represent the stored setting")
 	}
 	return bdpConfigEntry{Key: result.Key, Value: *entry.Value}, nil
+}
+
+func (s *Server) bdpConfigUnset(r *http.Request, c *bdpPkgCall) (any, error) {
+	var key string
+	if err := c.decode("key", &key); err != nil {
+		return nil, err
+	}
+	if !config.CatalogSettingRemovable(key) || strings.ContainsFunc(key, isControlChar) {
+		return nil, bdpFail("capability-not-supported", "config unset requires a non-secret database setting")
+	}
+	settings, err := s.workspaceConfig(r)
+	if err != nil {
+		return nil, err
+	}
+	if !issueops.ReportsSettingRemoval(settings) {
+		return nil, bdpFail("capability-not-supported", "config unset requires a storage removal count")
+	}
+	result, err := settings.UnsetSetting(r.Context(), issueops.UnsetSettingRequest{Key: key})
+	if err != nil {
+		return nil, err
+	}
+	if result.Key != key || result.Removed == nil {
+		return nil, bdpFail("internal-error", "invalid setting removal result")
+	}
+	return map[string]any{"key": key, "removed": *result.Removed}, nil
 }
 
 func (s *Server) bdpConfigList(r *http.Request, _ *bdpPkgCall) (any, error) {

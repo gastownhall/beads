@@ -249,6 +249,7 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 | `bd ping --json` | `bd asdesired ping --json` |
 | `bd config get KEY --json` | `bd asdesired config get KEY --json` |
 | `bd config set KEY VALUE --json` | `bd asdesired config set KEY VALUE --json` |
+| `bd config unset KEY --json` | `bd asdesired config unset KEY --json` |
 | `bd config list --json` | `bd asdesired config list --json` |
 | `bd mol progress ID --json` | `bd asdesired mol progress ID --json` |
 | `bd status --json` | `bd asdesired status --json` |
@@ -271,7 +272,9 @@ Configuration commands cover database settings only. For `config set`, use a
 lowercase key without surrounding whitespace and a nonempty value. Protected
 keys and the versioned history switch are excluded. If any requested value is
 withheld or empty, the whole request fails because the catalog requires a value
-for each key.
+for each key. Both forms of `config unset` also clear the matching local
+config.yaml entry after the server confirms deletion or absence. Servers
+without an exact deletion count refuse the operation before writing.
 
 The experiment blocks implicit fallback to the v0 bridge for data operations. Other
 commands may fail while it is enabled. Unset the variable to restore the

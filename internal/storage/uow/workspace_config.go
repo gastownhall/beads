@@ -99,15 +99,20 @@ func (c *workspaceConfig) SetSetting(ctx context.Context, req publicops.SetSetti
 	return publicops.SetSettingResult{Key: req.Key, Value: value}, nil
 }
 
+func (*workspaceConfig) ReportsSettingRemoval() bool { return true }
+
 func (c *workspaceConfig) UnsetSetting(ctx context.Context, req publicops.UnsetSettingRequest) (publicops.UnsetSettingResult, error) {
 	key, err := workapi.ValidateSettingKey(req.Key)
 	if err != nil {
 		return publicops.UnsetSettingResult{}, err
 	}
+	var removed bool
 	if err := RunTx(ctx, c.provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
-		return "bd: config unset " + key, uw.ConfigUseCase().DeleteConfig(ctx, key)
+		var deleteErr error
+		removed, deleteErr = uw.ConfigUseCase().DeleteConfigWithOutcome(ctx, key)
+		return "bd: config unset " + key, deleteErr
 	}); err != nil {
 		return publicops.UnsetSettingResult{}, err
 	}
-	return publicops.UnsetSettingResult{Key: key}, nil
+	return publicops.UnsetSettingResult{Key: key, Removed: &removed}, nil
 }

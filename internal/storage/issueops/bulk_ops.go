@@ -91,11 +91,27 @@ func GetIssuesByLabelInTx(ctx context.Context, tx *sql.Tx, label string) ([]stri
 
 // DeleteConfigInTx removes a configuration value.
 func DeleteConfigInTx(ctx context.Context, tx *sql.Tx, key string) error {
-	_, err := tx.ExecContext(ctx, "DELETE FROM config WHERE `key` = ?", key)
+	_, err := DeleteConfigWithOutcome(ctx, tx, key)
+	return err
+}
+
+// DeleteConfigWithOutcome reports the single statement's effect, including
+// for an empty stored value. A read before the DELETE could race a writer.
+func DeleteConfigWithOutcome(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key string) (bool, error) {
+	result, err := tx.ExecContext(ctx, "DELETE FROM config WHERE `key` = ?", key)
 	if err != nil {
-		return fmt.Errorf("delete config %s: %w", key, err)
+		return false, fmt.Errorf("delete config %s: %w", key, err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count removed config rows: %w", err)
+	}
+	if n != 0 && n != 1 {
+		return false, fmt.Errorf("unexpected config delete count %d", n)
+	}
+	return n == 1, nil
 }
 
 // GetCommentsForIssuesInTx retrieves comments for multiple issues, partitioning

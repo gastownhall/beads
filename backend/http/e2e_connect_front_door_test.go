@@ -391,6 +391,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"comments", "stdlib/comments", false},
 		{"recall", "memory/recall", false},
 		{"config-set", "ops/config/set", true},
+		{"config-unset", "ops/config/unset", true},
 		{"label-add", "stdlib/label/add", true},
 		{"label-remove", "stdlib/label/remove", true},
 		{"comment", "stdlib/comment", true},
@@ -427,6 +428,9 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				// no-op response and pass the read-only store snapshot check.
 				replay := r
 				switch tc.id {
+				case "config-unset":
+					// The fixture creates the row. Replay against absence.
+					replay.c.Setup = nil
 				case "set-state":
 					replay.c.ExpectStdout = `"changed"\s*:\s*false`
 				case "dep-add", "link":
@@ -648,6 +652,13 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 	}
 
+	if m.asdesired != "" && m.expectedOp == "ops/config/unset" && len(c.Verify) > 0 {
+		stored, err := store.GetAllConfig(t.Context())
+		if err != nil || stored[c.Args[2]] == "" {
+			t.Fatalf("config unset needs a seeded row for %s: %v", c.Args[2], err)
+		}
+	}
+
 	checkStore := (m.asdesired != "" && len(c.Verify) == 0) || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
 	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
@@ -756,6 +767,22 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 				}
 				if json.Unmarshal([]byte(vs.stdout), &recalled) != nil || recalled.Key != c.Args[1] || recalled.Found == nil || *recalled.Found || recalled.Value != "" {
 					failf("verify missing memory: %s", vs)
+				}
+			}
+			if m.asdesired != "" && m.expectedOp == "ops/config/unset" {
+				var entry struct {
+					Key   string
+					Value *string
+				}
+				if json.Unmarshal([]byte(vs.stdout), &entry) != nil || entry.Key != c.Args[2] || entry.Value == nil || *entry.Value != "" {
+					failf("verify unset setting: %s", vs)
+				}
+				stored, err := store.GetAllConfig(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, present := stored[c.Args[2]]; present {
+					failf("unset left a database row for %s", c.Args[2])
 				}
 			}
 			if m.asdesired != "" && m.expectedOp == "issue/heartbeat" {

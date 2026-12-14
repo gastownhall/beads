@@ -20,6 +20,7 @@ import (
 const (
 	desiredStatus      = "issue/status"
 	desiredPing        = "ops/ping"
+	desiredConfigUnset = "ops/config/unset"
 	desiredConfigSet   = "ops/config/set"
 	desiredConfigGet   = "ops/config/get"
 	desiredConfigList  = "ops/config/list"
@@ -233,7 +234,7 @@ func init() {
 func asdesiredWrite(path string) bool {
 	switch path {
 	case desiredDepAdd, desiredLink, desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
-		desiredConfigSet, desiredLabelAdd, desiredLabelRemove, desiredComment:
+		desiredConfigSet, desiredConfigUnset, desiredLabelAdd, desiredLabelRemove, desiredComment:
 		return true
 	}
 	return false
@@ -254,7 +255,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState, desiredSetState, desiredHeartbeat, desiredDepRemove, desiredDepAdd, desiredLink,
 		desiredComment, desiredComments, desiredForget, desiredRecall,
 		desiredStatus, desiredCount, desiredMolProgress, desiredTypes, desiredPing,
-		desiredConfigGet, desiredConfigList, desiredConfigSet,
+		desiredConfigGet, desiredConfigList, desiredConfigSet, desiredConfigUnset,
 	} {
 		op := c.Op(path)
 		if op == nil || op.Safe == asdesiredWrite(path) || len(strings.Fields(op.CLI)) == 0 {
@@ -412,6 +413,10 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			return err
 		}
 		caller = getActorWithGit()
+	case desiredConfigUnset:
+		if !config.CatalogSettingRemovable(key) {
+			return HandleErrorRespectJSON("experimental config unset requires a non-secret database setting")
+		}
 	case desiredConfigSet:
 		if !config.CatalogSettingWritable(key, setting) {
 			return HandleErrorRespectJSON("experimental config set requires a non-secret database setting with a nonempty value")
@@ -457,7 +462,7 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 	}
 	if asdesiredWrite(path) {
 		CheckReadonly(op.CLI)
-		if path != desiredForget && path != desiredConfigSet && strings.TrimSpace(caller) == "" {
+		if path != desiredForget && path != desiredConfigSet && path != desiredConfigUnset && strings.TrimSpace(caller) == "" {
 			return HandleErrorRespectJSON("%s requires an actor", path)
 		}
 		if t.ExpectProjectID == "" {
@@ -557,6 +562,17 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			return pingFail(start, "service health check failed: "+report.Status)
 		}
 		return printPing(resolveMs, storeMs, time.Since(start).Milliseconds())
+	case desiredConfigUnset:
+		var result struct {
+			Key     string
+			Removed *bool
+		}
+		if json.Unmarshal(valueJSON, &result) != nil || result.Key != key || result.Removed == nil {
+			return HandleErrorRespectJSON("invalid setting removal for %s", key)
+		}
+		// Both outcomes establish absence. Clear the local YAML layer
+		// even if the server had no row, as the native command does.
+		return finishConfigUnset(key)
 	case desiredConfigGet, desiredConfigList, desiredConfigSet:
 		return printAsdesiredConfig(path, key, valueJSON)
 	case desiredTypes:

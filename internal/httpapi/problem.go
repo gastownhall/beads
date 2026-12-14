@@ -765,9 +765,8 @@ var operationCodes = map[string][]Code{
 	//
 	// THE ABSENT 404 IS THE DIVERGENCE FROM forgetMemory, which addresses the
 	// same shape of resource with the same method and answers 404 for a key it
-	// held nothing under. That role reports Found; this one cannot — the storage
-	// seam discards the affected-row count on all three legs — so a 404 here
-	// would publish a distinction this server would have to invent.
+	// held nothing under. The v0 setting route confirms absence whether or
+	// not the backend can report an affected-row count.
 	OpUnsetSetting: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// The 400 here is this operation's own, not the document-level
 	// unknown-parameter rule: a malformed `skip_blocked`, and the EMPTY

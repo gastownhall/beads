@@ -409,6 +409,17 @@ func RunWorkspaceConfigUnsetOfAnAbsentKeySucceeds(t *testing.T, ctx context.Cont
 	if _, err := fixture.WorkspaceConfig.UnsetSetting(ctx, publicops.UnsetSettingRequest{Key: key}); err != nil {
 		t.Fatalf("second UnsetSetting(%q) = %v, want success", key, err)
 	}
+	if publicops.ReportsSettingRemoval(fixture.WorkspaceConfig) {
+		// An empty value looks absent on GetSetting. Only the DELETE
+		// itself can tell these two outcomes apart.
+		setWorkspaceConfigSetting(t, ctx, fixture, key, "")
+		for _, want := range []bool{true, false} {
+			got, err := fixture.WorkspaceConfig.UnsetSetting(ctx, publicops.UnsetSettingRequest{Key: key})
+			if err != nil || got.Removed == nil || *got.Removed != want {
+				t.Fatalf("UnsetSetting(%q) = %+v, %v; want removed=%t", key, got, err, want)
+			}
+		}
+	}
 }
 
 // RunWorkspaceConfigRefusesAnEmptyKey pins the empty-key refusal on all three

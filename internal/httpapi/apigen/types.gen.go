@@ -2157,7 +2157,7 @@ type RemoveDependencyResponse struct {
 
 // RemovedSetting The outcome of removing one setting.
 //
-// IT CARRIES THE KEY AND NOTHING ELSE, and the absence is the contract rather than an unfinished shape. There is no `removed` flag because the storage seam discards the affected-row count on every implementation, so the member would be a value one of them had to invent — and no `value`, because reporting what was there would publish, on the one operation that withholds nothing, exactly the credential `GET /v0/beads/config/{key}` redacts.
+// IT CARRIES THE KEY AND NOTHING ELSE, and the absence is the contract rather than an unfinished shape. There is no `removed` flag because v0 confirms absence without requiring a deletion count from every backend — and no `value`, because reporting what was there would publish, on the one operation that withholds nothing, exactly the credential `GET /v0/beads/config/{key}` redacts.
 type RemovedSetting struct {
 	// Key The key that now holds nothing, echoed verbatim.
 	Key string `json:"key"`

@@ -140,10 +140,17 @@ type UnsetSettingRequest struct {
 
 // UnsetSettingResult reports the removal.
 type UnsetSettingResult struct {
-	// Key echoes the request. There is deliberately no "removed" flag: the
-	// storage seam discards the affected-row count on every implementation, so
-	// a flag here would be a value one of them had to invent.
 	Key string
+	// Removed is nil when the transport only confirms the final state
+	// (including v0). A non-nil value reports the DELETE itself.
+	Removed *bool
+}
+
+// ReportsSettingRemoval lets callers that need an exact outcome check
+// support before writing. Older roles and v0 have no such guarantee.
+func ReportsSettingRemoval(c WorkspaceConfig) bool {
+	reporter, ok := c.(interface{ ReportsSettingRemoval() bool })
+	return ok && reporter.ReportsSettingRemoval()
 }
 
 // WorkspaceConfig describes the workspace's DURABLE SETTINGS PLANE: the

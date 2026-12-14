@@ -340,6 +340,44 @@ func TestBDPAsdesiredWriteRefusals(t *testing.T) {
 	}
 }
 
+type countedSettings struct {
+	*roleSettings
+	removed bool
+}
+
+func (*countedSettings) ReportsSettingRemoval() bool { return true }
+
+func (s *countedSettings) UnsetSetting(ctx context.Context, req issueops.UnsetSettingRequest) (issueops.UnsetSettingResult, error) {
+	result, err := s.roleSettings.UnsetSetting(ctx, req)
+	result.Removed = &s.removed
+	return result, err
+}
+
+func TestBDPAsdesiredConfigUnset(t *testing.T) {
+	base := &roleSettings{}
+	legacy := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Settings: base}))
+	_, body := legacy.bdpPkgCall(t, "ops/config/unset", "key", "\"custom.a\"")
+	if bdpFaultProblem(t, body)["code"] != "capability-not-supported" || len(base.unsetRequests()) != 0 {
+		t.Fatalf("uncounted removal must refuse before writing: %v", body)
+	}
+	for _, removed := range []bool{true, false} {
+		settings := &countedSettings{roleSettings: &roleSettings{}, removed: removed}
+		ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Settings: settings}))
+		for _, key := range []string{"", "issue_prefix", "beads.role", "versioned-history.enabled", "github.token", "kv.memory.example", "dolt.debug", "a\nb", " Mixed "} {
+			_, body := ts.bdpPkgCall(t, "ops/config/unset", "key", fmt.Sprintf("%q", key))
+			if bdpFaultProblem(t, body)["code"] != "capability-not-supported" {
+				t.Fatalf("accepted %q: %v", key, body)
+			}
+		}
+		status, body := ts.bdpPkgCall(t, "ops/config/unset", "key", "\"custom.a\"")
+		v := bdpSuccessValue(t, status, body).(map[string]any)
+		reqs := settings.unsetRequests()
+		if len(reqs) != 1 || reqs[0].Key != "custom.a" || v["key"] != "custom.a" || v["removed"] != removed {
+			t.Fatalf("removed=%t: requests=%v result=%v", removed, reqs, v)
+		}
+	}
+}
+
 func TestBDPAsdesiredConfigSet(t *testing.T) {
 	settings := &roleSettings{stored: "stored"}
 	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth, Settings: settings}))
