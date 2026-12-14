@@ -11,8 +11,13 @@ import (
 
 func stubGLabHosts(t *testing.T, hosts map[string]glabHost) {
 	t.Helper()
+	stubGLabHostsErr(t, hosts, nil)
+}
+
+func stubGLabHostsErr(t *testing.T, hosts map[string]glabHost, err error) {
+	t.Helper()
 	previous := glabHostsFunc
-	glabHostsFunc = func() (map[string]glabHost, error) { return hosts, nil }
+	glabHostsFunc = func() (map[string]glabHost, error) { return hosts, err }
 	t.Cleanup(func() { glabHostsFunc = previous })
 }
 
@@ -41,6 +46,8 @@ func TestGitLabURLHostResolution(t *testing.T) {
 		{name: "nested subfolder", repo: "https://example.test/apps/gitlab/team/project", hosts: map[string]glabHost{"example.test": {Subfolder: "apps/gitlab"}}, project: "team%2Fproject", host: "example.test"},
 		{name: "subfolder wins over api_host path", repo: "https://k.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "k.test/other", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
 		{name: "api_host without path plus subfolder", repo: "https://api.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "api.test", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
+		{name: "trailing slash", repo: "https://web.corp.test/gitlab/ns/proj/", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "inherited ssh_host never picks gitlab.com", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {APIHost: "web.corp.test", Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "gitlab.com": {APIHost: "gitlab.com", Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true, Default: true}}, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default https port", repo: "https://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default https port, uppercase scheme", repo: "HTTPS://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default http port", repo: "http://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
@@ -105,9 +112,7 @@ func TestGitLabURLHostArguments(t *testing.T) {
 }
 
 func TestGitLabURLHostConfigError(t *testing.T) {
-	previous := glabHostsFunc
-	glabHostsFunc = func() (map[string]glabHost, error) { return nil, errors.New("broken config") }
-	t.Cleanup(func() { glabHostsFunc = previous })
+	stubGLabHostsErr(t, nil, errors.New("broken config"))
 	project, host, hint, err := resolveGitLabProject("https://web.corp.test/gitlab/ns/proj")
 	if err != nil || project != "gitlab%2Fns%2Fproj" || host != "web.corp.test" || !strings.Contains(hint, "broken config") {
 		t.Fatalf("resolve = %q %q hint=%q err=%v", project, host, hint, err)
@@ -241,17 +246,26 @@ hosts:
 		for _, tt := range []struct {
 			name, urlHost, urlPath, key, path string
 			env                               map[string]string
+			webEntry                          bool
 		}{
 			{"GITLAB_API_HOST legacy path", "web.corp.test", "gitlab/ns/proj", "git.corp.test", "ns/proj",
-				map[string]string{"GITLAB_HOST": "git.corp.test", "GITLAB_API_HOST": "web.corp.test/gitlab"}},
+				map[string]string{"GITLAB_HOST": "git.corp.test", "GITLAB_API_HOST": "web.corp.test/gitlab"}, false},
 			{"subfolder and ssh_host, browser URL", "web.corp.test", "gitlab/ns/proj", "web.corp.test", "ns/proj",
-				map[string]string{"GITLAB_HOST": "https://web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}},
+				map[string]string{"GITLAB_HOST": "https://web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}, true},
 			{"subfolder and ssh_host, git host URL", "git.corp.test", "ns/proj", "web.corp.test", "ns/proj",
-				map[string]string{"GL_HOST": "web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}},
+				map[string]string{"GL_HOST": "web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}, true},
+			{"GITLAB_SSH_HOST with no default host", "git.corp.test", "ns/proj", "web.corp.test", "ns/proj",
+				map[string]string{"GITLAB_SSH_HOST": "git.corp.test"}, true},
+			{"GITLAB_HOST URL with a subfolder", "web.corp.test", "gitlab/ns/proj", "web.corp.test", "ns/proj",
+				map[string]string{"GITLAB_HOST": "https://Web.Corp.Test/gitlab/"}, true},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				clearGLabEnv(t)
-				useConfig(t, "hosts:\n  gitlab.com:\n    token: x\n")
+				config := "hosts:\n  gitlab.com:\n    api_host: gitlab.com\n    token: x\n"
+				if tt.webEntry {
+					config += "  web.corp.test:\n    api_host: web.corp.test\n"
+				}
+				useConfig(t, config)
 				for name, value := range tt.env {
 					t.Setenv(name, value)
 				}

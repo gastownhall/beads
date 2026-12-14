@@ -19,8 +19,8 @@ type glabHost struct {
 	APIHost   string
 	Subfolder string
 	SSHHost   string
-	// Own is set when the host's entry sets any of the settings above itself,
-	// rather than inheriting them from root-level keys or the environment.
+	// Own is set when the host's entry sets any of the settings above itself
+	// and no environment variable overrides them for every host.
 	Own bool
 	// Default marks glab's default host, which inherited settings target.
 	Default bool
@@ -94,6 +94,7 @@ func loadGLabHosts() (map[string]glabHost, error) {
 			return nil, fmt.Errorf("read glab config %s: %w", path, err)
 		}
 		var doc yaml.Node
+		// yaml errors quote the input, which may hold a token.
 		if yaml.Unmarshal(data, &doc) != nil {
 			return nil, fmt.Errorf("parse glab config %s: invalid YAML", path)
 		}
@@ -120,21 +121,25 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 	}
 	defaultHost := firstNonEmpty(os.Getenv("GITLAB_HOST"), os.Getenv("GITLAB_URI"), os.Getenv("GL_HOST"), yamlScalar(root, "host"), glabDefaultHost)
 	if _, rest, ok := strings.Cut(defaultHost, "://"); ok {
-		defaultHost = rest
+		defaultHost = strings.ToLower(rest)
 	}
-	defaultHost, _, _ = strings.Cut(defaultHost, "/")
-	if host, ok := hosts[defaultHost]; ok {
+	defaultHost, defaultPath, _ := strings.Cut(defaultHost, "/")
+	if defaultHost != "" {
+		host, ok := hosts[defaultHost]
+		if !ok {
+			host = defaults
+		}
 		host.Default = true
-		hosts[defaultHost] = host
-	} else if defaultHost != "" {
-		host := defaults
-		host.Default = true
+		if host.Subfolder == "" {
+			host.Subfolder = strings.Trim(defaultPath, "/")
+		}
 		hosts[defaultHost] = host
 	}
 	for key, host := range hosts {
 		for _, setting := range glabHostSettings {
 			if value := os.Getenv(setting.env); value != "" {
 				setting.set(&host, value)
+				host.Own = false
 			}
 		}
 		hosts[key] = host
@@ -205,13 +210,10 @@ func yamlValue(node *yaml.Node, key string) *yaml.Node {
 // path only replaces the host, and an API host of gitlab.com has no subfolder.
 func glabAPIBase(key string, host glabHost) (base, subfolder string) {
 	base, subfolder = key, strings.Trim(host.Subfolder, "/")
-	apiHost, apiPath, hasPath := strings.Cut(host.APIHost, "/")
-	switch {
-	case host.APIHost == "":
-	case subfolder == "" && hasPath:
-		base, subfolder = apiHost, strings.Trim(apiPath, "/")
-	case !hasPath:
+	if apiHost, apiPath, hasPath := strings.Cut(host.APIHost, "/"); !hasPath && apiHost != "" {
 		base = apiHost
+	} else if hasPath && subfolder == "" {
+		base, subfolder = apiHost, strings.Trim(apiPath, "/")
 	}
 	if strings.EqualFold(base, glabDefaultHost) {
 		subfolder = ""
@@ -237,8 +239,10 @@ func matchGLabHost(urlHost, urlPath string, hosts map[string]glabHost) (key, pat
 	var best []glabHostMatch
 	for k, host := range hosts {
 		m, ok := matchOneGLabHost(urlHost, urlPath, k, host)
+		if !ok {
+			continue
+		}
 		switch {
-		case !ok:
 		case len(best) == 0 || m.rank == best[0].rank:
 			best = append(best, m)
 		case compareRank(m.rank, best[0].rank) > 0:
@@ -286,7 +290,10 @@ func matchOneGLabHost(urlHost, urlPath, key string, host glabHost) (glabHostMatc
 		stripped, underSubfolder = strings.CutPrefix(urlPath, subfolder+"/")
 	}
 	exact := strings.EqualFold(urlHost, key)
-	named := exact || (host.SSHHost != "" && strings.EqualFold(urlHost, host.SSHHost))
+	// glab never routes an ssh_host to gitlab.com, so an inherited one does not
+	// make gitlab.com a candidate.
+	sshHost := host.SSHHost != "" && !strings.EqualFold(base, glabDefaultHost) && strings.EqualFold(urlHost, host.SSHHost)
+	named := exact || sshHost
 	viaAPI := strings.EqualFold(urlHost, base) && (subfolder == "" || underSubfolder)
 	if !named && !viaAPI {
 		return glabHostMatch{}, false

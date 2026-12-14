@@ -268,8 +268,9 @@ items, plus:
 - `gated_by` (object[], optional): The gates actively blocking this issue, each
   `{id, type, reason}` — the gate bead to resolve, its await condition (`human`,
   `timer`, `gh:run`, `gh:pr`, `gl:pipeline`, `gl:mr`, `bead`, or `gate` when it
-  carries none), and the reason recorded at creation. A gate counts when it is reached over a `blocks`
-  or `conditional-blocks` edge, is itself neither closed nor pinned, and the
+  carries none), and the reason recorded at creation. A gate counts when it is
+  reached over a `blocks` or `conditional-blocks` edge, is itself neither
+  closed nor pinned, and the
   issue is neither closed nor pinned; a `waits-for` edge onto a gate does not
   count, because that leg of the readiness rule is a fanout over the gate's
   children rather than a status test. Absent when nothing gates the issue.

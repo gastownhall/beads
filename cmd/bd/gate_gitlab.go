@@ -94,7 +94,7 @@ func splitGitLabRepo(repo string) (path, host string, err error) {
 		if parseErr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return "", "", fmt.Errorf("invalid GitLab project URL %q", repo)
 		}
-		host, repo = u.Host, strings.TrimPrefix(u.Path, "/")
+		host, repo = u.Host, strings.Trim(u.Path, "/")
 		if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
 			host = strings.TrimSuffix(u.Host, ":"+port)
 		}
