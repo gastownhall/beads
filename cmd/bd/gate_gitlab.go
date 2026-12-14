@@ -87,7 +87,7 @@ func gitlabProjectSelector(repo string) (project, host string, err error) {
 }
 
 // splitGitLabRepo returns a non-empty repo's project path, without a trailing
-// .git, and the host of a URL-form repo.
+// .git, and the host of a URL-form repo with any default port dropped.
 func splitGitLabRepo(repo string) (path, host string, err error) {
 	if strings.Contains(repo, "://") {
 		u, parseErr := url.Parse(repo)
@@ -95,6 +95,9 @@ func splitGitLabRepo(repo string) (path, host string, err error) {
 			return "", "", fmt.Errorf("invalid GitLab project URL %q", repo)
 		}
 		host, repo = u.Host, strings.TrimPrefix(u.Path, "/")
+		if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+			host = strings.TrimSuffix(u.Host, ":"+port)
+		}
 	}
 	return strings.TrimSuffix(repo, ".git"), host, nil
 }
@@ -135,7 +138,6 @@ func resolveGitLabProject(repo string) (project, host, hint string, err error) {
 		project, host, err = gitlabProjectSelector(repo)
 		return project, host, "", err
 	}
-	host = trimDefaultPort(repo, host)
 	hosts, loadErr := glabHostsFunc()
 	key, stripped, matched, err := matchGLabHost(host, path, hosts)
 	if err != nil {
@@ -157,15 +159,6 @@ func resolveGitLabProject(repo string) (project, host, hint string, err error) {
 		return "", "", "", fmt.Errorf("GitLab URL %q needs glab host %q, but glab api --hostname does not accept a port; use NAMESPACE/PROJECT from a checkout whose git remote is on that host", repo, key)
 	}
 	return url.PathEscape(stripped), key, hint, nil
-}
-
-// trimDefaultPort drops an explicit :443 from an https URL host, or :80 from an
-// http one, so it compares equal to the bare host glab is configured with.
-func trimDefaultPort(repo, host string) string {
-	if strings.HasPrefix(repo, "https://") {
-		return strings.TrimSuffix(host, ":443")
-	}
-	return strings.TrimSuffix(host, ":80")
 }
 
 func queryGitLabAPI(repo, resource string, runGL ghCommandRunner, result interface{}) error {

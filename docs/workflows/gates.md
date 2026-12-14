@@ -90,7 +90,9 @@ instance served under a subfolder, such as
 entry whose host name, `subfolder`, `api_host` or `ssh_host` matches it.
 Without an explicit host, `glab` selects the authenticated host for the
 current repository. Without a project path, it also selects the project from
-the current GitLab remote.
+the current GitLab remote. When that remote is an HTTPS URL under a
+subfolder, `glab` may not recognize its host; pass the browser URL or
+`NAMESPACE/PROJECT` with `--repo` instead.
 Host names do not need to contain the word `gitlab`. Ad-hoc gates inherit
 `metadata.repo` from the blocked issue when you omit `--repo`.
 

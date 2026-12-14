@@ -42,6 +42,13 @@ func TestGitLabURLHostResolution(t *testing.T) {
 		{name: "subfolder wins over api_host path", repo: "https://k.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "k.test/other", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
 		{name: "api_host without path plus subfolder", repo: "https://api.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "api.test", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
 		{name: "default https port", repo: "https://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "default https port, uppercase scheme", repo: "HTTPS://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "default http port", repo: "http://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "https on port 80 keeps the port", repo: "https://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, errContains: "does not accept a port"},
+		{name: "gitlab.com has no subfolder", repo: "https://gitlab.com/gitlab/x/y", hosts: map[string]glabHost{"gitlab.com": {Subfolder: "gitlab", Default: true}}, project: "gitlab%2Fx%2Fy", host: "gitlab.com"},
+		{name: "inherited settings go to the default host", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Default: true}, "other.test": {Subfolder: "gitlab", SSHHost: "git.corp.test"}}, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "own settings beat inherited", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "other.test": {SSHHost: "git.corp.test"}}, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "ambiguous never suggests gitlab.com", repo: "https://web.corp.test/gitlab/ns/proj", hosts: map[string]glabHost{"gitlab.com": {APIHost: "web.corp.test/gitlab"}, "z.test": {APIHost: "web.corp.test/gitlab"}}, errContains: "https://z.test/NAMESPACE/PROJECT"},
 		{name: "port in key", repo: "https://code.example.org:8443/gitlab/team/project", hosts: map[string]glabHost{"code.example.org:8443": {Subfolder: "gitlab"}}, errContains: "does not accept a port"},
 		{name: "unmatched port", repo: "https://code.example.org:8443/team/project", errContains: "does not accept a port"},
 		{name: "page URL", repo: "https://web.corp.test/gitlab/ns/proj/-/merge_requests/3", hosts: glSubfolderSSH, errContains: "page inside a project"},
@@ -142,7 +149,7 @@ hosts:
     subfolder: gitlab
     ssh_host: git.corp.test
 `
-	want := map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab"}, "web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test"}, "gitlab.com": {}}
+	want := map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab", Own: true}, "web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "gitlab.com": {Default: true}}
 	load := func(t *testing.T) map[string]glabHost {
 		t.Helper()
 		hosts, err := loadGLabHosts()
@@ -168,15 +175,16 @@ hosts:
 	})
 	t.Run("search order", func(t *testing.T) {
 		clearGLabEnv(t)
-		system := os.Getenv("XDG_CONFIG_DIRS")
+		empty, system := t.TempDir(), t.TempDir()
+		t.Setenv("XDG_CONFIG_DIRS", empty+string(os.PathListSeparator)+system)
 		writeGLabConfig(t, filepath.Join(system, "glab-cli"), "hosts: {system.test: {}}\n")
-		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"system.test": {}, "gitlab.com": {}}) {
+		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"system.test": {}, "gitlab.com": {Default: true}}) {
 			t.Fatalf("system hosts = %v", hosts)
 		}
 		xdg := t.TempDir()
 		t.Setenv("XDG_CONFIG_HOME", xdg)
 		writeGLabConfig(t, filepath.Join(xdg, "glab-cli"), "hosts: {other.test: {}}\n")
-		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"other.test": {}, "gitlab.com": {}}) {
+		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"other.test": {}, "gitlab.com": {Default: true}}) {
 			t.Fatalf("XDG hosts = %v", hosts)
 		}
 		writeGLabConfig(t, filepath.Join(os.Getenv("HOME"), ".config", "glab-cli"), config)
@@ -187,7 +195,7 @@ hosts:
 	t.Run("no config", func(t *testing.T) {
 		clearGLabEnv(t)
 		t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
-		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"gitlab.com": {}}) {
+		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"gitlab.com": {Default: true}}) {
 			t.Fatalf("hosts = %v", hosts)
 		}
 	})
@@ -218,28 +226,40 @@ hosts:
     subfolder: ""
 `)
 		wantHosts := map[string]glabHost{
-			"a.test":        {Subfolder: "gitlab", SSHHost: "git.a.test"},
+			"a.test":        {Subfolder: "gitlab"},
 			"b.test":        {Subfolder: "gitlab"},
-			"c.test":        {Subfolder: "gitlab", APIHost: "api.c.test"},
-			"d.test":        {Subfolder: "gitlab", APIHost: "api.c.test"},
-			"web.corp.test": {Subfolder: "gitlab"},
+			"c.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true},
+			"d.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true},
+			"web.corp.test": {Subfolder: "gitlab", Default: true},
 		}
+
 		if hosts := load(t); !reflect.DeepEqual(hosts, wantHosts) {
 			t.Fatalf("hosts = %v", hosts)
 		}
 	})
 	t.Run("environment", func(t *testing.T) {
-		clearGLabEnv(t)
-		t.Setenv("GLAB_CONFIG_DIR", t.TempDir())
-		t.Setenv("GITLAB_HOST", "https://web.corp.test")
-		t.Setenv("GITLAB_SUBFOLDER", "gitlab")
-		t.Setenv("GITLAB_SSH_HOST", "git.corp.test")
-		hosts := load(t)
-		if !reflect.DeepEqual(hosts, map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test"}}) {
-			t.Fatalf("hosts = %v", hosts)
-		}
-		if key, path, ok, err := matchGLabHost("web.corp.test", "gitlab/ns/proj", hosts); err != nil || !ok || key != "web.corp.test" || path != "ns/proj" {
-			t.Fatalf("env-only match = %q %q %v %v", key, path, ok, err)
+		for _, tt := range []struct {
+			name, urlHost, urlPath, key, path string
+			env                               map[string]string
+		}{
+			{"GITLAB_API_HOST legacy path", "web.corp.test", "gitlab/ns/proj", "git.corp.test", "ns/proj",
+				map[string]string{"GITLAB_HOST": "git.corp.test", "GITLAB_API_HOST": "web.corp.test/gitlab"}},
+			{"subfolder and ssh_host, browser URL", "web.corp.test", "gitlab/ns/proj", "web.corp.test", "ns/proj",
+				map[string]string{"GITLAB_HOST": "https://web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}},
+			{"subfolder and ssh_host, git host URL", "git.corp.test", "ns/proj", "web.corp.test", "ns/proj",
+				map[string]string{"GL_HOST": "web.corp.test", "GITLAB_SUBFOLDER": "gitlab", "GITLAB_SSH_HOST": "git.corp.test"}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				clearGLabEnv(t)
+				useConfig(t, "hosts:\n  gitlab.com:\n    token: x\n")
+				for name, value := range tt.env {
+					t.Setenv(name, value)
+				}
+				key, path, ok, err := matchGLabHost(tt.urlHost, tt.urlPath, load(t))
+				if err != nil || !ok || key != tt.key || path != tt.path {
+					t.Fatalf("match = %q %q %v %v, want %q %q", key, path, ok, err, tt.key, tt.path)
+				}
+			})
 		}
 	})
 }

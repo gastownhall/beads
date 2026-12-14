@@ -19,27 +19,36 @@ type glabHost struct {
 	APIHost   string
 	Subfolder string
 	SSHHost   string
+	// Own is set when the host's entry sets any of the settings above itself,
+	// rather than inheriting them from root-level keys or the environment.
+	Own bool
+	// Default marks glab's default host, which inherited settings target.
+	Default bool
 }
 
 // glabHostsFunc is replaced in tests so that resolution never reads the
 // developer's own glab configuration.
 var glabHostsFunc = loadGLabHosts
 
-// glabHostSettings maps each setting to its config key aliases and the
-// environment variable that overrides it for every host.
+const glabDefaultHost = "gitlab.com"
+
+// glabHostSettings maps each setting to its config key and the environment
+// variable that overrides it for every host. glab matches config keys
+// literally in the file; its gitlab_* aliases apply only on the command line.
 var glabHostSettings = []struct {
-	keys []string
-	env  string
-	set  func(*glabHost, string)
+	key string
+	env string
+	set func(*glabHost, string)
 }{
-	{[]string{"api_host", "gitlab_api_host"}, "GITLAB_API_HOST", func(h *glabHost, v string) { h.APIHost = v }},
-	{[]string{"subfolder", "gitlab_subfolder"}, "GITLAB_SUBFOLDER", func(h *glabHost, v string) { h.Subfolder = v }},
-	{[]string{"ssh_host", "gitlab_ssh_host"}, "GITLAB_SSH_HOST", func(h *glabHost, v string) { h.SSHHost = v }},
+	{"api_host", "GITLAB_API_HOST", func(h *glabHost, v string) { h.APIHost = v }},
+	{"subfolder", "GITLAB_SUBFOLDER", func(h *glabHost, v string) { h.Subfolder = v }},
+	{"ssh_host", "GITLAB_SSH_HOST", func(h *glabHost, v string) { h.SSHHost = v }},
 }
 
-// glabConfigFiles lists the config.yml locations glab searches: GLAB_CONFIG_DIR
-// alone when set, else the legacy ~/.config/glab-cli, the user config
-// directories, then the system-wide XDG directories.
+// glabConfigFiles lists the config.yml locations glab searches, in its Linux
+// order: GLAB_CONFIG_DIR alone when set, else the legacy ~/.config/glab-cli,
+// the user config directories, then the system-wide XDG directories. Other
+// platforms' system directories are not searched; user-level files come first.
 func glabConfigFiles() []string {
 	if dir := os.Getenv("GLAB_CONFIG_DIR"); dir != "" {
 		return []string{filepath.Join(dir, "config.yml")}
@@ -73,7 +82,7 @@ func glabConfigFiles() []string {
 // with root-level settings and environment overrides applied as glab applies
 // them. The default host (GITLAB_HOST, GITLAB_URI, GL_HOST, the root host key,
 // or gitlab.com) is always present, since glab serves it without an entry.
-// glab's CI auto-login variables (GLAB_ENABLE_CI_AUTOLOGIN) are not modelled.
+// glab's CI auto-login variables (GLAB_ENABLE_CI_AUTOLOGIN) are not modeled.
 func loadGLabHosts() (map[string]glabHost, error) {
 	var root *yaml.Node
 	for _, path := range glabConfigFiles() {
@@ -105,17 +114,22 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 				continue
 			}
 			host := defaults
-			readGLabHostSettings(resolveYAMLAlias(entries.Content[i+1]), &host)
+			host.Own = readGLabHostSettings(resolveYAMLAlias(entries.Content[i+1]), &host)
 			hosts[key] = host
 		}
 	}
-	defaultHost := firstNonEmpty(os.Getenv("GITLAB_HOST"), os.Getenv("GITLAB_URI"), os.Getenv("GL_HOST"), yamlScalar(root, "host"), "gitlab.com")
+	defaultHost := firstNonEmpty(os.Getenv("GITLAB_HOST"), os.Getenv("GITLAB_URI"), os.Getenv("GL_HOST"), yamlScalar(root, "host"), glabDefaultHost)
 	if _, rest, ok := strings.Cut(defaultHost, "://"); ok {
 		defaultHost = rest
 	}
 	defaultHost, _, _ = strings.Cut(defaultHost, "/")
-	if _, ok := hosts[defaultHost]; !ok && defaultHost != "" {
-		hosts[defaultHost] = defaults
+	if host, ok := hosts[defaultHost]; ok {
+		host.Default = true
+		hosts[defaultHost] = host
+	} else if defaultHost != "" {
+		host := defaults
+		host.Default = true
+		hosts[defaultHost] = host
 	}
 	for key, host := range hosts {
 		for _, setting := range glabHostSettings {
@@ -129,16 +143,16 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 }
 
 // readGLabHostSettings overwrites host's settings with the scalar values node
-// sets, under any alias; the first alias present wins.
-func readGLabHostSettings(node *yaml.Node, host *glabHost) {
+// sets and reports whether it set any.
+func readGLabHostSettings(node *yaml.Node, host *glabHost) bool {
+	set := false
 	for _, setting := range glabHostSettings {
-		for _, key := range setting.keys {
-			if value := yamlScalar(node, key); value != "" {
-				setting.set(host, value)
-				break
-			}
+		if value := yamlScalar(node, setting.key); value != "" {
+			setting.set(host, value)
+			set = true
 		}
 	}
+	return set
 }
 
 func resolveYAMLAlias(node *yaml.Node) *yaml.Node {
@@ -187,8 +201,8 @@ func yamlValue(node *yaml.Node, key string) *yaml.Node {
 }
 
 // glabAPIBase returns the host and subfolder glab sends API requests for key
-// to: a subfolder setting wins over a path in api_host, and an api_host without
-// a path only replaces the host.
+// to: a subfolder setting wins over a path in api_host, an api_host without a
+// path only replaces the host, and an API host of gitlab.com has no subfolder.
 func glabAPIBase(key string, host glabHost) (base, subfolder string) {
 	base, subfolder = key, strings.Trim(host.Subfolder, "/")
 	apiHost, apiPath, hasPath := strings.Cut(host.APIHost, "/")
@@ -199,35 +213,37 @@ func glabAPIBase(key string, host glabHost) (base, subfolder string) {
 	case !hasPath:
 		base = apiHost
 	}
+	if strings.EqualFold(base, glabDefaultHost) {
+		subfolder = ""
+	}
 	return base, subfolder
 }
 
 type glabHostMatch struct {
 	key, path string
-	depth     int
-	exact     bool
+	// rank orders candidates: subfolder depth stripped, then an exact key, an
+	// entry's own settings, and glab's default host.
+	rank [4]int
 }
 
 // matchGLabHost finds the glab host entry that serves a project URL with host
 // urlHost and path urlPath. An entry matches when urlHost is its config key or
 // its ssh_host, with its subfolder stripped from the path when present, or is
-// its API host with the path under its subfolder. The entry that strips the
-// longest subfolder wins, then the one whose key is urlHost; any other tie is
-// ambiguous.
+// its API host with the path under its subfolder. Ties go to the entry that
+// strips the longest subfolder, then the one whose key is urlHost, then one
+// whose own entry sets its settings, then glab's default host; a tie past those
+// is ambiguous.
 func matchGLabHost(urlHost, urlPath string, hosts map[string]glabHost) (key, path string, matched bool, err error) {
 	var best []glabHostMatch
 	for k, host := range hosts {
 		m, ok := matchOneGLabHost(urlHost, urlPath, k, host)
-		if !ok {
-			continue
+		switch {
+		case !ok:
+		case len(best) == 0 || m.rank == best[0].rank:
+			best = append(best, m)
+		case compareRank(m.rank, best[0].rank) > 0:
+			best = append(best[:0], m)
 		}
-		if len(best) > 0 && m.depth < best[0].depth {
-			continue
-		}
-		if len(best) > 0 && m.depth > best[0].depth {
-			best = best[:0]
-		}
-		best = append(best, m)
 	}
 	if len(best) == 0 {
 		return "", "", false, nil
@@ -235,19 +251,32 @@ func matchGLabHost(urlHost, urlPath string, hosts map[string]glabHost) (key, pat
 	if len(best) == 1 {
 		return best[0].key, best[0].path, true, nil
 	}
-	var exact []glabHostMatch
 	keys := make([]string, 0, len(best))
 	for _, m := range best {
 		keys = append(keys, m.key)
-		if m.exact {
-			exact = append(exact, m)
-		}
-	}
-	if len(exact) == 1 {
-		return exact[0].key, exact[0].path, true, nil
 	}
 	sort.Strings(keys)
-	return "", "", false, fmt.Errorf("GitLab host %q matches several glab hosts (%s); use a URL whose host is one of those config keys, such as https://%s/NAMESPACE/PROJECT", urlHost, strings.Join(keys, ", "), keys[0])
+	example := keys[0]
+	if strings.EqualFold(example, glabDefaultHost) {
+		example = keys[1]
+	}
+	return "", "", false, fmt.Errorf("GitLab host %q matches several glab hosts (%s); use a URL whose host is one of those config keys, such as https://%s/NAMESPACE/PROJECT", urlHost, strings.Join(keys, ", "), example)
+}
+
+func compareRank(a, b [4]int) int {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] - b[i]
+		}
+	}
+	return 0
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func matchOneGLabHost(urlHost, urlPath, key string, host glabHost) (glabHostMatch, bool) {
@@ -262,9 +291,9 @@ func matchOneGLabHost(urlHost, urlPath, key string, host glabHost) (glabHostMatc
 	if !named && !viaAPI {
 		return glabHostMatch{}, false
 	}
-	m := glabHostMatch{key: key, path: urlPath, exact: exact}
+	m := glabHostMatch{key: key, path: urlPath, rank: [4]int{0, boolRank(exact), boolRank(host.Own), boolRank(host.Default)}}
 	if underSubfolder {
-		m.path, m.depth = stripped, len(strings.Split(subfolder, "/"))
+		m.path, m.rank[0] = stripped, len(strings.Split(subfolder, "/"))
 	}
 	return m, true
 }
