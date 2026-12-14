@@ -86,6 +86,9 @@ func init() {
 }
 
 func runExport(cmd *cobra.Command, args []string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return nativeDesiredRead(t, cmd, "stdlib/export", args)
+	}
 	evt := metrics.NewCommandEvent("export")
 	defer func() {
 		if c := metrics.Global(); c != nil {

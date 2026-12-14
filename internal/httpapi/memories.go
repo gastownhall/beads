@@ -426,3 +426,50 @@ func (s *Server) bdpMemories(r *http.Request, c *bdpPkgCall) (any, error) {
 	slices.SortFunc(rows, func(a, b summary) int { return strings.Compare(a.Ref.ID, b.Ref.ID) })
 	return rows, nil
 }
+
+func (s *Server) bdpStoreMemory(r *http.Request, c *bdpPkgCall) (any, error) {
+	var req memoryops.RememberRequest
+	if err := c.decode("body", &req.Content); err != nil {
+		return nil, err
+	}
+	if err := c.decode("key", &req.Key); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Key) == "" {
+		return nil, bdpInvalid("key", "explicit key required")
+	}
+	m, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.Remember(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"key": res.Key, "value": res.Value, "replaced": res.Replaced}, nil
+}
+
+func (s *Server) bdpMemoryValues(r *http.Request, c *bdpPkgCall) (any, error) {
+	var search string
+	if err := c.decode("search", &search); err != nil {
+		return nil, err
+	}
+	m, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.List(r.Context(), memoryops.ListRequest{Search: search})
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	rows := make([]entry, 0, len(res.Memories))
+	for k, v := range res.Memories {
+		rows = append(rows, entry{k, v})
+	}
+	slices.SortFunc(rows, func(a, b entry) int { return strings.Compare(a.Key, b.Key) })
+	return rows, nil
+}

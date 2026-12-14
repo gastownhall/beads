@@ -232,12 +232,14 @@ func asdesiredComment(id, body, author string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	if author != "" {
-		return true, HandleErrorRespectJSON("experimental comments do not support --author")
-	}
+
 	ref, err := wire.ParseRef(id)
 	if err != nil {
 		return true, HandleErrorRespectJSON("%v", err)
 	}
-	return true, runAsdesired(rootCtx, t, desiredComment, []wire.CallArgument{arg("target", ref), arg("body", body)}, false)
+	params := []wire.CallArgument{arg("target", ref), arg("body", body)}
+	if author != "" {
+		params = append(params, arg("author", author))
+	}
+	return true, runAsdesired(rootCtx, t, desiredComment, params, false)
 }

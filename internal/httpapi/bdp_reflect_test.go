@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/steveyegge/beads/issueops"
 )
 
 const bdpReflectPath = BDPMountPath + "/" + bdpReflectCall + "/-/call"
@@ -137,6 +139,52 @@ func TestBDPReflectRefusesWhatCannotRun(t *testing.T) {
 		var p struct{ Code string }
 		if status != http.StatusBadRequest || json.Unmarshal(raw, &p) != nil || p.Code != tc.code {
 			t.Errorf("%s: %d %s, want 400 %s", tc.name, status, raw, tc.code)
+		}
+	}
+}
+
+func TestBDPReflectCLI(t *testing.T) {
+	reader := &roleReader{page: issueops.IssuePage{Items: countedPage()[:1]}}
+	ts := newTestServer(t, rolesConfig(Config{Reader: reader, Protocol: ServeProtocolBoth, ReflectedCommands: []ReflectedCommand{
+		{Path: "bd list", Status: "projected", Implemented: true, Runnable: true, Flags: []ReflectedFlag{{Name: "limit", Type: "int", Short: "n"}}},
+		{Path: "bd kv", Status: "group"},
+		{Path: "bd kv list", Status: "unavailable", Runnable: true},
+	}}))
+	members := ts.reflectMembers(t, [][2]string{{"authority", `"` + ReflectedCLIAuthority + `"`}})
+	if len(members) != 3 {
+		t.Fatalf("members: %v", members)
+	}
+	for i, want := range []string{"projected", "group", "unavailable"} {
+		m := members[i]
+		if m.Metadata == nil || m.Metadata.Extern.CLI.Status != want || m.Metadata.Extern.CLI.Implemented != (i == 0) || m.PackageAuthority.ID != ReflectedCLIAuthority {
+			t.Errorf("%s: %+v", want, m)
+		}
+	}
+	if members[2].MemberName != "bd/kv/list" || len(members[0].Metadata.Extern.CLI.Flags) != 1 || members[0].Metadata.Extern.CLI.Flags[0].Name != "limit" {
+		t.Fatal("lost hierarchy or flags")
+	}
+	list := members[0]
+	if list.Metadata.Extern.CLI.Binding != "stdlib/list" || len(list.Signature.Parameters) < 2 || list.Signature.Parameters[1].Name != "limit" {
+		t.Fatalf("wrong list binding: %+v", list)
+	}
+	if code, body := ts.bdpPkgCall(t, list.MemberName, "limit", "1"); code != 200 || body["outcome"].(map[string]any)["kind"] != "success" {
+		t.Fatalf("list: %d %v", code, body)
+	}
+	if len(reader.list) != 1 || reader.list[0].Limit == nil || *reader.list[0].Limit != 1 {
+		t.Fatalf("Go reader got %+v", reader.list)
+	}
+	if code, _ := ts.bdpPkgCall(t, list.MemberName, "limit", `"bad"`); code != 400 {
+		t.Errorf("invalid limit: %d", code)
+	}
+	if code, _ := ts.bdpPkgCall(t, members[2].MemberName); code != 404 {
+		t.Errorf("unavailable: %d", code)
+	}
+	for _, args := range [][][2]string{
+		{{"authority", `"` + ReflectedCLIAuthority + `"`}, {"memberType", `"type"`}},
+		{{"authority", `{"id":"urn:beads:cli:reflected","rev":"other"}`}},
+	} {
+		if got := ts.reflectMembers(t, args); len(got) != 0 {
+			t.Fatalf("filter %v returned %v", args, got)
 		}
 	}
 }

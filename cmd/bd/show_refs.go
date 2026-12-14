@@ -50,6 +50,9 @@ func showIssueRefs(ctx context.Context, args []string, jsonOut bool) error {
 		result.Close()
 	}
 
+	return renderDesiredRefs(allRefs, jsonOut)
+}
+func renderDesiredRefs(allRefs map[string][]*types.IssueWithDependencyMetadata, jsonOut bool) error {
 	// Output results
 	if jsonOut {
 		return outputJSON(allRefs)

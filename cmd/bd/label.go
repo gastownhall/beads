@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"sort"
@@ -553,6 +554,52 @@ var labelRemoveCmd = &cobra.Command{
 
 		prefix, _ := cmd.Flags().GetString("prefix")
 		if prefix != "" {
+			if t, ok := asdesiredTarget(); ok {
+				actor := currentActor()
+				if actor == "" || t.ExpectProjectID == "" {
+					return HandleErrorRespectJSON("label remove requires verified project and actor")
+				}
+				var outcomes []labelEditOutcome
+				seen := map[string]bool{}
+				for _, id := range args {
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					ref, err := wire.ParseRef(id)
+					if err != nil || ref.Pinned() {
+						return HandleErrorRespectJSON("expected unversioned local ID: %s", id)
+					}
+					raw, err := desiredViewCall(rootCtx, t, "issue/label/removePrefix", []wire.CallArgument{arg("ref", ref), arg("prefix", prefix)}, actor)
+					if err != nil {
+						return err
+					}
+					var res struct {
+						ID      string
+						Labels  []string
+						Changed *bool
+					}
+					if json.Unmarshal(raw, &res) != nil || res.ID != ref.ID || res.Changed == nil || len(labelsWithPrefix(res.Labels, prefix)) != len(res.Labels) {
+						return HandleErrorRespectJSON("invalid label response")
+					}
+					if len(res.Labels) == 0 {
+						continue
+					}
+					changed := make([]bool, len(res.Labels))
+					for i := range changed {
+						changed[i] = *res.Changed
+					}
+					outcomes = append(outcomes, labelEditOutcome{issueID: res.ID, labels: res.Labels, changed: changed})
+				}
+				if len(outcomes) == 0 {
+					if jsonOutput {
+						return outputJSON([]string{})
+					}
+					fmt.Printf("No labels matching prefix '%s' found\n", prefix)
+					return nil
+				}
+				return reportLabelEdit(outcomes, labelOperationRemoved, jsonOutput)
+			}
 			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation deleteResources, which bd does not send yet"); handled {
 				return err
 			}

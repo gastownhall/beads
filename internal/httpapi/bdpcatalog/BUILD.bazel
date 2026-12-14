@@ -16,6 +16,8 @@ go_library(
         "experimental/asdesired/memory.schema.json",
         "experimental/asdesired/ops.schema.json",
         "experimental/asdesired/stdlib.schema.json",
+        "experimental/demo/demo.callables.json",
+        "experimental/demo/demo.schema.json",
     ],
     importpath = "github.com/steveyegge/beads/internal/httpapi/bdpcatalog",
     visibility = ["//:__subpackages__"],

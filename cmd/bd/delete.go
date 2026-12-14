@@ -274,6 +274,9 @@ func renderSingleDeletePreview(
 	if err != nil {
 		return HandleError("getting dependency records: %v", err)
 	}
+	return renderSingleDeleteDetails(issueID, issue, dryRun, result, connectedIssues, dependents, depRecords)
+}
+func renderSingleDeleteDetails(issueID string, issue *types.Issue, dryRun bool, result issueops.DeleteResult, connectedIssues map[string]*types.Issue, dependents []*types.Issue, depRecords []*types.Dependency) error {
 	// The deletion's own citation rule, not a second copy: a preview naming a
 	// different set of neighbors than the deletion rewrites is worse than none.
 	cites := func(text string) bool { return types.CitesID(text, issueID) }

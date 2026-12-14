@@ -399,9 +399,86 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 	count := selection{"count", "stdlib/count", false}
 	setState := selection{"set-state", "issue/setState", true}
 	cases := []selection{
+		{"audit-record", "", false},
+		{"backup-status", "", false},
+		{"config-validate", "", false},
+		{"context", "", false},
+		{"cook", "", false},
+		{"init-safety", "", false},
+		{"upgrade-status", "", false},
+		{"ado-status", "ops/config/list", false},
+		{"github-status", "ops/config/list", false},
+		{"gitlab-status", "ops/config/list", false},
+		{"notion-status", "ops/config/list", false},
+		{"config-show", "ops/config/list", false},
+		{"where", "ops/config/list", false},
+		{"state-list", "issue/stateList", false},
+		{"statuses", "issue/statuses", false},
+		{"memories", "memory/listValues", false},
+		{"remember", "memory/store", true},
+		{"show", "issue/show", false},
+		{"show-text", "issue/show", false},
+		{"list", "stdlib/list", false},
+		variant(selection{"list", "stdlib/list", false}, "list-filtered", "list", "--status", "open", "--type", "task", "--no-assignee", "--sort", "id", "--limit", "3", "--json"),
+		variant(selection{"list", "stdlib/list", false}, "list-label-view", "list", "--id", "e2e-tclose", "--skip-labels", "--json"),
+		{"query", "stdlib/query", false},
+		{"search", "stdlib/search", false},
+		{"children", "stdlib/children", false},
+		{"blocked", "issue/blocked", false},
+		{"ready", "issue/readyRead", false},
+		{"ready-mol", "issue/readyRead", false},
+		{"dep-list", "issue/dep/list", false},
+		{"dep-tree", "issue/dep/tree", false},
+		{"dep-cycles", "issue/dep/cycles", false},
+		{"assign", "issue/assign", true},
+		{"close", "issue/close", true},
+		{"reopen", "issue/reopen", true},
+		{"promote", "issue/promote", true},
+		{"update", "issue/updateOne", true},
+		{"update-claim", "issue/updateOne", true},
+		{"reclaim", "issue/reclaim", false},
+		{"rules-audit", "", false},
+		{"rules-compact", "", false},
+		{"mol-seed", "", false},
+		{"mol-pour-dry-run", "", false},
+		{"mol-wisp-create-dry-run", "", false},
+		{"dep-bare", "", false},
+		{"dolt-show", "", false},
+		{"dolt-commit", "", false},
+		{"vc-commit", "", false},
+		{"restore", "issue/show", false},
+		{"mol-show", "issue/mol/show", false},
+		{"mol-current", "issue/mol/current", false},
+		{"orphans", "issue/orphansRead", false},
+		{"export", "stdlib/export", false},
+		{"create", "issue/createOne", true},
+		{"create-parent", "issue/createOne", true},
+		{"create-graph", "issue/createGraph", true},
+		{"delete", "issue/deleteOne", true},
+		{"delete-dry-run", "issue/deleteOne", false},
+		{"gate-check", "issue/gate/inspect", false},
+		{"gate-discover", "issue/gate/pending", false},
+		{"gate-list", "issue/gate/open", false},
+		{"gate-show", "issue/gate/show", false},
+		{"gate-add-waiter", "issue/gate/wait", true},
+		{"gate-resolve", "issue/gate/resolve", true},
+		{"human-dismiss", "issue/human/dismiss", true},
+		{"todo-done", "issue/todo/done", true},
+		{"prune-dry-run", "issue/prunePreview", false},
+		{"purge-dry-run", "issue/purgePreview", false},
+		{"recompute-blocked", "issue/blockedMaintenance", false},
+		{"prime", "memory/listValues", false},
+		{"cursor-hook-session-start", "memory/listValues", false},
+		{"codex-hook-session-start", "memory/listValues", false},
+		{"gate-create", "issue/gate/createHuman", true},
+		{"mol-wisp", "", false},
+		{"mol-burn", "issue/mol/burn", true},
+		{"mol-distill", "issue/mol/distillGraph", false},
+		{"mol-squash", "issue/mol/squash", true},
 		status,
 		variant(status, "stats", "stats", "--json"),
 		count,
+		variant(selection{"count", "issue/countFiltered", false}, "count-filtered", "count", "--status", "open", "--type", "task", "--by-priority", "--json"),
 		variant(count, "count-all", "count", "--include-ephemeral", "--json"),
 		{"ping", "ops/ping", false},
 		{"config-get", "ops/config/get", false},
@@ -429,11 +506,24 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"dep-remove", "issue/dep/remove", true},
 	}
 	selectedWorks := 0
+	selected := make(map[string]bool, len(cases))
 	for _, tc := range cases {
+		if selected[tc.id] {
+			t.Fatalf("duplicate asdesired case %q", tc.id)
+		}
+		selected[tc.id] = true
 		if byID[tc.id].c.Class == classWorks {
 			selectedWorks++
 		}
 		t.Logf("asdesired selected case: %s", tc.id)
+	}
+	for id, r := range byID {
+		if r.c.Class == classWorks && !selected[id] {
+			t.Errorf("missing asdesired coverage for %q", id)
+		}
+	}
+	if selectedWorks-variants != works {
+		t.Fatalf("selected %d original works cases, want %d", selectedWorks-variants, works)
 	}
 	t.Logf("asdesired: %d selected for each CLI (%d of %d works, %d refusals, %d variants, %d total corpus cases)", len(cases), selectedWorks-variants, works, len(cases)-selectedWorks, variants, len(runs))
 	// Share only the observed requests, never the backing stores.
@@ -444,6 +534,9 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		m := prepareFrontDoorMatrix(t, f)
 		for _, tc := range cases {
 			r, ok := byID[tc.id]
+			if tc.id == "gate-create" {
+				r.c.Verify = [][]string{{"show", r.c.Args[3], "--json"}}
+			}
 			if tc.id == "heartbeat" && len(r.c.Verify) == 0 {
 				// The original heartbeat case checks the response only. Also
 				// compare the persisted lease on both independent stores.
@@ -452,7 +545,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 			if (tc.id == "heartbeat-ttl") != (r.c.Class == classRefuses) {
 				t.Fatalf("unexpected fixture class for %q", tc.id)
 			}
-			if !ok || r.c.Fresh || tc.write != (len(r.c.Verify) > 0) {
+			if !ok || (r.c.Fresh && tc.id != "recompute-blocked" && tc.id != "gate-create") || tc.write != (len(r.c.Verify) > 0) {
 				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
 			}
 			t.Run(tc.id+"/"+mode, func(t *testing.T) {
@@ -775,8 +868,8 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	}
 
 	checkStore := (m.asdesired != "" && len(c.Verify) == 0) || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
-	localOnly := m.asdesired != "" && (c.ID == "comments-list" || c.ID == "heartbeat-ttl")
-	checkLocal := localOnly || c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
+	localOnly := m.asdesired != "" && m.expectedOp == ""
+	checkLocal := (localOnly && c.ID != "audit-record" && c.ID != "upgrade-status") || c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
 	if checkStore {
@@ -794,7 +887,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	} else {
 		args := c.Args
 		if m.asdesired == "projected" {
-			args = append([]string{"asdesired"}, args...)
+			args = append([]string{"reflected"}, args...)
 		}
 		measuring = true
 		if m.asdesired != "" && len(c.Verify) > 0 {
@@ -839,7 +932,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		counter.capturePath = ""
 		counter.mu.Unlock()
 		if localOnly {
-			if len(requests) != 0 {
+			if err := checkAsdesiredCall(requests, "", 0); err != nil || ((c.ID == "heartbeat-ttl" || c.ID == "comments-list") && len(requests) != 0) {
 				failf("%s reached the server: %v", c.ID, requests)
 			}
 		} else {
@@ -868,6 +961,9 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	switch c.Class {
 	case classWorks:
 		lr := run(twin, c.Args)
+		if m.asdesired != "" && c.ID == "restore" && !strings.Contains(frontDoorRefusalText(sr), "not compacted") {
+			failf("expected not compacted: %s", sr)
+		}
 		if m.asdesired != "" && c.ID == "comments-list" {
 			if !strings.Contains(sr.stderr, "bd comments <issue-id>") || sr.stderr != lr.stderr {
 				failf("missing or different usage hint: served %q, embedded %q", sr.stderr, lr.stderr)
@@ -883,13 +979,31 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		if d := frontDoorCompare(c, sr.stdout, lr.stdout); d != "" {
 			failf("output parity with the embedded twin (%s): %s", c.compareMode(), d)
 		}
+		if m.asdesired != "" && c.ID == "gate-create" {
+			var created struct{ ID string }
+			deps, err := store.GetDependencies(t.Context(), c.Args[3])
+			if json.Unmarshal([]byte(sr.stdout), &created) != nil || created.ID == "" || err != nil || len(deps) != 1 || deps[0].ID != created.ID || deps[0].IssueType != "gate" {
+				failf("created gate did not block %s: %v", c.Args[3], err)
+			}
+			// Gate IDs are independently minted. Compare the target after
+			// replacing only the ID each side actually printed.
+			var left, right struct{ ID string }
+			if json.Unmarshal([]byte(sr.stdout), &left) != nil || json.Unmarshal([]byte(lr.stdout), &right) != nil || left.ID == "" || right.ID == "" {
+				return append(fails, "gate IDs missing")
+			}
+			a, b := run(served, c.Verify[0]), run(twin, c.Verify[0])
+			if a.code != 0 || b.code != 0 || !strings.Contains(a.stdout, left.ID) || !strings.Contains(b.stdout, right.ID) || frontDoorCompare(frontDoorCase{Compare: "json"}, strings.ReplaceAll(a.stdout, left.ID, "GATE"), strings.ReplaceAll(b.stdout, right.ID, "GATE")) != "" {
+				failf("gate target verification mismatch: %s %s", a, b)
+			}
+			return fails
+		}
 		for _, args := range c.Verify {
 			vs, vl := run(served, args), run(twin, args)
 			// A successful forget is verified by a missing recall. Check its
 			// exact JSON on both sides, not just matching nonzero exit codes.
 			missing := m.asdesired != "" && m.expectedOp == "memory/forget"
 			want := 0
-			if missing {
+			if missing || (m.asdesired != "" && (c.ID == "delete" || c.ID == "mol-burn")) {
 				want = 1
 			}
 			if vs.code != vl.code || (m.asdesired != "" && vs.code != want) {

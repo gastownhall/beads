@@ -16,6 +16,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/depid"
 	"github.com/steveyegge/beads/internal/storage/uow"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -59,31 +60,46 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // bdpServedOps are the catalog operations this build implements, by catalog
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
-	"ops/ping":             (*Server).bdpPing,
-	"ops/config/unset":     (*Server).bdpConfigUnset,
-	"ops/config/set":       (*Server).bdpConfigSet,
-	"ops/config/get":       (*Server).bdpConfigGet,
-	"ops/config/list":      (*Server).bdpConfigList,
-	"stdlib/types":         (*Server).bdpTypes,
-	"stdlib/count":         (*Server).bdpCount,
-	"stdlib/comment":       (*Server).bdpComment,
-	"stdlib/label/add":     (*Server).bdpLabelEdit,
-	"stdlib/label/remove":  (*Server).bdpLabelEdit,
-	"stdlib/comments":      (*Server).bdpComments,
-	"stdlib/show":          (*Server).bdpShowMany,
-	"stdlib/label/list":    (*Server).bdpLabelList,
-	"stdlib/label/listAll": (*Server).bdpLabelListAll,
-	"issue/status":         (*Server).bdpStatus,
-	"issue/dep/add":        (*Server).bdpDepAdd,
-	"stdlib/link":          (*Server).bdpDepAdd,
-	"issue/dep/remove":     (*Server).bdpDepRemove,
-	"issue/heartbeat":      (*Server).bdpHeartbeat,
-	"issue/setState":       (*Server).bdpSetState,
-	"issue/state":          (*Server).bdpIssueState,
-	"issue/mol/progress":   (*Server).bdpMolProgress,
-	"memory/forget":        (*Server).bdpForget,
-	"memory/recall":        (*Server).bdpRecall,
-	"memory/memories":      (*Server).bdpMemories,
+	"issue/gate/createHuman":   (*Server).bdpCreateGate,
+	"issue/gate/show":          (*Server).bdpGateAction,
+	"issue/gate/wait":          (*Server).bdpGateAction,
+	"issue/gate/resolve":       (*Server).bdpGateAction,
+	"issue/gate/record":        (*Server).bdpGateAction,
+	"issue/gate/open":          (*Server).bdpGateRows,
+	"issue/gate/inspect":       (*Server).bdpGateRows,
+	"issue/gate/pending":       (*Server).bdpGateRows,
+	"ops/ping":                 (*Server).bdpPing,
+	"ops/config/unset":         (*Server).bdpConfigUnset,
+	"ops/config/set":           (*Server).bdpConfigSet,
+	"ops/config/get":           (*Server).bdpConfigGet,
+	"ops/config/list":          (*Server).bdpConfigList,
+	"stdlib/types":             (*Server).bdpTypes,
+	"issue/countFiltered":      (*Server).bdpCountFiltered,
+	"issue/summary":            (*Server).bdpSummary,
+	"issue/label/removePrefix": (*Server).bdpRemovePrefix,
+	"stdlib/count":             (*Server).bdpCount,
+	"stdlib/comment":           (*Server).bdpComment,
+	"stdlib/label/add":         (*Server).bdpLabelEdit,
+	"stdlib/label/remove":      (*Server).bdpLabelEdit,
+	"stdlib/comments":          (*Server).bdpComments,
+	"stdlib/show":              (*Server).bdpShowMany,
+	"stdlib/label/list":        (*Server).bdpLabelList,
+	"stdlib/label/listAll":     (*Server).bdpLabelListAll,
+	"issue/status":             (*Server).bdpStatus,
+	"issue/dep/add":            (*Server).bdpDepAdd,
+	"stdlib/link":              (*Server).bdpDepAdd,
+	"issue/dep/remove":         (*Server).bdpDepRemove,
+	"issue/heartbeat":          (*Server).bdpHeartbeat,
+	"issue/setState":           (*Server).bdpSetState,
+	"issue/state":              (*Server).bdpIssueState,
+	"issue/mol/progress":       (*Server).bdpMolProgress,
+	"memory/forget":            (*Server).bdpForget,
+	"memory/recall":            (*Server).bdpRecall,
+	"issue/statuses":           (*Server).bdpStatuses,
+	"issue/stateList":          (*Server).bdpLabelList,
+	"memory/listValues":        (*Server).bdpMemoryValues,
+	"memory/store":             (*Server).bdpStoreMemory,
+	"memory/memories":          (*Server).bdpMemories,
 }
 
 // Probe the database even when the workspace is empty. Reaching the HTTP
@@ -340,6 +356,14 @@ func (s *Server) bdpComment(r *http.Request, c *bdpPkgCall) (any, error) {
 	author, err := bdpActorOr(r, "")
 	if err != nil {
 		return nil, err
+	}
+	if c.has("author") {
+		if err := c.decode("author", &author); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(author) == "" {
+			return nil, bdpInvalid("author", "empty author")
+		}
 	}
 	commenter, err := s.commenter(r)
 	if err != nil {
@@ -721,11 +745,45 @@ func (s *Server) bdpPackageOps() map[string]bdpPackageOp {
 // bdpCatalog is the catalog the call layer serves. A vendored catalog that
 // does not load is a build defect, caught by bdpcatalog's own tests.
 func bdpCatalog() *bdpcatalog.Catalog {
-	c, err := bdpcatalog.Asdesired()
+	c, err := bdpcatalog.Reflected()
 	if err != nil {
 		panic("httpapi: the vendored asdesired catalog does not load: " + err.Error())
 	}
 	return c
+}
+
+// reflectedBindings is shared by the router and discovery. Use only mounted
+// Go implementations. Multiple forms retain their own typed package paths.
+// Never infer a write operation from an ambiguous binding or catalog order.
+func (s *Server) reflectedBindings() []ReflectedCommand {
+	if len(s.cfg.ReflectedCommands) == 0 {
+		return nil
+	}
+	bindings := map[string][]string{}
+	ops := s.bdpPackageOps()
+	for _, op := range bdpCatalog().Ops() {
+		if ops[op.Path] != nil && op.CLI != "" {
+			bindings["bd "+op.CLI] = append(bindings["bd "+op.CLI], op.Path)
+		}
+	}
+	primary := map[string]string{"bd create": "issue/createOne", "bd dep add": "issue/dep/add", "bd show": "issue/show", "bd memories": "memory/listValues", "bd prune": "issue/prunePreview", "bd purge": "issue/purgePreview"}
+	rows := append([]ReflectedCommand(nil), s.cfg.ReflectedCommands...)
+	for i := range rows {
+		c := &rows[i]
+		c.Binding = ""
+		c.Operations = nil
+		if !c.Implemented || c.Status != "projected" || !c.Runnable {
+			continue
+		}
+		c.Operations = bindings[c.Path]
+		for _, op := range c.Operations {
+			if want := primary[c.Path]; op == want || (want == "" && len(c.Operations) == 1) {
+				c.Binding = op
+				break
+			}
+		}
+	}
+	return rows
 }
 
 // bdpPackageMounts are one mount per served catalog operation, in the
@@ -745,6 +803,17 @@ func (s *Server) bdpPackageMounts() []mount {
 			handler: s.bdpRoute(name, s.bdpPackageCall(op)),
 			bdpOp:   name,
 		})
+	}
+	// Reflected member names are first-class BDP call addresses. Bind the
+	// original operation so validation, dispatch, attribution and write policy
+	// are identical to the canonical route. No command-line execution.
+	for _, cmd := range s.reflectedBindings() {
+		if cmd.Binding == "" {
+			continue
+		}
+		path := bdpPackagePrefix + strings.ReplaceAll(cmd.Path, " ", "/")
+		name := "bdpCall:" + path
+		out = append(out, mount{pattern: "POST " + BDPMountPath + "/" + path + "/-/call", handler: s.bdpRoute(name, s.bdpPackageCall(cat.Op(cmd.Binding))), bdpOp: name})
 	}
 	var stray []string
 	for path := range ops {
@@ -1176,4 +1245,384 @@ func (s *Server) bdpCustomTypes(r *http.Request) ([]string, error) {
 		return err
 	})
 	return names, err
+}
+
+func (s *Server) bdpStatuses(r *http.Request, _ *bdpPkgCall) (any, error) {
+	ctx := r.Context()
+	var statuses []types.CustomStatus
+	var err error
+	if s.provider == nil {
+		if s.cfg.CustomStatuses == nil {
+			return nil, bdpFail("capability-not-supported", "custom status lookup unavailable")
+		}
+		statuses, err = s.cfg.CustomStatuses(ctx)
+	} else {
+		err = s.WithUOW(ctx, requestInfo(ctx), func(uw uow.UnitOfWork) error {
+			cfg := uw.ConfigUseCase()
+			if cfg == nil {
+				return bdpFail("capability-not-supported", "custom status lookup unavailable")
+			}
+			var e error
+			statuses, e = cfg.GetCustomStatuses(ctx)
+			return e
+		})
+	}
+	if statuses == nil {
+		statuses = []types.CustomStatus{}
+	}
+	return statuses, err
+}
+
+func (s *Server) bdpGateRows(r *http.Request, c *bdpPkgCall) (any, error) {
+	q, err := s.querier(r)
+	if err != nil {
+		return nil, err
+	}
+	req := issueops.GateListRequest{}
+	switch c.op.Path {
+	case "issue/gate/open":
+		req.Limit = 50
+	case "issue/gate/inspect":
+		req.Limit = 100
+		req.ExcludeTemplates = true
+	}
+	if err := c.decode("limit", &req.Limit); err != nil {
+		return nil, err
+	}
+	if err := c.decode("all", &req.All); err != nil {
+		return nil, err
+	}
+	rows, err := issueops.ListGates(r.Context(), q, req)
+	if rows == nil {
+		rows = []*types.Issue{}
+	}
+	return rows, err
+}
+
+func (s *Server) bdpGateAction(r *http.Request, c *bdpPkgCall) (any, error) {
+	d, err := s.bdpReadDetails(r, c, false)
+	if err != nil {
+		return nil, err
+	}
+	if d.IssueType != "gate" {
+		return nil, bdpInvalid("ref", "expected a gate")
+	}
+	if c.op.Path == "issue/gate/show" {
+		return &d.Issue, nil
+	}
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	lc, err := s.lifecycle(r)
+	if err != nil {
+		return nil, err
+	}
+	if c.op.Path == "issue/gate/resolve" {
+		var reason string
+		if err := c.decode("reason", &reason); err != nil {
+			return nil, err
+		}
+		res, err := lc.Close(r.Context(), issueops.CloseRequest{IssueID: d.ID, Actor: actor, Reason: reason})
+		return res.Changed, err
+	}
+	if c.op.Path == "issue/gate/record" {
+		var patch issueops.IssuePatch
+		var runID, seen string
+		if err := c.decode("awaitID", &runID); err != nil {
+			return nil, err
+		}
+		if err := c.decode("seen", &seen); err != nil {
+			return nil, err
+		}
+		switch {
+		case runID != "" && seen == "" && strings.HasPrefix(d.AwaitType, "gh:run"):
+			patch.AwaitID = issueops.Field[string]{Set: true, Value: runID}
+		case seen != "" && seen == d.AwaitID && d.AwaitType == "bead" && runID == "":
+			value, err := json.Marshal(seen)
+			if err != nil {
+				return nil, err
+			}
+			patch.Metadata.Set = map[string]json.RawMessage{"await_seen": value}
+		default:
+			return nil, bdpInvalid("ref", "gate observation does not match the gate condition")
+		}
+		version := d.RowVersion
+		_, err = lc.Update(r.Context(), issueops.UpdateRequest{Actor: actor, IssueID: d.ID, ExpectedVersion: &version, Patch: patch})
+		return err == nil, err
+	}
+	var waiter string
+	if err := c.decode("waiter", &waiter); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(waiter) == "" {
+		return nil, bdpInvalid("waiter", "empty waiter")
+	}
+	for _, w := range d.Waiters {
+		if w == waiter {
+			return false, nil
+		}
+	}
+	version := d.RowVersion
+	_, err = lc.Update(r.Context(), issueops.UpdateRequest{Actor: actor, IssueID: d.ID, ExpectedVersion: &version, Patch: issueops.IssuePatch{Waiters: issueops.Field[[]string]{Set: true, Value: append(d.Waiters, waiter)}}})
+	return err == nil, err
+}
+
+func (s *Server) bdpCreateGate(r *http.Request, c *bdpPkgCall) (any, error) {
+	target, err := s.bdpReadDetails(r, c, false)
+	if err != nil {
+		return nil, err
+	}
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	gate := &types.Issue{IssueType: "gate", AwaitType: "human", Status: types.StatusOpen, Priority: 2}
+	var reason, repo string
+	for k, v := range map[string]*string{"title": &gate.Title, "creator": &gate.CreatedBy, "owner": &gate.Owner, "reason": &reason, "gateType": &gate.AwaitType, "repo": &repo, "awaitID": &gate.AwaitID} {
+		if err := c.decode(k, v); err != nil {
+			return nil, err
+		}
+	}
+	gate.Description = types.GateDescription(target.ID, reason)
+	if err := c.decode("timeout", &gate.Timeout); err != nil {
+		return nil, err
+	}
+	if repo != "" {
+		if !strings.HasPrefix(gate.AwaitType, "gh:") {
+			return nil, bdpInvalid("repo", "expected a GitHub gate")
+		}
+		gate.Metadata, err = json.Marshal(map[string]string{"repo": repo})
+		if err != nil {
+			return nil, err
+		}
+	}
+	lc, err := s.lifecycle(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := lc.Create(r.Context(), issueops.CreateRequest{Actor: actor, Issue: gate, Dependencies: []issueops.CreateDependency{{TargetID: target.ID, Type: types.DepBlocks, Reverse: true}}})
+	if err != nil {
+		return nil, err
+	}
+	created := res.Issue
+	created.Dependencies = nil
+	created.Comments = nil
+	return created, nil
+}
+
+func (s *Server) bdpCountFiltered(r *http.Request, c *bdpPkgCall) (any, error) {
+	var req issueops.CountRequest
+	dec := json.NewDecoder(bytes.NewReader(c.args["filter"]))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return nil, bdpInvalid("filter", "%v", err)
+	}
+	counter, err := s.counter(r)
+	if err != nil {
+		return nil, err
+	}
+	if c.has("bucket") {
+		var group issueops.CountGroup
+		if err := c.decode("bucket", &group); err != nil {
+			return nil, err
+		}
+		res, err := counter.CountByGroup(r.Context(), issueops.CountByGroupRequest{Filter: req, GroupBy: group})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"groups": res.Groups, "total": res.Total}, nil
+	}
+	res, err := counter.Count(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]int64{"total": res.Total}, nil
+}
+func (s *Server) bdpSummary(r *http.Request, c *bdpPkgCall) (any, error) {
+	reporter, err := s.statsReporter(r)
+	if err != nil {
+		return nil, err
+	}
+	var result issueops.StatsResult
+	if c.has("assignee") {
+		var who string
+		if err := c.decode("assignee", &who); err != nil {
+			return nil, err
+		}
+		result, err = reporter.AssigneeStats(r.Context(), issueops.AssigneeStatsRequest{Assignee: who})
+	} else {
+		var skip bool
+		if err := c.decode("skipBlocked", &skip); err != nil {
+			return nil, err
+		}
+		result, err = reporter.Stats(r.Context(), issueops.StatsRequest{SkipBlocked: skip})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result.Summary, nil
+}
+
+func init() { bdpServedOps["issue/mol/storeTemplate"] = (*Server).bdpStoreTemplate }
+
+// Store the already resolved template in one typed batch. No edges can
+// refer outside the submitted graph, and every explicit ID is create-only.
+func (s *Server) bdpStoreTemplate(r *http.Request, c *bdpPkgCall) (any, error) {
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	var templates []*types.Issue
+	var edges []*types.Dependency
+	if err := c.decode("templates", &templates); err != nil {
+		return nil, err
+	}
+	if err := c.decode("edges", &edges); err != nil {
+		return nil, err
+	}
+	if len(templates) == 0 || templates[0] == nil || templates[0].IssueType != types.TypeMolecule {
+		return nil, bdpInvalid("templates", "expected a molecule root")
+	}
+	root := templates[0].ID
+	req := issueops.ApplyBatchRequest{Actor: actor, Provenance: fmt.Sprintf("bd: cook formula %s", root)}
+	ids := make([]string, len(templates))
+	keys := make(map[string]string, len(ids))
+	for i, row := range templates {
+		if row == nil || row.ID == "" || keys[row.ID] != "" || !row.IsTemplate || row.Status != types.StatusOpen || (i > 0 && !strings.HasPrefix(row.ID, root+".")) {
+			return nil, bdpInvalid("templates", "expected unique open template rows under the same root")
+		}
+		ids[i] = row.ID
+		keys[row.ID] = fmt.Sprintf("t%d", i)
+		req.Items = append(req.Items, issueops.ApplyItem{Kind: issueops.ItemCreate, Create: &issueops.CreateItem{Key: keys[row.ID], Issue: row}})
+	}
+	for _, edge := range edges {
+		if edge == nil || keys[edge.IssueID] == "" || keys[edge.DependsOnID] == "" {
+			return nil, bdpInvalid("edges", "edge outside template")
+		}
+		item := &issueops.DepAddItem{Source: issueops.Ref{Key: keys[edge.IssueID]}, Target: issueops.Ref{Key: keys[edge.DependsOnID]}, Type: edge.Type, Metadata: edge.Metadata}
+		req.Items = append(req.Items, issueops.ApplyItem{Kind: issueops.ItemDepAdd, DepAdd: item})
+	}
+	applier, err := s.batchApplier(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := applier.ApplyBatch(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		ids[i] = result.Keys[keys[id]]
+	}
+	return ids, nil
+}
+
+func init() { bdpServedOps["issue/dep/assertEdges"] = (*Server).bdpAssertEdges }
+
+// bdpAssertEdges sends the complete request to the editor. The editor always
+// runs its whole-graph check. The post-write advisory report is optional.
+func (s *Server) bdpAssertEdges(r *http.Request, c *bdpPkgCall) (any, error) {
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	var in []struct {
+		Source, Target bdpRef
+		Type           types.DependencyType
+	}
+	var skip, report bool
+	if err := c.decode("edges", &in); err != nil {
+		return nil, err
+	}
+	if err := c.decode("skipPerEdgeCheck", &skip); err != nil {
+		return nil, err
+	}
+	if err := c.decode("reportCycles", &report); err != nil {
+		return nil, err
+	}
+	if len(in) == 0 {
+		return nil, bdpInvalid("edges", "empty edge list")
+	}
+	req := issueops.AddDependenciesRequest{Actor: actor, SkipPerEdgeCycleCheck: skip}
+	for _, e := range in {
+		for _, ref := range []bdpRef{e.Source, e.Target} {
+			if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" || strings.Contains(ref.ID, ":") {
+				return nil, bdpInvalid("edges", "expected local unversioned IDs")
+			}
+		}
+		if !e.Type.IsValid() {
+			return nil, bdpInvalid("edges", "invalid dependency type")
+		}
+		req.Edges = append(req.Edges, issueops.DependencyEdge{IssueID: e.Source.ID, DependsOnID: e.Target.ID, Type: e.Type})
+	}
+	editor, err := s.dependencyEditor(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := editor.AddDependencies(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Added) != len(req.Edges) {
+		return nil, fmt.Errorf("dependency editor returned wrong count")
+	}
+	added := make([]map[string]any, len(in))
+	for i, e := range result.Added {
+		if req.Edges[i] != e {
+			return nil, fmt.Errorf("dependency editor returned a mismatched edge")
+		}
+		added[i] = map[string]any{"source": bdpRepID{ID: e.IssueID}, "target": bdpRepID{ID: e.DependsOnID}, "type": string(e.Type), "edge": bdpRepID{ID: depid.New(e.IssueID, e.DependsOnID)}}
+	}
+	out := map[string]any{"added": added}
+	if report {
+		detector, err := s.cycleDetector(r)
+		if err == nil {
+			var cycles issueops.CycleReport
+			cycles, err = detector.DetectCycles(r.Context(), issueops.DetectCyclesRequest{})
+			if err == nil && len(cycles.Cycles) > 0 {
+				out["cycles"] = cycles.Cycles
+			}
+		}
+		if err != nil {
+			out["warning"] = "cycle report unavailable"
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) bdpRemovePrefix(r *http.Request, c *bdpPkgCall) (any, error) {
+	actor, err := bdpActor(r)
+	if err != nil {
+		return nil, err
+	}
+	var prefix string
+	if err := c.decode("prefix", &prefix); err != nil {
+		return nil, err
+	}
+	if prefix == "" {
+		return nil, bdpInvalid("prefix", "empty prefix")
+	}
+	details, err := s.bdpReadDetails(r, c, false)
+	if err != nil {
+		return nil, err
+	}
+	labels := []string{}
+	for _, label := range details.Labels {
+		if strings.HasPrefix(label, prefix) {
+			labels = append(labels, label)
+		}
+	}
+	changed := false
+	if len(labels) > 0 {
+		lifecycle, err := s.lifecycle(r)
+		if err != nil {
+			return nil, err
+		}
+		res, err := lifecycle.Update(r.Context(), issueops.UpdateRequest{IssueID: details.ID, Actor: actor, AllowTemplate: true, Patch: issueops.IssuePatch{Labels: issueops.LabelPatch{Remove: labels}}})
+		if err != nil {
+			return nil, err
+		}
+		changed = res.Changed
+	}
+	return map[string]any{"id": details.ID, "labels": labels, "changed": changed}, nil
 }

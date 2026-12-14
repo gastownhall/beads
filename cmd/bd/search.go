@@ -46,6 +46,9 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "stdlib/search", args)
+		}
 		evt := metrics.NewCommandEvent("search")
 		defer func() {
 			if c := metrics.Global(); c != nil {

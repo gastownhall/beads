@@ -63,6 +63,9 @@ func showIssueChildren(ctx context.Context, args []string, jsonOut bool, shortMo
 		result.Close()
 	}
 
+	return renderDesiredChildren(allChildren, jsonOut, shortMode)
+}
+func renderDesiredChildren(allChildren map[string][]*types.IssueWithDependencyMetadata, jsonOut, shortMode bool) error {
 	// Output results
 	if jsonOut {
 		return outputJSON(allChildren)

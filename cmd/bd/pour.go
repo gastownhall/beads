@@ -106,7 +106,11 @@ func runPour(cmd *cobra.Command, args []string) error {
 
 	ctx := rootCtx
 
-	if store == nil {
+	target, projected := asdesiredTarget()
+	if projected && !in.dryRun {
+		return HandleErrorRespectJSON("experimental projection supports only --dry-run")
+	}
+	if !projected && store == nil {
 		return HandleError("no database connection")
 	}
 
@@ -133,6 +137,14 @@ func runPour(cmd *cobra.Command, args []string) error {
 		// instead of falling through to the proto-ID lookup below, which
 		// would otherwise mask this as "not found as formula or proto ID".
 		return HandleError("%v", err)
+	}
+
+	if projected && subgraph == nil {
+		subgraph, err = desiredProtoGraph(ctx, target, in.protoArg)
+		if err != nil {
+			return err
+		}
+		protoID = subgraph.Root.ID
 	}
 
 	if subgraph == nil {
@@ -163,6 +175,14 @@ func runPour(cmd *cobra.Command, args []string) error {
 	}
 	var attachments []attachmentInfo
 	for _, attachArg := range in.attachArgs {
+		if projected {
+			graph, err := desiredProtoGraph(ctx, target, attachArg)
+			if err != nil {
+				return err
+			}
+			attachments = append(attachments, attachmentInfo{graph.Root.ID, graph.Root, graph})
+			continue
+		}
 		attachID, err := utils.ResolvePartialID(ctx, store, attachArg)
 		if err != nil {
 			return HandleError("resolving attachment ID %s: %v", attachArg, err)

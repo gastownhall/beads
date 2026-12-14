@@ -389,6 +389,13 @@ func workflowNameMatches(hint, workflowName, runName string) bool {
 // entry `bd gate list` and `bd gate check` use, so a connected HTTP workspace
 // answers it with queryIssues rather than refusing the raw storage filter.
 func findPendingGates(ctx context.Context) ([]*types.Issue, error) {
+	if t, ok := asdesiredTarget(); ok {
+		rows, err := desiredGateList(ctx, t, "issue/gate/pending", nil)
+		if err != nil {
+			return nil, err
+		}
+		return pendingGateRows(rows), nil
+	}
 	querier, err := openQuerier()
 	if err != nil {
 		return nil, err
@@ -405,6 +412,10 @@ func findPendingGatesWith(ctx context.Context, querier issueops.Querier) ([]*typ
 		return nil, fmt.Errorf("search gates: %w", err)
 	}
 
+	return pendingGateRows(allGates), nil
+}
+
+func pendingGateRows(allGates []*types.Issue) []*types.Issue {
 	var gates []*types.Issue
 	for _, g := range allGates {
 		if g.IsTemplate {
@@ -415,7 +426,7 @@ func findPendingGatesWith(ctx context.Context, querier issueops.Querier) ([]*typ
 		}
 	}
 
-	return gates, nil
+	return gates
 }
 
 // getGitBranchForGateDiscovery returns the current git branch name

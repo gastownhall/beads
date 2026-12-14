@@ -55,7 +55,11 @@ Examples:
 
 		sourceFilter, _ := cmd.Flags().GetString("source")
 
-		entries := collectConfigEntries()
+		settings, err := asdesiredSettings(cmd.Context())
+		if err != nil {
+			return err
+		}
+		entries := collectConfigEntries(settings)
 
 		if sourceFilter != "" {
 			entries = filterBySource(entries, sourceFilter)
@@ -81,7 +85,7 @@ func init() {
 }
 
 // collectConfigEntries gathers configuration from all sources into a unified list.
-func collectConfigEntries() []configEntry {
+func collectConfigEntries(settings desiredSettings) []configEntry {
 	var entries []configEntry
 
 	// 1. Viper-managed keys (config.yaml + defaults + env vars)
@@ -91,7 +95,11 @@ func collectConfigEntries() []configEntry {
 	entries = append(entries, collectMetadataEntries()...)
 
 	// 3. Database-stored config (best-effort)
-	entries = append(entries, collectDatabaseEntries()...)
+	if settings != nil {
+		entries = append(entries, databaseConfigEntries(settings)...)
+	} else {
+		entries = append(entries, collectDatabaseEntries()...)
+	}
 
 	// 4. Git config (beads.role)
 	entries = append(entries, collectGitConfigEntries()...)

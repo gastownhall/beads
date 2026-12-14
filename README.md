@@ -225,9 +225,48 @@ migrations are additive and safe for your specific workload.
 
 ## 🔌 HTTP Backend (experimental)
 
-In a workspace connected with `bd connect <url> --protocol bdp`, set
-`BD_EXPERIMENTAL_ASDESIRED=1` to compare the current CLI with the commands
-generated from the pinned catalog. Both forms use the same BDP operations.
+For a disposable workspace start `bd serve --protocol bdp --addr 127.0.0.1:12345`.
+From a separate client workspace run `bd connect http://127.0.0.1:12345`.
+BDP discovery is served at the root. The old `/v-bdp` prefix remains an alias.
+Connect tries v0 first and selects BDP if the service offers BDP instead.
+With `bd serve --protocol both`, pass `--protocol bdp` to `bd connect` to
+choose BDP explicitly. For the experimental reflection client, set
+`BD_EXPERIMENTAL_ASDESIRED=1`.
+
+Run `bd reflected --help` for the live command tree,
+`bd reflected dep --help` for a dependency group when offered, and
+`bd reflect --commands` for its operation bindings. The client asks the
+connected service for declarations on every invocation. It uses the
+operation address, signature and CLI metadata to build the command, sends
+the typed arguments to the service and renders the returned value generically.
+Use `--json` for the value as JSON. Discovery failures stop the command.
+Preview-only operations are unavailable for execution.
+
+The available commands depend on the service. For example, try
+`bd reflected ready` on a service offering ready work or
+`bd reflected list` on one offering a resource list. Use the command's
+`--help` to inspect the parameters before issuing a write.
+
+The client accepts whole operation beads and the older CLI declarations under
+`urn:beads:cli:reflected`. Whole beads supply the operation address in
+`id.id`, the signature in `body.signature` and placement in
+`metadata.extern.cli`. In the older format, a bound member such as
+`bd/list` accepts a call at `POST /v-bdp/sys/packages/bd/list/-/call`.
+
+### Local parity experiment
+
+`bd asdesired` retains the earlier local catalog projection for comparing
+native command behavior against the
+[connect cases](backend/http/testdata/connect_front_door.yaml). It can share
+native handlers and formatters. The examples below apply to this experiment.
+Use separate disposable workspaces with identical initial data for write
+comparisons to avoid applying a change twice.
+
+The [CLI parameter overlay](cmd/bd/asdesired.parameters.json) describes
+command-local flags. A matching parser does not guarantee that the server
+can honor every combination. Cursor continuation, historical reads and
+remote claim leases have restrictions. Use a disposable workspace for writes,
+especially cleanup commands. Prefer `--dry-run` where available.
 
 | Current CLI | Projected CLI |
 | --- | --- |

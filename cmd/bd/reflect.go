@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpapi"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
@@ -55,7 +58,12 @@ Examples:
 		if err != nil {
 			return HandleError("%v", err)
 		}
+		commands, _ := cmd.Flags().GetBool("commands")
+		if commands && (cmd.Flags().Changed("authority") || cmd.Flags().Changed("memberType")) {
+			return HandleError("--commands selects the reflected CLI authority and cannot be combined with another filter")
+		}
 		var args []wire.CallArgument
+
 		if cmd.Flags().Changed("memberType") {
 			args = append(args, wire.CallArgument{Name: "memberType", Value: reflectMemberType})
 		}
@@ -67,6 +75,59 @@ Examples:
 			return err
 		}
 		c.mode = mode
+		if commands {
+			res, err := c.call(reflectOp, args)
+			if err != nil {
+				return err
+			}
+			if res.Kind != "success" {
+				return reportCallResult(reflectOp, c.serverURL, res, mode)
+			}
+			var reply struct{ Value []json.RawMessage }
+			if err := json.Unmarshal(res.Outcome, &reply); err != nil {
+				return HandleError("decoding reflection: %v", err)
+			}
+			members, err := liveDeclarations(reply.Value)
+			if err != nil {
+				return HandleError("decoding commands: %v", err)
+			}
+			if len(members) == 0 {
+				return HandleError("the connected service does not publish a reflected CLI")
+			}
+			if mode != "text" {
+				// Preserve exact declarations and signatures in machine-readable output.
+				var selected []json.RawMessage
+				for _, raw := range reply.Value {
+					var item struct {
+						Type             string
+						PackageAuthority struct{ ID string }
+					}
+					if err := json.Unmarshal(raw, &item); err != nil {
+						return HandleError("decoding member: %v", err)
+					}
+					if item.Type == "operation" || item.PackageAuthority.ID == httpapi.ReflectedCLIAuthority {
+						selected = append(selected, raw)
+					}
+				}
+				out, err := json.Marshal(map[string]any{"kind": "success", "value": selected})
+				if err != nil {
+					return err
+				}
+				return printCallAnswer(mode, out)
+			}
+			for _, m := range members {
+				cli := m.Metadata.Extern.CLI
+				if cli.Path == "" || cli.Status == "" {
+					return HandleError("missing reflected CLI metadata")
+				}
+				if cli.Binding != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "%-13s %-30s -> %s\n", cli.Status, cli.Path, cli.Binding)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "%-13s %s\n", cli.Status, cli.Path)
+				}
+			}
+			return nil
+		}
 		return c.run(reflectOp, args)
 	},
 }
@@ -74,6 +135,9 @@ Examples:
 func init() {
 	reflectCmd.Flags().StringVar(&reflectMemberType, "memberType", "", "only members of this kind: operation, type or channel")
 	reflectCmd.Flags().StringVar(&reflectAuthority, "authority", "", "only members of the package this authority URL names")
+	if asdesiredEnabled() {
+		reflectCmd.Flags().Bool("commands", false, "List the connected server's CLI tree and implementation status")
+	}
 	addOutputModeFlag(reflectCmd)
 	rootCmd.AddCommand(reflectCmd)
 }

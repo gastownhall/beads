@@ -42,7 +42,17 @@ from Dolt version history, which can only be displayed, not applied.`,
 		ctx := rootCtx
 
 		// Get the issue
-		issue, err := store.GetIssue(ctx, issueID)
+		target, projected := asdesiredTarget()
+		var issue *types.Issue
+		var err error
+		if projected {
+			issue, err = desiredRestoreIssue(ctx, target, issueID)
+			if err != nil {
+				return err
+			}
+		} else {
+			issue, err = store.GetIssue(ctx, issueID)
+		}
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				fmt.Fprintf(os.Stderr, "Error: issue '%s' not found\n", issueID)
@@ -57,6 +67,10 @@ from Dolt version history, which can only be displayed, not applied.`,
 			fmt.Fprintf(os.Stderr, "Error: issue %s is not compacted\n", issueID)
 			fmt.Fprintf(os.Stderr, "Hint: only compacted issues need restoration\n")
 			return SilentExit()
+		}
+
+		if projected {
+			return HandleErrorRespectJSON("restore requires a compaction snapshot unavailable over BDP")
 		}
 
 		// Prefer the archived snapshot: it is the authoritative pre-compaction

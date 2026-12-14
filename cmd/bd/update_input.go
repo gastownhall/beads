@@ -63,11 +63,17 @@ func normalizeAssigneeInput(v string) string {
 }
 
 func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, error) {
+	return gatherUpdateWithStatus(cmd, func(status string) error { return validateUpdateStatus(ctx, status) })
+}
+
+// The BDP workspace has no local provider. Its server validates custom
+// status names against the settings of the store that will receive the write.
+func gatherUpdateWithStatus(cmd *cobra.Command, checkStatus func(string) error) (*updateInput, error) {
 	in := &updateInput{fields: map[string]any{}}
 
 	if cmd.Flags().Changed("status") {
 		status, _ := cmd.Flags().GetString("status")
-		if err := validateUpdateStatus(ctx, status); err != nil {
+		if err := checkStatus(status); err != nil {
 			return nil, err
 		}
 		in.fields["status"] = status
@@ -291,7 +297,7 @@ func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, e
 	}
 	if cmd.Flags().Changed("if-status") {
 		v, _ := cmd.Flags().GetString("if-status")
-		if err := validateUpdateStatus(ctx, v); err != nil {
+		if err := checkStatus(v); err != nil {
 			return nil, err
 		}
 		in.ifStatus = &v

@@ -198,3 +198,63 @@ func TestTypeExpressions(t *testing.T) {
 		t.Error("an undeclared type name validated")
 	}
 }
+
+// A local extension may add an operation or enrich its result. Keep the
+// upstream catalog independently loadable and preserve safety classifications.
+func TestAsdesiredDemoOverlay(t *testing.T) {
+	dir, err := fs.Sub(experimentalFiles, experimentalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := Load(dir, "asdesired.callables.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	demo, err := Asdesired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Commit != demo.Commit || base.Pack != demo.Pack {
+		t.Fatal("demo changed base identity")
+	}
+	for _, op := range base.Ops() {
+		got := demo.Op(op.Path)
+		if got == nil || got.Safe != op.Safe {
+			t.Errorf("missing or reclassified %s", op.Path)
+		}
+	}
+	if base.Op("memory/store") != nil || demo.Op("memory/store") == nil || demo.Op("memory/store").Safe {
+		t.Fatal("expected a local-only memory write declaration")
+	}
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"key":"a","value":"b","replaced":false}`, true},
+		{`{"key":"a","value":"b"}`, false},
+		{`{"key":"a","value":"b","replaced":"false"}`, false},
+	} {
+		if err := demo.ValidateType(demo.Op("memory/store").Returns, []byte(tc.body)); (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.body, err)
+		}
+	}
+}
+
+func TestAsdesiredReflectedPack(t *testing.T) {
+	base, err := Asdesired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := Reflected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Pack != "reflected" || base.Pack != "asdesired" || view.Commit != base.Commit || len(view.Ops()) != len(base.Ops()) {
+		t.Fatal("unexpected pack identity or size")
+	}
+	for _, op := range base.Ops() {
+		if view.Op(op.Path) != op {
+			t.Errorf("changed callable %s", op.Path)
+		}
+	}
+}

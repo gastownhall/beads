@@ -181,7 +181,7 @@ func registerServeFlags(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&serveLargeApplyCeiling, "large-apply-ceiling", httpapi.DefaultLargeApplyCeiling,
 		"Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md")
 	cmd.Flags().StringVar(&serveProtocol, "protocol", string(httpapi.ServeProtocolV0),
-		"Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at "+httpapi.BDPMountPath+" (engdocs/design/bdp.md); both serves it beside /v0")
+		"Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at the server root (engdocs/design/bdp.md); both serves it beside /v0")
 }
 
 // serveOptions is the part of a server's configuration that depends on NEITHER
@@ -325,6 +325,7 @@ func runServe() error {
 			Lifecycle:         roles.lifecycle,
 			Settings:          roles.settings,
 			CustomTypes:       store.GetCustomTypes,
+			CustomStatuses:    store.GetCustomStatusesDetailed,
 			Stats:             roles.stats,
 			CycleDetector:     roles.cycles,
 			EdgeReader:        roles.edges,
@@ -496,6 +497,13 @@ func startServeEventsJournalMaintenance(beadsDir string, source any) func() {
 // from it by name (runsPostCommandMaintenance, cmd/bd/main.go).
 func serveListen(opts serveOptions, cfg httpapi.Config) error {
 	opts.applyTo(&cfg)
+	if cfg.Protocol != httpapi.ServeProtocolV0 {
+		tree, err := asdesiredTree(nil)
+		if err != nil {
+			return fmt.Errorf("build reflected CLI: %w", err)
+		}
+		cfg.ReflectedCommands = reflectedInventory(tree)
+	}
 	// The journal's retention floor is the workspace's, read from the same
 	// setting every prune of this workspace honors.
 	cfg.EventsJournalRetainRows = eventsJournalAutoPruneOptions().RetainRows

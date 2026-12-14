@@ -138,6 +138,9 @@ func renderSquashResult(result *SquashResult) error {
 }
 
 func runMolSquash(cmd *cobra.Command, args []string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return nativeDesiredMolecule(t, cmd, "issue/mol/squash", args)
+	}
 	CheckReadonly("mol squash")
 
 	evt := metrics.NewCommandEvent("mol-squash")

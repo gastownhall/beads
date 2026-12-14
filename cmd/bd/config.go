@@ -210,10 +210,7 @@ var configSetCmd = &cobra.Command{
 			}
 		}
 
-		if t, ok := asdesiredTarget(); ok {
-			if forceGitTracked {
-				return HandleErrorRespectJSON("experimental config set does not support --force-git-tracked")
-			}
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
 			return runAsdesired(rootCtx, t, desiredConfigSet, []wire.CallArgument{arg("key", key), arg("value", value)}, false)
 		}
 
@@ -587,7 +584,7 @@ var configGetCmd = &cobra.Command{
 
 		key := args[0]
 
-		if t, ok := asdesiredTarget(); ok {
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
 			return runAsdesired(rootCtx, t, desiredConfigGet, []wire.CallArgument{arg("key", key)}, false)
 		}
 
@@ -952,7 +949,7 @@ var configUnsetCmd = &cobra.Command{
 
 		key := args[0]
 
-		if t, ok := asdesiredTarget(); ok {
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
 			return runAsdesired(rootCtx, t, desiredConfigUnset, []wire.CallArgument{arg("key", key)}, false)
 		}
 		if config.IsYamlOnlyKey(key) {

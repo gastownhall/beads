@@ -68,6 +68,9 @@ func runDepCycles(includeTracks bool, limit int) error {
 		return HandleErrorRespectJSON("%v", err)
 	}
 
+	return renderDesiredCycles(report, limit)
+}
+func renderDesiredCycles(report issueops.CycleReport, limit int) error {
 	if jsonOutput {
 		// The role's slice is empty rather than nil for an acyclic workspace, so
 		// this is `[]` and never `null` without a guard here.

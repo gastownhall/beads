@@ -314,6 +314,20 @@ func outputCookEphemeral(resolved *formula.Formula, runtimeMode bool, inputVars 
 
 // persistCookFormula creates a proto bead in the database (persist mode)
 func persistCookFormula(ctx context.Context, resolved *formula.Formula, protoID string, force bool, vars, bondPoints []string) error {
+	if t, ok := asdesiredTarget(); ok {
+		if force {
+			return fmt.Errorf("BDP cannot replace a stored template atomically; --force is unavailable")
+		}
+		graph, err := cookFormulaToSubgraph(resolved, protoID)
+		if err != nil {
+			return err
+		}
+		graph.Root.Labels = []string{MoleculeLabel}
+		if err := desiredStoreTemplate(ctx, t, graph); err != nil {
+			return err
+		}
+		return reportCookedFormula(&cookFormulaResult{ProtoID: protoID, Created: len(graph.Issues)}, resolved.Formula, vars, bondPoints)
+	}
 	// Check if proto already exists
 	existingProto, err := store.GetIssue(ctx, protoID)
 	if err == nil && existingProto != nil {
@@ -332,10 +346,14 @@ func persistCookFormula(ctx context.Context, resolved *formula.Formula, protoID 
 		return fmt.Errorf("cooking formula: %w", err)
 	}
 
+	return reportCookedFormula(result, resolved.Formula, vars, bondPoints)
+}
+
+func reportCookedFormula(result *cookFormulaResult, name string, vars, bondPoints []string) error {
 	if jsonOutput {
 		return outputJSON(cookResult{
 			ProtoID:    result.ProtoID,
-			Formula:    resolved.Formula,
+			Formula:    name,
 			Created:    result.Created,
 			Variables:  vars,
 			BondPoints: bondPoints,
@@ -383,7 +401,7 @@ func runCook(cmd *cobra.Command, args []string) error {
 
 	if flags.persist {
 		CheckReadonly("cook --persist")
-		if store == nil {
+		if _, ok := asdesiredTarget(); !ok && store == nil {
 			return HandleError("no database connection")
 		}
 	}
@@ -424,6 +442,9 @@ func runCook(cmd *cobra.Command, args []string) error {
 	}
 
 	if err := persistCookFormula(rootCtx, resolved, protoID, flags.force, vars, bondPoints); err != nil {
+		if isReportedExit(err) {
+			return err
+		}
 		return HandleError("%v", err)
 	}
 	return nil

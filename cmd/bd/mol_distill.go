@@ -124,6 +124,9 @@ func gatherMolDistillInput(cmd *cobra.Command, args []string) molDistillInput {
 }
 
 func runMolDistill(cmd *cobra.Command, args []string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return nativeDesiredMolecule(t, cmd, "issue/mol/distillGraph", args)
+	}
 	evt := metrics.NewCommandEvent("mol-distill")
 	defer func() {
 		if c := metrics.Global(); c != nil {

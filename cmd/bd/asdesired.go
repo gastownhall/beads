@@ -18,6 +18,10 @@ import (
 )
 
 const (
+	desiredStatuses    = "issue/statuses"
+	desiredStateList   = "issue/stateList"
+	desiredMemories    = "memory/listValues"
+	desiredRemember    = "memory/store"
 	desiredStatus      = "issue/status"
 	desiredPing        = "ops/ping"
 	desiredConfigUnset = "ops/config/unset"
@@ -95,6 +99,10 @@ func runAsdesiredDependency(ctx context.Context, t httpclient.Target, path strin
 
 // link returns a GraphEdge, dep add a representation of the same edge.
 func validateAsdesiredEdge(path string, raw json.RawMessage, source, target wire.Ref) error {
+	return validateDesiredEdgeKind(path, raw, source, target, "issue/Blocks")
+}
+
+func validateDesiredEdgeKind(path string, raw json.RawMessage, source, target wire.Ref, kind string) error {
 	type localRef struct {
 		wire.Ref
 		Scope json.RawMessage
@@ -118,9 +126,9 @@ func validateAsdesiredEdge(path string, raw json.RawMessage, source, target wire
 	} else if err := json.Unmarshal(raw, &edge); err != nil {
 		return err
 	}
-	if edge.Type != "issue/Blocks" || edge.Source.Ref != source || edge.Target.Ref != target ||
+	if edge.Type != kind || edge.Source.Ref != source || edge.Target.Ref != target ||
 		len(edge.Source.Scope) != 0 || len(edge.Target.Scope) != 0 || len(edge.Edge.Scope) != 0 ||
-		edge.Edge.ID != depid.New(source.ID, target.ID) {
+		edge.Edge.Pinned() || edge.Edge.ID != depid.New(source.ID, target.ID) {
 		return fmt.Errorf("incomplete or mismatched %s edge", path)
 	}
 	return nil
@@ -201,21 +209,35 @@ func init() {
 	if !asdesiredEnabled() {
 		return
 	}
-	bdpClassify(bdpClassBDP, "", "asdesired")
+	bdpClassify(bdpClassBDP, "", bdpcatalog.ReflectedPack)
 	rootCmd.AddCommand(&cobra.Command{
-		Use: "asdesired", Short: "Experimental commands from the pinned BDP catalog", GroupID: "advanced",
+		Use: bdpcatalog.ReflectedPack, Aliases: []string{"asdesired"}, Short: "Call operations discovered from the connected BDP service", GroupID: "advanced",
 		Annotations:        map[string]string{skipStoreAnnotation: "1"},
 		DisableFlagParsing: true, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			tree, err := asdesiredTree(func(path string, arguments []wire.CallArgument) error {
-				t, ok := asdesiredTarget()
-				if !ok {
-					return HandleErrorRespectJSON("bd asdesired requires a workspace connected with bd connect --protocol bdp")
+			var tree *cobra.Command
+			var err error
+			if cmd.CalledAs() == "asdesired" {
+				// Keep the local parity harness separate from the reflection client.
+				tree, err = asdesiredTree(func(path string, arguments []wire.CallArgument) error {
+					t, ok := asdesiredTarget()
+					if !ok {
+						return HandleErrorRespectJSON("bd asdesired requires a workspace connected with bd connect --protocol bdp")
+					}
+					return runAsdesired(rootCtx, t, path, arguments, false)
+				})
+				if err != nil {
+					return HandleErrorRespectJSON("%v", err)
 				}
-				return runAsdesired(rootCtx, t, path, arguments, false)
-			})
-			if err != nil {
-				return HandleErrorRespectJSON("%v", err)
+
+			} else {
+				if len(args) > 0 && args[0] == "--live" {
+					args = args[1:]
+				}
+				tree, err = liveReflectedTree()
+				if err != nil {
+					return HandleErrorRespectJSON("live reflection: %v", err)
+				}
 			}
 			tree.SetOut(cmd.OutOrStdout())
 			tree.SetErr(cmd.ErrOrStderr())
@@ -232,8 +254,14 @@ func init() {
 }
 
 func asdesiredWrite(path string) bool {
+	if path == "issue/mol/burn" || path == "issue/mol/squash" {
+		return true
+	}
+	if lifecycleOperation(path) {
+		return !lifecycleReadOnly(path)
+	}
 	switch path {
-	case desiredDepAdd, desiredLink, desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
+	case "issue/gate/createHuman", "issue/gate/wait", "issue/gate/resolve", desiredRemember, desiredDepAdd, desiredLink, desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
 		desiredConfigSet, desiredConfigUnset, desiredLabelAdd, desiredLabelRemove, desiredComment:
 		return true
 	}
@@ -243,7 +271,7 @@ func asdesiredWrite(path string) bool {
 // Only mount operations for which we can render the response. Refuse to
 // guess a CLI if a repin changes positional metadata or parameter types.
 func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
-	c, err := bdpcatalog.Asdesired()
+	c, err := bdpcatalog.Reflected()
 	if err != nil {
 		return nil, err
 	}
@@ -252,8 +280,9 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
 	for _, path := range []string{
+		"issue/gate/open", "issue/gate/show", "issue/gate/inspect", "issue/gate/pending", "issue/gate/wait", "issue/gate/resolve",
 		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState, desiredSetState, desiredHeartbeat, desiredDepRemove, desiredDepAdd, desiredLink,
-		desiredComment, desiredComments, desiredForget, desiredRecall,
+		desiredComment, desiredComments, desiredForget, desiredRecall, desiredStateList, desiredStatuses, desiredMemories, desiredRemember,
 		desiredStatus, desiredCount, desiredMolProgress, desiredTypes, desiredPing,
 		desiredConfigGet, desiredConfigList, desiredConfigSet, desiredConfigUnset,
 	} {
@@ -266,6 +295,26 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			leaf = asbuiltChild(leaf, segment, path)
 		}
 		leaf.Short = op.About
+		if path == desiredRemember {
+			var key string
+			leaf.Flags().StringVar(&key, "key", "", "Memory key")
+			leaf.Args = cobra.ExactArgs(1)
+			leaf.RunE = func(_ *cobra.Command, words []string) error {
+				return run(op.Path, []wire.CallArgument{arg("body", words[0]), arg("key", key)})
+			}
+			continue
+		}
+		if path == desiredMemories {
+			leaf.Args = cobra.MaximumNArgs(1)
+			leaf.RunE = func(_ *cobra.Command, words []string) error {
+				var args []wire.CallArgument
+				if len(words) > 0 && words[0] != "" {
+					args = append(args, arg("search", words[0]))
+				}
+				return run(op.Path, args)
+			}
+			continue
+		}
 		var includeEphemeral bool
 		var reason string
 		var params []*bdpcatalog.Parameter
@@ -369,7 +418,39 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			}
 		}
 	}
-	return top, nil
+	create := c.Op("issue/gate/createHuman")
+	if create == nil || create.Safe || create.CLI != "gate create" {
+		return nil, fmt.Errorf("invalid gate creation descriptor")
+	}
+	gate := asbuiltChildPath(top, create.CLI)
+	gate.Args = cobra.NoArgs
+	gate.Short = create.About
+	gate.Flags().String("blocks", "", "Issue ID to block")
+	gate.Flags().String("title", "", "Custom gate title")
+	gate.Flags().StringP("type", "t", "human", "Gate type")
+	gate.RunE = func(cmd *cobra.Command, _ []string) error {
+		return desiredCreateGate(cmd, run)
+	}
+	prime := c.Op("memory/prime")
+	if prime == nil || !prime.Safe || prime.CLI != "prime" {
+		return nil, fmt.Errorf("missing prime descriptor")
+	}
+	primeLeaf := asbuiltChild(top, prime.CLI, prime.Path)
+	primeLeaf.Short, primeLeaf.Args = prime.About, cobra.NoArgs
+	primeLeaf.RunE = func(cmd *cobra.Command, args []string) error {
+		if _, ok := asdesiredTarget(); !ok {
+			return HandleErrorRespectJSON("bd reflected prime requires a connected BDP workspace")
+		}
+		return primeCmd.RunE(cmd, args)
+	}
+	addDesiredLocalCommands(top)
+	if err := mountLifecycle(top, c, run); err != nil {
+		return nil, err
+	}
+	if err := addDesiredReads(top, c, run); err != nil {
+		return nil, err
+	}
+	return top, mountDesiredParameters(top)
 }
 
 // Both parsers share the transport and the ordinary CLI's output format.
@@ -377,7 +458,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
 	var ref, source wire.Ref
 	var dimension, assignment, newValue string
-	var key, setting, body, label, caller string
+	var key, setting, body, label, caller, author string
 	var refs []wire.Ref
 	var labels []string
 	for _, arg := range args {
@@ -386,6 +467,10 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			refs, _ = arg.Value.([]wire.Ref)
 		case "labels":
 			labels, _ = arg.Value.([]string)
+		case "search":
+			setting, _ = arg.Value.(string)
+		case "author":
+			author, _ = arg.Value.(string)
 		case "body":
 			body, _ = arg.Value.(string)
 		case "source":
@@ -402,6 +487,13 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		}
 	}
 	switch path {
+	case "issue/mol/burn", "issue/mol/squash", "issue/mol/distillGraph":
+		if !jsonOutput || ref.ID == "" || ref.Pinned() {
+			return HandleErrorRespectJSON("%s requires one unversioned issue and --json", path)
+		}
+		if asdesiredWrite(path) {
+			caller = currentActor()
+		}
 	case desiredDepAdd, desiredLink, desiredDepRemove:
 		if !jsonOutput {
 			return HandleErrorRespectJSON("experimental %s requires --json", path)
@@ -441,9 +533,21 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		if key == "" || key == "backup.enabled" || key == "beads.role" || config.IsYamlOnlyKey(key) || config.IsSecretKey(key) {
 			return HandleErrorRespectJSON("experimental config get requires a non-secret database setting")
 		}
-	case desiredStatus, desiredCount, desiredTypes, desiredConfigList, desiredPing:
+	case "issue/gate/createHuman", "issue/gate/open", "issue/gate/show", "issue/gate/inspect", "issue/gate/pending", "issue/gate/wait", "issue/gate/resolve":
+		if !jsonOutput || ref.Pinned() {
+			return HandleErrorRespectJSON("experimental gate requires --json and unversioned references")
+		}
+		if asdesiredWrite(path) {
+			caller = currentActor()
+		}
+	case desiredRemember:
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(body) == "" {
+			return HandleErrorRespectJSON("remember requires a key and nonempty content")
+		}
+		caller = currentActor()
+	case desiredStatuses, desiredMemories, desiredStatus, desiredCount, desiredTypes, desiredConfigList, desiredPing:
 		// No resource reference.
-	case desiredForget, desiredRecall, desiredSetState, desiredHeartbeat, desiredState, desiredLabels, desiredComments, desiredMolProgress:
+	case desiredForget, desiredRecall, desiredSetState, desiredHeartbeat, desiredState, desiredStateList, desiredLabels, desiredComments, desiredMolProgress:
 		if ref.ID == "" || ref.Pinned() {
 			return HandleErrorRespectJSON("%s requires a local unversioned ID", path)
 		}
@@ -453,9 +557,7 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			if path == desiredForget && !jsonOutput {
 				return HandleErrorRespectJSON("experimental forget requires --json")
 			}
-			if err := bdpOutputModeElsewhere(); err != nil {
-				return err
-			}
+
 		case desiredSetState:
 			dimension, newValue, _ = strings.Cut(assignment, "=")
 			if dimension == "" || newValue == "" {
@@ -466,9 +568,18 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			caller = currentActor()
 		}
 	default:
-		return HandleErrorRespectJSON("unsupported operation %s", path)
+		if lifecycleOperation(path) {
+			caller = currentActor()
+		} else if !desiredReadPaths[path] {
+			return HandleErrorRespectJSON("unsupported operation %s", path)
+		} else if !jsonOutput && path != "stdlib/export" {
+			if path != "issue/show" {
+				return HandleErrorRespectJSON("%s requires --json", path)
+			}
+			args = append(args, wire.CallArgument{Name: "includeDependents", Value: true}, wire.CallArgument{Name: "includeComments", Value: true})
+		}
 	}
-	catalog, err := bdpcatalog.Asdesired()
+	catalog, err := bdpcatalog.Reflected()
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
@@ -511,6 +622,13 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		}
 	}
 	ws := bdpWorkspace{caller: caller, command: path, conn: conn, serverURL: t.String()}
+	if bdpOutputModeFlag != "" {
+		mode, e := bdpGenericOutputMode()
+		if e != nil {
+			return HandleErrorRespectJSON("%v", e)
+		}
+		ws.out = mode
+	}
 	var valueJSON json.RawMessage
 	policy := rejectMissing
 	if path == desiredRecall || path == desiredForget || path == desiredDepRemove {
@@ -519,6 +637,9 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 	gone, err := ws.callOp(ctx, path, args, &valueJSON, policy)
 	if err != nil {
 		return err
+	}
+	if ws.out != "" {
+		return ws.printAnswer()
 	}
 	if gone {
 		if path == desiredDepRemove {
@@ -531,6 +652,19 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 	}
 	if err := catalog.ValidateType(op.Returns, valueJSON); err != nil {
 		return HandleErrorRespectJSON("invalid %s result: %v", path, err)
+	}
+	if strings.HasPrefix(path, "issue/gate/") {
+		return printDesiredGates(ctx, path, valueJSON, ref, args)
+	}
+	if lifecycleOperation(path) {
+		return printLifecycle(path, valueJSON, ref, refs, args)
+	}
+	switch path {
+	case "issue/mol/burn", "issue/mol/squash", "issue/mol/distillGraph":
+		return printDesiredMolecule(path, ref.ID, args, valueJSON)
+	}
+	if desiredReadPaths[path] {
+		return printDesiredRead(path, valueJSON)
 	}
 	switch path {
 	case desiredHeartbeat:
@@ -622,7 +756,10 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			return HandleErrorRespectJSON("invalid comment result: %v", err)
 		}
 		comment := commentOf(resource)
-		if !resource.isType("stdlib/comment") || comment.ID == "" || comment.IssueID != ref.ID || comment.Author != caller || comment.Text != body || comment.CreatedAt.IsZero() {
+		if author == "" {
+			author = caller
+		}
+		if !resource.isType("stdlib/comment") || comment.ID == "" || comment.IssueID != ref.ID || comment.Author != author || comment.Text != body || comment.CreatedAt.IsZero() {
 			return HandleErrorRespectJSON("incomplete or mismatched comment for %s", ref.ID)
 		}
 		return printCatalogComment(ref.ID, comment)
@@ -657,10 +794,39 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			return HandleErrorRespectJSON("invalid %s result: missing body", path)
 		}
 		return printRecallResult(ref.ID, *view.Body, true)
-	case desiredLabels:
+	case desiredStatuses:
+		var custom []types.CustomStatus
+		if err := json.Unmarshal(valueJSON, &custom); err != nil {
+			return err
+		}
+		return renderStatuses(custom)
+	case desiredRemember:
+		var result struct {
+			Key, Value string
+			Replaced   bool
+		}
+		if err := json.Unmarshal(valueJSON, &result); err != nil {
+			return err
+		}
+		verb := "Remembered"
+		if result.Replaced {
+			verb = "Updated"
+		}
+		commandDidWrite.Store(true)
+		return printRememberResult(verb, result.Key, result.Value, nil)
+	case desiredMemories:
+		values, err := decodeDesiredMemories(valueJSON)
+		if err != nil {
+			return err
+		}
+		return printMemoriesResult(values, strings.ToLower(setting))
+	case desiredStateList, desiredLabels:
 		var labels []string
 		if err := json.Unmarshal(valueJSON, &labels); err != nil {
 			return HandleErrorRespectJSON("%s: %v", path, err)
+		}
+		if path == desiredStateList {
+			return printStateList(ref.ID, labels)
 		}
 		return printLabelList(ref.ID, labels)
 	}
@@ -686,18 +852,26 @@ func printAsdesiredConfig(path, key string, raw json.RawMessage) error {
 		}
 		return printConfigSetting(row.Key, row.Value)
 	}
-	var rows []entry
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return HandleErrorRespectJSON("%v", err)
+	stored, err := decodeDesiredSettings(raw)
+	if err != nil {
+		return err
 	}
-	stored := make(map[string]string, len(rows))
+	return printStoredConfig(stored)
+}
+
+func decodeDesiredSettings(raw json.RawMessage) (desiredSettings, error) {
+	var rows []struct{ Key, Value, Source string }
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, HandleErrorRespectJSON("%v", err)
+	}
+	stored := make(desiredSettings, len(rows))
 	for _, row := range rows {
 		if _, duplicate := stored[row.Key]; duplicate || row.Source == "client" || config.IsSecretKey(row.Key) {
-			return HandleErrorRespectJSON("invalid workspace configuration list")
+			return nil, HandleErrorRespectJSON("invalid workspace configuration list")
 		}
 		stored[row.Key] = row.Value
 	}
-	return printStoredConfig(stored)
+	return stored, nil
 }
 
 func printAsdesiredProgress(id string, raw json.RawMessage) error {
@@ -716,4 +890,221 @@ func printAsdesiredProgress(id string, raw json.RawMessage) error {
 		InProgress: view.InProgress, CurrentStepID: view.Current.ID,
 		FirstClosed: view.FirstClosedAt, LastClosed: view.LastClosedAt,
 	})
+}
+
+func decodeDesiredMemories(raw json.RawMessage) (map[string]string, error) {
+	var rows []struct{ Key, Value string }
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	values := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if _, ok := values[row.Key]; ok {
+			return nil, fmt.Errorf("duplicate memory key")
+		}
+		values[row.Key] = row.Value
+	}
+	return values, nil
+}
+
+// The demo exposes gate reads separately from operations that can change a gate.
+// Discovery and checks refuse workloads that would require unsupported effects.
+func runDesiredGate(cmd *cobra.Command, args []string, path string, arity int) (bool, error) {
+	t, ok := asdesiredTarget()
+	if !ok {
+		return false, nil
+	}
+	if len(args) != arity || !jsonOutput {
+		return true, HandleErrorRespectJSON("experimental gate requires --json and %d arguments", arity)
+	}
+	var call []wire.CallArgument
+	if arity > 0 {
+		ref, err := wire.ParseRef(args[0])
+		if err != nil {
+			return true, HandleErrorRespectJSON("%v", err)
+		}
+		call = append(call, arg("ref", ref))
+	}
+	if arity == 2 {
+		call = append(call, arg("waiter", args[1]))
+	}
+	if path == "issue/gate/open" {
+		all, _ := cmd.Flags().GetBool("all")
+		limit, _ := cmd.Flags().GetInt("limit")
+		call = append(call, arg("all", all), arg("limit", limit))
+	}
+	if path == "issue/gate/resolve" && cmd.Flags().Changed("reason") {
+		reason, _ := cmd.Flags().GetString("reason")
+		call = append(call, arg("reason", reason))
+	}
+	return true, runAsdesired(rootCtx, t, path, call, false)
+}
+
+func printDesiredGates(ctx context.Context, path string, raw json.RawMessage, ref wire.Ref, args []wire.CallArgument) error {
+	switch path {
+	case "issue/gate/show", "issue/gate/createHuman":
+		var gate types.Issue
+		if err := json.Unmarshal(raw, &gate); err != nil {
+			return err
+		}
+		if gate.ID == "" || (path == "issue/gate/show" && gate.ID != ref.ID) || gate.IssueType != "gate" {
+			return HandleErrorRespectJSON("wrong gate identity")
+		}
+		if path == "issue/gate/createHuman" {
+			commandDidWrite.Store(true)
+		}
+		return outputJSON(&gate)
+	case "issue/gate/wait", "issue/gate/resolve":
+		var changed bool
+		if err := json.Unmarshal(raw, &changed); err != nil {
+			return err
+		}
+		if changed {
+			commandDidWrite.Store(true)
+		}
+		if path == "issue/gate/resolve" {
+			var reason string
+			for _, param := range args {
+				if param.Name == "reason" {
+					reason, _ = param.Value.(string)
+				}
+			}
+			renderGateResolved(ref.ID, reason)
+			return nil
+		}
+		if changed {
+			renderGateWaiterAdded(ref.ID, fmt.Sprint(args[1].Value))
+		} else {
+			renderGateWaiterAlready(ref.ID)
+		}
+		return nil
+	}
+	var gates []*types.Issue
+	if err := json.Unmarshal(raw, &gates); err != nil {
+		return err
+	}
+	switch path {
+	case "issue/gate/open":
+		return outputJSON(gates)
+	case "issue/gate/pending":
+		for _, g := range gates {
+			if !g.IsTemplate && needsDiscovery(g) {
+				return HandleErrorRespectJSON("gate discovery requires GitHub run matching")
+			}
+		}
+		fmt.Println("No pending gh:run gates found (all gates have numeric run IDs)")
+		return nil
+	case "issue/gate/inspect":
+		filtered := filterCheckableGates(gates, "")
+		if len(filtered) == 0 {
+			printNoOpenGates("")
+			return nil
+		}
+		for _, g := range filtered {
+			if strings.HasPrefix(g.AwaitType, "gh:") || g.AwaitType == "bead" || g.AwaitType == "timer" {
+				return HandleErrorRespectJSON("gate %s needs an external or timed check", g.ID)
+			}
+		}
+		results := evaluateGates(ctx, filtered, time.Now(), nil, nil, nil)
+		return printGateCheckSummary(len(results), 0, 0, 0, false)
+	}
+	return HandleErrorRespectJSON("unknown gate operation %s", path)
+}
+
+// Keep local templates, repository context, caps and hook formatting on the
+// client. Only the memory plane needs the connected project's authority.
+func desiredPrimeMemories(t httpclient.Target, compact bool) string {
+	timeout := primeStoreTimeout()
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	fail := func(err error) string {
+		if ctx.Err() == context.DeadlineExceeded {
+			return formatPrimeMemoryTimeout(compact, timeout)
+		}
+		return formatPrimeMemoryUnavailable(compact, err)
+	}
+	if t.ExpectProjectID == "" {
+		return fail(fmt.Errorf("missing project identity"))
+	}
+	conn, err := httpclient.Dial(t, httpclient.DialOptions{UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix})
+	if err != nil {
+		return fail(err)
+	}
+	if _, err = conn.Handshake(ctx); err != nil {
+		return fail(err)
+	}
+	ws := bdpWorkspace{command: desiredMemories, conn: conn, serverURL: t.String()}
+	var raw json.RawMessage
+	if _, err = ws.callOp(ctx, desiredMemories, nil, &raw, rejectMissing); err != nil {
+		return fail(err)
+	}
+	c, err := bdpcatalog.Reflected()
+	if err != nil {
+		return fail(err)
+	}
+	if err = c.ValidateType(c.Op(desiredMemories).Returns, raw); err != nil {
+		return fail(err)
+	}
+	values, err := decodeDesiredMemories(raw)
+	if err != nil {
+		return fail(err)
+	}
+	return renderPrimeMemoryPlane(values, compact)
+}
+
+func desiredCreateGate(cmd *cobra.Command, run asbuiltRunner) error {
+	in, err := gatherGateCreateInput(cmd)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	if in.blocksID == "" || in.gateType == "" {
+		return HandleErrorRespectJSON("gate create requires --blocks and a gate type")
+	}
+	target, err := wire.ParseRef(in.blocksID)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	gate := buildGateIssue(in, target.ID)
+	params := []wire.CallArgument{arg("ref", target), arg("title", gate.Title), arg("creator", gate.CreatedBy), arg("owner", gate.Owner)}
+	if in.reason != "" {
+		params = append(params, arg("reason", in.reason))
+	}
+	if in.awaitID != "" {
+		params = append(params, arg("awaitID", in.awaitID))
+	}
+	if in.timeout != 0 {
+		params = append(params, arg("timeout", int64(in.timeout)))
+	}
+	if in.gateType != "human" {
+		params = append(params, arg("gateType", in.gateType))
+	}
+	if in.repo != "" || isGitHubGateType(in.gateType) {
+		var blocked *types.Issue
+		if in.repo == "" {
+			t, ok := asdesiredTarget()
+			if !ok {
+				return HandleErrorRespectJSON("gate creation requires a connected BDP workspace")
+			}
+			blocked, err = desiredRestoreIssue(rootCtx, t, in.blocksID)
+			if err != nil {
+				return err
+			}
+		}
+		gate.Metadata, err = gateMetadataForCreate(in, blocked)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		repo, err := githubRepoFromIssue(gate)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		if repo != "" {
+			params = append(params, arg("repo", repo))
+		}
+	}
+	return run("issue/gate/createHuman", params)
 }

@@ -85,14 +85,14 @@ Examples:
 		}()
 
 		showSections, _ := cmd.Flags().GetBool("sections")
-		if t, ok := asdesiredTarget(); ok {
-			if showSections || len(args) != 0 {
-				return HandleErrorRespectJSON("stdlib/types does not support --sections or positional arguments")
-			}
-			return runAsdesired(rootCtx, t, desiredTypes, nil, false)
-		}
 		if showSections {
 			return printSections(jsonOutput)
+		}
+		if t, ok := asdesiredTarget(); ok {
+			if len(args) != 0 {
+				return HandleErrorRespectJSON("stdlib/types does not support positional arguments")
+			}
+			return runAsdesired(rootCtx, t, desiredTypes, nil, false)
 		}
 
 		if !usesProxiedServer() {

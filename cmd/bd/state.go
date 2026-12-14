@@ -314,6 +314,9 @@ Example:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredIssueRef(rootCtx, t, desiredStateList, args[0], false)
+		}
 		return runStateList(rootCtx, args[0])
 	},
 }
@@ -323,9 +326,10 @@ func runStateList(ctx context.Context, issueID string) error {
 	if err != nil {
 		return HandleErrorRespectJSON("resolving %s: %v", issueID, err)
 	}
-	fullID := details.ID
-
-	states := collectStateLabels(details.Labels)
+	return printStateList(details.ID, details.Labels)
+}
+func printStateList(fullID string, labels []string) error {
+	states := collectStateLabels(labels)
 
 	if jsonOutput {
 		return outputJSON(map[string]interface{}{

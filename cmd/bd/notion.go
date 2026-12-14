@@ -247,8 +247,19 @@ func runNotionStatus(cmd *cobra.Command, _ []string) error {
 		}
 	}()
 
-	cfg := getNotionConfig()
-	auth, err := resolveNotionAuth(cmd.Context())
+	settings, err := asdesiredSettings(cmd.Context())
+	if err != nil {
+		return err
+	}
+	var cfg notionConfig
+	var auth *notion.ResolvedAuth
+	if settings != nil {
+		cfg = getNotionConfigWithReader(cmd.Context(), settings)
+		auth, err = notion.ResolveAuth(cmd.Context(), settings)
+	} else {
+		cfg = getNotionConfig()
+		auth, err = resolveNotionAuth(cmd.Context())
+	}
 	if err != nil {
 		return HandleError("%v", err)
 	}

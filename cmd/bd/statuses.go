@@ -58,6 +58,9 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesired(rootCtx, t, desiredStatuses, nil, false)
+		}
 		if usesProxiedServer() {
 			return runStatusesProxiedServer(rootCtx)
 		}

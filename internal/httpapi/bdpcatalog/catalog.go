@@ -26,7 +26,7 @@ import (
 
 // experimentalFiles holds the vendored asdesired catalog.
 //
-//go:embed experimental/asdesired
+//go:embed experimental/asdesired experimental/demo
 var experimentalFiles embed.FS
 
 const experimentalDir = "experimental/asdesired"
@@ -130,12 +130,36 @@ var Asdesired = sync.OnceValues(func() (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Load(sub, "asdesired.callables.json")
+	demo, err := fs.Sub(experimentalFiles, "experimental/demo")
+	if err != nil {
+		return nil, err
+	}
+	return load(sub, "asdesired.callables.json", demo)
+})
+
+// Reflected is the demo pack. Preserve the source catalog identity and
+// immutable operation paths so installed clients keep using the same wire API.
+const ReflectedPack = "reflected"
+
+var Reflected = sync.OnceValues(func() (*Catalog, error) {
+	source, err := Asdesired()
+	if err != nil {
+		return nil, err
+	}
+	view := *source
+	view.Pack = ReflectedPack
+	return &view, nil
 })
 
 // Load reads the catalog file and every `*.schema.json` bundle in dir, and the
 // commit from dir's PIN when there is one.
 func Load(dir fs.FS, catalogFile string) (*Catalog, error) {
+	return load(dir, catalogFile, nil)
+}
+
+// load applies the optional local experiment without modifying the generated pin.
+// A replacement may refine a signature but cannot change a write into a read.
+func load(dir fs.FS, catalogFile string, demo fs.FS) (*Catalog, error) {
 	schemas := newSchemas()
 	entries, err := fs.ReadDir(dir, ".")
 	if err != nil {
@@ -157,7 +181,7 @@ func Load(dir fs.FS, catalogFile string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
+	type document struct {
 		Pack      string `json:"pack"`
 		Callables []struct {
 			Path     string `json:"path"`
@@ -178,8 +202,44 @@ func Load(dir fs.FS, catalogFile string) (*Catalog, error) {
 			} `json:"parameters"`
 		} `json:"callables"`
 	}
+	var doc document
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", catalogFile, err)
+	}
+	if demo != nil {
+		schema, err := fs.ReadFile(demo, "demo.schema.json")
+		if err != nil {
+			return nil, err
+		}
+		if err := schemas.addBundle("demo.schema.json", schema); err != nil {
+			return nil, err
+		}
+		data, err := fs.ReadFile(demo, "demo.callables.json")
+		if err != nil {
+			return nil, err
+		}
+		var extra document
+		if err := json.Unmarshal(data, &extra); err != nil {
+			return nil, err
+		}
+		if extra.Pack != doc.Pack {
+			return nil, fmt.Errorf("wrong demo pack %q", extra.Pack)
+		}
+		overrides := map[string]bool{}
+		for _, op := range extra.Callables {
+			overrides[op.Path] = op.Safe
+		}
+		base := doc.Callables[:0]
+		for _, op := range doc.Callables {
+			if safe, ok := overrides[op.Path]; ok {
+				if safe != op.Safe {
+					return nil, fmt.Errorf("%s: demo safety mismatch", op.Path)
+				}
+				continue
+			}
+			base = append(base, op)
+		}
+		doc.Callables = append(base, extra.Callables...)
 	}
 	c := &Catalog{Pack: doc.Pack, ops: map[string]*Operation{}, schemas: schemas}
 	for _, cl := range doc.Callables {

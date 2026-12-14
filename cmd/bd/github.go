@@ -172,14 +172,18 @@ func init() {
 
 // getGitHubConfig returns GitHub configuration from bd config or environment.
 func getGitHubConfig() GitHubConfig {
+	return readGitHubConfig(getGitHubConfigValue)
+}
+
+func readGitHubConfig(get func(context.Context, string) string) GitHubConfig {
 	ctx := context.Background()
 	config := GitHubConfig{}
 
-	config.Token = getGitHubConfigValue(ctx, "github.token")
-	config.Owner = getGitHubConfigValue(ctx, "github.owner")
-	config.Repo = getGitHubConfigValue(ctx, "github.repo")
-	config.Repository = getGitHubConfigValue(ctx, "github.repository")
-	config.URL = getGitHubConfigValue(ctx, "github.url")
+	config.Token = get(ctx, "github.token")
+	config.Owner = get(ctx, "github.owner")
+	config.Repo = get(ctx, "github.repo")
+	config.Repository = get(ctx, "github.repository")
+	config.URL = get(ctx, "github.url")
 
 	// Parse combined owner/repo format if individual fields are empty
 	if (config.Owner == "" || config.Repo == "") && config.Repository != "" {
@@ -312,7 +316,12 @@ func runGitHubStatus(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	config := getGitHubConfig()
+	settings, err := asdesiredSettings(cmd.Context())
+	if err != nil {
+		return err
+	}
+	get := settings.lookup(getGitHubConfigValue, githubConfigToEnvVar, true)
+	config := readGitHubConfig(get)
 
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintln(out, "GitHub Configuration")

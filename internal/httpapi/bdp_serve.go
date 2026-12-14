@@ -12,10 +12,8 @@ import (
 // docs/plans/2026-12-07-bd-serve-bdp-call.md).
 //
 // With Config.Protocol set to ServeProtocolBDP or ServeProtocolBoth, bd serve
-// answers BDP 0.2.3 Core (third_party/bdp/spec/specs/src/core/core.lumen) under
-// BDPMountPath, beside /v0. A bd serve process is one BDP Scope whose base URL
-// is http://HOST:PORT/v-bdp, so BDP's own reserved first segments (`bdp`, `sys`)
-// sit under it: /v-bdp/sys/capabilities. It answers the floor Core requires
+// answers BDP 0.2.3 Core (third_party/bdp/spec/specs/src/core/core.lumen) at the
+// service root beside /v0. The original /v-bdp prefix remains an alias. It answers the floor Core requires
 // of every scope (the discovery document, `GET /`, and a readable
 // /sys/capabilities) and `call`, on which every v0 operation is callable as
 // `sys/packages/asbuilt/<operationId>` (bdp_call.go).
@@ -199,9 +197,31 @@ func (s *Server) bdpRoute(op string, h http.HandlerFunc) http.Handler {
 	})
 }
 
+// Keep one route table for both URL spellings. The public request and
+// request log retain the caller's URL. Only the internal mux sees the prefix.
+type rootScopeKey struct{}
+
+func bdpRootRequest(r *http.Request) *http.Request {
+	path := r.URL.Path
+	if path == "/healthz" || path == "/v0" || strings.HasPrefix(path, "/v0/") || path == BDPMountPath || strings.HasPrefix(path, BDPMountPath+"/") {
+		return r
+	}
+	inner := r.WithContext(context.WithValue(r.Context(), rootScopeKey{}, true))
+	u := *r.URL
+	u.Path = BDPMountPath + path
+	if u.RawPath != "" {
+		u.RawPath = BDPMountPath + u.RawPath
+	}
+	inner.URL = &u
+	return inner
+}
+
 // bdpBase is the scope's absolute base URL as this request reached it. The
 // Host has already passed checkHost.
 func bdpBase(r *http.Request) string {
+	if root, _ := r.Context().Value(rootScopeKey{}).(bool); root {
+		return "http://" + r.Host
+	}
 	return "http://" + r.Host + BDPMountPath
 }
 

@@ -3,12 +3,14 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/issueops"
@@ -47,7 +49,32 @@ Examples:
 
 		if t, ok := asdesiredTarget(); ok {
 			if len(bdpChangedFlags(cmd, "include-ephemeral")) != 0 {
-				return HandleErrorRespectJSON("experimental count supports only --include-ephemeral")
+				req, by, err := parseCountRequest(cmd)
+				if err != nil {
+					return err
+				}
+				args := []wire.CallArgument{arg("filter", req)}
+				if by != "" {
+					args = append(args, arg("bucket", string(by)))
+				}
+				raw, err := desiredViewRead(rootCtx, t, "issue/countFiltered", args)
+				if err != nil {
+					return err
+				}
+				if cmd.Flags().Changed("output-mode") {
+					return desiredModeOutput(cmd, raw)
+				}
+				var response struct {
+					Total  *int64
+					Groups map[string]int
+				}
+				if json.Unmarshal(raw, &response) != nil || response.Total == nil || *response.Total < 0 || (by != "" && response.Groups == nil) {
+					return HandleErrorRespectJSON("invalid filtered count")
+				}
+				if by == "" {
+					return printCountTotal(*response.Total)
+				}
+				return renderGroupedCount(issueops.CountByGroupResult{Groups: response.Groups, Total: *response.Total})
 			}
 			include, _ := cmd.Flags().GetBool("include-ephemeral")
 			return runAsdesired(rootCtx, t, desiredCount, asdesiredCountArgs(include), false)
@@ -233,6 +260,9 @@ func executeCount(ctx context.Context, counter issueops.Counter, request issueop
 		return HandleErrorRespectJSON("%v", err)
 	}
 
+	return renderGroupedCount(result)
+}
+func renderGroupedCount(result issueops.CountByGroupResult) error {
 	type GroupCount struct {
 		Group string `json:"group"`
 		Count int    `json:"count"`

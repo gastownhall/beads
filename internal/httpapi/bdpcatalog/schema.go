@@ -571,3 +571,51 @@ func compactJSON(v any) string {
 	}
 	return string(b)
 }
+
+// ParameterSchema returns a standalone schema for a bound argument. Collect
+// just the reachable definitions, qualifying local references by bundle.
+func (o *Operation) ParameterSchema(p *Parameter) string {
+	defs := map[string]any{}
+	var copySchema func(string, any) any
+	copySchema = func(bundle string, v any) any {
+		switch x := v.(type) {
+		case []any:
+			out := make([]any, len(x))
+			for i, a := range x {
+				out[i] = copySchema(bundle, a)
+			}
+			return out
+		case map[string]any:
+			out := map[string]any{}
+			for k, a := range x {
+				if ref, ok := a.(string); k == "$ref" && ok {
+					target, err := o.schemas.resolve(bundle, ref)
+					if err != nil {
+						panic(err)
+					}
+					_, name, _ := strings.Cut(ref, "#/$defs/")
+					key := target.bundle + "." + name
+					if _, ok := defs[key]; !ok {
+						defs[key] = nil
+						defs[key] = copySchema(target.bundle, target.schema)
+					}
+					out[k] = "#/$defs/" + key
+				} else {
+					out[k] = copySchema(bundle, a)
+				}
+			}
+			return out
+		default:
+			return v
+		}
+	}
+	schema := copySchema(p.schema.bundle, p.schema.schema)
+	if len(defs) > 0 {
+		schema.(map[string]any)["$defs"] = defs
+	}
+	b, err := json.Marshal(schema)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}

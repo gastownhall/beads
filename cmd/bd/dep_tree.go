@@ -147,13 +147,15 @@ func runDepTree(cmd *cobra.Command, ctx context.Context, args []string) error {
 		}
 		return HandleErrorRespectJSON("%v", err)
 	}
-	tree := result.Nodes
+	return renderDesiredTree(result.Nodes, args[0], target.rootID, formatStr, direction, maxDepth)
+}
+func renderDesiredTree(tree []*types.TreeNode, raw, rootID, formatStr string, direction issueops.TreeDirection, maxDepth int) error {
 
 	// Handle format presets (json handled earlier, near the flag read).
 	if isMermaidTreeFormat(formatStr) {
 		// The raw argument, not the resolved id: this is only read when the tree
 		// is empty.
-		outputMermaidTree(tree, args[0])
+		outputMermaidTree(tree, raw)
 		return nil
 	}
 
@@ -166,22 +168,22 @@ func runDepTree(cmd *cobra.Command, ctx context.Context, args []string) error {
 	if len(tree) == 0 {
 		switch direction {
 		case issueops.TreeUp:
-			fmt.Printf("\n%s has no dependents\n", target.rootID)
+			fmt.Printf("\n%s has no dependents\n", rootID)
 		case issueops.TreeBoth:
-			fmt.Printf("\n%s has no dependencies or dependents\n", target.rootID)
+			fmt.Printf("\n%s has no dependencies or dependents\n", rootID)
 		default:
-			fmt.Printf("\n%s has no dependencies\n", target.rootID)
+			fmt.Printf("\n%s has no dependencies\n", rootID)
 		}
 		return nil
 	}
 
 	switch direction {
 	case issueops.TreeUp:
-		fmt.Printf("\n%s Dependent tree for %s:\n\n", ui.RenderAccent("🌲"), target.rootID)
+		fmt.Printf("\n%s Dependent tree for %s:\n\n", ui.RenderAccent("🌲"), rootID)
 	case issueops.TreeBoth:
-		fmt.Printf("\n%s Full dependency graph for %s:\n\n", ui.RenderAccent("🌲"), target.rootID)
+		fmt.Printf("\n%s Full dependency graph for %s:\n\n", ui.RenderAccent("🌲"), rootID)
 	default:
-		fmt.Printf("\n%s Dependency tree for %s:\n\n", ui.RenderAccent("🌲"), target.rootID)
+		fmt.Printf("\n%s Dependency tree for %s:\n\n", ui.RenderAccent("🌲"), rootID)
 	}
 
 	renderTree(tree, maxDepth, string(direction))

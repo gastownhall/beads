@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -294,6 +296,9 @@ Examples:
 			blockerID := args[0]
 
 			CheckReadonly("dep --blocks")
+			if t, ok := asdesiredTarget(); ok {
+				return desiredDependencyFlags(rootCtx, t, cmd, []string{blocksID, blockerID}, "blocks")
+			}
 
 			ctx := rootCtx
 			if usesProxiedServer() {
@@ -440,6 +445,11 @@ Examples:
 		}()
 
 		if t, ok := asdesiredTarget(); ok {
+			for _, flag := range []string{"type", "file", "no-cycle-check", "blocked-by", "depends-on"} {
+				if cmd.Flags().Changed(flag) {
+					return desiredDependencyFlags(rootCtx, t, cmd, args, "add")
+				}
+			}
 			return runAsdesiredDependency(rootCtx, t, desiredDepAdd, cmd, args)
 		}
 		if usesProxiedServer() {
@@ -1213,6 +1223,9 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/dep/list", args)
+		}
 		evt := metrics.NewCommandEvent("dep-list")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -1325,45 +1338,12 @@ Examples:
 			}
 		}
 
-		if jsonOutput {
-			if allIssues == nil {
-				allIssues = []*issueops.RelatedIssue{}
-			}
-			return outputJSON(allIssues)
+		ids := make([]string, len(resolved))
+		for i, r := range resolved {
+			ids[i] = r.fullID
 		}
+		return renderDesiredDepRows(allIssues, ids, direction)
 
-		if len(allIssues) == 0 {
-			if len(resolved) == 1 {
-				if direction == "up" {
-					fmt.Printf("\nNo issues depend on %s\n", resolved[0].fullID)
-				} else {
-					fmt.Printf("\n%s has no dependencies\n", resolved[0].fullID)
-				}
-			} else {
-				fmt.Println("\nNo dependencies found")
-			}
-			return nil
-		}
-
-		for _, iss := range allIssues {
-			var idStr string
-			switch iss.Status {
-			case types.StatusOpen:
-				idStr = ui.StatusOpenStyle.Render(iss.ID)
-			case types.StatusInProgress:
-				idStr = ui.StatusInProgressStyle.Render(iss.ID)
-			case types.StatusBlocked:
-				idStr = ui.StatusBlockedStyle.Render(iss.ID)
-			case types.StatusClosed:
-				idStr = ui.StatusClosedStyle.Render(iss.ID)
-			default:
-				idStr = iss.ID
-			}
-			fmt.Printf("  %s: %s [P%d] (%s) via %s\n",
-				idStr, iss.Title, iss.Priority, iss.Status, iss.DependencyType)
-		}
-		fmt.Println()
-		return nil
 	},
 }
 
@@ -1517,6 +1497,9 @@ honored on the --proxied-server route too, which it was not before.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/dep/tree", args)
+		}
 		evt := metrics.NewCommandEvent("dep-tree")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -1536,6 +1519,9 @@ var depCyclesCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/dep/cycles", args)
+		}
 		evt := metrics.NewCommandEvent("dep-cycles")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -1886,4 +1872,193 @@ func init() {
 	depCmd.AddCommand(depTreeCmd)
 	depCmd.AddCommand(depCyclesCmd)
 	rootCmd.AddCommand(depCmd)
+}
+
+// desiredDependencyFlags consumes local flags before calling the typed editor.
+// Only edge values cross the wire, never a filename or a command line.
+func desiredDependencyFlags(ctx context.Context, t httpclient.Target, cmd *cobra.Command, args []string, mode string) error {
+	actor := currentActor()
+	if actor == "" || t.ExpectProjectID == "" {
+		return HandleErrorRespectJSON("dependency writes require an actor and verified project")
+	}
+	kind, _ := cmd.Flags().GetString("type")
+	file, _ := cmd.Flags().GetString("file")
+	noCycle, _ := cmd.Flags().GetBool("no-cycle-check")
+	var edges []bulkDepEdge
+	if file != "" {
+		var err error
+		edges, err = readBulkDepEdges(file, kind)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		if len(edges) == 0 {
+			return HandleErrorRespectJSON("no dependency edges found")
+		}
+	} else {
+		if len(args) == 0 {
+			return HandleErrorRespectJSON("expected a dependency source")
+		}
+		to, _ := cmd.Flags().GetString("blocked-by")
+		if to == "" {
+			to, _ = cmd.Flags().GetString("depends-on")
+		}
+		if to == "" && len(args) == 2 {
+			to = args[1]
+		}
+		if to == "" {
+			return HandleErrorRespectJSON("expected a dependency target")
+		}
+		dt := types.DependencyType(kind)
+		switch mode {
+		case "blocks":
+			dt = types.DepBlocks
+		case "add":
+			dt = canonicalDependencyType(dt)
+			if err := validateDependencyType(dt); err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
+		case "link":
+			if !dt.IsValid() {
+				return HandleErrorRespectJSON("invalid dependency type %q", kind)
+			}
+		}
+		edges = []bulkDepEdge{{IssueID: args[0], DependsOnID: to, Type: dt}}
+	}
+	type assertion struct {
+		Source wire.Ref `json:"source"`
+		Target wire.Ref `json:"target"`
+		Type   string   `json:"type"`
+	}
+	request := make([]assertion, len(edges))
+	for i, edge := range edges {
+		source, err := wire.ParseRef(edge.IssueID)
+		if err != nil || source.Pinned() || source.ID == "" || strings.Contains(source.ID, ":") {
+			return HandleErrorRespectJSON("expected an unversioned local source %q", edge.IssueID)
+		}
+		target, err := wire.ParseRef(edge.DependsOnID)
+		if err != nil || target.Pinned() || target.ID == "" || strings.Contains(target.ID, ":") {
+			return HandleErrorRespectJSON("expected an unversioned local target %q", edge.DependsOnID)
+		}
+		if err := issueops.CheckDottedChildDependency(source.ID, target.ID, edge.Type); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		request[i] = assertion{source, target, string(edge.Type)}
+	}
+	var fromTitle, toTitle string
+	if !jsonOutput && file == "" {
+		from, err := desiredRestoreIssue(ctx, t, edges[0].IssueID)
+		if err != nil {
+			return err
+		}
+		to, err := desiredRestoreIssue(ctx, t, edges[0].DependsOnID)
+		if err != nil {
+			return err
+		}
+		fromTitle, toTitle = from.Title, to.Title
+	}
+	raw, err := desiredViewCall(ctx, t, "issue/dep/assertEdges", []wire.CallArgument{arg("edges", request), arg("skipPerEdgeCheck", file != "" && noCycle), arg("reportCycles", !noCycle)}, actor)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Added   []json.RawMessage
+		Cycles  []issueops.Cycle
+		Warning string
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || len(result.Added) != len(request) {
+		return HandleErrorRespectJSON("invalid dependency result count")
+	}
+	for i, edge := range request {
+		if err := validateDesiredEdgeKind(desiredLink, result.Added[i], edge.Source, edge.Target, edge.Type); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+	}
+	commandDidWrite.Store(true)
+	if !noCycle {
+		if result.Warning != "" {
+			printCycleDetectionError(errors.New(result.Warning))
+		}
+		printCycleWarnings(result.Cycles)
+	}
+	if file != "" {
+		rows := make([]map[string]any, 0, len(edges))
+		warn := false
+		for _, e := range edges {
+			rows = append(rows, map[string]any{"issue_id": e.IssueID, "depends_on_id": e.DependsOnID, "type": e.Type})
+			warn = warn || (e.Defaulted && e.Type == types.DepBlocks)
+		}
+		if warn {
+			warnImplicitBlocksDefault(types.DepBlocks, cmd.Flags().Changed("type"))
+		}
+		if jsonOutput {
+			return outputJSON(map[string]any{"status": "added", "count": len(edges), "dependencies": rows})
+		}
+		fmt.Printf("%s Added %d dependencies\n", ui.RenderPass("✓"), len(edges))
+		return nil
+	}
+	e := edges[0]
+	from, to := e.IssueID, e.DependsOnID
+	if mode == "blocks" {
+		if jsonOutput {
+			return outputJSON(map[string]any{"status": "added", "blocker_id": to, "blocked_id": from, "type": e.Type})
+		}
+		fmt.Printf("%s Added dependency: %s blocks %s\n", ui.RenderPass("✓"), formatFeedbackIDParen(to, toTitle), formatFeedbackIDParen(from, fromTitle))
+		return nil
+	}
+	if mode == "link" {
+		SetLastTouchedID(from)
+	} else {
+		warnImplicitBlocksDefault(e.Type, cmd.Flags().Changed("type") || cmd.Flags().Changed("blocked-by") || cmd.Flags().Changed("depends-on"))
+	}
+	if jsonOutput {
+		return outputJSON(map[string]any{"status": "added", "issue_id": from, "depends_on_id": to, "type": e.Type})
+	}
+	if mode == "link" {
+		fmt.Printf("%s Linked: %s depends on %s (%s)\n", ui.RenderPass("✓"), formatFeedbackIDParen(from, fromTitle), formatFeedbackIDParen(to, toTitle), e.Type)
+	} else {
+		fmt.Printf("%s Added dependency: %s %s %s (%s)\n", ui.RenderPass("✓"), formatFeedbackIDParen(from, fromTitle), depRelationFor(e.Type).phrase, formatFeedbackIDParen(to, toTitle), e.Type)
+	}
+	return nil
+}
+
+func renderDesiredDepRows(allIssues []*issueops.RelatedIssue, ids []string, direction string) error {
+	if jsonOutput {
+		if allIssues == nil {
+			allIssues = []*issueops.RelatedIssue{}
+		}
+		return outputJSON(allIssues)
+	}
+
+	if len(allIssues) == 0 {
+		if len(ids) == 1 {
+			if direction == "up" {
+				fmt.Printf("\nNo issues depend on %s\n", ids[0])
+			} else {
+				fmt.Printf("\n%s has no dependencies\n", ids[0])
+			}
+		} else {
+			fmt.Println("\nNo dependencies found")
+		}
+		return nil
+	}
+
+	for _, iss := range allIssues {
+		var idStr string
+		switch iss.Status {
+		case types.StatusOpen:
+			idStr = ui.StatusOpenStyle.Render(iss.ID)
+		case types.StatusInProgress:
+			idStr = ui.StatusInProgressStyle.Render(iss.ID)
+		case types.StatusBlocked:
+			idStr = ui.StatusBlockedStyle.Render(iss.ID)
+		case types.StatusClosed:
+			idStr = ui.StatusClosedStyle.Render(iss.ID)
+		default:
+			idStr = iss.ID
+		}
+		fmt.Printf("  %s: %s [P%d] (%s) via %s\n",
+			idStr, iss.Title, iss.Priority, iss.Status, iss.DependencyType)
+	}
+	fmt.Println()
+	return nil
 }

@@ -362,7 +362,12 @@ Examples:
 					return err
 				}
 			} else if err != nil {
-				return HandleError("connecting to %s: %v%s", redactedURL, err, bdpServiceHint(ctx, target, dialOpts, err))
+				hint := ""
+				var problem *wire.ProblemError
+				if protocolGiven && errors.As(err, &problem) && problem.Status == http.StatusNotFound {
+					hint = "\nIf this is a BDP service, connect with --protocol bdp"
+				}
+				return HandleError("connecting to %s: %v%s", redactedURL, err, hint)
 			}
 		}
 		snapshot := hs.Context
@@ -614,21 +619,6 @@ func connectAnswersBDP(ctx context.Context, target httpclient.Target, opts httpc
 	}
 	_, discErr := httpclient.DiscoverBDP(ctx, target, opts)
 	return discErr == nil
-}
-
-// bdpServiceHint is what a failed v0 handshake adds when the url answers as
-// a BDP service: the getContext route was not found, and discovery (GET /)
-// returns a BDP ServiceDescriptor, so the user wants --protocol bdp.
-func bdpServiceHint(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions, err error) string {
-	var prob *wire.ProblemError
-	if !errors.As(err, &prob) || prob.Status != http.StatusNotFound {
-		return ""
-	}
-	sd, discErr := httpclient.DiscoverBDP(ctx, target, opts)
-	if discErr != nil {
-		return ""
-	}
-	return fmt.Sprintf("\n%s answers as a BDP %s service, not a bd serve; connect with --protocol bdp", target.String(), sd.Version)
 }
 
 // reportConnectTarget is `bd connect` with no url: say what this workspace is

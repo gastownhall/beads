@@ -28,6 +28,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 	"github.com/steveyegge/beads/memoryops"
 )
@@ -204,6 +205,10 @@ type Config struct {
 	// --protocol). The zero value serves /v0 alone, exactly what it served
 	// before this field existed; BDP is opt-in (bdp_serve.go).
 	Protocol ServeProtocol
+
+	// ReflectedCommands is an optional, immutable snapshot of the serving
+	// binary's CLI. It grants no permission to invoke the listed commands.
+	ReflectedCommands []ReflectedCommand
 	// Provider is where every database-touching handler opens its one unit of
 	// work per request.
 	Provider uow.UnitOfWorkProvider
@@ -432,7 +437,8 @@ type Config struct {
 	// CustomTypes resolves the registered type names for stdlib/types on
 	// roles-backed servers. Settings alone omits normalized and YAML types.
 	// A provider supplies this read through its own unit of work.
-	CustomTypes func(context.Context) ([]string, error)
+	CustomTypes    func(context.Context) ([]string, error)
+	CustomStatuses func(context.Context) ([]types.CustomStatus, error)
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's
@@ -1967,6 +1973,10 @@ func (s *Server) withRequestContext(next http.Handler) http.Handler {
 			}
 		}()
 
+		if s.cfg.Protocol.servesBDP() {
+			next.ServeHTTP(sw, bdpRootRequest(r))
+			return
+		}
 		next.ServeHTTP(sw, r)
 	})
 }

@@ -79,6 +79,9 @@ func showMessageThread(ctx context.Context, messageID string, jsonOutput bool) e
 		}
 	}
 
+	return renderDesiredThread(rootMsg, threadMessages, repliesTo, jsonOutput)
+}
+func renderDesiredThread(rootMsg *types.Issue, threadMessages []*types.Issue, repliesTo map[string]string, jsonOutput bool) error {
 	// Sort by creation time
 	slices.SortFunc(threadMessages, func(a, b *types.Issue) int {
 		return a.CreatedAt.Compare(b.CreatedAt)

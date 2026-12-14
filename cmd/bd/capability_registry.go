@@ -605,7 +605,7 @@ var proxyPermittedPaths = []string{
 
 func init() {
 	if asdesiredEnabled() {
-		proxyPermittedPaths = append(proxyPermittedPaths, "asdesired")
+		proxyPermittedPaths = append(proxyPermittedPaths, "reflected")
 	}
 	for _, path := range proxyPermittedPaths {
 		proxyCapabilityRegistry = append(proxyCapabilityRegistry, permitted(path))

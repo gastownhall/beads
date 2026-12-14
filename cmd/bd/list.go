@@ -168,6 +168,9 @@ var listCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok && !t.V0NotOffered {
+			return nativeDesiredRead(t, cmd, "stdlib/list", args)
+		}
 		evt := metrics.NewCommandEvent("list")
 		defer func() {
 			if c := metrics.Global(); c != nil {

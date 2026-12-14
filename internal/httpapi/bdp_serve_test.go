@@ -290,3 +290,25 @@ func TestServeProtocolChoosesTheSurfaces(t *testing.T) {
 		}
 	}
 }
+
+func TestBDPRootDiscovery(t *testing.T) {
+	for _, protocol := range []ServeProtocol{ServeProtocolBDP, ServeProtocolBoth} {
+		ts := newTestServer(t, Config{Protocol: protocol})
+		for _, prefix := range []string{"", BDPMountPath} {
+			status, _, doc := ts.bdpDo(t, http.MethodGet, prefix+"/", "")
+			if status != 200 || doc["base"] != ts.base+prefix {
+				t.Fatalf("discovery %s %s: %d %v", protocol, prefix, status, doc)
+			}
+			links := doc["links"].(map[string]any)
+			if links["serviceMeta"] != ts.base+prefix+"/sys/capabilities" {
+				t.Fatalf("links: %v", links)
+			}
+			if code, _, _ := ts.bdpDo(t, http.MethodGet, prefix+"/sys/capabilities", ""); code != 200 {
+				t.Fatalf("capabilities %d", code)
+			}
+			if code, _ := ts.send(t, http.MethodPost, prefix+"/sys/packages/stdlib/reflect/-/call", bdpCallBody(t, nil), nil); code != 200 {
+				t.Fatalf("reflect %d", code)
+			}
+		}
+	}
+}
