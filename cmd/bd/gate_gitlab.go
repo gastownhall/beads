@@ -92,7 +92,7 @@ func splitGitLabRepo(repo string) (path, host string, err error) {
 	if strings.Contains(repo, "://") {
 		u, parseErr := url.Parse(repo)
 		if parseErr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return "", "", fmt.Errorf("invalid GitLab project URL %q", repo)
+			return "", "", fmt.Errorf("invalid GitLab project URL %q: use https://HOST/NAMESPACE/PROJECT or NAMESPACE/PROJECT", repo)
 		}
 		host, repo = u.Host, strings.Trim(u.Path, "/")
 		if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
@@ -144,16 +144,19 @@ func resolveGitLabProject(repo string) (project, host, hint string, err error) {
 		return "", "", "", err
 	}
 	if !matched {
-		if err := validateGitLabProjectPath(path); err != nil {
-			return "", "", "", err
+		key, stripped = strings.ToLower(host), path
+	}
+	if err := validateGitLabProjectPath(stripped); err != nil {
+		if matched {
+			return "", "", "", fmt.Errorf("GitLab URL %q under glab host %q: %w", repo, key, err)
 		}
-		hint = fmt.Sprintf("no glab host configuration matches %q; if GitLab is served under a subfolder, set it with `glab config set subfolder <path> --host <host>`, and `ssh_host` too if git uses another host", host)
+		return "", "", "", err
+	}
+	if !hosts[key].InFile && !strings.EqualFold(key, glabDefaultHost) {
+		hint = fmt.Sprintf("no glab config file entry for host %q; if GitLab is served under a subfolder, run `glab config set subfolder <path> --host %s`, and set `ssh_host` too if git uses another host", key, key)
 		if loadErr != nil {
 			hint = fmt.Sprintf("%s (%v)", hint, loadErr)
 		}
-		key, stripped = host, path
-	} else if err := validateGitLabProjectPath(stripped); err != nil {
-		return "", "", "", fmt.Errorf("GitLab URL %q under glab host %q: %w", repo, key, err)
 	}
 	if strings.Contains(key, ":") {
 		return "", "", "", fmt.Errorf("GitLab URL %q needs glab host %q, but glab api --hostname does not accept a port; use NAMESPACE/PROJECT from a checkout whose git remote is on that host", repo, key)

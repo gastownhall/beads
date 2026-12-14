@@ -24,6 +24,8 @@ type glabHost struct {
 	Own bool
 	// Default marks glab's default host, which inherited settings target.
 	Default bool
+	// InFile is set for hosts that have an entry in the config file.
+	InFile bool
 }
 
 // glabHostsFunc is replaced in tests so that resolution never reads the
@@ -116,6 +118,7 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 			}
 			host := defaults
 			host.Own = readGLabHostSettings(resolveYAMLAlias(entries.Content[i+1]), &host)
+			host.InFile = true
 			hosts[key] = host
 		}
 	}
@@ -123,16 +126,14 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 	if _, rest, ok := strings.Cut(defaultHost, "://"); ok {
 		defaultHost = strings.ToLower(rest)
 	}
-	defaultHost, defaultPath, _ := strings.Cut(defaultHost, "/")
+	// glab api --hostname never applies a path in GITLAB_HOST, so drop it.
+	defaultHost, _, _ = strings.Cut(defaultHost, "/")
 	if defaultHost != "" {
 		host, ok := hosts[defaultHost]
 		if !ok {
 			host = defaults
 		}
 		host.Default = true
-		if host.Subfolder == "" {
-			host.Subfolder = strings.Trim(defaultPath, "/")
-		}
 		hosts[defaultHost] = host
 	}
 	for key, host := range hosts {

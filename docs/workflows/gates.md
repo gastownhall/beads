@@ -1,6 +1,6 @@
 ---
 title: Gates
-description: Async wait conditions that park a workflow step until the world catches up — a human decision, a timer, or a GitHub run or PR, or a GitLab pipeline or merge request.
+description: Async wait conditions that park a workflow step until the world catches up — a human decision, a timer, a GitHub run or PR, or a GitLab pipeline or merge request.
 ---
 
 Some workflow steps can't proceed on code alone: a release needs CI to go
