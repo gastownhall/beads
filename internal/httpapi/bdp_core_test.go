@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -79,7 +80,11 @@ func (m *bdpMemStore) Get(_ context.Context, req issueops.GetRequest) (*issueops
 	if is == nil {
 		return nil, issueops.ErrNotFound
 	}
-	return &issueops.IssueDetails{Issue: *is, Labels: is.Labels}, nil
+	details := &issueops.IssueDetails{Issue: *is, Labels: is.Labels}
+	if req.IncludeComments {
+		details.Comments = is.Comments
+	}
+	return details, nil
 }
 
 func (m *bdpMemStore) List(_ context.Context, req issueops.ListRequest) (issueops.IssuePage, error) {
@@ -882,6 +887,42 @@ func TestBDPLabelListAll(t *testing.T) {
 	want := fmt.Sprintf(`[{"count":1,"label":"first"},{"count":%d,"label":"urgent"}]`, len(issues))
 	if err != nil || string(result) != want || len(m.lists) != 2 {
 		t.Fatalf("counts = %s, pages = %d, err = %v", result, len(m.lists), err)
+	}
+}
+
+func TestBDPComments(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 123000000, time.UTC)
+	m.issues["bd-1"].Comments = []*types.Comment{
+		{ID: "c2", IssueID: "bd-1", Author: "alice", Text: "first", CreatedAt: at},
+		{ID: "c1", IssueID: "bd-1", Author: "bob", Text: "second", CreatedAt: at.Add(time.Hour)},
+	}
+	ts := bdpCoreServer(t, m)
+	status, body := ts.bdpPkgCall(t, "stdlib/comments", "ref", `{"id":"bd-1"}`)
+	got := bdpSuccessValue(t, status, body)
+	var want []any
+	if err := json.Unmarshal([]byte(`[
+		{"id":{"id":"c2"},"type":"stdlib/comment","createdAt":"2026-01-02T03:04:05.123Z","body":{"target":{"id":"bd-1"},"author":"alice","body":"first"}},
+		{"id":{"id":"c1"},"type":"stdlib/comment","createdAt":"2026-01-02T04:04:05.123Z","body":{"target":{"id":"bd-1"},"author":"bob","body":"second"}}
+	]`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("comments = %v, want %v", got, want)
+	}
+	status, body = ts.bdpPkgCall(t, "stdlib/comments", "ref", `{"id":"bd-2"}`)
+	if rows, ok := bdpSuccessValue(t, status, body).([]any); !ok || len(rows) != 0 {
+		t.Fatalf("expected an empty comments array: %v", body)
+	}
+	status, body = ts.bdpPkgCall(t, "stdlib/comments", "ref", `{"id":"bd-99"}`)
+	if status != http.StatusNotFound || bdpFaultProblem(t, body)["code"] != "resource-not-found" {
+		t.Errorf("absent issue: %d %v", status, body)
+	}
+	for _, args := range [][]string{nil, {"ref", `{"id":"bd-1","rev":"v1"}`}, {"ref", `{"id":"bd-1","scope":"https://example.org"}`}} {
+		status, body = ts.bdpPkgCall(t, "stdlib/comments", args...)
+		if status != http.StatusBadRequest || bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+			t.Errorf("args %v: %d %v", args, status, body)
+		}
 	}
 }
 

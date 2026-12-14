@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,6 +93,9 @@ Examples:
 
 		localTime, _ := cmd.Flags().GetBool("local-time")
 		issueID := args[0]
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredIssueRead(rootCtx, t, desiredComments, issueID, localTime)
+		}
 
 		// On a native BDP service the comments are one list
 		// (bdp_generic_cmds.go).
@@ -127,6 +131,22 @@ Examples:
 
 		return printCommentsList(issueID, comments, localTime)
 	},
+}
+
+func printAsdesiredComments(issueID string, raw json.RawMessage, localTime bool) error {
+	var entries []bdpResource
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return HandleErrorRespectJSON("comments: %v", err)
+	}
+	comments := make([]*types.Comment, 0, len(entries))
+	for _, entry := range entries {
+		c := commentOf(entry)
+		if !entry.isType("stdlib/comment") || c.ID == "" || c.IssueID != issueID || c.CreatedAt.IsZero() || c.Author == "" {
+			return HandleErrorRespectJSON("incomplete or mismatched comment for %s", issueID)
+		}
+		comments = append(comments, c)
+	}
+	return printCommentsList(issueID, comments, localTime)
 }
 
 // printCommentsList prints the comments on issueID, as JSON under --json.

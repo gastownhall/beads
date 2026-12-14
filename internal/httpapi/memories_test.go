@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -773,5 +774,57 @@ func TestListMemoriesAcceptsSearchAndNothingElse(t *testing.T) {
 	}
 	if n := len(memories.listRequests()); n != 1 {
 		t.Errorf("the role was called %d times, want 1", n)
+	}
+}
+
+func TestBDPRecall(t *testing.T) {
+	const key = " with / and @current "
+	for _, value := range []string{"", "  first\nsecond  "} {
+		role := &roleMemories{recalled: memoryops.RecallResult{Key: key, Value: value, Found: true}}
+		ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Memories: role}))
+		status, body := ts.bdpPkgCall(t, "memory/recall", "key", `{"id":" with / and @current "}`)
+		view, ok := bdpSuccessValue(t, status, body).(map[string]any)
+		if !ok || len(view) != 1 || view["body"] != value {
+			t.Fatalf("MemoryView = %#v, want body %q only", view, value)
+		}
+		if calls := role.recallRequests(); len(calls) != 1 || calls[0].Key != key {
+			t.Fatalf("recalls = %#v, want key %q verbatim", calls, key)
+		}
+	}
+}
+
+func TestBDPRecallRefusals(t *testing.T) {
+	role := &roleMemories{}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Memories: role}))
+	for _, key := range []string{`{"id":" "}`, `{"id":"abc","scope":"https://example.org"}`, `{"id":"abc","rev":"v1"}`} {
+		status, body := ts.bdpPkgCall(t, "memory/recall", "key", key)
+		if status != http.StatusBadRequest || bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+			t.Errorf("key %s: %d %v", key, status, body)
+		}
+	}
+	if calls := role.recallRequests(); len(calls) != 0 {
+		t.Fatalf("invalid keys reached the role: %#v", calls)
+	}
+	status, body := ts.bdpPkgCall(t, "memory/recall", "key", `{"id":"missing"}`)
+	if status != http.StatusNotFound || bdpFaultProblem(t, body)["code"] != "resource-not-found" {
+		t.Errorf("absent key: %d %v", status, body)
+	}
+}
+
+func TestBDPMemories(t *testing.T) {
+	role := &roleMemories{listed: memoryops.ListResult{Memories: map[string]string{"b": "Cats", "a": "more cats"}}}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Memories: role}))
+	status, body := ts.bdpPkgCall(t, "memory/memories", "search", `"CaTs"`)
+	got, err := json.Marshal(bdpSuccessValue(t, status, body))
+	if err != nil || string(got) != `[{"ref":{"id":"a"}},{"ref":{"id":"b"}}]` {
+		t.Fatalf("MemorySummary rows = %s, err = %v", got, err)
+	}
+	if calls := role.listRequests(); len(calls) != 1 || calls[0].Search != "CaTs" {
+		t.Fatalf("lists = %#v, want verbatim search", calls)
+	}
+	empty := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Memories: &roleMemories{}}))
+	status, body = empty.bdpPkgCall(t, "memory/memories")
+	if rows, ok := bdpSuccessValue(t, status, body).([]any); !ok || len(rows) != 0 {
+		t.Fatalf("expected empty array: %v", body)
 	}
 }

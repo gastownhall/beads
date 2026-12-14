@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/storage"
@@ -55,15 +56,18 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // bdpServedOps are the catalog operations this build implements, by catalog
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
+	"stdlib/comments":      (*Server).bdpComments,
 	"stdlib/show":          (*Server).bdpShowMany,
 	"stdlib/label/list":    (*Server).bdpLabelList,
 	"stdlib/label/listAll": (*Server).bdpLabelListAll,
 	"issue/state":          (*Server).bdpIssueState,
+	"memory/recall":        (*Server).bdpRecall,
+	"memory/memories":      (*Server).bdpMemories,
 }
 
-// Reader.Get hydrates sorted labels for both durable issues and wisps.
-// A batch lookup, as used by show, would omit them.
-func (s *Server) bdpReadLabels(r *http.Request, c *bdpPkgCall) ([]string, error) {
+// A detail read finds both durable issues and wisps, including their sorted
+// labels and, when requested, full comments. A batch read omits these.
+func (s *Server) bdpReadDetails(r *http.Request, c *bdpPkgCall, includeComments bool) (*issueops.IssueDetails, error) {
 	var ref bdpRef
 	if err := c.decode("ref", &ref); err != nil {
 		return nil, err
@@ -75,7 +79,41 @@ func (s *Server) bdpReadLabels(r *http.Request, c *bdpPkgCall) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	details, err := rd.Get(r.Context(), issueops.GetRequest{ID: ref.ID})
+	return rd.Get(r.Context(), issueops.GetRequest{ID: ref.ID, IncludeComments: includeComments})
+}
+
+// bdpComments preserves the issue reader's order and the identity, author
+// and original timestamp of each comment.
+func (s *Server) bdpComments(r *http.Request, c *bdpPkgCall) (any, error) {
+	details, err := s.bdpReadDetails(r, c, true)
+	if err != nil {
+		return nil, err
+	}
+	type commentBody struct {
+		Target bdpRepID `json:"target"`
+		Body   string   `json:"body"`
+		Author string   `json:"author"`
+	}
+	type commentRep struct {
+		ID        bdpRepID    `json:"id"`
+		Type      string      `json:"type"`
+		Body      commentBody `json:"body"`
+		CreatedAt time.Time   `json:"createdAt"`
+	}
+	result := make([]commentRep, 0, len(details.Comments))
+	for _, comment := range details.Comments {
+		result = append(result, commentRep{
+			ID:        bdpRepID{ID: comment.ID},
+			Type:      "stdlib/comment",
+			Body:      commentBody{Target: bdpRepID{ID: details.ID}, Body: comment.Text, Author: comment.Author},
+			CreatedAt: comment.CreatedAt.UTC(),
+		})
+	}
+	return result, nil
+}
+
+func (s *Server) bdpReadLabels(r *http.Request, c *bdpPkgCall) ([]string, error) {
+	details, err := s.bdpReadDetails(r, c, false)
 	if err != nil {
 		return nil, err
 	}

@@ -226,14 +226,20 @@ migrations are additive and safe for your specific workload.
 ## 🔌 HTTP Backend (experimental)
 
 In a workspace connected with `bd connect <url> --protocol bdp`, set
-`BD_EXPERIMENTAL_ASDESIRED=1` to try the pinned catalog. Compare
-`bd label list <full-id> --json` and `bd state <full-id> <dimension> --json`
-with `bd asdesired label list <full-id> --json` and
-`bd asdesired state <full-id> <dimension> --json`. Both forms call the
-same catalog operations. Use full, unversioned IDs. Other issue operations
-may fail while this experiment is enabled. Unset the variable to restore
-the default BDP behavior. The separate `bd asbuilt` tree still reflects
-the v0 operations.
+`BD_EXPERIMENTAL_ASDESIRED=1` to compare the current CLI with the commands
+generated from the pinned catalog. Both forms use the same BDP operations.
+
+| Current CLI | Projected CLI |
+| --- | --- |
+| `bd label list ID --json` | `bd asdesired label list ID --json` |
+| `bd state ID DIMENSION --json` | `bd asdesired state ID DIMENSION --json` |
+| `bd comments ID --json` | `bd asdesired comments ID --json` |
+| `bd recall KEY --json` | `bd asdesired recall KEY --json` |
+
+Use full, unversioned issue IDs and literal memory keys. The experiment
+blocks implicit fallback to the v0 bridge for data operations. Other
+commands may fail while it is enabled. Unset the variable to restore the
+default BDP behavior. The separate `bd asbuilt` tree reflects v0 operations.
 
 A workspace can also talk to a remote `bd serve` over HTTP instead of opening
 a local Dolt database — useful for a thin client against a shared server, or

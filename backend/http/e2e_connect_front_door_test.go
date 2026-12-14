@@ -379,6 +379,8 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 	cases := []struct{ id, op string }{
 		{"label-list", "stdlib/label/list"},
 		{"state", "issue/state"},
+		{"comments", "stdlib/comments"},
+		{"recall", "memory/recall"},
 	}
 	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
 	for _, tc := range cases {

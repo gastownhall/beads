@@ -16,8 +16,12 @@ func TestAsdesiredProjection(t *testing.T) {
 		path string
 		args []wire.CallArgument
 	}{
+		{[]string{"comments", "bd-a1", "--json"}, "stdlib/comments", []wire.CallArgument{ref}},
 		{[]string{"label", "list", "bd-a1", "--json"}, "stdlib/label/list", []wire.CallArgument{ref}},
 		{[]string{"state", "bd-a1", "mode", "--json"}, "issue/state", []wire.CallArgument{ref, {Name: "dimension", Value: "mode"}}},
+		{[]string{"recall", "fdmem", "--json"}, "memory/recall", []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: "fdmem"}}}},
+		{[]string{"recall", "key@current", "--json"}, "memory/recall", []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: "key@current"}}}},
+		{[]string{"recall"}, "", nil},
 		{[]string{"state", "bd-a1"}, "", nil},
 		{[]string{"label", "list", "bd-a1@"}, "", nil},
 		{[]string{"label", "add", "bd-a1", "mode:active"}, "", nil},

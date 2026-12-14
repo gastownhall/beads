@@ -345,3 +345,55 @@ func (s *Server) failMemoryErr(w http.ResponseWriter, r *http.Request, err error
 	}
 	s.failErr(w, r, err)
 }
+
+// bdpRecall maps the Memory's local id to its key verbatim. A stored empty
+// string is a successful MemoryView, distinct from an absent row.
+func (s *Server) bdpRecall(r *http.Request, c *bdpPkgCall) (any, error) {
+	var key bdpRef
+	if err := c.decode("key", &key); err != nil {
+		return nil, err
+	}
+	if !key.local(c.base) || strings.TrimSpace(key.ID) == "" || key.Rev != "" {
+		return nil, bdpInvalid("key", "supply a local memory id without a revision")
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.Recall(r.Context(), memoryops.RecallRequest{Key: key.ID})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Found {
+		return nil, bdpFail("resource-not-found", "memory not found")
+	}
+	return struct {
+		Body string `json:"body"`
+	}{Body: result.Value}, nil
+}
+
+// bdpMemories returns key-ordered MemorySummary rows. The memory role
+// stores no title or status, and only memory/recall returns the body.
+func (s *Server) bdpMemories(r *http.Request, c *bdpPkgCall) (any, error) {
+	var search string
+	if err := c.decode("search", &search); err != nil {
+		return nil, err
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.List(r.Context(), memoryops.ListRequest{Search: search})
+	if err != nil {
+		return nil, err
+	}
+	type summary struct {
+		Ref bdpRefBody `json:"ref"`
+	}
+	rows := make([]summary, 0, len(result.Memories))
+	for key := range result.Memories {
+		rows = append(rows, summary{Ref: bdpRefBody{ID: key}})
+	}
+	slices.SortFunc(rows, func(a, b summary) int { return strings.Compare(a.Ref.ID, b.Ref.ID) })
+	return rows, nil
+}

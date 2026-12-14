@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	desiredLabels = "stdlib/label/list"
-	desiredState  = "issue/state"
+	desiredComments = "stdlib/comments"
+	desiredRecall   = "memory/recall"
+	desiredLabels   = "stdlib/label/list"
+	desiredState    = "issue/state"
 )
 
 func asdesiredEnabled() bool { return wire.AsdesiredEnabled() }
@@ -31,12 +33,12 @@ func asdesiredTarget() (httpclient.Target, bool) {
 
 // Ordinary commands already know which argument is the issue ID. The projected
 // tree below derives that independently from the pinned operation's signature.
-func runAsdesiredLabels(ctx context.Context, t httpclient.Target, id string) error {
+func runAsdesiredIssueRead(ctx context.Context, t httpclient.Target, path, id string, localTime bool) error {
 	ref, err := wire.ParseRef(id)
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	return runAsdesiredRead(ctx, t, desiredLabels, []wire.CallArgument{{Name: "ref", Value: ref}})
+	return runAsdesiredRead(ctx, t, path, []wire.CallArgument{{Name: "ref", Value: ref}}, localTime)
 }
 
 func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension string) error {
@@ -44,7 +46,11 @@ func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension s
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	return runAsdesiredRead(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}})
+	return runAsdesiredRead(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}}, false)
+}
+
+func runAsdesiredRecall(ctx context.Context, t httpclient.Target, key string) error {
+	return runAsdesiredRead(ctx, t, desiredRecall, []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: key}}}, false)
 }
 
 func init() {
@@ -62,7 +68,7 @@ func init() {
 				if !ok {
 					return HandleErrorRespectJSON("bd asdesired requires a workspace connected with bd connect --protocol bdp")
 				}
-				return runAsdesiredRead(rootCtx, t, path, arguments)
+				return runAsdesiredRead(rootCtx, t, path, arguments, false)
 			})
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
@@ -92,7 +98,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.CompletionOptions.DisableDefaultCmd = true
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
-	for _, path := range []string{desiredLabels, desiredState} {
+	for _, path := range []string{desiredLabels, desiredState, desiredRecall, desiredComments} {
 		op := c.Op(path)
 		if op == nil || !op.Safe || len(strings.Fields(op.CLI)) == 0 {
 			return nil, fmt.Errorf("%s has no safe catalog command", path)
@@ -121,6 +127,10 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			for i, p := range params {
 				var value any
 				switch {
+				case p.Type == "ref<Memory>":
+					// A v0 memory key is literal. Stripping an @current suffix
+					// here could return a different memory.
+					value = wire.Ref{ID: words[i]}
 				case strings.HasPrefix(p.Type, "ref<"):
 					ref, err := wire.ParseRef(words[i])
 					if err != nil {
@@ -142,19 +152,28 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 
 // Both parsers share the transport and the ordinary CLI's output format.
 // The operation allowlist is local, so no remote can claim a write is safe.
-func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument) error {
+func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
 	var ref wire.Ref
 	var dimension string
 	for _, arg := range args {
 		switch arg.Name {
-		case "ref":
+		case "ref", "key":
 			ref, _ = arg.Value.(wire.Ref)
 		case "dimension":
 			dimension, _ = arg.Value.(string)
 		}
 	}
-	if (path != desiredState && path != desiredLabels) || ref.ID == "" || ref.Pinned() {
-		return HandleErrorRespectJSON("%s requires a local unversioned issue ID", path)
+	switch path {
+	case desiredRecall:
+		if err := bdpOutputModeElsewhere(); err != nil {
+			return err
+		}
+	case desiredState, desiredLabels, desiredComments:
+	default:
+		return HandleErrorRespectJSON("unsupported operation %s", path)
+	}
+	if ref.ID == "" || ref.Pinned() {
+		return HandleErrorRespectJSON("%s requires a local unversioned ID", path)
 	}
 	conn, err := httpclient.Dial(t, httpclient.DialOptions{UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix})
 	if err != nil {
@@ -167,27 +186,38 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 			return HandleErrorRespectJSON("%v", err)
 		}
 	}
-	op := wire.PackagesPath + path
-	res, err := conn.Call(ctx, op, args)
+	ws := bdpWorkspace{command: path, conn: conn, serverURL: t.String()}
+	var valueJSON json.RawMessage
+	gone, err := ws.callOp(ctx, path, args, &valueJSON, path == desiredRecall)
 	if err != nil {
-		return HandleErrorRespectJSON("%v", err)
+		return err
 	}
-	if res.Kind != "success" {
-		return reportCallResult(op, t.String(), res, "")
+	if gone {
+		return printRecallResult(ref.ID, "", false)
 	}
-	var answer struct{ Value json.RawMessage }
-	if err := json.Unmarshal(res.Outcome, &answer); err != nil || len(answer.Value) == 0 || string(answer.Value) == "null" {
+	if len(valueJSON) == 0 || string(valueJSON) == "null" {
 		return HandleErrorRespectJSON("invalid %s result", path)
 	}
-	if path == desiredLabels {
+	switch path {
+	case desiredComments:
+		return printAsdesiredComments(ref.ID, valueJSON, localTime)
+	case desiredRecall:
+		var view struct {
+			Body *string `json:"body"`
+		}
+		if json.Unmarshal(valueJSON, &view) != nil || view.Body == nil {
+			return HandleErrorRespectJSON("invalid %s result: missing body", path)
+		}
+		return printRecallResult(ref.ID, *view.Body, true)
+	case desiredLabels:
 		var labels []string
-		if err := json.Unmarshal(answer.Value, &labels); err != nil {
+		if err := json.Unmarshal(valueJSON, &labels); err != nil {
 			return HandleErrorRespectJSON("%s: %v", path, err)
 		}
 		return printLabelList(ref.ID, labels)
 	}
 	var value string
-	if err := json.Unmarshal(answer.Value, &value); err != nil {
+	if err := json.Unmarshal(valueJSON, &value); err != nil {
 		return HandleErrorRespectJSON("%s: %v", path, err)
 	}
 	return printState(ref.ID, dimension, value)
