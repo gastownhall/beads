@@ -424,18 +424,29 @@ func (ws *bdpWorkspace) listAll(ctx context.Context, where []bdproute.Condition)
 // there". A command that prints the service's own answer has no such
 // reading: there the failure is the answer, and it is reported.
 func (ws *bdpWorkspace) call(ctx context.Context, op string, args []wire.CallArgument, out any) (gone bool, err error) {
-	return ws.callOp(ctx, op, args, out, true)
+	return ws.callOp(ctx, op, args, out, allowMissing)
 }
 
 // callWrite is call for an operation that stores something: a not-found
 // or removed answer is a refusal there, never "nothing there".
 func (ws *bdpWorkspace) callWrite(ctx context.Context, op string, args []wire.CallArgument, out any) error {
-	_, err := ws.callOp(ctx, op, args, out, false)
+	_, err := ws.callOp(ctx, op, args, out, rejectMissing)
 	return err
 }
 
-func (ws *bdpWorkspace) callOp(ctx context.Context, op string, args []wire.CallArgument, out any, missingOK bool) (gone bool, err error) {
-	missingOK = missingOK && ws.out == ""
+type missingPolicy int
+
+const (
+	rejectMissing missingPolicy = iota
+	allowMissing
+	// An unmounted catalog operation can answer with the same bare
+	// resource-not-found Problem as a missing resource. Only a Reply
+	// from the operation can attest to absence on the experimental route.
+	allowMissingInReply
+)
+
+func (ws *bdpWorkspace) callOp(ctx context.Context, op string, args []wire.CallArgument, out any, policy missingPolicy) (gone bool, err error) {
+	missingOK := policy != rejectMissing && ws.out == ""
 	path := wire.PackagesPath + op
 	res, cerr := ws.conn.CallAs(ctx, path, args, ws.caller)
 	if cerr != nil {
@@ -449,7 +460,7 @@ func (ws *bdpWorkspace) callOp(ctx context.Context, op string, args []wire.CallA
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(res.Problem, &p)
-		if missingOK && ((res.Status == 404 && (!res.NotOffered || p.Code == "resource-not-found")) || res.Status == 410) {
+		if missingOK && policy == allowMissing && ((res.Status == 404 && (!res.NotOffered || p.Code == "resource-not-found")) || res.Status == 410) {
 			return true, nil
 		}
 		return false, ws.problem(op, res.Status, res.Problem)

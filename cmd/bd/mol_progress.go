@@ -46,7 +46,7 @@ Example:
 			if len(args) != 1 {
 				return HandleErrorRespectJSON("experimental mol progress requires a molecule id")
 			}
-			return runAsdesiredIssueRead(rootCtx, t, desiredMolProgress, args[0], false)
+			return runAsdesiredIssueRef(rootCtx, t, desiredMolProgress, args[0], false)
 		}
 		if usesProxiedServer() {
 			return runMolProgressProxiedServer(rootCtx, args)

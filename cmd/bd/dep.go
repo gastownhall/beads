@@ -1381,6 +1381,9 @@ var depRemoveCmd = &cobra.Command{
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredDepRemove(rootCtx, t, args[0], args[1])
+		}
 		if usesProxiedServer() {
 			return runDepRemoveProxiedServer(cmd, rootCtx, args)
 		}

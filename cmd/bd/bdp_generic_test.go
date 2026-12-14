@@ -19,6 +19,34 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+func TestAsdesiredMissingNeedsReply(t *testing.T) {
+	svc := newGenericService(t, `{"call":{}}`, nil)
+	conn, err := httpclient.Dial(svc.target, httpclient.DialOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := bdpWorkspace{command: desiredDepRemove, conn: conn, serverURL: svc.target.String()}
+	const missing = `{"code":"resource-not-found","status":404}`
+	for _, tc := range []struct {
+		body string
+		gone bool
+	}{
+		{missing, false},
+		{`{"outcome":{"kind":"fault","problem":` + missing + `}}`, true},
+	} {
+		svc.answers(404, tc.body)
+		var gone bool
+		_, _, _, code := svc.run(true, func() (bool, error) {
+			var err error
+			gone, err = ws.callOp(context.Background(), desiredDepRemove, nil, nil, allowMissingInReply)
+			return true, err
+		})
+		if gone != tc.gone || (code == 0) != tc.gone {
+			t.Fatalf("answer %s: gone=%v exit=%d", tc.body, gone, code)
+		}
+	}
+}
+
 // genericService stands in for the native BDP service a workspace is
 // connected to. It keeps every request it is sent as one line: the method,
 // the path as sent, the decoded query and the body.

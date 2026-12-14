@@ -71,6 +71,9 @@ var bdpServedOps = map[string]bdpPackageOp{
 	"stdlib/show":          (*Server).bdpShowMany,
 	"stdlib/label/list":    (*Server).bdpLabelList,
 	"stdlib/label/listAll": (*Server).bdpLabelListAll,
+	"issue/dep/remove":     (*Server).bdpDepRemove,
+	"issue/heartbeat":      (*Server).bdpHeartbeat,
+	"issue/setState":       (*Server).bdpSetState,
 	"issue/state":          (*Server).bdpIssueState,
 	"issue/mol/progress":   (*Server).bdpMolProgress,
 	"memory/forget":        (*Server).bdpForget,
@@ -450,6 +453,135 @@ func (s *Server) bdpLabelListAll(r *http.Request, _ *bdpPkgCall) (any, error) {
 		result = append(result, labelCount{Label: label, Count: count})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Label < result[j].Label })
+	return result, nil
+}
+
+func (s *Server) bdpDepRemove(r *http.Request, c *bdpPkgCall) (any, error) {
+	var req issueops.RemoveDependencyRequest
+	for _, name := range []string{"source", "target"} {
+		var ref bdpRef
+		if err := c.decode(name, &ref); err != nil {
+			return nil, err
+		}
+		if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" || strings.HasPrefix(ref.ID, "external:") {
+			return nil, bdpInvalid(name, "supply a local issue id without a revision")
+		}
+		if name == "source" {
+			req.IssueID = ref.ID
+		} else {
+			req.DependsOnID = ref.ID
+		}
+	}
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	req.Actor = actor
+	editor, err := s.dependencyEditor(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := editor.RemoveDependency(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	// Like memory/forget, distinguish an absent resource from an
+	// actual deletion. DeleteResult has no "removed" field.
+	if !result.Removed {
+		return nil, bdpFail("resource-not-found", "dependency not found")
+	}
+	return map[string]any{"cascaded": []bdpRepID{}, "dryRun": false}, nil
+}
+
+func (s *Server) bdpHeartbeat(r *http.Request, c *bdpPkgCall) (any, error) {
+	if c.has("ttl") {
+		return nil, bdpFail("capability-not-supported", "heartbeat does not accept a custom lease length on this route")
+	}
+	id, err := c.localID()
+	if err != nil {
+		return nil, err
+	}
+	actor, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	// Resolve both roles before changing the lease. The catalog returns
+	// the issue, not just the lease timestamps in HeartbeatResult.
+	reader, err := s.reader(r)
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.heartbeater(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := h.Heartbeat(r.Context(), issueops.HeartbeatRequest{Actor: actor, IssueID: id})
+	if err != nil {
+		return nil, err
+	}
+	d, err := reader.Get(r.Context(), issueops.GetRequest{ID: id})
+	if err != nil {
+		return nil, err
+	}
+	if d.ID != result.IssueID || d.HeartbeatAt == nil || !d.HeartbeatAt.Equal(result.HeartbeatAt) ||
+		d.LeaseExpiresAt == nil || !d.LeaseExpiresAt.Equal(result.LeaseExpiresAt) {
+		return nil, errors.New("heartbeat succeeded but the lease changed before it could be read")
+	}
+	return bdpRepOf(&d.Issue), nil
+}
+
+func (s *Server) bdpSetState(r *http.Request, c *bdpPkgCall) (any, error) {
+	var assignment, reason string
+	if err := c.decode("assignment", &assignment); err != nil {
+		return nil, err
+	}
+	dimension, value, ok := strings.Cut(assignment, "=")
+	if !ok || dimension == "" || value == "" {
+		return nil, bdpInvalid("assignment", "expected <dimension>=<value>")
+	}
+	if c.has("reason") {
+		if err := c.decode("reason", &reason); err != nil {
+			return nil, err
+		}
+	}
+	actor, err := bdpActor(r)
+	if err != nil {
+		return nil, err
+	}
+	details, err := s.bdpReadDetails(r, c, false)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"issue": bdpRepID{ID: details.ID}, "dimension": dimension, "after": value}
+	old, event := details.StateEvent(dimension, value, reason)
+	if old != "" {
+		result["before"] = old
+	}
+	if event == nil {
+		return result, nil
+	}
+	lifecycle, err := s.lifecycle(r)
+	if err != nil {
+		return nil, err
+	}
+	// Match bd set-state's ordering and transaction boundaries. A failed
+	// event must never change labels. The swap removes all competing values.
+	created, err := lifecycle.Create(r.Context(), issueops.CreateRequest{
+		Actor: actor, Issue: event, ParentID: details.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, err = lifecycle.Update(r.Context(), issueops.UpdateRequest{
+		Actor: actor, IssueID: details.ID, AllowTemplate: true,
+		Patch: issueops.IssuePatch{Labels: issueops.LabelPatch{
+			RemovePrefixes: []string{dimension + ":"}, Add: []string{dimension + ":" + value},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	result["event"] = bdpRepID{ID: created.Issue.ID}
 	return result, nil
 }
 

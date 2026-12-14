@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage"
-	"github.com/steveyegge/beads/internal/types"
+
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -168,6 +168,9 @@ The --reason flag provides context for the event bead (recommended).`,
 }
 
 func runSetState(ctx context.Context, issueID, dimension, newValue, reason string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return runAsdesiredSetState(ctx, t, issueID, dimension+"="+newValue, reason)
+	}
 	details, err := resolveStateTarget(ctx, issueID)
 	if err != nil {
 		return HandleErrorRespectJSON("resolving %s: %v", issueID, err)
@@ -175,44 +178,9 @@ func runSetState(ctx context.Context, issueID, dimension, newValue, reason strin
 	fullID := details.ID
 
 	newLabel := dimension + ":" + newValue
-	// The dimension's labels as read, which can be more than one: a stale
-	// read-modify-write elsewhere can leave two values behind (GH#5657). Only
-	// a dimension holding exactly the requested label is already set; any
-	// other shape is healed by the prefix patch below.
-	held := stateLabelValues(details.Labels, dimension)
-	oldValue := ""
-	for _, value := range held {
-		if value != newValue {
-			oldValue = value
-			break
-		}
-	}
-
-	if len(held) == 1 && held[0] == newValue {
-		if jsonOutput {
-			return outputJSON(map[string]interface{}{
-				"issue_id":  fullID,
-				"dimension": dimension,
-				"value":     newValue,
-				"changed":   false,
-			})
-		}
-		fmt.Printf("(no change: %s already set to %s)\n", dimension, newValue)
-		return nil
-	}
-
-	eventTitle := fmt.Sprintf("State change: %s → %s", dimension, newValue)
-	eventDesc := ""
-	if oldValue != "" {
-		eventDesc = fmt.Sprintf("Changed %s from %s to %s", dimension, oldValue, newValue)
-	} else {
-		eventDesc = fmt.Sprintf("Set %s to %s", dimension, newValue)
-	}
-	if reason != "" {
-		// The same marker types.GateDescription writes, from the one constant
-		// that owns its spelling — types.GateReason reads any description
-		// carrying it, so the two writers must not drift apart by accident.
-		eventDesc += types.ReasonMarker + reason
+	oldValue, event := details.StateEvent(dimension, newValue, reason)
+	if event == nil {
+		return printSetState(fullID, dimension, oldValue, newValue, "")
 	}
 
 	lifecycle, err := openIssueLifecycle()
@@ -250,23 +218,14 @@ func runSetState(ctx context.Context, issueID, dimension, newValue, reason strin
 	// could not write, so an event that disagreed with its subject's plane
 	// fails the command instead of silently landing in the wrong table.
 	created, err := lifecycle.Create(ctx, issueops.CreateRequest{
-		Actor: currentActor(),
-		Issue: &types.Issue{
-			Title:       eventTitle,
-			Description: eventDesc,
-			Status:      types.StatusClosed,
-			Priority:    4,
-			IssueType:   types.TypeEvent,
-			Ephemeral:   details.Ephemeral,
-			NoHistory:   details.NoHistory,
-		},
+		Actor:    currentActor(),
+		Issue:    event,
 		ParentID: fullID,
 	})
 	if err != nil {
 		return HandleErrorRespectJSON("creating event: %v", err)
 	}
 	commandDidWrite.Store(true)
-	eventID := created.Issue.ID
 
 	// ONE PATCH SWAPS THE DIMENSION. Both retired routes removed the old
 	// label and added the new one as two writes, and both treated a failed
@@ -288,6 +247,23 @@ func runSetState(ctx context.Context, issueID, dimension, newValue, reason strin
 		AllowTemplate: true,
 	}); err != nil {
 		return HandleErrorRespectJSON("setting %s: %v", dimension, err)
+	}
+
+	return printSetState(fullID, dimension, oldValue, newValue, created.Issue.ID)
+}
+
+func printSetState(fullID, dimension, oldValue, newValue, eventID string) error {
+	if eventID == "" {
+		if jsonOutput {
+			return outputJSON(map[string]interface{}{
+				"issue_id":  fullID,
+				"dimension": dimension,
+				"value":     newValue,
+				"changed":   false,
+			})
+		}
+		fmt.Printf("(no change: %s already set to %s)\n", dimension, newValue)
+		return nil
 	}
 
 	if jsonOutput {
@@ -428,20 +404,6 @@ func setStateLabelPatch(ctx context.Context, s storage.DoltStorage, dimension, n
 		}
 	}
 	return issueops.LabelPatch{Add: []string{newLabel}, Remove: remove}, nil
-}
-
-// stateLabelValues lists every value labels holds for dimension, in label
-// order: the literal "<dimension>:" prefix, the same match the set-state
-// patch's RemovePrefixes uses.
-func stateLabelValues(labels []string, dimension string) []string {
-	prefix := dimension + ":"
-	var values []string
-	for _, label := range labels {
-		if strings.HasPrefix(label, prefix) {
-			values = append(values, strings.TrimPrefix(label, prefix))
-		}
-	}
-	return values
 }
 
 func collectStateLabels(labels []string) map[string]string {

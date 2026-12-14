@@ -1464,6 +1464,41 @@ func ParseRevisionToken(s string) (int64, error) {
 	return strconv.ParseInt(s, 10, 64)
 }
 
+// StateEvent returns the previous value and the event to create before
+// swapping the dimension's labels. Only a single matching value is a no-op.
+// A duplicate dimension needs a prefix replacement even when one label
+// already has the requested value (GH#5657).
+func (d *IssueDetails) StateEvent(dimension, value, reason string) (string, *Issue) {
+	var held []string
+	for _, label := range d.Labels {
+		if v, ok := strings.CutPrefix(label, dimension+":"); ok {
+			held = append(held, v)
+		}
+	}
+	if len(held) == 1 && held[0] == value {
+		return value, nil
+	}
+	var old string
+	for _, v := range held {
+		if v != value {
+			old = v
+			break
+		}
+	}
+	desc := fmt.Sprintf("Set %s to %s", dimension, value)
+	if old != "" {
+		desc = fmt.Sprintf("Changed %s from %s to %s", dimension, old, value)
+	}
+	if reason != "" {
+		desc += ReasonMarker + reason
+	}
+	return old, &Issue{
+		Title:       fmt.Sprintf("State change: %s → %s", dimension, value),
+		Description: desc, Status: StatusClosed, Priority: 4, IssueType: TypeEvent,
+		Ephemeral: d.Ephemeral, NoHistory: d.NoHistory,
+	}
+}
+
 // NewIssueDetails starts a detail view of issue with the wire-visible revision
 // token projected off the row.
 //

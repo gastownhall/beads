@@ -31,6 +31,9 @@ const (
 	desiredForget      = "memory/forget"
 	desiredRecall      = "memory/recall"
 	desiredLabels      = "stdlib/label/list"
+	desiredDepRemove   = "issue/dep/remove"
+	desiredHeartbeat   = "issue/heartbeat"
+	desiredSetState    = "issue/setState"
 	desiredState       = "issue/state"
 )
 
@@ -48,7 +51,7 @@ func asdesiredTarget() (httpclient.Target, bool) {
 
 // Ordinary commands already know which argument is the issue ID. The projected
 // tree below derives that independently from the pinned operation's signature.
-func runAsdesiredIssueRead(ctx context.Context, t httpclient.Target, path, id string, localTime bool) error {
+func runAsdesiredIssueRef(ctx context.Context, t httpclient.Target, path, id string, localTime bool) error {
 	ref, err := wire.ParseRef(id)
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
@@ -62,6 +65,40 @@ func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension s
 		return HandleErrorRespectJSON("%v", err)
 	}
 	return runAsdesired(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}}, false)
+}
+
+func runAsdesiredDepRemove(ctx context.Context, t httpclient.Target, from, to string) error {
+	source, err := wire.ParseRef(from)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	target, err := wire.ParseRef(to)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	return runAsdesired(ctx, t, desiredDepRemove, []wire.CallArgument{arg("source", source), arg("target", target)}, false)
+}
+
+func printAsdesiredDepRemove(source, target string, removed bool) error {
+	status := "not_found"
+	if removed {
+		status = "removed"
+	}
+	return outputJSON(map[string]any{
+		"status": status, "removed": removed, "issue_id": source, "depends_on_id": target,
+	})
+}
+
+func runAsdesiredSetState(ctx context.Context, t httpclient.Target, id, assignment, reason string) error {
+	ref, err := wire.ParseRef(id)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	args := []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "assignment", Value: assignment}}
+	if reason != "" {
+		args = append(args, wire.CallArgument{Name: "reason", Value: reason})
+	}
+	return runAsdesired(ctx, t, desiredSetState, args, false)
 }
 
 func runAsdesiredMemory(ctx context.Context, t httpclient.Target, path, key string) error {
@@ -116,7 +153,12 @@ func init() {
 }
 
 func asdesiredWrite(path string) bool {
-	return path == desiredForget || path == desiredConfigSet || path == desiredLabelAdd || path == desiredLabelRemove || path == desiredComment
+	switch path {
+	case desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
+		desiredConfigSet, desiredLabelAdd, desiredLabelRemove, desiredComment:
+		return true
+	}
+	return false
 }
 
 // Only mount operations for which we can render the response. Refuse to
@@ -131,7 +173,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
 	for _, path := range []string{
-		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState,
+		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState, desiredSetState, desiredHeartbeat, desiredDepRemove,
 		desiredComment, desiredComments, desiredForget, desiredRecall,
 		desiredCount, desiredMolProgress, desiredTypes, desiredPing,
 		desiredConfigGet, desiredConfigList, desiredConfigSet,
@@ -146,6 +188,7 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 		}
 		leaf.Short = op.About
 		var includeEphemeral bool
+		var reason string
 		var params []*bdpcatalog.Parameter
 		for _, p := range op.Params {
 			if p.Name == "scope" {
@@ -160,6 +203,9 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			if !p.Required && hints.Extern.CLI.Positional == nil {
 				// Unimplemented optional parameters stay absent. Cobra
 				// rejects their flags instead of quietly dropping them.
+				if path == desiredSetState && p.Name == "reason" && p.Type == "text" {
+					leaf.Flags().StringVar(&reason, "reason", "", p.About)
+				}
 				if path == desiredCount && p.Name == "where" && p.Type == "QueryExpr" {
 					leaf.Flags().BoolVar(&includeEphemeral, "include-ephemeral", false, "Include ephemeral issues")
 				}
@@ -204,6 +250,9 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			if op.Path == desiredCount {
 				args = asdesiredCountArgs(includeEphemeral)
 			}
+			if reason != "" {
+				args = append(args, wire.CallArgument{Name: "reason", Value: reason})
+			}
 			return run(op.Path, args)
 		}
 		// This alias has the same two positional parameters and no
@@ -225,8 +274,8 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 // Both parsers share the transport and the ordinary CLI's output format.
 // The operation allowlist is local, so no remote can claim a write is safe.
 func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
-	var ref wire.Ref
-	var dimension string
+	var ref, source wire.Ref
+	var dimension, assignment, newValue string
 	var key, setting, body, label, caller string
 	var refs []wire.Ref
 	var labels []string
@@ -238,16 +287,30 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			labels, _ = arg.Value.([]string)
 		case "body":
 			body, _ = arg.Value.(string)
+		case "source":
+			source, _ = arg.Value.(wire.Ref)
 		case "ref", "key", "target":
 			ref, _ = arg.Value.(wire.Ref)
 			key, _ = arg.Value.(string)
 		case "value":
 			setting, _ = arg.Value.(string)
+		case "assignment":
+			assignment, _ = arg.Value.(string)
 		case "dimension":
 			dimension, _ = arg.Value.(string)
 		}
 	}
 	switch path {
+	case desiredDepRemove:
+		if !jsonOutput {
+			return HandleErrorRespectJSON("experimental dep remove requires --json")
+		}
+		for _, id := range []wire.Ref{source, ref} {
+			if id.ID == "" || id.Pinned() || strings.HasPrefix(id.ID, "external:") {
+				return HandleErrorRespectJSON("dep remove requires local unversioned issue IDs")
+			}
+		}
+		caller = currentActor()
 	case desiredLabelAdd, desiredLabelRemove:
 		if len(refs) != 1 || len(labels) != 1 || refs[0].Pinned() || refs[0].ID == "" || labels[0] == "" {
 			return HandleErrorRespectJSON("supply one local unversioned issue and one label")
@@ -275,20 +338,27 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		}
 	case desiredCount, desiredTypes, desiredConfigList, desiredPing:
 		// No resource reference.
-	case desiredForget:
-		// DeleteResult cannot carry the deleted text that the human renderer needs.
-		if !jsonOutput {
-			return HandleErrorRespectJSON("experimental forget requires --json")
-		}
-		fallthrough
-	case desiredRecall:
-		if err := bdpOutputModeElsewhere(); err != nil {
-			return err
-		}
-		fallthrough
-	case desiredState, desiredLabels, desiredComments, desiredMolProgress:
+	case desiredForget, desiredRecall, desiredSetState, desiredHeartbeat, desiredState, desiredLabels, desiredComments, desiredMolProgress:
 		if ref.ID == "" || ref.Pinned() {
 			return HandleErrorRespectJSON("%s requires a local unversioned ID", path)
+		}
+		switch path {
+		case desiredForget, desiredRecall:
+			// DeleteResult cannot carry the deleted text that the human renderer needs.
+			if path == desiredForget && !jsonOutput {
+				return HandleErrorRespectJSON("experimental forget requires --json")
+			}
+			if err := bdpOutputModeElsewhere(); err != nil {
+				return err
+			}
+		case desiredSetState:
+			dimension, newValue, _ = strings.Cut(assignment, "=")
+			if dimension == "" || newValue == "" {
+				return HandleErrorRespectJSON("invalid state format %q, expected <dimension>=<value>", assignment)
+			}
+			caller = currentActor()
+		case desiredHeartbeat:
+			caller = currentActor()
 		}
 	default:
 		return HandleErrorRespectJSON("unsupported operation %s", path)
@@ -303,7 +373,7 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 	}
 	if asdesiredWrite(path) {
 		CheckReadonly(op.CLI)
-		if (path == desiredComment || path == desiredLabelAdd || path == desiredLabelRemove) && strings.TrimSpace(caller) == "" {
+		if path != desiredForget && path != desiredConfigSet && strings.TrimSpace(caller) == "" {
 			return HandleErrorRespectJSON("%s requires an actor", path)
 		}
 		if t.ExpectProjectID == "" {
@@ -337,11 +407,18 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 	}
 	ws := bdpWorkspace{caller: caller, command: path, conn: conn, serverURL: t.String()}
 	var valueJSON json.RawMessage
-	gone, err := ws.callOp(ctx, path, args, &valueJSON, path == desiredRecall || path == desiredForget)
+	policy := rejectMissing
+	if path == desiredRecall || path == desiredForget || path == desiredDepRemove {
+		policy = allowMissingInReply
+	}
+	gone, err := ws.callOp(ctx, path, args, &valueJSON, policy)
 	if err != nil {
 		return err
 	}
 	if gone {
+		if path == desiredDepRemove {
+			return printAsdesiredDepRemove(source.ID, ref.ID, false)
+		}
 		if path == desiredForget {
 			return printForgetNotFound(ref.ID)
 		}
@@ -351,6 +428,39 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		return HandleErrorRespectJSON("invalid %s result: %v", path, err)
 	}
 	switch path {
+	case desiredHeartbeat:
+		var rep struct {
+			ID   wire.Ref
+			Body struct {
+				Title, Status               string
+				HeartbeatAt, LeaseExpiresAt time.Time
+			}
+		}
+		if json.Unmarshal(valueJSON, &rep) != nil || rep.ID != ref || rep.Body.Status != string(types.StatusInProgress) ||
+			rep.Body.HeartbeatAt.IsZero() || !rep.Body.LeaseExpiresAt.After(rep.Body.HeartbeatAt) {
+			return HandleErrorRespectJSON("invalid heartbeat result for %s", ref.ID)
+		}
+		return renderHeartbeatSuccess(ref.ID, rep.Body.Title)
+	case desiredSetState:
+		var change struct {
+			Issue                    wire.Ref
+			Dimension, Before, After string
+			Event                    *wire.Ref
+		}
+		if json.Unmarshal(valueJSON, &change) != nil || change.Issue != ref || change.Dimension != dimension || change.After != newValue {
+			return HandleErrorRespectJSON("unexpected set-state result for %s", ref.ID)
+		}
+		var eventID string
+		if change.Event != nil {
+			if change.Event.ID == "" || change.Event.Pinned() {
+				return HandleErrorRespectJSON("invalid state event for %s", ref.ID)
+			}
+			eventID = change.Event.ID
+			commandDidWrite.Store(true)
+		} else if change.Before != newValue {
+			return HandleErrorRespectJSON("missing state event for %s", ref.ID)
+		}
+		return printSetState(ref.ID, dimension, change.Before, newValue, eventID)
 	case desiredPing:
 		var report struct{ Status string }
 		if json.Unmarshal(valueJSON, &report) != nil || report.Status != "ok" {
@@ -396,13 +506,16 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		return printCatalogComment(ref.ID, comment)
 	case desiredComments:
 		return printAsdesiredComments(ref.ID, valueJSON, localTime)
-	case desiredForget:
+	case desiredForget, desiredDepRemove:
 		var deletion struct {
 			DryRun   bool
 			Cascaded []wire.Ref
 		}
 		if json.Unmarshal(valueJSON, &deletion) != nil || deletion.DryRun || len(deletion.Cascaded) != 0 {
-			return HandleErrorRespectJSON("unexpected memory deletion result")
+			return HandleErrorRespectJSON("unexpected %s deletion result", path)
+		}
+		if path == desiredDepRemove {
+			return printAsdesiredDepRemove(source.ID, ref.ID, true)
 		}
 		return printForgetResult(ref.ID, "", nil)
 	case desiredRecall:

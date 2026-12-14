@@ -94,7 +94,7 @@ Examples:
 		localTime, _ := cmd.Flags().GetBool("local-time")
 		issueID := args[0]
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredIssueRead(rootCtx, t, desiredComments, issueID, localTime)
+			return runAsdesiredIssueRef(rootCtx, t, desiredComments, issueID, localTime)
 		}
 
 		// On a native BDP service the comments are one list

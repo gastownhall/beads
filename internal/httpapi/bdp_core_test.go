@@ -926,6 +926,113 @@ func TestBDPComments(t *testing.T) {
 	}
 }
 
+func TestBDPDepRemove(t *testing.T) {
+	editor := &roleDependencyEditor{removed: true}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, DependencyEditor: editor}))
+	const path = "issue/dep/remove"
+	const body = `{"arguments":[{"name":"source","value":{"id":"bd-1"}},{"name":"target","value":{"id":"bd-2"}}]}`
+	prov := map[string]string{"BDP-Provenance": `{"principals":[{"id":"ann"}]}`}
+	send := func(request string, headers map[string]string) (int, []byte) {
+		status, _, raw := ts.bdpSend(t, http.MethodPost, "/"+bdpPackagePrefix+path+"/-/call", request, headers)
+		return status, raw
+	}
+	if status, _ := send(body, nil); status != http.StatusBadRequest {
+		t.Fatalf("missing principal: %d", status)
+	}
+	if status, _ := send(strings.Replace(body, "bd-2", "external:a:b", 1), prov); status != http.StatusBadRequest {
+		t.Fatalf("external dependency: %d", status)
+	}
+	status, raw := send(body, prov)
+	var reply map[string]any
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	result := bdpSuccessValue(t, status, reply).(map[string]any)
+	reqs := editor.removeRequests()
+	if len(reqs) != 1 || reqs[0].IssueID != "bd-1" || reqs[0].DependsOnID != "bd-2" || reqs[0].Actor != "ann" ||
+		result["dryRun"] != false || len(result["cascaded"].([]any)) != 0 {
+		t.Fatalf("remove: %+v %s", reqs, raw)
+	}
+	editor.removed = false
+	if status, raw := send(body, prov); status != http.StatusNotFound || !strings.Contains(string(raw), `"code":"resource-not-found"`) {
+		t.Fatalf("missing dependency: %d %s", status, raw)
+	}
+}
+
+func TestBDPHeartbeat(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	now := time.Date(2026, 5, 1, 4, 0, 0, 0, time.UTC)
+	expiry := now.Add(time.Hour)
+	is := m.issues["bd-1"]
+	is.Status, is.Assignee = types.StatusInProgress, "ann"
+	is.HeartbeatAt, is.LeaseExpiresAt = &now, &expiry
+	h := &roleHeartbeater{result: issueops.HeartbeatResult{IssueID: is.ID, Holder: "ann", HeartbeatAt: now, LeaseExpiresAt: expiry}}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Reader: m, Heartbeater: h}))
+	const path = "issue/heartbeat"
+	if status, _ := ts.bdpPkgCall(t, path, "ref", `{"id":"bd-1"}`); status != http.StatusBadRequest || len(h.heartbeatRequests()) != 0 {
+		t.Fatalf("missing actor: status %d", status)
+	}
+	prov := map[string]string{"BDP-Provenance": `{"principals":[{"id":"mailto:ann@example.com","displayName":"ann"}]}`}
+	send := func(extra string) (int, []byte) {
+		status, _, raw := ts.bdpSend(t, http.MethodPost, "/"+bdpPackagePrefix+path+"/-/call",
+			`{"arguments":[{"name":"ref","value":{"id":"bd-1"}}`+extra+`]}`, prov)
+		return status, raw
+	}
+	if status, raw := send(`,{"name":"ttl","value":"2h"}`); status == http.StatusOK || len(h.heartbeatRequests()) != 0 {
+		t.Fatalf("unsupported lease length: %d %s", status, raw)
+	}
+	status, raw := send("")
+	var reply map[string]any
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	result := bdpSuccessValue(t, status, reply).(map[string]any)
+	body := result["body"].(map[string]any)
+	reqs := h.heartbeatRequests()
+	if len(reqs) != 1 || reqs[0].Actor != "ann" || reqs[0].IssueID != is.ID ||
+		body["heartbeatAt"] != now.Format(time.RFC3339) || body["leaseExpiresAt"] != expiry.Format(time.RFC3339) {
+		t.Fatalf("heartbeat: %+v %s", reqs, raw)
+	}
+	is.LeaseExpiresAt = nil
+	if status, raw := send(""); status == http.StatusOK {
+		t.Fatalf("accepted inconsistent lease: %s", raw)
+	}
+}
+
+func TestBDPSetState(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	m.issues["bd-1"].Labels = []string{"mode:fast", "mode:slow", "urgent"}
+	m.issues["bd-1"].Ephemeral = true
+	ts := bdpCoreServer(t, m)
+	call := func(assignment string) (int, map[string]any) {
+		return ts.bdpPkgCall(t, "issue/setState", "ref", `{"id":"bd-1"}`, "assignment", assignment, "reason", `"ready"`)
+	}
+	for _, invalid := range []string{`"mode"`, `"=fast"`, `"mode="`} {
+		if status, body := call(invalid); status == http.StatusOK || len(m.creates)+len(m.updates) != 0 {
+			t.Fatalf("invalid assignment %s: %d %v", invalid, status, body)
+		}
+	}
+	status, body := call(`"mode=fast"`)
+	result := bdpSuccessValue(t, status, body).(map[string]any)
+	if len(m.creates) != 1 || len(m.updates) != 1 || result["before"] != "slow" || result["after"] != "fast" || result["event"].(map[string]any)["id"] == "" {
+		t.Fatalf("expected event and repair: %v", result)
+	}
+	create, update := m.creates[0], m.updates[0]
+	if create.ParentID != "bd-1" || create.Actor != bdpDefaultActor || !create.Issue.Ephemeral || create.Issue.IssueType != types.TypeEvent || create.Issue.Description != "Changed mode from slow to fast"+types.ReasonMarker+"ready" {
+		t.Fatalf("event: %+v", create)
+	}
+	want := issueops.LabelPatch{RemovePrefixes: []string{"mode:"}, Add: []string{"mode:fast"}}
+	if update.IssueID != "bd-1" || update.Actor != create.Actor || !update.AllowTemplate || !reflect.DeepEqual(update.Patch.Labels, want) {
+		t.Fatalf("repair: %+v", update)
+	}
+	m.issues["bd-1"].Labels = []string{"mode:fast", "urgent"}
+	status, body = call(`"mode=fast"`)
+	result = bdpSuccessValue(t, status, body).(map[string]any)
+	if len(m.creates) != 1 || len(m.updates) != 1 || result["event"] != nil || result["before"] != "fast" || result["after"] != "fast" {
+		t.Fatalf("expected no change: %v", result)
+	}
+}
+
 func TestBDPLabelReads(t *testing.T) {
 	m := newBDPMemStore(bdpSampleIssues()...)
 	m.issues["bd-1"].Labels = []string{"mode-extra:no", "mode:one:two", "urgent"}

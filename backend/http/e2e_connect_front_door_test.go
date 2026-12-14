@@ -395,6 +395,9 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"comment", "stdlib/comment", true},
 		{"comments-add", "stdlib/comment", true},
 		{"forget", "memory/forget", true},
+		{"set-state", "issue/setState", true},
+		{"heartbeat", "issue/heartbeat", true},
+		{"dep-remove", "issue/dep/remove", true},
 	}
 	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
 	// The two parsers start from independent copies of the same seed.
@@ -403,6 +406,11 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		m := prepareFrontDoorMatrix(t, f)
 		for _, tc := range cases {
 			r, ok := byID[tc.id]
+			if tc.id == "heartbeat" && len(r.c.Verify) == 0 {
+				// The original heartbeat case checks the response only. Also
+				// compare the persisted lease on both independent stores.
+				r.c.Verify = [][]string{{"show", r.c.Args[1], "--json"}}
+			}
 			if !ok || r.c.Fresh || tc.write != (len(r.c.Verify) > 0) {
 				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
 			}
@@ -410,6 +418,22 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				m.asdesired, m.expectedOp = mode, tc.op
 				for _, msg := range m.runCase(t, r) {
 					t.Error(msg)
+				}
+				// After the original write and its persistence checks, replay
+				// against the changed stores. The replay must match the native
+				// no-op response and pass the read-only store snapshot check.
+				replay := r
+				switch tc.id {
+				case "set-state":
+					replay.c.ExpectStdout = `"changed"\s*:\s*false`
+				case "dep-remove":
+					replay.c.ExpectStdout = `"removed"\s*:\s*false`
+				default:
+					return
+				}
+				replay.c.Verify = nil
+				for _, msg := range m.runCase(t, replay) {
+					t.Errorf("replay: %s", msg)
 				}
 			})
 		}
@@ -643,8 +667,8 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		measuring = true
 		if m.asdesired != "" && len(c.Verify) > 0 {
 			// A projected write must honor the same local veto before any data call.
-			if m.expectedOp == "memory/forget" {
-				// A text deletion would lose the deleted value. Refuse before
+			if m.expectedOp == "memory/forget" || m.expectedOp == "issue/dep/remove" {
+				// The delete result cannot support text rendering. Refuse before
 				// sending a write, then prove the memory is still deletable below.
 				textArgs := make([]string, 0, len(args))
 				for _, word := range args {
@@ -727,6 +751,20 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 				}
 				if json.Unmarshal([]byte(vs.stdout), &recalled) != nil || recalled.Key != c.Args[1] || recalled.Found == nil || *recalled.Found || recalled.Value != "" {
 					failf("verify missing memory: %s", vs)
+				}
+			}
+			if m.asdesired != "" && m.expectedOp == "issue/heartbeat" {
+				for _, side := range []frontDoorResult{vs, vl} {
+					var issues []struct {
+						ID, Status, Assignee string
+						Heartbeat            time.Time `json:"heartbeat_at"`
+						Expires              time.Time `json:"lease_expires_at"`
+					}
+					if json.Unmarshal([]byte(side.stdout), &issues) != nil || len(issues) != 1 || issues[0].ID != c.Args[1] ||
+						issues[0].Status != "in_progress" || issues[0].Assignee != "worker" || issues[0].Heartbeat.IsZero() ||
+						!issues[0].Expires.After(issues[0].Heartbeat) {
+						failf("verify heartbeat lease: %s", side)
+					}
 				}
 			}
 			if vl.code == 0 || missing {

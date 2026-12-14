@@ -63,6 +63,12 @@ Examples:
 		}
 		ctx := withLeaseTTL(rootCtx, leaseTTL)
 		id := args[0]
+		if t, ok := asdesiredTarget(); ok {
+			if leaseTTL > 0 {
+				return HandleErrorRespectJSON("heartbeat %s: --ttl is not supported on the remote bd serve route: its heartbeat request carries no lease length, so the server would grant its default lease", id)
+			}
+			return runAsdesiredIssueRef(ctx, t, desiredHeartbeat, id, false)
+		}
 
 		// One role on every route: the store's own
 		// Heartbeater accessor on the direct routes — dolt, embedded dolt and

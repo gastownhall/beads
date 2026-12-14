@@ -236,6 +236,9 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 | `bd comment ID TEXT --json` | `bd asdesired comment ID TEXT --json` |
 | `bd comments add ID TEXT --json` | `bd asdesired comments add ID TEXT --json` |
 | `bd label list ID --json` | `bd asdesired label list ID --json` |
+| `bd dep remove SOURCE TARGET --json` | `bd asdesired dep remove SOURCE TARGET --json` |
+| `bd heartbeat ID --json` | `bd asdesired heartbeat ID --json` |
+| `bd set-state ID DIMENSION=VALUE [--reason TEXT] --json` | `bd asdesired set-state ID DIMENSION=VALUE [--reason TEXT] --json` |
 | `bd state ID DIMENSION --json` | `bd asdesired state ID DIMENSION --json` |
 | `bd comments ID --json` | `bd asdesired comments ID --json` |
 | `bd forget KEY --json` | `bd asdesired forget KEY --json` |
@@ -250,11 +253,17 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 
 Use full, unversioned issue IDs and literal memory keys. Label edits accept
 one issue and one label at a time. Quote multiword comment text as a single
-argument. Both parsers write to the connected project. `forget` requires
-`--json` because the deletion result omits the previous memory text. Configuration
-commands cover database settings only. For `config set`, use a lowercase key without surrounding whitespace
-and a nonempty value. Protected keys and the versioned history switch are excluded. If any requested value is withheld or empty,
-the whole request fails because the catalog requires a value for each key.
+argument. Both parsers write to the connected project. `forget` and `dep remove`
+require `--json` because the deletion result omits the previous memory text and
+issue titles. Use exact local issue IDs for both ends of a dependency.
+`heartbeat` uses the server's default lease length and refuses `--ttl`.
+
+Configuration commands cover database settings only. For `config set`, use a
+lowercase key without surrounding whitespace and a nonempty value. Protected
+keys and the versioned history switch are excluded. If any requested value is
+withheld or empty, the whole request fails because the catalog requires a value
+for each key.
+
 The experiment blocks implicit fallback to the v0 bridge for data operations. Other
 commands may fail while it is enabled. Unset the variable to restore the
 default BDP behavior. The separate `bd asbuilt` tree reflects v0 operations.
