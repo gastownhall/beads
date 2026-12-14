@@ -62,7 +62,7 @@ func init() {
 		"include-dependents")
 	add("show", Rule{Class: Projection, Step: readOne, Needs: []string{"get.selector"}, Why: "expand of a computed children projection, which Issue does not declare yet"},
 		"children")
-	add("show", Rule{Class: Generic, Step: readSet, Carrier: "graph", Why: "a reverse lookup or thread walk: the standard library's graph"},
+	add("show", Rule{Class: Generic, Step: readSet, Carrier: PackageStdlib + "/graph", Why: "a reverse lookup or thread walk: the standard library's graph"},
 		"refs thread")
 	add("show", Rule{Class: Issue, Step: act, Carrier: CarrierUndeclared, Why: "the actor's active issue: claim state plus what this client last touched"},
 		"current")
@@ -105,7 +105,7 @@ func init() {
 		"parent no-parent")
 	add("list", Rule{Class: Primitive, Step: readSet, Why: "the limit, or lifting a default condition"},
 		"limit all include-all-types include-ephemeral include-gates include-infra include-templates")
-	add("list", Rule{Class: Primitive, Step: readSet, Needs: []string{"list.sort"}, Else: "query", Why: "list's sort where the service advertises it, else the standard library's query"},
+	add("list", Rule{Class: Primitive, Step: readSet, Needs: []string{"list.sort"}, Else: StdlibQueryOperation, Why: "list's sort where the service advertises it, else the standard library's query"},
 		"sort reverse")
 	add("list", Rule{Class: Primitive, Step: readSet, Why: "a selector omit, which bd applies to the answer itself when the service has no selector"},
 		"brief skip-labels")
@@ -113,9 +113,9 @@ func init() {
 		"deps format include-comments")
 	add("list", Rule{Class: ClientOnly, Why: "display, and client-side guards"},
 		"flat tree pretty long no-pager watch max-rows")
-	add("list", Rule{Class: Generic, Step: readSet, Carrier: "query", Why: "an OR, or a pattern over each label: the standard library's query"},
+	add("list", Rule{Class: Generic, Step: readSet, Carrier: StdlibQueryOperation, Why: "an OR, or a pattern over each label: the standard library's query"},
 		"empty-description label-pattern label-regex no-pinned")
-	add("list", Rule{Class: Issue, Step: act, Carrier: "listReadyWork", Why: "readiness is the issue package's definition"},
+	add("list", Rule{Class: Issue, Step: act, Carrier: PackageIssue + "/listReadyWork", Why: "readiness is the issue package's definition"},
 		"ready")
 	add("list", Rule{Class: NotPortable, Why: "Core pages by cursor only"},
 		"offset")
@@ -164,7 +164,7 @@ func init() {
 		"assignee")
 	add("update", Rule{Class: Issue, Step: writeFields, Carrier: CarrierRoutine, Managed: true, Why: "clearing a deferral restores readiness"},
 		"defer")
-	add("update", Rule{Class: Issue, Step: act, Carrier: "claimIssue", Why: "a claim lease"},
+	add("update", Rule{Class: Issue, Step: act, Carrier: PackageIssue + "/claimIssue", Why: "a claim lease"},
 		"claim ttl")
 	add("update", Rule{Class: Issue, Step: act, Carrier: CarrierRoutine, Why: "who closed the issue, or overriding a close guard"},
 		"session force")

@@ -89,6 +89,12 @@ func newGenericService(t *testing.T, core string, members []bdproute.Member) *ge
 		if len(b) > 0 {
 			line += " " + string(b)
 		}
+		// A read of the live stream is told from a page read by its
+		// transport.
+		sse := r.Header.Get("Accept") == "text/event-stream"
+		if sse {
+			line += " (sse)"
+		}
 		svc.got = append(svc.got, line)
 		svc.ifMatch = append(svc.ifMatch, r.Header.Get("If-Match"))
 		w.Header().Set("Content-Type", "application/json")
@@ -102,6 +108,9 @@ func newGenericService(t *testing.T, core string, members []bdproute.Member) *ge
 			status, body := http.StatusOK, `{"id":"x","rev":"r1"}`
 			if svc.answer != nil {
 				status, body = svc.answer(r.Method, r.URL.Path, q)
+			}
+			if sse && status == http.StatusOK {
+				w.Header().Set("Content-Type", "text/event-stream")
 			}
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, body)

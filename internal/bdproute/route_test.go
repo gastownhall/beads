@@ -101,7 +101,7 @@ func TestChoose(t *testing.T) {
 		{"display flags change nothing", "show", "long short", 1, map[string]string{
 			"read-only": "get", "store": "get"}},
 		{"several ids need getMany", "show", "", 2, map[string]string{
-			"read-only": "refuse: no reflect", "store": "refuse: needs the operation getMany, which this service does not offer", "stage 2": "call getMany"}},
+			"read-only": "refuse: no reflect", "store": "refuse: needs the operation stdlib/getMany, which this service does not offer", "stage 2": "call stdlib/getMany"}},
 		{"comments ride the selector", "show", "include-comments", 1, map[string]string{
 			"read-only": "get", "store": "refuse: get.selector", "stage 2": "get"}},
 		{"relationships can be turned off on any service", "show", "no-inbound no-outbound no-relationships", 1, map[string]string{
@@ -120,9 +120,9 @@ func TestChoose(t *testing.T) {
 		{"sort falls back to query", "list", "status sort", 0, map[string]string{
 			"read-only": "list", "store": "refuse: query", "stage 2": "list"}},
 		{"a label pattern is a query", "list", "label-regex status", 0, map[string]string{
-			"read-only": "refuse: no reflect", "stage 2": "call query"}},
+			"read-only": "refuse: no reflect", "stage 2": "call stdlib/query"}},
 		{"ready is the issue package's", "list", "ready priority", 0, map[string]string{
-			"store": "refuse: listReadyWork", "stage 2": "call listReadyWork"}},
+			"store": "refuse: issue/listReadyWork", "stage 2": "call issue/listReadyWork"}},
 		{"ready and a label pattern have no single request", "list", "ready label-regex", 0, map[string]string{
 			"stage 2": "refuse: no single request"}},
 		{"offset is not portable", "list", "offset", 0, map[string]string{
@@ -131,9 +131,9 @@ func TestChoose(t *testing.T) {
 		{"plain fields are one create", "create", "title priority type", 0, map[string]string{
 			"read-only": "refuse: does not offer create", "store": "create", "stage 2": "create"}},
 		{"labels need createResource", "create", "title labels", 0, map[string]string{
-			"store": "refuse: createResource", "stage 2": "call createResource"}},
+			"store": "refuse: stdlib/createResource", "stage 2": "call stdlib/createResource"}},
 		{"status is plain where nothing manages it", "create", "title status", 0, map[string]string{
-			"store": "create", "stage 2": "call createResource"}},
+			"store": "create", "stage 2": "call stdlib/createResource"}},
 		{"parent has no declared operation", "create", "title parent", 0, map[string]string{
 			"store": "refuse: no operation that can carry it yet", "stage 2": "refuse: no operation that can carry it yet"}},
 
@@ -142,15 +142,15 @@ func TestChoose(t *testing.T) {
 		{"if-revision needs the capability", "update", "title if-revision", 1, map[string]string{
 			"store": "refuse: patch.ifRevision", "stage 2": "patch"}},
 		{"several ids need updateResource", "update", "title", 2, map[string]string{
-			"store": "refuse: updateResource", "stage 2": "call updateResource"}},
+			"store": "refuse: stdlib/update", "stage 2": "call stdlib/updateResource"}},
 		{"status is managed where the issue package is hosted", "update", "status", 1, map[string]string{
-			"store": "patch", "stage 2": "call updateResource"}},
+			"store": "patch", "stage 2": "call stdlib/updateResource"}},
 		{"a bare claim is claimIssue", "update", "claim", 1, map[string]string{
-			"store": "refuse: claimIssue", "stage 2": "call claimIssue"}},
+			"store": "refuse: issue/claimIssue", "stage 2": "call issue/claimIssue"}},
 		{"a claim beside a field write is updateResource", "update", "claim title", 1, map[string]string{
-			"stage 2": "call updateResource"}},
+			"stage 2": "call stdlib/updateResource"}},
 		{"labels need updateResource", "update", "add-label", 1, map[string]string{
-			"store": "refuse: updateResource", "stage 2": "call updateResource"}},
+			"store": "refuse: stdlib/updateResource", "stage 2": "call stdlib/updateResource"}},
 		{"a storage class change has no operation", "update", "ephemeral", 1, map[string]string{
 			"stage 2": "refuse: no operation that can carry it yet"}},
 
@@ -159,7 +159,7 @@ func TestChoose(t *testing.T) {
 		{"dry-run needs the capability", "delete", "dry-run", 1, map[string]string{
 			"store": "refuse: delete.dryRun", "stage 2": "delete"}},
 		{"several ids need deleteMany", "delete", "force", 3, map[string]string{
-			"store": "refuse: deleteMany", "stage 2": "call deleteMany"}},
+			"store": "refuse: stdlib/deleteMany", "stage 2": "call stdlib/deleteMany"}},
 		{"bd's cascade is not Core's", "delete", "cascade force", 1, map[string]string{
 			"stage 2": "refuse: no operation that can carry it yet"}},
 

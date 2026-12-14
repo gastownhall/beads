@@ -123,7 +123,7 @@ func TestSearchNode(t *testing.T) {
 
 func TestLowerShowMany(t *testing.T) {
 	req, err := LowerShowMany(Input{Command: "show", IDs: []string{"a", "b"}, Flags: map[string][]string{"no-relationships": {"true"}}})
-	if err != nil || req.Operation != GetManyOperation || strings.Join(req.Refs, ",") != "a,b" || req.NotShown == "" {
+	if err != nil || req.Operation != ShowOperation || strings.Join(req.Refs, ",") != "a,b" || req.NotShown == "" {
 		t.Errorf("request is %+v, %v", req, err)
 	}
 	var refusal *RefusalError

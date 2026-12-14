@@ -48,11 +48,19 @@ func TestReportCallResultExitCodes(t *testing.T) {
 		want int
 	}{
 		{"success", wire.CallResult{Status: 200, Kind: "success", Outcome: json.RawMessage(`{"kind":"success","value":1}`)}, 0},
-		{"failure", wire.CallResult{Status: 409, Kind: "failure", Outcome: json.RawMessage(`{"kind":"failure","error":{"code":"conflict"}}`)}, callExitFailed},
-		{"fault", wire.CallResult{Status: 404, Kind: "fault", Outcome: json.RawMessage(`{"kind":"fault","problem":{"code":"resource-not-found"}}`)}, callExitFailed},
-		{"canceled", wire.CallResult{Status: 200, Kind: "canceled", Outcome: json.RawMessage(`{"kind":"canceled","reason":"r"}`)}, callExitFailed},
-		{"not offered", wire.CallResult{Status: 405, NotOffered: true, Problem: json.RawMessage(`{"title":"Read-only provider"}`)}, callExitNotOffered},
-		{"refused", wire.CallResult{Status: 400, Problem: json.RawMessage(`{"code":"invalid-parameter"}`)}, callExitFailed},
+		{"failure", wire.CallResult{Status: 409, Kind: "failure", Outcome: json.RawMessage(`{"kind":"failure","error":{"code":"conflict"}}`)}, bdpExitClientError},
+		{"fault not found", wire.CallResult{Status: 404, Kind: "fault", Outcome: json.RawMessage(`{"kind":"fault","problem":{"code":"resource-not-found"}}`)}, bdpExitClientError},
+		{"fault capability-not-supported", wire.CallResult{Status: 405, Kind: "fault", Outcome: json.RawMessage(`{"kind":"fault","problem":{"code":"capability-not-supported","status":405}}`)}, bdpExitNotSupported},
+		{"fault internal", wire.CallResult{Status: 500, Kind: "fault", Outcome: json.RawMessage(`{"kind":"fault","problem":{"code":"internal","status":500}}`)}, bdpExitOther},
+		{"fault keys on its problem's status", wire.CallResult{Status: 200, Kind: "fault", Outcome: json.RawMessage(`{"kind":"fault","problem":{"code":"conflict","status":409}}`)}, bdpExitClientError},
+		{"canceled", wire.CallResult{Status: 200, Kind: "canceled", Outcome: json.RawMessage(`{"kind":"canceled","reason":"r"}`)}, 0},
+		{"unknown arm", wire.CallResult{Status: 200, Kind: "deferred", Outcome: json.RawMessage(`{"kind":"deferred"}`)}, bdpExitOther},
+		{"not offered 405 without a code", wire.CallResult{Status: 405, NotOffered: true, Problem: json.RawMessage(`{"title":"Read-only provider"}`)}, bdpExitClientError},
+		{"not offered 404 without a code", wire.CallResult{Status: 404, NotOffered: true, Problem: json.RawMessage(`{"title":"Not Found"}`)}, bdpExitClientError},
+		{"not offered bare 501", wire.CallResult{Status: 501, NotOffered: true, Problem: json.RawMessage(`{"title":"Not Implemented"}`)}, bdpExitOther},
+		{"not offered capability-not-supported", wire.CallResult{Status: 405, NotOffered: true, Problem: json.RawMessage(`{"code":"capability-not-supported","status":405}`)}, bdpExitNotSupported},
+		{"refused", wire.CallResult{Status: 400, Problem: json.RawMessage(`{"code":"invalid-parameter"}`)}, bdpExitClientError},
+		{"refused 503", wire.CallResult{Status: 503, Problem: json.RawMessage(`{"code":"unavailable"}`)}, bdpExitOther},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

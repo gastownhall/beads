@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -493,6 +494,12 @@ const bdpChangesChannel = "sys/changes"
 // since is the native --since, a sequence number. A position in a BDP
 // feed is a cursor, which a number cannot hold, so only 0 (the start) is
 // taken.
+//
+// follow is the native --follow. The feed is read to its end as above, and
+// then read live from where that read stopped, with pull's sse transport
+// (gastownhall/bdp#813): each change prints as it arrives, until the
+// service ends the stream or bd is stopped. A service whose pull does not
+// offer sse is refused before anything is read.
 func bdpEvents(ctx context.Context, command string, since int64, limit int, follow bool) (handled bool, err error) {
 	ws, err := openBDPWorkspace(command)
 	if ws == nil {
@@ -501,14 +508,21 @@ func bdpEvents(ctx context.Context, command string, since int64, limit int, foll
 	switch {
 	case since != 0:
 		return true, ws.refuse("--since takes a sequence number, and a position in a BDP service's change feed is a cursor, which a number cannot hold; without it the feed is read from its start")
-	case follow:
-		return true, ws.refuse("--follow needs the feed as a stream (pull.sse or pull.jsonl), which bd does not read here yet; without it the feed is read once, to its end")
+	case follow && ws.out != "":
+		return true, ws.refuse(fmt.Sprintf("--output-mode %s prints the changes as one object once the feed is read, and a followed feed is never read to its end; use --output-mode text, or drop --follow", ws.out))
 	}
-	if !ws.profile.Offers("pull") {
+	if !ws.profile.Offers("pull") || (follow && !ws.profile.Advertises("pull.sse")) {
 		ws.refresh(ctx)
 	}
 	if !ws.profile.Offers("pull") {
 		return true, ws.refuse("it needs the primitive pull, which this service does not offer")
+	}
+	if follow && !ws.profile.Advertises("pull.sse") {
+		offers := "page only"
+		if ws.profile.Advertises("pull.jsonl") {
+			offers = "page and jsonl"
+		}
+		return true, ws.refuse("--follow reads the feed live with pull's sse transport, and this service's pull offers " + offers + "; without --follow the feed is read once, to its end")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
@@ -541,6 +555,10 @@ func bdpEvents(ctx context.Context, command string, since int64, limit int, foll
 		}
 		res, err := ws.conn.PullPage(ctx, bdpChangesChannel, cursor, want)
 		if err != nil {
+			if follow && ctx.Err() != nil {
+				// Stopped while catching up: a clean stop, as natively.
+				return true, nil
+			}
 			return true, bdpLocalError("%v", err)
 		}
 		if res.Page == nil {
@@ -555,7 +573,9 @@ func bdpEvents(ctx context.Context, command string, since int64, limit int, foll
 			return true, bdpLocalError("pull at %s did not answer with a page: %v", ws.serverURL, err)
 		}
 		for _, item := range p.Items {
-			if limit > 0 && printed == limit {
+			// Following prints the whole page: the stream goes on from
+			// the page's cursor, after its last item.
+			if limit > 0 && printed == limit && !follow {
 				return true, done()
 			}
 			if err := emit(item); err != nil {
@@ -564,9 +584,50 @@ func bdpEvents(ctx context.Context, command string, since int64, limit int, foll
 			printed++
 		}
 		if p.Cursor == "" || p.Head || len(p.Items) == 0 || (limit > 0 && printed >= limit) {
+			if follow {
+				// A live source's page always carries its cursor, the
+				// place the stream goes on from. Without one, the stream
+				// would start the feed again.
+				if p.Cursor == "" && printed > 0 {
+					return true, bdpLocalError("pull at %s ended its page without a cursor, so bd cannot follow the feed from where the read stopped", ws.serverURL)
+				}
+				return true, ws.followChanges(ctx, p.Cursor, enc)
+			}
 			return true, done()
 		}
 		cursor = p.Cursor
+	}
+}
+
+// followChanges is bd events tail --follow after the feed was read to its
+// end: one pull of the change feed with the sse transport, resuming after
+// cursor, printing each change as it arrives. The stream ending, or bd
+// being stopped, ends the command cleanly, as natively.
+func (ws *bdpWorkspace) followChanges(ctx context.Context, cursor string, enc *json.Encoder) error {
+	stream, err := ws.conn.Pull(ctx, bdpChangesChannel, cursor)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		var prob *wire.ProblemError
+		if errors.As(err, &prob) {
+			fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused to stream %s: %v\n", ws.serverURL, bdpChangesChannel, err) //nolint:gosec // G705: a terminal, not a browser context
+			return &exitError{Code: bdpProblemErrorExit(prob)}
+		}
+		return bdpLocalError("%v", err)
+	}
+	defer stream.Close()
+	for {
+		ev, err := stream.Next()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return bdpLocalError("following %s at %s: %v", bdpChangesChannel, ws.serverURL, err)
+		}
+		if err := enc.Encode(json.RawMessage(ev.Data)); err != nil {
+			return bdpLocalError("the BDP service at %s streamed a change that is not JSON: %v", ws.serverURL, err)
+		}
 	}
 }
 

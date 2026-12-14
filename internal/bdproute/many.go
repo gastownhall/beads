@@ -11,19 +11,22 @@ import (
 // standard-library operation, never one request for each resource.
 
 // The standard library operations those commands call.
+const BatchOperation = "batch"
+
+// The standard library's delete, by its qualified name (see Facade): it
+// deletes one resource or several in one request. Services offered it as
+// deleteResources (the stdlib draft, gastownhall/bdp#820) and as
+// deleteMany; bd calls the newest name a service offers.
 const (
-	// DeleteResourcesOperation deletes one resource or several in one
-	// request (stdlib draft, gastownhall/bdp#820). Services offered it as
-	// deleteMany (DeleteManyOperation); bd calls the newer name where a
-	// service offers both.
-	DeleteResourcesOperation = "deleteResources"
-	DeleteManyOperation      = "deleteMany"
-	BatchOperation           = "batch"
+	DeleteOperation          = PackageStdlib + "/delete"
+	DeleteResourcesOperation = PackageStdlib + "/deleteResources"
+	DeleteManyOperation      = PackageStdlib + "/deleteMany"
 )
 
 // ManyArgument is the name of the argument that carries the refs of a
-// call of op: resources for showResources and deleteResources, refs for
-// the earlier names.
+// call of op, a qualified name: resources for the draft's showResources
+// and deleteResources, refs for show and delete and the names before the
+// draft.
 func ManyArgument(op string) string {
 	switch op {
 	case ShowResourcesOperation, DeleteResourcesOperation:
@@ -136,11 +139,12 @@ func LowerUpdateMany(in Input, pr Profile) (Request, error) {
 }
 
 // LowerDeleteMany is bd delete with several ids: one call of the standard
-// library's deleteMany (Choose's "call deleteMany"). As for one id, the
+// library's delete (Choose's "call stdlib/delete", or an earlier name the
+// caller puts in Operation). As for one id, the
 // command previews unless --force is given, and --force reaps what would
 // block a delete where the service tracks such edges.
 func LowerDeleteMany(in Input, pr Profile) (Request, error) {
-	req := Request{Primitive: "call", Operation: DeleteManyOperation, Refs: distinct(in.IDs)}
+	req := Request{Primitive: "call", Operation: DeleteOperation, Refs: distinct(in.IDs)}
 	force := false
 	for _, f := range flagNames(in) {
 		switch f {
@@ -159,7 +163,7 @@ func LowerDeleteMany(in Input, pr Profile) (Request, error) {
 	case force:
 		req.Cascade = pr.Advertises("delete.cascade")
 	default:
-		// Without --force bd previews, and deleteMany has its own dry run.
+		// Without --force bd previews, and delete has its own dry run.
 		req.DryRun = true
 	}
 	return req, nil

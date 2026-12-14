@@ -600,7 +600,7 @@ var labelRemoveCmd = &cobra.Command{
 				}
 				return reportLabelEdit(outcomes, labelOperationRemoved, jsonOutput)
 			}
-			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation deleteResources, which bd does not send yet"); handled {
+			if handled, err := bdpLabelRefused("label remove --prefix", "removing every label that starts with a prefix needs the standard library's operation stdlib/delete, which bd does not send yet"); handled {
 				return err
 			}
 			issueIDs, err := resolveIssueIDsForPrefix(rootCtx, args)

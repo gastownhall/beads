@@ -27,6 +27,21 @@ const (
 	AuthorityIssue   = "https://github.com/gastownhall/bdp/blob/main/specs/src/packs/issue/issue.lumen"
 )
 
+// Packages, as a qualified operation name spells them: the segment after
+// sys/packages/ in the path the operation is called at.
+const (
+	PackageStdlib = "stdlib"
+	PackageIssue  = "issue"
+	PackageMemory = "memory"
+)
+
+// Facade is the standard library's multi-resource operations, by their
+// qualified names (bdp-cli §6.2: the last path segment is an operation's
+// name, and the package prefix qualifies it; gastownhall/bdp#739). The issue
+// package declares an update and a create of its own, so bd names these by
+// package wherever it looks one up, never by the bare name.
+var Facade = []string{ShowOperation, DeleteOperation, UpdateOperation, CreateOperation}
+
 // Member is one reflected operation: its package authority's id and its
 // member name.
 type Member struct {
@@ -208,14 +223,28 @@ func (pr Profile) Enumerates() bool {
 	return pr.Offers("enumerate")
 }
 
-// HasOperation reports whether the service reflects the operation, in the
-// standard library or the issue package.
-func (pr Profile) HasOperation(name string) bool {
-	for _, set := range [][]string{pr.Stdlib, pr.Issue} {
-		i := sort.SearchStrings(set, name)
-		if i < len(set) && set[i] == name {
-			return true
-		}
+// HasOperation reports whether the service reflects op, an operation
+// qualified by its package: "stdlib/show", "issue/update". The package
+// picks the authority the member must be reflected under, and the rest is
+// its member name ("stdlib/kv/get" is the stdlib member kv/get). A bare
+// name names no package and is never found: show, update and create may
+// exist in the standard library and the issue package both.
+func (pr Profile) HasOperation(op string) bool {
+	pkg, name, ok := strings.Cut(op, "/")
+	if !ok || name == "" {
+		return false
 	}
-	return false
+	var set []string
+	switch pkg {
+	case PackageStdlib:
+		set = pr.Stdlib
+	case PackageIssue:
+		set = pr.Issue
+	case PackageMemory:
+		set = pr.Memory
+	default:
+		return false
+	}
+	i := sort.SearchStrings(set, name)
+	return i < len(set) && set[i] == name
 }

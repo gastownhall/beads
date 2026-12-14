@@ -292,7 +292,8 @@ bd asbuilt
     | output and the same exit status.
     |
     | The tree is read from the service every time; nothing is cached. A service
-    | that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+    | that takes no calls or has no reflection has no tree, and bd asbuilt exits as
+    | bd call would on that answer (3 for capability-not-supported).
     | bd stdlib reflect prints the reflection itself.
     |
     | Examples:
@@ -585,9 +586,10 @@ bd bdp
     | The target is --scope <url> when given, otherwise the BDP service this
     | workspace is connected to (bd connect <url> --protocol bdp).
     |
-    | Reads: get (alias show), list, revisions. Writes: create, put, update (alias patch),
-    | delete. Operations and channels: call and pull, which bd call and bd pull
-    | are the top-level aliases of.
+    | Reads: get (alias show), list, revisions, and scope (what the scope says of
+    | itself). Writes: create, put, update (alias patch), delete. Operations and
+    | channels: call and pull, which bd call and bd pull are the top-level aliases
+    | of.
     |
     | Output (--output-mode): text (the default: a table for a list, a property
     | view for one resource), json (pretty) or raw (compact JSON). --json is raw.
@@ -599,9 +601,10 @@ bd bdp
     | workspace that has a config.yaml, 'bd config set bdp.output-mode json'; or
     | the BD_BDP_OUTPUT_MODE environment variable.
     |
-    | Exit status: 0 ok; 3 the service does not offer the primitive; 4 the service
-    | refused the request (a 4xx); 5 anything else, including a request bd refused
-    | before sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
+    | Exit status: 0 ok; 3 the service answered capability-not-supported, at
+    | whatever status; 4 the service refused the request with any other 4xx; 5
+    | anything else, including a 501 with no code and a request bd refused before
+    | sending. call and pull keep bd call's and bd pull's: 1, not 5, for a
     | request bd could not make.
   persistent-flag --output-mode type=string default="" usage="text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
   persistent-flag --scope type=string default="" usage="the BDP scope, by URL (default: the BDP service this workspace is connected to)"
@@ -641,8 +644,11 @@ bd bdp call
     | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
     | setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no such operation or does not take calls; 1 bd could not make the call.
+    | Exit status, by the Outcome: 0 success or canceled; 4 failure; a fault
+    | exits as its problem does. By the problem, for a fault or a refusal: 3
+    | capability-not-supported; 4 any other 4xx (not found, conflict, bad
+    | arguments); 5 anything else, a 501 with no code included. 1 bd could not
+    | make the call.
     |
     | Examples:
     |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
@@ -818,9 +824,10 @@ bd bdp pull
     | JSON, as sent; --json is raw) or json (each event pretty). The
     | bdp.output-mode setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
-    | channel or does not offer pull; 4 the service refused the request; 1 bd could
-    | not open the stream.
+    | Exit status: 0 the stream ended or was interrupted; 3 the service answered
+    | capability-not-supported; 4 any other 4xx (no such channel, a bad cursor); 5
+    | any other refusal, a 501 with no code included; 1 bd could not open the
+    | stream.
     |
     | Examples:
     |   bd pull
@@ -892,6 +899,30 @@ bd bdp revisions
   flag --limit -n type=int default="0" usage="cap the page at this many revisions"
   flag --omit type=stringArray default="[]" usage="drop this subtree of each revision, a JSON Pointer (repeatable); id and type stay"
   flag --select type=string default="" usage="the whole selector as JSON, {\"include\":[...],\"omit\":[...],\"expand\":[...]}"
+
+bd bdp scope
+  use: "scope"
+  short: "scope: the scope's service descriptor and capabilities"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | scope: what the scope says of itself, from its two discovery reads: the
+    | service descriptor (GET /: the BDP version it speaks, and its revision) and
+    | the capabilities (GET /sys/capabilities: the primitives it offers under
+    | core, each with its limits, and what it says of the scope under scope).
+    |
+    | Text shows the descriptor's members, then each capability with its limits.
+    | json and raw print both answers as the service sent them, as
+    | {"service": <descriptor>, "capabilities": <capabilities>}.
+    |
+    | The operations, types and channels the scope's packages offer are listed
+    | by bd reflect.
+    |
+    | Examples:
+    |   bd bdp scope
+    |   bd bdp scope --output-mode json
+    |   bd bdp scope --scope https://example.com/bdp
 
 bd bdp update
   use: "update <id> [modifiers]"
@@ -1051,8 +1082,11 @@ bd call
     | pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
     | setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no such operation or does not take calls; 1 bd could not make the call.
+    | Exit status, by the Outcome: 0 success or canceled; 4 failure; a fault
+    | exits as its problem does. By the problem, for a fault or a refusal: 3
+    | capability-not-supported; 4 any other 4xx (not found, conflict, bad
+    | arguments); 5 anything else, a 501 with no code included. 1 bd could not
+    | make the call.
     |
     | Examples:
     |   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
@@ -6580,9 +6614,10 @@ bd pull
     | JSON, as sent; --json is raw) or json (each event pretty). The
     | bdp.output-mode setting changes the default (see bd bdp --help).
     |
-    | Exit status: 0 the stream ended or was interrupted; 3 the service has no such
-    | channel or does not offer pull; 4 the service refused the request; 1 bd could
-    | not open the stream.
+    | Exit status: 0 the stream ended or was interrupted; 3 the service answered
+    | capability-not-supported; 4 any other 4xx (no such channel, a bad cursor); 5
+    | any other refusal, a 501 with no code included; 1 bd could not open the
+    | stream.
     |
     | Examples:
     |   bd pull
@@ -6945,7 +6980,7 @@ bd recompute-blocked
     |   bd recompute-blocked --json   # Machine-parseable {"rows_corrected": N, "rows_abstained": M}
 
 bd reflect
-  use: "reflect [--memberType operation|type|channel] [--authority <url>]"
+  use: "reflect [--member-type operation|type|channel] [--authority <url>]"
   short: "Experimental: list the package members the connected BDP service offers"
   group: "advanced"
   hidden: false
@@ -6960,18 +6995,20 @@ bd reflect
     | a table of the members; --output-mode json or raw for the outcome) and exit
     | status.
     |
-    |   --memberType  only members of this kind: operation, type or channel
-    |   --authority   only members of the package this authority URL names
+    |   --member-type  only members of this kind: operation, type or channel
+    |   --authority    only members of the package this authority URL names
     |
-    | Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-    | no reflect or does not take calls; 1 bd could not make the call.
+    | Exit status: as bd call's: 0 success or canceled; 4 failure; for a fault or
+    | a refusal, 3 capability-not-supported, 4 any other 4xx, 5 anything else (a
+    | 501 with no code included); 1 bd could not make the call.
     |
     | Examples:
     |   bd reflect
-    |   bd reflect --memberType operation
-    |   bd reflect --memberType operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
+    |   bd reflect --member-type operation
+    |   bd reflect --member-type operation --authority https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml
   flag --authority type=string default="" usage="only members of the package this authority URL names"
-  flag --memberType type=string default="" usage="only members of this kind: operation, type or channel"
+  flag --member-type type=string default="" annotations={cobra_annotation_mutually_exclusive=["member-type memberType"]} usage="only members of this kind: operation, type or channel"
+  flag --memberType type=string default="" hidden annotations={cobra_annotation_mutually_exclusive=["member-type memberType"]} usage="DEPRECATED: use --member-type"
   flag --output-mode type=string default="" usage="text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
 
 bd remember

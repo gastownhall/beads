@@ -49,7 +49,8 @@ func pullWorkspace(t *testing.T) *[]string {
 
 // TestPullPrintsOneEventPerLine: bd pull reads sys/changes/-/pull with the
 // cursor as `after` and prints each event compacted onto one line, v0 member
-// and all; an absent channel exits 3.
+// and all; an absent channel (404 resource-not-found) exits 4, by bdp-cli.md
+// §10.
 func TestPullPrintsOneEventPerLine(t *testing.T) {
 	seen := pullWorkspace(t)
 	c, err := dialCaller()
@@ -66,7 +67,7 @@ func TestPullPrintsOneEventPerLine(t *testing.T) {
 
 	var runErr error
 	_ = captureStdout(t, func() error { runErr = runPull(context.Background(), c, "no/such", ""); return nil })
-	if code, ok := exitCodeFromError(runErr); !ok || code != callExitNotOffered {
-		t.Errorf("absent channel: err %v, want exit %d", runErr, callExitNotOffered)
+	if code, ok := exitCodeFromError(runErr); !ok || code != bdpExitClientError {
+		t.Errorf("absent channel: err %v, want exit %d", runErr, bdpExitClientError)
 	}
 }

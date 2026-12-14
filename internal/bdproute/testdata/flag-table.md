@@ -21,8 +21,8 @@
 | `--short` | client only |  | display, or how the id is spelled |
 | `--watch` | client only |  | display, or how the id is spelled |
 | `--children` | issue projection | `get.selector` | expand of a computed children projection, which Issue does not declare yet |
-| `--refs` | stdlib | `graph` | a reverse lookup or thread walk: the standard library's graph |
-| `--thread` | stdlib | `graph` | a reverse lookup or thread walk: the standard library's graph |
+| `--refs` | stdlib | `stdlib/graph` | a reverse lookup or thread walk: the standard library's graph |
+| `--thread` | stdlib | `stdlib/graph` | a reverse lookup or thread walk: the standard library's graph |
 | `--current` | issue | an operation no package declares yet | the actor's active issue: claim state plus what this client last touched |
 | `--as-of` | not portable |  | a Dolt commit; the portable form is ID@REV |
 
@@ -95,11 +95,11 @@
 | `--no-parent` | issue projection |  | compare or missing on a computed parent projection, which Issue does not declare yet |
 | `--parent` | issue projection |  | compare or missing on a computed parent projection, which Issue does not declare yet |
 | `--wisp-type` | issue projection |  | compare on a wisp type, which no type in the issue package declares |
-| `--empty-description` | stdlib | `query` | an OR, or a pattern over each label: the standard library's query |
-| `--label-pattern` | stdlib | `query` | an OR, or a pattern over each label: the standard library's query |
-| `--label-regex` | stdlib | `query` | an OR, or a pattern over each label: the standard library's query |
-| `--no-pinned` | stdlib | `query` | an OR, or a pattern over each label: the standard library's query |
-| `--ready` | issue | `listReadyWork` | readiness is the issue package's definition |
+| `--empty-description` | stdlib | `stdlib/query` | an OR, or a pattern over each label: the standard library's query |
+| `--label-pattern` | stdlib | `stdlib/query` | an OR, or a pattern over each label: the standard library's query |
+| `--label-regex` | stdlib | `stdlib/query` | an OR, or a pattern over each label: the standard library's query |
+| `--no-pinned` | stdlib | `stdlib/query` | an OR, or a pattern over each label: the standard library's query |
+| `--ready` | issue | `issue/listReadyWork` | readiness is the issue package's definition |
 | `--offset` | not portable |  | Core pages by cursor only |
 
 ### `bd create`: one `create`
@@ -139,15 +139,15 @@
 | `--output-mode` | client only |  | how the answer is printed: text, markdown, json or raw |
 | `--silent` | client only |  | where the text comes from, what is printed, or a client-side preview |
 | `--stdin` | client only |  | where the text comes from, what is printed, or a client-side preview |
-| `--deps` | stdlib | `createResource` | edge resources that need the new issue's id, in the same commit |
+| `--deps` | stdlib | `stdlib/create` | edge resources that need the new issue's id, in the same commit |
 | `--file` | stdlib | an operation no package declares yet | one issue per heading is many creates in one request, and no operation takes them yet |
 | `--graph` | stdlib | an operation no package declares yet | many issues with edges among them: a batch whose items refer to each other (gastownhall/bdp#738) |
-| `--labels` | stdlib | `createResource` | label resources that need the new issue's id, in the same commit |
+| `--labels` | stdlib | `stdlib/create` | label resources that need the new issue's id, in the same commit |
 | `--ephemeral` | issue | an operation no package declares yet | the storage class is set by the service in Core |
 | `--no-history` | issue | an operation no package declares yet | the storage class is set by the service in Core |
 | `--no-inherit-labels` | issue | an operation no package declares yet | child id derivation, label inheritance, a fan-out gate or template lint: the issue package names these create operations and declares none |
 | `--parent` | issue | an operation no package declares yet | child id derivation, label inheritance, a fan-out gate or template lint: the issue package names these create operations and declares none |
-| `--status` | issue | `createResource` | a plain member for an open status; creating in a done status needs the close fields too |
+| `--status` | issue | `stdlib/create` | a plain member for an open status; creating in a done status needs the close fields too |
 | `--storage-class` | issue | an operation no package declares yet | the storage class is set by the service in Core |
 | `--validate` | issue | an operation no package declares yet | child id derivation, label inheritance, a fan-out gate or template lint: the issue package names these create operations and declares none |
 | `--waits-for` | issue | an operation no package declares yet | child id derivation, label inheritance, a fan-out gate or template lint: the issue package names these create operations and declares none |
@@ -185,22 +185,22 @@
 | `--design-file` | client only |  | where the text comes from |
 | `--output-mode` | client only |  | how the answer is printed: text, markdown, json or raw |
 | `--stdin` | client only |  | where the text comes from |
-| `--add-label` | stdlib | `updateResource` | label resources beside the issue, in the same commit |
-| `--append-notes` | stdlib | `updateResource` | appending to a text field: JSON Patch cannot, and read-then-write is two requests |
-| `--parent` | stdlib | `updateResource` | an edge resource beside the issue, in the same commit |
-| `--remove-label` | stdlib | `updateResource` | label resources beside the issue, in the same commit |
-| `--set-labels` | stdlib | `updateResource` | label resources beside the issue, in the same commit |
-| `--assignee` | issue | `updateResource` | a live claim makes the assignee lease behavior |
-| `--claim` | issue | `claimIssue` | a claim lease |
-| `--defer` | issue | `updateResource` | clearing a deferral restores readiness |
+| `--add-label` | stdlib | `stdlib/update` | label resources beside the issue, in the same commit |
+| `--append-notes` | stdlib | `stdlib/update` | appending to a text field: JSON Patch cannot, and read-then-write is two requests |
+| `--parent` | stdlib | `stdlib/update` | an edge resource beside the issue, in the same commit |
+| `--remove-label` | stdlib | `stdlib/update` | label resources beside the issue, in the same commit |
+| `--set-labels` | stdlib | `stdlib/update` | label resources beside the issue, in the same commit |
+| `--assignee` | issue | `stdlib/update` | a live claim makes the assignee lease behavior |
+| `--claim` | issue | `issue/claimIssue` | a claim lease |
+| `--defer` | issue | `stdlib/update` | clearing a deferral restores readiness |
 | `--ephemeral` | issue | an operation no package declares yet | a storage class change; the storage class is set by the service in Core |
-| `--force` | issue | `updateResource` | who closed the issue, or overriding a close guard |
+| `--force` | issue | `stdlib/update` | who closed the issue, or overriding a close guard |
 | `--history` | issue | an operation no package declares yet | a storage class change; the storage class is set by the service in Core |
 | `--no-history` | issue | an operation no package declares yet | a storage class change; the storage class is set by the service in Core |
 | `--persistent` | issue | an operation no package declares yet | a storage class change; the storage class is set by the service in Core |
-| `--session` | issue | `updateResource` | who closed the issue, or overriding a close guard |
-| `--status` | issue | `updateResource` | entering or leaving a done status is a close or a reopen |
-| `--ttl` | issue | `claimIssue` | a claim lease |
+| `--session` | issue | `stdlib/update` | who closed the issue, or overriding a close guard |
+| `--status` | issue | `stdlib/update` | entering or leaving a done status is a close or a reopen |
+| `--ttl` | issue | `issue/claimIssue` | a claim lease |
 
 ### `bd delete`: one `delete`
 

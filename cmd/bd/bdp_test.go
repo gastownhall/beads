@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/steveyegge/beads/internal/bdproute"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // TestBDPSelectorBuildsTheSelectForm: --select and the --include, --omit and
@@ -329,5 +330,73 @@ func TestBDPPrintMarkdown(t *testing.T) {
 	const one = "# A\n\n`a` · note\n\n- **next:** `b`\n\n## tags\n\n| k   | n   |\n| --- | --- |\n| x   | 1   |\n| y   |     |\n"
 	if err != nil || buf.String() != one {
 		t.Errorf("one resource (err = %v):\n%s\nwant:\n%s", err, buf.String(), one)
+	}
+}
+
+// TestBDPProblemExit: every command maps a service's Problem to its exit
+// status the same way (bdp-cli.md §10): 3 on the code
+// capability-not-supported at whatever status, 4 for any other 4xx, 5 for
+// the rest. The status alone never gives 3.
+func TestBDPProblemExit(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		problem string
+		want    int
+	}{
+		{"capability-not-supported at 405", 405, `{"code":"capability-not-supported","status":405}`, bdpExitNotSupported},
+		{"capability-not-supported at 501", 501, `{"code":"capability-not-supported","status":501}`, bdpExitNotSupported},
+		{"capability-not-supported at 400", 400, `{"code":"capability-not-supported"}`, bdpExitNotSupported},
+		{"bare 501", 501, `{"title":"Not Implemented"}`, bdpExitOther},
+		{"501 with no body", 501, ``, bdpExitOther},
+		{"404 with no code", 404, `{"title":"Not Found"}`, bdpExitClientError},
+		{"405 with no code", 405, `{"title":"Method Not Allowed"}`, bdpExitClientError},
+		{"404 resource-not-found", 404, `{"code":"resource-not-found","status":404}`, bdpExitClientError},
+		{"409 conflict", 409, `{"code":"conflict"}`, bdpExitClientError},
+		{"500", 500, `{"code":"internal","status":500}`, bdpExitOther},
+		{"503 with no code", 503, `{}`, bdpExitOther},
+		{"no status: the problem's own", 0, `{"code":"invalid-parameter","status":400}`, bdpExitClientError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := bdpProblemExit(tc.status, json.RawMessage(tc.problem)); got != tc.want {
+				t.Errorf("bdpProblemExit(%d, %s) = %d, want %d", tc.status, tc.problem, got, tc.want)
+			}
+			var p struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal([]byte(tc.problem), &p)
+			if tc.status == 0 {
+				return
+			}
+			pe := &wire.ProblemError{Status: tc.status, Code: p.Code}
+			if got := bdpProblemErrorExit(pe); got != tc.want {
+				t.Errorf("bdpProblemErrorExit(%d, %q) = %d, want %d", tc.status, p.Code, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBDPOutcomeExit: a call's Outcome exits by its kind (bdp-cli.md §10),
+// a fault as its Problem does.
+func TestBDPOutcomeExit(t *testing.T) {
+	cases := []struct {
+		status  int
+		outcome string
+		want    int
+	}{
+		{200, `{"kind":"success","value":1}`, 0},
+		{200, `{"kind":"canceled","reason":"asked"}`, 0},
+		{409, `{"kind":"failure","error":{"code":"conflict"}}`, bdpExitClientError},
+		{404, `{"kind":"fault","problem":{"code":"resource-not-found","status":404}}`, bdpExitClientError},
+		{405, `{"kind":"fault","problem":{"code":"capability-not-supported","status":405}}`, bdpExitNotSupported},
+		{501, `{"kind":"fault","problem":{"status":501}}`, bdpExitOther},
+		{500, `{"kind":"fault","problem":{"code":"internal"}}`, bdpExitOther},
+		{200, `{"kind":"something-new"}`, bdpExitOther},
+	}
+	for _, tc := range cases {
+		if got := bdpOutcomeExit(tc.status, json.RawMessage(tc.outcome)); got != tc.want {
+			t.Errorf("bdpOutcomeExit(%d, %s) = %d, want %d", tc.status, tc.outcome, got, tc.want)
+		}
 	}
 }

@@ -29,7 +29,7 @@ import (
 // routed form; several ids in one bd delete or bd update; bd batch; bd
 // label with several ids or labels; bd import; and bd edit. Each is one
 // request. What changes several resources goes as one call of the standard
-// library's deleteResources or batch, never as one request for each.
+// library's delete or batch, never as one request for each.
 
 // bdpBatchOp is the path of the standard library's batch.
 const bdpBatchOp = wire.StdlibCallPrefix + bdproute.BatchOperation
@@ -203,18 +203,18 @@ type bdpDeleteOutcome struct {
 }
 
 // routedSendDeleteMany is bd delete with several ids: one call of the
-// standard library's deleteResources, or of deleteMany on a service that
-// has not moved to the new name (req.Operation, as the route picked it),
-// with the ids under the argument that operation names them by. Each id
-// has its own outcome, and one that
-// was blocked or never existed does not stop the others. The exit is 1
+// standard library's delete, stdlib/delete, or of an earlier name on a
+// service that has not moved to it (req.Operation, qualified by its
+// package, as the route picked it), with the ids under the argument that
+// operation names them by. Each id has its own outcome, and one that was
+// blocked or never existed does not stop the others. The exit is 1
 // when any id was not deleted for such a reason, as natively.
 func routedSendDeleteMany(ctx context.Context, conn *httpclient.Conn, mode, serverURL string, req bdproute.Request) error {
 	refs := make([]map[string]string, 0, len(req.Refs))
 	for _, id := range req.Refs {
 		refs = append(refs, map[string]string{"id": id})
 	}
-	deleteOp := wire.StdlibCallPrefix + req.Operation
+	deleteOp := wire.PackagesPath + req.Operation
 	args := []wire.CallArgument{{Name: bdproute.ManyArgument(req.Operation), Value: refs}}
 	if req.Cascade {
 		args = append(args, wire.CallArgument{Name: "cascade", Value: true})
@@ -876,7 +876,7 @@ func bdpNoteRefused(id string) (handled bool, err error) {
 	if ws == nil {
 		return err != nil, err
 	}
-	return true, ws.refuse("it appends to the issue's notes, and no single request does that: JSON Patch cannot append, and reading the notes first is a second request. It waits on the standard library's updateResource. bd update " + id + " --notes TEXT replaces the notes in one request")
+	return true, ws.refuse("it appends to the issue's notes, and no single request does that: JSON Patch cannot append, and reading the notes first is a second request. It waits on the standard library's update (stdlib/update). bd update " + id + " --notes TEXT replaces the notes in one request")
 }
 
 // bdpCreateForm is bd create-form once the form is filled in: its values

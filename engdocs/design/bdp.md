@@ -8,6 +8,12 @@ beads' own HTTP contract stays `/v0`, defined by
 `internal/httpapi/spec/openapi.v0.yaml` and
 [bd-serve-v0.md](bd-serve-v0.md).
 
+**Support.** BDP in `bd serve` is experimental, and stays so for now
+(2026-12-13). It is bd's own test server, for the served test tiers below and
+for playtests, and carries no compatibility promise; bd serve says so when it
+starts. `/v0` remains the supported contract. The bar for supporting BDP here
+later is `/v0`'s quality and capability.
+
 `bd serve --protocol bdp|both` answers BDP as one scope mounted at
 `/v-bdp`, beside `/v0` (`internal/httpapi/bdp_serve.go`). The mount is not
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
@@ -113,7 +119,13 @@ older `/-/list`.
 `bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in
 gastownhall/bdp) specifies them: each sends only its primitive, takes the
 primitive's flags, prints the answer in `--output-mode json|raw|text`, and
-exits by that document's table (0 ok, 3 not offered, 4 refused, 5 other). It
+exits by that document's §10 table: 0 ok, 3 the problem code
+`capability-not-supported` at whatever status, 4 any other 4xx, 5 the rest (a
+bare 501 included). A call's Outcome exits 0 for `success` and `canceled`, 4
+for `failure`, and as its Problem for `fault`. Two functions map them,
+`bdpProblemExit` and `bdpOutcomeExit` in `cmd/bd/bdp.go`, for every command
+that reports a service's answer (`bd bdp`, `bd call`, `bd reflect`,
+`bd asbuilt`, `bd stdlib`, `bd pull`, the routed commands). `bd bdp`
 targets `--scope <url>` or else the workspace's BDP connection, so it works
 against any BDP scope. `get`, `list`, `revisions`, `create`, `put`,
 `update` (patch), `delete`, `call` and `pull` are here (`cmd/bd/bdp*.go`);

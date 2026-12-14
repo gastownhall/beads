@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -300,15 +301,80 @@ func TestGenericEvents(t *testing.T) {
 	if out != "{\"ordinal\":1}\n{\"ordinal\":2}\n" {
 		t.Errorf("events tail printed %q", out)
 	}
-	// A sequence number is no cursor, and following needs a stream.
-	for name, run := range map[string]func() (bool, error){
-		"--since":  func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 5, 0, false) },
-		"--follow": func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 0, true) },
+	// A sequence number is no cursor, and following needs pull.sse, which
+	// this service does not offer.
+	for name, tc := range map[string]struct {
+		run  func() (bool, error)
+		says string
+	}{
+		"--since":  {func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 5, 0, false) }, "--since"},
+		"--follow": {func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 0, true) }, "this service's pull offers page only"},
 	} {
-		reqs, _, errOut, code := svc.run(false, run)
-		if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, name) {
+		reqs, _, errOut, code := svc.run(false, tc.run)
+		if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, tc.says) {
 			t.Errorf("events tail %s: exit %d, requests %q, stderr %q", name, code, reqs, errOut)
 		}
+	}
+}
+
+// bd events tail --follow on a service whose pull offers sse: the feed is
+// read to its end, then read live from that page's cursor, each change
+// printed as it arrives, as natively (gastownhall/bdp#813).
+func TestGenericEventsFollow(t *testing.T) {
+	svc := newGenericService(t, `{"pull":{"sse":true,"jsonl":false}}`, nil)
+	svc.answer = func(_, _, query string) (int, string) {
+		switch {
+		case strings.Contains(query, "after=c3"):
+			// The live read: two changes, then the service ends the stream.
+			return 200, "data: {\"ordinal\":4}\n\n: heartbeat\n\ndata: {\"ordinal\":5}\n\n"
+		case strings.Contains(query, "after=c2"):
+			return 200, `{"items":[{"ordinal":3}],"cursor":"c3","head":true}`
+		}
+		return 200, `{"items":[{"ordinal":1},{"ordinal":2}],"cursor":"c2"}`
+	}
+	reqs, out, errOut, code := svc.run(false, func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 0, true) })
+	want := []string{"GET /sys/changes/-/pull", "GET /sys/changes/-/pull?after=c2", "GET /sys/changes/-/pull?after=c3 (sse)"}
+	if code != 0 || !reflect.DeepEqual(reqs, want) {
+		t.Errorf("events tail --follow: exit %d, stderr %q; requests\n got %q\nwant %q", code, errOut, reqs, want)
+	}
+	if want := "{\"ordinal\":1}\n{\"ordinal\":2}\n{\"ordinal\":3}\n{\"ordinal\":4}\n{\"ordinal\":5}\n"; out != want {
+		t.Errorf("events tail --follow printed %q, want %q", out, want)
+	}
+
+	// A limit bounds the read before the stream, which goes on from the
+	// cursor after the last change printed.
+	svc.answer = func(_, _, query string) (int, string) {
+		if strings.Contains(query, "after=c1") {
+			return 200, "data: {\"ordinal\":2}\n\n"
+		}
+		return 200, `{"items":[{"ordinal":1}],"cursor":"c1"}`
+	}
+	reqs, out, _, code = svc.run(false, func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 1, true) })
+	want = []string{"GET /sys/changes/-/pull?limit=1", "GET /sys/changes/-/pull?after=c1 (sse)"}
+	if code != 0 || !reflect.DeepEqual(reqs, want) || out != "{\"ordinal\":1}\n{\"ordinal\":2}\n" {
+		t.Errorf("events tail --follow --limit 1: exit %d, printed %q; requests\n got %q\nwant %q", code, out, reqs, want)
+	}
+
+	// A stream the service refuses is the service's refusal.
+	svc.answer = func(_, _, query string) (int, string) {
+		if strings.Contains(query, "after=c1") {
+			return 410, `{"type":"about:blank","code":"cursor-expired","title":"cursor expired","status":410}`
+		}
+		return 200, `{"items":[{"ordinal":1}],"cursor":"c1","head":true}`
+	}
+	_, _, errOut, code = svc.run(false, func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 0, true) })
+	if code != bdpExitClientError || !strings.Contains(errOut, "refused to stream sys/changes") {
+		t.Errorf("events tail --follow refused: exit %d, stderr %q", code, errOut)
+	}
+
+	// The changes print as one object at the end under --output-mode
+	// json, and a followed feed has no end.
+	old := bdpOutputModeFlag
+	bdpOutputModeFlag = "json"
+	t.Cleanup(func() { bdpOutputModeFlag = old })
+	reqs, _, errOut, code = svc.run(false, func() (bool, error) { return bdpEvents(ctxGeneric, "events tail", 0, 0, true) })
+	if code != bdpExitNotSupported || len(reqs) != 0 || !strings.Contains(errOut, "--output-mode json") {
+		t.Errorf("events tail --follow --output-mode json: exit %d, requests %q, stderr %q", code, reqs, errOut)
 	}
 }
 
