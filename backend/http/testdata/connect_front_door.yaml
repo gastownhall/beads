@@ -346,10 +346,9 @@ commands:
         words: 'connected over v0, not BDP'
         embedded_exit: 5
         bdp:
-          class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer list, and refuses it as capability-not-supported, which bd bdp exits 3 on'
-          exit: 3
-          words: 'capability-not-supported'
+          class: served-only
+          note: 'The issue service lists the seeded issues over BDP. The embedded oracle has no BDP scope.'
+          expect_stdout: '(?m)^e2e-fdalpha\s+FD alpha\s+in_progress\s+1\s*$'
           embedded_exit: 5
   - command: bd bdp explain
     cases:
@@ -404,9 +403,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer create, and refuses it as capability-not-supported, which bd bdp exits 3 on'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'The issue service supports create but rejects a note type.'
+          exit: 4
+          words: 'invalid-parameter.*type "note".*only issues'
           embedded_exit: 5
   - command: bd bdp delete
     cases:
@@ -419,9 +418,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer delete on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'Deleting an absent resource must leave the store unchanged.'
+          exit: 4
+          words: 'resource-not-found.*DELETE /notes/x'
           embedded_exit: 5
   - command: bd bdp pull
     cases:
@@ -449,9 +448,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer put on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'The issue service rejects a nested resource id before writing.'
+          exit: 4
+          words: 'invalid-parameter.*put: this scope hosts only issues.*one-segment id'
           embedded_exit: 5
   - command: bd bdp revisions
     cases:
@@ -493,9 +492,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer patch on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'Updating an absent resource must leave the store unchanged.'
+          exit: 4
+          words: 'resource-not-found.*PATCH /notes/x'
           embedded_exit: 5
   - command: bd blocked
     cases:
