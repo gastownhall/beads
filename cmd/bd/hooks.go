@@ -97,9 +97,11 @@ func hookSectionEndLine() string {
 // must supervise bd rather than alarm+exec it, because the Go runtime catches
 // SIGALRM and takes no action (GH#7753). Only the Perl backend follows up with
 // SIGKILL (hookTimeoutKillAfterSeconds); under coreutils timeout a bd that
-// outlives the SIGTERM keeps the hook waiting. A process that ignores SIGTERM
-// can outlive the hook under either backend. When neither helper is available,
-// the generated hook warns that it is unbounded.
+// outlives the SIGTERM keeps the hook waiting, and a process that ignores
+// SIGTERM can outlive the hook. After a deadline the Perl backend also sends
+// the group SIGKILL once it reaps bd, so a descendant in bd's process group
+// that ignores SIGTERM does not outlive a bd that exits on it (GH#8799). When
+// neither helper is available, the generated hook warns that it is unbounded.
 // The default is 300 seconds (5 minutes) to accommodate chained hooks — e.g.
 // pre-commit framework pipelines that run linters, type-checkers, and builds
 // inside `bd hooks run` via the `.old` hook chain (GH#2732).
@@ -108,7 +110,8 @@ const hookTimeoutSeconds = 300
 
 // hookTimeoutKillAfterSeconds is how long the Perl backend waits after the
 // deadline SIGTERM before it sends SIGKILL to a bd that is still running, and
-// to its process group.
+// to its process group. A bd reaped before that follow-up gets no wait: once
+// bd is reaped after the deadline, the group is killed at once.
 const hookTimeoutKillAfterSeconds = 2
 
 // generateHookSection returns the marked section content for a given hook name.
@@ -142,11 +145,12 @@ const hookTimeoutKillAfterSeconds = 2
 //   - The Perl fallback forks bd into a process group of its own and arms the
 //     alarm in the parent only; alarm+exec would hand SIGALRM to bd, which
 //     ignores it (GH#7753). On expiry it sends the group SIGTERM, then SIGKILL
-//     hookTimeoutKillAfterSeconds later if bd is still running, and exits 142
-//     once bd is reaped. A bd that exits before the deadline keeps its own
-//     status. SIGHUP, SIGINT and SIGTERM that reach the supervisor are passed
-//     on to the group: a Ctrl-C signals the terminal's process group, which no
-//     longer holds bd.
+//     hookTimeoutKillAfterSeconds later if bd is still running. Once bd is
+//     reaped after a deadline it sends the group SIGKILL, which reaches a
+//     descendant that ignored the SIGTERM (GH#8799), and exits 142. A bd
+//     that exits before the deadline keeps its own status. SIGHUP, SIGINT and
+//     SIGTERM that reach the supervisor are passed on to the group: a Ctrl-C
+//     signals the terminal's process group, which no longer holds bd.
 //   - A deadline the selected backend reports (coreutils 124, the Perl
 //     supervisor's 142) warns and continues, except on pre-commit and
 //     pre-push with a runnable foreign <hook>.old: bd runs that chain, so
@@ -223,6 +227,7 @@ func generateHookSection(hookName string) string {
 		"      alarm $t;\n" +
 		"      $done = waitpid $pid, 0;\n" +
 		"      alarm 0;\n" +
+		"      kill \"KILL\", -$pid if $sent;\n" +
 		"      exit 142 if $sent;\n" +
 		"      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);\n" +
 		"    ' -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +

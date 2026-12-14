@@ -144,6 +144,7 @@ if command -v bd >/dev/null 2>&1; then
       alarm $t;
       $done = waitpid $pid, 0;
       alarm 0;
+      kill "KILL", -$pid if $sent;
       exit 142 if $sent;
       exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     ' -- "$_bd_timeout" bd hooks run pre-push "$@"; then

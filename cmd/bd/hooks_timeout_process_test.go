@@ -81,6 +81,22 @@ done
 exit 97
 `
 
+// hookProcessTERMIgnoringDescendantBDStub stands in for a bd that exits on the
+// deadline SIGTERM while a descendant in its process group ignores it, as a
+// chained hook's child can. The descendant writes markerPath three seconds
+// after it starts, two seconds after a one-second deadline, unless the group
+// SIGKILL ends it first (GH#8799). It ignores SIGTERM with an empty trap
+// rather than a handler, so the sleep it runs ignores the signal too. Its
+// stdio is detached, so it cannot hold the test's output pipe open, and its
+// sleep bounds it, so a failing run leaks nothing for long.
+func hookProcessTERMIgnoringDescendantBDStub(markerPath string) string {
+	return `#!/bin/sh
+printf 'descendant-bd-started\n'
+( trap '' TERM; "${HOOK_TEST_SLEEP:?}" 3; : > ` + hookProcessShellQuote(markerPath) + ` ) </dev/null >/dev/null 2>&1 &
+exec "${HOOK_TEST_SLEEP:?}" 10 </dev/null >/dev/null 2>&1
+`
+}
+
 // hookProcessForwardingBDStub stands in for a bd that waits on a child when a
 // signal reaches the hook's process group but not bd's own group, as a Ctrl-C
 // does. Its child waits a second, so the supervisor has installed its
@@ -209,6 +225,7 @@ func TestGeneratedHookTimeoutProcessBoundary(t *testing.T) {
 	t.Run("real coreutils timeout stops bd and the child it waits on", testHookProcessRealTimeoutExpiry)
 	t.Run("real Perl supervisor stops bd and the child it waits on", testHookProcessRealPerlExpiry)
 	t.Run("real Perl supervisor kills a bd that survives TERM", testHookProcessRealPerlKillAfter)
+	t.Run("real Perl supervisor kills a TERM-ignoring descendant of a bd that exits on TERM", testHookProcessRealPerlKillsDescendant)
 	t.Run("real Perl supervisor forwards signals to bd's process group", testHookProcessRealPerlForwardsSignals)
 	t.Run("real Perl supervisor preserves argv and status", testHookProcessRealPerlStatuses)
 	t.Run("Windows checkout rejects System32 timeout", testHookProcessWindowsSystemTimeoutCheckout)
@@ -706,6 +723,33 @@ func testHookProcessRealPerlKillAfter(t *testing.T) {
 	// SIGTERM at 1s, then SIGKILL hookTimeoutKillAfterSeconds later.
 	if result.elapsed > 9*time.Second {
 		t.Errorf("Perl SIGKILL follow-up took %s, want at most 9s", result.elapsed)
+	}
+}
+
+// testHookProcessRealPerlKillsDescendant drives the real Perl supervisor with
+// a bd that exits on the deadline SIGTERM and leaves behind a descendant that
+// ignores it. Once the supervisor reaps bd it must still kill bd's process
+// group, so the descendant does not outlive the hook (GH#8799).
+func testHookProcessRealPerlKillsDescendant(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(hookProcessPerlSignalSkip)
+	}
+	markerPath := filepath.Join(t.TempDir(), "descendant-survived")
+	result := runHookProcessRealPerl(t, hookProcessTERMIgnoringDescendantBDStub(markerPath), "1")
+	if result.exitCode != 0 {
+		t.Fatalf("generated hook exit = %d, want normalized Perl supervisor timeout success\n%s", result.exitCode, result.output)
+	}
+	for _, want := range []string{"descendant-bd-started", "timed out after 1s"} {
+		if !strings.Contains(result.output, want) {
+			t.Fatalf("real Perl did not stop and normalize the bd that exits on TERM: output missing %q\n%s", want, result.output)
+		}
+	}
+	// The descendant would write the marker 3s after it started; wait past that.
+	time.Sleep(5*time.Second - result.elapsed)
+	if _, err := os.Stat(markerPath); err == nil {
+		t.Errorf("bd's TERM-ignoring descendant outlived the hook and wrote %s\n%s", markerPath, result.output)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat marker: %v", err)
 	}
 }
 

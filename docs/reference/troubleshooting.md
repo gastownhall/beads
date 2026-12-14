@@ -734,15 +734,20 @@ deadline.
 Both helpers send `TERM` to `bd` and its process group, so the deadline also
 stops your chained hook. The Perl fallback runs `bd` in a process group of its
 own and sends the group `KILL` if `bd` is still running two seconds after the
-`TERM`. On Git for Windows a coreutils `timeout` (GNU or uutils) is preferred.
-A process that ignores `TERM` can outlive the hook. Both helpers run `bd`
-outside the terminal's foreground process group, so a chained hook that reads
-from the terminal is stopped until the deadline ends it.
+`TERM`. Once `bd` has exited after the deadline, the Perl fallback also sends
+the group `KILL`, so a process in that group that ignores `TERM` does not
+outlive the hook. Under coreutils `timeout` such a process can outlive the
+hook. On Git for Windows a coreutils `timeout` (GNU or uutils) is preferred.
+Both helpers run `bd` outside the terminal's foreground process group, so a
+chained hook that reads from the terminal is stopped until the deadline ends
+it.
 
 Already-installed hook sections are not refreshed automatically. After upgrading
 to a version that changed the timeout probe — the name-only check, the uutils
-coreutils banner, or the Perl fallback that could not stop `bd`
-([#7753](https://github.com/gastownhall/beads/issues/7753)) — run
+coreutils banner, the Perl fallback that could not stop `bd`
+([#7753](https://github.com/gastownhall/beads/issues/7753)), or the Perl
+fallback that let a process ignoring `TERM` outlive the hook
+([#8799](https://github.com/gastownhall/beads/issues/8799)) — run
 `bd hooks install` once to refresh existing canonical sections.
 
 ### Permission denied on git hooks
