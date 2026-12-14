@@ -274,10 +274,10 @@ items, plus:
   edge onto a gate does not count, because that leg of the readiness rule is a
   fanout over the gate's children rather than a status test. Absent when
   nothing gates the issue. DERIVED, not stored: `status` is unaffected, and a
-  nonempty list means `bd ready` withholds the issue on a gate's account. The converse does not
-  hold: only the issue's own edges count, so a child of a gated parent, which
-  `bd ready` also withholds because a blocked parent blocks its children,
-  carries no `gated_by`
+  nonempty list means `bd ready` withholds the issue on a gate's account. The
+  converse does not hold: only the issue's own edges count, so a child of a
+  gated parent, which `bd ready` also withholds because a blocked parent
+  blocks its children, carries no `gated_by`
 
 Show's `dependency_count` and `dependent_count` share their names with the
 `bd list` / `bd ready` fields but not their meaning: show counts every edge

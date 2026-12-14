@@ -14,16 +14,10 @@ func stubGLabHosts(t *testing.T, hosts map[string]glabHost) {
 	stubGLabHostsErr(t, hosts, nil)
 }
 
-// stubGLabHostsErr serves hosts as config file entries.
 func stubGLabHostsErr(t *testing.T, hosts map[string]glabHost, err error) {
 	t.Helper()
-	inFile := make(map[string]glabHost, len(hosts))
-	for key, host := range hosts {
-		host.InFile = true
-		inFile[key] = host
-	}
 	previous := glabHostsFunc
-	glabHostsFunc = func() (map[string]glabHost, error) { return inFile, err }
+	glabHostsFunc = func() (map[string]glabHost, error) { return hosts, err }
 	t.Cleanup(func() { glabHostsFunc = previous })
 }
 
@@ -53,24 +47,26 @@ func TestGitLabURLHostResolution(t *testing.T) {
 		{name: "subfolder wins over api_host path", repo: "https://k.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "k.test/other", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
 		{name: "api_host without path plus subfolder", repo: "https://api.test/gl/team/project", hosts: map[string]glabHost{"k.test": {APIHost: "api.test", Subfolder: "gl"}}, project: "team%2Fproject", host: "k.test"},
 		{name: "unmatched host is lowercased", repo: "https://GitLab.Example.com/ns/proj", project: "ns%2Fproj", host: "gitlab.example.com", hint: true},
+		{name: "empty port", repo: "https://web.corp.test:/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
+		{name: "www.gitlab.com", repo: "https://www.gitlab.com/ns/proj", project: "ns%2Fproj", host: "gitlab.com"},
 		{name: "clone URL", repo: "ssh://git@git.corp.test/ns/proj.git", errContains: "use https://HOST/NAMESPACE/PROJECT"},
 		{name: "trailing slash", repo: "https://web.corp.test/gitlab/ns/proj/", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "inherited ssh_host never picks gitlab.com", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {APIHost: "web.corp.test", Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "gitlab.com": {APIHost: "gitlab.com", Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true, Default: true}}, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default https port", repo: "https://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default https port, uppercase scheme", repo: "HTTPS://web.corp.test:443/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "default http port", repo: "http://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, project: "ns%2Fproj", host: "web.corp.test"},
-		{name: "https on port 80 keeps the port", repo: "https://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, errContains: "does not accept a port"},
+		{name: "https on port 80 keeps the port", repo: "https://web.corp.test:80/gitlab/ns/proj", hosts: glSubfolderSSH, errContains: "refuses ports"},
 		{name: "gitlab.com has no subfolder", repo: "https://gitlab.com/gitlab/x/y", hosts: map[string]glabHost{"gitlab.com": {Subfolder: "gitlab", Default: true}}, project: "gitlab%2Fx%2Fy", host: "gitlab.com"},
 		{name: "inherited settings go to the default host", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Default: true}, "other.test": {Subfolder: "gitlab", SSHHost: "git.corp.test"}}, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "own settings beat inherited", repo: "https://git.corp.test/ns/proj", hosts: map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "other.test": {SSHHost: "git.corp.test"}}, project: "ns%2Fproj", host: "web.corp.test"},
 		{name: "ambiguous never suggests gitlab.com", repo: "https://web.corp.test/gitlab/ns/proj", hosts: map[string]glabHost{"gitlab.com": {APIHost: "web.corp.test/gitlab"}, "z.test": {APIHost: "web.corp.test/gitlab"}}, errContains: "https://z.test/NAMESPACE/PROJECT"},
-		{name: "port in key", repo: "https://code.example.org:8443/gitlab/team/project", hosts: map[string]glabHost{"code.example.org:8443": {Subfolder: "gitlab"}}, errContains: "does not accept a port"},
-		{name: "unmatched port", repo: "https://code.example.org:8443/team/project", errContains: "does not accept a port"},
+		{name: "port in key", repo: "https://code.example.org:8443/gitlab/team/project", hosts: map[string]glabHost{"code.example.org:8443": {Subfolder: "gitlab"}}, errContains: "refuses ports"},
+		{name: "unmatched port", repo: "https://code.example.org:8443/team/project", errContains: "refuses ports"},
 		{name: "page URL", repo: "https://web.corp.test/gitlab/ns/proj/-/merge_requests/3", hosts: glSubfolderSSH, errContains: "page inside a project"},
 		{name: "default gitlab.com entry", repo: "https://gitlab.com/team/project", hosts: map[string]glabHost{"gitlab.com": {}}, project: "team%2Fproject", host: "gitlab.com"},
 		{name: "longest subfolder wins", repo: "https://web.corp.test/gitlab/ns/proj", hosts: map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab"}, "web.corp.test": {}}, project: "ns%2Fproj", host: "git.corp.test"},
-		{name: "root instance on the same host", repo: "https://web.corp.test/ns/proj", hosts: map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab"}, "web.corp.test": {}}, project: "ns%2Fproj", host: "web.corp.test"},
-		{name: "exact key breaks a tie", repo: "https://a.test/team/project", hosts: map[string]glabHost{"a.test": {}, "b.test": {APIHost: "a.test"}}, project: "team%2Fproject", host: "a.test"},
+		{name: "root instance on the same host", repo: "https://web.corp.test/ns/proj", hosts: map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab"}, "web.corp.test": {}}, project: "ns%2Fproj", host: "web.corp.test", hint: true},
+		{name: "exact key breaks a tie", repo: "https://a.test/team/project", hosts: map[string]glabHost{"a.test": {}, "b.test": {APIHost: "a.test"}}, project: "team%2Fproject", host: "a.test", hint: true},
 		{name: "unconfigured gitlab.com", repo: "https://gitlab.com/team/project", project: "team%2Fproject", host: "gitlab.com"},
 		{name: "outside the subfolder", repo: "https://web.corp.test/other/ns/proj", hosts: glLegacyAPIHost, project: "other%2Fns%2Fproj", host: "web.corp.test", hint: true},
 		{name: "ambiguous", repo: "https://web.corp.test/gitlab/ns/proj", hosts: map[string]glabHost{"a.test": {APIHost: "web.corp.test/gitlab"}, "b.test": {APIHost: "web.corp.test/gitlab"}}, errContains: "a.test, b.test"},
@@ -103,7 +99,7 @@ func TestGitLabURLHostArguments(t *testing.T) {
 	failWith := func(stderr string) ghCommandRunner {
 		return func(...string) ([]byte, []byte, error) { return nil, []byte(stderr), errors.New("exit status 1") }
 	}
-	const hint = `no glab config file entry for host "web.corp.test"`
+	const hint = `glab host "web.corp.test" has no subfolder`
 	for _, tt := range []struct {
 		repo, stderr string
 		wantHint     bool
@@ -130,18 +126,16 @@ func TestGitLabURLHostConfigError(t *testing.T) {
 	}
 }
 
-func TestGitLabURLHostHintForEnvOnlyHost(t *testing.T) {
-	previous := glabHostsFunc
-	glabHostsFunc = func() (map[string]glabHost, error) {
-		return map[string]glabHost{"web.corp.test": {Default: true}, "gitlab.com": {}}, nil
-	}
-	t.Cleanup(func() { glabHostsFunc = previous })
+func TestGitLabURLHostHint(t *testing.T) {
+	stubGLabHosts(t, map[string]glabHost{"web.corp.test": {APIHost: "web.corp.test", Own: true}, "sub.corp.test": {Subfolder: "gitlab", Default: true}, "gitlab.com": {Subfolder: "gitlab"}})
 	project, host, hint, err := resolveGitLabProject("https://web.corp.test/gitlab/ns/proj")
 	if err != nil || project != "gitlab%2Fns%2Fproj" || host != "web.corp.test" || !strings.Contains(hint, "--host web.corp.test") {
-		t.Fatalf("resolve = %q %q hint=%q err=%v", project, host, hint, err)
+		t.Fatalf("entry without a subfolder: resolve = %q %q hint=%q err=%v", project, host, hint, err)
 	}
-	if _, _, hint, _ := resolveGitLabProject("https://gitlab.com/ns/proj"); hint != "" {
-		t.Fatalf("gitlab.com hint = %q", hint)
+	for _, repo := range []string{"https://sub.corp.test/gitlab/ns/proj", "https://gitlab.com/ns/proj", "https://www.gitlab.com/ns/proj"} {
+		if _, host, hint, err := resolveGitLabProject(repo); err != nil || hint != "" {
+			t.Errorf("%s: host=%q hint=%q err=%v", repo, host, hint, err)
+		}
 	}
 }
 
@@ -177,7 +171,7 @@ hosts:
     subfolder: gitlab
     ssh_host: git.corp.test
 `
-	want := map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab", Own: true, InFile: true}, "web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true, InFile: true}, "gitlab.com": {Default: true}}
+	want := map[string]glabHost{"git.corp.test": {APIHost: "web.corp.test/gitlab", Own: true}, "web.corp.test": {Subfolder: "gitlab", SSHHost: "git.corp.test", Own: true}, "gitlab.com": {Default: true}}
 	load := func(t *testing.T) map[string]glabHost {
 		t.Helper()
 		hosts, err := loadGLabHosts()
@@ -206,13 +200,13 @@ hosts:
 		empty, system := t.TempDir(), t.TempDir()
 		t.Setenv("XDG_CONFIG_DIRS", empty+string(os.PathListSeparator)+system)
 		writeGLabConfig(t, filepath.Join(system, "glab-cli"), "hosts: {system.test: {}}\n")
-		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"system.test": {InFile: true}, "gitlab.com": {Default: true}}) {
+		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"system.test": {}, "gitlab.com": {Default: true}}) {
 			t.Fatalf("system hosts = %v", hosts)
 		}
 		xdg := t.TempDir()
 		t.Setenv("XDG_CONFIG_HOME", xdg)
 		writeGLabConfig(t, filepath.Join(xdg, "glab-cli"), "hosts: {other.test: {}}\n")
-		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"other.test": {InFile: true}, "gitlab.com": {Default: true}}) {
+		if hosts := load(t); !reflect.DeepEqual(hosts, map[string]glabHost{"other.test": {}, "gitlab.com": {Default: true}}) {
 			t.Fatalf("XDG hosts = %v", hosts)
 		}
 		writeGLabConfig(t, filepath.Join(os.Getenv("HOME"), ".config", "glab-cli"), config)
@@ -254,10 +248,10 @@ hosts:
     subfolder: ""
 `)
 		wantHosts := map[string]glabHost{
-			"a.test":        {Subfolder: "gitlab", InFile: true},
-			"b.test":        {Subfolder: "gitlab", InFile: true},
-			"c.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true, InFile: true},
-			"d.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true, InFile: true},
+			"a.test":        {Subfolder: "gitlab"},
+			"b.test":        {Subfolder: "gitlab"},
+			"c.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true},
+			"d.test":        {Subfolder: "gitlab", APIHost: "api.c.test", Own: true},
 			"web.corp.test": {Subfolder: "gitlab", Default: true},
 		}
 
