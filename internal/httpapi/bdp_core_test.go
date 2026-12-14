@@ -75,7 +75,11 @@ func (m *bdpMemStore) Ready(context.Context, issueops.ReadyRequest) (issueops.Is
 }
 
 func (m *bdpMemStore) Get(_ context.Context, req issueops.GetRequest) (*issueops.IssueDetails, error) {
-	return nil, issueops.ErrNotFound
+	is := m.get(req.ID)
+	if is == nil {
+		return nil, issueops.ErrNotFound
+	}
+	return &issueops.IssueDetails{Issue: *is, Labels: is.Labels}, nil
 }
 
 func (m *bdpMemStore) List(_ context.Context, req issueops.ListRequest) (issueops.IssuePage, error) {
@@ -862,6 +866,53 @@ func TestBDPImportRefusesABrokenStream(t *testing.T) {
 	}
 	if len(m.imports) != 0 {
 		t.Errorf("a refused import wrote %d batches", len(m.imports))
+	}
+}
+
+func TestBDPLabelListAll(t *testing.T) {
+	issues := make([]*types.Issue, bdpMaxLimit+1)
+	for i := range issues {
+		issues[i] = &types.Issue{ID: fmt.Sprintf("bd-%d", i), Labels: []string{"urgent"}}
+	}
+	issues[0].Labels = append(issues[0].Labels, "first")
+	m := newBDPMemStore(issues...)
+	ts := bdpCoreServer(t, m)
+	status, body := ts.bdpPkgCall(t, "stdlib/label/listAll")
+	result, err := json.Marshal(bdpSuccessValue(t, status, body))
+	want := fmt.Sprintf(`[{"count":1,"label":"first"},{"count":%d,"label":"urgent"}]`, len(issues))
+	if err != nil || string(result) != want || len(m.lists) != 2 {
+		t.Fatalf("counts = %s, pages = %d, err = %v", result, len(m.lists), err)
+	}
+}
+
+func TestBDPLabelReads(t *testing.T) {
+	m := newBDPMemStore(bdpSampleIssues()...)
+	m.issues["bd-1"].Labels = []string{"mode-extra:no", "mode:one:two", "urgent"}
+	m.issues["bd-2"].Labels = nil
+	ts := bdpCoreServer(t, m)
+	status, body := ts.bdpPkgCall(t, "stdlib/label/list", "ref", `{"id":"bd-2"}`)
+	if labels, ok := bdpSuccessValue(t, status, body).([]any); !ok || len(labels) != 0 {
+		t.Fatalf("expected an empty label array: %v", body)
+	}
+	status, body = ts.bdpPkgCall(t, "stdlib/label/list", "ref", `{"id":"bd-1"}`)
+	if got, err := json.Marshal(bdpSuccessValue(t, status, body)); err != nil || string(got) != `["mode-extra:no","mode:one:two","urgent"]` {
+		t.Fatalf("labels = %s, err = %v", got, err)
+	}
+	for dimension, want := range map[string]string{`"mode"`: "one:two", `"missing"`: ""} {
+		status, body = ts.bdpPkgCall(t, "issue/state", "ref", `{"id":"bd-1"}`, "dimension", dimension)
+		if got := bdpSuccessValue(t, status, body); got != want {
+			t.Errorf("state %s = %v, want %q", dimension, got, want)
+		}
+	}
+	for _, ref := range []string{`{"id":"bd-1","scope":"https://example.org"}`, `{"id":"bd-1","rev":"v1"}`} {
+		status, body = ts.bdpPkgCall(t, "stdlib/label/list", "ref", ref)
+		if status != http.StatusBadRequest || bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+			t.Errorf("ref %s: %d %v", ref, status, body)
+		}
+	}
+	status, body = ts.bdpPkgCall(t, "stdlib/label/list", "ref", `{"id":"bd-99"}`)
+	if status != http.StatusNotFound || bdpFaultProblem(t, body)["code"] != "resource-not-found" {
+		t.Errorf("absent ref: %d %v", status, body)
 	}
 }
 

@@ -218,14 +218,16 @@ func frontDoorPrepare(ctx context.Context, bin string, f *frontDoorFile, sd *fro
 
 // frontDoorMatrix is one part's server and workspaces.
 type frontDoorMatrix struct {
-	bin     string
-	file    *frontDoorFile
-	store   *embeddeddolt.EmbeddedDoltStore
-	proxy   string
-	counter *requestCounter
-	served  *frontDoorSide
-	twin    *frontDoorSide
-	oracle  *frontDoorSide
+	asdesired  string
+	expectedOp string
+	bin        string
+	file       *frontDoorFile
+	store      *embeddeddolt.EmbeddedDoltStore
+	proxy      string
+	counter    *requestCounter
+	served     *frontDoorSide
+	twin       *frontDoorSide
+	oracle     *frontDoorSide
 }
 
 func newFrontDoorSide(t *testing.T, name string) *frontDoorSide {
@@ -263,9 +265,52 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 			runs[i].c = runs[i].c.overBDP()
 		}
 	}
+	start := time.Now()
+	m := prepareFrontDoorMatrix(t, f)
+	setup := time.Since(start)
+
+	type timing struct {
+		id string
+		d  time.Duration
+	}
+	var timings []timing
+	worksFailed := ""
+	for _, r := range runs {
+		t.Run(r.c.ID, func(t *testing.T) {
+			s := time.Now()
+			fails := m.runCase(t, r)
+			timings = append(timings, timing{r.c.ID, time.Since(s)})
+			if len(fails) == 0 {
+				return
+			}
+			fails = append(fails, frontDoorFooter)
+			for _, msg := range fails {
+				t.Errorf("%s case %s (%s): %s", r.command, r.c.ID, r.c.Class, msg)
+			}
+			if worksFailed != "" {
+				t.Logf("an earlier works case in this part (%s) failed; the served workspace and its twin may have diverged since, so fix that one first", worksFailed)
+			}
+			if r.c.Class == classWorks && !r.c.Fresh && worksFailed == "" {
+				worksFailed = r.c.ID
+			}
+		})
+	}
+	sort.Slice(timings, func(i, j int) bool { return timings[i].d > timings[j].d })
+	var slowest []string
+	for i, tm := range timings {
+		if i == 8 {
+			break
+		}
+		slowest = append(slowest, fmt.Sprintf("%s=%s", tm.id, tm.d.Round(100*time.Millisecond)))
+	}
+	t.Logf("part %d: setup %s; %d cases; total %s; slowest: %s", part, setup.Round(100*time.Millisecond), len(runs),
+		time.Since(start).Round(100*time.Millisecond), strings.Join(slowest, " "))
+}
+
+func prepareFrontDoorMatrix(t *testing.T, f *frontDoorFile) *frontDoorMatrix {
+	t.Helper()
 	bin := buildBD(t)
 
-	start := time.Now()
 	m := &frontDoorMatrix{bin: bin, file: f}
 	m.proxy, m.store, m.counter = startFrontDoorServer(t)
 	m.served = newFrontDoorSide(t, "served")
@@ -309,46 +354,72 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 	fail(err)
 	wg.Wait()
 	if firstErr != nil {
-		t.Fatalf("MATRIX BUG: part %d setup: %v", part, firstErr)
+		t.Fatalf("MATRIX BUG: setup: %v", firstErr)
 	}
-	setup := time.Since(start)
+	return m
+}
 
-	type timing struct {
-		id string
-		d  time.Duration
-	}
-	var timings []timing
-	worksFailed := ""
+// TestE2E_AsdesiredFrontDoor replays the same read cases with both parsers.
+// The normal fixture setup uses the existing transport. Only the command
+// under test opts in. A successful read from the old tunnel must fail here.
+func TestE2E_AsdesiredFrontDoor(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Setenv(e2eProtocolEnv, "bdp")
+	f := loadConnectFrontDoor(t)
+	m := prepareFrontDoorMatrix(t, f)
+	runs := frontDoorRuns(f)
+	byID := make(map[string]frontDoorRun)
+	works := 0
 	for _, r := range runs {
-		t.Run(r.c.ID, func(t *testing.T) {
-			s := time.Now()
-			fails := m.runCase(t, r)
-			timings = append(timings, timing{r.c.ID, time.Since(s)})
-			if len(fails) == 0 {
-				return
-			}
-			fails = append(fails, frontDoorFooter)
-			for _, msg := range fails {
-				t.Errorf("%s case %s (%s): %s", r.command, r.c.ID, r.c.Class, msg)
-			}
-			if worksFailed != "" {
-				t.Logf("an earlier works case in this part (%s) failed; the served workspace and its twin may have diverged since, so fix that one first", worksFailed)
-			}
-			if r.c.Class == classWorks && !r.c.Fresh && worksFailed == "" {
-				worksFailed = r.c.ID
-			}
-		})
-	}
-	sort.Slice(timings, func(i, j int) bool { return timings[i].d > timings[j].d })
-	var slowest []string
-	for i, tm := range timings {
-		if i == 8 {
-			break
+		if r.c.Class == classWorks {
+			works++
+			byID[r.c.ID] = r
 		}
-		slowest = append(slowest, fmt.Sprintf("%s=%s", tm.id, tm.d.Round(100*time.Millisecond)))
 	}
-	t.Logf("part %d: setup %s; %d cases; total %s; slowest: %s", part, setup.Round(100*time.Millisecond), len(runs),
-		time.Since(start).Round(100*time.Millisecond), strings.Join(slowest, " "))
+	cases := []struct{ id, op string }{
+		{"label-list", "stdlib/label/list"},
+		{"state", "issue/state"},
+	}
+	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
+	for _, tc := range cases {
+		r, ok := byID[tc.id]
+		if !ok || r.c.Fresh || len(r.c.Setup)+len(r.c.Verify) > 0 {
+			t.Fatalf("expected a shared read case for %q", tc.id)
+		}
+		for _, mode := range []string{"current", "projected"} {
+			t.Run(tc.id+"/"+mode, func(t *testing.T) {
+				m.asdesired, m.expectedOp = mode, tc.op
+				for _, msg := range m.runCase(t, r) {
+					t.Error(msg)
+				}
+			})
+		}
+	}
+}
+
+func checkAsdesiredRead(wire []string, op string) error {
+	verified := false
+	calls := 0
+	for _, line := range wire {
+		switch line {
+		case "POST /v-bdp/sys/packages/" + op + "/-/call":
+			if !verified {
+				return fmt.Errorf("called %s before checking the project", op)
+			}
+			calls++
+		case "POST /v-bdp/sys/packages/asbuilt/getContext/-/call":
+			verified = true
+		case
+			"GET /v-bdp/sys/capabilities", "GET /v-bdp", "GET /v-bdp/":
+		// Connection handshake.
+		default:
+			return fmt.Errorf("unexpected HTTP request %q", line)
+		}
+	}
+	if calls != 1 {
+		return fmt.Errorf("got %d calls to %s, want one", calls, op)
+	}
+	return nil
 }
 
 // frontDoorStoreState is what the no-write check compares on the server's
@@ -506,7 +577,11 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	}
 	run := func(sd *frontDoorSide, args []string) frontDoorResult {
 		t.Helper()
-		res, err := frontDoorExec(context.Background(), m.bin, sd, c.Stdin, frontDoorExpand(sd, c.Env), frontDoorExpand(sd, args)...)
+		env := frontDoorExpand(sd, c.Env)
+		if sd == served && m.asdesired != "" {
+			env = append(env, "BD_EXPERIMENTAL_ASDESIRED=1")
+		}
+		res, err := frontDoorExec(context.Background(), m.bin, sd, c.Stdin, env, frontDoorExpand(sd, args)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -524,7 +599,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 	}
 
-	checkStore := c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
+	checkStore := m.asdesired != "" || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
 	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
@@ -541,9 +616,21 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	if c.Class == classPendingRuling && c.Observed.Listens {
 		sr, listened = m.runListening(t, served, c)
 	} else {
-		sr = run(served, c.Args)
+		args := c.Args
+		if m.asdesired == "projected" {
+			args = append([]string{"asdesired"}, args...)
+		}
+		sr = run(served, args)
 	}
 	requests := counter.snapshot()
+	if m.asdesired != "" {
+		counter.mu.Lock()
+		requests = append([]string(nil), counter.wire...)
+		counter.mu.Unlock()
+		if err := checkAsdesiredRead(requests, m.expectedOp); err != nil {
+			failf("%v; wire: %v", err, requests)
+		}
+	}
 	t.Logf("bd %s\nserved (%d requests: %s): %s", strings.Join(c.Args, " "), len(requests), strings.Join(requests, ", "), sr)
 	if checkStore {
 		after, err := frontDoorStoreStateOf(store)

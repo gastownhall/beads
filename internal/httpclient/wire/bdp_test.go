@@ -291,6 +291,46 @@ func argValue(call CallRequest, name string) any {
 	return nil
 }
 
+func TestBDPAsdesiredRefusesBridgeFallback(t *testing.T) {
+	t.Setenv("BD_EXPERIMENTAL_ASDESIRED", "1")
+	ctx := context.Background()
+	f := &fakeBDP{pin: "proj-1"}
+	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.get", "issues.create")
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(op string, _ CallRequest) (int, string) {
+		if op == OpGetContext {
+			return 200, success(ctxBody)
+		}
+		return 200, success(`{"id":"bd-1"}`)
+	}))
+	if _, err := c.Handshake(ctx); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	var r Request
+	r.Op, r.Method, r.Path, r.IssueID = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", "bd-1"
+	if err := c.Do(ctx, r, &apigen.Issue{}); !errors.Is(err, ErrUnsupportedOverBDP) {
+		t.Fatalf("asbuilt get: %v", err)
+	}
+	if _, err := c.CreateIssue(ctx, apigen.CreateIssueRequest{Title: "test"}); !errors.Is(err, ErrUnsupportedOverBDP) {
+		t.Fatalf("asbuilt create: %v", err)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("expected only the handshake, got %d requests", rec.count())
+	}
+
+	v0, _ := newTestClient(t, Options{}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"bd-1"}`)
+	})
+	var issue apigen.Issue
+	if err := v0.Do(ctx, r, &issue); err != nil || issue.ID != "bd-1" {
+		t.Fatalf("v0 get: %v %+v", err, issue)
+	}
+	t.Setenv("BD_EXPERIMENTAL_ASDESIRED", "0")
+	issue = apigen.Issue{}
+	if err := c.Do(ctx, r, &issue); err != nil || issue.ID != "bd-1" {
+		t.Fatalf("ordinary BDP get: %v %+v", err, issue)
+	}
+}
+
 func TestBDPDispatcherHelloWorld(t *testing.T) {
 	f := &fakeBDP{pin: "proj-1"}
 	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.create", "issues.read")

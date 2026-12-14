@@ -83,16 +83,22 @@ Examples:
 }
 
 func runState(ctx context.Context, issueID, dimension string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return runAsdesiredState(ctx, t, issueID, dimension)
+	}
 	details, err := resolveStateTarget(ctx, issueID)
 	if err != nil {
 		return HandleErrorRespectJSON("resolving %s: %v", issueID, err)
 	}
 
 	value, _ := findStateLabel(details.Labels, dimension)
+	return printState(details.ID, dimension, value)
+}
 
+func printState(issueID, dimension, value string) error {
 	if jsonOutput {
 		result := map[string]interface{}{
-			"issue_id":  details.ID,
+			"issue_id":  issueID,
 			"dimension": dimension,
 			"value":     value,
 		}

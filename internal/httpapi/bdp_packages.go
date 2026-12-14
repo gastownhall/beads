@@ -55,7 +55,100 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // bdpServedOps are the catalog operations this build implements, by catalog
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
-	"stdlib/show": (*Server).bdpShowMany,
+	"stdlib/show":          (*Server).bdpShowMany,
+	"stdlib/label/list":    (*Server).bdpLabelList,
+	"stdlib/label/listAll": (*Server).bdpLabelListAll,
+	"issue/state":          (*Server).bdpIssueState,
+}
+
+// Reader.Get hydrates sorted labels for both durable issues and wisps.
+// A batch lookup, as used by show, would omit them.
+func (s *Server) bdpReadLabels(r *http.Request, c *bdpPkgCall) ([]string, error) {
+	var ref bdpRef
+	if err := c.decode("ref", &ref); err != nil {
+		return nil, err
+	}
+	if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" {
+		return nil, bdpInvalid("ref", "supply a local id without a revision")
+	}
+	rd, err := s.reader(r)
+	if err != nil {
+		return nil, err
+	}
+	details, err := rd.Get(r.Context(), issueops.GetRequest{ID: ref.ID})
+	if err != nil {
+		return nil, err
+	}
+	if details.Labels == nil {
+		return []string{}, nil
+	}
+	return details.Labels, nil
+}
+
+func (s *Server) bdpLabelList(r *http.Request, c *bdpPkgCall) (any, error) {
+	return s.bdpReadLabels(r, c)
+}
+
+// Count labels over the same live resources as enumerate, in bounded pages
+// with bulk label hydration instead of a separate Get per issue.
+func (s *Server) bdpLabelListAll(r *http.Request, _ *bdpPkgCall) (any, error) {
+	rd, err := s.reader(r)
+	if err != nil {
+		return nil, err
+	}
+	limit := bdpMaxLimit
+	req := issueops.ListRequest{
+		AllFlag: true, IncludeAllTypes: true, SkipCounts: true,
+		SortBy: string(orderCreated), Limit: &limit,
+	}
+	counts := make(map[string]int)
+	for {
+		page, err := rd.List(r.Context(), req)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Items {
+			for _, label := range item.Labels {
+				counts[label]++
+			}
+		}
+		if !page.HasMore {
+			break
+		}
+		if len(page.Items) == 0 {
+			return nil, fmt.Errorf("label list: empty nonterminal page")
+		}
+		last := page.Items[len(page.Items)-1]
+		req.AfterCreatedAt, req.AfterID = &last.CreatedAt, last.ID
+	}
+	type labelCount struct {
+		Label string `json:"label"`
+		Count int    `json:"count"`
+	}
+	result := make([]labelCount, 0, len(counts))
+	for label, count := range counts {
+		result = append(result, labelCount{Label: label, Count: count})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Label < result[j].Label })
+	return result, nil
+}
+
+func (s *Server) bdpIssueState(r *http.Request, c *bdpPkgCall) (any, error) {
+	var dimension string
+	if err := c.decode("dimension", &dimension); err != nil {
+		return nil, err
+	}
+	labels, err := s.bdpReadLabels(r, c)
+	if err != nil {
+		return nil, err
+	}
+	for _, label := range labels {
+		if value, ok := strings.CutPrefix(label, dimension+":"); ok {
+			return value, nil
+		}
+	}
+	// The catalog returns non-null text. Match bd's empty lookup value.
+	return "", nil
 }
 
 // bdpPackageOps is the operation table this server serves: Config's

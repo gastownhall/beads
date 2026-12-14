@@ -225,6 +225,16 @@ migrations are additive and safe for your specific workload.
 
 ## 🔌 HTTP Backend (experimental)
 
+In a workspace connected with `bd connect <url> --protocol bdp`, set
+`BD_EXPERIMENTAL_ASDESIRED=1` to try the pinned catalog. Compare
+`bd label list <full-id> --json` and `bd state <full-id> <dimension> --json`
+with `bd asdesired label list <full-id> --json` and
+`bd asdesired state <full-id> <dimension> --json`. Both forms call the
+same catalog operations. Use full, unversioned IDs. Other issue operations
+may fail while this experiment is enabled. Unset the variable to restore
+the default BDP behavior. The separate `bd asbuilt` tree still reflects
+the v0 operations.
+
 A workspace can also talk to a remote `bd serve` over HTTP instead of opening
 a local Dolt database — useful for a thin client against a shared server, or
 for embedding beads in another program as a library.

@@ -46,6 +46,7 @@ type Catalog struct {
 // is `<package>/<name>` (`stdlib/show`, `issue/dep/add`).
 type Operation struct {
 	Path       string
+	CLI        string // command name, including any parent command segments
 	Package    string
 	Name       string
 	Safe       bool
@@ -159,6 +160,7 @@ func Load(dir fs.FS, catalogFile string) (*Catalog, error) {
 		Pack      string `json:"pack"`
 		Callables []struct {
 			Path       string `json:"path"`
+			CLI        string `json:"cli"`
 			Safe       bool   `json:"safe"`
 			Idempotent bool   `json:"idempotent"`
 			About      string `json:"about"`
@@ -185,7 +187,7 @@ func Load(dir fs.FS, catalogFile string) (*Catalog, error) {
 			return nil, fmt.Errorf("%s: callable %s is declared twice", catalogFile, cl.Path)
 		}
 		op := &Operation{
-			Path: cl.Path, Package: pkg, Name: name,
+			Path: cl.Path, CLI: cl.CLI, Package: pkg, Name: name,
 			Safe: cl.Safe, Idempotent: cl.Idempotent, Returns: cl.Returns, About: cl.About,
 			byName: map[string]*Parameter{}, schemas: schemas,
 		}

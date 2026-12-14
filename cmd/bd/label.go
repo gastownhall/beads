@@ -1090,6 +1090,9 @@ func runLabelRemove(ctx context.Context, args []string) error {
 }
 
 func runLabelList(ctx context.Context, args []string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return runAsdesiredLabels(ctx, t, args[0])
+	}
 	// On a native BDP service the labels are one list
 	// (bdp_generic_cmds.go).
 	if handled, err := bdpLabelList(ctx, args[0]); handled {
