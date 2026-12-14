@@ -294,6 +294,8 @@ func DialWith(target Target, creds CredentialProvider, opts DialOptions) (*Conn,
 		ExpectProjectID:       target.ExpectProjectID,
 		ResponseHeaderTimeout: headerTimeout,
 		OnStallRetry:          onStall,
+		Protocol:              wire.Protocol(target.Protocol),
+		V0NotOffered:          target.V0NotOffered,
 	})
 	if err != nil {
 		return nil, err

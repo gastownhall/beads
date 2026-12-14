@@ -48,6 +48,13 @@ project/
 Key points:
 
 - `bd` discovers the repository's `.beads` directory from linked worktrees.
+  For a linked Git worktree, path-based discovery (`bd -C <worktree>`)
+  selects the repository's shared `.beads` ahead of any `.beads` in a folder
+  above the worktree, unless the worktree's own `.beads` holds a database
+  (other than one without metadata, which yields as described below) or a
+  valid `redirect` file, which wins. A folder above the worktree is used
+  only when the shared `.beads` does not exist or holds no project files.
+  Path-based discovery does not consult `BEADS_DIR`.
 - With no worktree-local database or discovery override, running `bd` from a
   linked worktree uses the main checkout's `.beads` directory for runtime
   files, including when shared-server data lives outside that checkout.

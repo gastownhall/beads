@@ -202,22 +202,70 @@ upgrade prints nothing at all. Silence there is not a stall either.
 
 #### Repair blocked flags after migrating
 
-Migration 0059 can mark issues as blocked when they are not, which drops them
-out of `bd ready` without any error
-([#7037](https://github.com/gastownhall/beads/issues/7037)). It happens on a
-Dolt server older than 2.4.0, and the embedded engine of `bd` releases that
-link Dolt older than 2.4.0 (every release through v1.3.x) is likely affected
-too.
-Once a database has migrated, run this once for that database on every clone:
+Migration 0059 recomputed each issue's `is_blocked` flag, the flag `bd ready`
+trusts, with a recursive query that some Dolt engines evaluate wrongly
+([dolthub/dolt#11886](https://github.com/dolthub/dolt/issues/11886)). A
+database that crossed 0059 on such an engine can mark issues blocked that are
+not, which drops them out of `bd ready` without any error, or leave a blocked
+issue ready ([#7037](https://github.com/gastownhall/beads/issues/7037)). It
+happens on a Dolt server older than 2.4.0, and the embedded engine of `bd`
+releases that link Dolt older than 2.4.0 (every release through v1.3.x) is
+likely affected too. Upgrading bd does not fix these rows by itself, because
+0059 never runs again.
 
-```bash
-bd recompute-blocked --json
+**Releases after v1.3.4** repair them automatically. The schema migration
+(migration 0075, applied with your consent like any other) records that a
+repair is owed, and the clone-local step that follows recomputes every flag
+from the dependency graph and commits issues, dependencies and metadata in
+one commit labeled `schema: repair is_blocked flags left by 0059
+(gastownhall/beads#7037)`. bd prints:
+
+```
+Recomputing is_blocked for every issue and wisp (gastownhall/beads#7037)…
+  flipped 3 is_blocked flag(s)
 ```
 
-It recomputes the flag from the dependency graph, so it is safe on any
-database, and `"rows_corrected"` greater than zero means the database was hit.
-It works in embedded, server and proxied-server mode, so run it even where
-`bd doctor` cannot check blocked state.
+- **Unfinished repairs finish on the next open, with no new consent.** When
+  the owed repair is committed but its repair commit is not (a pass killed
+  partway, or a pull of a peer's migration step without its repair commit),
+  the next `bd` command that migrates finishes it without a prompt or
+  `BD_ALLOW_MIGRATE`: it completes an upgrade someone already consented to
+  and changes no schema. In embedded mode that is the next command,
+  including a read; in server mode a read does not migrate, so the next
+  command that writes finishes it. A database still missing a schema
+  migration needs consent as usual, and an open with nothing owed does not
+  repeat the repair. If issues, dependencies or metadata hold uncommitted
+  changes, bd refuses before it writes; commit them with `bd dolt commit`
+  and rerun. A pass killed during the recompute leaves such changes of its
+  own, the flags it had already corrected: until one `bd dolt commit`,
+  commands that write refuse and embedded reads warn and skip the repair,
+  and the open after that commit finishes it.
+- **One clone repairs; the others pull it.** The repair commit replicates.
+  A clone that pulls it does not recompute its issues again.
+- **Wisps are clone-local.** Wisps are never committed, so each clone
+  recomputes its own wisps once (`Recomputed is_blocked for local wisps
+  (gastownhall/beads#7037): flipped N flag(s)`) against the issues it has.
+  A wisp that blocks an issue, or an issue blocked only through this
+  clone's wisps, may still be stale on a clone that pulled the repair
+  instead of making it: run `bd recompute-blocked` there.
+- **The repair does not write to the mutation journal.** It writes no
+  journal rows and advances no journal sequence, so a consumer that follows
+  only the journal does not see the corrected flags. Such consumers must
+  refresh their readiness snapshot (for example, rerun `bd ready`) after
+  this upgrade. `bd recompute-blocked` still journals its flips.
+- **The count is flag flips, not a count of rows 0059 broke.** It sums
+  the flips of every pass of the recompute, so a row whose correction
+  cascades can count more than once, and a flag left stale by any other
+  cause (a skipped post-pull recompute, a conflict resolved by hand) is
+  corrected and counted too.
+
+**With v1.3.4 or earlier**, run `bd recompute-blocked --json` once in each
+database, and in each clone that has wisps. It recomputes every flag from the
+dependency graph and commits the result, so it is safe on any database and
+changes nothing where the flags already agree. It works in embedded, server
+and proxied-server mode, so run it even where `bd doctor` cannot check blocked
+state. Like the count above, its `"rows_corrected"` counts flags it changed,
+whatever left them stale.
 
 #### If a migration stops on a value it cannot read
 
@@ -717,7 +765,9 @@ server selection is not overridden by a stale `.beads/embeddeddolt/` repository.
 | Explicit server metadata plus `.beads/dolt/` and a missing or pre-v1 witness | Explicit legacy Dolt export/import |
 | Explicit server metadata plus `.beads/dolt/` and a witness that is present but unreadable | Normal current server-mode upgrade, with a warning |
 | Explicit server metadata without `.beads/dolt/`, and a missing, malformed, or non-historical witness | Normal current server-mode compatibility path |
-| `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded` | Explicit legacy Dolt export/import, except for the configured shared-server compatibility path described below |
+| `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a missing, pre-v1, or unreadable witness | Explicit legacy Dolt export/import, except for the configured shared-server compatibility path described below |
+| `.beads/dolt/` holding anything, with missing metadata or persisted `dolt_mode` blank/`embedded`, a witness whose major version is 1 or newer, and no server selection | Refused until a server is selected: see [Current-era Dolt root without a server selection](#current-era-dolt-root-without-a-server-selection) |
+| An empty `.beads/dolt/` with missing metadata or persisted `dolt_mode` blank/`embedded`, and a witness whose major version is 1 or newer | Direct current-era upgrade |
 | One `.beads/*.db` file, such as `beads.db` or `vc.db` | Sealed SQLite bridge |
 
 The witness is whatever `bd` held in its own version string when it last touched
@@ -793,6 +843,50 @@ prove that a workspace is modern. If you know it was created by v0.55.4 through
 v0.62.0, use this explicit bridge even when its witness was lost or damaged.
 Otherwise, follow the normal `bd migrate --dry-run` and `bd migrate schema`
 flow for an admitted server workspace.
+
+### Current-era Dolt root without a server selection
+
+A `.beads/dolt/` written by bd 1.0 or newer belongs to a Dolt sql-server: bd
+puts data there only for a server workspace. When nothing selects that server
+for a run, opening the workspace embedded would start an empty database in
+`.beads/embeddeddolt/` beside the root and report no issues, which is what
+v1.3.0 and later releases did until this refusal was added. Current `bd`
+refuses instead, with `Dolt data root .beads/dolt without a server selection
+detected`, and changes nothing.
+
+Pick the remedy that matches how the workspace was used:
+
+- Run with the server selection the workspace was used with:
+  `BEADS_DOLT_SERVER_MODE=1`, `BEADS_DOLT_SHARED_SERVER=1`, or
+  `BEADS_DOLT_SERVER_HOST` set to a remote host. `BEADS_DOLT_SERVER_HOST` set
+  to `127.0.0.1`, `localhost` or `::1`, or a `BEADS_DOLT_SERVER_PORT` alone,
+  selects nothing, so a server on this machine needs `BEADS_DOLT_SERVER_MODE=1`
+  or `dolt.mode: server`. Check cron jobs, IDE and agent shells, which often
+  do not inherit them.
+- Persist the selection in `.beads/config.yaml` when `metadata.json` names no
+  `dolt_mode`:
+
+  ```yaml
+  dolt:
+    mode: server          # or: shared-server: true
+  ```
+
+- When `metadata.json` says `"dolt_mode": "embedded"`, set it to `"server"`
+  instead: metadata outranks `config.yaml`.
+- To move to embedded storage, export through the server and import into a
+  fresh workspace.
+- To discard a root you have checked holds nothing you need, move
+  `.beads/dolt/` out of `.beads/`.
+
+An empty `.beads/dolt/` holds nothing to hide and is not refused. Neither is
+`bd init --server` over a populated one: the flag is a server selection.
+
+**After v1.3.0 or a later release without this refusal.** Those releases may
+already have created `.beads/embeddeddolt/` for such a workspace. Your data is
+still in `.beads/dolt/`. Restoring the server selection reaches it again,
+because an explicit server selection outranks a stale embedded repository.
+Issues written into the empty embedded database while the selection was
+missing are not on the server; re-create them there.
 
 ### One `.beads/*.db` file: sealed SQLite bridge
 

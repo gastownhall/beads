@@ -220,12 +220,20 @@ func AssigneeNotStolen(actor, newAssignee string, poolAliases func() []string, f
 		if poolAliases != nil && slices.Contains(poolAliases(), issue.Assignee) {
 			return nil
 		}
-		// The assignee is free text in committed issue data, which travels
-		// with bd dolt pull: it goes into the bd mail command only as one
-		// shell word, and is otherwise named beside a placeholder.
-		holder, note := remedy.CommandArg(runtime.GOOS, issue.Assignee, "<holder>")
-		return fmt.Errorf("cannot reassign %s: held by %q (in_progress); coordinate with the holder (bd mail %s%s) — pass --force only if their claim is abandoned (crashed agent, expired lease), or use bd reclaim", remedy.PrintedValue(id), issue.Assignee, holder, note)
+		return ReassignRefusal(id, issue.Assignee)
 	}
+}
+
+// ReassignRefusal is the sentence a reassignment of id away from holder's live
+// claim is refused with. AssigneeNotStolen decides it locally; an http
+// workspace's CLI prints it for the server's own refusal, which is the
+// authority there.
+func ReassignRefusal(id, holder string) error {
+	// The assignee is free text in committed issue data, which travels
+	// with bd dolt pull: it goes into the bd mail command only as one
+	// shell word, and is otherwise named beside a placeholder.
+	arg, note := remedy.CommandArg(runtime.GOOS, holder, "<holder>")
+	return fmt.Errorf("cannot reassign %s: held by %q (in_progress); coordinate with the holder (bd mail %s%s) — pass --force only if their claim is abandoned (crashed agent, expired lease), or use bd reclaim", remedy.PrintedValue(id), holder, arg, note)
 }
 
 // NotClosed validates that an issue is not already closed.

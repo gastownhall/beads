@@ -96,9 +96,11 @@ const sidecarGoldenEveryMember = `{
 // sidecarGoldenEveryMember therefore cannot show. A member added to
 // targetFile goes into the every_member case of
 // TestSaveTargetV0SidecarBytesAreFrozen when some v0 connection writes it,
-// or here when none does. Empty today: a v0 connection can write every
-// member.
-var sidecarMembersV0NeverWrites = map[string]string{}
+// or here when none does.
+var sidecarMembersV0NeverWrites = map[string]string{
+	"protocol":       "written only for a bdp connection: SaveTarget writes v0 as an absent member, so a v0 sidecar's bytes are unchanged (TestTargetProtocolRoundTrips)",
+	"v0_not_offered": "written only for a bdp connection to a service offering no v0 operations (TestTargetProtocolRoundTrips)",
+}
 
 // TestSaveTargetV0SidecarBytesAreFrozen pins, byte for byte, the
 // http_target.json SaveTarget writes for v0 connections. The sidecar outlives
