@@ -87,10 +87,10 @@ Set `metadata.repo` or `--repo` to a project path such as
 `https://code.example.org/team/subgroup/project`. A browser URL for an
 instance served under a subfolder, such as
 `https://example.org/gitlab/team/project`, resolves through the `glab` host
-entry whose `subfolder`, `api_host` or `ssh_host` matches it. Without an
-explicit host, `glab` selects the authenticated host for the current
-repository. Without a project path, it also selects the project from the
-current GitLab remote.
+entry whose host name, `subfolder`, `api_host` or `ssh_host` matches it.
+Without an explicit host, `glab` selects the authenticated host for the
+current repository. Without a project path, it also selects the project from
+the current GitLab remote.
 Host names do not need to contain the word `gitlab`. Ad-hoc gates inherit
 `metadata.repo` from the blocked issue when you omit `--repo`.
 

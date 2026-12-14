@@ -105,6 +105,9 @@ func validateGitLabProjectPath(path string) error {
 		return fmt.Errorf("GitLab repo must use NAMESPACE/PROJECT or https://HOST/NAMESPACE/PROJECT")
 	}
 	for _, part := range parts {
+		if part == "-" {
+			return fmt.Errorf("GitLab path %q names a page inside a project; use the project URL or NAMESPACE/PROJECT", path)
+		}
 		if part == "" || part == "." || part == ".." || strings.TrimFunc(part, isGitLabPathRune) != "" {
 			return fmt.Errorf("invalid GitLab project path %q", path)
 		}
@@ -120,30 +123,49 @@ func isGitLabPathRune(c rune) bool {
 // that glab needs. A URL-form repo is matched against glab's host
 // configuration so that an instance served under a subfolder, or reached
 // through a separate API or SSH host, resolves to its config entry with the
-// subfolder stripped from the project path. hint is non-empty when a URL host
-// matched no entry, for the caller to add to a failed request.
+// subfolder stripped from the project path. A URL host that matches no entry is
+// still sent to glab, which serves gitlab.com and env-configured hosts without
+// one; hint then explains a 404.
 func resolveGitLabProject(repo string) (project, host, hint string, err error) {
-	project, host, err = gitlabProjectSelector(repo)
+	if repo == "" {
+		return ":fullpath", "", "", nil
+	}
+	path, host, err := splitGitLabRepo(repo)
 	if err != nil || host == "" {
+		project, host, err = gitlabProjectSelector(repo)
 		return project, host, "", err
 	}
-	path, _, _ := splitGitLabRepo(repo)
-	hosts, err := glabHostsFunc()
-	if err != nil {
-		return "", "", "", err
-	}
+	host = trimDefaultPort(repo, host)
+	hosts, loadErr := glabHostsFunc()
 	key, stripped, matched, err := matchGLabHost(host, path, hosts)
 	if err != nil {
 		return "", "", "", err
 	}
 	if !matched {
-		hint = fmt.Sprintf("no glab host configuration matches %q; for GitLab served under a subfolder, configure the host with `glab config set subfolder <path> --host <host>`", host)
-		return project, host, hint, nil
-	}
-	if err := validateGitLabProjectPath(stripped); err != nil {
+		if err := validateGitLabProjectPath(path); err != nil {
+			return "", "", "", err
+		}
+		hint = fmt.Sprintf("no glab host configuration matches %q; if GitLab is served under a subfolder, set it with `glab config set subfolder <path> --host <host>`, and `ssh_host` too if git uses another host", host)
+		if loadErr != nil {
+			hint = fmt.Sprintf("%s (%v)", hint, loadErr)
+		}
+		key, stripped = host, path
+	} else if err := validateGitLabProjectPath(stripped); err != nil {
 		return "", "", "", fmt.Errorf("GitLab URL %q under glab host %q: %w", repo, key, err)
 	}
-	return url.PathEscape(stripped), key, "", nil
+	if strings.Contains(key, ":") {
+		return "", "", "", fmt.Errorf("GitLab URL %q needs glab host %q, but glab api --hostname does not accept a port; use NAMESPACE/PROJECT from a checkout whose git remote is on that host", repo, key)
+	}
+	return url.PathEscape(stripped), key, hint, nil
+}
+
+// trimDefaultPort drops an explicit :443 from an https URL host, or :80 from an
+// http one, so it compares equal to the bare host glab is configured with.
+func trimDefaultPort(repo, host string) string {
+	if strings.HasPrefix(repo, "https://") {
+		return strings.TrimSuffix(host, ":443")
+	}
+	return strings.TrimSuffix(host, ":80")
 }
 
 func queryGitLabAPI(repo, resource string, runGL ghCommandRunner, result interface{}) error {
@@ -157,10 +179,11 @@ func queryGitLabAPI(repo, resource string, runGL ghCommandRunner, result interfa
 	}
 	stdout, stderr, err := runGL(args...)
 	if err != nil {
-		if hint != "" {
-			return fmt.Errorf("glab api failed: %w: %s (%s)", err, strings.TrimSpace(string(stderr)), hint)
+		diagnostic := strings.TrimSpace(string(stderr))
+		if hint != "" && strings.Contains(diagnostic, "404") {
+			return fmt.Errorf("glab api failed: %w: %s (%s)", err, diagnostic, hint)
 		}
-		return fmt.Errorf("glab api failed: %w: %s", err, strings.TrimSpace(string(stderr)))
+		return fmt.Errorf("glab api failed: %w: %s", err, diagnostic)
 	}
 	if err := json.Unmarshal(stdout, result); err != nil {
 		return fmt.Errorf("parse glab API response: %w", err)

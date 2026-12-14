@@ -266,7 +266,8 @@ GitLab gates. Set `--repo` or the gate's `metadata.repo` to a project path such
 as `team/subgroup/project`, or use
 `https://code.example.org/team/subgroup/project` to select an explicit host.
 A browser URL for an instance served under a subfolder resolves through the
-`glab` host entry whose `subfolder`, `api_host` or `ssh_host` matches it.
+`glab` host entry whose host name, `subfolder`, `api_host` or `ssh_host`
+matches it.
 Without an explicit host, `glab` selects the authenticated host for the
 current repository. Without a project path, it also selects the project from
 the current GitLab remote. Ad-hoc gates inherit `metadata.repo` from the

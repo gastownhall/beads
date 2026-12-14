@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -15,29 +16,30 @@ import (
 // glabHost holds the per-host glab settings that decide which configured
 // instance serves a project URL. Other keys, credentials included, are not read.
 type glabHost struct {
-	APIHost   string `yaml:"api_host"`
-	Subfolder string `yaml:"subfolder"`
-	SSHHost   string `yaml:"ssh_host"`
+	APIHost   string
+	Subfolder string
+	SSHHost   string
 }
 
 // glabHostsFunc is replaced in tests so that resolution never reads the
 // developer's own glab configuration.
 var glabHostsFunc = loadGLabHosts
 
-// glabEnvOverrides are the environment variables glab lets override every
-// host's setting of the same name.
-var glabEnvOverrides = []struct {
-	name string
+// glabHostSettings maps each setting to its config key aliases and the
+// environment variable that overrides it for every host.
+var glabHostSettings = []struct {
+	keys []string
+	env  string
 	set  func(*glabHost, string)
 }{
-	{"GITLAB_API_HOST", func(h *glabHost, v string) { h.APIHost = v }},
-	{"GITLAB_SUBFOLDER", func(h *glabHost, v string) { h.Subfolder = v }},
-	{"GITLAB_SSH_HOST", func(h *glabHost, v string) { h.SSHHost = v }},
+	{[]string{"api_host", "gitlab_api_host"}, "GITLAB_API_HOST", func(h *glabHost, v string) { h.APIHost = v }},
+	{[]string{"subfolder", "gitlab_subfolder"}, "GITLAB_SUBFOLDER", func(h *glabHost, v string) { h.Subfolder = v }},
+	{[]string{"ssh_host", "gitlab_ssh_host"}, "GITLAB_SSH_HOST", func(h *glabHost, v string) { h.SSHHost = v }},
 }
 
-// glabConfigFiles lists the config.yml locations glab searches, in its order:
-// GLAB_CONFIG_DIR alone when set, else the legacy ~/.config/glab-cli, then the
-// platform config directories.
+// glabConfigFiles lists the config.yml locations glab searches: GLAB_CONFIG_DIR
+// alone when set, else the legacy ~/.config/glab-cli, the user config
+// directories, then the system-wide XDG directories.
 func glabConfigFiles() []string {
 	if dir := os.Getenv("GLAB_CONFIG_DIR"); dir != "" {
 		return []string{filepath.Join(dir, "config.yml")}
@@ -49,12 +51,17 @@ func glabConfigFiles() []string {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		dirs = append(dirs, xdg)
 	}
-	if local := os.Getenv("LOCALAPPDATA"); local != "" {
-		dirs = append(dirs, local)
+	if runtime.GOOS == "windows" && os.Getenv("LOCALAPPDATA") != "" {
+		dirs = append(dirs, os.Getenv("LOCALAPPDATA"))
 	}
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
 		dirs = append(dirs, dir)
 	}
+	systemDirs := filepath.SplitList(os.Getenv("XDG_CONFIG_DIRS"))
+	if len(systemDirs) == 0 && runtime.GOOS != "windows" {
+		systemDirs = []string{"/etc/xdg"}
+	}
+	dirs = append(dirs, systemDirs...)
 	files := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
 		files = append(files, filepath.Join(dir, "glab-cli", "config.yml"))
@@ -62,9 +69,13 @@ func glabConfigFiles() []string {
 	return files
 }
 
-// loadGLabHosts reads the hosts section of the first glab config file that
-// exists. No config file is not an error: glab then knows only its defaults.
+// loadGLabHosts reads the hosts of the first glab config file that exists,
+// with root-level settings and environment overrides applied as glab applies
+// them. The default host (GITLAB_HOST, GITLAB_URI, GL_HOST, the root host key,
+// or gitlab.com) is always present, since glab serves it without an entry.
+// glab's CI auto-login variables (GLAB_ENABLE_CI_AUTOLOGIN) are not modelled.
 func loadGLabHosts() (map[string]glabHost, error) {
+	var root *yaml.Node
 	for _, path := range glabConfigFiles() {
 		data, err := os.ReadFile(path) // #nosec G304 -- glab's own config location
 		if errors.Is(err, fs.ErrNotExist) {
@@ -73,27 +84,106 @@ func loadGLabHosts() (map[string]glabHost, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read glab config %s: %w", path, err)
 		}
-		return parseGLabHosts(data, path)
+		var doc yaml.Node
+		if yaml.Unmarshal(data, &doc) != nil {
+			return nil, fmt.Errorf("parse glab config %s: invalid YAML", path)
+		}
+		root = yamlMappingRoot(&doc)
+		break
 	}
-	return nil, nil
+	return glabHostsFromConfig(root), nil
 }
 
-func parseGLabHosts(data []byte, path string) (map[string]glabHost, error) {
-	var config struct {
-		Hosts map[string]glabHost `yaml:"hosts"`
+func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
+	var defaults glabHost
+	readGLabHostSettings(root, &defaults)
+	hosts := map[string]glabHost{}
+	if entries := yamlMappingValue(root, "hosts"); entries != nil {
+		for i := 0; i+1 < len(entries.Content); i += 2 {
+			key := entries.Content[i].Value
+			if _, seen := hosts[key]; seen || key == "" {
+				continue
+			}
+			host := defaults
+			readGLabHostSettings(resolveYAMLAlias(entries.Content[i+1]), &host)
+			hosts[key] = host
+		}
 	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, fmt.Errorf("parse glab config %s: %w", path, err)
+	defaultHost := firstNonEmpty(os.Getenv("GITLAB_HOST"), os.Getenv("GITLAB_URI"), os.Getenv("GL_HOST"), yamlScalar(root, "host"), "gitlab.com")
+	if _, rest, ok := strings.Cut(defaultHost, "://"); ok {
+		defaultHost = rest
 	}
-	for key, host := range config.Hosts {
-		for _, override := range glabEnvOverrides {
-			if value := os.Getenv(override.name); value != "" {
-				override.set(&host, value)
+	defaultHost, _, _ = strings.Cut(defaultHost, "/")
+	if _, ok := hosts[defaultHost]; !ok && defaultHost != "" {
+		hosts[defaultHost] = defaults
+	}
+	for key, host := range hosts {
+		for _, setting := range glabHostSettings {
+			if value := os.Getenv(setting.env); value != "" {
+				setting.set(&host, value)
 			}
 		}
-		config.Hosts[key] = host
+		hosts[key] = host
 	}
-	return config.Hosts, nil
+	return hosts
+}
+
+// readGLabHostSettings overwrites host's settings with the scalar values node
+// sets, under any alias; the first alias present wins.
+func readGLabHostSettings(node *yaml.Node, host *glabHost) {
+	for _, setting := range glabHostSettings {
+		for _, key := range setting.keys {
+			if value := yamlScalar(node, key); value != "" {
+				setting.set(host, value)
+				break
+			}
+		}
+	}
+}
+
+func resolveYAMLAlias(node *yaml.Node) *yaml.Node {
+	if node != nil && node.Kind == yaml.AliasNode {
+		return node.Alias
+	}
+	return node
+}
+
+func yamlMappingRoot(doc *yaml.Node) *yaml.Node {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		return resolveYAMLAlias(doc.Content[0])
+	}
+	return nil
+}
+
+// yamlMappingValue returns the mapping stored under key in node, or nil.
+func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
+	value := yamlValue(node, key)
+	if value == nil || value.Kind != yaml.MappingNode {
+		return nil
+	}
+	return value
+}
+
+// yamlScalar returns the scalar stored under key in node, or "".
+func yamlScalar(node *yaml.Node, key string) string {
+	value := yamlValue(node, key)
+	if value == nil || value.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return value.Value
+}
+
+// yamlValue returns the first value stored under key in a mapping node.
+func yamlValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return resolveYAMLAlias(node.Content[i+1])
+		}
+	}
+	return nil
 }
 
 // glabAPIBase returns the host and subfolder glab sends API requests for key
@@ -157,7 +247,7 @@ func matchGLabHost(urlHost, urlPath string, hosts map[string]glabHost) (key, pat
 		return exact[0].key, exact[0].path, true, nil
 	}
 	sort.Strings(keys)
-	return "", "", false, fmt.Errorf("GitLab host %q matches several glab hosts (%s); use the URL of one of them", urlHost, strings.Join(keys, ", "))
+	return "", "", false, fmt.Errorf("GitLab host %q matches several glab hosts (%s); use a URL whose host is one of those config keys, such as https://%s/NAMESPACE/PROJECT", urlHost, strings.Join(keys, ", "), keys[0])
 }
 
 func matchOneGLabHost(urlHost, urlPath, key string, host glabHost) (glabHostMatch, bool) {
