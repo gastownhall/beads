@@ -131,7 +131,7 @@ func isGitLabPathRune(c rune) bool {
 // through a separate API or SSH host, resolves to its config entry with the
 // subfolder stripped from the project path. A URL host that matches no entry is
 // still sent to glab, which serves gitlab.com and env-configured hosts without
-// one; hint then explains a 404.
+// one; hint explains a 404 when the resolved host has no subfolder.
 func resolveGitLabProject(repo string) (project, host, hint string, err error) {
 	if repo == "" {
 		return ":fullpath", "", "", nil
