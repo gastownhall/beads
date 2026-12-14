@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -233,6 +235,68 @@ func TestClaimNextMapsTheRolesValidationToA400(t *testing.T) {
 	}
 	if body := decodeBody(t, resp); body["code"] != string(CodeInvalidArgument) {
 		t.Errorf("code = %v, want %s", body["code"], CodeInvalidArgument)
+	}
+}
+
+// TestClaimNextAttributesAnUncompilableLabelRegex: the claim's scan compiles
+// label_regex in the database's own dialect, so a pattern it cannot compile is
+// the caller's typo — the 400 on label_regex the ready listing gives for the
+// same filter — not a 500. The same text on a claim that sent no regex stays a
+// server fault.
+func TestClaimNextAttributesAnUncompilableLabelRegex(t *testing.T) {
+	engineErr := errors.New("claim next: Error 1105 (HY000): the given regular expression is invalid")
+	for _, tc := range []struct {
+		name, path string
+		status     int
+	}{
+		{"with a regex", claimNextPath + "?label_regex=" + url.QueryEscape("tech-("), http.StatusBadRequest},
+		{"without a regex", claimNextPath, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newClaimNextServer(t, &roleReadyClaimer{err: engineErr})
+			resp := ts.claimNext(t, tc.path, `{"actor":"poller"}`)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tc.status, readAll(t, resp))
+			}
+			if tc.status != http.StatusBadRequest {
+				return
+			}
+			if body := decodeBody(t, resp); body["code"] != string(CodeInvalidArgument) || body["param"] != "label_regex" || body["reason"] != string(ReasonInvalidValue) {
+				t.Errorf("body = %v, want invalid_argument on label_regex with reason invalid_value", body)
+			}
+		})
+	}
+}
+
+// TestClaimNextRefusesAMetadataKeyTheBuilderCannotSpell: the claim's filter is
+// listReadyWork's, so a metadata key the query builder refuses is the 400 on
+// that parameter the listing gives for it
+// (TestABuilderRefusalIsTheDocumentedBadRequest), not the 500 failClaimNext
+// would give it. It runs the REAL role (the provider source builds uow's ready
+// claimer), whose builder refuses before any unit of work opens.
+func TestClaimNextRefusesAMetadataKeyTheBuilderCannotSpell(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, param string
+	}{
+		{"metadata_field", "?metadata_field=" + url.QueryEscape("1bad=x"), "metadata_field"},
+		{"has_metadata_key", "?has_metadata_key=1bad", "has_metadata_key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &fakeProvider{issues: &fakeIssues{}, readIssues: &recordingIssues{}, readConfig: emptyConfig{}}
+			ts := newTestServer(t, Config{Provider: provider})
+
+			resp := ts.claimNext(t, claimNextPath+tc.query, `{"actor":"poller"}`)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+			}
+			body := decodeBody(t, resp)
+			if body["code"] != string(CodeInvalidArgument) || body["param"] != tc.param || body["reason"] != string(ReasonInvalidValue) {
+				t.Errorf("body = %v, want invalid_argument on %s with reason invalid_value", body, tc.param)
+			}
+			if n := len(provider.openedUOWs()); n != 0 {
+				t.Errorf("%d units of work opened; the builder refuses before the claim's transaction", n)
+			}
+		})
 	}
 }
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var molBurnCmd = &cobra.Command{
@@ -53,6 +56,12 @@ type BatchBurnResult struct {
 	Results      []BurnResult `json:"results"`
 	TotalDeleted int          `json:"total_deleted"`
 	FailedCount  int          `json:"failed_count"`
+	// Errors says why each failed burn attempt failed, in the order they
+	// failed.
+	Errors []string `json:"errors,omitempty"`
+
+	// burnFailed is set by recordFailure: a burn was attempted and failed.
+	burnFailed bool
 }
 
 func runMolBurn(cmd *cobra.Command, args []string) error {
@@ -188,6 +197,7 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		FailedCount: len(failedResolve),
 	}
 
+	burned := 0
 	// Batch delete all wisps in one call
 	if len(wispIDs) > 0 {
 		result, err := burnWisps(ctx, store, wispIDs, currentActor())
@@ -195,7 +205,9 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 			if !jsonOutput {
 				fmt.Fprintf(os.Stderr, "Error burning wisps: %v\n", err)
 			}
+			batchResult.recordFailure(len(wispIDs), fmt.Errorf("burning wisps %s: %w", strings.Join(wispIDs, ", "), err))
 		} else {
+			burned += len(wispIDs)
 			batchResult.TotalDeleted += result.DeletedCount
 			batchResult.Results = append(batchResult.Results, *result)
 		}
@@ -206,9 +218,9 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		subgraph, err := loadTemplateSubgraph(ctx, store, id)
 		if err != nil {
 			if !jsonOutput {
-				fmt.Fprintf(os.Stderr, "Warning: failed to load subgraph for %s: %v\n", id, err)
+				fmt.Fprintf(os.Stderr, "Warning: failed to load subgraph for %s: %s\n", id, remedy.PrintedMessage(err))
 			}
-			batchResult.FailedCount++
+			batchResult.recordFailure(1, fmt.Errorf("loading subgraph for %s: %w", id, err))
 			continue
 		}
 
@@ -220,6 +232,7 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		if err := deleteBatch(nil, issueIDs, true, false, false, false, false, nil, "mol burn"); err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+		burned++
 		batchResult.TotalDeleted += len(issueIDs)
 		batchResult.Results = append(batchResult.Results, BurnResult{
 			MoleculeID:   id,
@@ -228,13 +241,38 @@ func burnMultipleMolecules(ctx context.Context, moleculeIDs []string, dryRun, fo
 		})
 	}
 
-	if jsonOutput {
-		return outputJSON(batchResult)
-	}
+	return finishBatchBurn(batchResult, burned)
+}
 
-	fmt.Printf("%s Burned %d molecule(s): %d issues deleted\n", ui.RenderPass("✓"), len(wispIDs)+len(persistentIDs), batchResult.TotalDeleted)
-	if batchResult.FailedCount > 0 {
-		fmt.Printf("  %d failed\n", batchResult.FailedCount)
+// recordFailure counts molecules molecules that a burn attempt failed to
+// delete and keeps why.
+func (r *BatchBurnResult) recordFailure(molecules int, err error) {
+	r.FailedCount += molecules
+	r.Errors = append(r.Errors, err.Error())
+	r.burnFailed = true
+}
+
+// finishBatchBurn reports a multi-id burn. burned counts the molecules that
+// were deleted. A burn attempt that failed (not an id that failed to resolve,
+// which was never attempted) makes the command exit non-zero after the report,
+// so a caller never reads a partial burn as success.
+func finishBatchBurn(r BatchBurnResult, burned int) error {
+	if jsonOutput {
+		if err := outputJSON(r); err != nil {
+			return err
+		}
+	} else {
+		mark := ui.RenderPass("✓")
+		if r.burnFailed {
+			mark = ui.RenderFail("✗")
+		}
+		fmt.Printf("%s Burned %d molecule(s): %d issues deleted\n", mark, burned, r.TotalDeleted)
+		if r.FailedCount > 0 {
+			fmt.Printf("  %d failed\n", r.FailedCount)
+		}
+	}
+	if r.burnFailed {
+		return &exitError{Code: 1}
 	}
 	return nil
 }
@@ -374,7 +412,14 @@ func burnPersistentMolecule(ctx context.Context, resolvedID string, dryRun, forc
 
 // burnWisps deletes all wisp issues atomically within a single transaction.
 // If any delete fails, the entire operation is rolled back to prevent partial deletion.
+//
+// A remote backend (`bd connect`) has no client-side transaction to open, so
+// there the wisps go through the deletion role instead: one request naming
+// every wisp, which the server applies all-or-nothing (OSS-2).
 func burnWisps(ctx context.Context, s storage.DoltStorage, ids []string, actorName string) (*BurnResult, error) {
+	if storeIsRemoteBackend(s) {
+		return burnWispsRemote(ctx, s, ids, actorName)
+	}
 	var result *BurnResult
 	err := transact(ctx, s, "bd: burn wisps", func(tx storage.Transaction) error {
 		r, err := burnWispsInto(ctx, storeMolWriter{DoltStorage: s, tx: tx}, ids, actorName)
@@ -387,6 +432,35 @@ func burnWisps(ctx context.Context, s storage.DoltStorage, ids []string, actorNa
 	if err != nil {
 		return nil, err
 	}
+	return result, nil
+}
+
+// burnWispsRemote is burnWisps on a remote backend. The request is forced and
+// not cascaded, which is what the transactional path does: it deletes exactly
+// the wisps the molecule resolved, whatever still points at them.
+func burnWispsRemote(ctx context.Context, s storage.DoltStorage, ids []string, actorName string) (*BurnResult, error) {
+	result := &BurnResult{DeletedIDs: make([]string, 0, len(ids))}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	deleter, err := s.Deleter()
+	if err != nil {
+		return nil, err
+	}
+	opsCtx, err := issueOpsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := deleter.Delete(opsCtx, issueops.DeleteRequest{
+		Actor: actorName,
+		IDs:   ids,
+		Force: true,
+	}); err != nil {
+		return nil, fmt.Errorf("failed to delete wisps: %w", err)
+	}
+	commandDidWrite.Store(true)
+	result.DeletedIDs = append(result.DeletedIDs, ids...)
+	result.DeletedCount = len(ids)
 	return result, nil
 }
 

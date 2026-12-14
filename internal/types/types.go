@@ -86,17 +86,47 @@ type Issue struct {
 	// survive a JSON number in a JavaScript consumer. Go consumers read
 	// RowVersion directly and never see the string.
 	//
-	// Coverage is deliberately partial: it changes on claim/close/unclaim and the
-	// generic update path, but NOT on direct-UPDATE paths that rewrite text
-	// without touching row_lock (RestoreFromSnapshotInTx, the compaction
-	// text-truncation path). For a complete change-detection key, combine it with
-	// updated_at (which those paths DO bump), status, and the label set
-	// (label-only and reopen writes change those, not row_lock).
+	// Coverage is deliberately partial. It changes on every write to the issue
+	// row's lifecycle or content columns: create, claim, release/unclaim, close,
+	// reopen, a heartbeat that re-arms a missing lease, a metadata
+	// compare-and-set that lands, and every update or batch-apply update item
+	// that changes a column (a same-value patch writes nothing and leaves it).
+	// It does NOT change on writes that leave the issue row alone or touch only
+	// a derived cell: label edits (a label-only update included), dependency
+	// edits (a ParentID-only update included), comments, a heartbeat refresh,
+	// the is_blocked recompute a write settles on OTHER rows (a closed
+	// blocker's dependents included), and the direct-UPDATE paths that rewrite
+	// text without touching row_lock (RestoreFromSnapshotInTx, the compaction
+	// text-truncation path). For a complete change-detection key, combine it
+	// with updated_at (which those direct paths DO bump), the label set and the
+	// dependency edges. The per-kind answers are pinned on every backend by
+	// backend/conformance/row_version_contract.go; change one there and here
+	// together.
 	//
 	// 0 appears only on legacy rows backfilled by migration 0054 (DEFAULT 0) that
 	// have not been mutated since; any issue created by the current code path is
 	// non-zero (create stamps freshRowLock()).
 	RowVersion int64 `json:"-"`
+
+	// ArrivalSeq is the row's commit-ordered create sequence: the events-journal
+	// seq of the create record written by the insert that made the row, stamped
+	// on the row in that same transaction (issueops.RecordEventInTx). Sorting
+	// rows by it reproduces the order their creates committed in, also after
+	// those journal records are pruned. A row created while the writer did not
+	// journal is stamped by the first create record journaled for it later (a
+	// re-import or a rename), so it sorts by that record's commit, not its
+	// insert's.
+	//
+	// Only wisp-plane rows created while the writer journals carry one; 0 means
+	// none (the writer did not journal, the row is on the issues plane, it moved
+	// onto the wisp plane from the issues plane, or it predates migration 0073).
+	// The value is workspace-local, unique, not reused unless the seq counter is
+	// lost after the journal records that held it are pruned, never changed
+	// while the row stays on the wisp plane, and never client-settable: create,
+	// update and import all ignore a supplied value, and bd export never writes
+	// it. A storage create writes the stored value back onto the issue it was
+	// given (issueops.RecordCreateEventInTx).
+	ArrivalSeq int64 `json:"arrival_seq,omitempty"`
 
 	// ===== Time-Based Scheduling (GH#820) =====
 	DueAt      *time.Time `json:"due_at,omitempty"`      // When this issue should be completed
@@ -931,6 +961,10 @@ func ValidMolTypeNames() string {
 	return joinNamesWithOr(validMolTypes)
 }
 
+// ValidMolTypes returns the accepted non-empty mol-type values, in canonical
+// order, as a copy the caller may keep.
+func ValidMolTypes() []MolType { return slices.Clone(validMolTypes) }
+
 // WispType categorizes ephemeral wisps for TTL-based compaction (gt-9br)
 type WispType string
 
@@ -969,6 +1003,10 @@ func (w WispType) IsValid() bool {
 func ValidWispTypeNames() string {
 	return joinNamesWithOr(validWispTypes)
 }
+
+// ValidWispTypes returns the accepted non-empty wisp-type values, in canonical
+// order, as a copy the caller may keep.
+func ValidWispTypes() []WispType { return slices.Clone(validWispTypes) }
 
 // StorageClass is the create-selected marker for a record's history and
 // replication contract. Persistence plane transitions preserve the marker
@@ -1017,12 +1055,19 @@ func (m PersistenceMode) IsValid() bool {
 	return slices.Contains(validPersistenceModes, m)
 }
 
+// ErrUnversionedWispMove is NormalizePersistenceMode's refusal to move an
+// unversioned record to a wisp mode. The record is sound and the requested
+// move is what is refused, so callers can classify it apart from the
+// row-invariant errors the function also returns.
+var ErrUnversionedWispMove = errors.New("cannot move unversioned record")
+
 // NormalizePersistenceMode maps a requested mode from current to its exact
 // persistence fields without mutating an issue. The returned values are
 // Ephemeral, NoHistory, and StorageClass, respectively. Plane and retention
 // changes preserve the create-selected class. Promotion clears an explicit
 // ephemeral class marker to select normalized versioned storage. An
-// unversioned record may remain persistent but cannot move to a wisp mode.
+// unversioned record may remain persistent but cannot move to a wisp mode
+// (ErrUnversionedWispMove).
 func NormalizePersistenceMode(current Issue, mode PersistenceMode) (bool, bool, StorageClass, error) {
 	if !mode.IsValid() {
 		return false, false, "", fmt.Errorf("invalid persistence mode %q", mode)
@@ -1041,7 +1086,7 @@ func NormalizePersistenceMode(current Issue, mode PersistenceMode) (bool, bool, 
 		return false, false, "", fmt.Errorf("storage class ephemeral requires ephemeral or no_history")
 	}
 	if current.StorageClass == StorageClassUnversioned && mode != PersistenceModePersistent {
-		return false, false, "", fmt.Errorf("cannot move unversioned record to persistence mode %q", mode)
+		return false, false, "", fmt.Errorf("%w to persistence mode %q", ErrUnversionedWispMove, mode)
 	}
 	if persistenceMode(current) == mode {
 		return current.Ephemeral, current.NoHistory, current.StorageClass, nil
@@ -1188,10 +1233,20 @@ type Dependency struct {
 	ThreadID string `json:"thread_id,omitempty"`
 }
 
-// DependencyCounts holds counts for dependencies and dependents
+// DependencyCounts holds an issue's outgoing and incoming `blocks` edge
+// counts, as issueops.GetDependencyCountsInTx computes them for ReadyItem
+// (bd ready --explain) and the claim path: `type = 'blocks'` edge rows in each
+// direction, summed across the durable and wisp dependency planes. Edges of
+// every other type are not counted, and neither is status-filtered: these are
+// not "open dependents". They are edge-row sums, not distinct-far-end counts,
+// so they can differ from IssueWithCounts' blocks-only work-row counts (which
+// sqlbuild.SearchCountsSQL computes) as well as from a detail view, which
+// counts every edge type (IssueDetails.DependencyCount / DependentCount) and
+// so can carry a different number under the same JSON name (bd-dh3uij,
+// GH#5688).
 type DependencyCounts struct {
-	DependencyCount int `json:"dependency_count"` // Number of issues this issue depends on
-	DependentCount  int `json:"dependent_count"`  // Number of issues that depend on this issue
+	DependencyCount int `json:"dependency_count"` // Outgoing `blocks` edges: the issues this one is blocked by
+	DependentCount  int `json:"dependent_count"`  // Incoming `blocks` edges: the issues this one blocks
 }
 
 // IssueWithDependencyMetadata extends Issue with dependency relationship type
@@ -1204,10 +1259,22 @@ type IssueWithDependencyMetadata struct {
 // IssueWithCounts extends Issue with dependency relationship counts
 type IssueWithCounts struct {
 	*Issue
-	DependencyCount int     `json:"dependency_count"`
-	DependentCount  int     `json:"dependent_count"`
-	CommentCount    int     `json:"comment_count"`
-	Parent          *string `json:"parent,omitempty"` // Computed parent from parent-child dep (bd-ym8c)
+	// DependencyCount and DependentCount are the work row's cardinalities:
+	// outgoing and incoming `blocks` edges, whatever the far end's status
+	// (DependencyCounts). Other edge types (parent-child, discovered-from,
+	// related, ...) are not counted, so DependencyCount can be smaller than
+	// len(Issue.Dependencies), which carries every type, and an epic whose
+	// dependents are all children has DependentCount 0. IssueDetails reuses
+	// both JSON names for every edge type; a caller that needs that number,
+	// or a status-filtered one, reads the detail view or the dependency
+	// listings, never this row (bd-dh3uij, GH#5688). Under SkipCounts both
+	// are zero because nothing was computed.
+	DependencyCount int `json:"dependency_count"`
+	// DependentCount: incoming `blocks` edges only, any status; IssueDetails'
+	// dependent_count is every edge type (see DependencyCount above).
+	DependentCount int     `json:"dependent_count"`
+	CommentCount   int     `json:"comment_count"`
+	Parent         *string `json:"parent,omitempty"` // Computed parent from parent-child dep (bd-ym8c)
 
 	// CommentsOmitted is the list row's half of the ga-clgh contract
 	// IssueDetails.CommentsOmitted states for the detail view, and it is set
@@ -1230,7 +1297,8 @@ type IssueWithCounts struct {
 	// WHICH SURFACES SET IT, because this type is shared by more than the
 	// listing and an absent marker means different things on them. It is set
 	// by the page epilogue behind issueops.Reader.List — `bd list --json` on
-	// both routes, its --ready arm included, and GET /v0/beads/issues. It is
+	// both routes, its --ready arm included, `bd search --json` on every
+	// route, and GET /v0/beads/issues. It is
 	// NOT set by Reader.Ready (GET /v0/beads/ready) or by the claim response
 	// that returns this type, so on those an absent marker says nothing about
 	// whether a row's comments exist: read comment_count there. Extending the
@@ -1251,7 +1319,17 @@ type IssueDetails struct {
 	// Cardinality fields — emitted by default (count-only mode).
 	// Slice fields (Dependents, Comments) are nil when count-only is active.
 	// Use --include-dependents / --include-comments to populate the slices.
-	DependentCount  *int64 `json:"dependent_count,omitempty"`
+	//
+	// DependentCount and DependencyCount count every edge type, whatever the
+	// far end's status: one per distinct far end, so an edge held in both
+	// dependency planes counts once (issueops.CountDependencyEdgesInTx). They
+	// share their JSON names with IssueWithCounts' work-row counts, which
+	// count `blocks` edges alone, so `bd show` and `bd list` can disagree on
+	// the same issue by design (bd-dh3uij, GH#5688).
+	DependentCount *int64 `json:"dependent_count,omitempty"`
+	// DependencyCount: every edge type, one per distinct dependency, including
+	// the UnresolvableDependencies the Dependencies slice cannot list; not
+	// IssueWithCounts' blocks-only dependency_count.
 	DependencyCount *int64 `json:"dependency_count,omitempty"`
 	CommentCount    *int64 `json:"comment_count,omitempty"`
 
@@ -1512,6 +1590,14 @@ func (d DependencyType) IsWellKnown() bool {
 // Only blocking types affect the ready work calculation.
 func (d DependencyType) AffectsReadyWork() bool {
 	return d == DepBlocks || d == DepParentChild || d == DepConditionalBlocks || d == DepWaitsFor
+}
+
+// ReadyAffectingDependencyTypes returns the dependency types for which
+// AffectsReadyWork is true: the only edge types that can make an issue
+// blocked. SQL that must name those types renders this list rather than a
+// hand-written copy.
+func ReadyAffectingDependencyTypes() []DependencyType {
+	return []DependencyType{DepBlocks, DepParentChild, DepConditionalBlocks, DepWaitsFor}
 }
 
 // IsBlockingEdge returns true if this dependency type represents a hard blocker.
@@ -1841,6 +1927,11 @@ const (
 	// EventLeaseReclaimed records that a stale lease was reverted to ready by
 	// bd reclaim (dead-worker recovery). old_value is the previous owner.
 	EventLeaseReclaimed EventType = "lease_reclaimed"
+	// EventLeaseRearmed records that a heartbeat re-armed a claim that held no
+	// lease row (a claim hand-doled through a generic update): the lease was
+	// granted and row_lock reminted. new_value is the holder. A plain lease
+	// refresh records no event.
+	EventLeaseRearmed EventType = "lease_rearmed"
 )
 
 // ProvenanceEvent is one entry in the append-only provenance log: a typed
@@ -1911,14 +2002,20 @@ type ReadyExplanation struct {
 // a waits-for edge here is the ordinary spawner-still-open case. A target the
 // caller did not supply a status for is counted under ResolvedBlockers, the
 // ready set's own verdict being the only word available.
+//
+// DependencyCount / DependentCount carry the DependencyCounts the explanation
+// was built from: outgoing and incoming `blocks` edge rows summed across the
+// durable and wisp planes, any status, so they are not "open dependents" and
+// need not equal a list row's same-named fields; the every-type counts live on
+// `bd show` (IssueDetails) (GH#5688).
 type ReadyItem struct {
 	*Issue
 	Reason             string   `json:"reason"`
 	ResolvedBlockers   []string `json:"resolved_blockers"`
 	PinnedDependencies []string `json:"pinned_dependencies,omitempty"`
 	OpenDependencies   []string `json:"open_dependencies,omitempty"`
-	DependencyCount    int      `json:"dependency_count"`
-	DependentCount     int      `json:"dependent_count"`
+	DependencyCount    int      `json:"dependency_count"` // DependencyCounts: outgoing `blocks` edge rows summed across planes
+	DependentCount     int      `json:"dependent_count"`  // DependencyCounts: incoming `blocks` edge rows summed across planes
 	Parent             *string  `json:"parent,omitempty"`
 }
 
@@ -2078,6 +2175,10 @@ type TreeNode struct {
 	ParentID       string         `json:"parent_id"`
 	EdgeFromParent DependencyType `json:"edge_from_parent,omitempty"`
 	Truncated      bool           `json:"truncated"`
+	// Deduped is true on a stub row: it records only the edge from ParentID
+	// into an issue already expanded earlier in the same list, and it has no
+	// descendants. Drop these rows to get each issue once.
+	Deduped bool `json:"deduped,omitempty"`
 }
 
 // MoleculeProgressStats provides efficient progress info for large molecules.
@@ -2385,7 +2486,8 @@ type ReclaimedLease struct {
 	// same UPDATE that reverted its lease — the one this package's
 	// RevisionToken/ParseRevisionToken pair encodes, the same wire shape as
 	// IssueDetails.Revision. A caller that re-fetches after a reclaim sees a
-	// different token than one that raced it.
+	// different token than one that raced it. It is empty on a row a dry run
+	// previewed, because no revert ran and so no revision was minted.
 	Revision string `json:"revision"`
 }
 

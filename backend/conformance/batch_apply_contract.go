@@ -171,6 +171,12 @@ func RunBatchApplyAppliesEveryItemInDeclarationOrder(t *testing.T, ctx context.C
 	if got := batchApplyColumn(t, ctx, fixture, "status", blocked); got == string(types.StatusClosed) {
 		t.Errorf("%s was closed by a request that only asked to close %s", blocked, blocker)
 	}
+	// Neither create item names a creator, so each defaults to the request's actor.
+	for _, id := range []string{blocked, blocker} {
+		if got := batchApplyColumn(t, ctx, fixture, "created_by", id); got != "apply-writer" {
+			t.Errorf("%s created_by = %q, want the request's actor %q", id, got, "apply-writer")
+		}
+	}
 }
 
 // RunBatchApplyBindsEachNamedKeyToItsMintedID pins ApplyBatchResult.Keys: it is
@@ -882,9 +888,12 @@ func RunBatchApplyEvaluatesExpectedAssigneeAsModified(t *testing.T, ctx context.
 // close it. The refusal is the assertion; the rollback of the parent it created
 // is what says the refusal took the request with it.
 //
-// POSITIVE HALF: the identical request with Force lands, which is the whole of
-// what Force does ("bypasses blocker and open-child close policy, and nothing
-// else") and the proof that the refusal was the policy rather than the shape.
+// POSITIVE HALF: the identical request with Force lands, and that is the proof
+// the refusal was the policy rather than the shape. Force "bypasses blocker and
+// open-child close policy, the pin and the assignee fence, and never the
+// template guard" (batchapplier.go), and the parent trips no guard — the
+// unforced half reached the policy, which the guards run before — so the
+// policy is the only refusal Force had to waive.
 func RunBatchApplyClosePolicyEvaluatesAtTheCloseItem(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
 	t.Helper()
 	parent := fixture.IssuePrefix + "-closepolicy-parent"
@@ -924,7 +933,7 @@ func RunBatchApplyClosePolicyEvaluatesAtTheCloseItem(t *testing.T, ctx context.C
 		t.Errorf("%s status = %q under Force, want %q", parent, got, types.StatusClosed)
 	}
 	if got := batchApplyColumn(t, ctx, fixture, "status", child); got != string(types.StatusOpen) {
-		t.Errorf("%s status = %q, want %q: Force bypasses the close policy and nothing else", child, got, types.StatusOpen)
+		t.Errorf("%s status = %q, want %q: Force waives the parent's close policy, it does not close the child", child, got, types.StatusOpen)
 	}
 	assertBatchApplyTypedEdgeCount(t, ctx, fixture, child, parent, string(publicops.DepParentChild), 1)
 }
@@ -2383,10 +2392,22 @@ func assertBatchApplyTypedEdgeCount(t *testing.T, ctx context.Context, fixture B
 
 // batchApplyEdgeMetadata reads the stored metadata blob of one edge, which is
 // where the waits-for gate normalization has to be visible.
+//
+// The column is CAST to CHAR before the COALESCE, the spelling
+// assertIssueOperationsStoredMetadata already reads metadata with, because a
+// COALESCE over the bare column does not port: PostgreSQL gives the untyped
+// empty-string literal the column's jsonb type, cannot parse it as JSON, and
+// refuses the statement at PREPARE (22P02) before reading a row. Like the rest
+// of this package's SQL the CAST is MySQL dialect, so a backend on another
+// engine has to translate CHAR to its unbounded text type: PostgreSQL reads a
+// bare CHAR as char(1) and would cut the blob to its first character. The
+// text is each engine's own rendering of the stored value (Dolt reads 1.50
+// back as 1.5, Postgres keeps 1.50), which is why every caller decodes the
+// blob instead of comparing it.
 func batchApplyEdgeMetadata(t *testing.T, ctx context.Context, fixture BatchApplyFixture, source, target string) string {
 	t.Helper()
 	var blob string
-	const query = "SELECT COALESCE(metadata, '') FROM dependencies WHERE issue_id = ?" +
+	const query = "SELECT COALESCE(CAST(metadata AS CHAR), '') FROM dependencies WHERE issue_id = ?" +
 		" AND COALESCE(depends_on_issue_id, depends_on_wisp_id, depends_on_external) = ?"
 	if err := fixture.QueryScalar(ctx, query, []any{source, target}, &blob); err != nil {
 		t.Fatalf("reading edge metadata for %s -> %s: %v", source, target, err)
@@ -2417,7 +2438,7 @@ func batchApplyMetadataKey(t *testing.T, ctx context.Context, fixture BatchApply
 	// Scanned as a STRING, which is the destination the three kits' scalar
 	// readers agree on; a []byte destination is one of them only.
 	var blob string
-	const query = "SELECT COALESCE(metadata, '{}') FROM issues WHERE id = ?"
+	const query = "SELECT COALESCE(CAST(metadata AS CHAR), '{}') FROM issues WHERE id = ?"
 	if err := fixture.QueryScalar(ctx, query, []any{id}, &blob); err != nil {
 		t.Fatalf("reading issues.metadata for %s: %v", id, err)
 	}
@@ -2560,4 +2581,237 @@ func RunBatchApplySplicesTheMetadataOfATemplateItCreates(t *testing.T, ctx conte
 	if _, ok := batchApplyMetadataKey(t, ctx, fixture, created, "gc.self"); !ok {
 		t.Errorf("%s carries no gc.self key: the splice that finishes a template's own create must land", created)
 	}
+}
+
+// RunBatchApplyCloseItemsAnswerToTheCloseGuards pins that a close item answers
+// to the close guards Lifecycle.Close states, under CloseRequest's rules: a
+// template refuses forced or not, a pin and another actor's bead refuse unless
+// the item's Force is set. A refusal is the item's *ItemError carrying the
+// guard's typed error, and the request is all or nothing, so the create item
+// ahead of it does not land.
+//
+// The assignee case is AS-MODIFIED: the holder's claim (assignee and
+// in_progress) is set by an update item of the same request, so a guard that
+// read the row before the request began — or not at all — closes it. The fence
+// guards a live claim only (OPS-1413, names are labels): an earlier item that
+// sets the assignee alone leaves a name-only bead, which the close item closes
+// unforced.
+func RunBatchApplyCloseItemsAnswerToTheCloseGuards(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
+	t.Helper()
+	template := fixture.IssuePrefix + "-closeguard-template"
+	pinned := fixture.IssuePrefix + "-closeguard-pinned"
+	held := fixture.IssuePrefix + "-closeguard-held"
+	nameOnly := fixture.IssuePrefix + "-closeguard-name-only"
+	bystander := fixture.IssuePrefix + "-closeguard-bystander"
+	for _, issue := range []*types.Issue{
+		{ID: template, IsTemplate: true},
+		{ID: pinned, Pinned: true},
+		{ID: held},
+		{ID: nameOnly},
+	} {
+		issue.Title, issue.Status, issue.Priority, issue.IssueType = issue.ID, types.StatusOpen, 2, types.TypeTask
+		if err := fixture.CreateIssue(ctx, issue, "seed"); err != nil {
+			t.Fatalf("seed %s: %v", issue.ID, err)
+		}
+	}
+
+	plan := func(target string, force bool, extra ...publicops.ApplyItem) publicops.ApplyBatchRequest {
+		closeItem := batchApplyClose(publicops.Ref{ID: target})
+		closeItem.Close.Force = force
+		items := []publicops.ApplyItem{batchApplyCreate("bystander", batchApplyIssue(bystander, "must not land beside a refusal"))}
+		items = append(items, extra...)
+		return publicops.ApplyBatchRequest{Actor: "apply-closer", ForceIDPrefix: true, Items: append(items, closeItem)}
+	}
+	refused := func(label string, request publicops.ApplyBatchRequest, check func(error)) {
+		t.Helper()
+		_, err := fixture.BatchApplier.ApplyBatch(ctx, request)
+		var itemErr *publicops.ItemError
+		if !errors.As(err, &itemErr) {
+			t.Fatalf("%s: error = %v, want an *ItemError", label, err)
+		}
+		if itemErr.Kind != publicops.ItemClose || itemErr.Index != len(request.Items)-1 {
+			t.Errorf("%s: ItemError = %#v, want the close item at index %d", label, itemErr, len(request.Items)-1)
+		}
+		check(err)
+		assertBatchApplyRowCount(t, ctx, fixture, "issues", bystander, 0)
+	}
+
+	for _, force := range []bool{false, true} {
+		refused("template close item", plan(template, force), func(err error) {
+			var refusal *publicops.TemplateReadOnlyError
+			if !errors.As(err, &refusal) || refusal.IssueID != template {
+				t.Errorf("template close item (force=%v) = %v, want *TemplateReadOnlyError naming %s", force, err, template)
+			}
+		})
+	}
+	refused("pinned close item", plan(pinned, false), func(err error) {
+		var refusal *publicops.PinnedError
+		if !errors.As(err, &refusal) || refusal.IssueID != pinned {
+			t.Errorf("pinned close item = %v, want *PinnedError naming %s", err, pinned)
+		}
+	})
+	assign := batchApplyUpdate(publicops.Ref{ID: held}, publicops.IssuePatch{
+		Assignee: publicops.Field[string]{Set: true, Value: "holder"},
+		Status:   publicops.Field[types.Status]{Set: true, Value: types.StatusInProgress},
+	})
+	refused("held close item", plan(held, false, assign), func(err error) {
+		var refusal *publicops.CloseNotAssigneeError
+		if !errors.As(err, &refusal) {
+			t.Errorf("close item on a bead an earlier item claimed for another actor = %v, want *CloseNotAssigneeError", err)
+			return
+		}
+		if refusal.IssueID != held || refusal.Assignee != "holder" || refusal.Actor != "apply-closer" {
+			t.Errorf("assignee refusal = %#v, want IssueID %q, Assignee holder, Actor apply-closer", refusal, held)
+		}
+	})
+	for _, id := range []string{template, pinned, held} {
+		if got := batchApplyColumn(t, ctx, fixture, "status", id); got != string(types.StatusOpen) {
+			t.Errorf("%s status after the refusals = %q, want it still open", id, got)
+		}
+	}
+
+	// A name-only assignee (set, never claimed) is a label: the close item
+	// lands unforced in the same request.
+	label := batchApplyUpdate(publicops.Ref{ID: nameOnly}, publicops.IssuePatch{Assignee: publicops.Field[string]{Set: true, Value: "holder"}})
+	nameOnlyPlan := plan(nameOnly, false, label)
+	nameOnlyPlan.Items = nameOnlyPlan.Items[1:]
+	batchApplyMust(t, ctx, fixture, nameOnlyPlan)
+	if got := batchApplyColumn(t, ctx, fixture, "status", nameOnly); got != string(types.StatusClosed) {
+		t.Errorf("%s (name-only assignee) status after an unforced close item = %q, want %q", nameOnly, got, types.StatusClosed)
+	}
+
+	// The item's Force waives the pin and the assignee fence.
+	forcedPin := plan(pinned, true)
+	forcedPin.Items = forcedPin.Items[1:]
+	batchApplyMust(t, ctx, fixture, forcedPin)
+	forcedHeld := plan(held, true, assign)
+	forcedHeld.Items = forcedHeld.Items[1:]
+	batchApplyMust(t, ctx, fixture, forcedHeld)
+	for _, id := range []string{pinned, held} {
+		if got := batchApplyColumn(t, ctx, fixture, "status", id); got != string(types.StatusClosed) {
+			t.Errorf("%s status under the item's Force = %q, want %q", id, got, types.StatusClosed)
+		}
+	}
+}
+
+// RunBatchApplyRefusesADottedChildGatedOnItsOwnParent pins the dotted-id
+// hierarchy rule (publicops.CheckDottedChildDependency) on a dep_add item: an
+// edge from a dotted-id child to its own ancestor is refused with an
+// *ItemError naming the edge, and the whole request rolls back. The rule is
+// applied to the RESOLVED ids, so a key bound to a dotted child this request
+// creates — the `bd create --graph` shape — is refused like a stored id.
+//
+// POSITIVE HALF: the parent-child edge to the immediate dotted parent lands.
+//
+// WITH THE HIERARCHY STORED: once that edge exists (the shape `bd create
+// --parent` leaves), a blocking edge on the same pair is still this validation
+// refusal, not the hierarchy conflict the stored edge would raise (which does
+// not match ErrValidation) — the rule reads only the resolved ids, so it
+// answers first — and the stored edge survives.
+func RunBatchApplyRefusesADottedChildGatedOnItsOwnParent(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
+	t.Helper()
+	parent := fixture.IssuePrefix + "-dotted"
+	child := parent + ".1"
+	minted := parent + ".2"
+	batchApplySeedIssue(t, ctx, fixture, parent, types.StatusOpen)
+	batchApplySeedIssue(t, ctx, fixture, child, types.StatusOpen)
+
+	for _, refused := range []struct {
+		name  string
+		items []publicops.ApplyItem
+		index int
+	}{
+		{"a stored child blocking on its parent", []publicops.ApplyItem{
+			batchApplyDepAdd(publicops.Ref{ID: child}, publicops.Ref{ID: parent}, publicops.DepBlocks, ""),
+		}, 0},
+		{"a child this request creates blocking on its parent", []publicops.ApplyItem{
+			batchApplyCreate("child", batchApplyIssue(minted, "the new child")),
+			batchApplyDepAdd(publicops.Ref{Key: "child"}, publicops.Ref{ID: parent}, publicops.DepBlocks, ""),
+		}, 1},
+	} {
+		_, err := fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+			Actor:         "apply-writer",
+			ForceIDPrefix: true,
+			Items:         refused.items,
+		})
+		if !errors.Is(err, publicops.ErrValidation) {
+			t.Errorf("%s: error = %v, want ErrValidation", refused.name, err)
+			continue
+		}
+		var itemErr *publicops.ItemError
+		if !errors.As(err, &itemErr) {
+			t.Errorf("%s: error = %v, want an *ItemError naming the edge item", refused.name, err)
+			continue
+		}
+		if itemErr.Index != refused.index || itemErr.Kind != publicops.ItemDepAdd {
+			t.Errorf("%s: ItemError = %#v, want Index %d and Kind %q", refused.name, itemErr, refused.index, publicops.ItemDepAdd)
+		}
+	}
+	assertBatchApplyEdgeCount(t, ctx, fixture, child, parent, 0)
+	assertBatchApplyRowCount(t, ctx, fixture, "issues", minted, 0)
+
+	batchApplyMust(t, ctx, fixture, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			batchApplyDepAdd(publicops.Ref{ID: child}, publicops.Ref{ID: parent}, publicops.DepParentChild, ""),
+		},
+	})
+	assertBatchApplyEdgeCount(t, ctx, fixture, child, parent, 1)
+
+	_, err := fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			batchApplyDepAdd(publicops.Ref{ID: child}, publicops.Ref{ID: parent}, publicops.DepBlocks, ""),
+		},
+	})
+	var itemErr *publicops.ItemError
+	if !errors.Is(err, publicops.ErrValidation) || !errors.As(err, &itemErr) {
+		t.Errorf("blocks on a parent whose parent-child edge is stored: error = %v, want an *ItemError matching ErrValidation", err)
+	}
+	assertBatchApplyEdgeCount(t, ctx, fixture, child, parent, 1)
+}
+
+// RunBatchApplyAppliesTheDefaultPriority pins CreateItem.DefaultPriority: a
+// create item that asks for the default stores publicops.DefaultCreatePriority,
+// and one naming priority 0 stores P0. `bd create --graph` sends a node without
+// a priority this way, and so does an HTTP batch apply create item without one.
+// A create item asking for the default while naming a priority is
+// ErrValidation and writes nothing, as it is for Lifecycle.Create.
+func RunBatchApplyAppliesTheDefaultPriority(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
+	t.Helper()
+	unset := batchApplyMintedIssue("defaulted")
+	unset.Priority = 0
+	zero := batchApplyMintedIssue("critical")
+	zero.Priority = 0
+	result := batchApplyMust(t, ctx, fixture, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "d", Issue: unset, DefaultPriority: true}},
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "z", Issue: zero}},
+		},
+	})
+	for key, want := range map[string]int{"d": publicops.DefaultCreatePriority, "z": 0} {
+		id := result.Keys[key]
+		if id == "" {
+			t.Fatalf("key %q bound no id: %v", key, result.Keys)
+		}
+		if got := batchApplyCount(t, ctx, fixture, "SELECT priority FROM issues WHERE id = ?", []any{id}); got != want {
+			t.Errorf("stored priority of %s (%s) = %d, want %d", key, id, got, want)
+		}
+	}
+
+	conflict := fixture.IssuePrefix + "-prio-conflict"
+	clash := batchApplyIssue(conflict, conflict)
+	clash.Priority = 3
+	_, err := fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor:         "apply-writer",
+		ForceIDPrefix: true,
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "c", Issue: clash, DefaultPriority: true}},
+		},
+	})
+	if !errors.Is(err, publicops.ErrValidation) {
+		t.Fatalf("DefaultPriority with priority 3: err = %v, want ErrValidation", err)
+	}
+	assertBatchApplyRowCount(t, ctx, fixture, "issues", conflict, 0)
 }

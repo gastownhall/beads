@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/utils"
@@ -32,14 +34,18 @@ var _ storage.Flattener = (*EmbeddedDoltStore)(nil)
 var _ storage.Compactor = (*EmbeddedDoltStore)(nil)
 var _ storage.SchemaMigrator = (*EmbeddedDoltStore)(nil)
 var _ storage.EventsJournalConfigurer = (*EmbeddedDoltStore)(nil)
+var _ storage.EventsJournalShapeChecker = (*EmbeddedDoltStore)(nil)
 var _ storage.VersionedHistoryConfigurer = (*EmbeddedDoltStore)(nil)
+var _ storage.VersionedHistoryDeferrer = (*EmbeddedDoltStore)(nil)
 var _ storage.ExternalRefHistoryQuerier = (*EmbeddedDoltStore)(nil)
 
 // EmbeddedDoltStore implements storage.DoltStorage backed by the embedded Dolt engine.
-// Each method call opens a short-lived connection, executes within an explicit
-// SQL transaction, and closes the connection immediately. This minimizes the
-// time the embedded engine's write lock is held, reducing contention when
-// multiple processes access the same database concurrently.
+// Each method call takes a short-lived connection (a fresh driver session) on
+// the store's engine, executes within an explicit SQL transaction, and closes
+// the connection immediately. The store reuses one engine across calls and
+// releases it once idle (engine_slot.go), which keeps the time it holds the
+// embedded engine short, reducing contention when multiple processes access
+// the same database concurrently.
 //
 // The dolthub/driver/v2 handles its own concurrency internally. File-level locking
 // is only used during bd init to protect one-time initialization steps.
@@ -53,15 +59,32 @@ type EmbeddedDoltStore struct {
 	// eventsJournalEnabled activates the durable events journal for THIS store
 	// instance only (storage.EventsJournalConfigurer); never process-global.
 	eventsJournalEnabled atomic.Bool
-	// versionedHistoryEnabled activates dual-write issue-version history for
-	// THIS store instance only (storage.VersionedHistoryConfigurer); never
-	// process-global.
-	versionedHistoryEnabled atomic.Bool
+	// journalShape caches the ONE INFORMATION_SCHEMA probe SetEventsJournalEnabled
+	// runs on activation (issueops.ProbeJournalShape, PR A1), as one operation
+	// on the store's engine. Nil means the
+	// journal is disabled or the probe produced no shape; transactions then get
+	// the canonical column list — see journalActivationErr.
+	journalShape atomic.Pointer[issueops.JournalShape]
+	// journalActivationErr holds the probe's *issueops.JournalShapeError when
+	// SetEventsJournalEnabled(true) found a table shape the journal cannot run
+	// against (a missing required column, or a missing table). Nil otherwise,
+	// including when the probe could not run at all
+	// (issueops.JournalActivationError). See storage.EventsJournalShapeChecker.
+	journalActivationErr atomic.Pointer[error]
+	// versionedHistory activates dual-write issue-version history for THIS
+	// store instance only (storage.VersionedHistoryConfigurer); never
+	// process-global. Activation usually leaves it pending
+	// (storage.VersionedHistoryDeferrer), for commitConn's first WRITE
+	// transaction to answer: a read never opens an engine to read the row.
+	versionedHistory issueops.VersionedHistorySwitch
 	// readOnly marks a store opened via OpenReadOnly or
 	// OpenForPreviewCommand: open-time mutations (CREATE DATABASE, schema
 	// migrations) were skipped and write transactions are refused
 	// (bd-6dnrw.32).
 	readOnly bool
+	// engine is the embedded engine this store reuses across operations, and
+	// the slot that serializes them (engine_slot.go).
+	engine *engineSlot
 	// intent records why this store was opened, controlling how lenient
 	// initSchema is about pending-migration refusals it would otherwise treat
 	// as fatal. Unlike readOnly, a non-strict intent still allows writes
@@ -87,11 +110,16 @@ const lenientSharedGateGuidance = "  This is a coordination decision, not an aut
 // blunt gate refusals while allowing smart-gate decisions to explain their
 // narrower recovery. A non-empty Decision means UserMessage has a shaped body;
 // data-behind is the one shaped refusal deliberately represented as a fallback.
+// The blunt arm swaps only UserMessage's body for the shared guidance and keeps
+// the gate's Notes after it, where UserMessage (and so server mode) prints
+// them: the smart gate's fallback reason is what tells an unreadable remote
+// state apart from a below-floor database or a BD_SMART_GATE=0 opt-out, and
+// each calls for a different next step (bd-1z1pc).
 func lenientGateWarningBody(gateErr *schema.RemoteMigrateGateError) string {
 	if gateErr.Decision != "" || gateErr.IsDataBehind() {
 		return "Warning: " + gateErr.UserMessage()
 	}
-	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance
+	return "Warning: " + gateErr.Error() + "\n" + lenientSharedGateGuidance + gateErr.Notes()
 }
 
 // openIntent classifies why a store is being opened. openStrict fails the
@@ -108,8 +136,9 @@ const (
 	// open. Used by Open.
 	openStrict openIntent = iota
 	// openReadOnlyCommand relaxes both refusals for read-only commands: they
-	// must keep working on the current schema until the operator makes the
-	// migrate-or-adopt decision (bd-578h9.5), and must not be bricked by
+	// must keep working on the current schema (while it has every column this
+	// binary's reads select) until the operator makes the migrate-or-adopt
+	// decision (bd-578h9.5), and must not be bricked by
 	// dirty tables either. Used by OpenForReadOnlyCommand.
 	openReadOnlyCommand
 	// openWorkingSetReconcile relaxes both refusals for working-set-reconcile
@@ -211,6 +240,21 @@ func lenientGateWarning(intent openIntent, gateErr *schema.RemoteMigrateGateErro
 	}
 }
 
+// requireReadableSchema bounds a read-only command's read-through. Having
+// tolerated a migration refusal, the open goes on at the current schema, which
+// this binary's issue reads can query only while it has every column the
+// shared projection selects (schema.CheckReadableDrift). One that lacks any is
+// refused here, as server mode's read-only open refuses it
+// (dolt.Config.RequireReadableSchema), instead of opening and then failing
+// every read on an unknown column. The other intents read no issues through
+// this open and are left alone.
+func (s *EmbeddedDoltStore) requireReadableSchema(ctx context.Context, conn *sql.Conn) error {
+	if s.intent != openReadOnlyCommand {
+		return nil
+	}
+	return schema.CheckReadableDrift(ctx, conn, "issues", sqlbuild.ColumnNames(sqlbuild.IssueBaseColumns))
+}
+
 // toleratesGateRefusal reports whether this open's intent may warn and
 // continue past a remote-migrate gate refusal (#4259/#5920/#6575) instead of
 // failing the open.
@@ -304,6 +348,7 @@ func newStore(ctx context.Context, beadsDir, database, branch string, intent ope
 		database: database,
 		branch:   branch,
 		intent:   intent,
+		engine:   newEngineSlot(),
 	}
 
 	if err := s.initSchema(ctx); err != nil {
@@ -356,7 +401,7 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 	}
 	dataDir := filepath.Join(absBeadsDir, "embeddeddolt")
 	if _, err := os.Stat(dataDir); err != nil {
-		return nil, fmt.Errorf("embeddeddolt: no embedded database at %s: %w", dataDir, err)
+		return nil, fmt.Errorf("%w at %s: %w", ErrNoEmbeddedDatabase, remedy.PrintedValue(dataDir), remedy.PrintedError(err))
 	}
 
 	s := &EmbeddedDoltStore{
@@ -365,6 +410,7 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		database: database,
 		branch:   branch,
 		readOnly: true,
+		engine:   newEngineSlot(),
 	}
 
 	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
@@ -422,16 +468,15 @@ func logBlockedRecheckFailure(pending issueops.BlockedRecheck, err error) {
 // committed unblocking write recorded, on a fresh snapshot
 // (gastownhall/beads#6716).
 //
-// Embedded transactions serialize: commitConn opens a fresh OpenSQL handle
-// per transaction, and OpenSQL (open.go) waits in a backoff with no elapsed
-// time limit for the engine, so a second handle blocks until the first has
-// been cleaned up. Two transactions therefore never run against overlapping
-// snapshots in one process, and the skew of #6716 cannot occur here; no
-// embedded reproduction exists. The recheck is kept so the embedded store
-// honors the same contract as the server store — a stale row recorded by
-// one transaction is settled after its commit — and it runs only after the
-// first handle's cleanup, so it cannot deadlock on itself. It runs no SQL
-// when nothing was recorded.
+// Embedded operations serialize: each holds the store's engine slot
+// (engine_slot.go) for its whole run, including its commit, so two
+// transactions never run against overlapping snapshots in one store, and the
+// skew of #6716 cannot occur here; no embedded reproduction exists. The
+// recheck is kept so the embedded store honors the same contract as the
+// server store — a stale row recorded by one transaction is settled after its
+// commit — and it runs as its own operation after the first has released the
+// slot, so it cannot deadlock on itself. It runs no SQL when nothing was
+// recorded.
 //
 // It runs on issueops.BlockedRecheckContext: the write it follows is durable,
 // so the repair must outlive that write's cancellation, and a recheck must
@@ -444,7 +489,7 @@ func (s *EmbeddedDoltStore) recheckBlockedAfterCommit(ctx context.Context, pendi
 	ctx, cancel := issueops.BlockedRecheckContext(ctx)
 	defer cancel()
 	if _, err := s.commitConn(ctx, true, func(tx *sql.Tx) error {
-		return issueops.RecomputeIsBlockedInTx(ctx, tx, pending.IssueIDs, pending.WispIDs)
+		return issueops.RecomputeIsBlockedInTx(ctx, tx, pending.IssueIDs, pending.WispIDs, pending.Actor)
 	}); err != nil {
 		return issueops.BlockedRecheckFailed(err)
 	}
@@ -463,59 +508,139 @@ func (s *EmbeddedDoltStore) commitConn(ctx context.Context, commit bool, fn func
 		return
 	}
 
-	var db *sql.DB
-	var cleanup func() error
-	db, cleanup, err = OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
-		return
-	}
-
 	committed := false
-	defer func() {
-		err = joinTransactionCleanupError(err, cleanup(), committed)
-	}()
+	var cleanupErr error
+	err, cleanupErr = s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return false, fmt.Errorf("embeddeddolt: begin tx: %w", err)
+		}
+		// Ends the transaction before withEngine disposes the engine when fn
+		// panics; every other path below finishes tx itself.
+		finished := false
+		defer func() {
+			if !finished {
+				_ = tx.Rollback()
+			}
+		}()
+		// rollback finishes tx after a failure; the engine stays reusable
+		// when the rollback itself succeeded.
+		rollback := func(opErr error) (bool, error) {
+			finished = true
+			rbErr := tx.Rollback()
+			return rbErr == nil, errors.Join(opErr, rbErr)
+		}
+		// The activation switch deliberately does NOT depend on the cached shape:
+		// an enabled store whose probe produced no shape writes with the canonical
+		// column list, so a table the journal cannot run against fails the write
+		// loudly instead of letting the mutation commit with no journal row
+		// (storage.EventsJournalShapeChecker). Reads (commit=false callers) are
+		// never gated by this switch — only by the shape — since ReadEventsJournal
+		// has no enabled/disabled concept of its own.
+		clearJournalScope := issueops.ScopeEventsJournalTransaction(tx, s.eventsJournalEnabled.Load())
+		defer clearJournalScope()
+		clearJournalShapeScope := issueops.ScopeEventsJournalShape(tx, s.journalShape.Load())
+		defer clearJournalShapeScope()
+		// Only a transaction that commits answers a pending switch: a read rolls
+		// back whatever it does, so the row is read inside the first write and
+		// costs a read-only command nothing. A write whose read fails is rolled
+		// back before fn runs (issueops.VersionedHistorySwitch.ResolveIn).
+		versioned := s.versionedHistory.Enabled()
+		if commit {
+			if versioned, err = s.versionedHistory.ResolveIn(ctx, tx); err != nil {
+				return rollback(err)
+			}
+		}
+		clearVersionScope := issueops.ScopeVersionedHistoryTransaction(tx, versioned)
+		defer clearVersionScope()
+		clearRecheckScope := issueops.ScopeBlockedRecheckTransaction(tx)
+		defer clearRecheckScope()
 
-	var tx *sql.Tx
-	tx, err = db.BeginTx(ctx, nil)
-	if err != nil {
-		err = fmt.Errorf("embeddeddolt: begin tx: %w", err)
-		return
-	}
-	clearJournalScope := issueops.ScopeEventsJournalTransaction(tx, s.eventsJournalEnabled.Load())
-	defer clearJournalScope()
-	clearVersionScope := issueops.ScopeVersionedHistoryTransaction(tx, s.versionedHistoryEnabled.Load())
-	defer clearVersionScope()
-	clearRecheckScope := issueops.ScopeBlockedRecheckTransaction(tx)
-	defer clearRecheckScope()
+		if fnErr := fn(tx); fnErr != nil {
+			return rollback(fnErr)
+		}
 
-	if fnErr := fn(tx); fnErr != nil {
-		err = errors.Join(fnErr, tx.Rollback())
-		return
-	}
+		if !commit {
+			return rollback(nil)
+		}
 
-	if !commit {
-		err = tx.Rollback()
-		return
-	}
-
-	if cErr := commitEmbeddedTx(tx); cErr != nil {
-		err = cErr
-		return
-	}
-	committed = true
-	pending = issueops.TakeBlockedRecheck(tx)
+		finished = true
+		if cErr := commitEmbeddedTx(tx); cErr != nil {
+			return false, cErr
+		}
+		committed = true
+		pending = issueops.TakeBlockedRecheck(tx)
+		return true, nil
+	})
+	err = joinTransactionCleanupError(err, cleanupErr, committed)
 	return
 }
 
 // SetEventsJournalEnabled activates the journal for this store instance only.
+//
+// Activating probes bd_events_journal's actual shape ONCE
+// (issueops.ProbeJournalShape, PR A1), as one operation on the store's
+// engine, and caches the result for this instance's lifetime;
+// EventsJournalActivationError reports whether that probe found a shape the
+// journal cannot run against. The open and the probe share one
+// issueops.JournalShapeProbeTimeout, and either failing to run degrades to
+// the canonical shape (issueops.JournalActivationError). Deactivating clears
+// both and skips the probe entirely — a disabled store accepts any shape.
 func (s *EmbeddedDoltStore) SetEventsJournalEnabled(enabled bool) {
 	s.eventsJournalEnabled.Store(enabled)
+	if !enabled {
+		s.journalShape.Store(nil)
+		s.journalActivationErr.Store(nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), issueops.JournalShapeProbeTimeout)
+	defer cancel()
+	shape, err := s.probeJournalShape(ctx)
+	s.journalShape.Store(shape)
+	if activationErr := issueops.JournalActivationError(err); activationErr != nil {
+		s.journalActivationErr.Store(&activationErr)
+		return
+	}
+	s.journalActivationErr.Store(nil)
+}
+
+// probeJournalShape runs issueops.ProbeJournalShape over a connection opened
+// and closed just for it.
+func (s *EmbeddedDoltStore) probeJournalShape(ctx context.Context) (*issueops.JournalShape, error) {
+	var shape *issueops.JournalShape
+	probed := false
+	err, _ := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		probed = true
+		var probeErr error
+		shape, probeErr = issueops.ProbeJournalShape(ctx, db)
+		return true, probeErr
+	})
+	if err != nil && !probed {
+		return nil, fmt.Errorf("journal: open connection to probe shape: %w", err)
+	}
+	return shape, err
+}
+
+// EventsJournalActivationError implements storage.EventsJournalShapeChecker:
+// nil unless the last SetEventsJournalEnabled(true) call found a table shape
+// the journal cannot run against.
+func (s *EmbeddedDoltStore) EventsJournalActivationError() error {
+	if p := s.journalActivationErr.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // SetVersionedHistoryEnabled activates dual-write issue-version history for
 // this store instance only.
 func (s *EmbeddedDoltStore) SetVersionedHistoryEnabled(enabled bool) {
-	s.versionedHistoryEnabled.Store(enabled)
+	s.versionedHistory.Set(enabled)
+}
+
+// DeferVersionedHistory leaves this store's switch to resolve, read by the
+// first write transaction (storage.VersionedHistoryDeferrer).
+func (s *EmbeddedDoltStore) DeferVersionedHistory(resolve storage.VersionedHistoryResolver) {
+	s.versionedHistory.Defer(resolve)
 }
 
 // commitEmbeddedTx classifies an unconfirmed SQL commit response as
@@ -541,19 +666,23 @@ func (s *EmbeddedDoltStore) ApplySchemaMigrations(ctx context.Context) (int, err
 	if s.readOnly {
 		return 0, ErrReadOnly
 	}
-	db, cleanup, err := OpenSQL(ctx, s.dataDir, s.database, s.branch)
-	if err != nil {
+	var applied int
+	opened := false
+	err, _ := s.withEngine(ctx, func(db *sql.DB) (bool, error) {
+		opened = true
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return true, fmt.Errorf("embeddeddolt: pin connection: %w", err)
+		}
+		defer conn.Close()
+		var migrateErr error
+		applied, migrateErr = schema.MigrateUp(ctx, conn)
+		return true, migrateErr
+	})
+	if err != nil && !opened {
 		return 0, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}
-	defer func() { _ = cleanup() }()
-
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("embeddeddolt: pin connection: %w", err)
-	}
-	defer conn.Close()
-
-	return schema.MigrateUp(ctx, conn)
+	return applied, err
 }
 
 func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
@@ -652,6 +781,9 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 			// migrate-or-adopt guidance.
 			// lenientGateWarning owns the rendering (and the rationale for
 			// preferring gateErr's shaped body over the blunt bullets).
+			if err := s.requireReadableSchema(ctx, conn); err != nil {
+				return err
+			}
 			fmt.Fprint(os.Stderr, lenientGateWarning(s.intent, gateErr))
 			return nil
 		}
@@ -675,6 +807,9 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 			// read-only command must not be bricked by dirty tables either,
 			// so both non-strict intents warn and continue on the current
 			// schema instead of failing the open.
+			if err := s.requireReadableSchema(ctx, conn); err != nil {
+				return err
+			}
 			switch s.intent {
 			case openWorkingSetReconcile:
 				fmt.Fprintf(os.Stderr,
@@ -737,7 +872,7 @@ func (s *EmbeddedDoltStore) GetIssueByExternalRef(ctx context.Context, externalR
 func (s *EmbeddedDoltStore) DeleteIssue(ctx context.Context, id string) error {
 	return s.withConn(ctx, true, func(tx *sql.Tx) error {
 		// storage.DeleteIssue carries no actor, so the journal rows record none.
-		return issueops.DeleteIssueInTx(ctx, tx, id, "")
+		return issueops.DeleteIssueInTx(ctx, tx, id, issueops.NoRequestActor)
 	})
 }
 
@@ -927,7 +1062,12 @@ func (s *EmbeddedDoltStore) GetProvenanceByRef(ctx context.Context, ref string) 
 // process-scoped cache). When other references remain, Close is a no-op — the
 // store stays alive for the remaining callers. When the last reference calls
 // Close (or if the store was created directly via newStore), the underlying
-// resources are released.
+// resources are released: the final Close waits for the operation in
+// progress, if any, then releases the engine, and Closes racing it return
+// once it has. Operations still waiting to start fail with a closed-store
+// error. Because Close waits for running operations, it must not be called
+// from inside one of the store's own callbacks (a RunInTransaction function,
+// for one): that operation cannot finish until Close returns.
 //
 // It is safe to call multiple times.
 func (s *EmbeddedDoltStore) Close() error {
@@ -935,8 +1075,11 @@ func (s *EmbeddedDoltStore) Close() error {
 		return nil
 	}
 	if s.closed.CompareAndSwap(false, true) {
+		err := s.closeEngine()
 		s.cleanGitRemoteCacheGarbage()
+		return err
 	}
+	<-s.engine.disposed
 	return nil
 }
 
@@ -992,7 +1135,11 @@ func (s *EmbeddedDoltStore) ListTags(ctx context.Context) ([]string, error) {
 
 // ImportJSONLData atomically checks if the database is empty and, if so,
 // imports parsed issues and config key/value pairs in a single transaction.
-// Returns the count of issues imported, or 0 if the database was not empty.
+// Returns the count of issues imported and, deduplicated in file order, the
+// ids it skipped because a retaining retention sweep retired them (an import
+// never resurrects a swept row, and they are not counted as imported), or 0
+// and nil if the database was not empty. A database holding only tombstones
+// has no issue rows, so it counts as empty.
 // Does NOT issue DOLT_COMMIT — the caller is responsible for committing
 // (e.g. via the PersistentPostRun auto-commit hook).
 func (s *EmbeddedDoltStore) ImportJSONLData(
@@ -1000,8 +1147,9 @@ func (s *EmbeddedDoltStore) ImportJSONLData(
 	issues []*types.Issue,
 	configEntries map[string]string,
 	actor string,
-) (int, error) {
+) (int, []string, error) {
 	var imported int
+	var retiredIDs []string
 	err := s.withConn(ctx, true, func(tx *sql.Tx) error {
 		// Atomically check: is the database empty?
 		stats := &types.Statistics{}
@@ -1034,6 +1182,7 @@ func (s *EmbeddedDoltStore) ImportJSONLData(
 		}
 
 		// Create all issues in the same transaction
+		retired := make(map[string]bool)
 		if err := issueops.CreateIssuesInTx(ctx, tx, issues, actor, storage.BatchCreateOptions{
 			SkipPrefixValidation: true,
 			// Defense-in-depth (GH#3955): the embedded fast-path is the primary
@@ -1042,14 +1191,26 @@ func (s *EmbeddedDoltStore) ImportJSONLData(
 			// that check cannot clobber live rows — matching the server-mode
 			// fallback's conflict-skip behavior.
 			ConflictSkip: true,
+			// A row whose id a retaining sweep retired is skipped, never
+			// written; the callback names it so the count below leaves it out.
+			OnRetiredID: func(issueID string) { retired[issueID] = true },
 		}); err != nil {
 			return err
 		}
 
-		imported = len(issues)
+		imported, retiredIDs = 0, nil
+		listed := make(map[string]bool, len(retired))
+		for _, issue := range issues {
+			if !retired[issue.ID] {
+				imported++
+			} else if !listed[issue.ID] {
+				listed[issue.ID] = true
+				retiredIDs = append(retiredIDs, issue.ID)
+			}
+		}
 		return nil
 	})
-	return imported, err
+	return imported, retiredIDs, err
 }
 
 // Flatten squashes all Dolt commit history into a single commit.
@@ -1070,7 +1231,7 @@ func (s *EmbeddedDoltStore) Flatten(ctx context.Context) error {
 
 // Compact squashes old Dolt commits while preserving recent ones.
 // Pins a single *sql.Conn for session-scoped stored procedures.
-func (s *EmbeddedDoltStore) Compact(ctx context.Context, initialHash, boundaryHash string, oldCommits int, recentHashes []string) error {
+func (s *EmbeddedDoltStore) Compact(ctx context.Context, initialHash, boundaryHash, headHash string, oldCommits int, recentHashes []string) error {
 	return s.withMutatingDBConn(ctx, func(db versioncontrolops.DBConn) error {
 		// withDBConn returns *sql.DB; pin a single connection for
 		// session-scoped operations (checkout, reset, cherry-pick).
@@ -1080,9 +1241,9 @@ func (s *EmbeddedDoltStore) Compact(ctx context.Context, initialHash, boundaryHa
 				return err
 			}
 			defer conn.Close()
-			return versioncontrolops.Compact(ctx, conn, initialHash, boundaryHash, oldCommits, recentHashes)
+			return versioncontrolops.Compact(ctx, conn, initialHash, boundaryHash, headHash, oldCommits, recentHashes)
 		}
-		return versioncontrolops.Compact(ctx, db, initialHash, boundaryHash, oldCommits, recentHashes)
+		return versioncontrolops.Compact(ctx, db, initialHash, boundaryHash, headHash, oldCommits, recentHashes)
 	})
 }
 
@@ -1165,6 +1326,31 @@ func (s *EmbeddedDoltStore) History(ctx context.Context, issueID string) ([]*sto
 	return result, err
 }
 
+// ListVersions implements storage.VersionLister over issue_versions.
+func (s *EmbeddedDoltStore) ListVersions(ctx context.Context, issueID string) ([]storage.IssueVersion, error) {
+	var result []storage.IssueVersion
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
+		var err error
+		result, err = issueops.ListVersionsInTx(ctx, tx, issueID)
+		return err
+	})
+	return result, err
+}
+
+// ParticipatingIssueIDs implements storage.HistoryParticipation: which of ids
+// name an issues-table row whose participation_generation is set.
+func (s *EmbeddedDoltStore) ParticipatingIssueIDs(ctx context.Context, ids []string) (map[string]struct{}, error) {
+	var participating map[string]struct{}
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
+		var err error
+		participating, err = issueops.ParticipatingIssueIDsInTx(ctx, tx, ids)
+		return err
+	})
+	return participating, err
+}
+
+var _ storage.HistoryParticipation = (*EmbeddedDoltStore)(nil)
+
 func (s *EmbeddedDoltStore) AsOf(ctx context.Context, issueID string, ref string) (*types.Issue, error) {
 	var result *types.Issue
 	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
@@ -1230,7 +1416,7 @@ func (s *EmbeddedDoltStore) DeleteIssues(ctx context.Context, ids []string, casc
 	err := s.withConn(ctx, !dryRun, func(tx *sql.Tx) error {
 		var err error
 		// storage.DeleteIssues carries no actor, so the journal rows record none.
-		result, err = issueops.DeleteIssuesInTx(ctx, tx, ids, cascade, force, dryRun, "")
+		result, err = issueops.DeleteIssuesInTx(ctx, tx, ids, cascade, force, dryRun, issueops.NoRequestActor)
 		return err
 	})
 	return result, err
@@ -1529,3 +1715,8 @@ func (s *EmbeddedDoltStore) GetStaleIssues(ctx context.Context, filter types.Sta
 	})
 	return result, err
 }
+
+// Compile-time proof that this leg serves versions -- see the matching
+// assertion in internal/storage/dolt/versioned.go for why it lives in the
+// leg's own package.
+var _ storage.VersionLister = (*EmbeddedDoltStore)(nil)

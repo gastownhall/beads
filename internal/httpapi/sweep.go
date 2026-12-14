@@ -26,6 +26,7 @@ const (
 	sweepDryRunMember                = "dry_run"
 	sweepProtectLiveDependentsMember = "protect_live_dependents"
 	sweepLimitMember                 = "limit"
+	sweepRetainIDsMember             = "retain_ids"
 )
 
 // sweepMembers is the whole vocabulary, in one place, so the unknown-member
@@ -40,6 +41,7 @@ var sweepMembers = []string{
 	sweepDryRunMember,
 	sweepProtectLiveDependentsMember,
 	sweepLimitMember,
+	sweepRetainIDsMember,
 }
 
 // handleSweep answers POST /v0/beads/issues:sweep — one of the two DESTRUCTIVE
@@ -133,6 +135,13 @@ func (s *Server) sweepRequest(w http.ResponseWriter, r *http.Request) (issueops.
 	// that wants the cheaper sweep asks for it by sending
 	// `protect_referenced: false`.
 	request.ProtectReferenced = true
+	// protect_live_dependents defaults on for the same reason, and on every
+	// tier. `bd prune` and `bd purge` ask the role for it on every run and
+	// have no flag that turns it off, so a body that omitted the member used
+	// to delete the closed parent of an open bead that neither command
+	// deletes. A caller that means the unprotected sweep sends
+	// `protect_live_dependents: false`.
+	request.ProtectLiveDependents = true
 
 	raw, ok := members[sweepTierMember]
 	if !ok {
@@ -205,6 +214,7 @@ func (s *Server) sweepRequest(w http.ResponseWriter, r *http.Request) (issueops.
 		{sweepProtectReferencedMember, &request.ProtectReferenced},
 		{sweepDryRunMember, &request.DryRun},
 		{sweepProtectLiveDependentsMember, &request.ProtectLiveDependents},
+		{sweepRetainIDsMember, &request.RetainIDs},
 	} {
 		raw, ok := members[flag.member]
 		if !ok {
@@ -287,10 +297,13 @@ func sweepResponse(result issueops.SweepResult) apigen.SweepResult {
 			ClosedAtOrAfterCutoff: result.Skipped.ClosedAtOrAfterCutoff,
 			Unreadable:            result.Skipped.Unreadable,
 			LiveDependent:         &result.Skipped.LiveDependent,
+			RetentionRequired:     &result.Skipped.RetentionRequired,
 		},
 	}
 	remaining := int64(result.Remaining)
 	body.Remaining = &remaining
+	retainIDs := result.RetainIDs
+	body.RetainIds = &retainIDs
 	if len(result.ReferencedIDs) > 0 {
 		ids := append([]string(nil), result.ReferencedIDs...)
 		body.ReferencedIds = &ids

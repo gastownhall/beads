@@ -4,11 +4,13 @@ package httpclient
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	storageops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -48,14 +50,19 @@ var _ issueops.Sweeper = (*httpSweeper)(nil)
 
 // Sweep dials POST /v0/beads/issues:sweep.
 //
-// BOTH BOOLEANS ARE SENT EXPLICITLY, and protect_referenced is the one that
-// matters: the wire DEFAULTS it ON when the member is absent (an unauthenticated
-// surface is where a default must be the guarded one), while the role's zero
-// value is off. A client that omitted it would turn `bd prune
-// --ignore-references` into a protected sweep and report the protection as
-// skips the caller never asked for — a narrower answer than the request, which
-// is the same failure class refuse-not-drop exists to stop, in the other
-// direction.
+// protect_referenced and dry_run are sent explicitly on every request, and
+// protect_referenced is the one that matters: the wire defaults it on when the
+// member is absent (an unauthenticated surface is where a default must be the
+// guarded one), while the role's zero value is off. A client that omitted it
+// would turn `bd prune --ignore-references` into a protected sweep and report
+// the protection as skips the caller never asked for — a narrower answer than
+// the request, which is the same failure class refuse-not-drop exists to stop,
+// in the other direction.
+//
+// protect_live_dependents has the same wire default and is sent explicitly, a
+// false included, to every server that advertises issues.sweep.liveDependents.
+// A server without the token refuses the member by name, so there it stays off
+// the wire; the comment at the assignment below has the reason.
 func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (result issueops.SweepResult, err error) {
 	// Write-side parity with reads: decorates a bare *encode.RefusedError into
 	// *InexpressibleError so errors.As(err, &unsupported) reaches
@@ -79,7 +86,8 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 	// never pays for a round trip that 400s anyway, and never silently gets an
 	// unprotected or unbounded sweep from a server too old to honor the
 	// request as asked.
-	if err := s.refuseUnservedSweep(ctx, tier, req); err != nil {
+	liveDependentsServed, err := s.refuseUnservedSweep(ctx, tier, req)
+	if err != nil {
 		return issueops.SweepResult{}, err
 	}
 
@@ -106,12 +114,25 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 		cutoff := *req.ClosedBefore
 		body.ClosedBefore = &cutoff
 	}
-	if req.ProtectLiveDependents {
+	if liveDependentsServed {
+		// Sent whenever the server knows the member, a false included. The
+		// server protects live dependents when the member is absent, so a
+		// caller that asked this role for the unprotected sweep gets it only
+		// if the false is on the wire. A server that does not advertise the
+		// token refuses the member by name and protects nothing, so there the
+		// member stays off the wire, and refuseUnservedSweep has already
+		// refused a request that asked such a server for the protection.
 		body.ProtectLiveDependents = &req.ProtectLiveDependents
 	}
 	if req.Limit != 0 {
 		limit := int64(req.Limit)
 		body.Limit = &limit
+	}
+	if req.RetainIDs {
+		// Sent only when asked: refuseUnservedSweep has already proven the
+		// server advertises the token, and an absent member is what an
+		// older-server-compatible plain sweep has always sent.
+		body.RetainIds = &req.RetainIDs
 	}
 
 	res, err := s.wire.SweepIssues(ctx, body)
@@ -124,16 +145,25 @@ func (s *httpSweeper) Sweep(ctx context.Context, req issueops.SweepRequest) (res
 // refuseUnservedSweep checks each of the three S4 additions against the
 // handshake snapshot, independently — a caller may ask for any subset of
 // them, and an older server may serve none, some, or (not yet, but
-// structurally possible) only some of the three. A request using none of
-// them never consults the snapshot at all, the same short-circuit
-// refuseUnservedScope uses for Count.
-func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) error {
-	if tier != apigen.WispsPlane && !req.ProtectLiveDependents && req.Limit == 0 {
-		return nil
-	}
+// structurally possible) only some of the three. Every sweep takes the
+// snapshot, including one that uses none of them: a plain sweep is checked
+// against issues.sweep.retainedTypes below.
+//
+// It also reports whether the server advertises issues.sweep.liveDependents,
+// because Sweep sends protect_live_dependents to every server that knows the
+// member, whatever its value.
+//
+// RetainIDs is the fourth, and the one whose refusal matters most: a server
+// that predates the token would 400 the member, but a client that dropped it
+// to get past that would run a sweep leaving every swept id reusable — the
+// exact re-execution the caller asked retention to rule out.
+//
+// A PLAIN sweep against a server without issues.sweep.retainedTypes goes on to
+// refuseAnUnguardedPlainSweep.
+func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.SweepRequestTier, req issueops.SweepRequest) (liveDependentsServed bool, err error) {
 	snap, err := s.store.snapshot(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// snap is nil, nil whenever Store.snapshot has no transport AND no cached
 	// handshake (a Store built with a nil wire): nothing was ever advertised,
@@ -144,13 +174,47 @@ func (s *httpSweeper) refuseUnservedSweep(ctx context.Context, tier apigen.Sweep
 		capabilities = snap.Capabilities
 	}
 	if tier == apigen.WispsPlane && !slices.Contains(capabilities, wire.CapSweepWispsPlane) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepWispsPlane)
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepWispsPlane)
 	}
-	if req.ProtectLiveDependents && !slices.Contains(capabilities, wire.CapSweepLiveDependents) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
+	liveDependentsServed = slices.Contains(capabilities, wire.CapSweepLiveDependents)
+	if req.ProtectLiveDependents && !liveDependentsServed {
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLiveDependents)
 	}
 	if req.Limit != 0 && !slices.Contains(capabilities, wire.CapSweepLimit) {
-		return s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepLimit)
+	}
+	if req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainIDs) {
+		return false, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainIDs)
+	}
+	if !req.RetainIDs && !slices.Contains(capabilities, wire.CapSweepRetainedTypes) {
+		return liveDependentsServed, s.refuseAnUnguardedPlainSweep(ctx)
+	}
+	return liveDependentsServed, nil
+}
+
+// refuseAnUnguardedPlainSweep is the client's defense in depth for the
+// workspace's types.retained setting (issueops.SettingKeyTypesRetained), run
+// only for a plain sweep against a server that does not advertise
+// issues.sweep.retainedTypes. Such a server holds nothing back by type, so the
+// sweep would delete the rows of a retained type with no tombstone — and, the
+// response member being absent, with no signal either. One getSetting reads
+// the setting the server's workspace stores; if it names a type the sweep is
+// refused before the dial, as invariant 8 refuses retain_ids locally. A read
+// error fails the sweep: a sweep that cannot tell which rows are keys must not
+// guess that none are. A server that advertises the token, and a retaining
+// sweep, which holds nothing back by type anywhere, never pay the read.
+func (s *httpSweeper) refuseAnUnguardedPlainSweep(ctx context.Context) error {
+	value, err := s.store.GetConfig(ctx, issueops.SettingKeyTypesRetained)
+	if err != nil {
+		return fmt.Errorf("reading %s before a plain sweep against a server without %s: %w",
+			issueops.SettingKeyTypesRetained, wire.CapSweepRetainedTypes, err)
+	}
+	// The one read of the setting (storageops.RetainedTypesFromSetting is
+	// workapi.RetainedTypesFromSetting, which this package may not import):
+	// the types the server's sweep would hold back.
+	if len(storageops.RetainedTypesFromSetting(value)) > 0 {
+		return fmt.Errorf("%s names %q, which this server's sweeps would delete without retiring their ids; re-run with --retain-ids or upgrade the server: %w",
+			issueops.SettingKeyTypesRetained, value, s.store.unsupportedCapability("Sweeper.Sweep", wire.CapSweepRetainedTypes))
 	}
 	return nil
 }
@@ -181,8 +245,16 @@ func sweepResult(res *apigen.SweepResult) issueops.SweepResult {
 	if res.Skipped.LiveDependent != nil {
 		out.Skipped.LiveDependent = *res.Skipped.LiveDependent
 	}
+	if res.Skipped.RetentionRequired != nil {
+		// Absent from a server predating issues.sweep.retainedTypes, which
+		// holds nothing back by type: 0 is then the true count.
+		out.Skipped.RetentionRequired = *res.Skipped.RetentionRequired
+	}
 	if res.Remaining != nil {
 		out.Remaining = int(*res.Remaining)
+	}
+	if res.RetainIds != nil {
+		out.RetainIDs = *res.RetainIds
 	}
 	if res.ReferencedIds != nil {
 		out.ReferencedIDs = append([]string(nil), *res.ReferencedIds...)

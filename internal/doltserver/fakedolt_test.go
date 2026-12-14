@@ -12,8 +12,9 @@ import (
 
 // fakeDoltEnv, when set, makes this test binary act as a stand-in `dolt`
 // (see fakeDolt). TestMain checks it before anything else. Tests reach it
-// through a `dolt` shim on PATH that execs this binary; see
-// installFakeDolt in startowned_test.go, which repeats these names.
+// through a `dolt` shim on PATH that execs a `dolt`-named symlink to this
+// binary; see installFakeDolt in startowned_test.go, which repeats these
+// names.
 const (
 	fakeDoltEnv      = "BEADS_TEST_FAKE_DOLT"
 	fakeDoltDelayEnv = "BEADS_TEST_FAKE_DOLT_DELAY"
@@ -29,6 +30,9 @@ const (
 	// fakeDoltLaunchesEnv names a file the fake appends each sql-server
 	// launch's port to.
 	fakeDoltLaunchesEnv = "BEADS_TEST_FAKE_DOLT_LAUNCHES"
+	// fakeDoltVersionEnv is the version `dolt version` reports, 2.6.0 when
+	// unset.
+	fakeDoltVersionEnv = "BEADS_TEST_FAKE_DOLT_VERSION"
 )
 
 var fakeDoltConfigPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
@@ -45,7 +49,11 @@ func fakeDolt(args []string) int {
 	}
 	switch args[0] {
 	case "version":
-		fmt.Println("dolt version 2.1.8")
+		version := os.Getenv(fakeDoltVersionEnv)
+		if version == "" {
+			version = "2.6.0"
+		}
+		fmt.Println("dolt version " + version)
 		return 0
 	case "config":
 		fmt.Println("fake")

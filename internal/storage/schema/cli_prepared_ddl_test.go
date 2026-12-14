@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ import (
 // upgrade cannot mask it.
 func TestBundleMigrationsWithPreparedALTERAreOverriddenOrJustified(t *testing.T) {
 	for _, f := range mainSource.list() {
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 		if err != nil {
 			t.Fatalf("read %s: %v", f.name, err)
 		}
@@ -33,7 +34,7 @@ func TestBundleMigrationsWithPreparedALTERAreOverriddenOrJustified(t *testing.T)
 		t.Errorf(`%s reaches the CLI fresh bundle with a PREPARE'd ALTER TABLE:%s
 
 The Dolt CLI batch path silently no-ops it while EXECUTE reports success
-(dolthub/dolt#11345, fixed in 2.3.0 but the CLI is pinned to 2.2.0), so the
+(dolthub/dolt#11345, fixed in 2.3.0 but still present in older CLIs), so the
 bundle would be missing this schema change while the runtime has it.
 
 Either register a direct-DDL override for %s in cliCompatibleMigrationSQL
@@ -50,7 +51,7 @@ database -- add an entry to preparedALTERSafeOnFreshBundle saying why.`,
 func TestPreparedALTERSafeOnFreshBundleHasNoStaleEntries(t *testing.T) {
 	live := make(map[string]bool)
 	for _, f := range mainSource.list() {
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + f.name)
+		data, err := fs.ReadFile(mainSource.files, mainSource.dir+"/"+f.name)
 		if err != nil {
 			t.Fatalf("read %s: %v", f.name, err)
 		}

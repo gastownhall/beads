@@ -64,15 +64,16 @@ func primeStoreTimeout() time.Duration {
 	return primeStoreTimeoutDefault
 }
 
-// resolveGlobalPrimePath returns the path to ~/.config/beads/PRIME.md if it
-// exists. configDirOverride is used for testing; pass "" for production.
+// resolveGlobalPrimePath returns the path to <config.UserConfigDir()>/beads/PRIME.md
+// (~/.config/beads/PRIME.md on Linux and macOS unless $XDG_CONFIG_HOME is set)
+// if it exists. configDirOverride is used for testing; pass "" for production.
 func resolveGlobalPrimePath(configDirOverride string) string {
 	var configDir string
 	if configDirOverride != "" {
 		configDir = configDirOverride
 	} else {
 		var err error
-		configDir, err = os.UserConfigDir()
+		configDir, err = config.UserConfigDir()
 		if err != nil {
 			return ""
 		}
@@ -106,6 +107,11 @@ Config options:
   Set via: bd config set agent.profile team-maintainer
   Or per-session: BD_AGENT_PROFILE=team-maintainer (env var takes precedence).
   See docs/getting-started/ide-setup.md#policy-profiles for what each profile means.
+- prime.disabled: When true, bd prime prints nothing, as it does outside a
+  workspace (an empty envelope under --hook-json), whatever its other flags.
+  For sessions whose host briefs the agent itself but that inherit a
+  project's bd prime hook, such as an orchestrator's agent sessions.
+  Set per-session: BD_PRIME_DISABLED=true. Or: bd config set prime.disabled true
 
 	Workflow customization:
 	- Place a PRIME.md file to override the default workflow text. Checked in this
@@ -116,8 +122,7 @@ Config options:
 	      (honors $BEADS_DIR, which -C overrides; a redirected .beads is
 	      followed);
 	  (3) the global PRIME.md in bd's user config dir:
-	      ~/.config/beads/ on Linux ($XDG_CONFIG_HOME/beads/ if set),
-	      ~/Library/Application Support/beads/ on macOS,
+	      ~/.config/beads/ on Linux and macOS ($XDG_CONFIG_HOME/beads/ if set),
 	      %AppData%\beads\ on Windows.
 	- Persistent memories (from bd remember) are still appended so memory
 	  injection keeps working under a custom template.
@@ -144,6 +149,15 @@ Memory injection caps:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// Before any workspace or store access: a disabled prime costs the
+		// session nothing, the same as running outside a workspace.
+		if primeDisabled() {
+			if primeHookJSONMode {
+				_ = outputHookJSON(os.Stdout, "")
+			}
+			return nil
+		}
 
 		primeMaxMemoriesSet = cmd.Flags().Changed("max-memories")
 		primeMaxMemoryCharsSet = cmd.Flags().Changed("max-memory-chars")
@@ -246,7 +260,7 @@ func init() {
 // true when one is found. It checks, in priority order: the workspace-local
 // .beads/PRIME.md under workspaceDir (clone-specific customization; "" means
 // the cwd), the redirected workspace PRIME.md under beadsDir (shared
-// customization), then the global ~/.config/beads/PRIME.md. It returns
+// customization), then the global PRIME.md under config.UserConfigDir(). It returns
 // ("", false) when no override exists, so callers fall through to the
 // generated default.
 func readCustomPrimeContent(workspaceDir, beadsDir string) (string, bool) {
@@ -262,9 +276,9 @@ func readCustomPrimeContent(workspaceDir, beadsDir string) (string, bool) {
 	if content, err := os.ReadFile(redirectedPrimePath); err == nil {
 		return string(content), true
 	}
-	// Fall back to global config (~/.config/beads/PRIME.md).
+	// Fall back to global config (<config.UserConfigDir()>/beads/PRIME.md).
 	if globalPath := resolveGlobalPrimePath(""); globalPath != "" {
-		// #nosec G304 -- path constructed from UserConfigDir which we control
+		// #nosec G304 -- path constructed from config.UserConfigDir which we control
 		if content, err := os.ReadFile(globalPath); err == nil {
 			return string(content), true
 		}
@@ -618,6 +632,17 @@ func renderPrimeMemoryPlane(memories map[string]string, compact bool) string {
 // primeConfigInt reads an integer config key (stubbable for tests).
 var primeConfigInt = func(key string) int {
 	return config.GetInt(key)
+}
+
+// primeConfigBool reads a boolean config key (stubbable for tests).
+var primeConfigBool = func(key string) bool {
+	return config.GetBool(key)
+}
+
+// primeDisabled reports whether prime.disabled (usually BD_PRIME_DISABLED in
+// the session's environment) turns bd prime off.
+func primeDisabled() bool {
+	return primeConfigBool("prime.disabled")
 }
 
 // primeMemoryCaps resolves the memory-injection caps. An explicitly passed

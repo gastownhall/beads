@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/doltversion"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/testutil"
@@ -1308,6 +1312,110 @@ func TestInitRedirect(t *testing.T) {
 		// Verify the canonical DB file still exists (wasn't deleted/overwritten)
 		if _, statErr := os.Stat(canonicalDBPath); os.IsNotExist(statErr) {
 			t.Error("Canonical database file should still exist after error")
+		}
+	})
+
+	// The redirect target can be a fully initialized server-mode workspace, not
+	// just a holder of the legacy beads.db file. The write path follows the
+	// redirect (beadsDirForInit), so the plain-init guard must guard the same
+	// workspace the identity names — the target — or `bd init` marches past a
+	// stub-level check and overwrites an initialized workspace's metadata
+	// (GH#6172). Before the guard read the identity, its redirect branch only
+	// statted the legacy beads.db and proceeded.
+	//
+	// The command runs through initCmd.RunE directly, on purpose: under
+	// rootCmd the PersistentPreRunE exports a redirect-followed BEADS_DIR for
+	// init, and that environment side channel is what made the old guard see
+	// the target — the one identity record is the chokepoint this test holds
+	// to, not an inherited export.
+	t.Run("RefusesPlainInitWhenTargetIsInitializedServerWorkspace", func(t *testing.T) {
+		resetRedirectState(t)
+
+		tmpDir := t.TempDir()
+
+		// The canonical target: an initialized server-mode workspace recording
+		// database redirect_a with local Dolt data for it and a current-era
+		// version witness, the shape bd itself leaves behind.
+		targetBeadsDir := filepath.Join(tmpDir, "canonical", ".beads")
+		if err := os.MkdirAll(targetBeadsDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		// bd follows a redirect only to a target holding project files
+		// (gastownhall/beads#4692), like the RedirectCreatesDBInTarget fixture.
+		if err := os.WriteFile(filepath.Join(targetBeadsDir, "config.yaml"), []byte("# provisioned canonical workspace\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&configfile.Config{
+			Backend:        configfile.BackendDolt,
+			DoltMode:       configfile.DoltModeServer,
+			DoltServerHost: "127.0.0.1",
+			DoltDatabase:   "redirect_a",
+			ProjectID:      "redir-0000-1111-2222-333344445555",
+		}).Save(targetBeadsDir); err != nil {
+			t.Fatalf("save target metadata: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(targetBeadsDir, "dolt", "redirect_a", ".dolt"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeLocalVersion(filepath.Join(targetBeadsDir, localVersionFile), Version); err != nil {
+			t.Fatalf("write local version: %v", err)
+		}
+
+		// The project checkout whose .beads is only a redirect stub.
+		projectDir := filepath.Join(tmpDir, "project")
+		projectBeadsDir := filepath.Join(projectDir, ".beads")
+		if err := os.MkdirAll(projectBeadsDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectBeadsDir, beads.RedirectFileName), []byte("../canonical/.beads\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Chdir(projectDir)
+
+		// No server is started for this run: the refusal under test happens
+		// before any store is built, and the base (unguarded) run, which gets
+		// as far as store creation, must fail on a dead dial rather than sit
+		// in a managed-server start over the target's data directory.
+		t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+		t.Setenv("BEADS_DOLT_PORT", "")
+		t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+
+		origStore, origDBPath := store, dbPath
+		t.Cleanup(func() {
+			store, dbPath = origStore, origDBPath
+		})
+		store, dbPath = nil, ""
+
+		// --external keeps the run on the suite's live server: the mode
+		// resolution below preserves T's server mode from its metadata, and
+		// a managed start at this point would scan T's data dir forever.
+		// The refusal under test happens before any of this is reached; the
+		// flag only keeps the unguarded (base) run from hanging.
+		setInitFlag(t, "server", "true")
+		setInitFlag(t, "external", "true")
+		setInitFlag(t, "database", "redirect_b")
+		setInitFlag(t, "prefix", "redirect-test")
+		setInitFlag(t, "quiet", "true")
+		err := initCmd.RunE(initCmd, nil)
+		if err == nil {
+			t.Fatal("Expected bd init to refuse when the redirect target is an initialized server-mode workspace")
+		}
+		if !strings.Contains(err.Error(), "already initialized") {
+			t.Errorf("Expected the in-target already-initialized refusal, got: %s", err)
+		}
+
+		// The refused init must leave the target's identity alone.
+		after, loadErr := configfile.LoadForDiscovery(targetBeadsDir)
+		if loadErr != nil {
+			t.Fatalf("read target metadata: %v", loadErr)
+		}
+		got := "<nil>"
+		if after != nil {
+			got = after.DoltDatabase
+		}
+		if got != "redirect_a" {
+			t.Errorf("the refused init must leave the target recording redirect_a, got %q", got)
 		}
 	})
 }
@@ -2627,4 +2735,42 @@ func sharedServerTestEnv(t *testing.T) []string {
 		"BEADS_DOLT_SHARED_SERVER=1",
 		"BEADS_DOLT_SERVER_PORT="+strconv.Itoa(port),
 	)
+}
+
+// TestEnsureGlobalDatabaseRefusesBelowRequiredMin pins the floor bd init
+// checks on a shared server before it creates beads_global there: with
+// doltversion.RequiredMin raised above the test server's version,
+// doltserver.EnsureGlobalDatabase refuses the server with the floor's error
+// (which bd init stops on) where it would otherwise create the database and
+// return nil, and beads_global does not exist afterwards. It runs against
+// its own server, so beads_global cannot already be there from another test.
+func TestEnsureGlobalDatabaseRefusesBelowRequiredMin(t *testing.T) {
+	server := testutil.StartIsolatedDoltContainerHandle(t)
+	port, err := strconv.Atoi(server.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raiseRequiredMinForTest(t)
+	err = doltserver.EnsureGlobalDatabase("127.0.0.1", port, "root", "")
+	if !errors.Is(err, doltversion.ErrBelowRequiredMin) {
+		t.Fatalf("EnsureGlobalDatabase = %v, want ErrBelowRequiredMin before CREATE DATABASE", err)
+	}
+	if want := "dolt sql-server at 127.0.0.1:" + server.Port + " is version"; !strings.Contains(err.Error(), want) {
+		t.Errorf("EnsureGlobalDatabase = %q, want it to contain %q", err, want)
+	}
+
+	admin, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%d)/", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var name string
+	switch err := admin.QueryRowContext(ctx, "SELECT schema_name FROM information_schema.schemata WHERE schema_name = ?", doltserver.GlobalDatabaseName).Scan(&name); {
+	case err == nil:
+		t.Errorf("%s exists after the refused EnsureGlobalDatabase", doltserver.GlobalDatabaseName)
+	case !errors.Is(err, sql.ErrNoRows):
+		t.Fatalf("look for %s: %v", doltserver.GlobalDatabaseName, err)
+	}
 }

@@ -2,9 +2,10 @@ package doctor
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
-	"github.com/steveyegge/beads/internal/storage/dolt"
+	"github.com/steveyegge/beads/cmd/bd/doctor/fix"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 )
 
@@ -20,20 +21,37 @@ const BlockedConsistencyCheckName = "Blocked State"
 // re-pull that merges nothing will not refresh it. `bd ready` trusts the
 // column, so stale values silently hide ready work or surface blocked work. The
 // repair is 'bd doctor --fix', which runs a full recompute.
-func CheckBlockedConsistencyWithStore(ss *SharedStore) DoctorCheck {
-	store := ss.Store()
-	if store == nil {
+//
+// It reads the server that recompute (fix.RecomputeBlocked) writes
+// (fix.OpenScanDB), not the shared store's: beside a live
+// BEADS_DOLT_SERVER_SOCKET and a resolved port the store reads the socket's
+// server, so the check reported its flags while --fix recomputed the server at
+// the port and reported them fixed (#7874 review). The shared store tells no
+// database at all ("No database yet") from a database whose repair server the
+// check cannot read, which it reports.
+func CheckBlockedConsistencyWithStore(path string, ss *SharedStore) DoctorCheck {
+	db, err := fix.OpenScanDB(path)
+	if err != nil {
+		if ss.Store() == nil {
+			return DoctorCheck{
+				Name:    BlockedConsistencyCheckName,
+				Status:  StatusOK,
+				Message: "No database yet",
+			}
+		}
 		return DoctorCheck{
 			Name:    BlockedConsistencyCheckName,
-			Status:  StatusOK,
-			Message: "No database yet",
+			Status:  StatusWarning,
+			Message: "Unable to check is_blocked consistency",
+			Detail:  err.Error(),
 		}
 	}
-	return checkBlockedConsistencyWithStore(context.Background(), store)
+	defer func() { _ = db.Close() }()
+	return checkBlockedConsistencyDB(context.Background(), db)
 }
 
-func checkBlockedConsistencyWithStore(ctx context.Context, store *dolt.DoltStore) DoctorCheck {
-	stale, err := issueops.CountIsBlockedInconsistenciesInTx(ctx, store.UnderlyingDB())
+func checkBlockedConsistencyDB(ctx context.Context, db *sql.DB) DoctorCheck {
+	stale, err := issueops.CountIsBlockedInconsistenciesInTx(ctx, db)
 	if err != nil {
 		return DoctorCheck{
 			Name:    BlockedConsistencyCheckName,
@@ -42,18 +60,57 @@ func checkBlockedConsistencyWithStore(ctx context.Context, store *dolt.DoltStore
 			Detail:  err.Error(),
 		}
 	}
+	// Rows the recompute cannot decide are reported beside the verdict and do
+	// not change it: they are not stale, and --fix leaves them as found. A
+	// failed read of them is not a reason to hide the stale count, and is not
+	// a count of none either: Detail says it could not be read.
+	undecided, undecidedErr := issueops.CountIsBlockedUndecidedInTx(ctx, db)
 	if stale == 0 {
-		return DoctorCheck{
+		check := DoctorCheck{
 			Name:    BlockedConsistencyCheckName,
 			Status:  StatusOK,
 			Message: "is_blocked flags consistent with dependency graph",
 		}
+		switch {
+		case undecidedErr != nil:
+			check.Detail = undecidedBlockedReadFailure(undecidedErr)
+		case undecided > 0:
+			check.Message += fmt.Sprintf(" (%s)", undecidedBlockedNote(undecided))
+			check.Detail = undecidedBlockedDetail
+		}
+		return check
 	}
-	return DoctorCheck{
+	check := DoctorCheck{
 		Name:    BlockedConsistencyCheckName,
 		Status:  StatusWarning,
 		Message: fmt.Sprintf("%d issue/wisp row(s) have a stale is_blocked flag — 'bd ready' may hide ready work or show blocked work", stale),
 		Detail:  "is_blocked is derived from the dependency graph; a skipped post-pull recompute can leave it stale",
 		Fix:     "Run: bd doctor --fix (or 'bd recompute-blocked', which also works in embedded mode)",
 	}
+	switch {
+	case undecidedErr != nil:
+		check.Detail += "; " + undecidedBlockedReadFailure(undecidedErr)
+	case undecided > 0:
+		check.Detail += "; " + undecidedBlockedNote(undecided) + ". " + undecidedBlockedDetail
+	}
+	return check
 }
+
+// undecidedBlockedNote is the count half of the Blocked State line for rows
+// that depend on a wisp this database has no row for, their own dependency or
+// their parent's (issueops.CountIsBlockedUndecidedInTx).
+func undecidedBlockedNote(n int64) string {
+	return fmt.Sprintf("%d row(s) depend on a wisp this database does not have; is_blocked left as found", n)
+}
+
+// undecidedBlockedReadFailure is the Detail for a count of those rows that
+// could not be read.
+func undecidedBlockedReadFailure(err error) string {
+	return "could not count the rows that depend on a wisp this database does not have: " + err.Error()
+}
+
+// undecidedBlockedDetail says why such a row is not a finding on a clone, and
+// when it is one, with its remedy.
+const undecidedBlockedDetail = "Wisps are local to the database that created them, so a clone has the dependency and not the wisp, and keeps the flag it has. " +
+	"On the database that created the wisp this names a dependency left behind by a delete that bypassed bd: " +
+	"remove it there ('bd dep remove <issue> <wisp-id>') and the row's flag is derived again"

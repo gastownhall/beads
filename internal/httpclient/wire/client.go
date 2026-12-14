@@ -50,18 +50,49 @@ const (
 	DefaultMaxRetryAfter = 30 * time.Second
 	// DefaultTimeout is the per-request ceiling for a client this package built.
 	// A caller's context still wins when it is shorter, and an injected
-	// *http.Client keeps its own. Exported so a caller that must build its own
-	// *http.Client — to layer in a custom RoundTripper such as the one
-	// httpstore.TransportFor returns — can match this default rather than
-	// silently dropping it.
+	// *http.Client keeps its own, except that a large apply raises a bounded
+	// one for that request alone (Request.Timeout, LargeApplyTimeout).
+	// Exported so a caller that must build its own *http.Client — to layer in
+	// a custom RoundTripper such as the one httpstore.TransportFor returns —
+	// can match this default rather than silently dropping it.
 	DefaultTimeout = 60 * time.Second
+	// LargeApplyTimeout is the per-request ceiling for the one request shape
+	// bd serve grants MORE than DefaultTimeout: a POST issues:batchApply
+	// carrying more than LargeApplyItemThreshold items. The server runs such a
+	// request under its own extended budget — httpapi.DefaultLargeApplyCeiling
+	// (5m, `bd serve --large-apply-ceiling`), timed from the moment it takes
+	// the one-wide large-write slot — on a context DETACHED from the client's,
+	// so a client that gave up at DefaultTimeout would report a failure for an
+	// apply the server goes on to commit. Before that budget starts the server
+	// may already have spent its whole request-read timeout (30s, which spans
+	// its wait for a general slot and the body upload) and its bounded wait
+	// for the large-write slot (10s); after the commit it still has to write
+	// the answer back. This value covers all of that at the server's default
+	// ceiling, and internal/httpapi's
+	// TestTheClientLargeApplyBudgetCoversTheServer holds it to the server's
+	// constants. A caller's context still wins when it is shorter, and an
+	// injected *http.Client with no Timeout at all stays unbounded. An
+	// operator who raises --large-apply-ceiling past about 5m15s is not
+	// covered: the server does not advertise its ceiling, so the client
+	// cannot learn it.
+	LargeApplyTimeout = 6 * time.Minute
 )
+
+// LargeApplyItemThreshold mirrors httpapi's own largeApplyItemThreshold: the
+// item count a batchApply request must EXCEED to run under the server's
+// extended large-apply budget, and so to be dialed under LargeApplyTimeout
+// here. Redeclared rather than imported for ProjectIDHeader's reason; held to
+// the server's value by internal/httpapi's
+// TestTheClientLargeApplyBudgetCoversTheServer.
+const LargeApplyItemThreshold = 100
 
 // Options tunes the client. The zero value is usable: every field falls back to
 // the Default* constants above.
 type Options struct {
 	// HTTPClient is used as given except for CheckRedirect, which is always
-	// forced (see New). Nil builds one.
+	// forced (see New), and a positive Timeout, which a request the server
+	// grants longer (Request.Timeout) raises for that request alone. Nil
+	// builds one.
 	HTTPClient *http.Client
 	// UserAgent is sent on every request.
 	UserAgent string
@@ -73,6 +104,29 @@ type Options struct {
 	// handshake compares it against ContextResponse.project_id; "" skips the
 	// check.
 	ExpectProjectID string
+	// ResponseHeaderTimeout bounds the first attempt's wait for response
+	// headers on an idempotent request (GET, or Request.Idempotent), counted
+	// from when the request has been written and separately from the
+	// HTTPClient's overall Timeout: zero means DefaultResponseHeaderTimeout,
+	// negative disables it. A body that is still streaming once the headers
+	// arrived is never cut off by it. Such a request that hits it, or whose
+	// connection is reset, is retried once on another connection, with no
+	// header timer and only what is left of the overall Timeout, counted from
+	// when the first attempt was sent. A write that is not Request.Idempotent
+	// is never retried and is bounded by the overall Timeout alone (bd serve
+	// answers a write after it commits). A written request whose headers do
+	// not come back in time fails with *ResponseHeaderTimeoutError.
+	ResponseHeaderTimeout time.Duration
+	// OnStallRetry, when set, is told about every such retry. The process-wide
+	// count is StallRetryCount either way.
+	OnStallRetry func(StallRetry)
+	// Protocol selects the wire: "" or ProtocolV0 dials the v0 routes,
+	// ProtocolBDP sends every operation as a BDP call (bdp_dispatch.go).
+	Protocol Protocol
+	// V0NotOffered, with ProtocolBDP, records that the service offers none
+	// of bd's v0 operations (bd connect found so): every operation is then
+	// refused locally with *V0NotOfferedError instead of dialing.
+	V0NotOffered bool
 }
 
 // Client is one workspace's connection to one bd serve.
@@ -87,8 +141,20 @@ type Client struct {
 	maxBytes  int64
 	maxRetry  time.Duration
 
+	headerTimeout time.Duration
+	onStall       func(StallRetry)
+
 	handshake handshakeCache
 	expectID  string
+
+	// memo, when EnableReadMemo turned it on, answers a repeated identical
+	// single-row or settings read from the response already received
+	// (read_memo.go). Nil is off, the default.
+	memo *readMemo
+
+	// protocol is Options.Protocol, validated; "" is ProtocolV0.
+	protocol     Protocol
+	v0NotOffered bool
 }
 
 // New builds a client for base.
@@ -124,6 +190,21 @@ func New(base *url.URL, creds CredentialProvider, opts Options) (*Client, error)
 		maxBytes:  opts.MaxResponseBytes,
 		maxRetry:  opts.MaxRetryAfter,
 		expectID:  opts.ExpectProjectID,
+		onStall:   opts.OnStallRetry,
+	}
+	if opts.Protocol != "" {
+		p, err := ParseProtocol(string(opts.Protocol))
+		if err != nil {
+			return nil, err
+		}
+		c.protocol = p
+	}
+	c.v0NotOffered = opts.V0NotOffered && c.protocol == ProtocolBDP
+	switch {
+	case opts.ResponseHeaderTimeout == 0:
+		c.headerTimeout = DefaultResponseHeaderTimeout
+	case opts.ResponseHeaderTimeout > 0:
+		c.headerTimeout = opts.ResponseHeaderTimeout
 	}
 	if c.userAgent == "" {
 		c.userAgent = DefaultUserAgent
@@ -205,9 +286,50 @@ type Request struct {
 	Query  url.Values
 	// Body is marshaled as JSON when non-nil.
 	Body any
+	// Header holds request headers set after the defaults, so it can carry a
+	// BDP write guard (If-Match, If-None-Match) or replace the Content-Type
+	// (a patch is application/json-patch+json).
+	Header http.Header
 
 	IssueID     string
 	DependsOnID string
+	// Actor is the acting identity the body carries, for a refusal whose typed
+	// error names it — the close's not_assignee — when the wire does not
+	// repeat what the request already said.
+	Actor string
+	// Idempotent marks a read carried on a non-GET method (a POST batch get)
+	// as safe to replay, the way a GET is (see Replayable). Never set it on a
+	// write whose replay could double-apply. The one write that sets it is the
+	// lease heartbeat (heartbeatIssue): a repeat only moves the expiry later,
+	// and a replay after the lease is gone fails the holder fence.
+	Idempotent bool
+	// Timeout, when positive, RAISES the client's per-request ceiling for this
+	// one request — never lowers it, and never bounds a client whose
+	// *http.Client has no Timeout. It exists for the requests the server
+	// itself grants longer than DefaultTimeout (see LargeApplyTimeout);
+	// shortening a request is the caller's context's job.
+	Timeout time.Duration
+	// passRedirect hands a 307 back to the caller as a response rather than
+	// refusing it, for BDP discovery to follow within the same origin
+	// (discover). Every other request refuses every redirect.
+	passRedirect bool
+	// carriesV0 marks a BDP call that carries one of bd's v0 operations
+	// (doBDPCall): it is stamped with the bd headers, as the v0 request it
+	// stands for is (stampRequest).
+	carriesV0 bool
+}
+
+// Replayable reports whether r may be sent again after an attempt that got no
+// usable answer: the safe methods, or a read carried on POST that says so
+// (Idempotent). It is the one predicate both retries consult: the wire's
+// retry of a stalled or reset attempt on another connection, and the store's
+// bounded retry of a 503.
+func (r Request) Replayable() bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return r.Idempotent
 }
 
 // Do issues r and decodes a 2xx body into out, which may be nil for a response
@@ -223,6 +345,9 @@ type Request struct {
 // operation before a request is built at all, and folding the handshake in here
 // would make every transport test carry one.
 func (c *Client) Do(ctx context.Context, r Request, out any) error {
+	if c.protocol == ProtocolBDP {
+		return c.doBDP(ctx, r, out)
+	}
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -237,9 +362,35 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 		return fmt.Errorf("%s: %w", r.Op, err)
 	}
 
-	res, err := c.roundTrip(ctx, r, u, body)
-	if err != nil {
-		return err
+	var (
+		res *response
+		// memoKey is set only for a memoable read that MISSED, whose answer is
+		// then stored under it at memoGen. A hit is never stored again: that
+		// would renew its age (read_memo.go, put).
+		memoKey string
+		memoGen uint64
+	)
+	switch {
+	case c.memo == nil:
+	case memoable(r):
+		key := u.String()
+		if res, memoGen = c.memo.lookup(key); res == nil {
+			memoKey = key
+		}
+	case r.Method != http.MethodGet:
+		// A write may change anything a memoized read answered: drop them all
+		// before it is sent, and again once it returns. Each clear starts a new
+		// generation, so a read that overlapped the write cannot store a
+		// pre-write answer behind it either.
+		c.memo.clear()
+		defer c.memo.clear()
+	}
+	if res == nil {
+		var err error
+		res, err = c.roundTrip(ctx, r, u, body)
+		if err != nil {
+			return err
+		}
 	}
 
 	// The rotation window, and the whole of it. The server re-reads its token
@@ -271,6 +422,8 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 		return prob
 	}
 	if out == nil {
+		// Nothing decoded the answer, so nothing vouches for it: it is not
+		// memoized (every memoable read in this package decodes its answer).
 		return nil
 	}
 	if len(bytes.TrimSpace(res.body)) == 0 {
@@ -288,11 +441,17 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	if err := json.Unmarshal(decodeBody, out); err != nil {
 		return fmt.Errorf("%s: decoding the response from bd serve at %s: %w", r.Op, c.base.Redacted(), err)
 	}
+	if memoKey != "" {
+		// Only an answer that decoded is memoized. A 2xx with an empty or
+		// undecodable body is the server misbehaving once; storing it would
+		// fail every identical read for a whole TTL instead of asking again.
+		c.memo.put(memoKey, res, memoGen)
+	}
 	return nil
 }
 
 func (c *Client) target(r Request) target {
-	return target{op: r.Op, serverURL: c.base.Redacted(), issueID: r.IssueID, dependsOnID: r.DependsOnID, expectID: c.expectID}
+	return target{op: r.Op, serverURL: c.base.Redacted(), issueID: r.IssueID, dependsOnID: r.DependsOnID, actor: r.Actor, expectID: c.expectID}
 }
 
 // credentialSourceReporter is the optional half of a CredentialProvider: a
@@ -313,10 +472,16 @@ func credentialSource(cp CredentialProvider) string {
 	return ""
 }
 
-// resolve joins an already-escaped path and a query onto the base URL.
+// resolve joins an already-escaped path and a query onto the base URL. A
+// path that does not unescape is refused: url.URL.JoinPath would drop it and
+// return the base itself, so the request would go to the scope's root
+// instead of failing.
 func (c *Client) resolve(path string, query url.Values) (*url.URL, error) {
 	if path == "" {
 		return nil, errors.New("no request path")
+	}
+	if _, err := url.PathUnescape(path); err != nil {
+		return nil, fmt.Errorf("request path %q is not a valid escaped path: %w", path, err)
 	}
 	u := c.base.JoinPath(path)
 	if len(query) > 0 {
@@ -331,13 +496,94 @@ type response struct {
 	body   []byte
 }
 
-// roundTrip issues one HTTP request and reads its whole bounded body.
+// roundTrip issues r, retrying an idempotent request once on another
+// connection when the first attempt stalls before its headers or has its
+// connection reset (see Options.ResponseHeaderTimeout).
 //
-// Reading the body here rather than streaming it to the caller is what makes
-// the 401 retry above expressible at all: both attempts are then symmetric, and
-// the request body is a []byte that can be replayed. The size cap is what makes
-// that safe.
+// The request is built and stamped once and each attempt sends a copy, so the
+// retry replays what the first attempt sent and the credential source is
+// consulted before any clock starts. The retry gets no header timer, and both
+// attempts share the one overall budget the client's Timeout gives a request,
+// counted, as that Timeout is, from when the first attempt is sent: a
+// credential source slow to resolve (a cold token command) is not the
+// server's time. The timer cannot tell a connection that went silent from a
+// serve still working on a slow read, so a retry cut short by it again would
+// fail a healthy read the client used to wait out. Bounded by what is left of
+// the overall Timeout instead, such a read still finishes if its headers and
+// body fit in what is left, and no read waits longer than that Timeout.
 func (c *Client) roundTrip(ctx context.Context, r Request, u *url.URL, body []byte) (*response, error) {
+	req, err := c.newRequest(ctx, r, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if !r.Replayable() {
+		// Only a replayable request gets the header timer. bd serve sends a
+		// write's headers after the write commits, so a slow but healthy write
+		// (a large batch apply) can legitimately take longer than the header
+		// timeout, and cutting it would turn it into an unknown outcome that
+		// cannot be retried. A write stays bounded by the client's overall
+		// timeout, and a timeout awaiting its headers is typed in
+		// roundTripOnce.
+		return c.roundTripOnce(ctx, r, u, req, 0, time.Time{})
+	}
+	sent := time.Now()
+	res, err := c.roundTripOnce(ctx, r, u, req, c.headerTimeout, time.Time{})
+	if err == nil {
+		return res, nil
+	}
+	var deadline time.Time
+	if timeout := c.httpClientFor(r).Timeout; timeout > 0 {
+		deadline = sent.Add(timeout)
+	}
+	reason := stallReason(err)
+	if reason == "" || ctx.Err() != nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
+		return nil, err
+	}
+	// No idle-pool flush: canceling the stalled attempt closed its connection
+	// (net/http never pools a canceled HTTP/1.1 connection, which is what bd
+	// serve speaks; behind an HTTP/2 proxy the retry may share the proxy's
+	// connection), so the retry rides another one. The transport may also be
+	// shared by every client in the process, and its idle connections to
+	// other servers are none of this request's business.
+	event := StallRetry{Op: r.Op, Method: r.Method, Host: u.Host, Reason: reason, Retry: 1, Total: stallRetries.Add(1), Err: err}
+	if c.onStall != nil {
+		c.onStall(event)
+	}
+	res, err = c.roundTripOnce(ctx, r, u, req, 0, deadline)
+	var hte *ResponseHeaderTimeoutError
+	if errors.As(err, &hte) {
+		hte.After, hte.Attempts, hte.Retried, hte.Reason = time.Since(sent), 2, true, reason
+	}
+	return res, err
+}
+
+// httpClientFor is the *http.Client one request is sent through: c.hc, or —
+// when r.Timeout raises a bounded client's ceiling — a shallow copy of it with
+// that longer Timeout. The copy shares c.hc's Transport (and so its connection
+// pool and CA scope) and its forced CheckRedirect; only the whole-request
+// deadline differs.
+func (c *Client) httpClientFor(r Request) *http.Client {
+	if r.Timeout <= 0 || c.hc.Timeout <= 0 || r.Timeout <= c.hc.Timeout {
+		return c.hc
+	}
+	hc := *c.hc
+	hc.Timeout = r.Timeout
+	return &hc
+}
+
+// largeApplyTimeout is the Request.Timeout for a batchApply request carrying n
+// items: LargeApplyTimeout once n crosses the server's large-apply threshold,
+// zero (the client's own ceiling) otherwise.
+func largeApplyTimeout(n int) time.Duration {
+	if n > LargeApplyItemThreshold {
+		return LargeApplyTimeout
+	}
+	return 0
+}
+
+// newRequest builds r's HTTP request and stamps it (see stampRequest).
+// roundTripOnce sends a copy of it per attempt.
+func (c *Client) newRequest(ctx context.Context, r Request, u *url.URL, body []byte) (*http.Request, error) {
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
@@ -350,17 +596,80 @@ func (c *Client) roundTrip(ctx context.Context, r Request, u *url.URL, body []by
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if err := c.stampRequest(ctx, r.Op, req); err != nil {
+	for k, vs := range r.Header {
+		req.Header.Del(k)
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if err := c.stampRequest(ctx, r.Op, c.protocol != ProtocolBDP || r.carriesV0, req); err != nil {
 		return nil, err
+	}
+	return req, nil
+}
+
+// roundTripOnce sends one copy of the stamped request and reads its whole
+// bounded body. headerTimeout (0: none) bounds its wait for headers once it is
+// written, and deadline (zero: none) bounds the whole attempt on top of ctx
+// and the client's own Timeout.
+//
+// Reading the body here rather than streaming it to the caller is what makes
+// the 401 retry above expressible at all: both attempts are then symmetric, and
+// the request body is a []byte that can be replayed. The size cap is what makes
+// that safe.
+func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamped *http.Request, headerTimeout time.Duration, deadline time.Time) (*response, error) {
+	attemptCtx := ctx
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		attemptCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	started := time.Now()
+	attemptCtx, ht := startHeaderTimer(attemptCtx, headerTimeout)
+	defer ht.done()
+	req := stamped.Clone(attemptCtx)
+	if stamped.GetBody != nil {
+		// Clone shares the body reader, which an earlier attempt may have
+		// consumed; every attempt sends the body from its start.
+		b, err := stamped.GetBody()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Op, err)
+		}
+		req.Body = b
 	}
 
 	//nolint:gosec // G704: the URL is the workspace's configured server, resolved from the sidecar or --server-url; dialing it IS the feature.
-	resp, err := c.hc.Do(req)
+	resp, err := c.httpClientFor(r).Do(req)
+	if ht.stop() {
+		// The header timer fired first. Headers that raced it are discarded:
+		// the attempt's context is already canceled, so its body is lost.
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		hte := &ResponseHeaderTimeoutError{Op: r.Op, Method: r.Method, Host: u.Host, After: headerTimeout, Attempts: 1, Replayable: r.Replayable()}
+		return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: hte}
+	}
 	if err != nil {
+		// A timeout after the request was written ran out awaiting its
+		// headers: Do returns once they arrive, so whichever bound fired (the
+		// client's Timeout or this attempt's deadline) fired before them. A
+		// timeout before the request was written (a dial or TLS handshake)
+		// stays a plain ConnectError, because the server cannot have seen
+		// the request. The caller's own context expiring is the caller's.
+		if wroteAt, ok := ht.written(); ok && ctx.Err() == nil && isTimeout(err) {
+			hte := &ResponseHeaderTimeoutError{Op: r.Op, Method: r.Method, Host: u.Host, After: time.Since(wroteAt), Attempts: 1, Replayable: r.Replayable(), Err: err}
+			return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: hte}
+		}
+		if de := dialFailure(r.Op, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
+			return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: de}
+		}
 		return nil, &ConnectError{Op: r.Op, ServerURL: c.base.Redacted(), Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if r.passRedirect && resp.StatusCode == http.StatusTemporaryRedirect {
+		return &response{status: resp.StatusCode, header: resp.Header}, nil
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, redirectRefused(r.Op, c.base.Redacted(), resp)
 	}
@@ -389,16 +698,30 @@ func (c *Client) roundTrip(ctx context.Context, r Request, u *url.URL, body []by
 // silently against the wrong workspace (projectExempt is false for events:watch,
 // so the stream is stamped like everything else). The value was validated at
 // New, so Set cannot corrupt the header.
-func (c *Client) stampRequest(ctx context.Context, op string, req *http.Request) error {
+//
+// bd says whether the request carries bd's own wire, and so the two bd
+// headers: every request of a v0 client, and over BDP every call of one of
+// bd's v0 operations (doBDPCall) and the changefeed pull that carries the v0
+// journal (WatchEvents). bd serve's BDP scope hands a call's headers to the
+// v0 row it runs (internal/httpapi/bdp_call.go, bdp_changes.go), so over BDP
+// too a drifted project or a wire floor this build is below is refused on
+// every read and write, not only at the handshake, which baseline reads never
+// make. A BDP primitive of the service's own (get, list, revisions, the
+// writes, a generic call, pull, discovery, capabilities) carries neither: it
+// is no bd wire shape, and the connections that send them hold no project
+// pin.
+func (c *Client) stampRequest(ctx context.Context, op string, bd bool, req *http.Request) error {
 	req.Header.Set("User-Agent", c.userAgent)
 	// The client's own declared wire shape (see ClientWireRevision's doc),
 	// stamped on every request including the context fetch itself: a server
 	// whose min_client_wire_revision has moved past what this build speaks
 	// refuses with the typed wire_revision_unsupported problem rather than
 	// silently answering a body this client has already said it cannot decode.
-	req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
-	if c.expectID != "" {
-		req.Header.Set(ProjectIDHeader, c.expectID)
+	if bd {
+		req.Header.Set(WireRevisionHeader, strconv.Itoa(ClientWireRevision))
+		if c.expectID != "" {
+			req.Header.Set(ProjectIDHeader, c.expectID)
+		}
 	}
 	if c.creds != nil {
 		if err := c.creds.Authorize(ctx, req); err != nil {
@@ -415,10 +738,13 @@ type ConnectError struct {
 	Op        string
 	ServerURL string
 	Err       error
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ConnectError) Error() string {
-	return fmt.Sprintf("cannot reach bd serve at %s: %v", e.ServerURL, e.Err)
+	return fmt.Sprintf("cannot reach %s at %s: %v", serverLabel(e.Server), e.ServerURL, e.Err)
 }
 
 func (e *ConnectError) Unwrap() error { return e.Err }
@@ -436,6 +762,9 @@ type RedirectRefusedError struct {
 	Op        string
 	ServerURL string
 	Status    int
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 	// Location is the redirect target with its query and any userinfo stripped:
 	// it is server-controlled text on its way into a log line, and the scheme,
 	// host and path are the whole of what diagnoses this.
@@ -444,10 +773,10 @@ type RedirectRefusedError struct {
 
 func (e *RedirectRefusedError) Error() string {
 	if e.Location == "" {
-		return fmt.Sprintf("%s: bd serve at %s answered %d; redirects are refused", e.Op, e.ServerURL, e.Status)
+		return fmt.Sprintf("%s: %s at %s answered %d; redirects are refused", e.Op, serverLabel(e.Server), e.ServerURL, e.Status)
 	}
-	return fmt.Sprintf("%s: bd serve at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a bd serve)",
-		e.Op, e.ServerURL, e.Status, e.Location)
+	return fmt.Sprintf("%s: %s at %s answered %d redirecting to %s; redirects are refused (the URL does not point at a %s)",
+		e.Op, serverLabel(e.Server), e.ServerURL, e.Status, e.Location, serverLabel(e.Server))
 }
 
 func (e *RedirectRefusedError) Unwrap() error { return ErrRedirected }
@@ -473,10 +802,13 @@ type ResponseTooLargeError struct {
 	Op        string
 	ServerURL string
 	Limit     int64
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("%s: response from bd serve at %s exceeds the %d-byte limit", e.Op, e.ServerURL, e.Limit)
+	return fmt.Sprintf("%s: response from %s at %s exceeds the %d-byte limit", e.Op, serverLabel(e.Server), e.ServerURL, e.Limit)
 }
 
 func (e *ResponseTooLargeError) Unwrap() error { return ErrResponseTooLarge }

@@ -25,7 +25,7 @@ Refuses to overwrite another actor's live in_progress claim without --force
 
 Examples:
   bd assign bd-123 alice
-  bd assign bd-123 ""      # unassign`,
+  bd assign bd-123 ""      # unassign ("-" or whitespace-only text also unassigns)`,
 	Args:          cobra.ExactArgs(2),
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -54,7 +54,7 @@ Examples:
 		}
 
 		id := args[0]
-		assignee := args[1]
+		assignee := normalizeAssigneeInput(args[1])
 
 		ctx := rootCtx
 
@@ -62,6 +62,12 @@ Examples:
 		if err != nil {
 			if result != nil {
 				result.Close()
+			}
+			// A concurrent `bd delete` that commits before this resolution
+			// is the same lost race as one that commits inside the guarded
+			// write below.
+			if reported, ok := reportIfRevisionTargetGone("assigning", id, err, ifRevision); ok {
+				return reported
 			}
 			return HandleErrorRespectJSON("resolving %s: %v", id, err)
 		}
@@ -83,7 +89,9 @@ Examples:
 		// pre-read is already stale against an active --if-revision guard, so a
 		// lost race reports precondition_failed from the guarded write below
 		// instead of this policy refusal — see ifRevisionAlreadyStale's doc.
-		if !ifRevisionAlreadyStale(result.Issue, ifRevision) {
+		// On an http workspace the fence is the server's
+		// (reassignFenceIsServers); its refusal is printed below.
+		if !reassignFenceIsServers(issueStore) && !ifRevisionAlreadyStale(result.Issue, ifRevision) {
 			if err := validateIssueReassignable(id, result.Issue, currentActor(), assignee,
 				storeClaimPoolAliases(ctx, issueStore), force); err != nil {
 				return HandleErrorRespectJSON("%s", err)
@@ -118,6 +126,9 @@ Examples:
 				}
 			}
 			if refusal, ok := templateReadOnlyRefusal(id, err); ok {
+				return HandleErrorRespectJSON("%s", refusal)
+			}
+			if refusal := reassignServerRefusal(true, issueStore, id, result.Issue, err); refusal != nil {
 				return HandleErrorRespectJSON("%s", refusal)
 			}
 			return HandleErrorRespectJSON("updating %s: %v", id, err)

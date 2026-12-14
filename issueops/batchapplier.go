@@ -69,7 +69,9 @@ type CreateItem struct {
 	//
 	// AN EXPLICIT ID IS CREATE-ONLY, as it is for Lifecycle.Create: an id that
 	// already names a row is ErrAlreadyExists and the WHOLE request is refused,
-	// because this role is all or nothing.
+	// because this role is all or nothing. An id a retaining sweep retired is
+	// *IdempotencyExpiredError (wrapped in the item's *ItemError), with the
+	// same whole-request refusal.
 	//
 	// Ephemeral and NoHistory are read PER ITEM, so one request may create
 	// durable issues and ephemeral ones together. The two planes hold their
@@ -100,6 +102,9 @@ type CreateItem struct {
 	// A caller reading the event stream sees a create and then an update, not
 	// one create carrying values nothing could have known yet.
 	MetadataRefs map[string]Ref
+	// DefaultPriority is CreateRequest.DefaultPriority for this item: the item
+	// has no priority, and the create stores DefaultCreatePriority.
+	DefaultPriority bool
 }
 
 // UpdateItem patches one existing issue, under UpdateRequest's rules.
@@ -167,7 +172,8 @@ type CloseItem struct {
 	// Reason and Session are CloseRequest's, under its first-close-wins rule.
 	Reason  string
 	Session string
-	// Force bypasses blocker and open-child close policy, and nothing else.
+	// Force is CloseRequest.Force: it bypasses blocker and open-child close
+	// policy, the pin and the assignee fence, and never the template guard.
 	//
 	// CLOSE POLICY EVALUATES AT THIS ITEM, against the row as this request has
 	// already changed it — the same as-modified rule the update guards take. A
@@ -605,6 +611,7 @@ type BatchApplier interface {
 	// EVERY REFUSAL IS THE REQUEST'S. A refusal raised by an item arrives as an
 	// *ItemError naming that item's index, kind, key and resolved id, wrapping
 	// the verb's own typed refusal — so ErrAlreadyExists for an occupied id,
+	// *IdempotencyExpiredError for a retired one,
 	// ErrVersionMismatch, ErrStatusMismatch and ErrAssigneeMismatch for a
 	// precondition, *DependencyTypeConflictError, ErrDependencyCycle,
 	// *DependencyHierarchyConflictError and the endpoint-not-found errors for

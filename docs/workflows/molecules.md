@@ -74,6 +74,11 @@ bd mol show <molecule-id> --parallel  # Highlight steps that can run concurrentl
 bd dep tree <molecule-id>             # Shows full hierarchy
 ```
 
+A molecule's steps are the issues linked to its root by a `parent-child`
+dependency (what `--parent` and `bd mol pour` create). An ID that only looks
+hierarchical, such as `bd-xyz.4` with no such dependency, does not make an
+issue a step.
+
 ## Working with Molecules
 
 ### The Execution Model
@@ -146,7 +151,16 @@ bd close bd-xyz.1 --reason "Done"
 
 # Check what's ready next
 bd ready --mol bd-xyz
+
+# Or complete a step and claim the next ready one in one command
+bd close bd-xyz.1 --continue
 ```
+
+`--continue` claims the next ready step for you (it becomes `in_progress` and
+yours), skipping any step someone else already holds; add `--no-auto` to see
+the next step without claiming it. Against a `bd serve` that cannot advance a
+molecule, `bd close --continue` refuses before closing anything, so a step is
+never left closed with the next one unclaimed.
 
 ### Viewing Progress
 
@@ -175,9 +189,48 @@ Completed Molecule
 Closed / Squashed / Burned
 ```
 
-Closing the last child does not close the molecule root — epics stay open as
-close-eligible work until closed explicitly (`bd epic close-eligible` sweeps
-them). For cleanup of the beads themselves:
+### When the Last Step Closes
+
+Closing a molecule's last open step closes its root in the same command, with
+the reason `all steps complete`:
+
+```bash
+bd close bd-xyz.3
+# ✓ Auto-closed completed molecule bd-xyz — Release 1.0.0
+# ✓ Closed bd-xyz.3 — Verify: Closed
+```
+
+Not every root closes this way:
+
+| Root | After its last step closes |
+|------|----------------------------|
+| Poured molecule (`bd mol pour`) or wisp (`bd mol wisp`) | Closes |
+| Epic with the `template` label | Closes |
+| Any other epic | Stays open as close-eligible work: close it yourself, or sweep with `bd epic close-eligible` |
+
+A root that `bd close` would refuse on its own stays open too — for example,
+it has an open blocker, it is pinned, or someone else has claimed it (it is
+assigned and `in_progress` or `hooked`; an assignee on a bead in any other
+status is only a label and does not keep the root open). The
+step still closes, and a warning names the root and the reason:
+
+```bash
+bd close bd-abc.2
+# Warning: could not auto-close completed molecule: cannot close bd-abc: assignee is "bob", actor is "alice"; reclaim or use --force to override
+# ✓ Closed bd-abc.2 — Check: Closed
+```
+
+Once the obstacle is gone, `bd close <root-id>` closes the root, and so does
+closing the last step again.
+
+A `bd serve` that does not close molecule roots for its clients (an older
+server, or one whose orchestrator manages molecules) leaves the root open:
+`bd close` prints a note naming it, and `bd close <root-id>` closes it.
+
+With `--json`, the step's entry reports the closed root, or why it stayed
+open — see the [JSON Output Schema Contract](/reference/json-schema).
+
+For cleanup of the beads themselves:
 
 - `bd mol squash <id>` condenses a molecule's ephemeral children into a
   permanent digest issue.
@@ -240,10 +293,14 @@ before_step = "design"
 
 ### Hooks
 
-Step-completion hooks are not currently exposed as runnable formula
-actions. The historical `on_complete.run` example was invalid: `run` is
-not a formula field, and `on_complete` runtime expansion is tracked
-separately until it is wired end to end.
+Formulas cannot attach an action to a step's completion. A step's
+`on_complete` table was declared but never run, so bd refuses formulas that
+set it: `bd cook` and `bd mol pour`, `wisp`, `bond` and `seed` fail with a
+validation error that names the step. `bd formula show` still displays such
+a formula. To fan out one molecule per item with bd, bond them yourself (see
+[Dynamic Bonding](#dynamic-bonding)). To run a command whenever an issue
+closes, molecule steps included, use an `on_close` script hook in
+`.beads/hooks/` (see [Events Journal](/reference/events-journal)).
 
 ### Assigning Molecules
 

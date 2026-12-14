@@ -273,6 +273,25 @@ bd list --label backend --label-any urgent,release-blocker
 bd list --label needs-review,needs-tests --label-any frontend,ui,mobile
 ```
 
+### Pattern Filtering (--label-pattern, --label-regex)
+`bd list` and `bd ready` also match labels by glob or regular expression:
+
+```bash
+bd list --label-pattern 'tech-*'
+bd ready --label-regex '^tech-(debt|legacy)$'
+```
+
+A supplied flag must carry a pattern. `--label-pattern ""` (or a glob of only
+whitespace) and `--label-regex ""` exit with an error instead of being read as
+"no label filter" ([#6636](https://github.com/gastownhall/beads/issues/6636)).
+A regex of only whitespace is still accepted as written: it matches labels
+that contain a space.
+
+`bd migrate issues --label` follows the same rule: a supplied `--label` with
+no usable label (`""`, `"  "`, `",,"`) exits with an error before anything is
+selected or moved, rather than migrating every issue in `--from`. Usable
+labels are trimmed and deduplicated.
+
 ## Workflow Examples
 
 ### Triage Workflow
@@ -830,6 +849,21 @@ The `set-state` command atomically:
 3. Adds the new dimension:value label (cache)
 
 See [bd set-state](/cli-reference/set-state) for full command reference.
+
+### Raw Label Edits Are Literal
+
+`bd label add`, `bd label remove`, and `bd update --add-label`/`--remove-label` add or remove exactly the labels they name. They know nothing about dimensions. Two writers that each move `state:a` to a different value can therefore leave both values, and that is also what running them one after the other produces:
+
+```bash
+# bd-42 starts with state:a
+bd update bd-42 --remove-label state:a --add-label state:b &
+bd update bd-42 --remove-label state:a --add-label state:c &
+wait
+bd label list bd-42
+# state:b, state:c
+```
+
+When a dimension must hold one value, change it with `bd set-state`, which removes the dimension's existing value instead of leaving it to the caller, or replace the whole set with `bd update --set-labels`.
 
 ## Troubleshooting
 

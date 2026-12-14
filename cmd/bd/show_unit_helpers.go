@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/validation"
+	publicops "github.com/steveyegge/beads/issueops"
 )
 
 // validateIssueUpdatable checks if an issue can be updated.
@@ -25,22 +27,6 @@ func validateIssueUpdatable(id string, issue *types.Issue) error {
 	return validation.NotTemplate()(id, issue)
 }
 
-// validateIssueClosable checks if an issue can be closed.
-// Uses the centralized validation package for consistency.
-//
-// actor is the current actor identity (may be empty in early-init contexts);
-// AssigneeMatches refuses the close when the bead is assigned to someone else
-// unless force is true. This is the authority guard for be-035.
-func validateIssueClosable(id string, issue *types.Issue, actor string, force bool) error {
-	// Note: We use individual validators instead of ForClose() to maintain
-	// backward compatibility - the original didn't check for nil issues.
-	return validation.Chain(
-		validation.NotTemplate(),
-		validation.NotPinned(force),
-		validation.AssigneeMatches(actor, force),
-	)(id, issue)
-}
-
 // validateIssueReassignable checks whether an assignee update may proceed:
 // plain `bd update -a` / `bd assign` must not silently overwrite another
 // actor's live in_progress claim (bd-98s5c) — it was the last unfenced
@@ -54,6 +40,56 @@ func validateIssueClosable(id string, issue *types.Issue, actor string, force bo
 // --if-assignee, --force never arms the assignee half).
 func validateIssueReassignable(id string, issue *types.Issue, actor, newAssignee string, poolAliases func() []string, force bool) error {
 	return validation.AssigneeNotStolen(actor, newAssignee, poolAliases, force)(id, issue)
+}
+
+// reassignFenceIsServers reports whether the reassign fence on st is the
+// server's alone, so validateIssueReassignable must not run as a pre-read.
+//
+// It is for a store that is a network client of a remote bd serve (`bd
+// connect`). The fence asks whether the ACTOR holds the claim, and there the
+// actor is the one the server resolves for the request: a hosted gateway
+// stamps it with the caller's verified subject, the same subject a claim
+// stamped as the assignee, which this process cannot know. Comparing the
+// holder with the local actor (BEADS_ACTOR, git, $USER, "unknown") refused the
+// holder's own hand-off. The server applies the same rule inside the write
+// (issueops AuthorizeAssigneeTransfer), with the same --force bypass, and
+// serverReassignRefusal prints its refusal as the sentence the local fence
+// prints.
+func reassignFenceIsServers(st storage.DoltStorage) bool {
+	return storeIsRemoteBackend(st)
+}
+
+// serverReassignRefusal turns the server's assignee-fence refusal of an
+// unguarded assignee update (no --claim, no --if-assignee) into the sentence
+// the local fence prints, naming the holder. The holder is the one the server
+// reported; a server that does not report it is answered with the holder this
+// command read before the write. It returns nil for any other error.
+func serverReassignRefusal(id string, before *types.Issue, err error) error {
+	if !errors.Is(err, storage.ErrAlreadyClaimed) {
+		return nil
+	}
+	holder := ""
+	var conflict *publicops.ClaimConflictError
+	if errors.As(err, &conflict) {
+		holder = conflict.Assignee
+	}
+	if holder == "" && before != nil {
+		holder = before.Assignee
+	}
+	if holder == "" {
+		return nil
+	}
+	return validation.ReassignRefusal(id, holder)
+}
+
+// reassignServerRefusal is serverReassignRefusal for a write that carried an
+// unguarded assignee change (reassigns) to a store whose fence is the
+// server's; nil otherwise.
+func reassignServerRefusal(reassigns bool, st storage.DoltStorage, id string, before *types.Issue, err error) error {
+	if !reassigns || !reassignFenceIsServers(st) {
+		return nil
+	}
+	return serverReassignRefusal(id, before, err)
 }
 
 // ifRevisionAlreadyStale reports whether issue's own already-read RowVersion

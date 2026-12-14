@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/backends"
 	"github.com/steveyegge/beads/internal/storage/contextinfo"
 	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/externaldeps"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/issueops"
 	"github.com/steveyegge/beads/memoryops"
@@ -53,6 +54,7 @@ var (
 	serveInsecureNoAuth    bool
 	serveAllowedHosts      []string
 	serveLargeApplyCeiling time.Duration
+	serveProtocol          string
 )
 
 var serveCmd = &cobra.Command{
@@ -178,6 +180,8 @@ func registerServeFlags(cmd *cobra.Command) {
 		"Additional Host header value to answer to, e.g. a service DNS name. Repeatable; matched exactly, with no wildcards")
 	cmd.Flags().DurationVar(&serveLargeApplyCeiling, "large-apply-ceiling", httpapi.DefaultLargeApplyCeiling,
 		"Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md")
+	cmd.Flags().StringVar(&serveProtocol, "protocol", string(httpapi.ServeProtocolV0),
+		"Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at "+httpapi.BDPMountPath+" (engdocs/design/bdp.md); both serves it beside /v0")
 }
 
 // serveOptions is the part of a server's configuration that depends on NEITHER
@@ -196,6 +200,7 @@ type serveOptions struct {
 	AllowedHosts      []string
 	Auth              *httpapi.TokenFileAuth
 	LargeApplyCeiling time.Duration
+	Protocol          httpapi.ServeProtocol
 }
 
 // applyTo writes the operator's choices onto the configuration a database arm
@@ -208,6 +213,7 @@ func (o serveOptions) applyTo(cfg *httpapi.Config) {
 	cfg.AllowedHosts = o.AllowedHosts
 	cfg.Auth = o.Auth
 	cfg.LargeApplyCeiling = o.LargeApplyCeiling
+	cfg.Protocol = o.Protocol
 }
 
 // resolveServeConfig turns the flags and their environment fallbacks into the
@@ -232,6 +238,11 @@ func resolveServeConfig() (serveOptions, error) {
 	if serveLargeApplyCeiling <= 0 {
 		return cfg, fmt.Errorf("--large-apply-ceiling must be positive, got %s", serveLargeApplyCeiling)
 	}
+	protocol, err := httpapi.ParseServeProtocol(serveProtocol)
+	if err != nil {
+		return cfg, fmt.Errorf("--protocol: %w", err)
+	}
+	cfg.Protocol = protocol
 
 	tokenFile := serveAuthTokenFile
 	if tokenFile == "" {
@@ -319,6 +330,8 @@ func runServe() error {
 			GraphCounter:      roles.edgeCounter,
 			BatchGetter:       roles.batchGetter,
 			LeaseReclaimer:    roles.leaseReclaimer,
+			Heartbeater:       roles.heartbeater,
+			BlockedLister:     roles.blockedLister,
 			Relations:         roles.relations,
 			Commenter:         roles.commenter,
 			BlockingAnnotator: roles.blocking,
@@ -343,9 +356,13 @@ func runServe() error {
 			// extraction, this flag and the maintenance ticker cannot disagree
 			// about whether this workspace journals.
 			EventsJournalEnabled: journalEnabled,
-			Workspace:            info,
-			SchemaVersion:        JSONSchemaVersion,
-			Mode:                 serveResolvedMode(info, db),
+			// The roles above come from the storage chain, which interposes
+			// the external-dependency policy (wireStorageDecorators); the
+			// handshake advertises it only if that layer is really there.
+			ExternalDependencyPolicy: externaldeps.Applied(store),
+			Workspace:                info,
+			SchemaVersion:            JSONSchemaVersion,
+			Mode:                     serveResolvedMode(info, db),
 		})
 	}
 
@@ -384,7 +401,7 @@ func runServe() error {
 		// The store source needs no such override: backend.Open consumes the
 		// same metadata.json GetContextInfo just read, so the handshake and the
 		// operations share one source of truth by construction.
-		info.Database = topology.database
+		info.Database = topology.Database
 		p, err := newSQLServerUOWProvider(rootCtx, info.BeadsDir, topology)
 		if err != nil {
 			// A daemon has no operator watching a prompt, so a migration-gate
@@ -419,10 +436,11 @@ func runServe() error {
 		// is still the workspace's answer and still has to be handed in — the
 		// provider knows how to READ the journal, not whether this workspace has
 		// one.
-		EventsJournalEnabled: eventsjournal.EnabledFor(info.BeadsDir),
-		Workspace:            info,
-		SchemaVersion:        JSONSchemaVersion,
-		Mode:                 serveResolvedMode(info, db),
+		EventsJournalEnabled:     eventsjournal.EnabledFor(info.BeadsDir),
+		ExternalDependencyPolicy: externaldeps.AppliedToProvider(provider),
+		Workspace:                info,
+		SchemaVersion:            JSONSchemaVersion,
+		Mode:                     serveResolvedMode(info, db),
 	})
 }
 
@@ -477,6 +495,9 @@ func startServeEventsJournalMaintenance(beadsDir string, source any) func() {
 // from it by name (runsPostCommandMaintenance, cmd/bd/main.go).
 func serveListen(opts serveOptions, cfg httpapi.Config) error {
 	opts.applyTo(&cfg)
+	// The journal's retention floor is the workspace's, read from the same
+	// setting every prune of this workspace honors.
+	cfg.EventsJournalRetainRows = eventsJournalAutoPruneOptions().RetainRows
 
 	// The posture warning belongs here rather than on either source arm: it
 	// reports what this bind does not protect, which is a property of the
@@ -676,6 +697,8 @@ type serveRoleSource interface {
 	GraphCounter() (issueops.GraphCounter, error)
 	BatchGetter() (issueops.BatchGetter, error)
 	LeaseReclaimer() (issueops.LeaseReclaimer, error)
+	Heartbeater() (issueops.Heartbeater, error)
+	BlockedLister() (issueops.BlockedLister, error)
 	IssueRelations() (issueops.Relations, error)
 	Commenter() (issueops.Commenter, error)
 	BlockingAnnotator() (issueops.BlockingAnnotator, error)
@@ -744,6 +767,8 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"graph counter", func() (err error) { roles.edgeCounter, err = src.GraphCounter(); return }},
 		{"batch getter", func() (err error) { roles.batchGetter, err = src.BatchGetter(); return }},
 		{"lease reclaimer", func() (err error) { roles.leaseReclaimer, err = src.LeaseReclaimer(); return }},
+		{"heartbeater", func() (err error) { roles.heartbeater, err = src.Heartbeater(); return }},
+		{"blocked lister", func() (err error) { roles.blockedLister, err = src.BlockedLister(); return }},
 		{"issue relations", func() (err error) { roles.relations, err = src.IssueRelations(); return }},
 		{"commenter", func() (err error) { roles.commenter, err = src.Commenter(); return }},
 		{"blocking annotator", func() (err error) { roles.blocking, err = src.BlockingAnnotator(); return }},
@@ -860,8 +885,13 @@ type serveRoles struct {
 	// leaseReclaimer is the stale-lease sweep behind
 	// POST /v0/beads/issues:reclaim. Its hook decorator WRAPS (a reclaim is an
 	// update per reverted row), which is why it comes off the peeled store with
-	// the releaser: bd serve runs no hooks.
+	// the releaser: bd serve runs no hooks. heartbeater, the lease refresh
+	// behind POST /v0/beads/issues/{id}:heartbeat, comes off the same store
+	// for the same reason: its decorator WRAPS too, firing on_update for a
+	// re-arm (a refresh fires nothing).
 	leaseReclaimer issueops.LeaseReclaimer
+	heartbeater    issueops.Heartbeater
+	blockedLister  issueops.BlockedLister
 	relations      issueops.Relations
 	commenter      issueops.Commenter
 	blocking       issueops.BlockingAnnotator

@@ -2,16 +2,24 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
+	"github.com/steveyegge/beads/issueops"
 )
 
 var molSquashCmd = &cobra.Command{
@@ -242,6 +250,9 @@ func squashMolecule(ctx context.Context, s storage.DoltStorage, root *types.Issu
 	if s == nil {
 		return nil, fmt.Errorf("no database connection")
 	}
+	if storeIsRemoteBackend(s) {
+		return squashMoleculeRemote(ctx, s, root, children, keepChildren, summary, actorName)
+	}
 
 	var result *SquashResult
 	err := transact(ctx, s, fmt.Sprintf("bd: squash molecule %s", root.ID), func(tx storage.Transaction) error {
@@ -265,26 +276,12 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 		childIDs[i] = c.ID
 	}
 
-	// Use agent-provided summary if available, otherwise generate basic digest
-	var digestContent string
-	if summary != "" {
-		digestContent = summary
-	} else {
-		digestContent = generateDigest(root, children)
-	}
-
 	// Create digest issue (permanent, not a wisp)
 	now := time.Now()
-	digestIssue := &types.Issue{
-		Title:       fmt.Sprintf("Digest: %s", root.Title),
-		Description: digestContent,
-		Status:      types.StatusClosed,
-		CloseReason: fmt.Sprintf("Squashed from %d wisps", len(children)),
-		Priority:    root.Priority,
-		IssueType:   types.TypeTask,
-		Ephemeral:   false, // Digest is permanent, not a wisp
-		ClosedAt:    &now,
-	}
+	digestIssue := squashDigest(root, children, summary)
+	digestIssue.Status = types.StatusClosed
+	digestIssue.CloseReason = squashDigestCloseReason(children)
+	digestIssue.ClosedAt = &now
 
 	result := &SquashResult{
 		MoleculeID:    root.ID,
@@ -321,7 +318,7 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 
 	// Auto-close the root if it's a wisp — squash completes the molecule lifecycle
 	if root.Ephemeral {
-		reason := fmt.Sprintf("Squashed: %d steps → digest %s", len(children), result.DigestID)
+		reason := squashRootCloseReason(children, result.DigestID)
 		if err := w.CloseIssue(ctx, root.ID, reason, actorName); err != nil {
 			return nil, fmt.Errorf("failed to close wisp root %s: %w", root.ID, err)
 		}
@@ -333,6 +330,300 @@ func squashMoleculeInto(ctx context.Context, w molWriter, root *types.Issue, chi
 	}
 
 	return result, nil
+}
+
+// squashDigest is the open digest issue for a squash: permanent, not a wisp,
+// holding the agent-provided summary if there is one and a generated digest
+// otherwise.
+func squashDigest(root *types.Issue, children []*types.Issue, summary string) *types.Issue {
+	content := summary
+	if content == "" {
+		content = generateDigest(root, children)
+	}
+	return &types.Issue{
+		Title:       fmt.Sprintf("Digest: %s", root.Title),
+		Description: content,
+		Priority:    root.Priority,
+		IssueType:   types.TypeTask,
+		Ephemeral:   false, // Digest is permanent, not a wisp
+	}
+}
+
+func squashDigestCloseReason(children []*types.Issue) string {
+	return fmt.Sprintf("Squashed from %d wisps", len(children))
+}
+
+func squashRootCloseReason(children []*types.Issue, digestID string) string {
+	return fmt.Sprintf("Squashed: %d steps → digest %s", len(children), digestID)
+}
+
+// squashMoleculeRemote is squashMolecule on a remote backend (`bd connect`),
+// which has no client-side transaction to open. It runs the same steps through
+// the roles, in the transactional path's order:
+//
+//  0. preview the wisp deletion (a dry-run deleteIssues): the request cap, the
+//     server's issues.delete capability and every refusal the real delete
+//     would meet are found before anything is written;
+//  1. create the digest as a child of the root (one request, the edge with it);
+//  2. close the digest with the reason a local squash stores on it (the create
+//     wire carries no close reason);
+//  3. delete the wisps in ONE forced, non-cascaded request, which the server
+//     applies all-or-nothing, as burnWispsRemote does (settleWispDelete says
+//     what a failure of that request means);
+//  4. for a wisp root, close it, then
+//  5. promote it off the wisp plane, where the transactional path clears its
+//     ephemeral flag.
+//
+// The steps are separate requests, so this is not atomic. It undoes what it
+// can prove is safe to undo: a failure at step 2, a delete at step 3 that bd
+// serve refused, or a root close at step 4 that bd serve refused under
+// --keep-children (remoteWriteRefused) deletes the digest step 1 created (and
+// reports both errors if that fails too), so the molecule is as it was and
+// the squash can simply run again. A delete whose outcome is unknown keeps
+// the digest, because the wisps may still go. Any other failure at step 4 or
+// 5 is not undone: it comes after the wisps are gone or, under
+// --keep-children, after a root close that landed or may have, and the error
+// says what has already happened and how to finish by hand. A failed create
+// at step 1 has nothing to undo, but unless it was refused, a digest may exist
+// that no id names (createSquashDigest).
+//
+// A server without issues.update.persistence (1.3.0) cannot do step 5; the
+// squash is then complete except that the closed root stays a wisp, which a
+// notice on stderr says. A closed wisp is what wisp cleanup reclaims, so such
+// a root can later be swept.
+func squashMoleculeRemote(ctx context.Context, s storage.DoltStorage, root *types.Issue, children []*types.Issue, keepChildren bool, summary string, actorName string) (*SquashResult, error) {
+	childIDs := make([]string, len(children))
+	for i, c := range children {
+		childIDs[i] = c.ID
+	}
+	lifecycle, err := writeOps(s)
+	if err != nil {
+		return nil, err
+	}
+	deleter, err := s.Deleter()
+	if err != nil {
+		return nil, err
+	}
+	opsCtx, err := issueOpsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	deleteWisps := !keepChildren && len(childIDs) > 0
+	wispDelete := issueops.DeleteRequest{Actor: actorName, IDs: childIDs, Force: true}
+
+	if deleteWisps {
+		preview := wispDelete
+		preview.DryRun = true
+		if _, err := deleter.Delete(opsCtx, preview); err != nil {
+			var unsupported *issueops.ErrUnsupported
+			if errors.As(err, &unsupported) {
+				// A server can leave deletion off (Beads Cloud does by
+				// default); the digest alone needs no delete.
+				return nil, fmt.Errorf("cannot delete the wisps, nothing was written (use --keep-children to squash without deleting them): %w", err)
+			}
+			return nil, fmt.Errorf("cannot delete the wisps, nothing was written: %w", err)
+		}
+	}
+
+	result := &SquashResult{
+		MoleculeID:    root.ID,
+		SquashedIDs:   childIDs,
+		SquashedCount: len(children),
+		KeptChildren:  keepChildren,
+	}
+
+	digestID, err := createSquashDigest(opsCtx, lifecycle, root, children, summary, actorName)
+	if err != nil {
+		return nil, err
+	}
+	commandDidWrite.Store(true)
+	result.DigestID = digestID
+
+	// undo removes the digest after a failure that changed nothing else, so
+	// nothing the squash wrote survives it and a retry does not make a second
+	// digest.
+	undo := func(stepErr error) error {
+		_, err := deleter.Delete(opsCtx, issueops.DeleteRequest{Actor: actorName, IDs: []string{digestID}, Force: true})
+		if err != nil {
+			arg, note := remedy.CommandArg(runtime.GOOS, digestID, "<id>")
+			return fmt.Errorf("%w; removing digest %s also failed, delete it by hand (bd delete %s --force%s): %v", stepErr, digestID, arg, note, err)
+		}
+		return fmt.Errorf("%w (digest %s removed; the molecule is unchanged)", stepErr, digestID)
+	}
+
+	if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
+		Actor:   actorName,
+		IssueID: digestID,
+		Reason:  squashDigestCloseReason(children),
+		Force:   true,
+	}); err != nil {
+		return nil, undo(fmt.Errorf("failed to close digest issue %s: %w", digestID, err))
+	}
+
+	if deleteWisps {
+		if _, err := deleter.Delete(opsCtx, wispDelete); err != nil {
+			if err := settleWispDelete(ctx, s, err, root, childIDs, digestID, undo); err != nil {
+				return nil, err
+			}
+			// Every wisp is gone: the delete went through, and only its
+			// answer was lost.
+		}
+		result.DeletedCount = len(childIDs)
+	}
+
+	if root.Ephemeral {
+		done := fmt.Sprintf("digest %s was created", digestID)
+		if deleteWisps {
+			done = fmt.Sprintf("digest %s was created and %d wisp(s) deleted", digestID, len(childIDs))
+		}
+		// Forced as the transactional CloseIssue is unguarded: no pin, assignee
+		// or open-child policy stops a squash from completing its molecule.
+		if _, err := lifecycle.Close(opsCtx, issueops.CloseRequest{
+			Actor:   actorName,
+			IssueID: root.ID,
+			Reason:  squashRootCloseReason(children, digestID),
+			Force:   true,
+		}); err != nil {
+			if keepChildren && remoteWriteRefused(err) {
+				// The wisps are kept, so nothing else has changed: undone,
+				// a retry starts clean instead of making a second digest.
+				return nil, undo(fmt.Errorf("failed to close wisp root %s: %w", root.ID, err))
+			}
+			return nil, fmt.Errorf("%s, but closing wisp root %s failed (do not squash again; finish by hand: %s): %w", done, root.ID, finishSquashRootCommands(root.ID), err)
+		}
+		result.WispSquash = true
+		_, err := lifecycle.Update(opsCtx, issueops.UpdateRequest{
+			Actor:   actorName,
+			IssueID: root.ID,
+			Patch: issueops.IssuePatch{
+				Persistence: issueops.Field[issueops.PersistenceMode]{Set: true, Value: issueops.PersistenceModePersistent},
+			},
+		})
+		var unsupported *issueops.ErrUnsupported
+		switch {
+		case errors.As(err, &unsupported):
+			fmt.Fprintf(os.Stderr, "Note: %s is closed but stays a wisp: this server cannot move it off the wisp plane, so wisp cleanup may reclaim it\n", root.ID)
+		case err != nil:
+			arg, note := remedy.CommandArg(runtime.GOOS, root.ID, "<id>")
+			return nil, fmt.Errorf("%s and root %s closed, but moving the root off the wisp plane failed (do not squash again; finish by hand: bd promote %s%s): %w", done, root.ID, arg, note, err)
+		}
+	}
+	return result, nil
+}
+
+// createSquashDigest creates the open digest under the root (step 1 of
+// squashMoleculeRemote) and returns its id. The server mints that id, so a
+// failed create that was not refused (remoteWriteRefused) leaves no id to
+// check: a digest may exist under the root, or may still land, and a squash
+// run again would make a second digest and leave that one open, as ready
+// work. The error says how to find and delete it first. Nothing is read back,
+// since the create may land after any read.
+func createSquashDigest(ctx context.Context, lifecycle issueops.Lifecycle, root *types.Issue, children []*types.Issue, summary string, actorName string) (string, error) {
+	created, err := lifecycle.Create(ctx, issueops.CreateRequest{
+		Actor:    actorName,
+		Issue:    squashDigest(root, children, summary),
+		ParentID: root.ID,
+	})
+	if err == nil {
+		return created.Issue.ID, nil
+	}
+	if remoteWriteRefused(err) {
+		return "", fmt.Errorf("failed to create digest issue, nothing was written: %w", err)
+	}
+	arg, note := remedy.CommandArg(runtime.GOOS, root.ID, "<id>")
+	return "", fmt.Errorf("creating the digest failed with an unknown outcome (%w); a digest may have been created under %s, or may still be: wait a minute, then run bd children %s%s, delete any open \"Digest: ...\" task it lists (bd delete <digest> --force), and squash again", err, root.ID, arg, note)
+}
+
+// settleWispDelete decides what a failed wisp delete (step 3 of
+// squashMoleculeRemote) means. It returns nil when every wisp is gone, so the
+// delete went through and only its answer was lost, and the squash goes on;
+// otherwise it returns the error the squash stops with.
+//
+// A refusal that proves nothing was applied (remoteWriteRefused) undoes the
+// digest at once, with no read-back. The delete is all-or-nothing, so a wisp
+// another writer removed meanwhile fails the whole request, and a missing
+// wisp proves nothing about it. Any other failure leaves the outcome unknown,
+// and the digest is kept: the delete may still land after any read, and
+// undoing first would lose the wisps and their digest both. Every wisp is
+// then read back in one snapshot, and the squash goes on only when none is
+// left.
+func settleWispDelete(ctx context.Context, s storage.DoltStorage, deleteErr error, root *types.Issue, childIDs []string, digestID string, undo func(error) error) error {
+	if remoteWriteRefused(deleteErr) {
+		return undo(fmt.Errorf("failed to delete wisps: %w", deleteErr))
+	}
+	left, readErr := countLiveIssues(ctx, s, childIDs)
+	if readErr == nil && left == 0 {
+		return nil
+	}
+	state := fmt.Sprintf("%d of %d wisp(s) still exist", left, len(childIDs))
+	if readErr != nil {
+		state = fmt.Sprintf("reading the wisps back failed too: %v", readErr)
+	}
+	finish := "the squash is complete"
+	if root.Ephemeral {
+		finish = "finish the root by hand (" + finishSquashRootCommands(root.ID) + ")"
+	}
+	rootArg, rootNote := remedy.CommandArg(runtime.GOOS, root.ID, "<id>")
+	digestArg, digestNote := remedy.CommandArg(runtime.GOOS, digestID, "<digest>")
+	return fmt.Errorf("deleting the wisps failed with an unknown outcome (%w); digest %s was kept, since the delete may still land (%s): wait a minute, then run bd mol squash %s --dry-run%s; if it lists wisps, delete the digest (bd delete %s --force%s) and squash again; if it finds none, %s",
+		deleteErr, digestID, state, rootArg, rootNote, digestArg, digestNote, finish)
+}
+
+// finishSquashRootCommands names the commands that complete a squashed wisp
+// root by hand: close it, forced as the squash's own close is (open wisps
+// under --keep-children, a pin or another assignee would refuse a plain
+// close), then move it off the wisp plane.
+func finishSquashRootCommands(rootID string) string {
+	arg, note := remedy.CommandArg(runtime.GOOS, rootID, "<id>")
+	return fmt.Sprintf("bd close %s --force, then bd promote %s%s", arg, arg, note)
+}
+
+// countLiveIssues reads ids back in one snapshot and counts those that still
+// exist.
+func countLiveIssues(ctx context.Context, s storage.DoltStorage, ids []string) (int, error) {
+	getter, err := s.BatchGetter()
+	if err != nil {
+		return 0, err
+	}
+	found, err := getter.GetMany(ctx, issueops.GetManyRequest{IDs: ids})
+	if err != nil {
+		return 0, err
+	}
+	return len(found.Issues), nil
+}
+
+// remoteWriteRefused reports whether a write to a remote bd serve failed in a
+// way that proves it applied nothing, so what the caller wrote before it can
+// be undone.
+//
+// Two kinds of failure prove it: a refusal the client raised before the dial
+// (a capability the server does not advertise, a request the client already
+// knows is invalid), and bd serve's own coded refusal: a 4xx, decided inside
+// a transaction that rolled back, or busy, a request it never ran or stopped
+// retrying. Nothing else does. A transport error, a timeout or an answer with
+// no code (a gateway's 502, 503 or 504) can come after the server committed,
+// or before a commit still on its way; a server fault (internal) can follow a
+// commit; and db_unavailable is also bd serve's answer to a connection lost
+// during the COMMIT.
+func remoteWriteRefused(err error) bool {
+	var unsupported *issueops.ErrUnsupported
+	if errors.As(err, &unsupported) {
+		return true
+	}
+	var problem *wire.ProblemError
+	if !errors.As(err, &problem) {
+		return errors.Is(err, issueops.ErrValidation)
+	}
+	switch {
+	case problem.Code == "":
+		return false
+	case problem.Status < http.StatusInternalServerError:
+		return true
+	default:
+		// busy is the one 5xx code that proves it; a 5xx code this client
+		// does not know proves nothing.
+		return slices.Contains(wire.Codes(), problem.Code) && errors.Is(err, wire.ErrBusy)
+	}
 }
 
 func init() {
