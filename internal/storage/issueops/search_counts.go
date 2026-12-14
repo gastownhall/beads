@@ -147,7 +147,10 @@ func runFilterSearchQueryInTx(ctx context.Context, tx *sql.Tx, query string, fil
 	// to ~50 ms more than the predicate form would. An unbounded read, an
 	// explicit large --limit, or Limit 0 under a MaxRows breaker (which pushes
 	// MaxRows+1) runs the id scan as a probe capped one past the ceiling, and
-	// keeps the predicate form only when the probe fills it. A label filter
+	// keeps the predicate form only when the probe fills it. The probe has no
+	// ORDER BY, so one that fills stops there instead of sorting every match
+	// for ids it discards (#8703); one that does not holds every match, which
+	// finishSearchIssuesWithCounts orders. A label filter
 	// the id scan's JOINs would read differently (labelJoinsMatchPredicate)
 	// always keeps the predicate form.
 	idsFirst := !goSideSort && labelJoinsMatchPredicate(filter)
@@ -165,7 +168,9 @@ func runFilterSearchQueryInTx(ctx context.Context, tx *sql.Tx, query string, fil
 		probe := filter
 		probe.Limit = countsIDsFirstMaxBound + 1
 		probe.MaxRows = 0
-		ids, err := searchTableInTxT(ctx, tx, query, probe, tables, idProjection)
+		probeIDs := idProjection
+		probeIDs.unordered = true
+		ids, err := searchTableInTxT(ctx, tx, query, probe, tables, probeIDs)
 		if err != nil {
 			return nil, err
 		}

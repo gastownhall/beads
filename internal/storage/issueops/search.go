@@ -119,6 +119,9 @@ type searchProjection[T any] struct {
 	// joinLeases adds the leases LEFT JOIN to the FROM clause; required by
 	// any projection whose columns include sqlbuild.LeaseSelectColumns.
 	joinLeases bool
+	// unordered drops the ORDER BY. A LIMIT then returns any n matches, so it
+	// is only for a probe that discards a result that fills its LIMIT.
+	unordered bool
 	// less, when non-nil, orders two elements the same way SQL's ORDER BY
 	// ordered each per-table query (sqlbuild.OrderBy), given the same
 	// sortBy/sortDesc values the caller's filter carried. searchInTx's
@@ -483,9 +486,14 @@ func searchTableInTxT[T any](ctx context.Context, tx DBTX, query string, filter 
 		fromSQL += " " + sqlbuild.LeaseJoin(tables.Main)
 	}
 
+	orderBy := ""
+	if !proj.unordered {
+		orderBy = sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, "")
+	}
+
 	//nolint:gosec // G201: SQL fragments are built from fixed table/column names and parameterized filters.
 	querySQL := fmt.Sprintf(`%s%s FROM %s %s %s %s`,
-		selectKeyword, proj.columns(tables), fromSQL, whereSQL, sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, ""), limitSQL)
+		selectKeyword, proj.columns(tables), fromSQL, whereSQL, orderBy, limitSQL)
 
 	rows, err := tx.QueryContext(ctx, querySQL, args...)
 	if err != nil {

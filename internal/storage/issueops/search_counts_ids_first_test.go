@@ -32,6 +32,13 @@ func idScanSQL(main, labels string, limit int) string {
 		main, labels, limit)
 }
 
+// probeScanSQL matches the id probe of an unbounded or above-ceiling read:
+// idScanSQL's statement with no ORDER BY.
+func probeScanSQL(main, labels string, limit int) string {
+	return fmt.Sprintf(`^SELECT DISTINCT %[1]s\.id FROM %[1]s JOIN %[2]s label_filter_0 ON label_filter_0\.issue_id = %[1]s\.id\s+WHERE label_filter_0\.label = \?\s+LIMIT %[3]d$`,
+		main, labels, limit)
+}
+
 // byIDsSQL matches one by-IDs counts statement over n ids for a table family.
 func byIDsSQL(main string, n int) string {
 	ph := strings.TrimSuffix(strings.Repeat(`\?,`, n), ",")
@@ -156,7 +163,7 @@ func assertDelivered(t *testing.T, got []*types.IssueWithCounts, want []string, 
 	}
 	for k, id := range want {
 		if got[k].Issue.ID != id {
-			t.Fatalf("row %d is %s, want %s (the id scan's order)", k, got[k].Issue.ID, id)
+			t.Fatalf("row %d is %s, want %s", k, got[k].Issue.ID, id)
 		}
 		if got[k].CommentCount != marks[id] {
 			t.Fatalf("row %d (%s) carries comment count %d, want %d: another id's row", k, id, got[k].CommentCount, marks[id])
@@ -271,7 +278,8 @@ func probeOverflowRows(prefix string) *sqlmock.Rows {
 // no bound, or one above countsIDsFirstMaxBound, runs the id scan as a probe
 // capped one past the ceiling, and that a probe that comes back within the
 // ceiling — at exactly the ceiling included — is hydrated by-IDs and
-// delivered in the scan's order, with no predicate-form statement.
+// delivered in the listing's order, whatever order the probe returned, with no
+// predicate-form statement.
 func TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -286,11 +294,12 @@ func TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, mock, tx := beginMockTx(t)
 			ids, marks, created := scrambled("bd", tc.matches)
+			scanned := shuffled(ids)
 
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
-			mock.ExpectQuery(idScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows(ids...))
+			mock.ExpectQuery(probeScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows(scanned...))
 			mock.ExpectQuery(byIDsSQL("issues", len(ids))).
-				WithArgs(byIDsArgs(IssuesFilterTables, ids, true)...).WillReturnRows(countsRows(shuffled(ids), marks, created))
+				WithArgs(byIDsArgs(IssuesFilterTables, scanned, true)...).WillReturnRows(countsRows(shuffled(scanned), marks, created))
 
 			f := tc.filter
 			f.SkipWisps = true
@@ -312,7 +321,7 @@ func TestSearchIssuesWithCountsUnboundedProbeGoesIDsFirst(t *testing.T) {
 func TestSearchIssuesWithCountsUnboundedEmptyProbeStillResolvesTables(t *testing.T) {
 	_, mock, tx := beginMockTx(t)
 	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
-	mock.ExpectQuery(idScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows())
+	mock.ExpectQuery(probeScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").WillReturnRows(idRows())
 	mock.ExpectQuery(byIDsSQL("issues", 1)).WithArgs(byIDsArgs(IssuesFilterTables, []string{""}, true)...).
 		WillReturnRows(countsRows([]string{""}, map[string]int{"": 1}, map[string]time.Time{}))
 
@@ -358,7 +367,7 @@ func TestSearchIssuesWithCountsPredicateFormWhenNotIDsFirst(t *testing.T) {
 			_, mock, tx := beginMockTx(t)
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).WillReturnRows(probeRow())
 			if tc.probe {
-				mock.ExpectQuery(idScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").
+				mock.ExpectQuery(probeScanSQL("issues", "labels", countsIDsFirstMaxBound+1)).WithArgs("hot").
 					WillReturnRows(probeOverflowRows("bd"))
 			}
 			// The predicate form: the filter inside the derived driver, any

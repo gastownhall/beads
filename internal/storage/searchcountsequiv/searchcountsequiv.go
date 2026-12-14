@@ -80,6 +80,7 @@ const largeRows = 230
 
 func largeCases() []Case {
 	bulk := []string{"bulk"}
+	cutoff := ptr(base.Add(74 * time.Minute))
 	return []Case{
 		{Name: "label created 199", Filter: types.IssueFilter{Labels: bulk, SortBy: "created", Limit: 199}, WantRows: 199},
 		{Name: "label created 200", Filter: types.IssueFilter{Labels: bulk, SortBy: "created", Limit: 200}, WantRows: 200},
@@ -105,6 +106,11 @@ func largeCases() []Case {
 		{Name: "unbounded label ephemeral at the ceiling", Filter: types.IssueFilter{Ephemeral: ptr(true), Labels: bulk, SortBy: "created", CreatedBefore: ptr(base.Add(74 * time.Minute))}, WantRows: 200},
 		{Name: "max rows above the ceiling at the ceiling", Filter: types.IssueFilter{Labels: bulk, SortBy: "created", CreatedBefore: ptr(base.Add(74 * time.Minute)), MaxRows: 450}, WantRows: 400},
 		{Name: "max rows trips past a probe that fills", Filter: types.IssueFilter{Labels: bulk, SortBy: "created", MaxRows: 300, MaxRowsSource: "--max-rows"}},
+		// The probe has no ORDER BY, so a read at the ceiling takes its whole
+		// order from the final sort.
+		{Name: "unbounded title desc at the ceiling per table", Filter: types.IssueFilter{Labels: bulk, SortBy: "title", SortDesc: true, CreatedBefore: cutoff}, WantRows: 400},
+		{Name: "unbounded closed at the ceiling per table", Filter: types.IssueFilter{Labels: bulk, SortBy: "closed", CreatedBefore: cutoff}, WantRows: 400},
+		{Name: "unbounded status desc skip wisps at the ceiling", Filter: types.IssueFilter{Labels: bulk, SortBy: "status", SortDesc: true, CreatedBefore: cutoff, SkipWisps: true}, WantRows: 200},
 	}
 }
 
@@ -120,9 +126,26 @@ type Case struct {
 	WantRows int
 }
 
+// unboundedSortCases reads every row with no bound under each SQL sort key, in
+// both directions. The fixture stays within the ids-first ceiling and repeats
+// statuses, priorities, titles, assignees and types, with NULL assignees and
+// close times, so the order of ties is compared too.
+func unboundedSortCases() []Case {
+	var out []Case
+	for _, key := range []string{"", "priority", "created", "updated", "closed", "status", "type", "assignee", "title"} {
+		for _, desc := range []bool{false, true} {
+			out = append(out, Case{
+				Name:   fmt.Sprintf("unbounded sort %q desc=%t", key, desc),
+				Filter: types.IssueFilter{SortBy: key, SortDesc: desc},
+			})
+		}
+	}
+	return out
+}
+
 func cases() []Case {
 	hot := []string{"hot"}
-	return []Case{
+	return append(unboundedSortCases(), []Case{
 		{Name: "label page created", Filter: types.IssueFilter{Labels: hot, SortBy: "created", Limit: 5}},
 		{Name: "label page created asc", Filter: types.IssueFilter{Labels: hot, SortBy: "created", SortDesc: true, Limit: 4}},
 		{Name: "label page default order", Filter: types.IssueFilter{Labels: hot, Limit: 3}},
@@ -178,7 +201,7 @@ func cases() []Case {
 		{Name: "labelsAny only empty", Filter: types.IssueFilter{LabelsAny: []string{""}, Limit: 4}},
 		{Name: "label and labelsAny with an empty entry", Filter: types.IssueFilter{Labels: hot, LabelsAny: []string{"", "warm"}, Limit: 5}},
 		{Name: "no match", Filter: types.IssueFilter{Labels: []string{"nobody"}, Limit: 5}, NoMatch: true},
-	}
+	}...)
 }
 
 func ptr[T any](v T) *T { return &v }
