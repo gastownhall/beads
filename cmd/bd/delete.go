@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/steveyegge/beads/internal/remedy"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -318,7 +320,11 @@ func renderSingleDeleteDetails(issueID string, issue *types.Issue, dryRun bool, 
 		fmt.Printf("\n(Dry-run mode - no changes made)\n")
 	} else {
 		fmt.Printf("\n%s\n", ui.RenderWarn("This operation cannot be undone!"))
-		fmt.Printf("To proceed, run: %s\n\n", ui.RenderWarn("bd delete "+issueID+" --force"))
+		arg, note := remedy.CommandArg(runtime.GOOS, issueID, "<issue-id>")
+		fmt.Printf("To proceed, run: %s\n\n", ui.RenderWarn("bd delete "+arg+" --force"))
+		if note != "" {
+			fmt.Println(note)
+		}
 	}
 	return nil
 }

@@ -22,7 +22,7 @@ import (
 
 // The catalog-driven call layer (OPS-1506, slice 1). [EXPERIMENTAL]
 //
-// bd serve serves the stdlib and issue operations of a callables catalog at
+// bd serve serves the stdlib and issue operations of the Lumen package at
 // their own member addresses, POST /v-bdp/sys/packages/<package>/<name>/-/call
 // (gastownhall/bdp#727's member address), beside the asbuilt tunnel
 // (bdp_call.go). Everything that is the same for every operation is driven by

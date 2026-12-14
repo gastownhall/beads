@@ -604,6 +604,7 @@ var proxyPermittedPaths = []string{
 }
 
 func init() {
+	proxyPermittedPaths = append(proxyPermittedPaths, "package")
 	if asdesiredEnabled() {
 		proxyPermittedPaths = append(proxyPermittedPaths, "reflected")
 	}

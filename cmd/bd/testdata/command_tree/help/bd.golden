@@ -117,6 +117,7 @@ Integrations & Advanced:
   call              Call any operation of the BDP service this workspace is connected to (bd bdp call)
   jira              Jira integration commands
   linear            Linear integration commands
+  package           Explore and call operations under sys/packages on the connected BDP service
   pull              Experimental: stream a channel's events from the connected BDP service (bd bdp pull)
   reflect           Experimental: list the package members the connected BDP service offers
   repo              Manage multiple repository configuration

@@ -49,11 +49,16 @@ const (
 func asdesiredEnabled() bool { return wire.AsdesiredEnabled() }
 
 func asdesiredTarget() (httpclient.Target, bool) {
-	if asdesiredEnabled() {
-		if dir := resolveInitBeadsDir(); dir != "" {
-			t, err := httpclient.LoadTarget(dir)
-			return t, err == nil && t.Protocol == string(wire.ProtocolBDP)
-		}
+	if !asdesiredEnabled() {
+		return httpclient.Target{}, false
+	}
+	return packageTarget()
+}
+
+func packageTarget() (httpclient.Target, bool) {
+	if dir := resolveInitBeadsDir(); dir != "" {
+		t, err := httpclient.LoadTarget(dir)
+		return t, err == nil && t.Protocol == string(wire.ProtocolBDP)
 	}
 	return httpclient.Target{}, false
 }
@@ -206,6 +211,28 @@ func asdesiredCountArgs(includeEphemeral bool) []wire.CallArgument {
 }
 
 func init() {
+	bdpClassify(bdpClassBDP, "", "package")
+	rootCmd.AddCommand(&cobra.Command{
+		Use: "package", Short: "Explore and call operations under sys/packages on the connected BDP service", GroupID: "advanced",
+		Annotations:        map[string]string{skipStoreAnnotation: "1"},
+		DisableFlagParsing: true, Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			tree, err := liveOperationTree(true)
+			if err != nil {
+				return HandleErrorRespectJSON("package discovery: %v", err)
+			}
+			tree.SetOut(cmd.OutOrStdout())
+			tree.SetErr(cmd.ErrOrStderr())
+			tree.SetArgs(args)
+			if err := tree.Execute(); err != nil {
+				if isReportedExit(err) {
+					return err
+				}
+				return HandleErrorRespectJSON("%v", err)
+			}
+			return nil
+		},
+	})
 	if !asdesiredEnabled() {
 		return
 	}

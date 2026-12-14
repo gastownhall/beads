@@ -230,7 +230,14 @@ From a separate client workspace run `bd connect http://127.0.0.1:12345`.
 BDP discovery is served at the root. The old `/v-bdp` prefix remains an alias.
 Connect tries v0 first and selects BDP if the service offers BDP instead.
 With `bd serve --protocol both`, pass `--protocol bdp` to `bd connect` to
-choose BDP explicitly. For the experimental reflection client, set
+choose BDP explicitly.
+
+Run `bd package --help` to browse the connected service's `sys/packages`.
+The path after `package` names the package and operation, including any nested
+segments. Try `bd package issue dep --help` and `bd package stdlib list --json`.
+Unavailable members are listed for discovery and refuse execution locally.
+
+For the experimental native routing and reflected CLI, set
 `BD_EXPERIMENTAL_ASDESIRED=1`.
 
 Run `bd reflected --help` for the live command tree,
@@ -257,12 +264,12 @@ The client accepts whole operation beads and the older CLI declarations under
 
 `bd asdesired` retains the earlier local catalog projection for comparing
 native command behavior against the
-[connect cases](backend/http/testdata/connect_front_door.yaml). It can share
+connect cases in `backend/http/testdata/connect_front_door.yaml`. It can share
 native handlers and formatters. The examples below apply to this experiment.
 Use separate disposable workspaces with identical initial data for write
 comparisons to avoid applying a change twice.
 
-The [CLI parameter overlay](cmd/bd/asdesired.parameters.json) describes
+The CLI parameter overlay in `cmd/bd/asdesired.parameters.json` describes
 command-local flags. A matching parser does not guarantee that the server
 can honor every combination. Cursor continuation, historical reads and
 remote claim leases have restrictions. Use a disposable workspace for writes,

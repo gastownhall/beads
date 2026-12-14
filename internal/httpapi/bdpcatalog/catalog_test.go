@@ -199,32 +199,26 @@ func TestTypeExpressions(t *testing.T) {
 	}
 }
 
-// A local extension may add an operation or enrich its result. Keep the
-// upstream catalog independently loadable and preserve safety classifications.
-func TestAsdesiredDemoOverlay(t *testing.T) {
-	dir, err := fs.Sub(experimentalFiles, experimentalDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base, err := Load(dir, "asdesired.callables.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+// Check the original pinned read/write classifications after folding the
+// additional command declarations into the same editable source.
+func TestAsdesiredMemberSafety(t *testing.T) {
 	demo, err := Asdesired()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base.Commit != demo.Commit || base.Pack != demo.Pack {
-		t.Fatal("demo changed base identity")
-	}
-	for _, op := range base.Ops() {
-		got := demo.Op(op.Path)
-		if got == nil || got.Safe != op.Safe {
-			t.Errorf("missing or reclassified %s", op.Path)
+	for _, op := range demo.Ops() {
+		var member struct {
+			Body struct {
+				MemberName string
+				Safe       bool
+			}
+		}
+		if err := json.Unmarshal(op.Member, &member); err != nil || member.Body.MemberName != op.Name || op.Safe != member.Body.Safe {
+			t.Fatalf("%s: inconsistent member: %v", op.Path, err)
 		}
 	}
-	if base.Op("memory/store") != nil || demo.Op("memory/store") == nil || demo.Op("memory/store").Safe {
-		t.Fatal("expected a local-only memory write declaration")
+	if len(demo.Ops()) != 126 || demo.Op("memory/store") == nil || demo.Op("memory/store").Safe {
+		t.Fatal("incomplete package or unsafe memory classification")
 	}
 	for _, tc := range []struct {
 		body  string

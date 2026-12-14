@@ -1,14 +1,12 @@
-# [EXPERIMENTAL] asdesired's generated catalog, vendored by
-# scripts/bdp-asdesired-vendor.sh; never edit by hand. Not a bdp
-# checkpoint: the RC5 repin (OPS-1491) replaces this directory.
-repository https://github.com/gastownhall/bdp
-pull-request https://github.com/gastownhall/bdp/pull/871
-branch brianna/asdesired
 commit d679b5a7a1d617c0e4371e487a8644156c76a09a
-file 7f4bc7aea729b621365543aa1186c94c45cf527b8e7996535cac63dfcdbe0207 asdesired.callables.json specs/generated/callables/asdesired.callables.json
-file 9fe952294b102b93dabd02ba536796ef35e1868264c5cbc7692034580f394f9f asdesired.schema.json specs/generated/schema/asdesired.schema.json
-file 911602fb65b68d5e02e23abb7b8d2a0d85c50697b70dfe04f1e459a1e5009f0c core.schema.json specs/generated/schema/core.schema.json
-file 85edbbbac4f1cd7a722cee96c83238e39e49e198c44a2673451e0fbc56f9ca2e issue.schema.json specs/generated/schema/issue.schema.json
-file 61d67e78a8cc4def39b945990943e78c11aca816767af92b6008584fa00a8a76 memory.schema.json specs/generated/schema/memory.schema.json
-file 1b7a670b78af8b9aae07bdec50de569458e0f19a5f0172d96cc9ed873f4489cb ops.schema.json specs/generated/schema/ops.schema.json
-file 25e9209695a585005ebb225a25185c61a7744531e13fefcc8926e9fb10727bd7 stdlib.schema.json specs/generated/schema/stdlib.schema.json
+compiler 0616804047683c5f6473f86adf902a409390db46
+file 6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b asdesired.lumen.md asdesired.lumen.md
+file fc4a59c4fc57bffc5a743ec0e2f979c822da23e1594a748558d5cdfebaf1319a asdesired.members.json asdesired.members.json
+file 9fe952294b102b93dabd02ba536796ef35e1868264c5cbc7692034580f394f9f asdesired.schema.json asdesired.schema.json
+file 553d7a89a3f6431bff08cc21d6834db9d2d8f7293a5ca544a2f35f4d1f556d26 asdesired.types.json asdesired.types.json
+file 911602fb65b68d5e02e23abb7b8d2a0d85c50697b70dfe04f1e459a1e5009f0c core.schema.json core.schema.json
+file 85edbbbac4f1cd7a722cee96c83238e39e49e198c44a2673451e0fbc56f9ca2e issue.schema.json issue.schema.json
+file 61d67e78a8cc4def39b945990943e78c11aca816767af92b6008584fa00a8a76 memory.schema.json memory.schema.json
+file a92b27f006f364fe80abcf5979f840ad32b3021c185928b7e5cfd3429a2e8bcd native.schema.json native.schema.json
+file 1b7a670b78af8b9aae07bdec50de569458e0f19a5f0172d96cc9ed873f4489cb ops.schema.json ops.schema.json
+file 25e9209695a585005ebb225a25185c61a7744531e13fefcc8926e9fb10727bd7 stdlib.schema.json stdlib.schema.json

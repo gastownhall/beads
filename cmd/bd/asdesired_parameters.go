@@ -221,7 +221,7 @@ func reflectedHelp(top *cobra.Command, inherited func(*cobra.Command, []string))
 		} else {
 			fmt.Fprintln(out, "Commands projected from the local BDP catalog snapshot. Use bd reflected --help for the connected service.")
 		}
-		fmt.Fprintln(out, "\nUsage:\n  bd reflected <command> [flags]")
+		fmt.Fprintf(out, "\nUsage:\n  bd %s <command> [flags]\n", top.Name())
 		rows := reflectedInventory(top)
 		if top.Annotations["bd:live"] == "true" {
 			for i := range rows {
@@ -271,7 +271,11 @@ type liveMember struct {
 type liveInvoke func(string, []wire.CallArgument, bool) (*wire.CallResult, error)
 
 func liveReflectedTree() (*cobra.Command, error) {
-	t, ok := asdesiredTarget()
+	return liveOperationTree(false)
+}
+
+func liveOperationTree(qualified bool) (*cobra.Command, error) {
+	t, ok := packageTarget()
 	if !ok {
 		return nil, fmt.Errorf("connect a workspace with bd connect --protocol bdp first")
 	}
@@ -295,11 +299,11 @@ func liveReflectedTree() (*cobra.Command, error) {
 	if err := json.Unmarshal(res.Outcome, &outcome); err != nil {
 		return nil, err
 	}
-	members, err := liveDeclarations(outcome.Value)
+	members, err := operationDeclarations(outcome.Value, qualified)
 	if err != nil {
 		return nil, err
 	}
-	return buildLiveTree(members, func(member string, args []wire.CallArgument, safe bool) (*wire.CallResult, error) {
+	tree, err := buildLiveTree(members, func(member string, args []wire.CallArgument, safe bool) (*wire.CallResult, error) {
 		actor := ""
 		if !safe {
 			if t.ExpectProjectID == "" && !t.V0NotOffered {
@@ -319,6 +323,11 @@ func liveReflectedTree() (*cobra.Command, error) {
 		}
 		return conn.CallAs(rootCtx, wire.PackagesPath+member, args, actor)
 	})
+	if err == nil && qualified {
+		tree.Use = "package"
+		tree.Annotations[cobra.CommandDisplayNameAnnotation] = "bd package"
+	}
+	return tree, err
 }
 
 var liveName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
@@ -666,13 +675,18 @@ func liveParameters(leaf *cobra.Command, m liveMember) (func([]string) ([]wire.C
 // and CLI placement on the outer bead. Never infer the wire path from a CLI
 // name. Older servers return bare CLI declarations under a separate authority.
 func liveDeclarations(raw []json.RawMessage) ([]liveMember, error) {
+	return operationDeclarations(raw, false)
+}
+
+func operationDeclarations(raw []json.RawMessage, qualified bool) ([]liveMember, error) {
 	var rows []liveMember
 	var ops []liveMember
 	for _, data := range raw {
 		var bead struct {
-			ID       struct{ ID string }
-			Type     string
-			Metadata struct {
+			ID          struct{ ID string }
+			Type        string
+			Implemented *bool
+			Metadata    struct {
 				Extern     struct{ CLI struct{ Name, Mount string } }
 				Playground struct{ PreviewOnly bool }
 			}
@@ -700,6 +714,9 @@ func liveDeclarations(raw []json.RawMessage) ([]liveMember, error) {
 			return nil, err
 		}
 		if bead.ID.ID == "" {
+			if qualified {
+				continue
+			}
 			var m liveMember
 			if err := json.Unmarshal(data, &m); err != nil {
 				return nil, err
@@ -727,6 +744,9 @@ func liveDeclarations(raw []json.RawMessage) ([]liveMember, error) {
 			_, name, _ = strings.Cut(route, "/")
 		}
 		name = strings.ReplaceAll(strings.Trim(cli.Mount+"/"+name, "/"), "/", " ")
+		if qualified {
+			name = strings.ReplaceAll(route, "/", " ")
+		}
 		var m liveMember
 		m.route = route
 		m.PackageAuthority.ID = httpapi.ReflectedCLIAuthority
@@ -742,7 +762,7 @@ func liveDeclarations(raw []json.RawMessage) ([]liveMember, error) {
 		c.Status = "projected"
 		c.Implemented = true
 		c.Binding = route
-		if bead.Metadata.Playground.PreviewOnly {
+		if bead.Metadata.Playground.PreviewOnly || (bead.Implemented != nil && !*bead.Implemented) {
 			c.Binding = ""
 			c.Status = "unavailable"
 			c.Implemented = false
@@ -767,7 +787,13 @@ func liveDeclarations(raw []json.RawMessage) ([]liveMember, error) {
 		}
 		ops = append(ops, m)
 	}
+	if len(rows) > 0 {
+		return rows, nil
+	}
 	if len(ops) == 0 {
+		if qualified {
+			return nil, fmt.Errorf("service returned no package operations")
+		}
 		return rows, nil
 	}
 	var root liveMember

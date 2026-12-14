@@ -53,3 +53,31 @@ func TestE2E_ConnectDetectsTheProtocol(t *testing.T) {
 		t.Errorf("/v-bdp --protocol v0: exit %d, stderr %s; want a refusal with the bdp hint", res.code, res.stderr)
 	}
 }
+
+// The package tree comes from the service and uses the qualified member path,
+// even if several operations advertise the same CLI name.
+func TestE2E_ConnectPackage(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Setenv(e2eProtocolEnv, "bdp")
+	bin := buildBD(t)
+	addr := startE2EServer(t)
+	ws := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		res := runBD(t, bin, ws, nil, args...)
+		if res.code != 0 {
+			t.Fatalf("bd %v exit %d: %s", args, res.code, res.stderr)
+		}
+		return res.stdout
+	}
+	run("connect", "http://"+addr+httpapi.BDPMountPath)
+	if help := run("package", "issue", "dep", "--help"); !strings.Contains(help, "add") || !strings.Contains(help, "remove") {
+		t.Fatalf("missing nested operations: %s", help)
+	}
+	if help := run("package", "stdlib", "list", "--help"); !strings.Contains(help, "stdlib/list") || !strings.Contains(help, "--limit") {
+		t.Fatalf("list: %s", help)
+	}
+	if out := run("package", "stdlib", "list", "--json"); !json.Valid([]byte(out)) {
+		t.Fatalf("invalid list: %s", out)
+	}
+}

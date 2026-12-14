@@ -6,7 +6,7 @@ import (
 	"unicode"
 )
 
-// A callables catalog types each parameter with a Lumen type expression, not
+// The source sidecar types each parameter with a Lumen type expression, not
 // a schema: `bool`, `[ ref<Issue> ]`, `"all-children" | "any-children"`,
 // `QueryExpr`. typeSchema lowers one to a JSON Schema over the catalog's
 // bundles, the lowering bdp's schema generator applies to the same types:
@@ -31,7 +31,7 @@ var bundleOrder = []string{
 	"memory.schema.json",
 	"ops.schema.json",
 	"core.schema.json",
-	"demo.schema.json",
+	"native.schema.json",
 }
 
 var primitiveSchemas = map[string]func() map[string]any{
@@ -139,6 +139,20 @@ func (p *typeParser) term() (map[string]any, error) {
 			p.pos++
 		}
 		name := p.src[start:p.pos]
+		if p.peek() == '.' {
+			p.pos++
+			start = p.pos
+			for p.pos < len(p.src) && (unicode.IsLetter(rune(p.src[p.pos])) || unicode.IsDigit(rune(p.src[p.pos])) || p.src[p.pos] == '_') {
+				p.pos++
+			}
+			local := p.src[start:p.pos]
+			for _, bundle := range []string{"asdesired.schema.json", name + ".schema.json"} {
+				if p.schemas.has(bundle, local) {
+					return map[string]any{"$ref": bundle + "#/$defs/" + local}, nil
+				}
+			}
+			return nil, fmt.Errorf("no bundle declares %s.%s", name, local)
+		}
 		if p.peek() == '<' {
 			// A generic's arguments are checker-only: parse and drop them.
 			p.pos++

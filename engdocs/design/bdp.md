@@ -58,15 +58,15 @@ off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
 
 **[EXPERIMENTAL] The catalog-driven call layer (OPS-1506).** bd serve
-also serves the stdlib and issue operations of a callables catalog at their
+also serves the stdlib and issue operations of the generated Lumen package at their
 own member addresses, `POST /v-bdp/sys/packages/<package>/<name>/-/call`
-(`internal/httpapi/bdp_packages.go`). The catalog is asdesired's
-(gastownhall/bdp#871), vendored at a pinned commit into
-`internal/httpapi/bdpcatalog/experimental/asdesired/` by
-`scripts/bdp-asdesired-vendor.sh`, whose `PIN` records the commit and each
-file's sha256 (`TestExperimentalCatalogMatchesPin`). It is not a bdp
-checkpoint and does not touch `third_party/bdp`: the RC5 repin (OPS-1491)
-replaces it with the checkpoint's own catalog. Everything that is the same
+(`internal/httpapi/bdp_packages.go`). Edit `internal/httpapi/bdpcatalog/experimental/asdesired/asdesired.lumen.md`
+and run `scripts/bdp-asdesired-vendor.sh BDP_CHECKOUT LUMEN_CHECKOUT`.
+The script reads the exact Git revisions in the script, writes whole operation
+members and a source type index, and records SHA-256 hashes in `PIN`.
+The native schema bundle constrains the Go result shapes. Keep these constraints
+in sync with the design when changing a type. This experiment leaves the
+`third_party/bdp` protocol pin unchanged. Everything that is the same
 for every operation is read from the catalog, never written per operation:
 one mount per operation this build implements (`bdpServedOps`; a declared
 but unimplemented one is Core's unrouted 404); each argument bound to a
@@ -235,10 +235,9 @@ change to an existing member bumps `wire_revision` and adds its history
 entry in `openapi.v0.yaml`; an additive one needs neither. A `--json` change
 follows CATALOG.md (`make corpus-regen`) and
 [json-schema.md](../../docs/reference/json-schema.md), which say when it also
-bumps `JSONSchemaVersion` in `cmd/bd/output.go`. When BDP's Callables land,
-they will take their parameters from `openapi.v0.yaml`. A v0 change
-therefore never needs a Callables or spec edit, and a new v0 operation is
-simply not exposed over BDP until someone names it.
+bumps `JSONSchemaVersion` in `cmd/bd/output.go`. The asbuilt projection derives
+parameters from `openapi.v0.yaml`. The package projection derives its own
+signatures from Lumen.
 
 **A BDP test fails on your change.** No test of a BDP surface exists on
 main yet; `TestVendoredBDPMatchesPin` fails only when `third_party/bdp/` is

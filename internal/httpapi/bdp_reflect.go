@@ -25,7 +25,7 @@ import (
 // same tree from either service:
 //
 //   - The Reply is `success` with a JSON array of bare core.lumen#Operation
-//     bodies: reflect itself first, then every operation `call` answers on
+//     bodies followed by whole package members. First reflect itself, then every operation `call` answers on
 //     sys/packages/asbuilt/, in the v0 document's order.
 //   - An asbuilt member's parameters are its path, query and header
 //     parameters, then its request body's top-level properties, by their
@@ -382,7 +382,7 @@ func (s *Server) bdpReflect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := []bdpMember{}
+	items := []any{}
 	if memberType == "" || memberType == "operation" {
 		for _, m := range append([]bdpMember{bdpReflectSelf()}, members...) {
 			if authority != nil && (m.PackageAuthority.ID != authority.ID ||
@@ -395,6 +395,26 @@ func (s *Server) bdpReflect(w http.ResponseWriter, r *http.Request) {
 			for _, cmd := range s.reflectedBindings() {
 				items = append(items, reflectedCommandMember(cmd))
 			}
+		}
+		// The command server publishes whole package members alongside the
+		// asbuilt binding. Keep compiler metadata separate from installation
+		// state: even an unavailable operation retains its exact declaration.
+		ops := s.bdpPackageOps()
+		for _, op := range bdpCatalog().Ops() {
+			if authority != nil && (authority.ID != op.Authority || (authority.Rev != "" && authority.Rev != op.Revision)) {
+				continue
+			}
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(op.Member, &entry); err != nil {
+				panic(err)
+			}
+			id, _ := json.Marshal(map[string]string{"id": bdpPackagePrefix + op.Path})
+			entry["id"] = id
+			entry["storageClass"] = json.RawMessage(`"intrinsic"`)
+			if ops[op.Path] == nil {
+				entry["implemented"] = json.RawMessage("false")
+			}
+			items = append(items, entry)
 		}
 	}
 	value, err := json.Marshal(items)

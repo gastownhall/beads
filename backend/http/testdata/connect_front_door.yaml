@@ -429,13 +429,13 @@ commands:
         class: refuses
         note: 'bd bdp pull is bd pull (bd pull is its top-level alias); this case names a channel no server has, so the server refuses before a stream opens. Over v0 the server has no such route'
         args: [bdp, pull, no/such-channel]
-        exit: 3
+        exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
           class: refuses
           note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, so pull is refused before a stream opens'
-          exit: 3
+          exit: 4
           words: 'refused pull on no/such-channel'
           embedded_exit: 1
   - command: bd bdp put
@@ -734,10 +734,10 @@ commands:
     cases:
       - id: defer
         class: pending-ruling
-        native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd defer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
+        native_fix: [B8]
+        ruling: 'B8: over connect bd defer prints the per-id error, exits 1 and writes nothing. B8 will route writes through the Lifecycle role'
         args: [defer, e2e-tdefer, '--until', '2099-02-01', '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        observed: {exit: 1, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
   - command: bd delete
     cases:
       - id: delete
@@ -1720,6 +1720,20 @@ commands:
         class: works
         note: 'the served workspace has no git history, so orphans never reaches the raw SearchIssues read B16 names; a git-backed case is future work'
         args: [orphans, '--json']
+  - command: bd package
+    cases:
+      - id: package-stdlib-list
+        class: refuses
+        note: 'The package tree requires BDP discovery. A v0 connection has no package binding.'
+        args: [package, stdlib, list, '--help']
+        exit: 1
+        words: 'connect a workspace with bd connect --protocol bdp first'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'The server publishes the typed stdlib/list operation through reflection.'
+          expect_stdout: 'BDP member: stdlib/list'
+          embedded_exit: 1
   - command: bd ping
     cases:
       - id: ping
@@ -1781,13 +1795,13 @@ commands:
         class: refuses
         note: 'bd pull reads a channel of the connected service live, so a case that listens cannot be compared; this one names a channel no server has, so the server refuses before a stream opens. bd pull speaks BDP whatever wire the workspace uses: over v0 the server has no such route'
         args: [pull, no/such-channel]
-        exit: 3
+        exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
           class: refuses
           note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, the unrouted 404, so pull is refused before a stream opens'
-          exit: 3
+          exit: 4
           words: 'refused pull on no/such-channel'
           embedded_exit: 1
   - command: bd purge
@@ -2207,10 +2221,10 @@ commands:
     cases:
       - id: undefer
         class: pending-ruling
-        native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd undefer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
+        native_fix: [B8]
+        ruling: 'B8: over connect bd undefer prints the per-id error, exits 1 and writes nothing. B8 will route writes through the Lifecycle role'
         args: [undefer, e2e-tundefer, '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        observed: {exit: 1, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
   - command: bd update
     cases:
       - id: update

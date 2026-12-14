@@ -887,7 +887,10 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	} else {
 		args := c.Args
 		if m.asdesired == "projected" {
-			args = append([]string{"reflected"}, args...)
+			// The paired payload oracle exercises the local Lumen projection.
+			// Live reflection has an additional discovery round trip and its
+			// own output contract. Never treat this gate as reflected parity.
+			args = append([]string{"asdesired"}, args...)
 		}
 		measuring = true
 		if m.asdesired != "" && len(c.Verify) > 0 {

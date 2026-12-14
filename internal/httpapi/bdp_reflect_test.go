@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/issueops"
@@ -46,9 +48,10 @@ func TestBDPReflectListsWhatCallAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	members := ts.reflectMembers(t, nil)
-	if len(members) != len(table)+1 {
-		t.Fatalf("reflect listed %d members, want reflect plus %d operations", len(members), len(table))
+	if len(members) != len(table)+1+len(bdpCatalog().Ops()) {
+		t.Fatalf("unexpected total members %d", len(members))
 	}
+	members = members[:len(table)+1]
 	self := members[0]
 	if self.MemberName != "reflect" || self.PackageAuthority != (bdpAuthorityRef{Scope: "uri", ID: bdpStdlibAuthority}) ||
 		self.Pure == nil || !*self.Pure || self.Safe == nil || !*self.Safe || len(self.Signature.Parameters) != 2 {
@@ -108,7 +111,7 @@ func TestBDPReflectFilters(t *testing.T) {
 		{"channels", [][2]string{{"memberType", `"channel"`}}, 0},
 		{"operations", [][2]string{{"memberType", `"operation"`}}, all},
 		{"stdlib by url", [][2]string{{"authority", `"` + bdpStdlibAuthority + `"`}}, 1},
-		{"asbuilt by ref", [][2]string{{"authority", `{"scope":"uri","id":"` + bdpV0Authority + `"}`}}, all - 1},
+		{"asbuilt by ref", [][2]string{{"authority", `{"scope":"uri","id":"` + bdpV0Authority + `"}`}}, all - 1 - len(bdpCatalog().Ops())},
 		{"asbuilt at a rev it does not state", [][2]string{{"authority", `{"scope":"uri","id":"` + bdpV0Authority + `","rev":"c9d5848a9"}`}}, 0},
 		{"another authority", [][2]string{{"authority", `"https://example.test/p"`}}, 0},
 		{"both", [][2]string{{"authority", `"` + bdpStdlibAuthority + `"`}, {"memberType", `"operation"`}}, 1},
@@ -187,4 +190,58 @@ func TestBDPReflectCLI(t *testing.T) {
 			t.Fatalf("filter %v returned %v", args, got)
 		}
 	}
+}
+
+// Check the complete installed values, including typed nested fields, aliases
+// and parameter metadata. Installation state must agree with actual dispatch.
+func TestBDPReflectInstalledPackages(t *testing.T) {
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBDP})
+	status, raw := ts.send(t, http.MethodPost, bdpReflectPath, bdpCallBody(t, nil), nil)
+	var reply struct {
+		Outcome struct{ Value []json.RawMessage }
+	}
+	if status != http.StatusOK || json.Unmarshal(raw, &reply) != nil {
+		t.Fatalf("invalid reflection HTTP %d", status)
+	}
+	seen := map[string]bool{}
+	mounted := 0
+	for _, item := range reply.Outcome.Value {
+		var row struct {
+			ID          struct{ ID string }
+			Implemented *bool
+		}
+		if err := json.Unmarshal(item, &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.ID.ID == "" {
+			continue
+		}
+		path := strings.TrimPrefix(row.ID.ID, bdpPackagePrefix)
+		op := bdpCatalog().Op(path)
+		if op == nil || seen[path] || row.ID.ID != bdpPackagePrefix+path {
+			t.Fatalf("unexpected installed member %s", row.ID.ID)
+		}
+		seen[path] = true
+		runnable := row.Implemented == nil || *row.Implemented
+		if runnable != (bdpServedOps[path] != nil) {
+			t.Errorf("binding mismatch for %s", path)
+		}
+		if runnable {
+			mounted++
+		}
+		var got, want map[string]any
+		if json.Unmarshal(item, &got) != nil || json.Unmarshal(op.Member, &want) != nil {
+			t.Fatal(path)
+		}
+		for _, key := range []string{"id", "storageClass", "implemented"} {
+			delete(got, key)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s changed during installation", path)
+		}
+	}
+	if len(seen) != len(bdpCatalog().Ops()) || mounted != len(bdpServedOps) {
+		t.Fatalf("installed %d, runnable %d", len(seen), mounted)
+	}
+	t.Logf("installed %d operations, %d runnable", len(seen), mounted)
 }
