@@ -24,6 +24,9 @@ func TestAsdesiredProjection(t *testing.T) {
 		{[]string{"ping", "--json"}, "ops/ping", nil},
 		{[]string{"config", "get", "issue_prefix", "--json"}, "ops/config/get", []wire.CallArgument{{Name: "key", Value: "issue_prefix"}}},
 		{[]string{"config", "list", "--json"}, "ops/config/list", nil},
+		{[]string{"config", "set", "custom.a", "x", "--json"}, "ops/config/set", []wire.CallArgument{{Name: "key", Value: "custom.a"}, {Name: "value", Value: "x"}}},
+		{[]string{"config", "set", "custom.a"}, "", nil},
+		{[]string{"config", "set", "custom.a", "x", "--force-git-tracked"}, "", nil},
 		{[]string{"config", "get"}, "", nil},
 		{[]string{"mol", "progress", "bd-a1", "--json"}, "issue/mol/progress", []wire.CallArgument{ref}},
 		{[]string{"mol", "progress"}, "", nil},
@@ -33,9 +36,15 @@ func TestAsdesiredProjection(t *testing.T) {
 		{[]string{"recall", "fdmem", "--json"}, "memory/recall", []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: "fdmem"}}}},
 		{[]string{"recall", "key@current", "--json"}, "memory/recall", []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: "key@current"}}}},
 		{[]string{"recall"}, "", nil},
+		{[]string{"forget", "key@current", "--json"}, desiredForget, []wire.CallArgument{arg("key", wire.Ref{ID: "key@current"})}},
 		{[]string{"state", "bd-a1"}, "", nil},
 		{[]string{"label", "list", "bd-a1@"}, "", nil},
-		{[]string{"label", "add", "bd-a1", "mode:active"}, "", nil},
+		{[]string{"label", "add", "bd-a1", "mode:active", "--json"}, desiredLabelAdd, []wire.CallArgument{arg("refs", []wire.Ref{{ID: "bd-a1"}}), arg("labels", []string{"mode:active"})}},
+		{[]string{"label", "remove", "bd-a1", "x", "--json"}, desiredLabelRemove, []wire.CallArgument{arg("refs", []wire.Ref{{ID: "bd-a1"}}), arg("labels", []string{"x"})}},
+		{[]string{"comments", "add", "bd-a1", "hello there", "--json"}, desiredComment, []wire.CallArgument{arg("target", wire.Ref{ID: "bd-a1"}), arg("body", "hello there")}},
+		{[]string{"comments", "add", "bd-a1", "hello", "--author", "other"}, "", nil},
+		{[]string{"comment", "bd-a1", "hello", "--json"}, desiredComment, []wire.CallArgument{arg("target", wire.Ref{ID: "bd-a1"}), arg("body", "hello")}},
+		{[]string{"label", "add", "bd-a1"}, "", nil},
 	} {
 		jsonOutput = false
 		calls := 0

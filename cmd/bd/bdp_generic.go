@@ -33,6 +33,7 @@ import (
 // bdpWorkspace is a workspace connected to a native BDP service, as one of
 // these commands uses it.
 type bdpWorkspace struct {
+	caller    string // Optional provenance for catalog writes.
 	command   string
 	conn      *httpclient.Conn
 	serverURL string
@@ -436,7 +437,7 @@ func (ws *bdpWorkspace) callWrite(ctx context.Context, op string, args []wire.Ca
 func (ws *bdpWorkspace) callOp(ctx context.Context, op string, args []wire.CallArgument, out any, missingOK bool) (gone bool, err error) {
 	missingOK = missingOK && ws.out == ""
 	path := wire.PackagesPath + op
-	res, cerr := ws.conn.Call(ctx, path, args)
+	res, cerr := ws.conn.CallAs(ctx, path, args, ws.caller)
 	if cerr != nil {
 		return false, bdpLocalError("%v", cerr)
 	}

@@ -359,14 +359,13 @@ func prepareFrontDoorMatrix(t *testing.T, f *frontDoorFile) *frontDoorMatrix {
 	return m
 }
 
-// TestE2E_AsdesiredFrontDoor replays the same read cases with both parsers.
+// TestE2E_AsdesiredFrontDoor replays the same cases with both parsers.
 // The normal fixture setup uses the existing transport. Only the command
-// under test opts in. A successful read from the old tunnel must fail here.
+// under test opts in. A successful response from the old tunnel must fail here.
 func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 	skipUnlessEmbeddedDolt(t)
 	t.Setenv(e2eProtocolEnv, "bdp")
 	f := loadConnectFrontDoor(t)
-	m := prepareFrontDoorMatrix(t, f)
 	runs := frontDoorRuns(f)
 	byID := make(map[string]frontDoorRun)
 	works := 0
@@ -376,25 +375,37 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 			byID[r.c.ID] = r
 		}
 	}
-	cases := []struct{ id, op string }{
-		{"count", "stdlib/count"},
-		{"ping", "ops/ping"},
-		{"config-get", "ops/config/get"},
-		{"config-list", "ops/config/list"},
-		{"types", "stdlib/types"},
-		{"mol-progress", "issue/mol/progress"},
-		{"label-list", "stdlib/label/list"},
-		{"state", "issue/state"},
-		{"comments", "stdlib/comments"},
-		{"recall", "memory/recall"},
+	cases := []struct {
+		id, op string
+		write  bool
+	}{
+		{"count", "stdlib/count", false},
+		{"ping", "ops/ping", false},
+		{"config-get", "ops/config/get", false},
+		{"config-list", "ops/config/list", false},
+		{"types", "stdlib/types", false},
+		{"mol-progress", "issue/mol/progress", false},
+		{"label-list", "stdlib/label/list", false},
+		{"state", "issue/state", false},
+		{"comments", "stdlib/comments", false},
+		{"recall", "memory/recall", false},
+		{"config-set", "ops/config/set", true},
+		{"label-add", "stdlib/label/add", true},
+		{"label-remove", "stdlib/label/remove", true},
+		{"comment", "stdlib/comment", true},
+		{"comments-add", "stdlib/comment", true},
+		{"forget", "memory/forget", true},
 	}
 	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
-	for _, tc := range cases {
-		r, ok := byID[tc.id]
-		if !ok || r.c.Fresh || len(r.c.Setup)+len(r.c.Verify) > 0 {
-			t.Fatalf("expected a shared read case for %q", tc.id)
-		}
-		for _, mode := range []string{"current", "projected"} {
+	// The two parsers start from independent copies of the same seed.
+	// Writes use distinct targets and follow all read-only cases.
+	for _, mode := range []string{"current", "projected"} {
+		m := prepareFrontDoorMatrix(t, f)
+		for _, tc := range cases {
+			r, ok := byID[tc.id]
+			if !ok || r.c.Fresh || tc.write != (len(r.c.Verify) > 0) {
+				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
+			}
 			t.Run(tc.id+"/"+mode, func(t *testing.T) {
 				m.asdesired, m.expectedOp = mode, tc.op
 				for _, msg := range m.runCase(t, r) {
@@ -405,7 +416,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 	}
 }
 
-func checkAsdesiredRead(wire []string, op string) error {
+func checkAsdesiredCall(wire []string, op string, want int) error {
 	verified := false
 	calls := 0
 	for _, line := range wire {
@@ -424,8 +435,8 @@ func checkAsdesiredRead(wire []string, op string) error {
 			return fmt.Errorf("unexpected HTTP request %q", line)
 		}
 	}
-	if calls != 1 {
-		return fmt.Errorf("got %d calls to %s, want one", calls, op)
+	if calls != want {
+		return fmt.Errorf("got %d calls to %s, want %d", calls, op, want)
 	}
 	return nil
 }
@@ -583,10 +594,11 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 		oracle = twin
 	}
+	measuring := false
 	run := func(sd *frontDoorSide, args []string) frontDoorResult {
 		t.Helper()
 		env := frontDoorExpand(sd, c.Env)
-		if sd == served && m.asdesired != "" {
+		if measuring && sd == served && m.asdesired != "" {
 			env = append(env, "BD_EXPERIMENTAL_ASDESIRED=1")
 		}
 		res, err := frontDoorExec(context.Background(), m.bin, sd, c.Stdin, env, frontDoorExpand(sd, args)...)
@@ -607,7 +619,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 	}
 
-	checkStore := m.asdesired != "" || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
+	checkStore := (m.asdesired != "" && len(c.Verify) == 0) || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
 	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
@@ -628,14 +640,42 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		if m.asdesired == "projected" {
 			args = append([]string{"asdesired"}, args...)
 		}
+		measuring = true
+		if m.asdesired != "" && len(c.Verify) > 0 {
+			// A projected write must honor the same local veto before any data call.
+			if m.expectedOp == "memory/forget" {
+				// A text deletion would lose the deleted value. Refuse before
+				// sending a write, then prove the memory is still deletable below.
+				textArgs := make([]string, 0, len(args))
+				for _, word := range args {
+					if word != "--json" {
+						textArgs = append(textArgs, word)
+					}
+				}
+				rejected := run(served, textArgs)
+				if rejected.code != 1 || !strings.Contains(rejected.stderr, "requires --json") {
+					return []string{fmt.Sprintf("unsafe text deletion: %s", rejected)}
+				}
+			}
+			readonlyArgs := append(append([]string(nil), args...), "--readonly")
+			refused := run(served, readonlyArgs)
+			counter.mu.Lock()
+			wire := append([]string(nil), counter.wire...)
+			counter.mu.Unlock()
+			if err := checkAsdesiredCall(wire, m.expectedOp, 0); err != nil || refused.code != 1 || !strings.Contains(refused.stderr, "read-only") {
+				return []string{fmt.Sprintf("readonly must refuse before a data call: %s, wire %v, error %v", refused, wire, err)}
+			}
+			counter.reset()
+		}
 		sr = run(served, args)
+		measuring = false
 	}
 	requests := counter.snapshot()
 	if m.asdesired != "" {
 		counter.mu.Lock()
 		requests = append([]string(nil), counter.wire...)
 		counter.mu.Unlock()
-		if err := checkAsdesiredRead(requests, m.expectedOp); err != nil {
+		if err := checkAsdesiredCall(requests, m.expectedOp, 1); err != nil {
 			failf("%v; wire: %v", err, requests)
 		}
 	}
@@ -668,11 +708,28 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 		for _, args := range c.Verify {
 			vs, vl := run(served, args), run(twin, args)
-			if vs.code != vl.code {
+			// A successful forget is verified by a missing recall. Check its
+			// exact JSON on both sides, not just matching nonzero exit codes.
+			missing := m.asdesired != "" && m.expectedOp == "memory/forget"
+			want := 0
+			if missing {
+				want = 1
+			}
+			if vs.code != vl.code || (m.asdesired != "" && vs.code != want) {
 				failf("verify %q: exit served %d, embedded %d\nserved: %s\nembedded: %s", args, vs.code, vl.code, vs, vl)
 				continue
 			}
-			if vl.code == 0 {
+			if missing {
+				var recalled struct {
+					Key   string
+					Found *bool
+					Value string
+				}
+				if json.Unmarshal([]byte(vs.stdout), &recalled) != nil || recalled.Key != c.Args[1] || recalled.Found == nil || *recalled.Found || recalled.Value != "" {
+					failf("verify missing memory: %s", vs)
+				}
+			}
+			if vl.code == 0 || missing {
 				if d := frontDoorCompareJSON(vs.stdout, vl.stdout, c.IgnoreFields); d != "" {
 					failf("verify %q diverged after the write: %s", args, d)
 				}

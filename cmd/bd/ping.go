@@ -35,7 +35,7 @@ Examples:
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredRead(rootCtx, t, desiredPing, nil, false)
+			return runAsdesired(rootCtx, t, desiredPing, nil, false)
 		}
 		// On a native BDP service the ping is one read of the service's
 		// signpost (bdp_generic_cmds.go).

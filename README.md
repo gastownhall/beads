@@ -231,19 +231,29 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 
 | Current CLI | Projected CLI |
 | --- | --- |
+| `bd label add ID LABEL --json` | `bd asdesired label add ID LABEL --json` |
+| `bd label remove ID LABEL --json` | `bd asdesired label remove ID LABEL --json` |
+| `bd comment ID TEXT --json` | `bd asdesired comment ID TEXT --json` |
+| `bd comments add ID TEXT --json` | `bd asdesired comments add ID TEXT --json` |
 | `bd label list ID --json` | `bd asdesired label list ID --json` |
 | `bd state ID DIMENSION --json` | `bd asdesired state ID DIMENSION --json` |
 | `bd comments ID --json` | `bd asdesired comments ID --json` |
+| `bd forget KEY --json` | `bd asdesired forget KEY --json` |
 | `bd recall KEY --json` | `bd asdesired recall KEY --json` |
 | `bd types --json` | `bd asdesired types --json` |
 | `bd ping --json` | `bd asdesired ping --json` |
 | `bd config get KEY --json` | `bd asdesired config get KEY --json` |
+| `bd config set KEY VALUE --json` | `bd asdesired config set KEY VALUE --json` |
 | `bd config list --json` | `bd asdesired config list --json` |
 | `bd mol progress ID --json` | `bd asdesired mol progress ID --json` |
 | `bd count [--include-ephemeral] --json` | `bd asdesired count [--include-ephemeral] --json` |
 
-Use full, unversioned issue IDs and literal memory keys. Configuration reads
-cover database settings only. If any requested value is withheld or empty,
+Use full, unversioned issue IDs and literal memory keys. Label edits accept
+one issue and one label at a time. Quote multiword comment text as a single
+argument. Both parsers write to the connected project. `forget` requires
+`--json` because the deletion result omits the previous memory text. Configuration
+commands cover database settings only. For `config set`, use a lowercase key without surrounding whitespace
+and a nonempty value. Protected keys and the versioned history switch are excluded. If any requested value is withheld or empty,
 the whole request fails because the catalog requires a value for each key.
 The experiment blocks implicit fallback to the v0 bridge for data operations. Other
 commands may fail while it is enabled. Unset the variable to restore the

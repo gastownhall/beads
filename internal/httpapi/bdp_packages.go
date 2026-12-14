@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/uow"
@@ -58,16 +59,21 @@ type bdpPackageOp func(s *Server, r *http.Request, c *bdpPkgCall) (any, error)
 // path. The slices that implement them register here.
 var bdpServedOps = map[string]bdpPackageOp{
 	"ops/ping":             (*Server).bdpPing,
+	"ops/config/set":       (*Server).bdpConfigSet,
 	"ops/config/get":       (*Server).bdpConfigGet,
 	"ops/config/list":      (*Server).bdpConfigList,
 	"stdlib/types":         (*Server).bdpTypes,
 	"stdlib/count":         (*Server).bdpCount,
+	"stdlib/comment":       (*Server).bdpComment,
+	"stdlib/label/add":     (*Server).bdpLabelEdit,
+	"stdlib/label/remove":  (*Server).bdpLabelEdit,
 	"stdlib/comments":      (*Server).bdpComments,
 	"stdlib/show":          (*Server).bdpShowMany,
 	"stdlib/label/list":    (*Server).bdpLabelList,
 	"stdlib/label/listAll": (*Server).bdpLabelListAll,
 	"issue/state":          (*Server).bdpIssueState,
 	"issue/mol/progress":   (*Server).bdpMolProgress,
+	"memory/forget":        (*Server).bdpForget,
 	"memory/recall":        (*Server).bdpRecall,
 	"memory/memories":      (*Server).bdpMemories,
 }
@@ -120,6 +126,32 @@ func (s *Server) bdpConfigGet(r *http.Request, c *bdpPkgCall) (any, error) {
 		return nil, bdpFail("capability-not-supported", "ConfigEntry requires an available value")
 	}
 	return bdpConfigEntry{Key: key, Value: *entry.Value}, nil
+}
+
+func (s *Server) bdpConfigSet(r *http.Request, c *bdpPkgCall) (any, error) {
+	var key, value string
+	if err := c.decode("key", &key); err != nil {
+		return nil, err
+	}
+	if err := c.decode("value", &value); err != nil {
+		return nil, err
+	}
+	if c.has("forceGitTracked") || !config.CatalogSettingWritable(key, value) {
+		return nil, bdpFail("capability-not-supported", "config set requires a non-secret database setting with a nonempty value")
+	}
+	settings, err := s.workspaceConfig(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := settings.SetSetting(r.Context(), issueops.SetSettingRequest{Key: key, Value: value})
+	if err != nil {
+		return nil, err
+	}
+	entry := wireSetting(result.Key, result.Value)
+	if result.Key != key || entry.Value == nil {
+		return nil, bdpFail("internal-error", "cannot represent the stored setting")
+	}
+	return bdpConfigEntry{Key: result.Key, Value: *entry.Value}, nil
 }
 
 func (s *Server) bdpConfigList(r *http.Request, _ *bdpPkgCall) (any, error) {
@@ -245,6 +277,54 @@ func (s *Server) bdpReadDetails(r *http.Request, c *bdpPkgCall, includeComments 
 	return rd.Get(r.Context(), issueops.GetRequest{ID: id, IncludeComments: includeComments})
 }
 
+type bdpCommentBody struct {
+	Target bdpRepID `json:"target"`
+	Body   string   `json:"body"`
+	Author string   `json:"author"`
+}
+type bdpCommentRep struct {
+	ID        bdpRepID       `json:"id"`
+	Type      string         `json:"type"`
+	Body      bdpCommentBody `json:"body"`
+	CreatedAt time.Time      `json:"createdAt"`
+}
+
+func (s *Server) bdpComment(r *http.Request, c *bdpPkgCall) (any, error) {
+	var target bdpRef
+	var body string
+	if err := c.decode("target", &target); err != nil {
+		return nil, err
+	}
+	if err := c.decode("body", &body); err != nil {
+		return nil, err
+	}
+	if !target.local(c.base) || target.Rev != "" || target.ID == "" {
+		return nil, bdpInvalid("target", "supply a local id without a revision")
+	}
+	if strings.TrimSpace(body) == "" {
+		return nil, bdpInvalid("body", "comment text cannot be blank")
+	}
+	author, err := bdpActorOr(r, "")
+	if err != nil {
+		return nil, err
+	}
+	commenter, err := s.commenter(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := commenter.AddComment(r.Context(), issueops.AddCommentRequest{IssueID: target.ID, Author: author, Text: body})
+	if err != nil {
+		return nil, err
+	}
+	comment := result.Comment
+	return bdpCommentRep{
+		ID:        bdpRepID{ID: comment.ID},
+		Type:      "stdlib/comment",
+		Body:      bdpCommentBody{Target: bdpRepID{ID: comment.IssueID}, Body: comment.Text, Author: comment.Author},
+		CreatedAt: comment.CreatedAt.UTC(),
+	}, nil
+}
+
 // bdpComments preserves the issue reader's order and the identity, author
 // and original timestamp of each comment.
 func (s *Server) bdpComments(r *http.Request, c *bdpPkgCall) (any, error) {
@@ -252,27 +332,66 @@ func (s *Server) bdpComments(r *http.Request, c *bdpPkgCall) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	type commentBody struct {
-		Target bdpRepID `json:"target"`
-		Body   string   `json:"body"`
-		Author string   `json:"author"`
-	}
-	type commentRep struct {
-		ID        bdpRepID    `json:"id"`
-		Type      string      `json:"type"`
-		Body      commentBody `json:"body"`
-		CreatedAt time.Time   `json:"createdAt"`
-	}
-	result := make([]commentRep, 0, len(details.Comments))
+	result := make([]bdpCommentRep, 0, len(details.Comments))
 	for _, comment := range details.Comments {
-		result = append(result, commentRep{
+		result = append(result, bdpCommentRep{
 			ID:        bdpRepID{ID: comment.ID},
 			Type:      "stdlib/comment",
-			Body:      commentBody{Target: bdpRepID{ID: details.ID}, Body: comment.Text, Author: comment.Author},
+			Body:      bdpCommentBody{Target: bdpRepID{ID: details.ID}, Body: comment.Text, Author: comment.Author},
 			CreatedAt: comment.CreatedAt.UTC(),
 		})
 	}
 	return result, nil
+}
+
+// Update reports one changed bit for the entire patch. It can attribute
+// that change to exactly one label without a racy pre-read.
+func (s *Server) bdpLabelEdit(r *http.Request, c *bdpPkgCall) (any, error) {
+	var refs []bdpRef
+	var labels []string
+	if err := c.decode("refs", &refs); err != nil {
+		return nil, err
+	}
+	if err := c.decode("labels", &labels); err != nil {
+		return nil, err
+	}
+	if len(refs) != 1 || len(labels) != 1 {
+		return nil, bdpFail("capability-not-supported", "supply exactly one issue and one label")
+	}
+	ref, label := refs[0], labels[0]
+	if !ref.local(c.base) || ref.Rev != "" || ref.ID == "" {
+		return nil, bdpInvalid("refs", "supply a local id without a revision")
+	}
+	if label == "" || strings.TrimSpace(label) != label || strings.Contains(label, ",") {
+		return nil, bdpInvalid("labels", "supply one nonempty label")
+	}
+	actor, err := bdpActor(r)
+	if err != nil {
+		return nil, err
+	}
+	var patch issueops.IssuePatch
+	change := "removed"
+	if c.op.Path == "stdlib/label/add" {
+		if strings.HasPrefix(label, "provides:") {
+			return nil, bdpInvalid("labels", "provides: labels are reserved")
+		}
+		patch.Labels.Add = labels
+		change = "added"
+	} else {
+		patch.Labels.Remove = labels
+	}
+	lifecycle, err := s.lifecycle(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := lifecycle.Update(r.Context(), issueops.UpdateRequest{Actor: actor, IssueID: ref.ID, Patch: patch})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Changed {
+		change = "unchanged"
+	}
+	return []map[string]any{{"target": bdpRepID{ID: result.Issue.ID}, "label": label, "change": change}}, nil
 }
 
 func (s *Server) bdpReadLabels(r *http.Request, c *bdpPkgCall) ([]string, error) {

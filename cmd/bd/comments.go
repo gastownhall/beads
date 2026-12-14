@@ -246,6 +246,9 @@ Examples:
 		}
 
 		author, _ := cmd.Flags().GetString("author")
+		if handled, err := asdesiredComment(issueID, commentText, author); handled {
+			return err
+		}
 
 		// On a native BDP service the comment is one create
 		// (bdp_generic_cmds.go).

@@ -1053,7 +1053,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/asdesired.log"
-          bazel test //backend/http:http_test --config=ci ${BAZEL_FRESH:+"$BAZEL_FRESH"} \
+          bazel test //backend/http:http_test --config=ci ${BAZEL_SOLE_RUN:+"$BAZEL_SOLE_RUN"} ${BAZEL_FRESH:+"$BAZEL_FRESH"} \
             --test_env=BEADS_TEST_SKIP= --test_env=BEADS_TEST_EMBEDDED_DOLT=1 \
             --test_env=BEADS_HTTP_TEST_REQUIRED=1 \
             --test_filter='^TestE2E_AsdesiredFrontDoor$' --test_output=all 2>&1 | tee "$log"

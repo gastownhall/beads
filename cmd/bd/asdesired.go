@@ -18,12 +18,17 @@ import (
 
 const (
 	desiredPing        = "ops/ping"
+	desiredConfigSet   = "ops/config/set"
 	desiredConfigGet   = "ops/config/get"
 	desiredConfigList  = "ops/config/list"
 	desiredTypes       = "stdlib/types"
 	desiredMolProgress = "issue/mol/progress"
 	desiredCount       = "stdlib/count"
+	desiredComment     = "stdlib/comment"
+	desiredLabelAdd    = "stdlib/label/add"
+	desiredLabelRemove = "stdlib/label/remove"
 	desiredComments    = "stdlib/comments"
+	desiredForget      = "memory/forget"
 	desiredRecall      = "memory/recall"
 	desiredLabels      = "stdlib/label/list"
 	desiredState       = "issue/state"
@@ -48,7 +53,7 @@ func runAsdesiredIssueRead(ctx context.Context, t httpclient.Target, path, id st
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	return runAsdesiredRead(ctx, t, path, []wire.CallArgument{{Name: "ref", Value: ref}}, localTime)
+	return runAsdesired(ctx, t, path, []wire.CallArgument{{Name: "ref", Value: ref}}, localTime)
 }
 
 func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension string) error {
@@ -56,11 +61,11 @@ func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension s
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	return runAsdesiredRead(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}}, false)
+	return runAsdesired(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}}, false)
 }
 
-func runAsdesiredRecall(ctx context.Context, t httpclient.Target, key string) error {
-	return runAsdesiredRead(ctx, t, desiredRecall, []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: key}}}, false)
+func runAsdesiredMemory(ctx context.Context, t httpclient.Target, path, key string) error {
+	return runAsdesired(ctx, t, path, []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: key}}}, false)
 }
 
 // Native count omits wisps by default. An absent catalog predicate
@@ -91,7 +96,7 @@ func init() {
 				if !ok {
 					return HandleErrorRespectJSON("bd asdesired requires a workspace connected with bd connect --protocol bdp")
 				}
-				return runAsdesiredRead(rootCtx, t, path, arguments, false)
+				return runAsdesired(rootCtx, t, path, arguments, false)
 			})
 			if err != nil {
 				return HandleErrorRespectJSON("%v", err)
@@ -110,6 +115,10 @@ func init() {
 	})
 }
 
+func asdesiredWrite(path string) bool {
+	return path == desiredForget || path == desiredConfigSet || path == desiredLabelAdd || path == desiredLabelRemove || path == desiredComment
+}
+
 // Only mount operations for which we can render the response. Refuse to
 // guess a CLI if a repin changes positional metadata or parameter types.
 func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
@@ -121,10 +130,15 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.CompletionOptions.DisableDefaultCmd = true
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
-	for _, path := range []string{desiredLabels, desiredState, desiredRecall, desiredComments, desiredCount, desiredMolProgress, desiredTypes, desiredConfigGet, desiredConfigList, desiredPing} {
+	for _, path := range []string{
+		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState,
+		desiredComment, desiredComments, desiredForget, desiredRecall,
+		desiredCount, desiredMolProgress, desiredTypes, desiredPing,
+		desiredConfigGet, desiredConfigList, desiredConfigSet,
+	} {
 		op := c.Op(path)
-		if op == nil || !op.Safe || len(strings.Fields(op.CLI)) == 0 {
-			return nil, fmt.Errorf("%s has no safe catalog command", path)
+		if op == nil || op.Safe == asdesiredWrite(path) || len(strings.Fields(op.CLI)) == 0 {
+			return nil, fmt.Errorf("%s has no matching catalog command", path)
 		}
 		leaf := top
 		for _, segment := range strings.Fields(op.CLI) {
@@ -162,6 +176,14 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			for i, p := range params {
 				var value any
 				switch {
+				case p.Type == "[ ref<any> ]" && p.Name == "refs":
+					ref, err := wire.ParseRef(words[i])
+					if err != nil {
+						return err
+					}
+					value = []wire.Ref{ref}
+				case p.Type == "[ text ]" && p.Name == "labels":
+					value = splitLabelArg(words[i])
 				case p.Type == "ref<Memory>":
 					// A v0 memory key is literal. Stripping an @current suffix
 					// here could return a different memory.
@@ -184,32 +206,81 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			}
 			return run(op.Path, args)
 		}
+		// This alias has the same two positional parameters and no
+		// command-specific flags. Never invent a mount absent from the pin.
+		if path == desiredComment {
+			for _, alias := range op.CLIAliases {
+				if alias != "/comments/add" {
+					continue
+				}
+				group := asbuiltChild(top, "comments", path)
+				add := asbuiltChild(group, "add", path)
+				add.Short, add.Args, add.RunE = leaf.Short, leaf.Args, leaf.RunE
+			}
+		}
 	}
 	return top, nil
 }
 
 // Both parsers share the transport and the ordinary CLI's output format.
 // The operation allowlist is local, so no remote can claim a write is safe.
-func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
+func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []wire.CallArgument, localTime bool) error {
 	var ref wire.Ref
 	var dimension string
-	var key string
+	var key, setting, body, label, caller string
+	var refs []wire.Ref
+	var labels []string
 	for _, arg := range args {
 		switch arg.Name {
-		case "ref", "key":
+		case "refs":
+			refs, _ = arg.Value.([]wire.Ref)
+		case "labels":
+			labels, _ = arg.Value.([]string)
+		case "body":
+			body, _ = arg.Value.(string)
+		case "ref", "key", "target":
 			ref, _ = arg.Value.(wire.Ref)
 			key, _ = arg.Value.(string)
+		case "value":
+			setting, _ = arg.Value.(string)
 		case "dimension":
 			dimension, _ = arg.Value.(string)
 		}
 	}
 	switch path {
+	case desiredLabelAdd, desiredLabelRemove:
+		if len(refs) != 1 || len(labels) != 1 || refs[0].Pinned() || refs[0].ID == "" || labels[0] == "" {
+			return HandleErrorRespectJSON("supply one local unversioned issue and one label")
+		}
+		ref, label = refs[0], labels[0]
+		if path == desiredLabelAdd && strings.HasPrefix(label, "provides:") {
+			return HandleErrorRespectJSON("provides: labels are reserved")
+		}
+		caller = currentActor()
+	case desiredComment:
+		if ref.ID == "" || ref.Pinned() || strings.TrimSpace(body) == "" {
+			return HandleErrorRespectJSON("supply an unversioned issue ID and nonempty comment")
+		}
+		if err := checkCommentIDNotReservedWord(ref.ID); err != nil {
+			return err
+		}
+		caller = getActorWithGit()
+	case desiredConfigSet:
+		if !config.CatalogSettingWritable(key, setting) {
+			return HandleErrorRespectJSON("experimental config set requires a non-secret database setting with a nonempty value")
+		}
 	case desiredConfigGet:
 		if key == "" || key == "backup.enabled" || key == "beads.role" || config.IsYamlOnlyKey(key) || config.IsSecretKey(key) {
 			return HandleErrorRespectJSON("experimental config get requires a non-secret database setting")
 		}
 	case desiredCount, desiredTypes, desiredConfigList, desiredPing:
 		// No resource reference.
+	case desiredForget:
+		// DeleteResult cannot carry the deleted text that the human renderer needs.
+		if !jsonOutput {
+			return HandleErrorRespectJSON("experimental forget requires --json")
+		}
+		fallthrough
 	case desiredRecall:
 		if err := bdpOutputModeElsewhere(); err != nil {
 			return err
@@ -227,8 +298,17 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 		return HandleErrorRespectJSON("%v", err)
 	}
 	op := catalog.Op(path)
-	if op == nil || !op.Safe {
-		return HandleErrorRespectJSON("missing safe catalog operation %s", path)
+	if op == nil || op.Safe == asdesiredWrite(path) {
+		return HandleErrorRespectJSON("missing or mismatched catalog operation %s", path)
+	}
+	if asdesiredWrite(path) {
+		CheckReadonly(op.CLI)
+		if (path == desiredComment || path == desiredLabelAdd || path == desiredLabelRemove) && strings.TrimSpace(caller) == "" {
+			return HandleErrorRespectJSON("%s requires an actor", path)
+		}
+		if t.ExpectProjectID == "" {
+			return HandleErrorRespectJSON("%s requires a verified project", path)
+		}
 	}
 	// Measure the local stages just as bd ping does. Its query interval
 	// includes the project check and the full round trip to the store.
@@ -255,13 +335,16 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 			return HandleErrorRespectJSON("%v", err)
 		}
 	}
-	ws := bdpWorkspace{command: path, conn: conn, serverURL: t.String()}
+	ws := bdpWorkspace{caller: caller, command: path, conn: conn, serverURL: t.String()}
 	var valueJSON json.RawMessage
-	gone, err := ws.callOp(ctx, path, args, &valueJSON, path == desiredRecall)
+	gone, err := ws.callOp(ctx, path, args, &valueJSON, path == desiredRecall || path == desiredForget)
 	if err != nil {
 		return err
 	}
 	if gone {
+		if path == desiredForget {
+			return printForgetNotFound(ref.ID)
+		}
 		return printRecallResult(ref.ID, "", false)
 	}
 	if err := catalog.ValidateType(op.Returns, valueJSON); err != nil {
@@ -274,8 +357,8 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 			return pingFail(start, "service health check failed: "+report.Status)
 		}
 		return printPing(resolveMs, storeMs, time.Since(start).Milliseconds())
-	case desiredConfigGet, desiredConfigList:
-		return printAsdesiredConfig(key, valueJSON)
+	case desiredConfigGet, desiredConfigList, desiredConfigSet:
+		return printAsdesiredConfig(path, key, valueJSON)
 	case desiredTypes:
 		return printAsdesiredTypes(valueJSON)
 	case desiredMolProgress:
@@ -288,8 +371,40 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 			return HandleErrorRespectJSON("invalid %s result: expected a nonnegative total", path)
 		}
 		return printCountTotal(*result.Total)
+	case desiredLabelAdd, desiredLabelRemove:
+		var rows []struct {
+			Target        wire.Ref
+			Label, Change string
+		}
+		operation := labelOperationAdded
+		if path == desiredLabelRemove {
+			operation = labelOperationRemoved
+		}
+		if json.Unmarshal(valueJSON, &rows) != nil || len(rows) != 1 || rows[0].Target != ref || rows[0].Label != label || (rows[0].Change != operation && rows[0].Change != labelStatusUnchanged) {
+			return HandleErrorRespectJSON("invalid label result for %s", ref.ID)
+		}
+		return reportLabelEdit([]labelEditOutcome{{issueID: ref.ID, labels: labels, changed: []bool{rows[0].Change == operation}}}, operation, jsonOutput)
+	case desiredComment:
+		var resource bdpResource
+		if err := json.Unmarshal(valueJSON, &resource); err != nil {
+			return HandleErrorRespectJSON("invalid comment result: %v", err)
+		}
+		comment := commentOf(resource)
+		if !resource.isType("stdlib/comment") || comment.ID == "" || comment.IssueID != ref.ID || comment.Author != caller || comment.Text != body || comment.CreatedAt.IsZero() {
+			return HandleErrorRespectJSON("incomplete or mismatched comment for %s", ref.ID)
+		}
+		return printCatalogComment(ref.ID, comment)
 	case desiredComments:
 		return printAsdesiredComments(ref.ID, valueJSON, localTime)
+	case desiredForget:
+		var deletion struct {
+			DryRun   bool
+			Cascaded []wire.Ref
+		}
+		if json.Unmarshal(valueJSON, &deletion) != nil || deletion.DryRun || len(deletion.Cascaded) != 0 {
+			return HandleErrorRespectJSON("unexpected memory deletion result")
+		}
+		return printForgetResult(ref.ID, "", nil)
 	case desiredRecall:
 		var view struct {
 			Body *string `json:"body"`
@@ -312,12 +427,18 @@ func runAsdesiredRead(ctx context.Context, t httpclient.Target, path string, arg
 	return printState(ref.ID, dimension, value)
 }
 
-func printAsdesiredConfig(key string, raw json.RawMessage) error {
+func printAsdesiredConfig(path, key string, raw json.RawMessage) error {
 	type entry struct{ Key, Value, Source string }
 	if key != "" {
 		var row entry
 		if json.Unmarshal(raw, &row) != nil || row.Key != key || row.Source == "client" {
 			return HandleErrorRespectJSON("invalid workspace setting for %s", key)
+		}
+		if path == desiredConfigSet {
+			if row.Value == "" {
+				return HandleErrorRespectJSON("missing stored value for %s", key)
+			}
+			return printConfigSet(row.Key, row.Value)
 		}
 		return printConfigSetting(row.Key, row.Value)
 	}

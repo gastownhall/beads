@@ -24,6 +24,7 @@ go_library(
         "//internal/debug",
         "//internal/gitenv",
         "//internal/remedy",
+        "//internal/storage/kvkeys",
         "@com_github_spf13_viper//:viper",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({

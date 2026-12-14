@@ -89,7 +89,7 @@ Examples:
 			if showSections || len(args) != 0 {
 				return HandleErrorRespectJSON("stdlib/types does not support --sections or positional arguments")
 			}
-			return runAsdesiredRead(rootCtx, t, desiredTypes, nil, false)
+			return runAsdesired(rootCtx, t, desiredTypes, nil, false)
 		}
 		if showSections {
 			return printSections(jsonOutput)

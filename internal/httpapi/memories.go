@@ -346,15 +346,44 @@ func (s *Server) failMemoryErr(w http.ResponseWriter, r *http.Request, err error
 	s.failErr(w, r, err)
 }
 
+func (c *bdpPkgCall) memoryKey() (bdpRef, error) {
+	var key bdpRef
+	if err := c.decode("key", &key); err != nil {
+		return bdpRef{}, err
+	}
+	if !key.local(c.base) || strings.TrimSpace(key.ID) == "" || key.Rev != "" {
+		return bdpRef{}, bdpInvalid("key", "supply a local memory id without a revision")
+	}
+	return key, nil
+}
+
+// The role reports whether the transaction removed a row. There are no
+// structural dependents on this plane, and no tombstone revision to publish.
+func (s *Server) bdpForget(r *http.Request, c *bdpPkgCall) (any, error) {
+	key, err := c.memoryKey()
+	if err != nil {
+		return nil, err
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.Forget(r.Context(), memoryops.ForgetRequest{Key: key.ID})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Found {
+		return nil, bdpFail("resource-not-found", "memory not found")
+	}
+	return map[string]any{"cascaded": []bdpRepID{}, "dryRun": false}, nil
+}
+
 // bdpRecall maps the Memory's local id to its key verbatim. A stored empty
 // string is a successful MemoryView, distinct from an absent row.
 func (s *Server) bdpRecall(r *http.Request, c *bdpPkgCall) (any, error) {
-	var key bdpRef
-	if err := c.decode("key", &key); err != nil {
+	key, err := c.memoryKey()
+	if err != nil {
 		return nil, err
-	}
-	if !key.local(c.base) || strings.TrimSpace(key.ID) == "" || key.Rev != "" {
-		return nil, bdpInvalid("key", "supply a local memory id without a revision")
 	}
 	memories, err := s.memories(r)
 	if err != nil {

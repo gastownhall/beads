@@ -286,6 +286,86 @@ func TestBDPAsdesiredPing(t *testing.T) {
 	}
 }
 
+func TestBDPAsdesiredLabelEdit(t *testing.T) {
+	for _, tc := range []struct {
+		verb, change string
+		changed      bool
+	}{
+		{"add", "added", true}, {"remove", "removed", true}, {"add", "unchanged", false}, {"remove", "unchanged", false},
+	} {
+		t.Run(tc.verb+"/"+tc.change, func(t *testing.T) {
+			lc := &roleLifecycle{updateResult: issueops.UpdateResult{Issue: &issueops.Issue{ID: "bd-a"}, Changed: tc.changed}}
+			ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Lifecycle: lc}))
+			status, body := ts.bdpPkgCall(t, "stdlib/label/"+tc.verb, "refs", `[{"id":"bd-a"}]`, "labels", `["blue"]`)
+			values := bdpSuccessValue(t, status, body).([]any)
+			reqs := lc.updateRequests()
+			if len(reqs) != 1 || reqs[0].IssueID != "bd-a" || reqs[0].Actor != bdpDefaultActor || len(values) != 1 {
+				t.Fatalf("requests %v, values %v", reqs, values)
+			}
+			patch := reqs[0].Patch.Labels
+			add, remove := patch.Add, patch.Remove
+			if tc.verb == "remove" {
+				add, remove = remove, add
+			}
+			row := values[0].(map[string]any)
+			if len(add) != 1 || add[0] != "blue" || len(remove) != 0 || row["change"] != tc.change || row["label"] != "blue" || row["target"].(map[string]any)["id"] != "bd-a" {
+				t.Fatalf("patch %v, result %v", patch, row)
+			}
+		})
+	}
+}
+
+func TestBDPAsdesiredWriteRefusals(t *testing.T) {
+	lc, comments := &roleLifecycle{}, &roleCommenter{}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Lifecycle: lc, Commenter: comments}))
+	for _, tc := range []struct{ refs, labels string }{
+		{`[{"id":"bd-a"},{"id":"bd-b"}]`, `["blue"]`},
+		{`[{"id":"bd-a","rev":"old"}]`, `["blue"]`},
+		{`[{"id":"bd-a"}]`, `["blue","green"]`},
+		{`[{"id":"bd-a"}]`, `["provides:service"]`},
+		{`[{"id":"bd-a"}]`, `[""]`},
+	} {
+		_, body := ts.bdpPkgCall(t, "stdlib/label/add", "refs", tc.refs, "labels", tc.labels)
+		code := bdpFaultProblem(t, body)["code"]
+		if code != "capability-not-supported" && code != "invalid-parameter" {
+			t.Errorf("unexpected refusal %v", body)
+		}
+	}
+	_, body := ts.bdpPkgCall(t, "stdlib/comment", "target", `{"id":"bd-a"}`, "body", `"hello"`)
+	if bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+		t.Errorf("accepted unsigned comment: %v", body)
+	}
+	if len(lc.updateRequests()) != 0 || len(comments.commentRequests()) != 0 {
+		t.Fatal("refused operation reached storage")
+	}
+}
+
+func TestBDPAsdesiredConfigSet(t *testing.T) {
+	settings := &roleSettings{stored: "stored"}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth, Settings: settings}))
+	for _, key := range []string{"", "beads.role", "kv.private", "kv.memory.example", "issue_prefix", "issue-prefix", "no-db", "versioned-history.enabled", "storage-class.test", "github.token", "custom.secret", "mail.delegate", "git.author", "dolt.debug"} {
+		_, body := ts.bdpPkgCall(t, "ops/config/set", "key", fmt.Sprintf("%q", key), "value", `"x"`)
+		if bdpFaultProblem(t, body)["code"] != "capability-not-supported" {
+			t.Errorf("accepted %q: %v", key, body)
+		}
+	}
+	for _, args := range [][]string{{"value", `""`}, {"value", `"x"`, "forceGitTracked", "true"}} {
+		_, body := ts.bdpPkgCall(t, "ops/config/set", append([]string{"key", `"custom.a"`}, args...)...)
+		if bdpFaultProblem(t, body)["code"] != "capability-not-supported" {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	if n := len(settings.setRequests()); n != 0 {
+		t.Fatalf("%d writes for unsupported settings", n)
+	}
+	status, body := ts.bdpPkgCall(t, "ops/config/set", "key", `"custom.a"`, "value", `"requested"`)
+	v := bdpSuccessValue(t, status, body).(map[string]any)
+	reqs := settings.setRequests()
+	if len(reqs) != 1 || reqs[0].Key != "custom.a" || reqs[0].Value != "requested" || v["key"] != "custom.a" || v["value"] != "stored" {
+		t.Fatalf("writes %v, result %v", reqs, v)
+	}
+}
+
 func TestBDPAsdesiredConfigDisclosure(t *testing.T) {
 	settings := &roleSettings{value: "do-not-disclose", settings: map[string]string{"issue_prefix": "bd", "github.token": "do-not-disclose"}}
 	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBoth, Settings: settings}))

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
@@ -1036,6 +1037,21 @@ func init() {
 // RunE — with a second, separately-maintained implementation on the other side
 // of it — is now a fork inside resolveLabelTarget and inside the accessor, and
 // both arms end at the same role.
+func runAsdesiredLabelEdit(ctx context.Context, path string, ids, labels []string) (bool, error) {
+	t, ok := asdesiredTarget()
+	if !ok {
+		return false, nil
+	}
+	if len(ids) != 1 || len(labels) != 1 {
+		return true, HandleErrorRespectJSON("supply one issue and one label")
+	}
+	ref, err := wire.ParseRef(ids[0])
+	if err != nil {
+		return true, HandleErrorRespectJSON("%v", err)
+	}
+	return true, runAsdesired(ctx, t, path, []wire.CallArgument{arg("refs", []wire.Ref{ref}), arg("labels", labels)}, false)
+}
+
 func runLabelAdd(ctx context.Context, args []string) error {
 	issueIDs, labels := parseLabelArgs(args)
 	if len(labels) == 0 {
@@ -1062,6 +1078,9 @@ func runLabelAdd(ctx context.Context, args []string) error {
 	warnLabelsContainingWhitespace(labels)
 	// On a native BDP service the edit is one request
 	// (bdp_generic_cmds.go).
+	if handled, err := runAsdesiredLabelEdit(ctx, desiredLabelAdd, issueIDs, labels); handled {
+		return err
+	}
 	if handled, err := bdpLabelEdit(ctx, "label add", issueIDs, labels, labelOperationAdded); handled {
 		return err
 	}
@@ -1079,6 +1098,9 @@ func runLabelRemove(ctx context.Context, args []string) error {
 	}
 	// On a native BDP service the edit is one request
 	// (bdp_generic_cmds.go).
+	if handled, err := runAsdesiredLabelEdit(ctx, desiredLabelRemove, issueIDs, labels); handled {
+		return err
+	}
 	if handled, err := bdpLabelEdit(ctx, "label remove", issueIDs, labels, labelOperationRemoved); handled {
 		return err
 	}

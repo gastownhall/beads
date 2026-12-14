@@ -135,9 +135,18 @@ func (s *Server) bdpNonIssueWrite(w http.ResponseWriter, r *http.Request, primit
 // an actor on every one. A write that attests no principal is recorded as
 // bdpDefaultActor, where bd v0 refused it for want of `actor`.
 func bdpActor(r *http.Request) (string, error) {
+	return bdpActorOr(r, bdpDefaultActor)
+}
+
+// A signed comment requires a real principal even if other writes accept
+// the default actor. An empty fallback refuses missing attribution.
+func bdpActorOr(r *http.Request, fallback string) (string, error) {
 	raw := strings.TrimSpace(r.Header.Get("BDP-Provenance"))
 	if raw == "" {
-		return bdpDefaultActor, nil
+		if fallback == "" {
+			return "", bdpFail("invalid-parameter", "BDP-Provenance requires a principal")
+		}
+		return fallback, nil
 	}
 	var prov struct {
 		Principals []struct {
@@ -159,7 +168,10 @@ func bdpActor(r *http.Request) (string, error) {
 		}
 	}
 	if len(prov.Principals) == 0 {
-		return bdpDefaultActor, nil
+		if fallback == "" {
+			return "", bdpFail("invalid-parameter", "BDP-Provenance requires a principal")
+		}
+		return fallback, nil
 	}
 	name := prov.Principals[0].DisplayName
 	if strings.TrimSpace(name) == "" {

@@ -719,6 +719,9 @@ Examples:
 
 		// On a native BDP service the command is one request
 		// (bdp_generic_cmds.go).
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredMemory(rootCtx, t, desiredForget, args[0])
+		}
 		if handled, err := bdpForget(rootCtx, args[0]); handled {
 			return err
 		}
@@ -773,7 +776,7 @@ Examples:
 		// On a native BDP service the command is one request
 		// (bdp_generic_cmds.go).
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredRecall(rootCtx, t, args[0])
+			return runAsdesiredMemory(rootCtx, t, desiredRecall, args[0])
 		}
 		if handled, err := bdpRecall(rootCtx, args[0]); handled {
 			return err

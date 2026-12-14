@@ -50,7 +50,7 @@ Examples:
 				return HandleErrorRespectJSON("experimental count supports only --include-ephemeral")
 			}
 			include, _ := cmd.Flags().GetBool("include-ephemeral")
-			return runAsdesiredRead(rootCtx, t, desiredCount, asdesiredCountArgs(include), false)
+			return runAsdesired(rootCtx, t, desiredCount, asdesiredCountArgs(include), false)
 		}
 		if handled, err := bdpCount(rootCtx, cmd); handled {
 			return err

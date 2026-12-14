@@ -29,6 +29,28 @@ func TestNormalizeCallOp(t *testing.T) {
 	}
 }
 
+func TestBDPGenericCallProvenance(t *testing.T) {
+	headers := make(chan string, 2)
+	c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Get("BDP-Provenance")
+		_, _ = io.WriteString(w, `{"outcome":{"kind":"success","value":{}}}`)
+	})
+	ctx := context.Background()
+	const op = "/sys/packages/stdlib/comment"
+	if _, err := c.CallAs(ctx, op, nil, `a"b`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(ctx, op, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-headers; got != `{"principals":[{"id":"a\"b"}]}` {
+		t.Errorf("provenance: %s", got)
+	}
+	if got := <-headers; got != "" {
+		t.Errorf("leaked provenance: %s", got)
+	}
+}
+
 func TestBDPGenericCall(t *testing.T) {
 	cases := []struct {
 		name        string

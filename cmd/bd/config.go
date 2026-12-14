@@ -210,6 +210,13 @@ var configSetCmd = &cobra.Command{
 			}
 		}
 
+		if t, ok := asdesiredTarget(); ok {
+			if forceGitTracked {
+				return HandleErrorRespectJSON("experimental config set does not support --force-git-tracked")
+			}
+			return runAsdesired(rootCtx, t, desiredConfigSet, []wire.CallArgument{arg("key", key), arg("value", value)}, false)
+		}
+
 		if config.IsYamlOnlyKey(key) {
 			var setErr error
 			location := "config.yaml"
@@ -298,19 +305,23 @@ var configSetCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
-		if jsonOutput {
-			if err := outputJSON(map[string]string{
-				"key":   result.Key,
-				"value": result.Value,
-			}); err != nil {
-				return err
-			}
-		} else {
-			fmt.Printf("Set %s = %s\n", result.Key, result.Value)
-		}
-		printConfigSideEffects(checkConfigSetSideEffects(result.Key, result.Value))
-		return nil
+		return printConfigSet(result.Key, result.Value)
 	},
+}
+
+func printConfigSet(key, value string) error {
+	if jsonOutput {
+		if err := outputJSON(map[string]string{
+			"key":   key,
+			"value": value,
+		}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Set %s = %s\n", key, value)
+	}
+	printConfigSideEffects(checkConfigSetSideEffects(key, value))
+	return nil
 }
 
 // openWorkspaceConfig hands back the workspace-settings role for whichever
@@ -577,7 +588,7 @@ var configGetCmd = &cobra.Command{
 		key := args[0]
 
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredRead(rootCtx, t, desiredConfigGet, []wire.CallArgument{arg("key", key)}, false)
+			return runAsdesired(rootCtx, t, desiredConfigGet, []wire.CallArgument{arg("key", key)}, false)
 		}
 
 		if key == "backup.enabled" {
@@ -739,7 +750,7 @@ var configListCmd = &cobra.Command{
 		}()
 
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredRead(rootCtx, t, desiredConfigList, nil, false)
+			return runAsdesired(rootCtx, t, desiredConfigList, nil, false)
 		}
 		settings, err := openWorkspaceConfig("config list requires direct database access")
 		if err != nil {

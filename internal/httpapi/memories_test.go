@@ -777,6 +777,33 @@ func TestListMemoriesAcceptsSearchAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestBDPForget(t *testing.T) {
+	for _, found := range []bool{true, false} {
+		role := &roleMemories{forgotten: memoryops.ForgetResult{Key: "key@current", Value: "withheld", Found: found}}
+		ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Memories: role}))
+		for _, key := range []string{`{"id":" "}`, `{"id":"abc","scope":"https://example.org"}`, `{"id":"abc","rev":"v1"}`} {
+			status, body := ts.bdpPkgCall(t, "memory/forget", "key", key)
+			if status != http.StatusBadRequest || bdpFaultProblem(t, body)["code"] != "invalid-parameter" {
+				t.Fatalf("invalid key %s: %v", key, body)
+			}
+		}
+		status, body := ts.bdpPkgCall(t, "memory/forget", "key", `{"id":"key@current"}`)
+		if calls := role.forgetRequests(); len(calls) != 1 || calls[0].Key != "key@current" || len(role.recallRequests()) != 0 {
+			t.Fatalf("unexpected memory calls: %v", calls)
+		}
+		if !found {
+			if status != http.StatusNotFound || bdpFaultProblem(t, body)["code"] != "resource-not-found" {
+				t.Fatalf("missing: %v", body)
+			}
+			continue
+		}
+		result := bdpSuccessValue(t, status, body).(map[string]any)
+		if len(result) != 2 || result["dryRun"] != false || len(result["cascaded"].([]any)) != 0 {
+			t.Fatalf("invalid deletion: %v", result)
+		}
+	}
+}
+
 func TestBDPRecall(t *testing.T) {
 	const key = " with / and @current "
 	for _, value := range []string{"", "  first\nsecond  "} {
