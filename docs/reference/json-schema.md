@@ -338,19 +338,40 @@ the flag has nothing to report, the plain array is returned.
 
 Returns a summary object when `--json` is active. `source`, `created` and
 `skipped` are always present; every other member is omitted when it is zero,
-empty or false:
+empty or false.
+
+`created`, `updated` and `unchanged` say how rows compare with local state, not
+which rows were written. The "compared fields" below are the issue's own content
+fields (status, priority, title, description and so on), not its labels,
+comments or dependencies.
+
 - `source` (string): File path or "stdin"
-- `created` (number): Issues created
-- `updated` (number, optional): Existing issues updated
-- `unchanged` (number, optional): Rows identical to local state, untouched
-- `skipped` (number): Issues skipped (stale rows + dedup)
+- `created` (number): Rows that create an issue
+- `updated` (number, optional): Rows for an existing issue that have a strictly
+  newer `updated_at` and differ in a compared field, or have no `updated_at`.
+  With `--allow-stale`, every row for an existing issue
+- `unchanged` (number, optional): Rows for an existing issue that are not counted
+  in `updated` or skipped. A real import still writes some of them, such as a
+  newer row with no differing compared field; same-timestamp rows it proves a
+  write would not change are left out
+- `skipped` (number): Stale rows skipped. With `--dry-run` it also includes
+  `--dedup` matches
 - `dedup_skipped` (number, optional): Issues skipped by `--dedup` title match
 - `memories` (number, optional): Memory records imported
-- `ids` (string[], optional): IDs of created issues
+- `ids` (string[], optional): On a real import, the IDs of the rows written,
+  including updated rows and written `unchanged` rows, so it can be longer than
+  `created`. With `--dry-run`, only the IDs that would be created
 - `updated_issues` (object[], optional): Per-issue summary of what an update changed
-- `tie_kept_local_ids` (string[], optional): Equal-`updated_at` rows where local state won
+- `tie_kept_local_ids` (string[], optional): Rows with the same `updated_at` as
+  the local issue and a differing compared field. The local fields are kept,
+  labels, comments and dependencies still merge, and the row counts as
+  `unchanged`. Not reported with `--allow-stale`
 - `stale_skipped_ids` (string[], optional): Rows older than the local issue, skipped
-- `skipped_dependencies` (string[], optional): Dependency edges whose target id was absent
+- `retired_ids` (string[], optional): Rows not written because a retention sweep
+  retired their ID; not counted in `created` or `skipped`
+- `skipped_dependencies` (string[], optional): Dependency edges not written, such
+  as one with a missing target or one that would form a cycle, each as
+  `issue -> target: reason`
 - `dry_run` (boolean, optional): Present (`true`) only when `--dry-run` was active
 
 ### bd export --json
