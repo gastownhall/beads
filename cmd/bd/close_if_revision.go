@@ -52,7 +52,7 @@ func runCloseDirectIfRevision(ctx context.Context, id, reason string, force bool
 	// instead of a policy refusal from a stale read (#7216).
 	if !ifRevisionAlreadyStale(result.Issue, &expectedVersion) {
 		if refusal := closeDirectCheckOne(result.ResolvedID, result.Issue, result.Store, force); refusal != "" {
-			fmt.Fprintln(os.Stderr, refusal)
+			fmt.Fprintln(os.Stderr, remedy.PrintedValue(refusal))
 			return &exitError{Code: 1}
 		}
 	}
@@ -159,7 +159,7 @@ func runCloseProxiedIfRevision(ctx context.Context, id, reason string, force boo
 		return &exitError{Code: 1}
 	}
 	if fenceRefusal != "" {
-		fmt.Fprintln(os.Stderr, fenceRefusal)
+		fmt.Fprintln(os.Stderr, remedy.PrintedValue(fenceRefusal))
 		return &exitError{Code: 1}
 	}
 
