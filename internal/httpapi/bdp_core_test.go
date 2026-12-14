@@ -926,6 +926,90 @@ func TestBDPComments(t *testing.T) {
 	}
 }
 
+func TestBDPStatus(t *testing.T) {
+	ready, blocked := 2, 1
+	reporter := &roleStats{summary: types.Statistics{
+		TotalIssues: 6, OpenIssues: 3, ClosedIssues: 1, DeferredIssues: 1, InProgressIssues: 1,
+		ReadyIssues: &ready, BlockedIssues: &blocked, PinnedIssues: 2, GateIssues: 1, TemplateIssues: 1, EpicsEligibleForClosure: 2, AverageLeadTime: 3.5,
+	}}
+	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, Stats: reporter}))
+	send := func(body string) (int, []byte) {
+		status, _, raw := ts.bdpSend(t, http.MethodPost, "/"+bdpPackagePrefix+"issue/status/-/call", body, nil)
+		return status, raw
+	}
+	if status, _ := send(`{"arguments":[{"name":"assigned","value":true}]}`); status < 400 || len(reporter.statsRequests()) != 0 {
+		t.Fatalf("assigned filter ignored: %d", status)
+	}
+	const body = `{"arguments":[]}`
+	status, raw := send(body)
+	var reply map[string]any
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	got := bdpSuccessValue(t, status, reply)
+	var want map[string]any
+	if err := json.Unmarshal([]byte(`{"total":6,"byStatus":{"open":3,"in_progress":1,"deferred":1,"closed":1},"ready":2,"blocked":1,"pinned":2,"gates":1,"templates":1,"epicsCloseable":2,"averageLeadTimeHours":3.5}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("status: %s", raw)
+	}
+	reporter.summary.TotalIssues++
+	if status, raw := send(body); status < 400 || !strings.Contains(string(raw), "capability-not-supported") {
+		t.Fatalf("unaccounted status: %d %s", status, raw)
+	}
+}
+
+func TestBDPDepAdd(t *testing.T) {
+	for _, path := range []string{"issue/dep/add", "stdlib/link"} {
+		t.Run(path, func(t *testing.T) {
+			editor := &roleDependencyEditor{}
+			ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, DependencyEditor: editor}))
+			const body = `{"arguments":[{"name":"source","value":{"id":"bd-1"}},{"name":"target","value":{"id":"bd-2"}}]}`
+			prov := map[string]string{"BDP-Provenance": `{"principals":[{"id":"ann"}]}`}
+			send := func(request string, headers map[string]string) (int, []byte) {
+				status, _, raw := ts.bdpSend(t, http.MethodPost, "/"+bdpPackagePrefix+path+"/-/call", request, headers)
+				return status, raw
+			}
+			if status, _ := send(body, nil); status != http.StatusBadRequest {
+				t.Fatalf("missing principal: %d", status)
+			}
+			for _, bad := range []string{
+				strings.Replace(body, "bd-2", "external:a:b", 1),
+				strings.Replace(body, `"id":"bd-1"`, `"id":"bd-1","rev":"old"`, 1),
+				strings.Replace(body, `]}`, `,{"name":"type","value":"related"}]}`, 1),
+				strings.Replace(body, `]}`, `,{"name":"noCycleCheck","value":true}]}`, 1),
+				strings.Replace(body, `]}`, `,{"name":"file","value":"-"}]}`, 1),
+			} {
+				if status, raw := send(bad, prov); status < 400 || status >= 500 {
+					t.Fatalf("invalid request %s: %d %s", bad, status, raw)
+				}
+			}
+			if got := editor.addRequests(); len(got) != 0 {
+				t.Fatalf("invalid request reached editor: %+v", got)
+			}
+			status, raw := send(body, prov)
+			var reply map[string]any
+			if err := json.Unmarshal(raw, &reply); err != nil {
+				t.Fatal(err)
+			}
+			result := bdpSuccessValue(t, status, reply).(map[string]any)
+			reqs := editor.addRequests()
+			want := []issueops.DependencyEdge{{IssueID: "bd-1", DependsOnID: "bd-2", Type: issueops.DepBlocks}}
+			if len(reqs) != 1 || reqs[0].Actor != "ann" || reqs[0].SkipPerEdgeCycleCheck || !reflect.DeepEqual(reqs[0].Edges, want) || result["type"] != "issue/Blocks" {
+				t.Fatalf("add: %+v %s", reqs, raw)
+			}
+			id, ends := result["edge"], result
+			if path == "issue/dep/add" {
+				id, ends = result["id"], result["body"].(map[string]any)
+			}
+			if id.(map[string]any)["id"] == "" || ends["source"].(map[string]any)["id"] != "bd-1" || ends["target"].(map[string]any)["id"] != "bd-2" {
+				t.Fatalf("wrong edge: %s", raw)
+			}
+		})
+	}
+}
+
 func TestBDPDepRemove(t *testing.T) {
 	editor := &roleDependencyEditor{removed: true}
 	ts := newTestServer(t, rolesConfig(Config{Protocol: ServeProtocolBDP, DependencyEditor: editor}))

@@ -68,6 +68,7 @@ go_library(
         "//internal/httpapi/bdpcatalog",
         "//internal/httpapi/spec",
         "//internal/storage",
+        "//internal/storage/depid",
         "//internal/storage/domain",
         "//internal/storage/uow",
         "//internal/types",

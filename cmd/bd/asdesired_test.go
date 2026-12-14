@@ -1,11 +1,52 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/storage/depid"
 )
+
+func TestAsdesiredEdge(t *testing.T) {
+	source, target := wire.Ref{ID: "bd-a"}, wire.Ref{ID: "bd-b"}
+	id := depid.New(source.ID, target.ID)
+	for path, format := range map[string]string{
+		desiredDepAdd: `{"id":{"id":"%s"},"type":"issue/Blocks","body":{"source":{"id":"bd-a"},"target":{"id":"bd-b"}}}`,
+		desiredLink:   `{"edge":{"id":"%s"},"type":"issue/Blocks","source":{"id":"bd-a"},"target":{"id":"bd-b"}}`,
+	} {
+		raw := fmt.Sprintf(format, id)
+		if err := validateAsdesiredEdge(path, []byte(raw), source, target); err != nil {
+			t.Fatal(err)
+		}
+		for from, to := range map[string]string{id: "another", "bd-b": "bd-c", "issue/Blocks": "issue/Related", `"bd-a"`: `"bd-a","scope":{"url":"https://elsewhere.invalid"}`} {
+			bad := strings.Replace(raw, from, to, 1)
+			if err := validateAsdesiredEdge(path, []byte(bad), source, target); err == nil {
+				t.Errorf("accepted %s", bad)
+			}
+		}
+	}
+}
+
+func TestAsdesiredStatistics(t *testing.T) {
+	const raw = `{"total":10,"byStatus":{"open":4,"in_progress":3,"deferred":2,"closed":1},"blocked":3,"ready":1,"pinned":2,"templates":1,"gates":3,"epicsCloseable":4,"averageLeadTimeHours":1.5}`
+	stats, err := asdesiredStatistics([]byte(raw))
+	if err != nil || stats.TotalIssues != 10 || stats.OpenIssues != 4 || stats.InProgressIssues != 3 || stats.DeferredIssues != 2 || stats.ClosedIssues != 1 || *stats.BlockedIssues != 3 || *stats.ReadyIssues != 1 || stats.PinnedIssues != 2 || stats.TemplateIssues != 1 || stats.GateIssues != 3 || stats.EpicsEligibleForClosure != 4 || stats.AverageLeadTime != 1.5 {
+		t.Fatalf("status: %+v, %v", stats, err)
+	}
+	for _, edit := range [][2]string{
+		{`"total":10`, `"total":11`}, {`"total":10`, `"total":9`},
+		{`"ready":1`, `"ready":null`}, {`"blocked":3`, `"blocked":null`},
+		{`"averageLeadTimeHours":1.5`, `"averageLeadTimeHours":null`},
+	} {
+		bad := strings.Replace(raw, edit[0], edit[1], 1)
+		if _, err := asdesiredStatistics([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
 
 func TestAsdesiredProjection(t *testing.T) {
 	oldJSON, oldReadonly := jsonOutput, readonlyMode
@@ -16,6 +57,9 @@ func TestAsdesiredProjection(t *testing.T) {
 		path string
 		args []wire.CallArgument
 	}{
+		{[]string{"stats", "--json"}, desiredStatus, nil},
+		{[]string{"status", "--json"}, desiredStatus, nil},
+		{[]string{"status", "--assigned"}, "", nil},
 		{[]string{"count", "--json"}, "stdlib/count", asdesiredCountArgs(false)},
 		{[]string{"count", "--include-ephemeral", "--json"}, "stdlib/count", nil},
 		{[]string{"count", "--by-type"}, "", nil},
@@ -37,6 +81,10 @@ func TestAsdesiredProjection(t *testing.T) {
 		{[]string{"recall", "key@current", "--json"}, "memory/recall", []wire.CallArgument{{Name: "key", Value: wire.Ref{ID: "key@current"}}}},
 		{[]string{"recall"}, "", nil},
 		{[]string{"forget", "key@current", "--json"}, desiredForget, []wire.CallArgument{arg("key", wire.Ref{ID: "key@current"})}},
+		{[]string{"dep", "add", "bd-a1", "bd-b2", "--json"}, desiredDepAdd, []wire.CallArgument{arg("source", wire.Ref{ID: "bd-a1"}), arg("target", wire.Ref{ID: "bd-b2"})}},
+		{[]string{"link", "bd-a1", "bd-b2", "--json"}, desiredLink, []wire.CallArgument{arg("source", wire.Ref{ID: "bd-a1"}), arg("target", wire.Ref{ID: "bd-b2"})}},
+		{[]string{"dep", "add", "bd-a1", "bd-b2", "--no-cycle-check"}, "", nil},
+		{[]string{"link", "bd-a1", "bd-b2", "--type", "related"}, "", nil},
 		{[]string{"dep", "remove", "bd-a1", "bd-b2", "--json"}, desiredDepRemove, []wire.CallArgument{arg("source", wire.Ref{ID: "bd-a1"}), arg("target", wire.Ref{ID: "bd-b2"})}},
 		{[]string{"heartbeat", "bd-a1", "--json"}, desiredHeartbeat, []wire.CallArgument{ref}},
 		{[]string{"heartbeat", "bd-a1", "--ttl", "2h"}, "", nil},

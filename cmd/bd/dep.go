@@ -439,6 +439,9 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredDependency(rootCtx, t, desiredDepAdd, cmd, args)
+		}
 		if usesProxiedServer() {
 			return runDepAddProxiedServer(cmd, rootCtx, args)
 		}
@@ -1382,7 +1385,7 @@ var depRemoveCmd = &cobra.Command{
 		}()
 
 		if t, ok := asdesiredTarget(); ok {
-			return runAsdesiredDepRemove(rootCtx, t, args[0], args[1])
+			return runAsdesiredDependency(rootCtx, t, desiredDepRemove, cmd, args)
 		}
 		if usesProxiedServer() {
 			return runDepRemoveProxiedServer(cmd, rootCtx, args)

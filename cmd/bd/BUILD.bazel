@@ -490,6 +490,7 @@ go_library(
         "//internal/storage/dbproxy/proxy",
         "//internal/storage/dbproxy/server",
         "//internal/storage/dbproxy/util",
+        "//internal/storage/depid",
         "//internal/storage/dolt",
         "//internal/storage/doltutil",
         "//internal/storage/domain",

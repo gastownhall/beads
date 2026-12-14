@@ -236,6 +236,8 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 | `bd comment ID TEXT --json` | `bd asdesired comment ID TEXT --json` |
 | `bd comments add ID TEXT --json` | `bd asdesired comments add ID TEXT --json` |
 | `bd label list ID --json` | `bd asdesired label list ID --json` |
+| `bd dep add SOURCE TARGET --json` | `bd asdesired dep add SOURCE TARGET --json` |
+| `bd link SOURCE TARGET --json` | `bd asdesired link SOURCE TARGET --json` |
 | `bd dep remove SOURCE TARGET --json` | `bd asdesired dep remove SOURCE TARGET --json` |
 | `bd heartbeat ID --json` | `bd asdesired heartbeat ID --json` |
 | `bd set-state ID DIMENSION=VALUE [--reason TEXT] --json` | `bd asdesired set-state ID DIMENSION=VALUE [--reason TEXT] --json` |
@@ -249,6 +251,7 @@ generated from the pinned catalog. Both forms use the same BDP operations.
 | `bd config set KEY VALUE --json` | `bd asdesired config set KEY VALUE --json` |
 | `bd config list --json` | `bd asdesired config list --json` |
 | `bd mol progress ID --json` | `bd asdesired mol progress ID --json` |
+| `bd status --json` | `bd asdesired status --json` |
 | `bd count [--include-ephemeral] --json` | `bd asdesired count [--include-ephemeral] --json` |
 
 Use full, unversioned issue IDs and literal memory keys. Label edits accept
@@ -256,7 +259,13 @@ one issue and one label at a time. Quote multiword comment text as a single
 argument. Both parsers write to the connected project. `forget` and `dep remove`
 require `--json` because the deletion result omits the previous memory text and
 issue titles. Use exact local issue IDs for both ends of a dependency.
+For `dep add` and `link` use two positional IDs, the default `blocks` type
+and `--json`. The second issue blocks the first.
 `heartbeat` uses the server's default lease length and refuses `--ttl`.
+
+The default `status` summary requires every issue to be open, in progress,
+closed or deferred. Other statuses make the breakdown incomplete, so the
+server refuses that request.
 
 Configuration commands cover database settings only. For `config set`, use a
 lowercase key without surrounding whitespace and a nonempty value. Protected

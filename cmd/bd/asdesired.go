@@ -13,10 +13,12 @@ import (
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/storage/depid"
 	"github.com/steveyegge/beads/internal/types"
 )
 
 const (
+	desiredStatus      = "issue/status"
 	desiredPing        = "ops/ping"
 	desiredConfigSet   = "ops/config/set"
 	desiredConfigGet   = "ops/config/get"
@@ -31,6 +33,8 @@ const (
 	desiredForget      = "memory/forget"
 	desiredRecall      = "memory/recall"
 	desiredLabels      = "stdlib/label/list"
+	desiredLink        = "stdlib/link"
+	desiredDepAdd      = "issue/dep/add"
 	desiredDepRemove   = "issue/dep/remove"
 	desiredHeartbeat   = "issue/heartbeat"
 	desiredSetState    = "issue/setState"
@@ -67,7 +71,16 @@ func runAsdesiredState(ctx context.Context, t httpclient.Target, id, dimension s
 	return runAsdesired(ctx, t, desiredState, []wire.CallArgument{{Name: "ref", Value: ref}, {Name: "dimension", Value: dimension}}, false)
 }
 
-func runAsdesiredDepRemove(ctx context.Context, t httpclient.Target, from, to string) error {
+func runAsdesiredDependency(ctx context.Context, t httpclient.Target, path string, cmd *cobra.Command, args []string) error {
+	for _, name := range []string{"type", "file", "no-cycle-check", "blocked-by", "depends-on"} {
+		if cmd.Flags().Changed(name) {
+			return HandleErrorRespectJSON("experimental %s requires two positional IDs and the default blocks type", path)
+		}
+	}
+	if len(args) != 2 {
+		return HandleErrorRespectJSON("expected two issue IDs")
+	}
+	from, to := args[0], args[1]
 	source, err := wire.ParseRef(from)
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
@@ -76,7 +89,72 @@ func runAsdesiredDepRemove(ctx context.Context, t httpclient.Target, from, to st
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	return runAsdesired(ctx, t, desiredDepRemove, []wire.CallArgument{arg("source", source), arg("target", target)}, false)
+	return runAsdesired(ctx, t, path, []wire.CallArgument{arg("source", source), arg("target", target)}, false)
+}
+
+// link returns a GraphEdge, dep add a representation of the same edge.
+func validateAsdesiredEdge(path string, raw json.RawMessage, source, target wire.Ref) error {
+	type localRef struct {
+		wire.Ref
+		Scope json.RawMessage
+	}
+	type endpoints struct{ Source, Target localRef }
+	var edge struct {
+		endpoints
+		Edge localRef
+		Type string
+	}
+	if path == desiredDepAdd {
+		var rep struct {
+			ID   localRef
+			Type string
+			Body endpoints
+		}
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			return err
+		}
+		edge.Edge, edge.Type, edge.endpoints = rep.ID, rep.Type, rep.Body
+	} else if err := json.Unmarshal(raw, &edge); err != nil {
+		return err
+	}
+	if edge.Type != "issue/Blocks" || edge.Source.Ref != source || edge.Target.Ref != target ||
+		len(edge.Source.Scope) != 0 || len(edge.Target.Scope) != 0 || len(edge.Edge.Scope) != 0 ||
+		edge.Edge.ID != depid.New(source.ID, target.ID) {
+		return fmt.Errorf("incomplete or mismatched %s edge", path)
+	}
+	return nil
+}
+
+func asdesiredStatistics(raw json.RawMessage) (*types.Statistics, error) {
+	var summary struct {
+		Total, Pinned, EpicsCloseable, Gates, Templates int
+		ByStatus                                        map[string]int
+		Ready, Blocked                                  *int
+		AverageLeadTimeHours                            *float64
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		return nil, err
+	}
+	if summary.Ready == nil || summary.Blocked == nil || summary.AverageLeadTimeHours == nil {
+		return nil, fmt.Errorf("incomplete workspace statistics")
+	}
+	remaining := summary.Total
+	for _, count := range summary.ByStatus {
+		if count < 0 || count > remaining {
+			return nil, fmt.Errorf("invalid status count")
+		}
+		remaining -= count
+	}
+	if remaining != 0 {
+		return nil, fmt.Errorf("incomplete status counts")
+	}
+	return &types.Statistics{
+		TotalIssues: summary.Total, OpenIssues: summary.ByStatus[string(types.StatusOpen)],
+		InProgressIssues: summary.ByStatus[string(types.StatusInProgress)], ClosedIssues: summary.ByStatus[string(types.StatusClosed)],
+		DeferredIssues: summary.ByStatus[string(types.StatusDeferred)], ReadyIssues: summary.Ready, BlockedIssues: summary.Blocked,
+		PinnedIssues: summary.Pinned, EpicsEligibleForClosure: summary.EpicsCloseable, GateIssues: summary.Gates,
+		TemplateIssues: summary.Templates, AverageLeadTime: *summary.AverageLeadTimeHours,
+	}, nil
 }
 
 func printAsdesiredDepRemove(source, target string, removed bool) error {
@@ -154,7 +232,7 @@ func init() {
 
 func asdesiredWrite(path string) bool {
 	switch path {
-	case desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
+	case desiredDepAdd, desiredLink, desiredDepRemove, desiredHeartbeat, desiredSetState, desiredForget,
 		desiredConfigSet, desiredLabelAdd, desiredLabelRemove, desiredComment:
 		return true
 	}
@@ -173,9 +251,9 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 	top.PersistentFlags().BoolVar(&jsonOutput, "json", jsonOutput, "Output in JSON format")
 	top.PersistentFlags().BoolVar(&readonlyMode, "readonly", readonlyMode, "Read-only mode")
 	for _, path := range []string{
-		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState, desiredSetState, desiredHeartbeat, desiredDepRemove,
+		desiredLabelAdd, desiredLabelRemove, desiredLabels, desiredState, desiredSetState, desiredHeartbeat, desiredDepRemove, desiredDepAdd, desiredLink,
 		desiredComment, desiredComments, desiredForget, desiredRecall,
-		desiredCount, desiredMolProgress, desiredTypes, desiredPing,
+		desiredStatus, desiredCount, desiredMolProgress, desiredTypes, desiredPing,
 		desiredConfigGet, desiredConfigList, desiredConfigSet,
 	} {
 		op := c.Op(path)
@@ -255,8 +333,14 @@ func asdesiredTree(run asbuiltRunner) (*cobra.Command, error) {
 			}
 			return run(op.Path, args)
 		}
-		// This alias has the same two positional parameters and no
-		// command-specific flags. Never invent a mount absent from the pin.
+		// Reuse the same parameters and handler only for aliases in the pin.
+		if path == desiredStatus {
+			for _, alias := range op.CLIAliases {
+				if alias == "/stats" {
+					leaf.Aliases = append(leaf.Aliases, "stats")
+				}
+			}
+		}
 		if path == desiredComment {
 			for _, alias := range op.CLIAliases {
 				if alias != "/comments/add" {
@@ -301,13 +385,13 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		}
 	}
 	switch path {
-	case desiredDepRemove:
+	case desiredDepAdd, desiredLink, desiredDepRemove:
 		if !jsonOutput {
-			return HandleErrorRespectJSON("experimental dep remove requires --json")
+			return HandleErrorRespectJSON("experimental %s requires --json", path)
 		}
 		for _, id := range []wire.Ref{source, ref} {
 			if id.ID == "" || id.Pinned() || strings.HasPrefix(id.ID, "external:") {
-				return HandleErrorRespectJSON("dep remove requires local unversioned issue IDs")
+				return HandleErrorRespectJSON("%s requires local unversioned issue IDs", path)
 			}
 		}
 		caller = currentActor()
@@ -336,7 +420,7 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		if key == "" || key == "backup.enabled" || key == "beads.role" || config.IsYamlOnlyKey(key) || config.IsSecretKey(key) {
 			return HandleErrorRespectJSON("experimental config get requires a non-secret database setting")
 		}
-	case desiredCount, desiredTypes, desiredConfigList, desiredPing:
+	case desiredStatus, desiredCount, desiredTypes, desiredConfigList, desiredPing:
 		// No resource reference.
 	case desiredForget, desiredRecall, desiredSetState, desiredHeartbeat, desiredState, desiredLabels, desiredComments, desiredMolProgress:
 		if ref.ID == "" || ref.Pinned() {
@@ -461,6 +545,12 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 			return HandleErrorRespectJSON("missing state event for %s", ref.ID)
 		}
 		return printSetState(ref.ID, dimension, change.Before, newValue, eventID)
+	case desiredStatus:
+		stats, err := asdesiredStatistics(valueJSON)
+		if err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		return renderStatus(stats, getGitActivity(24))
 	case desiredPing:
 		var report struct{ Status string }
 		if json.Unmarshal(valueJSON, &report) != nil || report.Status != "ok" {
@@ -506,6 +596,15 @@ func runAsdesired(ctx context.Context, t httpclient.Target, path string, args []
 		return printCatalogComment(ref.ID, comment)
 	case desiredComments:
 		return printAsdesiredComments(ref.ID, valueJSON, localTime)
+	case desiredDepAdd, desiredLink:
+		if err := validateAsdesiredEdge(path, valueJSON, source, ref); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
+		SetLastTouchedID(source.ID)
+		if path == desiredDepAdd {
+			warnImplicitBlocksDefault(types.DepBlocks, false)
+		}
+		return outputJSON(map[string]any{"status": "added", "issue_id": source.ID, "depends_on_id": ref.ID, "type": string(types.DepBlocks)})
 	case desiredForget, desiredDepRemove:
 		var deletion struct {
 			DryRun   bool

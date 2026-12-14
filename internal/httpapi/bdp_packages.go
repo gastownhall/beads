@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/httpapi/bdpcatalog"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/depid"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -71,6 +72,9 @@ var bdpServedOps = map[string]bdpPackageOp{
 	"stdlib/show":          (*Server).bdpShowMany,
 	"stdlib/label/list":    (*Server).bdpLabelList,
 	"stdlib/label/listAll": (*Server).bdpLabelListAll,
+	"issue/status":         (*Server).bdpStatus,
+	"issue/dep/add":        (*Server).bdpDepAdd,
+	"stdlib/link":          (*Server).bdpDepAdd,
 	"issue/dep/remove":     (*Server).bdpDepRemove,
 	"issue/heartbeat":      (*Server).bdpHeartbeat,
 	"issue/setState":       (*Server).bdpSetState,
@@ -456,15 +460,46 @@ func (s *Server) bdpLabelListAll(r *http.Request, _ *bdpPkgCall) (any, error) {
 	return result, nil
 }
 
-func (s *Server) bdpDepRemove(r *http.Request, c *bdpPkgCall) (any, error) {
-	var req issueops.RemoveDependencyRequest
+func (s *Server) bdpStatus(r *http.Request, c *bdpPkgCall) (any, error) {
+	if len(c.args) != 0 {
+		return nil, bdpFail("capability-not-supported", "only unfiltered workspace statistics are supported")
+	}
+	reporter, err := s.statsReporter(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := reporter.Stats(r.Context(), issueops.StatsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	stats := result.Summary
+	// Stats counts exact status labels on the durable plane. The pinned
+	// flag and the graph's blocked count overlap those labels. Neither
+	// can fill gaps left by custom or other unreported statuses.
+	if stats.OpenIssues+stats.InProgressIssues+stats.ClosedIssues+stats.DeferredIssues != stats.TotalIssues {
+		return nil, bdpFail("capability-not-supported", "status breakdown is incomplete for this workspace")
+	}
+	if stats.ReadyIssues == nil || stats.BlockedIssues == nil {
+		return nil, bdpFail("internal-error", "workspace statistics omitted the blocking counts")
+	}
+	return map[string]any{
+		"total":    stats.TotalIssues,
+		"byStatus": map[string]int{"open": stats.OpenIssues, "in_progress": stats.InProgressIssues, "closed": stats.ClosedIssues, "deferred": stats.DeferredIssues},
+		"ready":    *stats.ReadyIssues, "blocked": *stats.BlockedIssues, "pinned": stats.PinnedIssues,
+		"epicsCloseable": stats.EpicsEligibleForClosure, "gates": stats.GateIssues, "templates": stats.TemplateIssues,
+		"averageLeadTimeHours": stats.AverageLeadTime,
+	}, nil
+}
+
+func bdpDependencyRequest(r *http.Request, c *bdpPkgCall) (issueops.DependencyEdge, string, error) {
+	var req issueops.DependencyEdge
 	for _, name := range []string{"source", "target"} {
 		var ref bdpRef
 		if err := c.decode(name, &ref); err != nil {
-			return nil, err
+			return req, "", err
 		}
 		if !ref.local(c.base) || ref.ID == "" || ref.Rev != "" || strings.HasPrefix(ref.ID, "external:") {
-			return nil, bdpInvalid(name, "supply a local issue id without a revision")
+			return req, "", bdpInvalid(name, "supply a local issue id without a revision")
 		}
 		if name == "source" {
 			req.IssueID = ref.ID
@@ -473,10 +508,55 @@ func (s *Server) bdpDepRemove(r *http.Request, c *bdpPkgCall) (any, error) {
 		}
 	}
 	actor, err := bdpActorOr(r, "")
+	return req, actor, err
+}
+
+func (s *Server) bdpDepAdd(r *http.Request, c *bdpPkgCall) (any, error) {
+	if c.has("file") || c.has("noCycleCheck") {
+		return nil, bdpFail("capability-not-supported", "only single edges with cycle checks are supported")
+	}
+	if c.has("type") {
+		var kind string
+		if err := c.decode("type", &kind); err != nil {
+			return nil, err
+		}
+		if kind != string(issueops.DepBlocks) {
+			return nil, bdpFail("capability-not-supported", "only blocks dependencies are supported")
+		}
+	}
+	edge, actor, err := bdpDependencyRequest(r, c)
 	if err != nil {
 		return nil, err
 	}
-	req.Actor = actor
+	edge.Type = issueops.DepBlocks
+	editor, err := s.dependencyEditor(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := editor.AddDependencies(r.Context(), issueops.AddDependenciesRequest{Actor: actor, Edges: []issueops.DependencyEdge{edge}})
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Added) != 1 || result.Added[0] != edge {
+		return nil, fmt.Errorf("dependency editor returned a mismatched edge")
+	}
+	// Use the same natural key as the dependencies table, including on
+	// idempotent adds. The actor of this call need not be the creator.
+	id := bdpRepID{ID: depid.New(edge.IssueID, edge.DependsOnID)}
+	endpoints := map[string]any{"source": bdpRepID{ID: edge.IssueID}, "target": bdpRepID{ID: edge.DependsOnID}}
+	if c.op.Path == "stdlib/link" {
+		endpoints["edge"], endpoints["type"] = id, "issue/Blocks"
+		return endpoints, nil
+	}
+	return map[string]any{"id": id, "type": "issue/Blocks", "body": endpoints}, nil
+}
+
+func (s *Server) bdpDepRemove(r *http.Request, c *bdpPkgCall) (any, error) {
+	edge, actor, err := bdpDependencyRequest(r, c)
+	if err != nil {
+		return nil, err
+	}
+	req := issueops.RemoveDependencyRequest{Actor: actor, IssueID: edge.IssueID, DependsOnID: edge.DependsOnID}
 	editor, err := s.dependencyEditor(r)
 	if err != nil {
 		return nil, err

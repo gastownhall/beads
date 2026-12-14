@@ -78,6 +78,12 @@ Examples:
 			jsonOutput = true
 		}
 
+		if t, ok := asdesiredTarget(); ok {
+			if showAssigned || noActivity || noBlocked || cmd.Flags().Changed("all") {
+				return HandleErrorRespectJSON("experimental status only supports the default workspace summary")
+			}
+			return runAsdesired(rootCtx, t, desiredStatus, nil, false)
+		}
 		if handled, err := bdpStatus(rootCtx, showAssigned); handled {
 			return err
 		}

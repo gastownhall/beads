@@ -379,6 +379,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		id, op string
 		write  bool
 	}{
+		{"status", "issue/status", false},
 		{"count", "stdlib/count", false},
 		{"ping", "ops/ping", false},
 		{"config-get", "ops/config/get", false},
@@ -397,6 +398,8 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"forget", "memory/forget", true},
 		{"set-state", "issue/setState", true},
 		{"heartbeat", "issue/heartbeat", true},
+		{"dep-add", "issue/dep/add", true},
+		{"link", "stdlib/link", true},
 		{"dep-remove", "issue/dep/remove", true},
 	}
 	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
@@ -426,6 +429,8 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				switch tc.id {
 				case "set-state":
 					replay.c.ExpectStdout = `"changed"\s*:\s*false`
+				case "dep-add", "link":
+					replay.c.ExpectStdout = `"status"\s*:\s*"added"`
 				case "dep-remove":
 					replay.c.ExpectStdout = `"removed"\s*:\s*false`
 				default:
@@ -667,9 +672,9 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		measuring = true
 		if m.asdesired != "" && len(c.Verify) > 0 {
 			// A projected write must honor the same local veto before any data call.
-			if m.expectedOp == "memory/forget" || m.expectedOp == "issue/dep/remove" {
-				// The delete result cannot support text rendering. Refuse before
-				// sending a write, then prove the memory is still deletable below.
+			switch m.expectedOp {
+			case "memory/forget", "issue/dep/remove", "issue/dep/add", "stdlib/link":
+				// These results lack fields the text renderers require.
 				textArgs := make([]string, 0, len(args))
 				for _, word := range args {
 					if word != "--json" {
@@ -678,7 +683,7 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 				}
 				rejected := run(served, textArgs)
 				if rejected.code != 1 || !strings.Contains(rejected.stderr, "requires --json") {
-					return []string{fmt.Sprintf("unsafe text deletion: %s", rejected)}
+					return []string{fmt.Sprintf("unsafe text write: %s", rejected)}
 				}
 			}
 			readonlyArgs := append(append([]string(nil), args...), "--readonly")

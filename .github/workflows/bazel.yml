@@ -980,6 +980,41 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Fork dispatches do not get main's repository cache. Keep only the
+      # two small Linux hook fixtures across runs on the same branch. Bazel
+      # rechecks MODULE.bazel's hashes before using anything in --distdir.
+      - name: Cache pinned hook timeout fixtures on fork dispatches
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.fork }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hook-dist
+          key: hook-dist-v1-${{ hashFiles('MODULE.bazel') }}
+
+      - name: Prefetch hook timeout fixtures from their pinned URLs
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.fork }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/hook-dist"
+          mkdir -p "$dist"
+          for name in busybox_static toybox_static; do
+            rule=$(sed -n "/name = \"$name\",/,/^)/p" MODULE.bazel)
+            url=$(awk -F'"' '/^    urls = / {print $2}' <<< "$rule")
+            sha=$(awk -F'"' '/^    sha256 = / {print $2}' <<< "$rule")
+            [[ "$sha" =~ ^[a-f0-9]{64}$ && "$url" == https://*/* ]] || exit 1
+            file="$dist/${url##*/}"
+            if [[ -f "$file" ]] && echo "$sha  $file" | sha256sum -c; then
+              continue
+            fi
+            tmp=$(mktemp)
+            if curl -fsSL --proto '=https' --connect-timeout 5 --max-time 15 --retry 2 --retry-max-time 30 "$url" -o "$tmp"; then
+              echo "$sha  $tmp" | sha256sum -c
+              mv "$tmp" "$file"
+            else
+              echo "::warning::Could not prefetch $name. Bazel will fetch it during analysis."
+            fi
+          done
+          echo "common --distdir=$dist" >> .bazelrc.local
+
       # --profile and --build_event_json_file are command options, so they go
       # after `test` (a startup position fails).
       - name: bazel test //... --config=ci

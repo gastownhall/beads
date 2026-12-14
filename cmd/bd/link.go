@@ -36,6 +36,9 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredDependency(rootCtx, t, desiredLink, cmd, args)
+		}
 		if usesProxiedServer() {
 			return runLinkProxiedServer(cmd, rootCtx, args)
 		}
