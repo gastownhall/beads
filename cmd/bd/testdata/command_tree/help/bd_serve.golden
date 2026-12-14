@@ -100,6 +100,7 @@ Flags:
   -h, --help                           help for serve
       --insecure-no-auth               Serve a non-loopback bind with NO authentication. Every peer that can reach the address gets full read and claim access
       --large-apply-ceiling duration   Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md (default 5m0s)
+      --protocol string                Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at /v-bdp (engdocs/design/bdp.md); both serves it beside /v0 (default "v0")
 
 Global Flags:
       --actor string              Actor name for audit trail (default: $BEADS_ACTOR, git user.name, $USER)

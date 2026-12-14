@@ -17,7 +17,7 @@ func connectE2EWorkspace(t *testing.T, actor string) func(args ...string) bdResu
 	addr := startE2EServer(t)
 	workspace := t.TempDir()
 	env := []string{"BEADS_ACTOR=" + actor}
-	if r := runBD(t, bin, workspace, env, "connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json"); r.code != 0 {
+	if r := runBD(t, bin, workspace, env, e2eConnect(addr, "--expect-project-id", e2eProjectID, "--json")...); r.code != 0 {
 		t.Fatalf("bd connect failed (exit %d): stdout=%s stderr=%s", r.code, r.stdout, r.stderr)
 	}
 	return func(args ...string) bdResult {

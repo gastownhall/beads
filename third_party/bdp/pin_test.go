@@ -30,8 +30,8 @@ const hint = "regenerate with scripts/bdp-vendor.sh <bdp checkout> <tag>, or und
 // SPEC_REVISION_RULE there.
 const (
 	pinRepository       = "https://github.com/gastownhall/bdp"
-	pinSpecRevisionRule = "git log -1 --format=%H <commit> -- specs/profiles/core/core.md specs/profiles/write/write.md " +
-		"specs/profiles/types/types.md specs/profiles/events/events.md (bdp scripts/canonical-spec-revision.mjs; not --first-parent)"
+	pinSpecRevisionRule = "git log -1 --format=%H <commit> -- specs/src/core/core.lumen specs/src/bdp.md " +
+		"(bdp scripts/canonical-spec-revision.mjs; not --first-parent)"
 )
 
 // pinKeys are the key/value lines bdp.pin carries, each exactly once and in
@@ -124,8 +124,8 @@ func parsePin(data []byte) (*pin, []error) {
 	if v, ok := p.values["lock"]; ok && !hex64.MatchString(v) {
 		errs = append(errs, fmt.Errorf("bdp.pin: lock %q is not a 64-hex sha256", v))
 	}
-	if v, ok := p.values["tag"]; ok && !strings.HasPrefix(v, "spec/") {
-		errs = append(errs, fmt.Errorf("bdp.pin: tag %q is not a bdp checkpoint tag (spec/*)", v))
+	if v, ok := p.values["tag"]; ok && !strings.HasPrefix(v, "spec/") && !strings.HasPrefix(v, "bdp-core-") {
+		errs = append(errs, fmt.Errorf("bdp.pin: tag %q is not a bdp checkpoint tag (spec/* or bdp-core-*)", v))
 	}
 	if v, ok := p.values["repository"]; ok && v != pinRepository {
 		errs = append(errs, fmt.Errorf("bdp.pin: repository %q, want %q", v, pinRepository))

@@ -645,7 +645,7 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 		return nil, err
 	}
 	if body.ApiVersion != APIVersion {
-		return nil, &APIVersionError{ServerURL: c.base.Redacted(), Got: body.ApiVersion, Want: APIVersion}
+		return nil, c.relabel(&APIVersionError{ServerURL: c.base.Redacted(), Got: body.ApiVersion, Want: APIVersion})
 	}
 	// The Client rule's other half (DESIGN.txt sec 4), run right after the
 	// api_version gate and before the identity gate: a server this client
@@ -667,13 +667,13 @@ func (c *Client) Handshake(ctx context.Context) (*Snapshot, error) {
 		// an absent one is the empty string here, which is exactly what Error()
 		// already reads as "that server disclosed no root" (it omits the whole
 		// parenthetical when Database and RepoRoot are both empty).
-		return nil, &ProjectMismatchError{
+		return nil, c.relabel(&ProjectMismatchError{
 			ServerURL: c.base.Redacted(),
 			Expected:  c.expectID,
 			Got:       stripControlRunes(body.ProjectId),
 			Database:  stripControlRunes(body.Database),
 			RepoRoot:  stripControlRunes(deref(body.RepoRoot)),
-		}
+		})
 	}
 
 	caps := make(map[string]struct{}, len(body.Capabilities))
@@ -798,10 +798,13 @@ type APIVersionError struct {
 	ServerURL string
 	Got       string
 	Want      string
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server string
 }
 
 func (e *APIVersionError) Error() string {
-	return fmt.Sprintf("bd serve at %s serves api_version %q; this client speaks %q", e.ServerURL, e.Got, e.Want)
+	return fmt.Sprintf("%s at %s serves api_version %q; this client speaks %q", serverLabel(e.Server), e.ServerURL, e.Got, e.Want)
 }
 
 func (e *APIVersionError) Unwrap() error { return ErrAPIVersion }
@@ -846,6 +849,9 @@ const ProjectMismatchRecovery = "re-run bd connect against the server that owns 
 // not tell an operator WHICH wrong server answered — and on a shared host that
 // is the whole question.
 type ProjectMismatchError struct {
+	// Server names the kind of server in the error text; "" is bd serve.
+	// A bdp client sets it (relabel), so its errors never say "bd serve".
+	Server    string
 	ServerURL string
 	Expected  string
 	Got       string
@@ -855,7 +861,7 @@ type ProjectMismatchError struct {
 
 func (e *ProjectMismatchError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "bd serve at %s owns project %q, but this workspace expects %q", e.ServerURL, e.Got, e.Expected)
+	fmt.Fprintf(&b, "%s at %s owns project %q, but this workspace expects %q", serverLabel(e.Server), e.ServerURL, e.Got, e.Expected)
 	if e.Database != "" || e.RepoRoot != "" {
 		fmt.Fprintf(&b, " (that server serves database %q from %s)", e.Database, e.RepoRoot)
 	}

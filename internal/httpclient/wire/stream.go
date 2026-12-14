@@ -113,6 +113,14 @@ type EventStream struct {
 	// the caller's own Close, so it matches idledOut rather than trusting a plain
 	// bool the race detector would flag.
 	closed atomic.Bool
+
+	// bdp marks a stream read from a BDP changefeed: each event's data is a
+	// ChangeEvent (or, on `truncated`, a Core Problem) carrying the v0 record
+	// (or problem) in its `v0` member, which Next hands back.
+	bdp bool
+	// raw keeps each event's data as the service sent it (Pull), never
+	// unwrapping a `v0` member.
+	raw bool
 }
 
 // WatchEvents opens the journal stream from since, in ONE connect.
@@ -130,10 +138,24 @@ type EventStream struct {
 // stream opens comes back as the typed error roundTrip would have produced.
 func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, error) {
 	q := url.Values{}
-	// FormatInt, not Itoa: since is an int64 and a resume can sit anywhere in the
-	// range, so a 32-bit conversion would silently wrap a large checkpoint.
-	q.Set("since", strconv.FormatInt(since, 10))
-	u, err := c.resolve(PathEventsWatch, q)
+	path := PathEventsWatch
+	if c.protocol == ProtocolBDP {
+		// Over BDP the journal is the scope's changefeed: `pull` on
+		// {base}/sys/changes/-/pull with the sse transport, resuming after
+		// the cursor, which is the seq in decimal (bdpChangesPullPath in
+		// internal/httpapi).
+		if c.v0NotOffered {
+			return nil, &V0NotOfferedError{Op: OpWatchEvents, ServerURL: c.base.Redacted()}
+		}
+		path = BDPChangesPullPath
+		q.Set("after", strconv.FormatInt(since, 10))
+	} else {
+		// FormatInt, not Itoa: since is an int64 and a resume can sit anywhere
+		// in the range, so a 32-bit conversion would silently wrap a large
+		// checkpoint.
+		q.Set("since", strconv.FormatInt(since, 10))
+	}
+	u, err := c.resolve(path, q)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", OpWatchEvents, err)
 	}
@@ -175,15 +197,28 @@ func (c *Client) streamClient() *http.Client {
 // dialStream performs one connect and returns either a live stream or the typed
 // error the server answered with before the stream opened.
 func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*EventStream, error) {
+	return c.dialStreamAs(ctx, hc, u, OpWatchEvents, false)
+}
+
+// dialStreamAs is dialStream for op. A raw stream hands back each event's
+// data as the service sent it; otherwise a BDP changefeed event is unwrapped
+// to the v0 record it carries.
+func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, op string, raw bool) (*EventStream, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("%s: %w", OpWatchEvents, err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	if err := c.stampRequest(streamCtx, OpWatchEvents, req); err != nil {
+	bdp := c.protocol == ProtocolBDP
+	if bdp {
+		req.Header.Set("format", "sse")
+	}
+	// A raw stream is BDP's own pull on a channel; the unwrapped one carries
+	// the v0 journal and is stamped as the v0 watch is.
+	if err := c.stampRequest(streamCtx, op, !bdp || !raw, req); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -193,16 +228,16 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 	resp, err := hc.Do(req)
 	if err != nil {
 		cancel()
-		if de := dialFailure(OpWatchEvents, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
-			return nil, &ConnectError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), Err: de}
+		if de := dialFailure(op, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
+			return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: de}
 		}
-		return nil, &ConnectError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), Err: err}
+		return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: err}
 	}
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, redirectRefused(OpWatchEvents, c.base.Redacted(), resp)
+		return nil, redirectRefused(op, c.base.Redacted(), resp)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -211,7 +246,18 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
 		_ = resp.Body.Close()
 		cancel()
-		prob := mapProblem(c.target(Request{Op: OpWatchEvents}), resp.StatusCode, resp.Header, raw, c.maxRetry)
+		status := resp.StatusCode
+		if bdp {
+			// A refusal carries v0's problem in `v0`; a BDP one (an
+			// unknown cursor, say) is mapped as it is.
+			res := problemResponse(&response{status: status, header: resp.Header, body: raw}, raw)
+			status, raw = res.status, res.body
+		}
+		// The literal names watchEvents, the one v0 operation this dials, so
+		// the v0 wire census can attribute it; a BDP pull relabels it.
+		target := Request{Op: OpWatchEvents}
+		target.Op = op
+		prob := mapProblem(c.target(target), status, resp.Header, raw, c.maxRetry)
 		if resp.StatusCode == http.StatusUnauthorized {
 			prob.CredentialSource = credentialSource(c.creds)
 		}
@@ -225,17 +271,19 @@ func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*
 	if !isEventStream(resp.Header.Get("Content-Type")) {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, &NotEventStreamError{Op: OpWatchEvents, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
+		return nil, &NotEventStreamError{Op: op, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
 	}
 
 	return &EventStream{
-		op:        OpWatchEvents,
+		op:        op,
 		serverURL: c.base.Redacted(),
 		body:      resp.Body,
 		reader:    bufio.NewReader(resp.Body),
 		maxBytes:  c.maxBytes,
 		parentCtx: ctx,
 		cancel:    cancel,
+		bdp:       bdp,
+		raw:       raw,
 	}, nil
 }
 
@@ -291,7 +339,11 @@ func (s *EventStream) Next() (StreamEvent, error) {
 				ev = sseEvent{}
 				continue
 			}
-			return StreamEvent{Seq: ev.seq, Name: ev.name, Data: ev.data, Retry: s.retry}, nil
+			data := ev.data
+			if s.bdp && !s.raw {
+				data = v0Member(data)
+			}
+			return StreamEvent{Seq: ev.seq, Name: ev.name, Data: data, Retry: s.retry}, nil
 		}
 
 		if line[0] == ':' {

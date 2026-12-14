@@ -200,6 +200,10 @@ type Config struct {
 	// apply's remaining deadline plus drainGrace, but a SIGKILL from outside
 	// this process does not consult it. See engdocs/SERVE_RUNBOOK.md.
 	LargeApplyCeiling time.Duration
+	// Protocol is the wire protocols this server answers (bd serve
+	// --protocol). The zero value serves /v0 alone, exactly what it served
+	// before this field existed; BDP is opt-in (bdp_serve.go).
+	Protocol ServeProtocol
 	// Provider is where every database-touching handler opens its one unit of
 	// work per request.
 	Provider uow.UnitOfWorkProvider
@@ -413,6 +417,11 @@ type Config struct {
 	// a server without this flag would answer "you are caught up" to a consumer
 	// polling a workspace that will never emit a record.
 	EventsJournalEnabled bool
+	// EventsJournalRetainRows is the workspace's events-journal-retain-rows
+	// floor: every prune keeps at least the newest this many records. BDP's
+	// changefeed descriptor advertises it as the feed's retention
+	// (bdp_changes.go). Zero, or below, promises nothing.
+	EventsJournalRetainRows int
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's
@@ -1745,6 +1754,10 @@ type mount struct {
 	// for a pattern the router can spell, every row sharing a custom-method
 	// key, and none for the catch-all.
 	rows []route
+	// bdpOp names the BDP operation a mount of the BDP surface answers
+	// (bdpMounts). Such a mount has no v0 row: routeTable is v0's document.
+	// Its pipeline is bdpRoute's, the same for every BDP mount.
+	bdpOp string
 }
 
 // mounts lists every registration the router holds: one per route row the
@@ -1753,12 +1766,27 @@ type mount struct {
 // to ask what the server answers.
 func (s *Server) mounts() []mount {
 	var out []mount
+	if s.cfg.Protocol.servesBDP() {
+		out = append(out, s.bdpMounts()...)
+	}
 	// Rows carrying a customMethod SHARE a pattern, so they get one
 	// registration between them and a dispatcher in front. Collected in table
 	// order, which is the order customMethodTarget tries the suffixes in.
 	shared := map[string][]route{}
 	var sharedOrder []string
-	for _, rt := range routeTable {
+	// A BDP-only server mounts no v0 operation but liveness: /healthz answers
+	// for the process, whatever protocol it speaks, and a probe that 404s is
+	// a pod that restarts forever.
+	v0Rows := routeTable
+	if !s.cfg.Protocol.servesV0() {
+		v0Rows = nil
+		for _, rt := range routeTable {
+			if rt.op == OpHealth {
+				v0Rows = append(v0Rows, rt)
+			}
+		}
+	}
+	for _, rt := range v0Rows {
 		key := rt.method + " " + rt.pattern
 		if rt.customMethod == "" {
 			out = append(out, mount{pattern: key, handler: s.route(rt), rows: []route{rt}})
@@ -2076,6 +2104,17 @@ func (s *Server) route(rt route) http.Handler {
 // the log gets instead is the reason — which of the three client mistakes it
 // was — and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
+	if s.credentialAccepted(r, rec) {
+		return true
+	}
+	s.fail(w, r, newResult(CodeUnauthenticated, ""))
+	return false
+}
+
+// credentialAccepted verifies the request's bearer credential and logs a
+// refusal. It writes nothing: v0 (authorize) and BDP (bdpRoute) each answer a
+// refusal in their own vocabulary.
+func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) bool {
 	token, reason := bearerCredential(r.Header.Get("Authorization"))
 	if reason == "" {
 		ok, reloadErr := s.auth.Verify(token)
@@ -2093,7 +2132,6 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo)
 
 	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
 		"reason", reason, "remote_addr", r.RemoteAddr)
-	s.fail(w, r, newResult(CodeUnauthenticated, ""))
 	return false
 }
 

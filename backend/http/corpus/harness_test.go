@@ -124,6 +124,7 @@ func corpusServeConfig(t *testing.T, s storage.DoltStorage) httpapi.Config {
 		Stdout:    io.Discard,
 		Stderr:    io.Discard,
 		Workspace: domain.ContextInfo{ProjectID: corpusProjectID, Database: corpusDatabase},
+		Protocol:  servedServeProtocol(),
 	}
 	var err error
 	must := func(name string) {
