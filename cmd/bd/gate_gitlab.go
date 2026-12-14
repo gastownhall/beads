@@ -70,10 +70,25 @@ func gitlabRepoFromIssue(issue *types.Issue) (string, error) {
 // An empty selector delegates remote/project and authenticated-host selection
 // to glab. This supports configured self-managed hosts regardless of their
 // name. Bare paths allow nested namespaces; URLs disambiguate arbitrary hosts.
+// The check is syntactic: a URL's path may still carry a GitLab subfolder,
+// which resolveGitLabProject strips against glab's host configuration.
 func gitlabProjectSelector(repo string) (project, host string, err error) {
 	if repo == "" {
 		return ":fullpath", "", nil
 	}
+	path, host, err := splitGitLabRepo(repo)
+	if err != nil {
+		return "", "", err
+	}
+	if err := validateGitLabProjectPath(path); err != nil {
+		return "", "", err
+	}
+	return url.PathEscape(path), host, nil
+}
+
+// splitGitLabRepo returns a non-empty repo's project path, without a trailing
+// .git, and the host of a URL-form repo.
+func splitGitLabRepo(repo string) (path, host string, err error) {
 	if strings.Contains(repo, "://") {
 		u, parseErr := url.Parse(repo)
 		if parseErr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -81,27 +96,58 @@ func gitlabProjectSelector(repo string) (project, host string, err error) {
 		}
 		host, repo = u.Host, strings.TrimPrefix(u.Path, "/")
 	}
-	repo = strings.TrimSuffix(repo, ".git")
-	parts := strings.Split(repo, "/")
+	return strings.TrimSuffix(repo, ".git"), host, nil
+}
+
+func validateGitLabProjectPath(path string) error {
+	parts := strings.Split(path, "/")
 	if len(parts) < 2 {
-		return "", "", fmt.Errorf("GitLab repo must use NAMESPACE/PROJECT or https://HOST/NAMESPACE/PROJECT")
+		return fmt.Errorf("GitLab repo must use NAMESPACE/PROJECT or https://HOST/NAMESPACE/PROJECT")
 	}
 	for _, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return "", "", fmt.Errorf("invalid GitLab project path %q", repo)
-		}
-		for _, c := range part {
-			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
-				continue
-			}
-			return "", "", fmt.Errorf("invalid GitLab project path %q", repo)
+		if part == "" || part == "." || part == ".." || strings.TrimFunc(part, isGitLabPathRune) != "" {
+			return fmt.Errorf("invalid GitLab project path %q", path)
 		}
 	}
-	return url.PathEscape(repo), host, nil
+	return nil
+}
+
+func isGitLabPathRune(c rune) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+}
+
+// resolveGitLabProject turns a repo into the project selector and --hostname
+// that glab needs. A URL-form repo is matched against glab's host
+// configuration so that an instance served under a subfolder, or reached
+// through a separate API or SSH host, resolves to its config entry with the
+// subfolder stripped from the project path. hint is non-empty when a URL host
+// matched no entry, for the caller to add to a failed request.
+func resolveGitLabProject(repo string) (project, host, hint string, err error) {
+	project, host, err = gitlabProjectSelector(repo)
+	if err != nil || host == "" {
+		return project, host, "", err
+	}
+	path, _, _ := splitGitLabRepo(repo)
+	hosts, err := glabHostsFunc()
+	if err != nil {
+		return "", "", "", err
+	}
+	key, stripped, matched, err := matchGLabHost(host, path, hosts)
+	if err != nil {
+		return "", "", "", err
+	}
+	if !matched {
+		hint = fmt.Sprintf("no glab host configuration matches %q; for GitLab served under a subfolder, configure the host with `glab config set subfolder <path> --host <host>`", host)
+		return project, host, hint, nil
+	}
+	if err := validateGitLabProjectPath(stripped); err != nil {
+		return "", "", "", fmt.Errorf("GitLab URL %q under glab host %q: %w", repo, key, err)
+	}
+	return url.PathEscape(stripped), key, "", nil
 }
 
 func queryGitLabAPI(repo, resource string, runGL ghCommandRunner, result interface{}) error {
-	project, host, err := gitlabProjectSelector(repo)
+	project, host, hint, err := resolveGitLabProject(repo)
 	if err != nil {
 		return err
 	}
@@ -111,6 +157,9 @@ func queryGitLabAPI(repo, resource string, runGL ghCommandRunner, result interfa
 	}
 	stdout, stderr, err := runGL(args...)
 	if err != nil {
+		if hint != "" {
+			return fmt.Errorf("glab api failed: %w: %s (%s)", err, strings.TrimSpace(string(stderr)), hint)
+		}
 		return fmt.Errorf("glab api failed: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
 	if err := json.Unmarshal(stdout, result); err != nil {

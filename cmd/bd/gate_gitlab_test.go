@@ -79,6 +79,7 @@ func TestGitLabProjectSelectors(t *testing.T) {
 }
 
 func TestGitLabHostArguments(t *testing.T) {
+	stubGLabHosts(t, nil)
 	for _, repo := range []string{"", "team/sub/project", "https://forge/team/sub/project"} {
 		t.Run(repo, func(t *testing.T) {
 			project, host, _ := gitlabProjectSelector(repo)
@@ -145,6 +146,7 @@ func TestGitLabCheckErrors(t *testing.T) {
 }
 
 func TestGitLabDiscoveryAtBranchHEAD(t *testing.T) {
+	stubGLabHosts(t, nil)
 	gate := &types.Issue{AwaitType: "gl:pipeline", Metadata: json.RawMessage(`{"repo":"https://forge/team/sub/project"}`)}
 	run := func(args ...string) ([]byte, []byte, error) {
 		if len(args) != 6 || args[0] != "api" || args[2] != "--method" || args[3] != "GET" || args[4] != "--hostname" || args[5] != "forge" {
