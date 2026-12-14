@@ -131,7 +131,9 @@ func runMolBond(cmd *cobra.Command, args []string) error {
 	}
 
 	// Dry-run uses the exact same read-only discovery and store-policy
-	// validation as execution. It stops before writable reopen or formula cook.
+	// validation as execution. It stops before writable reopen; a formula
+	// operand is cooked only in memory, and only by checkMolBondPlanVars when
+	// --var is set.
 	if in.dryRun {
 		renderMolBondDryRun(in, plan.a.issue, plan.a.formula, plan.b.issue, plan.b.formula)
 		return nil

@@ -270,3 +270,103 @@ func TestProxiedBondPlanRefusesUnknownVars(t *testing.T) {
 		t.Fatalf("plan check error = %q, want %q", err, want)
 	}
 }
+
+const unknownVarsRequiredFormula = `formula = "unknown-vars-required"
+version = 1
+type = "workflow"
+
+[vars.env]
+description = "target environment"
+required = true
+
+[[steps]]
+id = "deploy"
+title = "Deploy to {{env}}"
+`
+
+// With no --var there is nothing to check, so a dry run previews the bond
+// even when a formula has a required var with no value.
+func TestProxiedBondDryRunWithoutVarsPreviews(t *testing.T) {
+	writeSearchableFormulas(t, map[string]string{
+		"unknown-vars-required": unknownVarsRequiredFormula,
+		"unknown-vars-deploy":   unknownVarsDeployFormula,
+	})
+	installDryrunProbe(t)
+
+	in := molBondInput{
+		argA: "unknown-vars-required", argB: "unknown-vars-deploy",
+		bondType: types.BondTypeSequential,
+		dryRun:   true,
+	}
+	out := captureStdout(t, func() error {
+		return runMolBondProxiedServer(t.Context(), in)
+	})
+	if !strings.Contains(out, "Dry run: bond unknown-vars-required + unknown-vars-deploy") {
+		t.Fatalf("dry run without --var did not preview the bond; stdout:\n%s", out)
+	}
+}
+
+// On a proto+mol bond the check reports a missing required var, but only once
+// some --var is passed; with none the check passes.
+func TestBondPlanChecksRequiredVarsOnlyWithVars(t *testing.T) {
+	writeSearchableFormula(t, "unknown-vars-required", unknownVarsRequiredFormula)
+
+	// The dry-run probe serves no issues, so the plan is built by hand.
+	mol := &types.Issue{ID: "m-1", Title: "a molecule"}
+	plan := &molBondPlan{
+		a: &molBondDiscovery{operand: "unknown-vars-required", formula: "unknown-vars-required"},
+		b: &molBondDiscovery{operand: mol.ID, issue: mol},
+	}
+	in := molBondInput{argA: "unknown-vars-required", argB: mol.ID, bondType: types.BondTypeSequential}
+	if err := checkMolBondPlanVars(plan, in); err != nil {
+		t.Fatalf("proto+mol plan check without --var = %v, want nil", err)
+	}
+	in.vars = map[string]string{"env_note": "x"}
+	err := checkMolBondPlanVars(plan, in)
+	if err == nil || !strings.Contains(err.Error(), "missing required variables: env") {
+		t.Fatalf("proto+mol plan check with a --var = %v, want the required var reported", err)
+	}
+}
+
+const unknownVarsMissingAspectFormula = `formula = "unknown-vars-missing-aspect"
+version = 1
+type = "workflow"
+
+[[steps]]
+id = "work"
+title = "Work"
+
+[compose]
+aspects = ["unknown-vars-no-such-aspect"]
+`
+
+// A formula that resolves but fails the cook for a reason other than its vars
+// stands the --var check down; the served materializer reports the cook
+// failure itself.
+func TestProxiedBondPlanStandsDownOnNonVarCookFailure(t *testing.T) {
+	writeSearchableFormulas(t, map[string]string{
+		"unknown-vars-missing-aspect": unknownVarsMissingAspectFormula,
+		"unknown-vars-deploy":         unknownVarsDeployFormula,
+	})
+	installDryrunProbe(t)
+
+	in := molBondInput{
+		argA: "unknown-vars-missing-aspect", argB: "unknown-vars-deploy",
+		bondType: types.BondTypeSequential,
+	}
+	plan, err := planMolBondProxied(t.Context(), in)
+	if err != nil {
+		t.Fatalf("planMolBondProxied: %v", err)
+	}
+	defer plan.Close()
+
+	in.vars = map[string]string{"evn": "prod"}
+	if err := checkMolBondPlanVars(plan, in); err != nil {
+		t.Fatalf("plan check = %v, want it stood down for a cook that fails on its aspect", err)
+	}
+
+	_, realErr := materializeServedMolBondOperand(t.Context(), nil, plan.a, in.vars)
+	if realErr == nil || !strings.Contains(realErr.Error(), "unknown-vars-no-such-aspect") {
+		t.Fatalf("real bond error = %v, want the missing aspect named", realErr)
+	}
+}
