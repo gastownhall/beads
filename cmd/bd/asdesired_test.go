@@ -135,6 +135,10 @@ func TestAsdesiredProjection(t *testing.T) {
 		}
 		tree.SetArgs(tc.argv)
 		err = tree.Execute()
+		// The local projection shares native pflag value bindings. Reset
+		// them after every parse, including refusals such as show --as-of,
+		// so subsequent cases and direct native command tests start clean.
+		resetCommandFlags(rootCmd)
 		if tc.path == "" {
 			if err == nil || calls != 0 {
 				t.Errorf("%v: expected refusal before calling, got err=%v calls=%d", tc.argv, err, calls)
