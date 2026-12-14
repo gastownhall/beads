@@ -220,6 +220,7 @@ func frontDoorPrepare(ctx context.Context, bin string, f *frontDoorFile, sd *fro
 type frontDoorMatrix struct {
 	asdesired  string
 	expectedOp string
+	calls      *frontDoorCalls
 	bin        string
 	file       *frontDoorFile
 	store      *embeddeddolt.EmbeddedDoltStore
@@ -404,6 +405,8 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 		{"dep-remove", "issue/dep/remove", true},
 	}
 	t.Logf("asdesired: %d of %d works cases selected for each CLI (%d total cases)", len(cases), works, len(runs))
+	// Share only the observed requests, never the backing stores.
+	calls := newFrontDoorCalls()
 	// The two parsers start from independent copies of the same seed.
 	// Writes use distinct targets and follow all read-only cases.
 	for _, mode := range []string{"current", "projected"} {
@@ -419,7 +422,7 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
 			}
 			t.Run(tc.id+"/"+mode, func(t *testing.T) {
-				m.asdesired, m.expectedOp = mode, tc.op
+				m.asdesired, m.expectedOp, m.calls = mode, tc.op, calls
 				for _, msg := range m.runCase(t, r) {
 					t.Error(msg)
 				}
@@ -446,6 +449,84 @@ func TestE2E_AsdesiredFrontDoor(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Compare the actual request, including ordered arguments and actor attribution.
+// Each invocation must supply its own idempotency key. Never print payloads.
+type frontDoorCall struct {
+	envelope   map[string]json.RawMessage
+	provenance []string
+}
+
+type frontDoorCalls struct {
+	byCase map[string]frontDoorCall
+	keys   map[string]bool
+}
+
+func newFrontDoorCalls() *frontDoorCalls {
+	return &frontDoorCalls{byCase: make(map[string]frontDoorCall), keys: make(map[string]bool)}
+}
+
+func (calls *frontDoorCalls) record(id string, body []byte, provenance []string) error {
+	call := frontDoorCall{provenance: provenance}
+	if err := json.Unmarshal(body, &call.envelope); err != nil {
+		return fmt.Errorf("%s: invalid call envelope: %w", id, err)
+	}
+	var key string
+	if json.Unmarshal(call.envelope["idempotencyKey"], &key) != nil || key == "" {
+		return fmt.Errorf("%s: missing idempotency key", id)
+	}
+	delete(call.envelope, "idempotencyKey")
+	var args []json.RawMessage
+	if json.Unmarshal(call.envelope["arguments"], &args) != nil || args == nil {
+		return fmt.Errorf("%s: missing or invalid arguments", id)
+	}
+	if calls.keys[key] {
+		return fmt.Errorf("%s: separate invocations reused an idempotency key", id)
+	}
+	if before, ok := calls.byCase[id]; ok {
+		if !reflect.DeepEqual(before.envelope, call.envelope) {
+			return fmt.Errorf("%s: catalog request differs between invocations", id)
+		}
+		if !reflect.DeepEqual(before.provenance, call.provenance) {
+			return fmt.Errorf("%s: caller provenance differs between invocations", id)
+		}
+	}
+	calls.keys[key] = true
+	calls.byCase[id] = call
+	return nil
+}
+
+func TestFrontDoorCallParity(t *testing.T) {
+	body := func(key, value string) []byte {
+		return []byte(fmt.Sprintf("{\"arguments\":[{\"name\":\"key\",\"value\":%q}],\"idempotencyKey\":%q}", value, key))
+	}
+	actor := []string{"fixture"}
+	calls := newFrontDoorCalls()
+	for _, key := range []string{"current", "replay", "projected"} {
+		if err := calls.record("get", body(key, "fd.get"), actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		payload    []byte
+		provenance []string
+		want       string
+	}{
+		{"different value", body("new", "fd.other"), actor, "catalog request"},
+		{"missing actor", body("new", "fd.get"), nil, "caller provenance"},
+		{"missing arguments", []byte("{\"idempotencyKey\":\"new\"}"), actor, "arguments"},
+		{"missing key", body("", "fd.get"), actor, "missing idempotency"},
+		{"reused first key", body("current", "fd.get"), actor, "reused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := calls.record("get", tc.payload, tc.provenance)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %s", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -707,6 +788,11 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 			}
 			counter.reset()
 		}
+		if m.asdesired != "" {
+			counter.mu.Lock()
+			counter.capturePath = "/v-bdp/sys/packages/" + m.expectedOp + "/-/call"
+			counter.mu.Unlock()
+		}
 		sr = run(served, args)
 		measuring = false
 	}
@@ -714,7 +800,12 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	if m.asdesired != "" {
 		counter.mu.Lock()
 		requests = append([]string(nil), counter.wire...)
+		body, provenance := counter.callBody, counter.provenance
+		counter.capturePath = ""
 		counter.mu.Unlock()
+		if err := m.calls.record(c.ID, body, provenance); err != nil {
+			failf("%v", err)
+		}
 		if err := checkAsdesiredCall(requests, m.expectedOp, 1); err != nil {
 			failf("%v; wire: %v", err, requests)
 		}

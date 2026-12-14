@@ -980,16 +980,8 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Fork dispatches do not get main's repository cache. Keep only the
-      # two small Linux hook fixtures across runs on the same branch. Bazel
-      # rechecks MODULE.bazel's hashes before using anything in --distdir.
-      - name: Cache pinned hook timeout fixtures on fork dispatches
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.fork }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/hook-dist
-          key: hook-dist-v1-${{ hashFiles('MODULE.bazel') }}
-
+      # Fork dispatches have no shared repository cache. Prefetch into
+      # runner-local storage only. Bazel rechecks MODULE.bazel's hashes.
       - name: Prefetch hook timeout fixtures from their pinned URLs
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.fork }}
         run: |
