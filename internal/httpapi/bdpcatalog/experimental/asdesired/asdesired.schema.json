@@ -316,7 +316,9 @@
           "description": "Each node key, with the id it got.",
           "type": "object",
           "properties": {},
-          "additionalProperties": true
+          "additionalProperties": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
         },
         "edges": {
           "description": "The relationships created, in plan order.",
@@ -397,7 +399,9 @@
           "description": "How many have each status, keyed by status label.",
           "type": "object",
           "properties": {},
-          "additionalProperties": true
+          "additionalProperties": {
+            "type": "integer"
+          }
         },
         "ready": {
           "description": "How many are ready to work; absent when blocking was not computed.",
@@ -780,6 +784,2291 @@
         "removed"
       ],
       "additionalProperties": false
+    },
+    "DesiredNonnegative": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "DemoMemory": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "DemoStoredMemory": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "replaced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "value",
+        "replaced"
+      ],
+      "additionalProperties": false
+    },
+    "DemoStatus": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "category"
+      ],
+      "additionalProperties": false
+    },
+    "DemoGate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "issue_type": {
+          "const": "gate"
+        }
+      },
+      "required": [
+        "id",
+        "issue_type"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredIssueRow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "dependency_count": {
+          "type": "integer"
+        },
+        "dependent_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "dependency_count",
+        "dependent_count"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDetails": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBlocked": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "blocked_by_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "blocked_by_count"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredRelated": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "dependency_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "dependency_type"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredTreeNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "parent_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "depth",
+        "truncated",
+        "parent_id"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredCycle": {
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {}
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "members",
+        "partial"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredMoleculeReady": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "molecule_title": {
+          "type": "string"
+        },
+        "total_steps": {
+          "type": "integer"
+        },
+        "ready_steps": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "molecule_title",
+        "total_steps",
+        "ready_steps"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredGraph": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        },
+        "dependencies": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "issue_id": {
+                    "type": "string"
+                  },
+                  "depends_on_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "issue_id",
+                  "depends_on_id"
+                ],
+                "additionalProperties": true
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "root",
+        "issues",
+        "dependencies"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredOrphanCandidates": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        }
+      },
+      "required": [
+        "prefix",
+        "candidates"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredExport": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "Issue": {
+                "$ref": "#/$defs/DesiredDetails"
+              },
+              "DependencyCount": {
+                "type": "integer"
+              },
+              "DependentCount": {
+                "type": "integer"
+              },
+              "CommentCount": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "Issue",
+              "DependencyCount",
+              "DependentCount",
+              "CommentCount"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "settings": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "rows",
+        "settings"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBurn": {
+      "type": "object",
+      "properties": {
+        "deleted_count": {
+          "type": "integer"
+        },
+        "deleted_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "deleted_count",
+        "deleted_ids"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredSquash": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "squashed_count": {
+          "type": "integer"
+        },
+        "digest_id": {
+          "type": "string"
+        },
+        "deleted_count": {
+          "type": "integer"
+        },
+        "kept_children": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "squashed_count",
+        "digest_id",
+        "deleted_count",
+        "kept_children"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDistillation": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "graph": {
+          "$ref": "#/$defs/DesiredGraph"
+        }
+      },
+      "required": [
+        "name",
+        "graph"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteIssue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "issue_type": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "priority",
+        "status",
+        "issue_type",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": true
+    },
+    "DemoReclaimedLease": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "previous_owner": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "previous_owner",
+        "revision"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteGraphPlan": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "assignee": {
+                "type": "string"
+              },
+              "parent_key": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "priority": {
+                "$ref": "#/$defs/Priority"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "title"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false
+    },
+    "DemoWriteGraphResult": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteDeleteResult": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer"
+        },
+        "dependencies": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "integer"
+        },
+        "referencesUpdated": {
+          "type": "integer"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "deletedIDs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orphaned": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "deleted",
+        "dependencies",
+        "events",
+        "labels",
+        "referencesUpdated",
+        "dryRun",
+        "deletedIDs",
+        "orphaned"
+      ],
+      "additionalProperties": true
+    },
+    "DemoSweepPreview": {
+      "type": "object",
+      "properties": {
+        "DryRun": {
+          "const": true
+        },
+        "Swept": {
+          "type": "integer"
+        },
+        "Dependencies": {
+          "type": "integer"
+        },
+        "Labels": {
+          "type": "integer"
+        },
+        "Events": {
+          "type": "integer"
+        },
+        "Skipped": {
+          "type": "object",
+          "properties": {
+            "Pinned": {
+              "type": "integer"
+            },
+            "Referenced": {
+              "type": "integer"
+            },
+            "LiveDependent": {
+              "type": "integer"
+            },
+            "NotClosed": {
+              "type": "integer"
+            },
+            "UnknownClosedAt": {
+              "type": "integer"
+            },
+            "ClosedAtOrAfterCutoff": {
+              "type": "integer"
+            },
+            "Unreadable": {
+              "type": "integer"
+            },
+            "RetentionRequired": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Pinned",
+            "Referenced",
+            "LiveDependent",
+            "NotClosed",
+            "UnknownClosedAt",
+            "ClosedAtOrAfterCutoff",
+            "Unreadable",
+            "RetentionRequired"
+          ],
+          "additionalProperties": true
+        },
+        "Remaining": {
+          "type": "integer"
+        },
+        "RetainIDs": {
+          "type": "boolean"
+        },
+        "ReferencedIDs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "DryRun",
+        "Swept",
+        "Dependencies",
+        "Labels",
+        "Events",
+        "Skipped",
+        "Remaining",
+        "RetainIDs",
+        "ReferencedIDs"
+      ],
+      "additionalProperties": true
+    },
+    "DemoBlockedMaintenance": {
+      "type": "object",
+      "properties": {
+        "maintainedBy": {
+          "const": "server"
+        }
+      },
+      "required": [
+        "maintainedBy"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredListRequest": {
+      "type": "object",
+      "properties": {
+        "Status": {
+          "type": "string"
+        },
+        "ExcludeStatus": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "IssueType": {
+          "type": "string"
+        },
+        "Assignee": {
+          "type": "string"
+        },
+        "TitleSearch": {
+          "type": "string"
+        },
+        "SpecPrefix": {
+          "type": "string"
+        },
+        "IDFilter": {
+          "type": "string"
+        },
+        "Query": {
+          "type": "string"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelPattern": {
+          "type": "string"
+        },
+        "LabelRegex": {
+          "type": "string"
+        },
+        "TitleContains": {
+          "type": "string"
+        },
+        "DescContains": {
+          "type": "string"
+        },
+        "NotesContains": {
+          "type": "string"
+        },
+        "ExternalContains": {
+          "type": "string"
+        },
+        "ExternalRef": {
+          "type": "string"
+        },
+        "CreatedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "CreatedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "UpdatedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "UpdatedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ClosedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ClosedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DueAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DueBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "EmptyDesc": {
+          "type": "boolean"
+        },
+        "NoAssignee": {
+          "type": "boolean"
+        },
+        "NoLabels": {
+          "type": "boolean"
+        },
+        "SkipLabels": {
+          "type": "boolean"
+        },
+        "SkipCounts": {
+          "type": "boolean"
+        },
+        "IncludeComments": {
+          "type": "boolean"
+        },
+        "Brief": {
+          "type": "boolean"
+        },
+        "Priority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PriorityMin": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PriorityMax": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PinnedFlag": {
+          "type": "boolean"
+        },
+        "NoPinnedFlag": {
+          "type": "boolean"
+        },
+        "IncludeTemplates": {
+          "type": "boolean"
+        },
+        "IncludeGates": {
+          "type": "boolean"
+        },
+        "IncludeInfra": {
+          "type": "boolean"
+        },
+        "IncludeEphemeral": {
+          "type": "boolean"
+        },
+        "IncludeAllTypes": {
+          "type": "boolean"
+        },
+        "ExcludeTypes": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ParentID": {
+          "type": "string"
+        },
+        "NoParent": {
+          "type": "boolean"
+        },
+        "MolType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "WispType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferredFlag": {
+          "type": "boolean"
+        },
+        "OverdueFlag": {
+          "type": "boolean"
+        },
+        "MetadataFields": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "HasMetadataKey": {
+          "type": "string"
+        },
+        "AllFlag": {
+          "type": "boolean"
+        },
+        "ReadyFlag": {
+          "type": "boolean"
+        },
+        "SortBy": {
+          "type": "string"
+        },
+        "Reverse": {
+          "type": "boolean"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        },
+        "AfterCreatedAt": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "AfterID": {
+          "type": "string"
+        },
+        "AfterPriority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "MaxRows": {
+          "type": "integer"
+        },
+        "MaxRowsSource": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredQueryRequest": {
+      "type": "object",
+      "properties": {
+        "Expression": {
+          "type": "string"
+        },
+        "IncludeClosed": {
+          "type": "boolean"
+        },
+        "SortBy": {
+          "type": "string"
+        },
+        "Reverse": {
+          "type": "boolean"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredListPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredIssueRow"
+          }
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "edges": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "targets": {
+          "type": "array",
+          "items": {}
+        },
+        "blocking": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "items",
+        "hasMore"
+      ],
+      "additionalProperties": true
+    },
+    "DemoIssueChanges": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "design": {
+          "type": "string"
+        },
+        "acceptance": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "appendNotes": {
+          "type": "string"
+        },
+        "specId": {
+          "type": "string"
+        },
+        "awaitId": {
+          "type": "string"
+        },
+        "closedBySession": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "parentId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "estimate": {
+          "$ref": "#/$defs/DesiredNonnegative"
+        },
+        "externalRef": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dueAt": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deferUntil": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "persistence": {
+          "enum": [
+            "persistent",
+            "ephemeral",
+            "no_history"
+          ]
+        },
+        "setLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mergeMetadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "setMetadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "addLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "removeLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unsetMetadata": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredReadyRequest": {
+      "type": "object",
+      "properties": {
+        "IssueType": {
+          "type": "string"
+        },
+        "Assignee": {
+          "type": "string"
+        },
+        "Unassigned": {
+          "type": "boolean"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelPattern": {
+          "type": "string"
+        },
+        "LabelRegex": {
+          "type": "string"
+        },
+        "Priority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ParentID": {
+          "type": "string"
+        },
+        "MolType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "IncludeDeferred": {
+          "type": "boolean"
+        },
+        "IncludeEphemeral": {
+          "type": "boolean"
+        },
+        "ExcludeTypes": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "MetadataFields": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "HasMetadataKey": {
+          "type": "string"
+        },
+        "Sort": {
+          "type": "string"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        },
+        "Brief": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredBlockedRequest": {
+      "type": "object",
+      "properties": {
+        "ParentID": {
+          "type": "string"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredReadyExplanation": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "type": "array",
+          "items": {}
+        },
+        "blocked": {
+          "type": "array",
+          "items": {}
+        },
+        "summary": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "ready",
+        "blocked",
+        "summary"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredGatedRow": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "molecule_title": {
+          "type": "string"
+        },
+        "closed_gate": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "ready_step": {
+          "$ref": "#/$defs/DesiredDetails"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "molecule_title",
+        "closed_gate",
+        "ready_step"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBlockedFlags": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "DesiredCountFilter": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DesiredCountResult": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DesiredSummary": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DemoCreateFields": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "design": {
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "spec_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "external_ref": {
+          "type": "string"
+        },
+        "due_at": {
+          "type": "string"
+        },
+        "defer_until": {
+          "type": "string"
+        },
+        "storage_class": {
+          "type": "string"
+        },
+        "mol_type": {
+          "type": "string"
+        },
+        "wisp_type": {
+          "type": "string"
+        },
+        "event_kind": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string"
+        },
+        "ephemeral": {
+          "type": "boolean"
+        },
+        "no_history": {
+          "type": "boolean"
+        },
+        "estimated_minutes": {
+          "$ref": "#/$defs/DesiredNonnegative"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DemoCreateDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "TargetID": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "Reverse": {
+            "type": "boolean"
+          },
+          "Metadata": {
+            "type": "string"
+          },
+          "ThreadID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "TargetID",
+          "Type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "DemoWaitsFor": {
+      "type": "object",
+      "properties": {
+        "SpawnerID": {
+          "type": "string"
+        },
+        "Gate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "SpawnerID"
+      ],
+      "additionalProperties": false
+    },
+    "DemoBatchIssue": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        },
+        "initial": {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "design": {
+              "type": "string"
+            },
+            "acceptance_criteria": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "spec_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "assignee": {
+              "type": "string"
+            },
+            "external_ref": {
+              "type": "string"
+            },
+            "due_at": {
+              "type": "string"
+            },
+            "defer_until": {
+              "type": "string"
+            },
+            "storage_class": {
+              "type": "string"
+            },
+            "mol_type": {
+              "type": "string"
+            },
+            "wisp_type": {
+              "type": "string"
+            },
+            "event_kind": {
+              "type": "string"
+            },
+            "actor": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "string"
+            },
+            "ephemeral": {
+              "type": "boolean"
+            },
+            "no_history": {
+              "type": "boolean"
+            },
+            "estimated_minutes": {
+              "$ref": "#/$defs/DesiredNonnegative"
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "metadata": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "TargetID": {
+                "type": "string"
+              },
+              "Type": {
+                "type": "string"
+              },
+              "Reverse": {
+                "type": "boolean"
+              },
+              "Metadata": {
+                "type": "string"
+              },
+              "ThreadID": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "TargetID",
+              "Type"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "title",
+        "type",
+        "initial"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredTemplate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "issue_type": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "source_formula": {
+          "type": "string"
+        },
+        "source_location": {
+          "type": "string"
+        },
+        "await_type": {
+          "type": "string"
+        },
+        "await_id": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "metadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout": {
+          "type": "integer"
+        },
+        "is_template": {
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "issue_type",
+        "priority",
+        "is_template"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredTemplateEdge": {
+      "type": "object",
+      "properties": {
+        "issue_id": {
+          "type": "string"
+        },
+        "depends_on_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "issue_id",
+        "depends_on_id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredThread": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        },
+        "repliesTo": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "root",
+        "messages",
+        "repliesTo"
+      ],
+      "additionalProperties": true
+    },
+    "DemoSweepApplied": {
+      "type": "object",
+      "properties": {
+        "DryRun": {
+          "const": false
+        },
+        "Swept": {
+          "type": "integer"
+        },
+        "Dependencies": {
+          "type": "integer"
+        },
+        "Labels": {
+          "type": "integer"
+        },
+        "Events": {
+          "type": "integer"
+        },
+        "Skipped": {
+          "type": "object",
+          "properties": {
+            "Pinned": {
+              "type": "integer"
+            },
+            "Referenced": {
+              "type": "integer"
+            },
+            "LiveDependent": {
+              "type": "integer"
+            },
+            "NotClosed": {
+              "type": "integer"
+            },
+            "UnknownClosedAt": {
+              "type": "integer"
+            },
+            "ClosedAtOrAfterCutoff": {
+              "type": "integer"
+            },
+            "Unreadable": {
+              "type": "integer"
+            },
+            "RetentionRequired": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Pinned",
+            "Referenced",
+            "LiveDependent",
+            "NotClosed",
+            "UnknownClosedAt",
+            "ClosedAtOrAfterCutoff",
+            "Unreadable",
+            "RetentionRequired"
+          ],
+          "additionalProperties": true
+        },
+        "Remaining": {
+          "type": "integer"
+        },
+        "RetainIDs": {
+          "type": "boolean"
+        },
+        "ReferencedIDs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "DryRun",
+        "Swept",
+        "Dependencies",
+        "Labels",
+        "Events",
+        "Skipped",
+        "Remaining",
+        "RetainIDs",
+        "ReferencedIDs"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDepEdge": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredDepResult": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "type": {
+                "type": "string"
+              },
+              "edge": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "source",
+              "target",
+              "type",
+              "edge"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cycles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          }
+        },
+        "warning": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "added"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredEdgeAnchor": {
+      "type": "object",
+      "properties": {
+        "ID": {
+          "type": "string"
+        },
+        "Missing": {
+          "type": "boolean"
+        },
+        "Edges": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {}
+            }
+          ]
+        }
+      },
+      "required": [
+        "ID",
+        "Missing",
+        "Edges"
+      ],
+      "additionalProperties": true
+    },
+    "DemoCloseFollowup": {
+      "type": "object",
+      "properties": {
+        "closed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "unblocked": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "advance": {
+          "type": "object",
+          "properties": {
+            "ClosedStep": {
+              "$ref": "#/$defs/DemoWriteIssue"
+            },
+            "NextStep": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/DemoWriteIssue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "MoleculeID": {
+              "type": "string"
+            },
+            "Complete": {
+              "type": "boolean"
+            },
+            "Claimed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ClosedStep",
+            "MoleculeID",
+            "Complete",
+            "Claimed"
+          ],
+          "additionalProperties": true
+        },
+        "warning": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredPrefixResult": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DemoWriteDeleteReport": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer"
+        },
+        "dependencies": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "integer"
+        },
+        "referencesUpdated": {
+          "type": "integer"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "deletedIDs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orphaned": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "titles": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "connected": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "incoming": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "issue_id": {
+                "type": "string"
+              },
+              "depends_on_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issue_id",
+              "depends_on_id",
+              "type"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "deleted",
+        "dependencies",
+        "events",
+        "labels",
+        "referencesUpdated",
+        "dryRun",
+        "deletedIDs",
+        "orphaned"
+      ],
+      "additionalProperties": true
     }
   }
 }

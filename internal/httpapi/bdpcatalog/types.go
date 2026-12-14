@@ -31,7 +31,6 @@ var bundleOrder = []string{
 	"memory.schema.json",
 	"ops.schema.json",
 	"core.schema.json",
-	"native.schema.json",
 }
 
 var primitiveSchemas = map[string]func() map[string]any{

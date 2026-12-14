@@ -64,8 +64,7 @@ own member addresses, `POST /v-bdp/sys/packages/<package>/<name>/-/call`
 and run `scripts/bdp-asdesired-vendor.sh BDP_CHECKOUT LUMEN_CHECKOUT`.
 The script reads the exact Git revisions in the script, writes whole operation
 members and a source type index, and records SHA-256 hashes in `PIN`.
-The native schema bundle constrains the Go result shapes. Keep these constraints
-in sync with the design when changing a type. This experiment leaves the
+The same compiler emits the validation schema for native requests and results. This experiment leaves the
 `third_party/bdp` protocol pin unchanged. Everything that is the same
 for every operation is read from the catalog, never written per operation:
 one mount per operation this build implements (`bdpServedOps`; a declared

@@ -5,13 +5,13 @@ set -euo pipefail
 bdp=${1:?BDP checkout required}
 lumen=${2:?Lumen checkout required}
 base=d679b5a7a1d617c0e4371e487a8644156c76a09a
-compiler=0616804047683c5f6473f86adf902a409390db46
+compiler=71084a64b87b6f2343314ab474ce7e5a000c682a
 dir=$(dirname "$0")/../internal/httpapi/bdpcatalog/experimental/asdesired
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git -C "$bdp" archive "$base" specs/src/core/core.lumen.md \
   specs/src/packages/{issue/issue,stdlib/stdlib,memory/memory,ops/ops}.lumen.md \
-  specs/generated/schema/{core,issue,stdlib,memory,ops,asdesired}.schema.json | tar -x -C "$tmp"
+  specs/generated/schema/{core,issue,stdlib,memory,ops}.schema.json | tar -x -C "$tmp"
 git -C "$lumen" archive "$compiler" python/lumen | tar -x -C "$tmp"
 # The editing package is a local design, not an upstream release authority.
 python3 - "$dir/asdesired.lumen.md" "$base" >"$tmp/authorities.json" <<'PY'

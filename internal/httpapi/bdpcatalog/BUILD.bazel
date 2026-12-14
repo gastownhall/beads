@@ -16,7 +16,6 @@ go_library(
         "experimental/asdesired/core.schema.json",
         "experimental/asdesired/issue.schema.json",
         "experimental/asdesired/memory.schema.json",
-        "experimental/asdesired/native.schema.json",
         "experimental/asdesired/ops.schema.json",
         "experimental/asdesired/stdlib.schema.json",
     ],

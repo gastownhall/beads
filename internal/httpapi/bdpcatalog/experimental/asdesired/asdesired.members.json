@@ -523,7 +523,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show resources."
     },
@@ -1904,7 +1904,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List resources."
     },
@@ -2200,7 +2200,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Query resources using a simple query language."
     },
@@ -2832,7 +2832,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Count resources matching filters."
     },
@@ -3373,7 +3373,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create a resource of a type; a type that registers its own create gets that operation's behavior."
     },
@@ -4415,7 +4415,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Change one or more resources; each ref gets its own type's update."
     },
@@ -4955,7 +4955,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete one or more resources."
     },
@@ -5946,7 +5946,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Search resources by text."
     },
@@ -6557,7 +6557,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List resources whose latest revision is older than a number of days."
     },
@@ -7174,7 +7174,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Check issues for missing template sections."
     },
@@ -7347,7 +7347,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Display issue dependency graph."
     },
@@ -7437,7 +7437,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show the version history of a resource."
     },
@@ -7509,7 +7509,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List the recorded versions of a bead."
     },
@@ -7625,7 +7625,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List the types declared in the scope."
     },
@@ -7849,7 +7849,7 @@
                         "authority": {
                           "scope": "uri",
                           "id": "urn:beads:asdesired:stdlib",
-                          "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                          "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                         },
                         "type": "annotation/comment"
                       }
@@ -8071,7 +8071,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add a comment to a resource."
     },
@@ -8296,7 +8296,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -8520,7 +8520,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "View the comments on a resource."
     },
@@ -8620,7 +8620,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add a label to a resource."
     },
@@ -8815,7 +8815,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Link two issues with a dependency."
     },
@@ -8867,7 +8867,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -9831,7 +9831,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List child beads of a parent."
     },
@@ -10388,7 +10388,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read issues and relations for JSONL export."
     },
@@ -10659,7 +10659,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Import issues from a JSONL file or stdin into the database."
     },
@@ -10820,7 +10820,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Run multiple write operations in a single database transaction."
     },
@@ -11417,7 +11417,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "The relationships around resources."
     },
@@ -11594,7 +11594,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create resources and the relationships between them as one act: `bd create --graph`. Owned by the batch design."
     },
@@ -11706,7 +11706,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add one or more labels to one or more resources."
     },
@@ -11824,7 +11824,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Remove one or more labels from one or more resources."
     },
@@ -11896,7 +11896,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List the labels on a resource."
     },
@@ -11973,7 +11973,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List all unique labels in the database."
     },
@@ -12074,7 +12074,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create a bidirectional relates_to link between issues."
     },
@@ -12163,7 +12163,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Remove a relates_to link between issues."
     },
@@ -12244,7 +12244,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Get a value by key."
     },
@@ -12340,7 +12340,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Set a key-value pair."
     },
@@ -12440,7 +12440,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete a key-value pair."
     },
@@ -12517,7 +12517,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List all key-value pairs."
     },
@@ -14476,7 +14476,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Print journal records after a sequence number (JSON lines)."
     },
@@ -16408,7 +16408,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Print the entire journal from the beginning (JSON lines)."
     },
@@ -16809,7 +16809,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:stdlib",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Set a metadata value only if it still holds the expected one. No bd command calls it today."
     },
@@ -17340,7 +17340,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -17466,7 +17466,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -17878,7 +17878,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create an issue (or several, from a markdown file); the create `issue/Issue` registers."
     },
@@ -18619,7 +18619,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -19359,7 +19359,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Update one or more issues; the update `issue/Issue` registers."
     },
@@ -19960,7 +19960,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/molecule"
               }
@@ -20081,7 +20081,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show ready work (open, no active blockers)."
     },
@@ -20257,7 +20257,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show blocked issues."
     },
@@ -20917,7 +20917,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show issue database overview and statistics."
     },
@@ -20949,7 +20949,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -21447,7 +21447,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Close one or more issues."
     },
@@ -21479,7 +21479,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -21590,7 +21590,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Reopen one or more closed issues."
     },
@@ -21617,7 +21617,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -21733,7 +21733,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Assign an issue to someone."
     },
@@ -21760,7 +21760,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -22381,7 +22381,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -22401,7 +22401,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -22421,7 +22421,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -22747,7 +22747,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Set the priority of an issue."
     },
@@ -22809,7 +22809,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -22915,7 +22915,7 @@
             "authority": {
               "scope": "uri",
               "id": "urn:beads:asdesired:issue",
-              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
             },
             "type": "issue"
           }
@@ -22924,7 +22924,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Quick capture: create issue and output only ID."
     },
@@ -22951,7 +22951,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -23572,7 +23572,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -23592,7 +23592,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -23612,7 +23612,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -23938,7 +23938,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Append a note to an issue."
     },
@@ -23967,7 +23967,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -24592,7 +24592,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/label"
                           }
@@ -24612,7 +24612,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/comment"
                           }
@@ -24632,7 +24632,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:issue",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "dependency"
                           }
@@ -24959,7 +24959,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Defer one or more issues for later."
     },
@@ -24988,7 +24988,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -25592,7 +25592,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/label"
                           }
@@ -25612,7 +25612,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/comment"
                           }
@@ -25632,7 +25632,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:issue",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "dependency"
                           }
@@ -25959,7 +25959,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Undefer one or more issues (restore to open)."
     },
@@ -25988,7 +25988,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -26626,7 +26626,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/label"
                           }
@@ -26646,7 +26646,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:stdlib",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "annotation/comment"
                           }
@@ -26666,7 +26666,7 @@
                             "authority": {
                               "scope": "uri",
                               "id": "urn:beads:asdesired:issue",
-                              "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                              "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                             },
                             "type": "dependency"
                           }
@@ -26993,7 +26993,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Release a claimed issue."
     },
@@ -27020,7 +27020,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -27633,7 +27633,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -27653,7 +27653,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -27673,7 +27673,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -27999,7 +27999,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Refresh the lease on an issue you hold in_progress."
     },
@@ -28146,7 +28146,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Revert stale-lease in_progress issues back to ready (dead-worker recovery)."
     },
@@ -28173,7 +28173,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -28271,7 +28271,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Promote a wisp to a permanent bead."
     },
@@ -28298,7 +28298,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -28350,7 +28350,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -28393,7 +28393,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue/event"
                 }
@@ -28408,7 +28408,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Set operational state (creates event + updates label)."
     },
@@ -28435,7 +28435,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -28476,7 +28476,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Query the current value of a state dimension."
     },
@@ -28615,7 +28615,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete closed ephemeral beads to reclaim space."
     },
@@ -29155,7 +29155,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "How many issues are ready."
     },
@@ -29777,7 +29777,7 @@
                                   "authority": {
                                     "scope": "uri",
                                     "id": "urn:beads:asdesired:stdlib",
-                                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                                   },
                                   "type": "annotation/label"
                                 }
@@ -29797,7 +29797,7 @@
                                   "authority": {
                                     "scope": "uri",
                                     "id": "urn:beads:asdesired:stdlib",
-                                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                                   },
                                   "type": "annotation/comment"
                                 }
@@ -29817,7 +29817,7 @@
                                   "authority": {
                                     "scope": "uri",
                                     "id": "urn:beads:asdesired:issue",
-                                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                                   },
                                   "type": "dependency"
                                 }
@@ -30208,7 +30208,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show epic completion status."
     },
@@ -30235,7 +30235,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -30258,7 +30258,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -30748,7 +30748,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add a dependency."
     },
@@ -30775,7 +30775,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -30798,7 +30798,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -30853,7 +30853,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Remove a dependency."
     },
@@ -30885,7 +30885,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -31039,7 +31039,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List dependencies or dependents of one or more issues."
     },
@@ -31066,7 +31066,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -31202,7 +31202,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show dependency tree."
     },
@@ -31267,7 +31267,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Detect dependency cycles."
     },
@@ -31807,7 +31807,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "How many dependency edges match."
     },
@@ -31844,7 +31844,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -32522,7 +32522,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -32542,7 +32542,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -32562,7 +32562,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -32948,7 +32948,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create a gate that blocks an issue."
     },
@@ -33495,7 +33495,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -33540,7 +33540,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List gate issues."
     },
@@ -33647,7 +33647,7 @@
                     "authority": {
                       "scope": "uri",
                       "id": "urn:beads:asdesired:issue",
-                      "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                      "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                     },
                     "type": "issue/gate"
                   }
@@ -33698,7 +33698,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Evaluate gates and close resolved ones."
     },
@@ -33725,7 +33725,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/gate"
               }
@@ -34342,7 +34342,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -34362,7 +34362,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -34382,7 +34382,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -34768,7 +34768,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add a waiter to a gate."
     },
@@ -34795,7 +34795,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -34849,7 +34849,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete a molecule without creating a digest."
     },
@@ -34876,7 +34876,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -35012,7 +35012,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read the graph for a molecule progress report."
     },
@@ -35039,7 +35039,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/epic"
               }
@@ -35111,7 +35111,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Extract a formula from an existing epic."
     },
@@ -35138,7 +35138,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/molecule"
               }
@@ -35165,7 +35165,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue/molecule"
                 }
@@ -35217,7 +35217,7 @@
                   "authority": {
                     "scope": "uri",
                     "id": "urn:beads:asdesired:issue",
-                    "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                    "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                   },
                   "type": "issue"
                 }
@@ -35257,7 +35257,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show molecule progress summary."
     },
@@ -35284,7 +35284,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -35368,7 +35368,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Check for ephemeral steps. Only molecules with nothing to squash are supported."
     },
@@ -35395,7 +35395,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/molecule"
               }
@@ -35989,7 +35989,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/label"
                         }
@@ -36009,7 +36009,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:stdlib",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "annotation/comment"
                         }
@@ -36029,7 +36029,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "dependency"
                         }
@@ -36200,7 +36200,7 @@
                           "authority": {
                             "scope": "uri",
                             "id": "urn:beads:asdesired:issue",
-                            "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                            "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                           },
                           "type": "issue"
                         }
@@ -36423,7 +36423,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Advance a molecule to its next step. No bd command calls it today."
     },
@@ -36486,7 +36486,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Find and optionally merge duplicate issues."
     },
@@ -37166,7 +37166,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Find semantically similar issues using text analysis or AI."
     },
@@ -37589,7 +37589,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Edit an issue field in $EDITOR."
     },
@@ -37627,7 +37627,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Recompute is_blocked for all issues (repairs stale flags after a pull)."
     },
@@ -38203,7 +38203,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Identify orphaned issues (referenced in commits but still open)."
     },
@@ -38444,7 +38444,7 @@
                         "authority": {
                           "scope": "uri",
                           "id": "urn:beads:asdesired:memory",
-                          "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                          "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                         },
                         "type": "superseded-by"
                       }
@@ -38667,7 +38667,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Store a persistent memory."
     },
@@ -38694,7 +38694,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:memory",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "memory"
               }
@@ -38749,7 +38749,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Remove a persistent memory."
     },
@@ -38868,7 +38868,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List or search persistent memories."
     },
@@ -38895,7 +38895,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:memory",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "memory"
               }
@@ -38946,7 +38946,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Retrieve a specific memory."
     },
@@ -39067,7 +39067,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Output AI-optimized workflow context."
     },
@@ -39138,7 +39138,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:ops",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Check database connectivity."
     },
@@ -39207,7 +39207,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:ops",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "List all configuration."
     },
@@ -39290,7 +39290,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:ops",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Get a configuration value."
     },
@@ -39397,7 +39397,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:ops",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Set a configuration value."
     },
@@ -39461,7 +39461,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:ops",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete a configuration value."
     },
@@ -39527,7 +39527,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental memories"
     },
@@ -39606,7 +39606,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:memory",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental remember"
     },
@@ -39633,7 +39633,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -39661,7 +39661,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental state list"
     },
@@ -39710,7 +39710,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental statuses"
     },
@@ -39778,7 +39778,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate list"
     },
@@ -39837,7 +39837,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate check"
     },
@@ -39886,7 +39886,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate discover"
     },
@@ -39913,7 +39913,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -39956,7 +39956,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate show"
     },
@@ -39983,7 +39983,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -40023,7 +40023,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate add-waiter"
     },
@@ -40050,7 +40050,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -40083,7 +40083,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate resolve"
     },
@@ -40110,7 +40110,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -40224,7 +40224,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Experimental gate create"
     },
@@ -40276,7 +40276,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -40504,7 +40504,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show resources."
     },
@@ -40543,7 +40543,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue/molecule"
               }
@@ -41167,7 +41167,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Show ready work (open, no active blockers)."
     },
@@ -41194,7 +41194,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -41330,7 +41330,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read the molecule graph."
     },
@@ -41430,7 +41430,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read orphan candidates for comparison with local Git history."
     },
@@ -41457,7 +41457,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -41627,7 +41627,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read the graph for a named local formula."
     },
@@ -42059,7 +42059,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Update one or more issues; the update `issue/Issue` registers."
     },
@@ -42148,7 +42148,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -42564,7 +42564,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create an issue (or several, from a markdown file); the create `issue/Issue` registers."
     },
@@ -42758,7 +42758,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create resources and the relationships between them as one act: `bd create --graph`. Owned by the batch design."
     },
@@ -43064,7 +43064,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Delete one or more resources."
     },
@@ -43091,7 +43091,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -43189,7 +43189,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Close one task."
     },
@@ -43216,7 +43216,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -43314,7 +43314,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Dismiss a human request."
     },
@@ -43394,8 +43394,8 @@
             {
               "name": "DryRun",
               "type": {
-                "kind": "scalar",
-                "of": "bool"
+                "kind": "literal",
+                "value": true
               },
               "required": true
             },
@@ -43549,7 +43549,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Preview purge with no mutations."
     },
@@ -43620,8 +43620,8 @@
             {
               "name": "DryRun",
               "type": {
-                "kind": "scalar",
-                "of": "bool"
+                "kind": "literal",
+                "value": true
               },
               "required": true
             },
@@ -43775,7 +43775,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Preview prune with no mutations."
     },
@@ -43813,7 +43813,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Describe how this workspace maintains blocking state."
     },
@@ -43840,7 +43840,7 @@
                 "authority": {
                   "scope": "uri",
                   "id": "urn:beads:asdesired:issue",
-                  "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+                  "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
                 },
                 "type": "issue"
               }
@@ -43882,7 +43882,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Record a workflow run ID or a local bead sighting"
     },
@@ -44211,7 +44211,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Atomically claim the first matching ready issue."
     },
@@ -44260,7 +44260,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "countFiltered"
     },
@@ -44308,7 +44308,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "summary"
     },
@@ -44712,7 +44712,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Create markdown issues atomically."
     },
@@ -44881,8 +44881,8 @@
                   {
                     "name": "is_template",
                     "type": {
-                      "kind": "scalar",
-                      "of": "bool"
+                      "kind": "literal",
+                      "value": true
                     },
                     "required": true
                   }
@@ -44959,7 +44959,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Store a new template with its steps and dependencies in one transaction"
     },
@@ -45039,8 +45039,8 @@
             {
               "name": "DryRun",
               "type": {
-                "kind": "scalar",
-                "of": "bool"
+                "kind": "literal",
+                "value": false
               },
               "required": true
             },
@@ -45193,7 +45193,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Apply an explicitly confirmed prune."
     },
@@ -45282,8 +45282,8 @@
             {
               "name": "DryRun",
               "type": {
-                "kind": "scalar",
-                "of": "bool"
+                "kind": "literal",
+                "value": false
               },
               "required": true
             },
@@ -45436,7 +45436,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Apply an explicitly confirmed purge."
     },
@@ -45637,7 +45637,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Add typed dependencies in one transaction"
     },
@@ -45683,7 +45683,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Remove labels matching a prefix"
     },
@@ -45835,7 +45835,7 @@
       "packageAuthority": {
         "scope": "uri",
         "id": "urn:beads:asdesired:issue",
-        "rev": "6fed9f15ddbded6a42055ffaefc3fbe603d672631738363910d571a8a5c8367b"
+        "rev": "9d32e5faa7156f8745845ea2c1326ccab346f9c5c3f4e8c014349e73374c367a"
       },
       "about": "Read the active molecule graphs assigned to an agent."
     },

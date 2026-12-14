@@ -252,3 +252,46 @@ func TestAsdesiredReflectedPack(t *testing.T) {
 		}
 	}
 }
+
+func TestAsdesiredSourceRevision(t *testing.T) {
+	source, err := experimentalFiles.ReadFile(experimentalDir + "/asdesired.lumen.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(source)
+	revision := hex.EncodeToString(digest[:])
+	c, err := Asdesired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range c.Ops() {
+		if op.Revision != revision || op.Authority != AuthorityPrefix+op.Package {
+			t.Errorf("%s: member authority does not match the editable source", op.Path)
+		}
+	}
+}
+
+func TestAsdesiredLiteralMarkers(t *testing.T) {
+	c, err := Asdesired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		typ, field string
+		want       bool
+	}{
+		{"DemoSweepPreview", "DryRun", true},
+		{"DemoSweepApplied", "DryRun", false},
+		{"DesiredTemplate", "is_template", true},
+	} {
+		def, ok := c.schemas.bundles["asdesired.schema.json"][tc.typ].(map[string]any)
+		if !ok {
+			t.Fatalf("missing %s", tc.typ)
+		}
+		props, _ := def["properties"].(map[string]any)
+		marker, _ := props[tc.field].(map[string]any)
+		if marker["const"] != tc.want {
+			t.Errorf("%s.%s: want literal %v, got %v", tc.typ, tc.field, tc.want, marker)
+		}
+	}
+}
