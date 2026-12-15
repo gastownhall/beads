@@ -48,13 +48,32 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 
 	releaseLocks := holdNomsLocks(t, filepath.Join(beadsDir, "embeddeddolt"))
 
-	// Control: a writable open really waits on the held lock.
-	writeCtx, cancelWrite := context.WithTimeout(ctx, 2*time.Second)
-	defer cancelWrite()
-	if w, err := embeddeddolt.Open(writeCtx, beadsDir, "lockdb", "main"); err == nil {
-		_ = w.Close()
-		t.Fatal("writable Open under a held LOCK = nil error, want it to wait until its deadline")
-	}
+	// Control: writable opens really wait on the held lock and never fall
+	// back to a read-only open, so the reads below pass a lock that is held.
+	t.Run("writable opens wait for the held lock", func(t *testing.T) {
+		writable := []struct {
+			name string
+			open func(context.Context, string, string, string) (*embeddeddolt.EmbeddedDoltStore, error)
+		}{
+			{"Open", embeddeddolt.Open},
+			{"OpenForReadOnlyCommand", embeddeddolt.OpenForReadOnlyCommand},
+		}
+		for _, tc := range writable {
+			writeCtx, cancelWrite := context.WithTimeout(ctx, 2*time.Second)
+			w, err := tc.open(writeCtx, beadsDir, "lockdb", "main")
+			cancelWrite()
+			if err == nil {
+				if w != nil {
+					_ = w.Close()
+				}
+				t.Fatalf("%s under a held LOCK = nil error, want it to wait until its deadline", tc.name)
+			}
+			if w != nil {
+				_ = w.Close()
+				t.Fatalf("%s under a held LOCK returned a store with error %v, want no store", tc.name, err)
+			}
+		}
+	})
 
 	t.Run("OpenReadOnly reads the pre-lock value", func(t *testing.T) {
 		readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
