@@ -549,7 +549,7 @@ func liveParameters(leaf *cobra.Command, m liveMember) (func([]string) ([]wire.C
 			flag = p.Name
 		}
 
-		if !liveName.MatchString(flag) || asbuiltReservedFlags[flag] || flag == "output-mode" || leaf.Flags().Lookup(flag) != nil {
+		if ui.SanitizeForTerminal(p.Name) != p.Name || !liveName.MatchString(flag) || asbuiltReservedFlags[flag] || flag == "output-mode" || leaf.Flags().Lookup(flag) != nil {
 			return nil, fmt.Errorf("invalid or duplicate parameter %q", p.Name)
 		}
 		var typ struct {

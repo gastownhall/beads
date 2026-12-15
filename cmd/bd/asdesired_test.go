@@ -409,3 +409,12 @@ func TestAsdesiredLiveNestedHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePositionalNameWithControlSequence(t *testing.T) {
+	name := "id\x1b]0;title\x07"
+	m := liveMember{flags: map[string]string{name: "ref"}, positions: map[string]int{name: 0}}
+	m.Signature.Parameters = []reflectedParam{{Name: name, Required: true, Type: json.RawMessage(`{"kind":"json-type","jsonSchema":{"text":"{\"type\":\"string\"}"}}`)}}
+	if _, err := liveParameters(&cobra.Command{Use: "show"}, m); err == nil {
+		t.Fatal("accepted terminal escape in positional parameter with safe flag alias")
+	}
+}

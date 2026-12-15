@@ -43,6 +43,9 @@ func pullWorkspace(t *testing.T) *[]string {
 	if err := httpclient.SaveTarget(beadsDir, httpclient.Target{BaseURL: base, Protocol: string(wire.ProtocolBDP), V0NotOffered: true}); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(`{"backend":"http"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("BEADS_DIR", beadsDir)
 	return &seen
 }

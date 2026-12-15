@@ -12,6 +12,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/bdproute"
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -118,6 +119,23 @@ func bdpOutputModeElsewhere() error {
 	return HandleErrorRespectJSON("--output-mode applies only in a workspace connected to a BDP service, for now")
 }
 
+// workspaceHTTPTarget ignores a stale connection after the workspace
+// switches back to local storage. The sidecar alone cannot select a backend.
+func workspaceHTTPTarget(dir string) (httpclient.Target, error) {
+	target, err := httpclient.LoadTarget(dir)
+	if err != nil {
+		return httpclient.Target{}, err
+	}
+	cfg, err := configfile.LoadForDiscovery(dir)
+	if err != nil {
+		return httpclient.Target{}, err
+	}
+	if cfg == nil || cfg.GetBackend() != httpclient.Backend {
+		return httpclient.Target{}, httpclient.ErrNotConnected
+	}
+	return target, nil
+}
+
 // bdpNativeTarget is the native BDP service the workspace is connected
 // to. ok is false for every other workspace. It is a variable so a test
 // can stand a service in for the workspace's.
@@ -126,7 +144,7 @@ var bdpNativeTarget = func() (target httpclient.Target, ok bool) {
 	if beadsDir == "" {
 		return target, false
 	}
-	target, err := httpclient.LoadTarget(beadsDir)
+	target, err := workspaceHTTPTarget(beadsDir)
 	if err != nil || target.Protocol != string(wire.ProtocolBDP) || !target.V0NotOffered {
 		return target, false
 	}

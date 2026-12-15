@@ -628,7 +628,7 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 	if protocolGiven {
 		return HandleError("--protocol, --bdp and --v0 need a <url>: run `bd connect <url> --protocol <v0|bdp>`")
 	}
-	target, err := httpclient.LoadTarget(beadsDir)
+	target, err := workspaceHTTPTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
 		// A report reads the backend without migrating anything, as every
 		// read of a workspace bd was not launched in must

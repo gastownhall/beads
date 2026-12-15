@@ -63,6 +63,9 @@ func pathIDWorkspace(t *testing.T, protocol string) {
 	if err := httpclient.SaveTarget(beadsDir, httpclient.Target{BaseURL: base, Protocol: protocol, V0NotOffered: protocol == string(wire.ProtocolBDP)}); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(`{"backend":"http"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("BEADS_DIR", beadsDir)
 }
 
@@ -117,6 +120,35 @@ func TestUnpinnedBDIDs(t *testing.T) {
 	for _, args := range [][]string{{"bd-1@r7"}, {"bd-1", "bd-2@r7"}, {"bd-1@"}, {"bd-1@a@b"}} {
 		if got, err := unpinnedBDIDs(args); err == nil {
 			t.Errorf("unpinnedBDIDs(%q) = %q; want a refusal", args, got)
+		}
+	}
+}
+
+func TestStaleBDPTargetDoesNotRoute(t *testing.T) {
+	pathIDWorkspace(t, string(wire.ProtocolBDP))
+	if _, ok := bdpNativeTarget(); !ok {
+		t.Fatal("connected workspace did not select BDP")
+	}
+	dir := os.Getenv("BEADS_DIR")
+	t.Chdir(filepath.Dir(dir))
+	t.Setenv("BD_EXPERIMENTAL_ASDESIRED", "1")
+	for _, metadata := range []string{`{"backend":"dolt"}`, `{}`, `{`, ""} {
+		file := filepath.Join(dir, "metadata.json")
+		if metadata == "" {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(file, []byte(metadata), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := bdpNativeHere(true); ok {
+			t.Errorf("class gate selected stale target for %q", metadata)
+		}
+		if _, ok := packageTarget(); ok {
+			t.Errorf("package selected stale target for %q", metadata)
+		}
+		if handled, err := runRouted(updateCmd, "update", []string{"pr-1"}); handled || err != nil {
+			t.Errorf("routed stale update for %q: %v, %v", metadata, handled, err)
 		}
 	}
 }

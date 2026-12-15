@@ -197,7 +197,7 @@ func bdpNativeHere(dbGiven bool) (target httpclient.Target, ok bool) {
 	if err != nil {
 		return target, false
 	}
-	target, err = httpclient.LoadTarget(filepath.Join(cwd, ".beads"))
+	target, err = workspaceHTTPTarget(filepath.Join(cwd, ".beads"))
 	if err != nil || target.Protocol != string(wire.ProtocolBDP) || !target.V0NotOffered {
 		return target, false
 	}

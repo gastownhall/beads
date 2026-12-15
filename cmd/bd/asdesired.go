@@ -57,7 +57,7 @@ func asdesiredTarget() (httpclient.Target, bool) {
 
 func packageTarget() (httpclient.Target, bool) {
 	if dir := resolveInitBeadsDir(); dir != "" {
-		t, err := httpclient.LoadTarget(dir)
+		t, err := workspaceHTTPTarget(dir)
 		return t, err == nil && t.Protocol == string(wire.ProtocolBDP)
 	}
 	return httpclient.Target{}, false

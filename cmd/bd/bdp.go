@@ -286,7 +286,7 @@ func dialBDPScope(scope string) (*httpclient.Conn, string, error) {
 		if beadsDir == "" {
 			return nil, "", bdpLocalError("no --scope, and no workspace to read a connection from (set BEADS_DIR, or run from inside a workspace)")
 		}
-		t, err := httpclient.LoadTarget(beadsDir)
+		t, err := workspaceHTTPTarget(beadsDir)
 		if errors.Is(err, httpclient.ErrNotConnected) {
 			return nil, "", bdpLocalError("no --scope, and %s is not connected to a service (run 'bd connect <url> --protocol bdp')", beadsDir)
 		}

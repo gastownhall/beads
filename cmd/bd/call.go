@@ -157,7 +157,7 @@ func dialCaller() (*caller, error) {
 	if beadsDir == "" {
 		return nil, HandleError("cannot resolve a workspace directory (set BEADS_DIR, or run from inside a workspace)")
 	}
-	target, err := httpclient.LoadTarget(beadsDir)
+	target, err := workspaceHTTPTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
 		return nil, HandleError("%s is not connected to a service; run `bd connect <url> --protocol bdp` first", beadsDir)
 	}

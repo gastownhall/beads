@@ -211,7 +211,7 @@ func runRouted(cmd *cobra.Command, command string, args []string) (handled bool,
 	if beadsDir == "" {
 		return false, nil
 	}
-	target, lerr := httpclient.LoadTarget(beadsDir)
+	target, lerr := workspaceHTTPTarget(beadsDir)
 	if lerr != nil || target.Protocol != string(wire.ProtocolBDP) || !target.V0NotOffered {
 		return false, nil
 	}
