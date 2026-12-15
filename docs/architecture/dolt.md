@@ -981,12 +981,13 @@ If you accidentally committed a Dolt data directory:
 Embedded mode is single-writer (enforced via file lock). If you need concurrent
 access, switch to server mode. See [Migrating Between Backends](#migrating-between-backends).
 
-Strict read-only commands do not wait for that lock: `bd --readonly`, the
+On Linux and macOS, strict read-only commands do not wait for that lock: `bd --readonly`, the
 `--dry-run`/`--inspect` previews, and cross-repo hydration open the database
 read-only without the lock when another process holds it, after Dolt's short
 internal timeout (about 100 ms). They read the last committed state, which can
 trail a write still in progress in the other process. Ordinary `bd show` and
-`bd list` (without `--readonly`) open writable and still wait.
+`bd list` (without `--readonly`) open writable and still wait. On Windows every
+open, read-only or not, still waits for the lock.
 
 ## Configuration Reference
 

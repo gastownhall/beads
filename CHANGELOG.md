@@ -1770,7 +1770,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   locked database) and opens the last committed state read-only without the
   lock. Writes through a read-only store are still refused. Writable opens,
   including the ordinary `bd show` and `bd list` without `--readonly`, are
-  unchanged.
+  unchanged. On Windows the strict read-only opens still wait for the lock:
+  there a lock-free reader would make a concurrent writer's `bd gc` fail.
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
