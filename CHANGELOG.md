@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.1-rc.1] - 2026-12-11
+## [1.4.1-rc.1] - 2026-12-15
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
 schema migration (the schema stays at v74, the ignored schema at v31) and
@@ -17,14 +17,21 @@ apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
 SQL file access of the Dolt servers bd generates a config for (see
 **Security**). Over `bd connect` /
 `bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
-against a policy serve, `bd mol burn` of a wisp molecule and the session of
-`bd update --status closed`, behind new behavior tokens that an older serve
-does not advertise (a new client then refuses or omits as before). It also
-fixes `bd prune` and `issues:sweep` deleting a closed bead that a live bead
-depends on, `bd mol squash`/`distill` on remote backends, holder checks and
-the assignee fence on `bd close`, and an interrupted migration step that
-wedged the store, and reports the binary's newest migrations in
-`bd version --json`.
+against a policy serve and the session of `bd update --status closed`,
+behind new behavior tokens that an older serve does not advertise (a new
+client then refuses or omits as before), and `bd mol burn` of a wisp
+molecule. It also fixes `bd prune` and `issues:sweep` deleting a closed bead
+that a live bead depends on, `bd mol squash`/`distill` on remote backends,
+holder checks on a `bd connect` workspace, and an interrupted migration step
+that wedged the store; it turns a migration stopped by schema-encoding drift
+into a typed refusal, points links at `gastownhall/beads`, and reports the
+binary's newest migrations in `bd version --json`.
+
+**Behavior change:** a bead assigned only by name (no live claim) now closes
+for anyone, matching Beads Cloud (names are labels); 1.4.0 refused a close by
+a different actor. A live claim still guards the bead (see **Changed**).
+Gas City main compares bd's help tree exactly, so split cities on gc main
+need a gc that knows bd 1.4.1 before they use it; gc v1.5.2 is unaffected.
 
 ### Security
 
