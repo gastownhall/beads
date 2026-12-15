@@ -412,8 +412,9 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		readOnly: true,
 		engine:   newEngineSlot(),
 	}
+	s.engine.open = OpenSQLReadOnly
 
-	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
+	db, cleanup, err := OpenSQLReadOnly(ctx, dataDir, database, branch)
 	if err != nil {
 		return nil, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}
