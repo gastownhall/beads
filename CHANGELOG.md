@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd --readonly` reads in embedded mode while another process holds the
+  database lock.** A strict read-only embedded command (`bd --readonly`, a
+  `--dry-run`/`--inspect` preview, cross-repo hydration) opened the database
+  the way a writer does, so it queued behind another process's
+  `.dolt/noms/LOCK` until that process finished. It now keeps Dolt's own
+  read-only fallback: it waits Dolt's 100 ms lock timeout per database, then
+  reads the last committed state without the lock. Writable opens, including
+  plain `bd show` and `bd list`, still wait for the lock, and writes through a
+  read-only store are still refused. (#8814, #8813)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

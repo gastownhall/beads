@@ -29,18 +29,42 @@ const (
 
 // OpenSQL opens an embedded Dolt database at dir. The returned cleanup
 // function closes both the *sql.DB and the underlying connector.
+//
+// The open retries while another process holds the database's lock, until
+// ctx is done: a store that can write must have the lock.
 func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	bo := backoff.NewExponentialBackOff()
+	bo.MaxElapsedTime = 0 // wait until ctx cancellation
+	bo.MaxInterval = 5 * time.Second
+	return openSQL(ctx, dir, database, branch, bo)
+}
+
+// openSQLReadOnly opens an embedded Dolt database for a store that never
+// writes (OpenReadOnly, OpenForPreviewCommand). It installs no BackOff, so
+// Dolt's own busy-lock handling stays on: when another process holds the
+// database's lock, Dolt waits its lockFileTimeout (100 ms) and then opens the
+// database read-only without the lock, instead of queueing behind the holder.
+// An uncontended open still takes the lock as before.
+func openSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	return openSQL(ctx, dir, database, branch, nil)
+}
+
+// openSQL is OpenSQL and openSQLReadOnly's shared body. bo is the driver's
+// lock-retry BackOff. Any non-nil bo, including backoff.StopBackOff or one
+// with no time budget, makes dolthub/driver set FailOnJournalLockTimeoutParam,
+// which turns off Dolt's read-only fallback and makes a busy lock an error.
+// So a store that can write always passes a non-nil bo, and only the
+// read-only opener passes nil.
+func openSQL(ctx context.Context, dir, database, branch string, bo backoff.BackOff) (*sql.DB, func() error, error) {
 	dsn := buildDSN(dir, database)
 
 	cfg, err := doltembed.ParseDSN(dsn)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = 0 // wait until ctx cancellation
-	bo.MaxInterval = 5 * time.Second
-	cfg.BackOff = bo
+	if bo != nil {
+		cfg.BackOff = bo
+	}
 
 	connector, err := doltembed.NewConnector(cfg)
 	if err != nil {

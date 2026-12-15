@@ -1,0 +1,123 @@
+//go:build cgo && !windows
+
+package embeddeddolt
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/testutil"
+)
+
+// readOnlyHeldLockBudget is how long a strict read-only open plus one read
+// may take while another holder has every noms/LOCK. Dolt's read-only
+// fallback waits lockFileTimeout (100 ms) per database; the budget leaves
+// room for a loaded CI host while staying far below the 10 s context a
+// waiting open would run out.
+const readOnlyHeldLockBudget = 5 * time.Second
+
+// TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock pins that the strict
+// read-only stores (OpenReadOnly, OpenForPreviewCommand) read while another
+// open file description holds every .dolt/noms/LOCK, through Dolt's
+// read-only fallback, instead of queueing behind the lock as a writer does
+// (gastownhall/beads#8814, #8813). It is unix-only because whether
+// testutil.HoldDoltDatabaseLock's Windows LockFileEx conflicts with Dolt's
+// own lock there is unverified.
+func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
+	ctx := context.Background()
+	const database = "rolock"
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+
+	w, err := Open(ctx, beadsDir, database, "main")
+	if err != nil {
+		t.Fatalf("writable Open: %v", err)
+	}
+	if err := w.SetConfig(ctx, "issue_prefix", "rl"); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	if err := w.RunInTransaction(ctx, "bd: create rl-1", func(tx storage.Transaction) error {
+		return tx.CreateIssue(ctx, engineTestIssue("rl-1"), "tester")
+	}); err != nil {
+		t.Fatalf("create rl-1: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	requireEngineReleased(t, w)
+
+	t.Run("locks held", func(t *testing.T) {
+		holdEveryDoltDatabaseLock(t, filepath.Join(beadsDir, "embeddeddolt"))
+
+		for name, open := range map[string]func(context.Context, string, string, string) (*EmbeddedDoltStore, error){
+			"OpenReadOnly":          OpenReadOnly,
+			"OpenForPreviewCommand": OpenForPreviewCommand,
+		} {
+			t.Run(name, func(t *testing.T) {
+				octx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+
+				// AC-1: open plus first read does not wait for the lock.
+				start := time.Now()
+				ro, err := open(octx, beadsDir, database, "main")
+				if err != nil {
+					t.Fatalf("%s with every noms/LOCK held = %v after %s; want Dolt's lock-free read-only open", name, err, time.Since(start))
+				}
+				t.Cleanup(func() { _ = ro.Close() })
+				requireReadsIssue(t, octx, ro, "rl-1", start, "first read")
+
+				if err := ro.Close(); err != nil {
+					t.Fatalf("Close %s: %v", name, err)
+				}
+			})
+		}
+	})
+
+}
+
+// holdEveryDoltDatabaseLock takes, through its own open file description,
+// the noms/LOCK of every Dolt database under dataDir until t ends, as another
+// process with those databases open would.
+func holdEveryDoltDatabaseLock(t *testing.T, dataDir string) {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".dolt" {
+			if st, statErr := os.Stat(filepath.Join(p, "noms")); statErr == nil && st.IsDir() {
+				dirs = append(dirs, filepath.Dir(p))
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dataDir, err)
+	}
+	if len(dirs) == 0 {
+		t.Fatalf("no Dolt database under %s", dataDir)
+	}
+	for _, dir := range dirs {
+		testutil.HoldDoltDatabaseLock(t, dir)
+	}
+}
+
+func requireReadsIssue(t *testing.T, ctx context.Context, store *EmbeddedDoltStore, id string, start time.Time, what string) {
+	t.Helper()
+	issue, err := store.GetIssue(ctx, id)
+	if err != nil {
+		t.Fatalf("%s: GetIssue(%s) = %v after %s", what, id, err, time.Since(start))
+	}
+	if issue == nil || issue.ID != id {
+		t.Fatalf("%s: GetIssue(%s) = %+v, want the issue", what, id, issue)
+	}
+	if took := time.Since(start); took >= readOnlyHeldLockBudget {
+		t.Fatalf("%s took %s with the lock held, want under %s", what, took, readOnlyHeldLockBudget)
+	}
+}
