@@ -98,5 +98,49 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 				}
 			})
 		}
+
+		// AC-2: after the idle expiry disposes the engine, the next read
+		// reopens it, and the reopen must be as lock-free as the first
+		// open. This catches a fix that changes only the drift-check open:
+		// there the first read itself hangs on the engine slot's opener.
+		for _, entry := range []struct {
+			name string
+			open func(context.Context, string, string, string) (*EmbeddedDoltStore, error)
+		}{
+			{"OpenReadOnly", OpenReadOnly},
+			{"OpenForPreviewCommand", OpenForPreviewCommand},
+		} {
+			t.Run("reopen after idle expiry "+entry.name, func(t *testing.T) {
+				openCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				store, err := entry.open(openCtx, beadsDir, database, "main")
+				if err != nil {
+					t.Fatalf("open with noms/LOCK held: %v", err)
+				}
+				defer func() { _ = store.Close() }()
+				counter := &engineCounter{}
+				store.engine.open = counter.wrap(store.engine.open)
+				store.engine.idle = 5 * time.Millisecond
+				if _, err := store.GetIssue(openCtx, "rl-1"); err != nil {
+					t.Fatalf("first read with noms/LOCK held: %v", err)
+				}
+				waitForEngineRelease(t, counter)
+
+				start := time.Now()
+				got, err := store.GetIssue(openCtx, "rl-1")
+				if err != nil {
+					t.Fatalf("read after idle expiry with noms/LOCK held after %s = %v", time.Since(start), err)
+				}
+				if got == nil || got.ID != "rl-1" {
+					t.Fatalf("GetIssue after idle expiry = %+v, want issue rl-1", got)
+				}
+				if d := time.Since(start); d > 5*time.Second {
+					t.Fatalf("read after idle expiry took %s with the lock held; want under 5s", d)
+				}
+				if n := counter.opens.Load(); n != 2 {
+					t.Fatalf("opened %d engines, want 2 (before and after the idle expiry)", n)
+				}
+			})
+		}
 	})
 }
