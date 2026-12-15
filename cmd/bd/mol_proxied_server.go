@@ -302,6 +302,10 @@ func runMolBondProxiedServer(ctx context.Context, in molBondInput) error {
 	}
 	defer plan.Close()
 
+	if err := checkMolBondPlanVars(plan, in); err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
 	if in.dryRun {
 		renderMolBondDryRun(in, plan.a.issue, plan.a.formula, plan.b.issue, plan.b.formula)
 		return nil

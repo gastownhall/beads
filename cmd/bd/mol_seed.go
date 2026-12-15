@@ -76,7 +76,7 @@ func verifyFormula(formulaName string, vars map[string]string) error {
 	// 2. Formula syntax is valid
 	// 3. Formula can be resolved (extends, etc.)
 	// 4. Formula can be cooked to subgraph
-	_, err := resolveAndCookFormulaWithVars(formulaName, nil, vars)
+	subgraph, err := resolveAndCookFormulaWithVars(formulaName, nil, vars)
 	if err != nil {
 		if errors.Is(err, formula.ErrVarValidation) || errors.Is(err, formula.ErrValidation) {
 			// Don't double-wrap: the --var values fail enum/pattern/
@@ -86,7 +86,9 @@ func verifyFormula(formulaName string, vars map[string]string) error {
 		}
 		return fmt.Errorf("formula %q not accessible: %w", formulaName, err)
 	}
-	return nil
+	// Pour refuses a --var the formula cannot consume; report it here rather
+	// than vouch for the formula.
+	return checkUnknownVars(subgraph, nil, vars)
 }
 
 func init() {

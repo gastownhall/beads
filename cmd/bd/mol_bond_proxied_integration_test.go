@@ -274,6 +274,32 @@ func TestProxiedServerMolBond(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown_var_is_refused_before_spawning", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mbuv")
+		writeFormulaFixture(t, p, twoStepFormula("arm", "Capture {{worker_name}}"))
+		patrol := bdProxiedCreate(t, bd, p.dir, "Patrol", "--type", "epic")
+
+		for _, extra := range [][]string{nil, {"--dry-run"}} {
+			args := append([]string{"mol", "bond", "arm", patrol.ID, "--var", "worker_name=ace", "--var", "wroker_name=x"}, extra...)
+			out, err := bdProxiedRun(t, bd, p.dir, args...)
+			if err == nil {
+				t.Fatalf("bd %v accepted a --var the proto cannot consume:\n%s", args, out)
+			}
+			if !strings.Contains(string(out), "unknown variables: wroker_name") {
+				t.Fatalf("bd %v: output does not name the unknown var:\n%s", args, out)
+			}
+		}
+		if got := bdProxiedListJSON(t, bd, p, "--all"); len(got) != 1 {
+			t.Fatalf("store holds %d issues after refused bonds, want only the patrol", len(got))
+		}
+
+		out, err := bdProxiedRun(t, bd, p.dir, "mol", "bond", "arm", patrol.ID, "--var", "worker_name=ace", "--json")
+		if err != nil {
+			t.Fatalf("bd mol bond with a consumable var: %v\n%s", err, out)
+		}
+	})
+
 	// bd-tqdsvo (GH#5732): the direct-store route resolves a bond operand
 	// that lives only in a prefix-routed rig; the proxied-server route must
 	// find it too instead of resolving both operands in the served UOW only,

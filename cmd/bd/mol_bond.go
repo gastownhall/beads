@@ -124,8 +124,16 @@ func runMolBond(cmd *cobra.Command, args []string) error {
 	}
 	defer plan.Close()
 
+	// Checked before the writable reopen, so a refused --var never opens a
+	// routed rig for writing, and dry-run refuses it as execution does.
+	if err := checkMolBondPlanVars(plan, in); err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
 	// Dry-run uses the exact same read-only discovery and store-policy
-	// validation as execution. It stops before writable reopen or formula cook.
+	// validation as execution. It stops before writable reopen; a formula
+	// operand is cooked only in memory, and only by checkMolBondPlanVars when
+	// --var is set.
 	if in.dryRun {
 		renderMolBondDryRun(in, plan.a.issue, plan.a.formula, plan.b.issue, plan.b.formula)
 		return nil
@@ -607,14 +615,8 @@ func buildAttachCloneOpts(subgraph *TemplateSubgraph, mol *types.Issue, bondType
 	// extractRequiredVariables returns the unfiltered list when VarDefs is nil,
 	// so a legacy template still requires every var it mentions.
 	vars = applyVariableDefaults(vars, subgraph)
-	var missingVars []string
-	for _, v := range extractRequiredVariables(subgraph) {
-		if _, ok := vars[v]; !ok {
-			missingVars = append(missingVars, v)
-		}
-	}
-	if len(missingVars) > 0 {
-		return CloneOptions{}, fmt.Errorf("missing required variables: %s (use --var)", strings.Join(missingVars, ", "))
+	if err := checkMissingBondVars(subgraph, vars); err != nil {
+		return CloneOptions{}, err
 	}
 
 	makeEphemeral := mol.Ephemeral
@@ -964,6 +966,104 @@ func materializeMolBondOperand(ctx context.Context, activeStore storage.DoltStor
 			IssueMap: map[string]*types.Issue{issue.ID: issue},
 		},
 	}, nil
+}
+
+// checkMolBondVars refuses --var names the bond cannot consume, as pour and
+// wisp do (checkUnknownVars). Only a proto operand consumes vars: the one a
+// bond spawns onto a molecule, or either one cooked into a compound proto.
+// When an arm is spawned, a name --ref uses is consumed too. A bond with no
+// proto operand is not checked, and neither is one whose proto was loaded from
+// the database, exactly as for pour. A spawn that also lacks a required var
+// reports that first, as pour does, with the error the spawn itself gives.
+// Without any --var there is nothing to check here, and a missing required var
+// is left to the spawn.
+func checkMolBondVars(opA, opB *molBondOperand, childRef string, vars map[string]string) error {
+	if len(vars) == 0 {
+		return nil
+	}
+	var protos []*TemplateSubgraph
+	for _, op := range []*molBondOperand{opA, opB} {
+		if op.bondsAsProto() {
+			protos = append(protos, op.subgraph)
+		}
+	}
+	switch len(protos) {
+	case 0:
+		return nil
+	case 1:
+		if protos[0].DeclaredVarsKnown {
+			if err := checkMissingBondVars(protos[0], applyVariableDefaults(vars, protos[0])); err != nil {
+				return err
+			}
+		}
+		vars = varsNotNamedIn(vars, childRef)
+	}
+	return checkUnknownVars(protos[0], protos[1:], vars)
+}
+
+// checkMissingBondVars refuses a spawn of subgraph when vars, with defaults
+// already applied, lacks a required variable.
+func checkMissingBondVars(subgraph *TemplateSubgraph, vars map[string]string) error {
+	var missing []string
+	for _, name := range extractRequiredVariables(subgraph) {
+		if _, ok := vars[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("missing required variables: %s (use --var)", strings.Join(missing, ", "))
+}
+
+// varsNotNamedIn returns vars without the names substituteVariables would
+// replace in text. It matches variablePattern itself, not extractVariables,
+// which skips names such as index and key that substitution does replace.
+func varsNotNamedIn(vars map[string]string, text string) map[string]string {
+	named := make(map[string]bool)
+	for _, match := range variablePattern.FindAllStringSubmatch(text, -1) {
+		named[match[1]] = true
+	}
+	out := make(map[string]string, len(vars))
+	for name, value := range vars {
+		if !named[name] {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// checkMolBondPlanVars runs checkMolBondVars on a planned bond without writing
+// anything, so both dry-run and execution refuse before a writable reopen: a
+// formula operand is cooked in memory, and an issue operand stands as itself
+// (a proto loaded from the database is not checked either way, so it is not
+// loaded). A cook that fails for any other reason stands the check down and
+// leaves that failure to the path that already reports it.
+func checkMolBondPlanVars(plan *molBondPlan, in molBondInput) error {
+	if len(in.vars) == 0 {
+		return nil
+	}
+	opA, ok := plannedMolBondOperand(plan.a, in.vars)
+	if !ok {
+		return nil
+	}
+	opB, ok := plannedMolBondOperand(plan.b, in.vars)
+	if !ok {
+		return nil
+	}
+	return checkMolBondVars(opA, opB, in.childRef, in.vars)
+}
+
+func plannedMolBondOperand(d *molBondDiscovery, vars map[string]string) (*molBondOperand, bool) {
+	if d.issue != nil {
+		return &molBondOperand{subgraph: &TemplateSubgraph{
+			Root:     d.issue,
+			Issues:   []*types.Issue{d.issue},
+			IssueMap: map[string]*types.Issue{d.issue.ID: d.issue},
+		}}, true
+	}
+	op, err := cookMolBondFormulaOperand(d.operand, vars)
+	return op, err == nil
 }
 
 // cookMolBondFormulaOperand cooks a planned formula operand in memory.

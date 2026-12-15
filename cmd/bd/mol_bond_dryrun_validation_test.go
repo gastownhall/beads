@@ -72,15 +72,7 @@ func installDryrunProbe(t *testing.T) {
 // touching HOME or the working directory.
 func writeSearchableFormula(t *testing.T, name, body string) {
 	t.Helper()
-	root := t.TempDir()
-	dir := filepath.Join(root, ".beads", "formulas")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir formulas dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name+".formula.toml"), []byte(body), 0o644); err != nil {
-		t.Fatalf("write formula: %v", err)
-	}
-	t.Setenv("GT_ROOT", root)
+	writeSearchableFormulas(t, map[string]string{name: body})
 }
 
 // A waits_for gate with no needs: nothing to infer a spawner from, so the
