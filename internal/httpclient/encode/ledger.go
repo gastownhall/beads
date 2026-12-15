@@ -429,7 +429,8 @@ func designRows() []Row {
 			ID: "L-claim-prose", Kind: KindDegrade,
 			What: "a claim refusal's MESSAGE does not carry the ClaimedBy/NotClaimableStatus fragments, so beads.ParseClaimConflict recovers nothing from it over http",
 			Why: "the fragments exist so that parser can recover the conflicting assignee and status from PROSE. Over the wire both arrive as typed extension members and *ClaimConflictError is reconstructed whole, so a caller reading the FIELDS loses nothing. " +
-				"Recomposing the copy client-side would mean re-implementing which copy each refusal shape gets — an open issue held by someone else deliberately omits the assignee tail, an in-progress one carries it — which is a second implementation of the very rule the fragments were introduced to keep single",
+				"Recomposing the copy client-side would mean re-implementing which copy each refusal shape gets — an open issue held by someone else deliberately omits the assignee tail, an in-progress one carries it — which is a second implementation of the very rule the fragments were introduced to keep single. " +
+				"The wire layer still does not; `bd update --claim` composes the copy at DISPLAY time from the typed members (cmd/bd claimConflictRefusal), so its printed line matches the local route's, and the error value a caller of the role holds is unchanged",
 			SpecRow:  "D8 row 3",
 			PinnedBy: pinnedByS3Conformance,
 		},
