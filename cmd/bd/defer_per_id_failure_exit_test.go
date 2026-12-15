@@ -24,9 +24,10 @@ const deferPerIDFailureExitCode = 0
 // command that wanders off the path under test fails loudly.
 type deferPerIDFailureStore struct {
 	storage.DoltStorage
-	issues  map[string]*types.Issue
-	failID  string
-	written []string
+	issues     map[string]*types.Issue
+	failID     string
+	failLoadID string
+	written    []string
 }
 
 func (s *deferPerIDFailureStore) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) ([]*types.Issue, error) {
@@ -40,6 +41,9 @@ func (s *deferPerIDFailureStore) SearchIssues(_ context.Context, _ string, filte
 }
 
 func (s *deferPerIDFailureStore) GetIssue(_ context.Context, id string) (*types.Issue, error) {
+	if id == s.failLoadID {
+		return nil, errors.New("the read failed")
+	}
 	return s.issues[id], nil
 }
 
@@ -124,5 +128,113 @@ func TestDeferAndUndeferPerIDWriteFailureExitCode(t *testing.T) {
 				t.Errorf("wrote %v, want the other id to have run", stub.written)
 			}
 		})
+	}
+}
+
+// runDeferWithStub runs bd defer's direct route over stub with args and
+// returns the exit code main would give and the stderr it printed.
+func runDeferWithStub(t *testing.T, stub *deferPerIDFailureStore, args ...string) (int, string) {
+	t.Helper()
+	oldStore, oldDidWrite := store, commandDidWrite.Load()
+	store = stub
+	t.Cleanup(func() {
+		store = oldStore
+		commandDidWrite.Store(oldDidWrite)
+	})
+	var err error
+	stderr := captureStderrDuring(t, func() { err = deferCmd.RunE(deferCmd, args) })
+	code := 0
+	if err != nil {
+		code = 1 // what main does with an error that names no code
+		if c, ok := exitCodeFromError(err); ok {
+			code = c
+		}
+	}
+	return code, stderr
+}
+
+// TestDeferRefusesClosedIssue pins bd-g416b2 at the command's seam: deferring
+// a closed issue would run storage's reopen path and wipe its close metadata,
+// so bd defer refuses it, writes nothing for it, points at bd reopen, and
+// exits 1.
+func TestDeferRefusesClosedIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantWritten []string
+	}{
+		{name: "closed_alone", args: []string{"t-closed"}},
+		{name: "closed_twice", args: []string{"t-closed", "t-closed"}},
+		// A closed issue is a per-issue conflict: the open issue named
+		// beside it is still deferred, and the command still exits 1.
+		{name: "mixed_batch", args: []string{"t-closed", "t-open"}, wantWritten: []string{"t-open"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+				"t-closed": {ID: "t-closed", Status: types.StatusClosed},
+				"t-open":   {ID: "t-open", Status: types.StatusOpen},
+			}}
+			code, stderr := runDeferWithStub(t, stub, tc.args...)
+			if code != 1 {
+				t.Errorf("bd defer %v on a closed issue: exit %d, want 1\nstderr:\n%s", tc.args, code, stderr)
+			}
+			for _, want := range []string{"Cannot defer t-closed", "it is closed", "bd reopen t-closed"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want %q", stderr, want)
+				}
+			}
+			wantRefusals := strings.Count(strings.Join(tc.args, " "), "t-closed")
+			if n := strings.Count(stderr, "Cannot defer t-closed"); n != wantRefusals {
+				t.Errorf("refusal printed %d times, want once per closed argument (%d)\nstderr:\n%s", n, wantRefusals, stderr)
+			}
+			if !slices.Equal(stub.written, tc.wantWritten) {
+				t.Errorf("wrote %v, want %v (nothing for a closed issue)", stub.written, tc.wantWritten)
+			}
+		})
+	}
+}
+
+// TestDeferNonClosedIssuesUnchanged pins that the closed-issue refusal
+// (bd-g416b2) leaves every other status alone: open, in-progress and
+// already-deferred issues are all deferred, nothing is refused, and the
+// command exits 0.
+func TestDeferNonClosedIssuesUnchanged(t *testing.T) {
+	stub := &deferPerIDFailureStore{issues: map[string]*types.Issue{
+		"t-open":     {ID: "t-open", Status: types.StatusOpen},
+		"t-progress": {ID: "t-progress", Status: types.StatusInProgress},
+		"t-deferred": {ID: "t-deferred", Status: types.StatusDeferred},
+	}}
+	args := []string{"t-open", "t-progress", "t-deferred"}
+	code, stderr := runDeferWithStub(t, stub, args...)
+	if code != 0 {
+		t.Errorf("bd defer %v: exit %d, want 0\nstderr:\n%s", args, code, stderr)
+	}
+	if strings.Contains(stderr, "Cannot defer") {
+		t.Errorf("bd defer refused an issue that is not closed\nstderr:\n%s", stderr)
+	}
+	if !slices.Equal(stub.written, args) {
+		t.Errorf("wrote %v, want %v", stub.written, args)
+	}
+}
+
+// TestDeferLookupFailureWithoutReasonKeepsExitZero pins the per-ID failure
+// contract for a batch with no closed issue (bd-g416b2): the direct route now
+// loads every issue for the closed guard, so a per-ID read failure is
+// reported as "Error loading <id>" and keeps exit 0 even without --reason,
+// where the base never read the issue at all and deferred it blindly.
+func TestDeferLookupFailureWithoutReasonKeepsExitZero(t *testing.T) {
+	stub := &deferPerIDFailureStore{failLoadID: "t-loadfail", issues: map[string]*types.Issue{
+		"t-loadfail": {ID: "t-loadfail", Status: types.StatusOpen},
+		"t-open":     {ID: "t-open", Status: types.StatusOpen},
+	}}
+	code, stderr := runDeferWithStub(t, stub, "t-loadfail", "t-open")
+	if code != deferPerIDFailureExitCode {
+		t.Errorf("bd defer with one id's read failing: exit %d, want %d\nstderr:\n%s", code, deferPerIDFailureExitCode, stderr)
+	}
+	if !strings.Contains(stderr, "Error loading t-loadfail: the read failed") {
+		t.Errorf("stderr = %q, want an 'Error loading t-loadfail' line", stderr)
+	}
+	if !slices.Equal(stub.written, []string{"t-open"}) {
+		t.Errorf("wrote %v, want the other id to have run", stub.written)
 	}
 }
