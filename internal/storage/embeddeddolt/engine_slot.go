@@ -19,7 +19,9 @@ import (
 const defaultEngineIdle = 200 * time.Millisecond
 
 // sqlOpener opens an embedded engine the way OpenSQL does. It is a per-store
-// seam so tests can count engine opens; production stores always use OpenSQL.
+// seam so each store opens with the opener its writability calls for —
+// OpenSQL when it can write, openSQLReadOnly when it cannot — and so tests
+// can count engine opens by wrapping either.
 type sqlOpener func(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error)
 
 // engineSlot owns the one embedded engine a store reuses across operations
@@ -60,14 +62,18 @@ type engineSlot struct {
 	// concurrent Closes to wait on.
 	disposed chan struct{}
 
-	// open is the engine opener (OpenSQL outside tests) and idle the expiry
-	// (defaultEngineIdle outside tests).
+	// open is the engine opener (OpenSQL for a writable store,
+	// openSQLReadOnly for a read-only one; tests wrap a counter around
+	// either) and idle the expiry (defaultEngineIdle outside tests).
 	open sqlOpener
 	idle time.Duration
 }
 
-func newEngineSlot() *engineSlot {
-	return &engineSlot{sem: make(chan struct{}, 1), disposed: make(chan struct{}), open: OpenSQL, idle: defaultEngineIdle}
+// newEngineSlot builds a slot that opens its engines through open, so a
+// store that cannot write never queues for the journal lock (openSQLReadOnly)
+// while a store that can keeps OpenSQL's lock-retry BackOff.
+func newEngineSlot(open sqlOpener) *engineSlot {
+	return &engineSlot{sem: make(chan struct{}, 1), disposed: make(chan struct{}), open: open, idle: defaultEngineIdle}
 }
 
 // dispose closes the cached engine, if any. Callers hold sem.

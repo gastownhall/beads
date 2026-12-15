@@ -1741,6 +1741,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A strict `bd --readonly` command reads while another process holds the
+  database's lock, instead of queueing behind it.** In embedded mode, every
+  open went through `OpenSQL`, which always installs the driver's lock-retry
+  `BackOff`; any `BackOff` makes the driver disable Dolt's own handling of a
+  busy journal lock (wait 100 ms, then open the database read-only without
+  the lock). The strict read-only stores — `bd --readonly`, and the
+  `--dry-run`/`--inspect` previews — never write but paid the same wait, so a
+  `bd --readonly show` whose database was held by another process hung until
+  its context ended. Their opens now go through a no-`BackOff` opener at both
+  places they open an engine (the open-time drift check and the engine slot's
+  lazy reopen), so they read a committed snapshot without waiting beyond
+  Dolt's 100 ms. Every writable open, including the store behind ordinary
+  `bd show` and `bd list`, keeps waiting for the lock as before, and writes
+  through a read-only store are still refused with `ErrReadOnly`.
+  (#8814, #8813)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
