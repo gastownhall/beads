@@ -68,7 +68,19 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 					t.Fatalf("%s with every noms/LOCK held = %v after %s; want Dolt's lock-free read-only open", name, err, time.Since(start))
 				}
 				t.Cleanup(func() { _ = ro.Close() })
+				counter := &engineCounter{}
+				ro.engine.open = counter.wrap(ro.engine.open)
+				ro.engine.idle = 5 * time.Millisecond
 				requireReadsIssue(t, octx, ro, "rl-1", start, "first read")
+
+				// AC-2: once idle expiry has disposed the engine, the reopen
+				// takes the same lock-free path.
+				waitForEngineDisposals(t, counter, 1)
+				start = time.Now()
+				requireReadsIssue(t, octx, ro, "rl-1", start, "read after idle reopen")
+				if o := counter.opens.Load(); o != 2 {
+					t.Fatalf("engine opens = %d, want 2 (the second read reopened the engine)", o)
+				}
 
 				if err := ro.Close(); err != nil {
 					t.Fatalf("Close %s: %v", name, err)
@@ -119,5 +131,16 @@ func requireReadsIssue(t *testing.T, ctx context.Context, store *EmbeddedDoltSto
 	}
 	if took := time.Since(start); took >= readOnlyHeldLockBudget {
 		t.Fatalf("%s took %s with the lock held, want under %s", what, took, readOnlyHeldLockBudget)
+	}
+}
+
+func waitForEngineDisposals(t *testing.T, counter *engineCounter, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(readOnlyHeldLockBudget)
+	for counter.closes.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("engine disposals = %d after %s, want %d (idle expiry did not dispose the engine)", counter.closes.Load(), readOnlyHeldLockBudget, n)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
