@@ -72,6 +72,19 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		requireLockProbeValue(t, readCtx, ro, "OpenReadOnly after idle reopen")
 	})
+
+	t.Run("OpenForPreviewCommand reads the pre-lock value", func(t *testing.T) {
+		readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+		defer cancelRead()
+		start := time.Now()
+		preview, err := embeddeddolt.OpenForPreviewCommand(readCtx, beadsDir, "lockdb", "main")
+		if err != nil {
+			t.Fatalf("OpenForPreviewCommand under a held LOCK: %v (after %s)", err, time.Since(start))
+		}
+		defer func() { _ = preview.Close() }()
+		requireLockProbeValue(t, readCtx, preview, "OpenForPreviewCommand")
+		t.Logf("preview open and read under a held LOCK took %s", time.Since(start))
+	})
 }
 
 // requireLockProbeValue reads the probe key through store and fails unless it
