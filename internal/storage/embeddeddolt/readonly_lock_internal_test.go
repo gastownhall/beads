@@ -4,14 +4,17 @@ package embeddeddolt
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/testutil"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // readOnlyHeldLockBudget is how long a strict read-only open plus one read
@@ -53,6 +56,22 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 	t.Run("locks held", func(t *testing.T) {
 		holdEveryDoltDatabaseLock(t, filepath.Join(beadsDir, "embeddeddolt"))
 
+		// AC-3: the control. A writer must have the lock, so its open fails
+		// with Dolt's lock error, which proves the lock really is held.
+		t.Run("writable OpenSQL fails on the lock", func(t *testing.T) {
+			wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			db, cleanup, err := OpenSQL(wctx, w.dataDir, database, "main")
+			if err == nil {
+				_ = db
+				_ = cleanup()
+				t.Fatal("writable OpenSQL succeeded while every noms/LOCK was held; the test's lock is not Dolt's")
+			}
+			if !strings.Contains(err.Error(), "locked") {
+				t.Fatalf("writable OpenSQL = %v; want Dolt's database-locked error, not only the deadline", err)
+			}
+		})
+
 		for name, open := range map[string]func(context.Context, string, string, string) (*EmbeddedDoltStore, error){
 			"OpenReadOnly":          OpenReadOnly,
 			"OpenForPreviewCommand": OpenForPreviewCommand,
@@ -82,6 +101,15 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 					t.Fatalf("engine opens = %d, want 2 (the second read reopened the engine)", o)
 				}
 
+				// AC-3: writes through the read-only store are still refused.
+				if err := ro.SetConfig(octx, "issue_prefix", "zz"); !errors.Is(err, ErrReadOnly) {
+					t.Fatalf("SetConfig through %s = %v, want ErrReadOnly", name, err)
+				}
+				if err := ro.RunInTransaction(octx, "bd: create rl-2", func(tx storage.Transaction) error {
+					return tx.CreateIssue(octx, engineTestIssue("rl-2"), "tester")
+				}); !errors.Is(err, ErrReadOnly) {
+					t.Fatalf("RunInTransaction through %s = %v, want ErrReadOnly", name, err)
+				}
 				if err := ro.Close(); err != nil {
 					t.Fatalf("Close %s: %v", name, err)
 				}
@@ -89,6 +117,28 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 		}
 	})
 
+	// AC-3: with the locks released, a writer finds nothing changed.
+	t.Run("unchanged after release", func(t *testing.T) {
+		after, err := Open(ctx, beadsDir, database, "main")
+		if err != nil {
+			t.Fatalf("writable Open after release: %v", err)
+		}
+		t.Cleanup(func() { _ = after.Close() })
+		issues, err := after.SearchIssues(ctx, "", types.IssueFilter{})
+		if err != nil {
+			t.Fatalf("SearchIssues: %v", err)
+		}
+		if len(issues) != 1 || issues[0].ID != "rl-1" {
+			ids := make([]string, 0, len(issues))
+			for _, issue := range issues {
+				ids = append(ids, issue.ID)
+			}
+			t.Fatalf("issues after release = %v, want [rl-1]", ids)
+		}
+		if got, err := after.GetConfig(ctx, "issue_prefix"); err != nil || got != "rl" {
+			t.Fatalf("issue_prefix after release = %q, %v; want %q", got, err, "rl")
+		}
+	})
 }
 
 // holdEveryDoltDatabaseLock takes, through its own open file description,
