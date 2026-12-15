@@ -26,11 +26,8 @@ previously installed the old tap formula as `bd`, see
 [Migrating from the old Homebrew tap](/getting-started/upgrading#homebrew) to
 switch to the core formula.
 
-**Why Homebrew?**
-- Simple one-command install
-- Automatic updates via `brew upgrade`
-- No need to install Go
-- Handles PATH setup automatically
+Check `bd version`. For these docs, look for `1.4.0`. Continue with
+[Quick Start](/getting-started/quickstart) or [join an existing project](/getting-started/sync-setup).
 
 ### Mise-en-place (macOS/Linux/Windows)
 
@@ -42,14 +39,6 @@ mise use -g github:gastownhall/beads
 ```
 
 The `-g` enables beads globally. To enable project-specific versions, omit it.
-
-**Why Mise?**
-- Same as Homebrew: simple, updates via `mise up`, works without Go, handles PATH
-- Supports all platforms
-- Always the latest release
-- May optionally use a different release version for specific projects
-
-Mise's Go backend follows the same caveats as `go install`; prefer the release backend above.
 
 ### Quick Install Script (macOS/Linux/FreeBSD)
 
@@ -437,9 +426,6 @@ To completely remove Beads from a repository, see [Uninstalling](/recovery/unins
 
 ## Next Steps
 
-After installation:
-
-1. **Initialize a project**: `cd your-project && bd init`
-2. **Learn the basics**: See [Quick Start](/getting-started/quickstart)
-3. **Configure your agent**: See [IDE Setup](/getting-started/ide-setup), or run `bd setup --list`
-4. **Explore examples**: Check out the [examples/](https://github.com/gastownhall/beads/tree/main/examples) directory
+- [Try Beads in a new project](/getting-started/quickstart).
+- [Get the issues for an existing project](/getting-started/sync-setup).
+- [Connect an agent or editor](/getting-started/ide-setup).

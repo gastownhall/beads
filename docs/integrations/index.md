@@ -3,10 +3,8 @@ title: Integrations
 description: Browse every beads editor and agent integration, from bd setup recipes to MCP-based clients
 ---
 
-Beads integration pages are based on two sources of support in the repository:
-
-- Built-in `bd setup` recipes from `internal/recipes/recipes.go`
-- First-party MCP integrations and editor guides already shipped in the repo
+For issue sync, see [Notion](/integrations/notion) or [Azure DevOps](/integrations/azure-devops).
+For coding agents, start with the [agent workflow](/getting-started/agents).
 
 Run this command to see the built-in setup recipes supported by your installed `bd` binary:
 

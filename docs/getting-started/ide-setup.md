@@ -3,22 +3,35 @@ title: IDE Setup
 description: Configure bd setup recipes, hooks, and instruction files for Claude Code, Cursor, Gemini, Copilot, and other coding agents
 ---
 
-Configure your IDE or coding agent for optimal beads integration.
+A new agent session needs to know where to find the project's work.
+Beads can add instructions and startup hooks to your editor so the agent
+can [resume an issue](/getting-started/agents) without your previous chat.
 
-Last reviewed: 2026-10-05
+Last reviewed: 2026-12-15
 
 Freshness source: `cmd/bd/setup*.go` and `internal/recipes/`.
 
 ## How `bd setup` Works
 
-The `bd setup` command uses a **recipe-based architecture**: recipes define where beads workflow instructions are written. Built-in recipes cover popular tools, and you can add custom recipes for any other tool (see Custom Recipes below). Integrations complement each other — you can install several at once.
+A recipe tells Beads which files to write for a tool. Start in an
+[initialized project](/getting-started/quickstart) and run `bd setup --list`.
+Choose your tool in the table below. For example, check Claude Code first
+because `bd init` can already have configured it.
 
 ```bash
-bd setup --list             # Show all available recipes
-bd setup claude             # Install an integration (claude, cursor, gemini, ...)
-bd setup claude --check     # Verify installation
-bd setup claude --remove    # Uninstall
+bd setup claude --check
 ```
+
+If the check says the integration is missing or stale, install it and
+verify again.
+
+```bash
+bd setup claude
+bd setup claude --check
+```
+
+Restart the editor and ask the agent which issues are ready.
+To uninstall this integration, use `bd setup claude --remove`.
 
 | Recipe | Files written | Details |
 |--------|---------------|---------|
@@ -271,11 +284,8 @@ Create `.vscode/mcp.json` in your project:
 }
 ```
 
-Initialize beads and reload VS Code:
-
-```bash
-bd init --quiet
-```
+[Initialize a new project](/getting-started/quickstart) or
+[join an existing one](/getting-started/sync-setup), then reload VS Code.
 
 See [GitHub Copilot Integration](/integrations/github-copilot) for detailed setup.
 
@@ -302,37 +312,10 @@ In hook contexts, `bd prime --hook-json` wraps the output in the SessionStart JS
 bd prime --memories-only
 ```
 
-**Why context efficiency matters:**
-- Compute cost scales with tokens
-- Latency increases with context size
-- Models attend better to smaller, focused contexts
-
 ## MCP Server (Alternative)
 
-For MCP-only environments (Claude Desktop, no shell access):
-
-```bash
-# Install MCP server
-pip install beads-mcp
-```
-
-Add to Claude Desktop config:
-```json
-{
-  "mcpServers": {
-    "beads": {
-      "command": "beads-mcp"
-    }
-  }
-}
-```
-
-**Trade-offs:**
-- Works in MCP-only environments
-- Higher context overhead (10-50k tokens for tool schemas)
-- Additional latency from MCP protocol
-
-See [MCP Server](/integrations/mcp-server) for detailed configuration.
+For tools without shell access, use the [MCP server](/integrations/mcp-server).
+The server process needs `bd` on its `PATH` and access to the project.
 
 ## Custom Recipes
 
@@ -397,22 +380,14 @@ bd info         # Shows warnings if hooks are outdated
 
 ## Verifying Your Setup
 
-Run a complete health check:
+From the project directory, check the version, workspace and ready queue.
 
 ```bash
-# Check version
 bd version
-
-# Check project health (includes integration status)
-bd doctor
-
-# Check git hooks
-bd hooks list
-
-# Check editor integration
-bd setup claude --check   # or cursor, gemini, aider, ...
+bd where
+bd ready --json
 ```
 
-**Troubleshooting:**
-- *Hooks not working?* Restart your AI tool after installation, then re-run `bd setup claude --check` (or your tool's recipe) and check `bd doctor` output for integration status.
-- *Context not appearing?* Make sure `bd prime` works standalone; if it fails, fix the underlying beads issue first.
+Run the matching recipe check, such as `bd setup codex --check`. If the
+agent still lacks context, run `bd prime` in its shell and restart the
+editor. Check `bd hooks list` separately for Git hooks.

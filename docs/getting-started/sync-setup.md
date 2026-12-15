@@ -124,7 +124,7 @@ uninitialized clone**. Keep any existing workspace intact. If bootstrap
 reported `Database already exists`, check `bd dolt status` and
 `bd dolt remote list` there before deciding how to proceed.
 
-**Step 1: Confirm the remote has beads data**
+**Step 1. Confirm the remote has beads data**
 
 ```bash
 git ls-remote origin refs/dolt/data
@@ -137,6 +137,8 @@ create an empty local database.
 
 **Step 2. Initialize from the verified remote**
 
+Use a credential-free origin URL. Beads saves it to project configuration.
+
 ```bash
 bd init --remote "$(git remote get-url origin)"
 ```
@@ -144,7 +146,7 @@ bd init --remote "$(git remote get-url origin)"
 This clones the Dolt data and persists `sync.remote`. You can skip
 `bd dolt remote add`.
 
-**Step 3: Verify**
+**Step 3. Verify**
 
 ```bash
 bd dolt remote list   # should show origin

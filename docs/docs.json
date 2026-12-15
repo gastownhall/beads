@@ -2,6 +2,11 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "linden",
   "name": "Beads Documentation",
+  "banner": {
+    "content": "These docs and the CLI reference cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release. [Upgrade guide](/getting-started/upgrading)",
+    "dismissible": false,
+    "type": "info"
+  },
   "logo": {
     "light": "/images/logo.svg",
     "dark": "/images/logo.svg"
@@ -228,6 +233,7 @@
           "index",
           "getting-started/installation",
           "getting-started/quickstart",
+          "getting-started/agents",
           "getting-started/ide-setup",
           "getting-started/sync-setup",
           "getting-started/upgrading"
@@ -269,6 +275,8 @@
         "group": "Recovery",
         "pages": [
           "recovery/index",
+          "recovery/upgrade",
+          "recovery/legacy-upgrades",
           "recovery/accidental-1-2-1-release",
           "recovery/init-safety",
           "recovery/database-corruption",
@@ -296,6 +304,7 @@
         "group": "Integrations",
         "pages": [
           "integrations/index",
+          "integrations/notion",
           "integrations/aider",
           "integrations/claude-code",
           "integrations/claude-code-plugin",

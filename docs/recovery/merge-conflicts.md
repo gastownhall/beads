@@ -1,54 +1,42 @@
 ---
 title: Merge Conflicts
-description: Resolve Dolt merge conflicts
+description: Inspect conflicting issue edits after a Dolt pull and decide which changes to keep.
 ---
 
-This runbook helps you resolve merge conflicts that occur during Dolt sync operations.
+If a pull reports a schema fork, different primary keys or a migration
+refusal, stop and follow [upgrade recovery](/recovery/upgrade). The steps
+below apply to conflicting rows in an open merge.
 
-## Symptoms
+## Inspect the merge
 
-- `bd dolt pull` fails with conflict errors
-- Different issue states between clones
-
-## Diagnosis
+Pause writers and [preserve the database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
+In a proxied workspace have the operator work from a workspace with direct
+database access.
 
 ```bash
-# Check database health
-bd doctor
-
-# Preview what fixes would be applied
-bd doctor --dry-run
+bd conflicts list
+bd conflicts show
 ```
 
-## Solution
+Review the table, issue ID and fields on each side. If no live conflicts
+are listed, check the original pull error and [sync failures](/recovery/sync-failures)
+before trying another push.
 
-**Step 1:** Back up current state
-```bash
-cp -r .beads .beads.backup
-```
+## Resolve one issue at a time
 
-**Step 2:** Check for conflicts
-```bash
-bd doctor
-```
+For an issue present on both sides, run `bd conflicts show <id> --all-fields`
+with its full ID. Save any values you'll need from the other side. The
+choice applies to the entire row.
 
-**Step 3:** Fix to reconcile
-```bash
-bd doctor --fix
-```
+- To keep the local row, use `bd conflicts resolve <id> --ours`.
+- To keep the incoming row, use `bd conflicts resolve <id> --theirs`.
 
-**Step 4:** Verify state
-```bash
-bd list
-bd stats
-```
+If one side deleted the issue, or another table is involved, review
+[the resolution options](/cli-reference/conflicts) with the other writer.
+A table-wide choice can discard unrelated changes.
 
-**Step 5:** Push resolved state
-```bash
-bd dolt push
-```
+## Verify before pushing
 
-## Prevention
-
-- Sync before and after work sessions using `bd dolt pull` / `bd dolt push`
-- Avoid concurrent modifications from multiple clones without the Dolt server running
+By default Beads commits the merge when the last conflict is resolved.
+Check `bd conflicts list` again and inspect each affected issue with
+`bd show <id>`. Reapply any edits you saved, then run `bd dolt push`.

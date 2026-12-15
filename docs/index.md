@@ -3,9 +3,13 @@ title: Introduction
 description: Track dependencies, find ready work, and pick up where the last coding session ended.
 ---
 
-Beads (`bd`) keeps a project's issues and dependencies in a version-controlled
-Dolt database. A new agent can see what changed and what to do next without
-reading the previous session's chat.
+When a coding session ends, the next person or agent needs to know
+what's finished, what's blocked and where to pick up. Beads (`bd`) keeps
+those answers in your project. Each issue is a **bead**. Link two beads
+to record which one has to finish first.
+
+These docs are for the [Beads 1.4.0 release](https://github.com/gastownhall/beads/releases/tag/v1.4.0).
+The [CLI reference](/cli-reference/index) comes from the same release.
 
 <Warning>
 Upgrading to [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0)?
@@ -14,20 +18,23 @@ issue reads and exports from a 1.3.x database until you agree to a one-way
 migration.
 </Warning>
 
-## Quick Start
+## Where to start
 
-Suppose the API needs a database. Both issues are open, but only one can
-start. Record the dependency once. `bd ready` shows the database work
-first and the API once the database issue closes.
-
-[Try it in a new project](/getting-started/quickstart) or
-[join a team's existing project](/getting-started/sync-setup).
+- **Trying Beads?** Bring a terminal and Git. The [Quick Start](/getting-started/quickstart)
+  shows why two open issues can mean just one ready task.
+- **Joining a project?** [Get your team's issues](/getting-started/sync-setup#cloning-to-a-new-computer)
+  after cloning the code.
+- **Working with a coding agent?** [Follow one issue across sessions](/getting-started/agents)
+  or [connect your editor](/getting-started/ide-setup).
 
 ## Why Beads?
 
-- **Resume work** with `bd prime` for project context and `bd ready` for the next issue.
-- **Coordinate agents** with `bd update <id> --claim` to assign an issue and mark it in progress together.
-- **Repeat a workflow** with a [formula](/workflows/formulas) that defines the steps and their dependencies.
+- **Which task can start?** If the API needs a database, `bd ready` shows
+  the database work first. Closing it makes the API ready.
+- **Who's working on it?** `bd update <id> --claim` assigns the issue
+  and marks it in progress in one step.
+- **Where did we stop?** Append a note to the issue. In a new session,
+  `bd show --current` helps you find that work and read the next step.
 
 ## Core Concepts
 
@@ -44,6 +51,7 @@ The whole model on one page: [How Beads Works](/core-concepts/index).
 
 ## For AI Agents
 
+Follow [one issue across agent sessions](/getting-started/agents).
 Start with `bd ready --json`. Use an ID from that result with `bd show <id> --json`
 before claiming it. If the claim fails, refresh the list. Another agent may
 have claimed the issue.
@@ -58,7 +66,8 @@ See [Agent and IDE setup](/getting-started/ide-setup) and
 
 ## Architecture
 
-The default [embedded database](/architecture/dolt) lives in
+Beads uses [Dolt](/architecture/dolt), a database that records changes like Git.
+The default embedded database lives in
 `.beads/embeddeddolt/`. To share issues across machines, configure a
 [Dolt remote](/getting-started/sync-setup) and use `bd dolt push` and
 `bd dolt pull`. A Git commit alone doesn't publish the database.
