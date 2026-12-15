@@ -1759,6 +1759,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
 
+- **An embedded `bd --readonly` command no longer waits for another
+  process's database lock** (#8814). Every embedded open asked Dolt to fail
+  when `.dolt/noms/LOCK` was held, so that bd could retry it, and the strict
+  read-only open did the same, so it queued behind any writer or other
+  reader holding the lock. The strict read-only opens (`--readonly`, the
+  `--dry-run`/`--inspect` previews, and cross-repo hydration of another
+  project's database) now leave Dolt's own lock handling in place: when the
+  lock is held, Dolt waits its short internal timeout (about 100 ms per
+  locked database) and opens the last committed state read-only without the
+  lock. Writes through a read-only store are still refused. Writable opens,
+  including the ordinary `bd show` and `bd list` without `--readonly`, are
+  unchanged.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

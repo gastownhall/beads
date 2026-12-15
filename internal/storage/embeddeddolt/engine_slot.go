@@ -19,7 +19,9 @@ import (
 const defaultEngineIdle = 200 * time.Millisecond
 
 // sqlOpener opens an embedded engine the way OpenSQL does. It is a per-store
-// seam so tests can count engine opens; production stores always use OpenSQL.
+// seam so tests can count engine opens; production stores use OpenSQL, and
+// strict read-only stores use OpenSQLReadOnly so that every reopen after an
+// idle disposal skips the lock wait too (GH#8814).
 type sqlOpener func(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error)
 
 // engineSlot owns the one embedded engine a store reuses across operations
@@ -60,7 +62,8 @@ type engineSlot struct {
 	// concurrent Closes to wait on.
 	disposed chan struct{}
 
-	// open is the engine opener (OpenSQL outside tests) and idle the expiry
+	// open is the engine opener (OpenSQL, or OpenSQLReadOnly for read-only
+	// stores, outside tests) and idle the expiry
 	// (defaultEngineIdle outside tests).
 	open sqlOpener
 	idle time.Duration
