@@ -71,6 +71,23 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		t.Logf("lock-held read-only open+read took %s", time.Since(start))
 	})
 
+	// AC-2: preview opens go through the same lock-free path.
+	t.Run("PreviewOpenReadsPreLockValue", func(t *testing.T) {
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer rcancel()
+		start := time.Now()
+		pv, err := embeddeddolt.OpenForPreviewCommand(rctx, beadsDir, "testdb", "main")
+		if err != nil {
+			t.Fatalf("OpenForPreviewCommand while lock held: %v (after %s); want a lock-free read-only open", err, time.Since(start))
+		}
+		defer pv.Close()
+		got, err := pv.GetConfig(rctx, "issue_prefix")
+		if err != nil || got != "ro" {
+			t.Fatalf("GetConfig = %q, %v after %s; want %q, nil", got, err, time.Since(start), "ro")
+		}
+		t.Logf("lock-held preview open+read took %s", time.Since(start))
+	})
+
 	// Engine slot: the reopen after an idle expiry is lock-free too
 	// (defaultEngineIdle is 200 ms; the gap below is twice that).
 	t.Run("IdleReopenStaysLockFree", func(t *testing.T) {
