@@ -412,8 +412,14 @@ func openReadOnly(ctx context.Context, beadsDir, database, branch string, checkB
 		readOnly: true,
 		engine:   newEngineSlot(),
 	}
+	// Read-only opens never queue for the exclusive journal lock: both the
+	// drift probe below and every engine (re)open the slot performs use the
+	// BackOff-free opener, so a lock holder — writer or reader — cannot
+	// delay them; a contended open is served from the last committed state
+	// (GH#8814). Writable opens keep OpenSQL and its lock-retry backoff.
+	s.engine.open = OpenSQLReadOnly
 
-	db, cleanup, err := OpenSQL(ctx, dataDir, database, branch)
+	db, cleanup, err := OpenSQLReadOnly(ctx, dataDir, database, branch)
 	if err != nil {
 		return nil, fmt.Errorf("embeddeddolt: open db: %w", err)
 	}

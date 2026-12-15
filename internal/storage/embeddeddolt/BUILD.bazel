@@ -244,6 +244,7 @@ go_test(
         "race_detector_off_test.go",
         "race_detector_on_test.go",
         "reader_contract_test.go",
+        "readonly_held_lock_test.go",
         "ready_claimer_contract_test.go",
         "ready_counter_contract_test.go",
         "ready_total_test.go",

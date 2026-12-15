@@ -134,6 +134,7 @@
 # This file is generated: notes added here are erased by the next
 # regeneration. Add them to the generator or the durations file instead.
 
+40 1 TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock
 40 1 TestLifecycleCloseReopenContract
 
 40 2 TestBatchApplyContract

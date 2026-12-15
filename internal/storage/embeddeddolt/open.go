@@ -29,7 +29,35 @@ const (
 
 // OpenSQL opens an embedded Dolt database at dir. The returned cleanup
 // function closes both the *sql.DB and the underlying connector.
+//
+// The open waits for the exclusive journal lock: the BackOff makes the
+// driver retry lock contention until ctx is done, and it also disables
+// Dolt's lock-free read-only fallback, so an open through here never reads
+// beside a lock holder. Every writable open, and every open that may write
+// at open time (database creation, schema migrations), belongs here.
 func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	bo := backoff.NewExponentialBackOff()
+	bo.MaxElapsedTime = 0 // wait until ctx cancellation
+	bo.MaxInterval = 5 * time.Second
+	return openSQL(ctx, dir, database, branch, bo)
+}
+
+// OpenSQLReadOnly opens an embedded Dolt database the way OpenSQL does,
+// except that it does not wait for a held exclusive journal lock: with no
+// BackOff, Dolt's 100 ms journal-lock timeout falls back to a lock-free
+// read-only open of the last committed state instead of returning
+// ErrDatabaseLocked for a retry (GH#8814). An uncontended open still takes
+// and holds the lock, exactly like OpenSQL; only a contended one reads
+// without it. Writers are unaffected: they queue for the lock as before.
+//
+// Callers must treat the returned database as read-only: a contended open
+// is a snapshot of the last root a writer flushed, and Dolt refuses writes
+// through it.
+func OpenSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	return openSQL(ctx, dir, database, branch, nil)
+}
+
+func openSQL(ctx context.Context, dir, database, branch string, bo backoff.BackOff) (*sql.DB, func() error, error) {
 	dsn := buildDSN(dir, database)
 
 	cfg, err := doltembed.ParseDSN(dsn)
@@ -37,9 +65,6 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 		return nil, nil, err
 	}
 
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = 0 // wait until ctx cancellation
-	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
 	connector, err := doltembed.NewConnector(cfg)
