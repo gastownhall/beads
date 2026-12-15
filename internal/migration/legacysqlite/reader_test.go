@@ -155,6 +155,13 @@ func TestExportRejectsUnauthenticatedOrUnsafeLegacySQLite(t *testing.T) {
 			`INSERT INTO issues (id,title,status,priority,issue_type,created_at,updated_at,metadata) VALUES ('old-3','old-3','open',2,'task','2026-01-02T03:04:05Z','2026-01-02T03:04:05Z','{}')`,
 			`INSERT INTO dependencies VALUES ('old-1','old-2','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-2','old-3','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-1','old-3','blocks','2026-01-02T03:04:05Z','old',NULL,NULL)`,
 		)},
+		// The ancestor has another prefix. The database holds it, so the
+		// current store files it as a local issue and refuses the edge
+		// (GH#8299); the export must refuse it too.
+		{"cross-prefix-hierarchy-conflict", mutations(
+			crossPrefixAncestorIssue,
+			`INSERT INTO dependencies VALUES ('old-1','old-2','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-2','other-3','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-1','other-3','blocks','2026-01-02T03:04:05Z','old',NULL,NULL)`,
+		)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, path := legacyFixture(t, "0.49.6")
@@ -166,6 +173,35 @@ func TestExportRejectsUnauthenticatedOrUnsafeLegacySQLite(t *testing.T) {
 				t.Fatal("Export accepted unsafe legacy database")
 			}
 		})
+	}
+}
+
+// crossPrefixAncestorIssue inserts other-3, an issue whose prefix differs from
+// the fixture's old- issues.
+const crossPrefixAncestorIssue = `INSERT INTO issues (id,title,status,priority,issue_type,created_at,updated_at,metadata) VALUES ('other-3','other-3','open',2,'task','2026-01-02T03:04:05Z','2026-01-02T03:04:05Z','{}')`
+
+// TestExportAcceptsACrossPrefixHierarchy is the control for the
+// cross-prefix-hierarchy-conflict refusal: the same hierarchy across two
+// prefixes exports when its blocking edge across the prefixes gates old-1 on
+// an issue outside its own hierarchy line.
+func TestExportAcceptsACrossPrefixHierarchy(t *testing.T) {
+	db, path := legacyFixture(t, "0.49.6")
+	mutations(
+		crossPrefixAncestorIssue,
+		`INSERT INTO issues (id,title,status,priority,issue_type,created_at,updated_at,metadata) VALUES ('other-4','other-4','open',2,'task','2026-01-02T03:04:05Z','2026-01-02T03:04:05Z','{}')`,
+		`INSERT INTO dependencies VALUES ('old-1','old-2','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-2','other-3','parent-child','2026-01-02T03:04:05Z','old',NULL,NULL),('old-1','other-4','blocks','2026-01-02T03:04:05Z','old',NULL,NULL)`,
+	)(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Export(context.Background(), path, "-", &out); err != nil {
+		t.Fatalf("Export refused a cross-prefix hierarchy with no conflicting blocking edge: %v", err)
+	}
+	for _, id := range []string{"other-3", "other-4"} {
+		if !strings.Contains(out.String(), `"`+id+`"`) {
+			t.Fatalf("export does not carry %s:\n%s", id, out.String())
+		}
 	}
 }
 

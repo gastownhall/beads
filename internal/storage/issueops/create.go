@@ -486,6 +486,13 @@ func CreateIssuesInTxWithContext(ctx context.Context, tx DBTX, bc *BatchContext,
 		}
 		batch.cache = cache
 	}
+	// What the stored rows this batch can rewrite hold before it writes: a
+	// row it moves between open and closed changes the readiness of what
+	// depends on it (createBlockedRecomputeIDs).
+	prior, err := readUpsertPriorStatusesInTx(ctx, tx, issues, opts)
+	if err != nil {
+		return CreateIssuesResult{}, err
+	}
 
 	result := CreateIssuesResult{}
 	accepted := issues[:0:0]
@@ -567,7 +574,7 @@ func CreateIssuesInTxWithContext(ctx context.Context, tx DBTX, bc *BatchContext,
 	for table := range changedCounters {
 		result.markChanged(table)
 	}
-	issueIDs, wispIDs, err := createBlockedRecomputeIDs(ctx, tx, issues, depResult.persistedDependencies)
+	issueIDs, wispIDs, err := createBlockedRecomputeIDs(ctx, tx, issues, depResult.persistedDependencies, prior)
 	if err != nil {
 		return CreateIssuesResult{}, err
 	}
@@ -708,7 +715,7 @@ func validateCreateIssuesMixedBucketDependencies(issues []*types.Issue) error {
 	return nil
 }
 
-func createBlockedRecomputeIDs(ctx context.Context, tx DBTX, issues []*types.Issue, dependencies []persistedDependency) ([]string, []string, error) {
+func createBlockedRecomputeIDs(ctx context.Context, tx DBTX, issues []*types.Issue, dependencies []persistedDependency, prior upsertPriorStatuses) ([]string, []string, error) {
 	issueSeen := make(map[string]bool, len(issues))
 	wispSeen := make(map[string]bool, len(issues))
 	issueIDs := make([]string, 0, len(issues))
@@ -779,6 +786,18 @@ func createBlockedRecomputeIDs(ctx context.Context, tx DBTX, issues []*types.Iss
 		for _, id := range affectedWisps {
 			add(id, true)
 		}
+	}
+	// A stored row the batch moved between open and closed changes the
+	// readiness of what depends on it, as a close or reopen does.
+	statusIssues, statusWisps, err := prior.statusChangeAffectedInTx(ctx, tx, issues)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range statusIssues {
+		add(id, false)
+	}
+	for _, id := range statusWisps {
+		add(id, true)
 	}
 	return issueIDs, wispIDs, nil
 }
@@ -1297,8 +1316,10 @@ func PersistDependenciesWithOptionsResult(ctx context.Context, tx DBTX, issues [
 			if (dep.Type == types.DepParentChild) != parentPhase {
 				continue
 			}
-			isCrossPrefix := types.ExtractPrefix(dep.IssueID) != types.ExtractPrefix(dep.DependsOnID)
-			kind := lookups.classify(ctx, tx, dep, isCrossPrefix)
+			kind, err := lookups.classify(ctx, tx, dep)
+			if err != nil {
+				return result, fmt.Errorf("failed to check dependency target %s for %s: %w", dep.DependsOnID, dep.IssueID, err)
+			}
 
 			if kind != DepTargetExternal {
 				exists, err := lookups.targetExists(ctx, tx, kind, dep.DependsOnID)
@@ -1311,7 +1332,7 @@ func PersistDependenciesWithOptionsResult(ctx context.Context, tx DBTX, issues [
 				}
 			}
 
-			if kind != DepTargetExternal && types.ExtractPrefix(dep.IssueID) == types.ExtractPrefix(dep.DependsOnID) {
+			if kind != DepTargetExternal {
 				if err := lookups.checkHierarchy(ctx, tx, dep); err != nil {
 					if opts.SkipDependencyValidationErrors && isDependencyValidationRefusal(err) {
 						recordSkippedDependency(opts, dep, err.Error())

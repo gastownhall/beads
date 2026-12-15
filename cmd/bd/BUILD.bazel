@@ -1263,6 +1263,7 @@ go_test(
         "reopen_test.go",
         "repair_deps_test.go",
         "reparent_test.go",
+        "repo_sync_embedded_test.go",
         "repo_add_relative_path_test.go",
         "repo_path_test.go",
         "repo_stored_path_embedded_test.go",

@@ -1006,10 +1006,16 @@ func validateDependencyGraph(issues []*types.Issue) error {
 	if hasDirectedCycle(scheduling) {
 		return fmt.Errorf("legacy SQLite dependency graph has a scheduling cycle")
 	}
+	// Every target is an exported issue here (loadDependencies refuses an
+	// orphan edge), and the current store files a target it holds as a local
+	// issue whatever its prefix and hierarchy-checks a blocking edge onto it
+	// (issueops.ClassifyDepTargetFrom, GH#8299). So every blocking edge gets
+	// the check: one across prefixes that the store would refuse is refused
+	// here, before export, rather than skipped by the import and found missing
+	// by the semantic diff.
 	for _, dep := range blocking {
-		if types.ExtractPrefix(dep.IssueID) == types.ExtractPrefix(dep.DependsOnID) &&
-			(reachable(hierarchy, dep.IssueID, dep.DependsOnID) ||
-				reachable(hierarchy, dep.DependsOnID, dep.IssueID)) {
+		if reachable(hierarchy, dep.IssueID, dep.DependsOnID) ||
+			reachable(hierarchy, dep.DependsOnID, dep.IssueID) {
 			return fmt.Errorf("blocking dependency %s -> %s conflicts with parent-child hierarchy", dep.IssueID, dep.DependsOnID)
 		}
 	}

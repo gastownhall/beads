@@ -39,6 +39,7 @@ go_library(
         "create_fastpath_testhook.go",
         "create_only_guard.go",
         "create_replay.go",
+        "create_status_change.go",
         "cycle_report.go",
         "cycles.go",
         "delete.go",
