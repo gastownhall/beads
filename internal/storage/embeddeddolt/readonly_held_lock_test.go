@@ -110,6 +110,16 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		t.Logf("idle reopen read took %s while the lock was held", time.Since(start))
 	})
 
+	// AC-4: ordinary read commands open writable stores and keep waiting.
+	t.Run("OpenForReadOnlyCommandWaitsForHeldLock", func(t *testing.T) {
+		wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
+		defer wcancel()
+		if w, werr := embeddeddolt.OpenForReadOnlyCommand(wctx, beadsDir, "testdb", "main"); werr == nil {
+			w.Close()
+			t.Fatal("OpenForReadOnlyCommand succeeded while the lock was held; control invalid")
+		}
+	})
+
 	// AC-3: writes through the read-only store are refused, and the refused
 	// write leaves the committed value intact once the lock is free again.
 	// Runs last: it releases the held locks.
