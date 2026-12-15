@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -44,8 +45,12 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 // for the lock and, if another process still holds it, opens the database
 // read-only without the lock. A read-only open therefore does not queue
 // behind a writer or another reader. When the lock is free it is still taken,
-// as by OpenSQL.
+// as by OpenSQL. On Windows it opens exactly as OpenSQL does (see
+// lockFreeReadOnlyOpen).
 func OpenSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	if !lockFreeReadOnlyOpen(runtime.GOOS) {
+		return OpenSQL(ctx, dir, database, branch)
+	}
 	return openSQL(ctx, dir, database, branch, nil)
 }
 
