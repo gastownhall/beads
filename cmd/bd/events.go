@@ -146,12 +146,18 @@ to continue with a known gap, or rebuild from a full export.`,
 		if exitOnStdinEOF && !follow {
 			return HandleErrorRespectJSON("--exit-on-stdin-eof requires --follow")
 		}
+		ctx := rootCtx
 		if exitOnStdinEOF {
-			ctx, cancel := contextWithReaderEOF(rootCtx, os.Stdin)
+			var cancel context.CancelFunc
+			ctx, cancel = contextWithReaderEOF(rootCtx, os.Stdin)
 			defer cancel()
-			return runEventsTail(ctx, since, limit, follow)
 		}
-		return runEventsTail(rootCtx, since, limit, follow)
+		// On a BDP service --follow reads the change feed live, so the
+		// stdin watch stops it there too.
+		if handled, err := bdpEvents(ctx, "events tail", since, limit, follow); handled {
+			return err
+		}
+		return runEventsTail(ctx, since, limit, follow)
 	},
 }
 
@@ -166,6 +172,9 @@ present a pruned journal's surviving suffix as a complete history.`,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		limit, _ := cmd.Flags().GetInt("limit")
+		if handled, err := bdpEvents(rootCtx, "events export", 0, limit, false); handled {
+			return err
+		}
 		return runEventsTail(rootCtx, 0, limit, false)
 	},
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -92,7 +93,8 @@ Running an operation is bd call <operation> with those arguments: the same
 output and the same exit status.
 
 The tree is read from the service every time; nothing is cached. A service
-that takes no calls or has no reflection has no tree, and bd asbuilt exits 3.
+that takes no calls or has no reflection has no tree, and bd asbuilt exits as
+bd call would on that answer (3 for capability-not-supported).
 bd stdlib reflect prints the reflection itself.
 
 Examples:
@@ -209,9 +211,10 @@ type reflectedParam struct {
 }
 
 // reflectOperations asks the service for b's operations. A service that has
-// no reflect, or takes no calls, is reported here (exit 3), as is a reflect
-// that answers anything but a list (exit 4 or 1). who names the command, for
-// that report.
+// no reflect, or takes no calls, is reported here, as is a reflect that
+// answers anything but a list; each exits as bd call would (bdp-cli.md §10),
+// or 1 for a value that is not a list. who names the command, for that
+// report.
 func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, error) {
 	res, err := c.call(reflectOp, []wire.CallArgument{
 		{Name: "memberType", Value: "operation"},
@@ -223,11 +226,15 @@ func (c *caller) reflectOperations(b binding, who string) ([]reflectedMember, er
 	if res.Outcome == nil && res.NotOffered {
 		fmt.Fprintf(os.Stderr, "Error: the BDP service at %s has no %s (or takes no calls), so %s has no operations to show (%d%s)\n",
 			c.serverURL, reflectOp, who, res.Status, problemSummary(res.Problem))
-		return nil, &exitError{Code: callExitNotOffered}
+		return nil, &exitError{Code: bdpProblemExit(res.Status, res.Problem)}
 	}
 	if res.Kind != "success" {
-		// Say what reflect answered, exactly as bd call would.
-		return nil, reportCallResult(reflectOp, c.serverURL, res, c.mode)
+		// Say what reflect answered, exactly as bd call would. A canceled
+		// reflect exits 0 as bd call's does, but there is no tree to run.
+		if err := reportCallResult(reflectOp, c.serverURL, res, c.mode); err != nil {
+			return nil, err
+		}
+		return nil, &exitError{Code: 0}
 	}
 	var o struct {
 		Value []reflectedMember `json:"value"`
@@ -432,16 +439,80 @@ func addAsbuiltLeaf(parent *cobra.Command, seg, op string, rawBody json.RawMessa
 	}
 }
 
-// asbuiltArgValue is the call-argument value for s, given on the command
-// line for a parameter of reflected type t. The CLI hands every value over as
-// the string typed; only here, where the parameter's type is known, is a
-// ref<T> (`ID` or `ID@REV`) read into the ResourceId object it is on the wire
-// (wire.ParseRef). Every other value goes on as the string it is.
+// asbuiltArgValue is the call argument for a value typed on the command
+// line, for a parameter of reflected type t. The CLI hands every value over
+// as the string typed; here, where the parameter's type is known, it becomes
+// the JSON value that type takes (gastownhall/bdp#684): a ref<T> (`ID` or
+// `ID@REV`) the ResourceId object (wire.ParseRef), an integer, number or
+// bool scalar a JSON number or boolean. A value that is not of its type is
+// refused before anything is sent. Any other type keeps the string.
 func asbuiltArgValue(t json.RawMessage, s string) (any, error) {
 	if wire.IsRefType(t) {
 		return wire.ParseRef(s)
 	}
+	switch asbuiltScalarOf(t) {
+	case "integer":
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an integer", s)
+		}
+		return n, nil
+	case "number":
+		v := strings.TrimSpace(s)
+		if _, err := strconv.ParseFloat(v, 64); err != nil || !json.Valid([]byte(v)) {
+			return nil, fmt.Errorf("%q is not a number", s)
+		}
+		return json.Number(v), nil
+	case "bool":
+		b, err := strconv.ParseBool(strings.TrimSpace(s))
+		if err != nil {
+			return nil, fmt.Errorf("%q is not true or false", s)
+		}
+		return b, nil
+	}
 	return s, nil
+}
+
+// asbuiltScalarOf is the JSON scalar a reflected type takes: "integer",
+// "number" or "bool", or "" for any other type. It reads Core's Scalar
+// (`{"kind":"scalar","of":...}`) and a json-type whose inline schema is a
+// bare scalar type (`{"type":"integer"}`), the form older services reflect.
+func asbuiltScalarOf(t json.RawMessage) string {
+	var ty struct {
+		Kind       string `json:"kind"`
+		Of         string `json:"of"`
+		JSONSchema struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"jsonSchema"`
+	}
+	if json.Unmarshal(t, &ty) != nil {
+		return ""
+	}
+	switch ty.Kind {
+	case "scalar":
+		switch ty.Of {
+		case "integer", "number", "bool":
+			return ty.Of
+		}
+	case "json-type":
+		if ty.JSONSchema.Kind != "inline" {
+			return ""
+		}
+		var schema struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(ty.JSONSchema.Text), &schema) != nil {
+			return ""
+		}
+		switch schema.Type {
+		case "integer", "number":
+			return schema.Type
+		case "boolean":
+			return "bool"
+		}
+	}
+	return ""
 }
 
 // asbuiltArrayValue is asbuiltArgValue for each element of an array
@@ -450,18 +521,18 @@ func asbuiltArrayValue(t json.RawMessage, values []string) (any, error) {
 	var arr struct {
 		Element json.RawMessage `json:"element"`
 	}
-	if json.Unmarshal(t, &arr) != nil || !wire.IsRefType(arr.Element) {
+	if json.Unmarshal(t, &arr) != nil || (!wire.IsRefType(arr.Element) && asbuiltScalarOf(arr.Element) == "") {
 		return values, nil
 	}
-	refs := make([]wire.Ref, 0, len(values))
+	out := make([]any, 0, len(values))
 	for _, v := range values {
-		r, err := wire.ParseRef(v)
+		e, err := asbuiltArgValue(arr.Element, v)
 		if err != nil {
 			return nil, err
 		}
-		refs = append(refs, r)
+		out = append(out, e)
 	}
-	return refs, nil
+	return out, nil
 }
 
 // asbuiltLeafHelp is an operation's --help body: its path, effect markers
@@ -541,6 +612,8 @@ func asbuiltTypeString(t json.RawMessage) string {
 		return "one of " + strings.Join(opts, " | ")
 	case ty.Kind == "ref":
 		return "ref (ID or ID@REV)"
+	case ty.Kind == "scalar" && asbuiltScalarOf(t) != "":
+		return asbuiltScalarOf(t)
 	case ty.Kind == "json-type":
 		return asbuiltJSONTypeString(t)
 	// The pre-RC4 arm (rc3.1 and older servers), which RC4's json-type replaced.

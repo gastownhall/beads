@@ -110,3 +110,79 @@ func TestAsbuiltRefHelp(t *testing.T) {
 		t.Errorf("help for a ref = %q", got)
 	}
 }
+
+// scalarTree is refTree's binding with one operation, stdlib/page, whose
+// parameters are Core scalars of each JSON kind, an array of integers, and a
+// json-type with an inline integer schema (the form older services reflect).
+func scalarTree(t *testing.T) (*[]asbuiltCall, func(...string) error) {
+	t.Helper()
+	var authority json.RawMessage
+	for _, m := range asbuiltFixture(t) {
+		if m.MemberName == "reflect" {
+			var body struct {
+				PackageAuthority json.RawMessage `json:"packageAuthority"`
+			}
+			if err := json.Unmarshal(m.raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			authority = body.PackageAuthority
+		}
+	}
+	raw := `{"memberName":"page","packageAuthority":` + string(authority) + `,"signature":{"async":"no","parameters":[
+		{"name":"limit","required":false,"type":{"kind":"scalar","of":"integer"}},
+		{"name":"ratio","required":false,"type":{"kind":"scalar","of":"number"}},
+		{"name":"all","required":false,"type":{"kind":"scalar","of":"bool"}},
+		{"name":"title","required":false,"type":{"kind":"scalar","of":"string"}},
+		{"name":"sizes","required":false,"type":{"kind":"array","element":{"kind":"scalar","of":"integer"}}},
+		{"name":"depth","required":false,"type":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{\"type\":\"integer\"}"}}}]}}`
+	var m reflectedMember
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := bindingNamed("stdlib")
+	var calls []asbuiltCall
+	root := buildBindingTree(b, []reflectedMember{m}, func(op string, args []wire.CallArgument) error {
+		calls = append(calls, asbuiltCall{op, args})
+		return nil
+	})
+	return &calls, func(argv ...string) error {
+		_, err := runAsbuilt(t, root, append([]string{"page"}, argv...)...)
+		return err
+	}
+}
+
+// A scalar parameter travels as the JSON value its type takes, not the
+// string typed (gastownhall/bdp#684): `--limit 2` is the number 2, so a
+// typed service does not refuse it. A string scalar stays a string.
+func TestAsbuiltScalarArgumentsAreTyped(t *testing.T) {
+	calls, run := scalarTree(t)
+	if err := run("--limit", "2", "--ratio", "0.5", "--all", "true", "--title", "10", "--sizes", "1", "--sizes", "3", "--depth", "4"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%d calls", len(*calls))
+	}
+	got, _ := json.Marshal((*calls)[0].args)
+	want := `[{"name":"limit","value":2},{"name":"ratio","value":0.5},{"name":"all","value":true},{"name":"title","value":"10"},{"name":"sizes","value":[1,3]},{"name":"depth","value":4}]`
+	if string(got) != want {
+		t.Errorf("called with %s\nwant %s", got, want)
+	}
+}
+
+// A value that is not of its scalar type is refused before anything is sent.
+func TestAsbuiltScalarArgumentRefusals(t *testing.T) {
+	for _, argv := range [][]string{
+		{"--limit", "two"},
+		{"--limit", "2.5"},
+		{"--ratio", "half"},
+		{"--all", "maybe"},
+		{"--sizes", "1", "--sizes", "x"},
+		{"--depth", "deep"},
+	} {
+		calls, run := scalarTree(t)
+		err := run(argv...)
+		if err == nil || len(*calls) != 0 {
+			t.Errorf("%q: err=%v calls=%d; want a refusal and no call", argv, err, len(*calls))
+		}
+	}
+}

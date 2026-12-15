@@ -82,12 +82,27 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "stdlib/query", args)
+		}
 		evt := metrics.NewCommandEvent("query")
 		defer func() {
 			if c := metrics.Global(); c != nil {
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one call of the standard
+		// library's query (bdp_routed_query.go). --parse-only sends
+		// nothing, so it runs here as it always has.
+		if parseOnly, _ := cmd.Flags().GetBool("parse-only"); !parseOnly {
+			if handled, err := runRouted(cmd, "query", args); handled {
+				return err
+			}
+		}
+		if err := routedOnlyFlags(cmd, "cursor", "output-mode"); err != nil {
+			return err
+		}
 
 		if usesProxiedServer() {
 			return runQueryProxiedServer(cmd, rootCtx, args)

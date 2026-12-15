@@ -265,8 +265,7 @@ type servedDialSite struct {
 
 // servedDialsOutsideTheSwitch are the served dials that deliberately do not go
 // through servedWireOptions, each with why. On main every entry is v0-only or
-// the product path; a deliberately-BDP served dial (e.g. the fork's
-// served_callables_test.go, which dials with Protocol: wire.ProtocolBDP) is
+// the product path; a deliberately BDP-only dial is
 // declared the same way. Each entry must match exactly one dial.
 var servedDialsOutsideTheSwitch = map[servedDialSite]string{
 	{"served_claim_lifecycle_test.go", "updateClaimSubject", "wire.New"}: "v0-only by design: predatesUpdateClaimTransport plays a bd serve from before #6890 " +

@@ -291,6 +291,46 @@ func argValue(call CallRequest, name string) any {
 	return nil
 }
 
+func TestBDPAsdesiredRefusesBridgeFallback(t *testing.T) {
+	t.Setenv("BD_EXPERIMENTAL_ASDESIRED", "1")
+	ctx := context.Background()
+	f := &fakeBDP{pin: "proj-1"}
+	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.get", "issues.create")
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP, ExpectProjectID: "proj-1"}, nil, f.handler(t, func(op string, _ CallRequest) (int, string) {
+		if op == OpGetContext {
+			return 200, success(ctxBody)
+		}
+		return 200, success(`{"id":"bd-1"}`)
+	}))
+	if _, err := c.Handshake(ctx); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	var r Request
+	r.Op, r.Method, r.Path, r.IssueID = OpGetIssue, http.MethodGet, "/v0/beads/issues/bd-1", "bd-1"
+	if err := c.Do(ctx, r, &apigen.Issue{}); !errors.Is(err, ErrUnsupportedOverBDP) {
+		t.Fatalf("asbuilt get: %v", err)
+	}
+	if _, err := c.CreateIssue(ctx, apigen.CreateIssueRequest{Title: "test"}); !errors.Is(err, ErrUnsupportedOverBDP) {
+		t.Fatalf("asbuilt create: %v", err)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("expected only the handshake, got %d requests", rec.count())
+	}
+
+	v0, _ := newTestClient(t, Options{}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"bd-1"}`)
+	})
+	var issue apigen.Issue
+	if err := v0.Do(ctx, r, &issue); err != nil || issue.ID != "bd-1" {
+		t.Fatalf("v0 get: %v %+v", err, issue)
+	}
+	t.Setenv("BD_EXPERIMENTAL_ASDESIRED", "0")
+	issue = apigen.Issue{}
+	if err := c.Do(ctx, r, &issue); err != nil || issue.ID != "bd-1" {
+		t.Fatalf("ordinary BDP get: %v %+v", err, issue)
+	}
+}
+
 func TestBDPDispatcherHelloWorld(t *testing.T) {
 	f := &fakeBDP{pin: "proj-1"}
 	ctxBody := contextBodyWithWireRevision("v0", "proj-1", ClientWireRevision, 0, "issues.create", "issues.read")
@@ -503,8 +543,8 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
-		t.Errorf("request = %s %s?%s format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("format"), got.Header.Get("Accept"))
+	if got.URL.Path != "/"+BDPChangesPullPath || got.URL.RawQuery != "after=7" || got.Header.Get("transport") != "sse" || got.Header.Get("format") != "sse" || got.Header.Get("Accept") != "text/event-stream" {
+		t.Errorf("request = %s %s?%s transport=%q format=%q accept=%q", got.Method, got.URL.Path, got.URL.RawQuery, got.Header.Get("transport"), got.Header.Get("format"), got.Header.Get("Accept"))
 	}
 	if ev.Seq != 8 || ev.Name != "" || string(ev.Data) != record {
 		t.Errorf("event = %d %q %s, want 8 and the v0 record", ev.Seq, ev.Name, ev.Data)
@@ -513,6 +553,77 @@ func TestBDPWatchEventsPullsTheChangefeed(t *testing.T) {
 	if got.Header.Get(ProjectIDHeader) != "proj-1" || got.Header.Get(WireRevisionHeader) != strconv.Itoa(ClientWireRevision) {
 		t.Errorf("pull stamps: %s=%q %s=%q, want the pin and this build's wire revision",
 			ProjectIDHeader, got.Header.Get(ProjectIDHeader), WireRevisionHeader, got.Header.Get(WireRevisionHeader))
+	}
+}
+
+// TestBDPWatchEventsRefusesWithoutPullSSE: the watch reads the changefeed
+// with pull's sse transport, so before it pulls it reads the scope's
+// capabilities, and a scope whose pull does not offer sse is refused here,
+// naming what it does offer, rather than sent a request it answers 400
+// (gastownhall/bdp#854).
+func TestBDPWatchEventsRefusesWithoutPullSSE(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		core string
+		says string
+	}{
+		{"pull with page only", `{"call":{"async":false},"pull":{"sse":false,"jsonl":false,"filter":false,"selector":false}}`, "its pull offers page only"},
+		{"pull with page and jsonl", `{"call":{"async":false},"pull":{"sse":false,"jsonl":true,"filter":false,"selector":false}}`, "its pull offers page and jsonl"},
+		{"no pull", `{"call":{"async":false}}`, "it does not offer pull"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/sys/capabilities" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":`+tc.core+`,"scope":{}}}`)
+					return
+				}
+				problemJSON(w, http.StatusBadRequest, `{"type":"about:blank","title":"unsupported transport","status":400}`)
+			})
+			stream, err := c.WatchEvents(context.Background(), 0)
+			if stream != nil {
+				stream.Close()
+			}
+			var refused *ChangefeedNotStreamedError
+			if !errors.Is(err, ErrChangefeedNotStreamed) || !errors.As(err, &refused) || refused.ServerURL == "" {
+				t.Fatalf("got %v, want ChangefeedNotStreamedError", err)
+			}
+			if !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("error %q does not say %q", err, tc.says)
+			}
+			for i := 0; i < rec.count(); i++ {
+				if p := rec.at(t, i).path; p != "/sys/capabilities" {
+					t.Errorf("request %d went to %s: a scope without pull.sse must not be pulled", i+1, p)
+				}
+			}
+		})
+	}
+}
+
+// TestBDPWatchEventsReadsPullSSEOnce: a scope that offers pull.sse is pulled,
+// and a reconnect on the same client does not read the capabilities again.
+func TestBDPWatchEventsReadsPullSSEOnce(t *testing.T) {
+	c, rec := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sys/capabilities" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":{"id":"sys/capabilities"},"type":"core/capabilities","body":{"core":{"pull":{"sse":true,"jsonl":false,"filter":false,"selector":false}},"scope":{}}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+	})
+	for i := 0; i < 2; i++ {
+		stream, err := c.WatchEvents(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("connect %d: %v", i+1, err)
+		}
+		stream.Close()
+	}
+	var paths []string
+	for i := 0; i < rec.count(); i++ {
+		paths = append(paths, rec.at(t, i).path)
+	}
+	if want := []string{"/sys/capabilities", "/" + BDPChangesPullPath, "/" + BDPChangesPullPath}; !reflect.DeepEqual(paths, want) {
+		t.Errorf("requests %v, want %v", paths, want)
 	}
 }
 
@@ -551,6 +662,65 @@ func TestBDPPrimitivesCarryNoBdHeaders(t *testing.T) {
 				t.Errorf("%s %s: sent bd header %s: %s", got.method, got.path, h, v)
 			}
 		}
+	}
+}
+
+// TestBDPCoreCapabilitiesReadsShowAsGet: Core renamed get to show
+// (gastownhall/bdp#806). A service that advertises only core.show offers
+// get, with show's members; when it advertises both, show's members win.
+func TestBDPCoreCapabilitiesReadsShowAsGet(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantGet string
+	}{
+		{"show only", `{"show":{"selector":true},"list":{}}`, `{"selector":true}`},
+		{"get only", `{"get":{"selector":false}}`, `{"selector":false}`},
+		{"both", `{"get":{"selector":false},"show":{"selector":true}}`, `{"selector":true}`},
+		{"neither", `{"list":{}}`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["get"]); got != tc.wantGet {
+				t.Errorf("core[get] = %q, want %q", got, tc.wantGet)
+			}
+		})
+	}
+}
+
+// TestBDPCoreCapabilitiesReadsEnumerateAsList: Core replaced list with
+// enumerate (gastownhall/bdp#819). bd asks for list either way, so a
+// service that advertises core.enumerate offers list, with enumerate's
+// members, and keeps core.enumerate, which is how bd knows which to send.
+func TestBDPCoreCapabilitiesReadsEnumerateAsList(t *testing.T) {
+	for _, tc := range []struct {
+		name, core, wantList, wantEnumerate string
+	}{
+		{"enumerate only", `{"enumerate":{"sort":true,"maxLimit":200}}`, `{"sort":true,"maxLimit":200}`, `{"sort":true,"maxLimit":200}`},
+		{"list only", `{"list":{"sort":false}}`, `{"sort":false}`, ``},
+		{"both", `{"list":{"sort":false},"enumerate":{"sort":true}}`, `{"sort":true}`, `{"sort":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, Options{Protocol: ProtocolBDP}, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"body":{"core":`+tc.core+`}}`)
+			})
+			core, err := c.CoreCapabilities(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(core["list"]); got != tc.wantList {
+				t.Errorf("core[list] = %q, want %q", got, tc.wantList)
+			}
+			if got := string(core["enumerate"]); got != tc.wantEnumerate {
+				t.Errorf("core[enumerate] = %q, want %q", got, tc.wantEnumerate)
+			}
+		})
 	}
 }
 

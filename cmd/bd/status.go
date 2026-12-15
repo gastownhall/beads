@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"os"
 	"strings"
 
@@ -78,6 +80,36 @@ Examples:
 			jsonOutput = true
 		}
 
+		if t, ok := asdesiredTarget(); ok {
+			if showAssigned || noActivity || noBlocked || cmd.Flags().Changed("all") {
+				var call []wire.CallArgument
+				if showAssigned {
+					call = append(call, arg("assignee", currentActor()))
+				} else if noBlocked {
+					call = append(call, arg("skipBlocked", true))
+				}
+				raw, err := desiredViewRead(rootCtx, t, "issue/summary", call)
+				if err != nil {
+					return err
+				}
+				if cmd.Flags().Changed("output-mode") {
+					return desiredModeOutput(cmd, raw)
+				}
+				var stats types.Statistics
+				if json.Unmarshal(raw, &stats) != nil {
+					return HandleErrorRespectJSON("invalid summary")
+				}
+				var activity *RecentActivitySummary
+				if !noActivity {
+					activity = getGitActivity(24)
+				}
+				return renderStatus(&stats, activity)
+			}
+			return runAsdesired(rootCtx, t, desiredStatus, nil, false)
+		}
+		if handled, err := bdpStatus(rootCtx, showAssigned); handled {
+			return err
+		}
 		reporter, err := openStatsReporter()
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)

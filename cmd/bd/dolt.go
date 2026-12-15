@@ -1009,9 +1009,9 @@ For more options (--stdin, custom messages), see: bd vc commit`,
 			// same default.
 			committed, err = runDoltCommitProxiedServer(ctx, msg)
 		} else {
-			st := getStore()
-			if st == nil {
-				return HandleError("no store available")
+			st, openErr := desiredCommitStore(ctx, getStore())
+			if openErr != nil {
+				return openErr
 			}
 			// CommitAll, not Commit: this command's contract is "any uncommitted
 			// changes in the working set", including changes made externally and

@@ -218,14 +218,17 @@ func frontDoorPrepare(ctx context.Context, bin string, f *frontDoorFile, sd *fro
 
 // frontDoorMatrix is one part's server and workspaces.
 type frontDoorMatrix struct {
-	bin     string
-	file    *frontDoorFile
-	store   *embeddeddolt.EmbeddedDoltStore
-	proxy   string
-	counter *requestCounter
-	served  *frontDoorSide
-	twin    *frontDoorSide
-	oracle  *frontDoorSide
+	asdesired  string
+	expectedOp string
+	calls      *frontDoorCalls
+	bin        string
+	file       *frontDoorFile
+	store      *embeddeddolt.EmbeddedDoltStore
+	proxy      string
+	counter    *requestCounter
+	served     *frontDoorSide
+	twin       *frontDoorSide
+	oracle     *frontDoorSide
 }
 
 func newFrontDoorSide(t *testing.T, name string) *frontDoorSide {
@@ -263,9 +266,52 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 			runs[i].c = runs[i].c.overBDP()
 		}
 	}
+	start := time.Now()
+	m := prepareFrontDoorMatrix(t, f)
+	setup := time.Since(start)
+
+	type timing struct {
+		id string
+		d  time.Duration
+	}
+	var timings []timing
+	worksFailed := ""
+	for _, r := range runs {
+		t.Run(r.c.ID, func(t *testing.T) {
+			s := time.Now()
+			fails := m.runCase(t, r)
+			timings = append(timings, timing{r.c.ID, time.Since(s)})
+			if len(fails) == 0 {
+				return
+			}
+			fails = append(fails, frontDoorFooter)
+			for _, msg := range fails {
+				t.Errorf("%s case %s (%s): %s", r.command, r.c.ID, r.c.Class, msg)
+			}
+			if worksFailed != "" {
+				t.Logf("an earlier works case in this part (%s) failed; the served workspace and its twin may have diverged since, so fix that one first", worksFailed)
+			}
+			if r.c.Class == classWorks && !r.c.Fresh && worksFailed == "" {
+				worksFailed = r.c.ID
+			}
+		})
+	}
+	sort.Slice(timings, func(i, j int) bool { return timings[i].d > timings[j].d })
+	var slowest []string
+	for i, tm := range timings {
+		if i == 8 {
+			break
+		}
+		slowest = append(slowest, fmt.Sprintf("%s=%s", tm.id, tm.d.Round(100*time.Millisecond)))
+	}
+	t.Logf("part %d: setup %s; %d cases; total %s; slowest: %s", part, setup.Round(100*time.Millisecond), len(runs),
+		time.Since(start).Round(100*time.Millisecond), strings.Join(slowest, " "))
+}
+
+func prepareFrontDoorMatrix(t *testing.T, f *frontDoorFile) *frontDoorMatrix {
+	t.Helper()
 	bin := buildBD(t)
 
-	start := time.Now()
 	m := &frontDoorMatrix{bin: bin, file: f}
 	m.proxy, m.store, m.counter = startFrontDoorServer(t)
 	m.served = newFrontDoorSide(t, "served")
@@ -309,46 +355,331 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 	fail(err)
 	wg.Wait()
 	if firstErr != nil {
-		t.Fatalf("MATRIX BUG: part %d setup: %v", part, firstErr)
+		t.Fatalf("MATRIX BUG: setup: %v", firstErr)
 	}
-	setup := time.Since(start)
+	return m
+}
 
-	type timing struct {
-		id string
-		d  time.Duration
-	}
-	var timings []timing
-	worksFailed := ""
+// TestE2E_AsdesiredFrontDoor replays the same cases with both parsers.
+// The normal fixture setup uses the existing transport. Only the command
+// under test opts in. A successful response from the old tunnel must fail here.
+func TestE2E_AsdesiredFrontDoor(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Setenv(e2eProtocolEnv, "bdp")
+	f := loadConnectFrontDoor(t)
+	runs := frontDoorRuns(f)
+	byID := make(map[string]frontDoorRun)
+	works := 0
 	for _, r := range runs {
-		t.Run(r.c.ID, func(t *testing.T) {
-			s := time.Now()
-			fails := m.runCase(t, r)
-			timings = append(timings, timing{r.c.ID, time.Since(s)})
-			if len(fails) == 0 {
-				return
+		if r.c.Class == classWorks {
+			works++
+			byID[r.c.ID] = r
+		} else if r.c.Class == classRefuses && r.c.ID == "heartbeat-ttl" {
+			byID[r.c.ID] = r
+		}
+	}
+	type selection struct {
+		id, op string
+		write  bool
+	}
+	// Variants keep the original checks (including write verification)
+	// but are counted separately from the unmodified corpus.
+	variants := 0
+	variant := func(base selection, id string, args ...string) selection {
+		r, ok := byID[base.id]
+		if _, exists := byID[id]; exists || !ok || r.c.Class != classWorks {
+			t.Fatalf("invalid variant %s of %s", id, base.id)
+		}
+		r.c.ID, r.c.Args = id, args
+		byID[id] = r
+		variants++
+		return selection{id, base.op, base.write}
+	}
+	status := selection{"status", "issue/status", false}
+	count := selection{"count", "stdlib/count", false}
+	setState := selection{"set-state", "issue/setState", true}
+	cases := []selection{
+		{"audit-record", "", false},
+		{"backup-status", "", false},
+		{"config-validate", "", false},
+		{"context", "", false},
+		{"cook", "", false},
+		{"init-safety", "", false},
+		{"upgrade-status", "", false},
+		{"ado-status", "ops/config/list", false},
+		{"github-status", "ops/config/list", false},
+		{"gitlab-status", "ops/config/list", false},
+		{"notion-status", "ops/config/list", false},
+		{"config-show", "ops/config/list", false},
+		{"where", "ops/config/list", false},
+		{"state-list", "issue/stateList", false},
+		{"statuses", "issue/statuses", false},
+		{"memories", "memory/listValues", false},
+		{"remember", "memory/store", true},
+		{"show", "issue/show", false},
+		{"show-text", "issue/show", false},
+		{"list", "stdlib/list", false},
+		variant(selection{"list", "stdlib/list", false}, "list-filtered", "list", "--status", "open", "--type", "task", "--no-assignee", "--sort", "id", "--limit", "3", "--json"),
+		variant(selection{"list", "stdlib/list", false}, "list-label-view", "list", "--id", "e2e-tclose", "--skip-labels", "--json"),
+		{"query", "stdlib/query", false},
+		{"search", "stdlib/search", false},
+		{"children", "stdlib/children", false},
+		{"blocked", "issue/blocked", false},
+		{"ready", "issue/readyRead", false},
+		{"ready-mol", "issue/readyRead", false},
+		{"dep-list", "issue/dep/list", false},
+		{"dep-tree", "issue/dep/tree", false},
+		{"dep-cycles", "issue/dep/cycles", false},
+		{"assign", "issue/assign", true},
+		{"close", "issue/close", true},
+		{"reopen", "issue/reopen", true},
+		{"promote", "issue/promote", true},
+		{"update", "issue/updateOne", true},
+		{"update-claim", "issue/updateOne", true},
+		{"reclaim", "issue/reclaim", false},
+		{"rules-audit", "", false},
+		{"rules-compact", "", false},
+		{"mol-seed", "", false},
+		{"mol-pour-dry-run", "", false},
+		{"mol-wisp-create-dry-run", "", false},
+		{"dep-bare", "", false},
+		{"dolt-show", "", false},
+		{"dolt-commit", "", false},
+		{"vc-commit", "", false},
+		{"restore", "issue/show", false},
+		{"mol-show", "issue/mol/show", false},
+		{"mol-current", "issue/mol/current", false},
+		{"orphans", "issue/orphansRead", false},
+		{"export", "stdlib/export", false},
+		{"create", "issue/createOne", true},
+		{"create-parent", "issue/createOne", true},
+		{"create-graph", "issue/createGraph", true},
+		{"delete", "issue/deleteOne", true},
+		{"delete-dry-run", "issue/deleteOne", false},
+		{"gate-check", "issue/gate/inspect", false},
+		{"gate-discover", "issue/gate/pending", false},
+		{"gate-list", "issue/gate/open", false},
+		{"gate-show", "issue/gate/show", false},
+		{"gate-add-waiter", "issue/gate/wait", true},
+		{"gate-resolve", "issue/gate/resolve", true},
+		{"human-dismiss", "issue/human/dismiss", true},
+		{"todo-done", "issue/todo/done", true},
+		{"prune-dry-run", "issue/prunePreview", false},
+		{"purge-dry-run", "issue/purgePreview", false},
+		{"recompute-blocked", "issue/blockedMaintenance", false},
+		{"prime", "memory/listValues", false},
+		{"cursor-hook-session-start", "memory/listValues", false},
+		{"codex-hook-session-start", "memory/listValues", false},
+		{"gate-create", "issue/gate/createHuman", true},
+		{"mol-wisp", "", false},
+		{"mol-burn", "issue/mol/burn", true},
+		{"mol-distill", "issue/mol/distillGraph", false},
+		{"mol-squash", "issue/mol/squash", true},
+		status,
+		variant(status, "stats", "stats", "--json"),
+		count,
+		variant(selection{"count", "issue/countFiltered", false}, "count-filtered", "count", "--status", "open", "--type", "task", "--by-priority", "--json"),
+		variant(count, "count-all", "count", "--include-ephemeral", "--json"),
+		{"ping", "ops/ping", false},
+		{"config-get", "ops/config/get", false},
+		{"config-list", "ops/config/list", false},
+		{"types", "stdlib/types", false},
+		{"mol-progress", "issue/mol/progress", false},
+		{"label-list", "stdlib/label/list", false},
+		{"state", "issue/state", false},
+		{"comments", "stdlib/comments", false},
+		{"comments-list", "", false}, // local usage error, never an issue lookup
+		{"recall", "memory/recall", false},
+		{"config-set", "ops/config/set", true},
+		{"config-unset", "ops/config/unset", true},
+		{"label-add", "stdlib/label/add", true},
+		{"label-remove", "stdlib/label/remove", true},
+		{"comment", "stdlib/comment", true},
+		{"comments-add", "stdlib/comment", true},
+		{"forget", "memory/forget", true},
+		setState,
+		variant(setState, "set-state-reason", "set-state", "e2e-tstate", "mode=slow", "--reason", "waiting for review", "--json"),
+		{"heartbeat-ttl", "", false}, // refuse before renewing the lease
+		{"heartbeat", "issue/heartbeat", true},
+		{"dep-add", "issue/dep/add", true},
+		{"link", "stdlib/link", true},
+		{"dep-remove", "issue/dep/remove", true},
+	}
+	selectedWorks := 0
+	selected := make(map[string]bool, len(cases))
+	for _, tc := range cases {
+		if selected[tc.id] {
+			t.Fatalf("duplicate asdesired case %q", tc.id)
+		}
+		selected[tc.id] = true
+		if byID[tc.id].c.Class == classWorks {
+			selectedWorks++
+		}
+		t.Logf("asdesired selected case: %s", tc.id)
+	}
+	for id, r := range byID {
+		if r.c.Class == classWorks && !selected[id] {
+			t.Errorf("missing asdesired coverage for %q", id)
+		}
+	}
+	if selectedWorks-variants != works {
+		t.Fatalf("selected %d original works cases, want %d", selectedWorks-variants, works)
+	}
+	t.Logf("asdesired: %d selected for each CLI (%d of %d works, %d refusals, %d variants, %d total corpus cases)", len(cases), selectedWorks-variants, works, len(cases)-selectedWorks, variants, len(runs))
+	// Share only the observed requests, never the backing stores.
+	calls := newFrontDoorCalls()
+	// The two parsers start from independent copies of the same seed.
+	// The second state change follows the original write and its replay.
+	for _, mode := range []string{"current", "projected"} {
+		m := prepareFrontDoorMatrix(t, f)
+		for _, tc := range cases {
+			r, ok := byID[tc.id]
+			if tc.id == "gate-create" {
+				r.c.Verify = [][]string{{"show", r.c.Args[3], "--json"}}
 			}
-			fails = append(fails, frontDoorFooter)
-			for _, msg := range fails {
-				t.Errorf("%s case %s (%s): %s", r.command, r.c.ID, r.c.Class, msg)
+			if tc.id == "heartbeat" && len(r.c.Verify) == 0 {
+				// The original heartbeat case checks the response only. Also
+				// compare the persisted lease on both independent stores.
+				r.c.Verify = [][]string{{"show", r.c.Args[1], "--json"}}
 			}
-			if worksFailed != "" {
-				t.Logf("an earlier works case in this part (%s) failed; the served workspace and its twin may have diverged since, so fix that one first", worksFailed)
+			if (tc.id == "heartbeat-ttl") != (r.c.Class == classRefuses) {
+				t.Fatalf("unexpected fixture class for %q", tc.id)
 			}
-			if r.c.Class == classWorks && !r.c.Fresh && worksFailed == "" {
-				worksFailed = r.c.ID
+			if !ok || (r.c.Fresh && tc.id != "recompute-blocked" && tc.id != "gate-create") || tc.write != (len(r.c.Verify) > 0) {
+				t.Fatalf("unexpected fixture or missing write verification for %q", tc.id)
+			}
+			t.Run(tc.id+"/"+mode, func(t *testing.T) {
+				m.asdesired, m.expectedOp, m.calls = mode, tc.op, calls
+				for _, msg := range m.runCase(t, r) {
+					t.Error(msg)
+				}
+				// After the original write and its persistence checks, replay
+				// against the changed stores. The replay must match the native
+				// no-op response and pass the read-only store snapshot check.
+				replay := r
+				switch tc.id {
+				case "config-unset":
+					// The fixture creates the row. Replay against absence.
+					replay.c.Setup = nil
+				case "set-state", "set-state-reason":
+					replay.c.ExpectStdout = `"changed"\s*:\s*false`
+				case "dep-add", "link":
+					replay.c.ExpectStdout = `"status"\s*:\s*"added"`
+				case "dep-remove":
+					replay.c.ExpectStdout = `"removed"\s*:\s*false`
+				default:
+					return
+				}
+				replay.c.Verify = nil
+				for _, msg := range m.runCase(t, replay) {
+					t.Errorf("replay: %s", msg)
+				}
+			})
+		}
+	}
+}
+
+// Compare the actual request, including ordered arguments and actor attribution.
+// Each invocation must supply its own idempotency key. Never print payloads.
+type frontDoorCall struct {
+	envelope   map[string]json.RawMessage
+	provenance []string
+}
+
+type frontDoorCalls struct {
+	byCase map[string]frontDoorCall
+	keys   map[string]bool
+}
+
+func newFrontDoorCalls() *frontDoorCalls {
+	return &frontDoorCalls{byCase: make(map[string]frontDoorCall), keys: make(map[string]bool)}
+}
+
+func (calls *frontDoorCalls) record(id string, body []byte, provenance []string) error {
+	call := frontDoorCall{provenance: provenance}
+	if err := json.Unmarshal(body, &call.envelope); err != nil {
+		return fmt.Errorf("%s: invalid call envelope: %w", id, err)
+	}
+	var key string
+	if json.Unmarshal(call.envelope["idempotencyKey"], &key) != nil || key == "" {
+		return fmt.Errorf("%s: missing idempotency key", id)
+	}
+	delete(call.envelope, "idempotencyKey")
+	var args []json.RawMessage
+	if json.Unmarshal(call.envelope["arguments"], &args) != nil || args == nil {
+		return fmt.Errorf("%s: missing or invalid arguments", id)
+	}
+	if calls.keys[key] {
+		return fmt.Errorf("%s: separate invocations reused an idempotency key", id)
+	}
+	if before, ok := calls.byCase[id]; ok {
+		if !reflect.DeepEqual(before.envelope, call.envelope) {
+			return fmt.Errorf("%s: catalog request differs between invocations", id)
+		}
+		if !reflect.DeepEqual(before.provenance, call.provenance) {
+			return fmt.Errorf("%s: caller provenance differs between invocations", id)
+		}
+	}
+	calls.keys[key] = true
+	calls.byCase[id] = call
+	return nil
+}
+
+func TestFrontDoorCallParity(t *testing.T) {
+	body := func(key, value string) []byte {
+		return []byte(fmt.Sprintf("{\"arguments\":[{\"name\":\"key\",\"value\":%q}],\"idempotencyKey\":%q}", value, key))
+	}
+	actor := []string{"fixture"}
+	calls := newFrontDoorCalls()
+	for _, key := range []string{"current", "replay", "projected"} {
+		if err := calls.record("get", body(key, "fd.get"), actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		payload    []byte
+		provenance []string
+		want       string
+	}{
+		{"different value", body("new", "fd.other"), actor, "catalog request"},
+		{"missing actor", body("new", "fd.get"), nil, "caller provenance"},
+		{"missing arguments", []byte("{\"idempotencyKey\":\"new\"}"), actor, "arguments"},
+		{"missing key", body("", "fd.get"), actor, "missing idempotency"},
+		{"reused first key", body("current", "fd.get"), actor, "reused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := calls.record("get", tc.payload, tc.provenance)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %s", err, tc.want)
 			}
 		})
 	}
-	sort.Slice(timings, func(i, j int) bool { return timings[i].d > timings[j].d })
-	var slowest []string
-	for i, tm := range timings {
-		if i == 8 {
-			break
+}
+
+func checkAsdesiredCall(wire []string, op string, want int) error {
+	verified := false
+	calls := 0
+	for _, line := range wire {
+		switch line {
+		case "POST /v-bdp/sys/packages/" + op + "/-/call":
+			if !verified {
+				return fmt.Errorf("called %s before checking the project", op)
+			}
+			calls++
+		case "POST /v-bdp/sys/packages/asbuilt/getContext/-/call":
+			verified = true
+		case
+			"GET /v-bdp/sys/capabilities", "GET /v-bdp", "GET /v-bdp/":
+		// Connection handshake.
+		default:
+			return fmt.Errorf("unexpected HTTP request %q", line)
 		}
-		slowest = append(slowest, fmt.Sprintf("%s=%s", tm.id, tm.d.Round(100*time.Millisecond)))
 	}
-	t.Logf("part %d: setup %s; %d cases; total %s; slowest: %s", part, setup.Round(100*time.Millisecond), len(runs),
-		time.Since(start).Round(100*time.Millisecond), strings.Join(slowest, " "))
+	if calls != want {
+		return fmt.Errorf("got %d calls to %s, want %d", calls, op, want)
+	}
+	return nil
 }
 
 // frontDoorStoreState is what the no-write check compares on the server's
@@ -504,9 +835,14 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 		oracle = twin
 	}
+	measuring := false
 	run := func(sd *frontDoorSide, args []string) frontDoorResult {
 		t.Helper()
-		res, err := frontDoorExec(context.Background(), m.bin, sd, c.Stdin, frontDoorExpand(sd, c.Env), frontDoorExpand(sd, args)...)
+		env := frontDoorExpand(sd, c.Env)
+		if measuring && sd == served && m.asdesired != "" {
+			env = append(env, "BD_EXPERIMENTAL_ASDESIRED=1")
+		}
+		res, err := frontDoorExec(context.Background(), m.bin, sd, c.Stdin, env, frontDoorExpand(sd, args)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -524,8 +860,16 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		}
 	}
 
-	checkStore := c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
-	checkLocal := c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
+	if m.asdesired != "" && m.expectedOp == "ops/config/unset" && len(c.Verify) > 0 {
+		stored, err := store.GetAllConfig(t.Context())
+		if err != nil || stored[c.Args[2]] == "" {
+			t.Fatalf("config unset needs a seeded row for %s: %v", c.Args[2], err)
+		}
+	}
+
+	checkStore := (m.asdesired != "" && len(c.Verify) == 0) || c.Class == classRefuses || c.Class == classPendingRuling || c.Class == classServedOnly
+	localOnly := m.asdesired != "" && m.expectedOp == ""
+	checkLocal := (localOnly && c.ID != "audit-record" && c.ID != "upgrade-status") || c.Class == classRefuses || c.Class == classServedOnly || (c.Class == classPendingRuling && c.Observed.Writes == "none")
 	var before frontDoorStoreState
 	var beforeLocal map[string]string
 	if checkStore {
@@ -541,9 +885,68 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	if c.Class == classPendingRuling && c.Observed.Listens {
 		sr, listened = m.runListening(t, served, c)
 	} else {
-		sr = run(served, c.Args)
+		args := c.Args
+		if m.asdesired == "projected" {
+			// The paired payload oracle exercises the local Lumen projection.
+			// Live reflection has an additional discovery round trip and its
+			// own output contract. Never treat this gate as reflected parity.
+			args = append([]string{"asdesired"}, args...)
+		}
+		measuring = true
+		if m.asdesired != "" && len(c.Verify) > 0 {
+			// A projected write must honor the same local veto before any data call.
+			switch m.expectedOp {
+			case "memory/forget", "issue/dep/remove", "issue/dep/add", "stdlib/link":
+				// These results lack fields the text renderers require.
+				textArgs := make([]string, 0, len(args))
+				for _, word := range args {
+					if word != "--json" {
+						textArgs = append(textArgs, word)
+					}
+				}
+				rejected := run(served, textArgs)
+				if rejected.code != 1 || !strings.Contains(rejected.stderr, "requires --json") {
+					return []string{fmt.Sprintf("unsafe text write: %s", rejected)}
+				}
+			}
+			readonlyArgs := append(append([]string(nil), args...), "--readonly")
+			refused := run(served, readonlyArgs)
+			counter.mu.Lock()
+			wire := append([]string(nil), counter.wire...)
+			counter.mu.Unlock()
+			if err := checkAsdesiredCall(wire, m.expectedOp, 0); err != nil || refused.code != 1 || !strings.Contains(refused.stderr, "read-only") {
+				return []string{fmt.Sprintf("readonly must refuse before a data call: %s, wire %v, error %v", refused, wire, err)}
+			}
+			counter.reset()
+		}
+		if m.asdesired != "" && !localOnly {
+			counter.mu.Lock()
+			counter.capturePath = "/v-bdp/sys/packages/" + m.expectedOp + "/-/call"
+			counter.mu.Unlock()
+		}
+		sr = run(served, args)
+		measuring = false
 	}
 	requests := counter.snapshot()
+	if m.asdesired != "" {
+		counter.mu.Lock()
+		requests = append([]string(nil), counter.wire...)
+		body, provenance := counter.callBody, counter.provenance
+		counter.capturePath = ""
+		counter.mu.Unlock()
+		if localOnly {
+			if err := checkAsdesiredCall(requests, "", 0); err != nil || ((c.ID == "heartbeat-ttl" || c.ID == "comments-list") && len(requests) != 0) {
+				failf("%s reached the server: %v", c.ID, requests)
+			}
+		} else {
+			if err := m.calls.record(c.ID, body, provenance); err != nil {
+				failf("%v", err)
+			}
+			if err := checkAsdesiredCall(requests, m.expectedOp, 1); err != nil {
+				failf("%v; wire: %v", err, requests)
+			}
+		}
+	}
 	t.Logf("bd %s\nserved (%d requests: %s): %s", strings.Join(c.Args, " "), len(requests), strings.Join(requests, ", "), sr)
 	if checkStore {
 		after, err := frontDoorStoreStateOf(store)
@@ -561,6 +964,14 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 	switch c.Class {
 	case classWorks:
 		lr := run(twin, c.Args)
+		if m.asdesired != "" && c.ID == "restore" && !strings.Contains(frontDoorRefusalText(sr), "not compacted") {
+			failf("expected not compacted: %s", sr)
+		}
+		if m.asdesired != "" && c.ID == "comments-list" {
+			if !strings.Contains(sr.stderr, "bd comments <issue-id>") || sr.stderr != lr.stderr {
+				failf("missing or different usage hint: served %q, embedded %q", sr.stderr, lr.stderr)
+			}
+		}
 		if sr.code != c.wantExit() || lr.code != c.wantExit() {
 			failf("exit: served %d, embedded %d, want %d on both\nserved: %s\nembedded: %s", sr.code, lr.code, c.wantExit(), sr, lr)
 			return fails
@@ -571,13 +982,78 @@ func (m *frontDoorMatrix) runCase(t *testing.T, r frontDoorRun) []string {
 		if d := frontDoorCompare(c, sr.stdout, lr.stdout); d != "" {
 			failf("output parity with the embedded twin (%s): %s", c.compareMode(), d)
 		}
+		if m.asdesired != "" && c.ID == "gate-create" {
+			var created struct{ ID string }
+			deps, err := store.GetDependencies(t.Context(), c.Args[3])
+			if json.Unmarshal([]byte(sr.stdout), &created) != nil || created.ID == "" || err != nil || len(deps) != 1 || deps[0].ID != created.ID || deps[0].IssueType != "gate" {
+				failf("created gate did not block %s: %v", c.Args[3], err)
+			}
+			// Gate IDs are independently minted. Compare the target after
+			// replacing only the ID each side actually printed.
+			var left, right struct{ ID string }
+			if json.Unmarshal([]byte(sr.stdout), &left) != nil || json.Unmarshal([]byte(lr.stdout), &right) != nil || left.ID == "" || right.ID == "" {
+				return append(fails, "gate IDs missing")
+			}
+			a, b := run(served, c.Verify[0]), run(twin, c.Verify[0])
+			if a.code != 0 || b.code != 0 || !strings.Contains(a.stdout, left.ID) || !strings.Contains(b.stdout, right.ID) || frontDoorCompare(frontDoorCase{Compare: "json"}, strings.ReplaceAll(a.stdout, left.ID, "GATE"), strings.ReplaceAll(b.stdout, right.ID, "GATE")) != "" {
+				failf("gate target verification mismatch: %s %s", a, b)
+			}
+			return fails
+		}
 		for _, args := range c.Verify {
 			vs, vl := run(served, args), run(twin, args)
-			if vs.code != vl.code {
+			// A successful forget is verified by a missing recall. Check its
+			// exact JSON on both sides, not just matching nonzero exit codes.
+			missing := m.asdesired != "" && m.expectedOp == "memory/forget"
+			want := 0
+			if missing || (m.asdesired != "" && (c.ID == "delete" || c.ID == "mol-burn")) {
+				want = 1
+			}
+			if vs.code != vl.code || (m.asdesired != "" && vs.code != want) {
 				failf("verify %q: exit served %d, embedded %d\nserved: %s\nembedded: %s", args, vs.code, vl.code, vs, vl)
 				continue
 			}
-			if vl.code == 0 {
+			if missing {
+				var recalled struct {
+					Key   string
+					Found *bool
+					Value string
+				}
+				if json.Unmarshal([]byte(vs.stdout), &recalled) != nil || recalled.Key != c.Args[1] || recalled.Found == nil || *recalled.Found || recalled.Value != "" {
+					failf("verify missing memory: %s", vs)
+				}
+			}
+			if m.asdesired != "" && m.expectedOp == "ops/config/unset" {
+				var entry struct {
+					Key   string
+					Value *string
+				}
+				if json.Unmarshal([]byte(vs.stdout), &entry) != nil || entry.Key != c.Args[2] || entry.Value == nil || *entry.Value != "" {
+					failf("verify unset setting: %s", vs)
+				}
+				stored, err := store.GetAllConfig(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, present := stored[c.Args[2]]; present {
+					failf("unset left a database row for %s", c.Args[2])
+				}
+			}
+			if m.asdesired != "" && m.expectedOp == "issue/heartbeat" {
+				for _, side := range []frontDoorResult{vs, vl} {
+					var issues []struct {
+						ID, Status, Assignee string
+						Heartbeat            time.Time `json:"heartbeat_at"`
+						Expires              time.Time `json:"lease_expires_at"`
+					}
+					if json.Unmarshal([]byte(side.stdout), &issues) != nil || len(issues) != 1 || issues[0].ID != c.Args[1] ||
+						issues[0].Status != "in_progress" || issues[0].Assignee != "worker" || issues[0].Heartbeat.IsZero() ||
+						!issues[0].Expires.After(issues[0].Heartbeat) {
+						failf("verify heartbeat lease: %s", side)
+					}
+				}
+			}
+			if vl.code == 0 || missing {
 				if d := frontDoorCompareJSON(vs.stdout, vl.stdout, c.IgnoreFields); d != "" {
 					failf("verify %q diverged after the write: %s", args, d)
 				}

@@ -166,14 +166,21 @@ func newHTTPFixture(t *testing.T, bin, addr string) *remoteRolesFixture {
 // same requests with their query, for a test that tells a bare read from one
 // that asks for more of the row.
 type requestCounter struct {
-	mu    sync.Mutex
-	paths []string
-	uris  []string
+	// Only the parity matrix opts into capturing a measured catalog call.
+	capturePath string
+	callBody    []byte
+	provenance  []string
+	wire        []string // Actual HTTP requests before the BDP-to-v0 translation.
+	mu          sync.Mutex
+	paths       []string
+	uris        []string
 }
 
 func (c *requestCounter) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.capturePath, c.callBody, c.provenance = "", nil, nil
+	c.wire = nil
 	c.paths = nil
 	c.uris = nil
 }
@@ -259,6 +266,23 @@ func startMaskingProxy(t *testing.T, upstream string, mask func(map[string]any))
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counter.mu.Lock()
+		counter.wire = append(counter.wire, r.Method+" "+r.URL.Path)
+		capture := counter.capturePath != "" && counter.capturePath == r.URL.Path && r.Method == http.MethodPost
+		counter.mu.Unlock()
+		if capture {
+			raw, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, "capturing measured call", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			counter.mu.Lock()
+			counter.callBody = raw
+			counter.provenance = append([]string(nil), r.Header.Values("BDP-Provenance")...)
+			counter.mu.Unlock()
+		}
 		if v0 := e2eV0Request(r); v0 != nil {
 			counter.mu.Lock()
 			counter.paths = append(counter.paths, v0.Method+" "+v0.URL.Path)

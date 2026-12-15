@@ -363,6 +363,7 @@ var (
 	_ uow.QuerierSource             = timedProvider{}
 	_ uow.SweeperSource             = timedProvider{}
 	_ uow.DeleterSource             = timedProvider{}
+	_ uow.ImporterSource            = timedProvider{}
 	_ uow.BatchCreatorSource        = timedProvider{}
 	_ uow.DependencyEditorSource    = timedProvider{}
 	_ uow.MetadataCASSource         = timedProvider{}
@@ -558,6 +559,13 @@ func (p timedProvider) Sweeper() (issueops.Sweeper, error) {
 // the same hazard as IssueReader.
 func (p timedProvider) Deleter() (issueops.Deleter, error) {
 	return uow.NewDeleter(p)
+}
+
+// Importer builds the bulk-import role OVER THIS WRAPPER, for the same reason
+// as the roles above. Like BatchCreator it opens a WRITE unit of work per
+// call: one for the whole batch.
+func (p timedProvider) Importer() (issueops.Importer, error) {
+	return uow.NewImporter(p)
 }
 
 // BatchCreator builds the batch creator OVER THIS WRAPPER, for the same reason

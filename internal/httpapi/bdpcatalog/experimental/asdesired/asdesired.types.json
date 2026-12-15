@@ -1,0 +1,1230 @@
+{
+  "stdlib/show": {
+    "operation": "show",
+    "parameters": {
+      "scope": "Scope",
+      "refs": "[ ref<any> ]",
+      "current": "bool",
+      "asOf": "Rev",
+      "select": "selector"
+    },
+    "returns": "ShowResult"
+  },
+  "stdlib/list": {
+    "operation": "list",
+    "parameters": {
+      "scope": "Scope",
+      "limit": "integer",
+      "options": "DesiredListRequest",
+      "decorate": "bool",
+      "where": "Filter",
+      "hierarchy": "bool"
+    },
+    "returns": "[ DesiredIssueRow ] | DesiredListPage"
+  },
+  "stdlib/query": {
+    "operation": "query",
+    "parameters": {
+      "scope": "Scope",
+      "q": "string",
+      "limit": "integer",
+      "options": "DesiredQueryRequest"
+    },
+    "returns": "[ DesiredIssueRow ] | DesiredListPage"
+  },
+  "stdlib/count": {
+    "operation": "count",
+    "parameters": {
+      "scope": "Scope",
+      "where": "QueryExpr",
+      "groupBy": "FieldPath"
+    },
+    "returns": "ResourceCount"
+  },
+  "stdlib/create": {
+    "operation": "create",
+    "parameters": {
+      "scope": "Scope",
+      "type": "PathString",
+      "authority": "Authority",
+      "body": "any",
+      "requestedId": "RequestedId",
+      "metadata": "Metadata",
+      "idempotencyKey": "IdempotencyKey"
+    },
+    "returns": "rep<any>"
+  },
+  "stdlib/update": {
+    "operation": "update",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "set": "any",
+      "unset": "[ FieldPath ]",
+      "ifRevision": "Rev",
+      "precondition": "Filter"
+    },
+    "returns": "[ UpdateOutcome ]"
+  },
+  "stdlib/delete": {
+    "operation": "delete",
+    "parameters": {
+      "refs": "[ unpinned<any> ]",
+      "ifRevision": "Rev",
+      "precondition": "Filter",
+      "cascade": "bool",
+      "dryRun": "bool"
+    },
+    "returns": "[ DeleteOutcome ]"
+  },
+  "stdlib/search": {
+    "operation": "search",
+    "parameters": {
+      "scope": "Scope",
+      "text": "text",
+      "limit": "integer",
+      "options": "DesiredListRequest"
+    },
+    "returns": "[ DesiredIssueRow ] | DesiredListPage"
+  },
+  "stdlib/stale": {
+    "operation": "stale",
+    "parameters": {
+      "scope": "Scope",
+      "where": "QueryExpr",
+      "days": "integer",
+      "limit": "integer"
+    },
+    "returns": "ResourcePage"
+  },
+  "stdlib/lint": {
+    "operation": "lint",
+    "parameters": {
+      "scope": "Scope",
+      "where": "QueryExpr",
+      "refs": "[ ref<any> ]"
+    },
+    "returns": "[ LintResult ]"
+  },
+  "stdlib/graph": {
+    "operation": "graph",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<any>",
+      "all": "bool",
+      "open": "bool"
+    },
+    "returns": "Subgraph"
+  },
+  "stdlib/history": {
+    "operation": "history",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<any>",
+      "events": "bool",
+      "limit": "integer"
+    },
+    "returns": "ResourcePage"
+  },
+  "stdlib/versions": {
+    "operation": "versions",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<any>"
+    },
+    "returns": "ResourcePage"
+  },
+  "stdlib/types": {
+    "operation": "types",
+    "parameters": {
+      "scope": "Scope",
+      "sections": "bool"
+    },
+    "returns": "[ TypeSummary ]"
+  },
+  "stdlib/comment": {
+    "operation": "comment",
+    "parameters": {
+      "target": "ref<any>",
+      "body": "text",
+      "author": "text"
+    },
+    "returns": "rep<Comment>"
+  },
+  "stdlib/comments": {
+    "operation": "comments",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<any>"
+    },
+    "returns": "[ rep<Comment> ]"
+  },
+  "stdlib/tag": {
+    "operation": "tag",
+    "parameters": {
+      "ref": "ref<any>",
+      "label": "text"
+    },
+    "returns": "LabelChange"
+  },
+  "stdlib/link": {
+    "operation": "link",
+    "parameters": {
+      "source": "ref<any>",
+      "target": "ref<any>",
+      "type": "issue.DependencyType"
+    },
+    "returns": "GraphEdge"
+  },
+  "stdlib/children": {
+    "operation": "children",
+    "parameters": {
+      "scope": "Scope",
+      "parent": "ref<Issue>",
+      "limit": "integer",
+      "options": "DesiredListRequest",
+      "decorate": "bool",
+      "hierarchy": "bool"
+    },
+    "returns": "[ DesiredIssueRow ] | DesiredListPage"
+  },
+  "stdlib/export": {
+    "operation": "export",
+    "parameters": {
+      "scope": "Scope",
+      "all": "bool",
+      "includeInfra": "bool",
+      "includeMemories": "bool",
+      "where": "Filter",
+      "limit": "integer"
+    },
+    "returns": "DesiredExport"
+  },
+  "stdlib/import": {
+    "operation": "import",
+    "parameters": {
+      "data": "text",
+      "allowStale": "bool",
+      "dedup": "bool"
+    },
+    "returns": "ImportAck"
+  },
+  "stdlib/batch": {
+    "operation": "batch",
+    "parameters": {
+      "items": "[ BatchItem ]",
+      "atomic": "bool",
+      "message": "string"
+    },
+    "returns": "[ BatchResult ]"
+  },
+  "stdlib/relationships": {
+    "operation": "relationships",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "where": "QueryExpr"
+    },
+    "returns": "[ GraphEdge ]"
+  },
+  "stdlib/createGraph": {
+    "operation": "createGraph",
+    "parameters": {
+      "plan": "GraphPlan"
+    },
+    "returns": "GraphResult"
+  },
+  "stdlib/label/add": {
+    "operation": "add",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "labels": "[ text ]"
+    },
+    "returns": "[ LabelChange ]"
+  },
+  "stdlib/label/remove": {
+    "operation": "remove",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "labels": "[ text ]",
+      "prefix": "string"
+    },
+    "returns": "[ LabelChange ]"
+  },
+  "stdlib/label/list": {
+    "operation": "list",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<any>"
+    },
+    "returns": "[ text ]"
+  },
+  "stdlib/label/listAll": {
+    "operation": "listAll",
+    "parameters": {
+      "scope": "Scope"
+    },
+    "returns": "[ LabelCount ]"
+  },
+  "stdlib/dep/relate": {
+    "operation": "relate",
+    "parameters": {
+      "a": "ref<any>",
+      "b": "ref<any>"
+    },
+    "returns": "GraphEdge"
+  },
+  "stdlib/dep/unrelate": {
+    "operation": "unrelate",
+    "parameters": {
+      "a": "ref<any>",
+      "b": "ref<any>"
+    },
+    "returns": "DeleteResult"
+  },
+  "stdlib/kv/get": {
+    "operation": "get",
+    "parameters": {
+      "scope": "Scope",
+      "key": "string"
+    },
+    "returns": "KvEntry"
+  },
+  "stdlib/kv/set": {
+    "operation": "set",
+    "parameters": {
+      "scope": "Scope",
+      "key": "string",
+      "value": "string"
+    },
+    "returns": "KvEntry"
+  },
+  "stdlib/kv/clear": {
+    "operation": "clear",
+    "parameters": {
+      "scope": "Scope",
+      "key": "string"
+    },
+    "returns": "DeleteResult"
+  },
+  "stdlib/kv/list": {
+    "operation": "list",
+    "parameters": {
+      "scope": "Scope",
+      "prefix": "string"
+    },
+    "returns": "[ KvEntry ]"
+  },
+  "stdlib/events/tail": {
+    "operation": "tail",
+    "parameters": {
+      "scope": "Scope",
+      "exitOnStdinEof": "bool",
+      "follow": "bool",
+      "limit": "integer",
+      "since": "integer"
+    },
+    "returns": "Page<ChangeEvent>"
+  },
+  "stdlib/events/export": {
+    "operation": "export",
+    "parameters": {
+      "scope": "Scope",
+      "limit": "integer"
+    },
+    "returns": "Page<ChangeEvent>"
+  },
+  "stdlib/metadata/compareAndSet": {
+    "operation": "compareAndSet",
+    "parameters": {
+      "ref": "ref<any>",
+      "key": "string",
+      "expected": "any",
+      "value": "any"
+    },
+    "returns": "rep<any>"
+  },
+  "issue/create": {
+    "operation": "create",
+    "parameters": {
+      "scope": "Scope",
+      "type": "PathString",
+      "authority": "Authority",
+      "body": "any",
+      "requestedId": "RequestedId",
+      "idempotencyKey": "IdempotencyKey",
+      "title": "string",
+      "acceptance": "text",
+      "allowEmptyDescription": "bool",
+      "appendNotes": "text",
+      "assignee": "string",
+      "context": "text",
+      "defer": "Timestamp",
+      "deps": "[ string ]",
+      "description": "text",
+      "design": "text",
+      "due": "Timestamp",
+      "ephemeral": "bool",
+      "estimate": "integer",
+      "eventActor": "text",
+      "eventCategory": "text",
+      "eventPayload": "text",
+      "eventTarget": "text",
+      "externalRef": "string",
+      "file": "string",
+      "force": "bool",
+      "labels": "[ string ]",
+      "metadata": "Metadata",
+      "molType": "MolType",
+      "noHistory": "bool",
+      "noInheritLabels": "bool",
+      "notes": "text",
+      "parent": "ref<Issue>",
+      "priority": "Priority",
+      "repo": "string",
+      "silent": "bool",
+      "skills": "[ text ]",
+      "specId": "string",
+      "status": "IssueStatus",
+      "storageClass": "\"versioned\" | \"unversioned\" | \"ephemeral\"",
+      "validate": "bool",
+      "waitsFor": "ref<Issue>",
+      "waitsForGate": "\"all-children\" | \"any-children\"",
+      "wispType": "WispType"
+    },
+    "returns": "rep<any>"
+  },
+  "issue/update": {
+    "operation": "update",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "set": "any",
+      "unset": "[ FieldPath ]",
+      "precondition": "Filter",
+      "acceptance": "text",
+      "addLabel": "[ string ]",
+      "allowEmptyDescription": "bool",
+      "appendNotes": "text",
+      "assignee": "string",
+      "awaitId": "string",
+      "claim": "bool",
+      "clearNotes": "bool",
+      "defer": "Timestamp",
+      "description": "text",
+      "design": "text",
+      "due": "Timestamp",
+      "ephemeral": "bool",
+      "estimate": "integer",
+      "externalRef": "string",
+      "force": "bool",
+      "history": "bool",
+      "ifAssignee": "string",
+      "ifRevision": "Rev",
+      "ifStatus": "IssueStatus",
+      "metadata": "Metadata",
+      "noHistory": "bool",
+      "notes": "text",
+      "parent": "ref<Issue>",
+      "persistent": "bool",
+      "priority": "Priority",
+      "removeLabel": "[ string ]",
+      "session": "text",
+      "setLabels": "[ string ]",
+      "setMetadata": "[ string ]",
+      "specId": "string",
+      "status": "IssueStatus",
+      "title": "string",
+      "ttl": "Duration",
+      "type": "PathString",
+      "unsetMetadata": "[ string ]"
+    },
+    "returns": "[ stdlib.UpdateOutcome ]"
+  },
+  "issue/ready": {
+    "operation": "ready",
+    "parameters": {
+      "where": "stdlib.QueryExpr",
+      "claim": "bool",
+      "explain": "bool",
+      "gated": "bool",
+      "includeDeferred": "bool",
+      "limit": "integer",
+      "mol": "ref<Molecule>",
+      "plain": "bool",
+      "sort": "ReadySort",
+      "ttl": "Duration",
+      "select": "selector"
+    },
+    "returns": "ResourcePage"
+  },
+  "issue/blocked": {
+    "operation": "blocked",
+    "parameters": {
+      "options": "DesiredBlockedRequest",
+      "ids": "[ string ]",
+      "raw": "bool"
+    },
+    "returns": "[ DesiredBlocked ] | DesiredBlockedFlags"
+  },
+  "issue/status": {
+    "operation": "status",
+    "parameters": {
+      "where": "stdlib.QueryExpr",
+      "assigned": "bool",
+      "noActivity": "bool",
+      "noBlocked": "bool"
+    },
+    "returns": "StatusSummary"
+  },
+  "issue/close": {
+    "operation": "close",
+    "parameters": {
+      "refs": "[ ref<Issue> ]",
+      "reason": "text",
+      "session": "text",
+      "ifRevision": "string",
+      "force": "bool",
+      "suggestNext": "bool",
+      "continue": "bool",
+      "noAuto": "bool"
+    },
+    "returns": "[ DemoWriteIssue ] | DemoCloseFollowup"
+  },
+  "issue/reopen": {
+    "operation": "reopen",
+    "parameters": {
+      "refs": "[ ref<Issue> ]",
+      "reason": "text",
+      "ifRevision": "string"
+    },
+    "returns": "[ DemoWriteIssue ]"
+  },
+  "issue/assign": {
+    "operation": "assign",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "assignee": "string",
+      "ifRevision": "string",
+      "force": "bool"
+    },
+    "returns": "DemoWriteIssue"
+  },
+  "issue/priority": {
+    "operation": "priority",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "priority": "Priority"
+    },
+    "returns": "rep<Issue>"
+  },
+  "issue/q": {
+    "operation": "q",
+    "parameters": {
+      "title": "string",
+      "labels": "[ string ]",
+      "parent": "ref<Issue>",
+      "priority": "Priority",
+      "type": "IssueType"
+    },
+    "returns": "ref<Issue>"
+  },
+  "issue/note": {
+    "operation": "note",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "text": "text"
+    },
+    "returns": "rep<Issue>"
+  },
+  "issue/defer": {
+    "operation": "defer",
+    "parameters": {
+      "refs": "[ ref<Issue> ]",
+      "reason": "text",
+      "until": "Timestamp"
+    },
+    "returns": "[ rep<Issue> ]"
+  },
+  "issue/undefer": {
+    "operation": "undefer",
+    "parameters": {
+      "refs": "[ ref<Issue> ]"
+    },
+    "returns": "[ rep<Issue> ]"
+  },
+  "issue/unclaim": {
+    "operation": "unclaim",
+    "parameters": {
+      "refs": "[ ref<Issue> ]",
+      "force": "bool",
+      "ifAssignee": "string",
+      "reason": "text"
+    },
+    "returns": "[ rep<Issue> ]"
+  },
+  "issue/heartbeat": {
+    "operation": "heartbeat",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "ttl": "Duration"
+    },
+    "returns": "rep<Issue>"
+  },
+  "issue/reclaim": {
+    "operation": "reclaim",
+    "parameters": {
+      "graceNanos": "integer",
+      "dryRun": "bool",
+      "ids": "[ string ]",
+      "assignees": "[ string ]",
+      "labels": "[ string ]",
+      "labelsAny": "[ string ]",
+      "excludeLabels": "[ string ]",
+      "anyReplica": "bool"
+    },
+    "returns": "[ DemoReclaimedLease ]"
+  },
+  "issue/promote": {
+    "operation": "promote",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "reason": "text"
+    },
+    "returns": "DemoWriteIssue"
+  },
+  "issue/setState": {
+    "operation": "setState",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "assignment": "string",
+      "reason": "text"
+    },
+    "returns": "StateChange"
+  },
+  "issue/state": {
+    "operation": "state",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "dimension": "text"
+    },
+    "returns": "text"
+  },
+  "issue/purge": {
+    "operation": "purge",
+    "parameters": {
+      "force": "bool",
+      "limit": "integer",
+      "olderThan": "Duration",
+      "pattern": "string",
+      "retainIds": "bool",
+      "wispsPlane": "bool"
+    },
+    "returns": "ops.PurgeReport"
+  },
+  "issue/readyCount": {
+    "operation": "readyCount",
+    "parameters": {
+      "where": "stdlib.QueryExpr"
+    },
+    "returns": "integer"
+  },
+  "issue/epic/status": {
+    "operation": "status",
+    "parameters": {
+      "eligibleOnly": "bool"
+    },
+    "returns": "[ EpicProgress ]"
+  },
+  "issue/dep/add": {
+    "operation": "add",
+    "parameters": {
+      "source": "ref<Issue>",
+      "target": "ref<Issue>",
+      "file": "string",
+      "noCycleCheck": "bool",
+      "type": "DependencyType"
+    },
+    "returns": "rep<Dependency>"
+  },
+  "issue/dep/remove": {
+    "operation": "remove",
+    "parameters": {
+      "source": "ref<Issue>",
+      "target": "ref<Issue>"
+    },
+    "returns": "DeleteResult"
+  },
+  "issue/dep/list": {
+    "operation": "list",
+    "parameters": {
+      "refs": "[ ref<Issue> ]",
+      "direction": "DepDirection",
+      "type": "string"
+    },
+    "returns": "[ DesiredRelated ] | [ DesiredEdgeAnchor ]"
+  },
+  "issue/dep/tree": {
+    "operation": "tree",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "maxDepth": "integer",
+      "direction": "DepDirection",
+      "status": "string",
+      "maxRows": "integer",
+      "maxRowsSource": "string"
+    },
+    "returns": "[ DesiredTreeNode ]"
+  },
+  "issue/dep/cycles": {
+    "operation": "cycles",
+    "parameters": {
+      "includeTracks": "bool"
+    },
+    "returns": "[ DesiredCycle ]"
+  },
+  "issue/dep/count": {
+    "operation": "count",
+    "parameters": {
+      "where": "stdlib.QueryExpr"
+    },
+    "returns": "integer"
+  },
+  "issue/gate/create": {
+    "operation": "create",
+    "parameters": {
+      "awaitId": "string",
+      "blocks": "ref<Issue>",
+      "reason": "text",
+      "repo": "string",
+      "timeout": "Duration",
+      "title": "string",
+      "type": "GateType"
+    },
+    "returns": "rep<Gate>"
+  },
+  "issue/gate/list": {
+    "operation": "list",
+    "parameters": {
+      "where": "stdlib.QueryExpr",
+      "ref": "ref<Issue>",
+      "limit": "integer"
+    },
+    "returns": "ResourcePage"
+  },
+  "issue/gate/check": {
+    "operation": "check",
+    "parameters": {
+      "escalate": "bool",
+      "limit": "integer",
+      "type": "GateCheckScope"
+    },
+    "returns": "[ GateCheck ]"
+  },
+  "issue/gate/addWaiter": {
+    "operation": "addWaiter",
+    "parameters": {
+      "gate": "ref<Gate>",
+      "waiter": "text"
+    },
+    "returns": "rep<Gate>"
+  },
+  "issue/mol/burn": {
+    "operation": "burn",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "force": "bool"
+    },
+    "returns": "DesiredBurn"
+  },
+  "issue/mol/current": {
+    "operation": "current",
+    "parameters": {
+      "ref": "ref<Issue>"
+    },
+    "returns": "DesiredGraph"
+  },
+  "issue/mol/distill": {
+    "operation": "distill",
+    "parameters": {
+      "epic": "ref<Epic>",
+      "formula": "string",
+      "var": "[ string ]"
+    },
+    "returns": "Formula"
+  },
+  "issue/mol/progress": {
+    "operation": "progress",
+    "parameters": {
+      "ref": "ref<Molecule>"
+    },
+    "returns": "MoleculeStats"
+  },
+  "issue/mol/squash": {
+    "operation": "squash",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "keepChildren": "bool",
+      "summary": "string"
+    },
+    "returns": "DesiredSquash"
+  },
+  "issue/mol/advance": {
+    "operation": "advance",
+    "parameters": {
+      "ref": "ref<Molecule>"
+    },
+    "returns": "rep<Molecule>"
+  },
+  "issue/duplicates": {
+    "operation": "duplicates",
+    "parameters": {
+      "autoMerge": "bool"
+    },
+    "returns": "[ DuplicateGroup ]"
+  },
+  "issue/findDuplicates": {
+    "operation": "findDuplicates",
+    "parameters": {
+      "scope": "Scope",
+      "where": "QueryExpr",
+      "limit": "integer",
+      "method": "\"mechanical\" | \"ai\"",
+      "model": "string",
+      "threshold": "number"
+    },
+    "returns": "[ SimilarPair ]"
+  },
+  "issue/edit": {
+    "operation": "edit",
+    "parameters": {
+      "ref": "ref<any>",
+      "acceptance": "bool",
+      "description": "bool",
+      "design": "bool",
+      "notes": "bool",
+      "title": "bool"
+    },
+    "returns": "rep<any>"
+  },
+  "issue/recomputeBlocked": {
+    "operation": "recomputeBlocked",
+    "parameters": {},
+    "returns": "RecomputeReport"
+  },
+  "issue/orphans": {
+    "operation": "orphans",
+    "parameters": {
+      "where": "QueryExpr",
+      "details": "bool",
+      "fix": "bool"
+    },
+    "returns": "ResourcePage"
+  },
+  "memory/remember": {
+    "operation": "remember",
+    "parameters": {
+      "text": "markdown",
+      "force": "bool",
+      "key": "string"
+    },
+    "returns": "rep<Memory>"
+  },
+  "memory/forget": {
+    "operation": "forget",
+    "parameters": {
+      "key": "ref<Memory>"
+    },
+    "returns": "DeleteResult"
+  },
+  "memory/memories": {
+    "operation": "memories",
+    "parameters": {
+      "search": "string"
+    },
+    "returns": "[ MemorySummary ]"
+  },
+  "memory/recall": {
+    "operation": "recall",
+    "parameters": {
+      "key": "ref<Memory>"
+    },
+    "returns": "MemoryView"
+  },
+  "memory/prime": {
+    "operation": "prime",
+    "parameters": {
+      "export": "bool",
+      "full": "bool",
+      "hookJson": "bool",
+      "maxMemories": "integer",
+      "maxMemoryChars": "integer",
+      "mcp": "bool",
+      "memoriesOnly": "bool",
+      "noMemories": "bool",
+      "stealth": "bool"
+    },
+    "returns": "Prime"
+  },
+  "ops/ping": {
+    "operation": "ping",
+    "parameters": {},
+    "returns": "HealthReport"
+  },
+  "ops/config/list": {
+    "operation": "list",
+    "parameters": {},
+    "returns": "[ ConfigEntry ]"
+  },
+  "ops/config/get": {
+    "operation": "get",
+    "parameters": {
+      "key": "string"
+    },
+    "returns": "ConfigEntry"
+  },
+  "ops/config/set": {
+    "operation": "set",
+    "parameters": {
+      "key": "string",
+      "value": "string",
+      "forceGitTracked": "bool"
+    },
+    "returns": "ConfigEntry"
+  },
+  "ops/config/unset": {
+    "operation": "unset",
+    "parameters": {
+      "key": "string"
+    },
+    "returns": "ConfigUnset"
+  },
+  "memory/listValues": {
+    "operation": "listValues",
+    "parameters": {
+      "search": "text"
+    },
+    "returns": "[ DemoMemory ]"
+  },
+  "memory/store": {
+    "operation": "store",
+    "parameters": {
+      "body": "text",
+      "key": "text"
+    },
+    "returns": "DemoStoredMemory"
+  },
+  "issue/stateList": {
+    "operation": "stateList",
+    "parameters": {
+      "ref": "ref<Issue>"
+    },
+    "returns": "[ text ]"
+  },
+  "issue/statuses": {
+    "operation": "statuses",
+    "parameters": {},
+    "returns": "[ DemoStatus ]"
+  },
+  "issue/gate/open": {
+    "operation": "open",
+    "parameters": {
+      "all": "bool",
+      "limit": "integer"
+    },
+    "returns": "[ DemoGate ]"
+  },
+  "issue/gate/inspect": {
+    "operation": "inspect",
+    "parameters": {
+      "limit": "integer"
+    },
+    "returns": "[ DemoGate ]"
+  },
+  "issue/gate/pending": {
+    "operation": "pending",
+    "parameters": {},
+    "returns": "[ DemoGate ]"
+  },
+  "issue/gate/show": {
+    "operation": "show",
+    "parameters": {
+      "ref": "ref<Issue>"
+    },
+    "returns": "DemoGate"
+  },
+  "issue/gate/wait": {
+    "operation": "wait",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "waiter": "text"
+    },
+    "returns": "bool"
+  },
+  "issue/gate/resolve": {
+    "operation": "resolve",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "reason": "string"
+    },
+    "returns": "bool"
+  },
+  "issue/gate/createHuman": {
+    "operation": "createHuman",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "title": "text",
+      "creator": "text",
+      "owner": "string",
+      "gateType": "string",
+      "awaitID": "string",
+      "reason": "string",
+      "timeout": "integer",
+      "repo": "string"
+    },
+    "returns": "DemoGate"
+  },
+  "issue/show": {
+    "operation": "show",
+    "parameters": {
+      "scope": "Scope",
+      "ref": "ref<Issue>",
+      "includeDependents": "bool",
+      "includeComments": "bool",
+      "briefDeps": "bool",
+      "thread": "bool",
+      "relations": "bool"
+    },
+    "returns": "DesiredDetails | DesiredThread | [ DesiredRelated ]"
+  },
+  "issue/readyRead": {
+    "operation": "readyRead",
+    "parameters": {
+      "limit": "integer",
+      "mol": "ref<Molecule>",
+      "options": "DesiredReadyRequest",
+      "decorate": "bool",
+      "explain": "bool",
+      "gated": "bool"
+    },
+    "returns": "[ DesiredIssueRow ] | DesiredMoleculeReady | DesiredListPage | DesiredReadyExplanation | [ DesiredGatedRow ]"
+  },
+  "issue/mol/show": {
+    "operation": "show",
+    "parameters": {
+      "ref": "ref<Issue>"
+    },
+    "returns": "DesiredGraph"
+  },
+  "issue/orphansRead": {
+    "operation": "orphansRead",
+    "parameters": {
+      "labels": "[ string ]",
+      "labelsAny": "[ string ]"
+    },
+    "returns": "DesiredOrphanCandidates"
+  },
+  "issue/mol/distillGraph": {
+    "operation": "distillGraph",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "name": "string"
+    },
+    "returns": "DesiredDistillation"
+  },
+  "issue/updateOne": {
+    "operation": "updateOne",
+    "parameters": {
+      "refs": "[ ref<any> ]",
+      "claim": "bool",
+      "priority": "Priority",
+      "changes": "DemoIssueChanges",
+      "force": "bool",
+      "ifRevision": "string",
+      "ifAssignee": "string",
+      "ifStatus": "string"
+    },
+    "returns": "[ DemoWriteIssue ]"
+  },
+  "issue/createOne": {
+    "operation": "createOne",
+    "parameters": {
+      "requestedId": "RequestedId",
+      "title": "string",
+      "parent": "ref<Issue>",
+      "priority": "Priority",
+      "owner": "string",
+      "type": "string",
+      "initial": "DemoCreateFields",
+      "dependencies": "DemoCreateDependencies",
+      "waitsFor": "DemoWaitsFor",
+      "noInheritLabels": "bool",
+      "force": "bool",
+      "dryRun": "bool"
+    },
+    "returns": "DemoWriteIssue"
+  },
+  "issue/createGraph": {
+    "operation": "createGraph",
+    "parameters": {
+      "plan": "DemoWriteGraphPlan",
+      "owner": "string",
+      "force": "bool",
+      "ephemeral": "bool",
+      "noHistory": "bool"
+    },
+    "returns": "DemoWriteGraphResult"
+  },
+  "issue/deleteOne": {
+    "operation": "deleteOne",
+    "parameters": {
+      "refs": "[ unpinned<any> ]",
+      "dryRun": "bool",
+      "force": "bool",
+      "ifRevision": "string",
+      "cascade": "bool",
+      "previewDetails": "bool"
+    },
+    "returns": "DemoWriteDeleteReport"
+  },
+  "issue/todo/done": {
+    "operation": "done",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "reason": "text"
+    },
+    "returns": "DemoWriteIssue"
+  },
+  "issue/human/dismiss": {
+    "operation": "dismiss",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "reason": "text"
+    },
+    "returns": "DemoWriteIssue"
+  },
+  "issue/purgePreview": {
+    "operation": "purgePreview",
+    "parameters": {
+      "pattern": "string",
+      "dryRun": "bool",
+      "ageNanos": "integer",
+      "retainIds": "bool",
+      "wispsPlane": "bool",
+      "limit": "integer"
+    },
+    "returns": "DemoSweepPreview"
+  },
+  "issue/prunePreview": {
+    "operation": "prunePreview",
+    "parameters": {
+      "pattern": "string",
+      "dryRun": "bool",
+      "ageNanos": "integer",
+      "retainIds": "bool",
+      "ignoreReferences": "bool"
+    },
+    "returns": "DemoSweepPreview"
+  },
+  "issue/blockedMaintenance": {
+    "operation": "blockedMaintenance",
+    "parameters": {},
+    "returns": "DemoBlockedMaintenance"
+  },
+  "issue/gate/record": {
+    "operation": "record",
+    "parameters": {
+      "ref": "ref<Issue>",
+      "awaitID": "string",
+      "seen": "string"
+    },
+    "returns": "bool"
+  },
+  "issue/claimNext": {
+    "operation": "claimNext",
+    "parameters": {
+      "options": "DesiredReadyRequest"
+    },
+    "returns": "[ DesiredIssueRow ]"
+  },
+  "issue/countFiltered": {
+    "operation": "countFiltered",
+    "parameters": {
+      "filter": "DesiredCountFilter",
+      "bucket": "text"
+    },
+    "returns": "DesiredCountResult"
+  },
+  "issue/summary": {
+    "operation": "summary",
+    "parameters": {
+      "assignee": "text",
+      "skipBlocked": "bool"
+    },
+    "returns": "DesiredSummary"
+  },
+  "issue/createBatch": {
+    "operation": "createBatch",
+    "parameters": {
+      "items": "[ DemoBatchIssue ]",
+      "provenance": "string",
+      "owner": "string",
+      "force": "bool"
+    },
+    "returns": "[ DemoWriteIssue ]"
+  },
+  "issue/mol/storeTemplate": {
+    "operation": "storeTemplate",
+    "parameters": {
+      "templates": "[ DesiredTemplate ]",
+      "edges": "[ DesiredTemplateEdge ]"
+    },
+    "returns": "[ string ]"
+  },
+  "issue/pruneSweep": {
+    "operation": "pruneSweep",
+    "parameters": {
+      "pattern": "string",
+      "dryRun": "bool",
+      "ageNanos": "integer",
+      "retainIds": "bool",
+      "ignoreReferences": "bool",
+      "force": "bool"
+    },
+    "returns": "DemoSweepApplied"
+  },
+  "issue/purgeSweep": {
+    "operation": "purgeSweep",
+    "parameters": {
+      "pattern": "string",
+      "dryRun": "bool",
+      "ageNanos": "integer",
+      "retainIds": "bool",
+      "wispsPlane": "bool",
+      "limit": "integer",
+      "force": "bool"
+    },
+    "returns": "DemoSweepApplied"
+  },
+  "issue/dep/assertEdges": {
+    "operation": "assertEdges",
+    "parameters": {
+      "edges": "[ DesiredDepEdge ]",
+      "skipPerEdgeCheck": "bool",
+      "reportCycles": "bool"
+    },
+    "returns": "DesiredDepResult"
+  },
+  "issue/label/removePrefix": {
+    "operation": "removePrefix",
+    "parameters": {
+      "ref": "ref<any>",
+      "prefix": "text"
+    },
+    "returns": "DesiredPrefixResult"
+  },
+  "issue/mol/active": {
+    "operation": "active",
+    "parameters": {
+      "agent": "string"
+    },
+    "returns": "[ DesiredGraph ]"
+  }
+}

@@ -53,3 +53,87 @@ func TestE2E_ConnectDetectsTheProtocol(t *testing.T) {
 		t.Errorf("/v-bdp --protocol v0: exit %d, stderr %s; want a refusal with the bdp hint", res.code, res.stderr)
 	}
 }
+
+// The package tree comes from the service and uses the qualified member path,
+// even if several operations advertise the same CLI name.
+func TestE2E_ConnectPackage(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	t.Setenv(e2eProtocolEnv, "bdp")
+	bin := buildBD(t)
+	addr := startE2EServer(t)
+	ws := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		res := runBD(t, bin, ws, []string{"BEADS_ACTOR=package-test", "BD_EXPERIMENTAL_ASDESIRED=1"}, args...)
+		if res.code != 0 {
+			t.Fatalf("bd %v exit %d: %s", args, res.code, res.stderr)
+		}
+		return res.stdout
+	}
+	run("connect", "http://"+addr+httpapi.BDPMountPath)
+	if help := run("package", "issue", "dep", "--help"); !strings.Contains(help, "add") || !strings.Contains(help, "remove") {
+		t.Fatalf("missing nested operations: %s", help)
+	}
+	if help := run("package", "stdlib", "list", "--help"); !strings.Contains(help, "stdlib/list") || !strings.Contains(help, "--limit") {
+		t.Fatalf("list: %s", help)
+	}
+	if out := run("package", "stdlib", "list", "--json"); !json.Valid([]byte(out)) {
+		t.Fatalf("invalid list: %s", out)
+	}
+
+	// Exercise the qualified operations without the v0 data bridge. A fresh
+	// CLI process reads each write back, including through native show.
+	type row struct{ ID, Title string }
+	const id = "e2e-whole"
+	checkRow := func(raw, title string) {
+		t.Helper()
+		var got row
+		if err := json.Unmarshal([]byte(raw), &got); err != nil || got != (row{id, title}) {
+			t.Fatalf("want %s titled %q, got %s (%v)", id, title, raw, err)
+		}
+	}
+	checkList := func(title string) {
+		t.Helper()
+		raw := run("package", "stdlib", "list", "--json")
+		var rows []row
+		if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, r := range rows {
+			if r.ID == id {
+				count++
+				if r.Title != title {
+					t.Fatalf("unexpected list entry: %+v", r)
+				}
+			}
+		}
+		if (title == "" && count != 0) || (title != "" && count != 1) {
+			t.Fatalf("list after title %q: %s", title, raw)
+		}
+	}
+	checkRow(run("package", "issue", "createOne", "--title", "Created", "--id", `{"kind":"exact","value":"e2e-whole"}`, "--json"), "Created")
+	checkRow(run("package", "issue", "show", id, "--json"), "Created")
+	checkList("Created")
+	checkUpdated := func(raw string) {
+		t.Helper()
+		var rows []row
+		if err := json.Unmarshal([]byte(raw), &rows); err != nil || len(rows) != 1 || rows[0] != (row{id, "Updated"}) {
+			t.Fatalf("expected updated issue %s, got %s (%v)", id, raw, err)
+		}
+	}
+	checkUpdated(run("package", "issue", "updateOne", "--refs", id, "--changes", `{"title":"Updated"}`, "--json"))
+	checkUpdated(run("show", id, "--json"))
+	checkRow(run("package", "issue", "show", id, "--json"), "Updated")
+	checkList("Updated")
+	deleted := run("package", "issue", "deleteOne", "--refs", `[{"id":"e2e-whole"}]`, "--force=true", "--dryRun=false", "--json")
+	var result struct {
+		Deleted    int
+		DeletedIDs []string
+		DryRun     bool
+	}
+	if err := json.Unmarshal([]byte(deleted), &result); err != nil || result.DryRun || result.Deleted != 1 || len(result.DeletedIDs) != 1 || result.DeletedIDs[0] != id {
+		t.Fatalf("unexpected delete report: %s (%v)", deleted, err)
+	}
+	checkList("")
+}

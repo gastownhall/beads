@@ -28,6 +28,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 	"github.com/steveyegge/beads/memoryops"
 )
@@ -204,6 +205,10 @@ type Config struct {
 	// --protocol). The zero value serves /v0 alone, exactly what it served
 	// before this field existed; BDP is opt-in (bdp_serve.go).
 	Protocol ServeProtocol
+
+	// ReflectedCommands is an optional, immutable snapshot of the serving
+	// binary's CLI. It grants no permission to invoke the listed commands.
+	ReflectedCommands []ReflectedCommand
 	// Provider is where every database-touching handler opens its one unit of
 	// work per request.
 	Provider uow.UnitOfWorkProvider
@@ -422,6 +427,18 @@ type Config struct {
 	// changefeed descriptor advertises it as the feed's retention
 	// (bdp_changes.go). Zero, or below, promises nothing.
 	EventsJournalRetainRows int
+	// Importer is the bulk-import role behind BDP's `import` (bdp_bulk.go),
+	// and, like EventsJournal, OPTIONAL and outside sourceRoles: the role is
+	// a unit-of-work provider's (uow.ImporterSource) with no store-shaped
+	// counterpart, so a store-shaped source that has none simply does not
+	// offer `import`, and /sys/capabilities says so. A Provider source takes
+	// it from the provider; setting it beside one is refused.
+	Importer issueops.Importer
+	// CustomTypes resolves the registered type names for stdlib/types on
+	// roles-backed servers. Settings alone omits normalized and YAML types.
+	// A provider supplies this read through its own unit of work.
+	CustomTypes    func(context.Context) ([]string, error)
+	CustomStatuses func(context.Context) ([]types.CustomStatus, error)
 	// ExternalDependencyPolicy reports that every ready, claim, claim-next,
 	// close, blocking-annotation and tree role this server answers from — the
 	// Provider's, or the individual role fields' — was composed through bd's
@@ -449,6 +466,14 @@ type Config struct {
 	// operational log. Both default to the process streams.
 	Stdout io.Writer
 	Stderr io.Writer
+
+	// The BDP catalog-driven call layer's seams, for tests only
+	// (bdp_packages.go, bdp_dispatch.go): an operation table in place of
+	// bdpServedOps, registrations in place of bdpTypeRegistrations, and a
+	// ref-type resolver in place of the store's. Nil serves the build's own.
+	bdpOps      map[string]bdpPackageOp
+	bdpRegistry *bdpRegistry
+	bdpTyper    func(r *http.Request, refs []bdpRef) ([]string, error)
 }
 
 // Server is one bound listener and the routes behind it. Build it with Listen,
@@ -491,6 +516,7 @@ type Server struct {
 	issueBatchApplier issueops.BatchApplier
 	workspaceMemories memoryops.Memories
 	eventsJournal     storage.EventsJournalCursor
+	issueImporter     issueops.Importer
 
 	listener net.Listener
 	http     *http.Server
@@ -706,6 +732,7 @@ func Listen(cfg Config) (*Server, error) {
 		issueBatchApplier: cfg.BatchApplier,
 		workspaceMemories: cfg.Memories,
 		eventsJournal:     cfg.EventsJournal,
+		issueImporter:     cfg.Importer,
 
 		sem:                   make(chan struct{}, maxInflight),
 		semTimeout:            semAcquireTimeout,
@@ -834,7 +861,7 @@ func anyRoleFiresHooks(cfg Config) bool {
 
 func checkDatabaseSource(cfg Config) error {
 	switch {
-	case cfg.Provider != nil && (anyRoleSet(cfg) || cfg.EventsJournal != nil):
+	case cfg.Provider != nil && (anyRoleSet(cfg) || cfg.EventsJournal != nil || cfg.Importer != nil || cfg.CustomTypes != nil):
 		return errors.New("httpapi: both a unit-of-work provider and issue roles were set; pass exactly one database source")
 	case cfg.Provider == nil && !everyRoleSet(cfg):
 		return errors.New("httpapi: no database source: set Provider, or " + roleSourceNames + " together")
@@ -1380,6 +1407,23 @@ func (s *Server) sweeper(r *http.Request) (issueops.Sweeper, error) {
 // orphaned dependency graph — the guard, the id resolution and the reference
 // rewrite are all inside it — which is why the Config field it comes from is
 // required rather than optional.
+// importer returns the bulk-import surface for one request, and false when
+// this server has none: a store-shaped source configured without the
+// optional Config.Importer. A provider always has one (uow.ImporterSource).
+func (s *Server) importer(r *http.Request) (issueops.Importer, bool, error) {
+	if s.provider == nil {
+		return s.issueImporter, s.issueImporter != nil, nil
+	}
+	var src uow.ImporterSource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
+	imp, err := src.Importer()
+	return imp, true, err
+}
+
+// offersImport reports whether this server can answer BDP's `import`.
+func (s *Server) offersImport() bool {
+	return s.provider != nil || s.issueImporter != nil
+}
+
 func (s *Server) deleter(r *http.Request) (issueops.Deleter, error) {
 	if s.provider == nil {
 		return s.issueDeleter, nil
@@ -1929,6 +1973,10 @@ func (s *Server) withRequestContext(next http.Handler) http.Handler {
 			}
 		}()
 
+		if s.cfg.Protocol.servesBDP() {
+			next.ServeHTTP(sw, bdpRootRequest(r))
+			return
+		}
 		next.ServeHTTP(sw, r)
 	})
 }

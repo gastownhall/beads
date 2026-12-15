@@ -345,3 +345,131 @@ func (s *Server) failMemoryErr(w http.ResponseWriter, r *http.Request, err error
 	}
 	s.failErr(w, r, err)
 }
+
+func (c *bdpPkgCall) memoryKey() (bdpRef, error) {
+	var key bdpRef
+	if err := c.decode("key", &key); err != nil {
+		return bdpRef{}, err
+	}
+	if !key.local(c.base) || strings.TrimSpace(key.ID) == "" || key.Rev != "" {
+		return bdpRef{}, bdpInvalid("key", "supply a local memory id without a revision")
+	}
+	return key, nil
+}
+
+// The role reports whether the transaction removed a row. There are no
+// structural dependents on this plane, and no tombstone revision to publish.
+func (s *Server) bdpForget(r *http.Request, c *bdpPkgCall) (any, error) {
+	key, err := c.memoryKey()
+	if err != nil {
+		return nil, err
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.Forget(r.Context(), memoryops.ForgetRequest{Key: key.ID})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Found {
+		return nil, bdpFail("resource-not-found", "memory not found")
+	}
+	return map[string]any{"cascaded": []bdpRepID{}, "dryRun": false}, nil
+}
+
+// bdpRecall maps the Memory's local id to its key verbatim. A stored empty
+// string is a successful MemoryView, distinct from an absent row.
+func (s *Server) bdpRecall(r *http.Request, c *bdpPkgCall) (any, error) {
+	key, err := c.memoryKey()
+	if err != nil {
+		return nil, err
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.Recall(r.Context(), memoryops.RecallRequest{Key: key.ID})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Found {
+		return nil, bdpFail("resource-not-found", "memory not found")
+	}
+	return struct {
+		Body string `json:"body"`
+	}{Body: result.Value}, nil
+}
+
+// bdpMemories returns key-ordered MemorySummary rows. The memory role
+// stores no title or status, and only memory/recall returns the body.
+func (s *Server) bdpMemories(r *http.Request, c *bdpPkgCall) (any, error) {
+	var search string
+	if err := c.decode("search", &search); err != nil {
+		return nil, err
+	}
+	memories, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	result, err := memories.List(r.Context(), memoryops.ListRequest{Search: search})
+	if err != nil {
+		return nil, err
+	}
+	type summary struct {
+		Ref bdpRefBody `json:"ref"`
+	}
+	rows := make([]summary, 0, len(result.Memories))
+	for key := range result.Memories {
+		rows = append(rows, summary{Ref: bdpRefBody{ID: key}})
+	}
+	slices.SortFunc(rows, func(a, b summary) int { return strings.Compare(a.Ref.ID, b.Ref.ID) })
+	return rows, nil
+}
+
+func (s *Server) bdpStoreMemory(r *http.Request, c *bdpPkgCall) (any, error) {
+	var req memoryops.RememberRequest
+	if err := c.decode("body", &req.Content); err != nil {
+		return nil, err
+	}
+	if err := c.decode("key", &req.Key); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Key) == "" {
+		return nil, bdpInvalid("key", "explicit key required")
+	}
+	m, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.Remember(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"key": res.Key, "value": res.Value, "replaced": res.Replaced}, nil
+}
+
+func (s *Server) bdpMemoryValues(r *http.Request, c *bdpPkgCall) (any, error) {
+	var search string
+	if err := c.decode("search", &search); err != nil {
+		return nil, err
+	}
+	m, err := s.memories(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.List(r.Context(), memoryops.ListRequest{Search: search})
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	rows := make([]entry, 0, len(res.Memories))
+	for k, v := range res.Memories {
+		rows = append(rows, entry{k, v})
+	}
+	slices.SortFunc(rows, func(a, b entry) int { return strings.Compare(a.Key, b.Key) })
+	return rows, nil
+}

@@ -8,12 +8,19 @@ beads' own HTTP contract stays `/v0`, defined by
 `internal/httpapi/spec/openapi.v0.yaml` and
 [bd-serve-v0.md](bd-serve-v0.md).
 
+**Support.** BDP in `bd serve` is experimental, and stays so for now
+(2026-12-13). It is bd's own test server, for the served test tiers below and
+for playtests, and carries no compatibility promise; bd serve says so when it
+starts. `/v0` remains the supported contract. The bar for supporting BDP here
+later is `/v0`'s quality and capability.
+
 `bd serve --protocol bdp|both` answers BDP as one scope mounted at
 `/v-bdp`, beside `/v0` (`internal/httpapi/bdp_serve.go`). The mount is not
 `/bdp`, because BDP reserves its own first path segments `bdp` and `sys`
 within a scope, and `/bdp/bdp/openapi` would stutter. It answers the floor
 Core requires of every scope, discovery (`GET /v-bdp/`) and
-`/sys/capabilities`, and advertises `get`, sync `call` and `pull`. Every v0 operation
+`/sys/capabilities`, and advertises the Core primitives it serves over bd's
+issues (below), sync `call` and `pull`. Every v0 operation
 but the streaming `watchEvents` is callable as
 `sys/packages/asbuilt/<operationId>` (`internal/httpapi/bdp_call.go`), the
 member address `/sys/packages/<binding>/<name>` that stdlib.lumen gives a
@@ -50,16 +57,74 @@ cites core's `ChangeEvent` by URL at the pinned commit (the `json-type` arm),
 off, as `pull` is. The other readings match the descriptor bdp-rs serves for
 its own changefeed, which states `forever` because its stores never trim.
 
-bd serve offers no `list`, `create`, `export`, `import`, `put`, `patch`,
-`delete` or `revisions`. Their scope-level actions (`/-/list`, `/-/create`,
-`/-/export`, `/-/import`), a `PUT`, `PATCH` or `DELETE` on any path under the
-scope, and a `GET` of any `{id}/-/revisions` answer `capability-not-supported` (405), as Core requires of an un-offered
-primitive, rather than the unrouted 404.
+**[EXPERIMENTAL] The catalog-driven call layer (OPS-1506).** bd serve
+also serves the stdlib and issue operations of the generated Lumen package at their
+own member addresses, `POST /v-bdp/sys/packages/<package>/<name>/-/call`
+(`internal/httpapi/bdp_packages.go`). Edit `internal/httpapi/bdpcatalog/experimental/asdesired/asdesired.lumen.md`
+and run `scripts/bdp-asdesired-vendor.sh BDP_CHECKOUT LUMEN_CHECKOUT`.
+The script reads the exact Git revisions in the script, writes whole operation
+members and a source type index, and records SHA-256 hashes in `PIN`.
+The same compiler emits the validation schema for native requests and results. This experiment leaves the
+`third_party/bdp` protocol pin unchanged. Everything that is the same
+for every operation is read from the catalog, never written per operation:
+one mount per operation this build implements (`bdpServedOps`; a declared
+but unimplemented one is Core's unrouted 404); each argument bound to a
+declared parameter and checked against its type, the catalog's Lumen type
+lowered to JSON Schema over the vendored bundles (`internal/httpapi/bdpcatalog`),
+with an undeclared, repeated, missing or ill-typed argument a bare
+`invalid-parameter` Problem before anything runs; and an implementation's
+error mapped to a Core code (`bdpClassify`), bd's v0 problem riding in `v0`
+where there is one. Type-owned writes (asdesired, "Type-owned writes") are
+dispatched inside the service (`internal/httpapi/bdp_dispatch.go`):
+`stdlib/create` runs its type's registered create, `stdlib/update` and
+`stdlib/delete` group their refs by each ref's effective registration (the
+type's own, else its nearest supertype's along its `refines` chain; type
+paths are Core's kebab-case ones, `issue/task`, compared exactly), and a
+registered operation hands a replacing subtype's ref on and answers `failed`
+for a ref of another type. The registrations are data
+(`bdpTypeRegistrations`: `issue/issue` registers `issue/create` and
+`issue/update`) until the catalog exports type metadata. A refusal because
+of the issue's state (a blocked close, a claimed issue, a template) is the
+operation's own failure, not a 412: a single-target call answers 409 with a
+`failure` Reply at bd's code kebab-cased (`not-closable`), and a per-ref
+operation answers that ref `blocked` with the code as its `reason`. Points
+neither Core nor asdesired settles are marked `OPEN(asdesired)` or
+`OPEN(core)` in the code.
+
+**[EXPERIMENTAL] Core's primitives over issues (OPS-1506).** bd serve hosts
+bd's issues as Core resources (`internal/httpapi/bdp_core.go`,
+`bdp_bulk.go`), and nothing else: dependencies stay reachable through the
+operations, and a write naming any type but an issue type is
+`invalid-parameter`. An issue's id is its bd id (`GET /v-bdp/bd-42`), its
+type path `issue/<type>` (`issue/issue` with none), its body issue.lumen's
+members read off bd's columns (`bdp_issue_rep.go`), and its plane its
+`storageClass`. Each primitive is one call into bd's domain roles: `show`
+is `BatchGetter.GetMany`; `enumerate` is one `Reader.List` in the keyset
+order, its cursor the v0 list cursor and its channel
+(`sys/enumerations/<selection>`) pulled from that cursor; `create` is
+`Lifecycle.Create`; `put` and `patch` (a JSON Patch over the
+representation, `bdp_jsonpatch.go`) are `Lifecycle.Update` under the row's
+version, or a create when `put` finds no issue; `delete` is
+`Deleter.Delete`; `export` is `issueops.ReadExport` as jsonl; and `import`
+is one `Importer.ImportBatch`, offered when the server has the import role.
+`enumerate`'s `where` and the `?precondition=` guard of `put`, `patch` and
+`delete` share one Filter evaluator (`bdp_filter.go`), whose `is-a` follows
+the type's `refines` chain and which pushes down to the query layer what it
+can. The scope is `unversioned` and `reusable`, so no write takes `If-Match`,
+`delete` of an absent id is the idempotent success, and `revisions` stays
+`capability-not-supported` (405) on any `{id}/-/revisions`, as does Core's
+older `/-/list`.
 
 `bd bdp` is the client's command per BDP primitive, as `bdp-cli.md` (in
 gastownhall/bdp) specifies them: each sends only its primitive, takes the
 primitive's flags, prints the answer in `--output-mode json|raw|text`, and
-exits by that document's table (0 ok, 3 not offered, 4 refused, 5 other). It
+exits by that document's §10 table: 0 ok, 3 the problem code
+`capability-not-supported` at whatever status, 4 any other 4xx, 5 the rest (a
+bare 501 included). A call's Outcome exits 0 for `success` and `canceled`, 4
+for `failure`, and as its Problem for `fault`. Two functions map them,
+`bdpProblemExit` and `bdpOutcomeExit` in `cmd/bd/bdp.go`, for every command
+that reports a service's answer (`bd bdp`, `bd call`, `bd reflect`,
+`bd asbuilt`, `bd stdlib`, `bd pull`, the routed commands). `bd bdp`
 targets `--scope <url>` or else the workspace's BDP connection, so it works
 against any BDP scope. `get`, `list`, `revisions`, `create`, `put`,
 `update` (patch), `delete`, `call` and `pull` are here (`cmd/bd/bdp*.go`);
@@ -169,10 +234,9 @@ change to an existing member bumps `wire_revision` and adds its history
 entry in `openapi.v0.yaml`; an additive one needs neither. A `--json` change
 follows CATALOG.md (`make corpus-regen`) and
 [json-schema.md](../../docs/reference/json-schema.md), which say when it also
-bumps `JSONSchemaVersion` in `cmd/bd/output.go`. When BDP's Callables land,
-they will take their parameters from `openapi.v0.yaml`. A v0 change
-therefore never needs a Callables or spec edit, and a new v0 operation is
-simply not exposed over BDP until someone names it.
+bumps `JSONSchemaVersion` in `cmd/bd/output.go`. The asbuilt projection derives
+parameters from `openapi.v0.yaml`. The package projection derives its own
+signatures from Lumen.
 
 **A BDP test fails on your change.** No test of a BDP surface exists on
 main yet; `TestVendoredBDPMatchesPin` fails only when `third_party/bdp/` is

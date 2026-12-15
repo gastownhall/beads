@@ -96,6 +96,12 @@ Examples:
 			}
 		}()
 
+		// On a native BDP service the versions are the resource's
+		// revisions (bdp_generic_cmds.go).
+		if handled, err := bdpVersions(rootCtx, args[0]); handled {
+			return err
+		}
+
 		issueID := args[0]
 		resolved := false
 		if full, err := utils.ResolvePartialID(rootCtx, store, issueID); err == nil {

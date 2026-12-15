@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -86,6 +87,12 @@ Examples:
 		showSections, _ := cmd.Flags().GetBool("sections")
 		if showSections {
 			return printSections(jsonOutput)
+		}
+		if t, ok := asdesiredTarget(); ok {
+			if len(args) != 0 {
+				return HandleErrorRespectJSON("stdlib/types does not support positional arguments")
+			}
+			return runAsdesired(rootCtx, t, desiredTypes, nil, false)
 		}
 
 		if !usesProxiedServer() {
@@ -227,4 +234,45 @@ func printSections(jsonOut bool) error {
 func init() {
 	rootCmd.AddCommand(typesCmd)
 	typesCmd.Flags().Bool("sections", false, "Show required sections for each issue type")
+}
+
+func printAsdesiredTypes(raw json.RawMessage) error {
+	custom, err := asdesiredCustomTypes(raw)
+	if err != nil {
+		return HandleErrorRespectJSON("%s: %v", desiredTypes, err)
+	}
+	return renderTypes(custom)
+}
+
+// renderTypes always prints the full built-in set in bd's own order.
+// Require the scope to supply that set before reusing its descriptions.
+func asdesiredCustomTypes(raw json.RawMessage) ([]string, error) {
+	var rows []struct {
+		Type     string `json:"type"`
+		Abstract bool   `json:"abstract"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var custom []string
+	for _, row := range rows {
+		name, ok := strings.CutPrefix(row.Type, "issue/")
+		if !ok || name == "" || strings.ContainsAny(name, "/ _\t\r\n") || name != strings.ToLower(name) || seen[name] || row.Abstract {
+			return nil, fmt.Errorf("unsupported or duplicate issue type %q", row.Type)
+		}
+		seen[name] = true
+		if name != "issue" && !types.IssueType(name).IsBuiltIn() {
+			custom = append(custom, name)
+		}
+	}
+	if !seen["issue"] || !seen[string(types.TypeEvent)] {
+		return nil, fmt.Errorf("incomplete issue type list")
+	}
+	for _, t := range types.AllIssueTypes {
+		if !seen[string(t)] {
+			return nil, fmt.Errorf("missing built-in issue type %q", t)
+		}
+	}
+	return custom, nil
 }

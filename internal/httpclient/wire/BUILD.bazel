@@ -4,7 +4,9 @@ go_library(
     name = "wire",
     srcs = [
         "bdp_call.go",
+        "bdp_descriptor.go",
         "bdp_dispatch.go",
+        "bdp_export.go",
         "bdp_generic_call.go",
         "bdp_get.go",
         "bdp_list.go",
@@ -42,6 +44,7 @@ go_library(
 go_test(
     name = "wire_test",
     srcs = [
+        "bdp_export_test.go",
         "bdp_generic_call_test.go",
         "bdp_get_test.go",
         "bdp_list_test.go",

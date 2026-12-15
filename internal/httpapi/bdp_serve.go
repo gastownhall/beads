@@ -12,10 +12,8 @@ import (
 // docs/plans/2026-12-07-bd-serve-bdp-call.md).
 //
 // With Config.Protocol set to ServeProtocolBDP or ServeProtocolBoth, bd serve
-// answers BDP 0.2.3 Core (third_party/bdp/spec/specs/src/core/core.lumen) under
-// BDPMountPath, beside /v0. A bd serve process is one BDP Scope whose base URL
-// is http://HOST:PORT/v-bdp, so BDP's own reserved first segments (`bdp`, `sys`)
-// sit under it: /v-bdp/sys/capabilities. It answers the floor Core requires
+// answers BDP 0.2.3 Core (third_party/bdp/spec/specs/src/core/core.lumen) at the
+// service root beside /v0. The original /v-bdp prefix remains an alias. It answers the floor Core requires
 // of every scope (the discovery document, `GET /`, and a readable
 // /sys/capabilities) and `call`, on which every v0 operation is callable as
 // `sys/packages/asbuilt/<operationId>` (bdp_call.go).
@@ -101,6 +99,20 @@ var bdpCodes = map[string]struct {
 	"malformed-request":        {http.StatusBadRequest, "Malformed request"},
 	"invalid-parameter":        {http.StatusBadRequest, "Invalid parameter"},
 	"request-too-large":        {http.StatusRequestEntityTooLarge, "Request too large"},
+	"unsupported-media-type":   {http.StatusUnsupportedMediaType, "Unsupported media type"},
+	// The rest of Core's register, which the catalog-driven call layer and
+	// the Core primitives answer (bdp_packages.go, bdpClassify).
+	"forbidden":               {http.StatusForbidden, "Forbidden"},
+	"resource-erased":         {http.StatusGone, "Resource erased"},
+	"revision-mismatch":       {http.StatusPreconditionFailed, "Revision mismatch"},
+	"precondition-failed":     {http.StatusPreconditionFailed, "Precondition failed"},
+	"identity-taken":          {http.StatusConflict, "Identity taken"},
+	"referential-integrity":   {http.StatusConflict, "Referential integrity"},
+	"validation-failed":       {http.StatusBadRequest, "Validation failed"},
+	"cursor-expired":          {http.StatusGone, "Cursor expired"},
+	"limit-exceeded":          {http.StatusBadRequest, "Limit exceeded"},
+	"rate-limited":            {http.StatusTooManyRequests, "Rate limited"},
+	"temporarily-unavailable": {http.StatusServiceUnavailable, "Temporarily unavailable"},
 }
 
 // failBDP writes a Core Problem and records its code for the request line.
@@ -128,7 +140,7 @@ func (s *Server) failBDP(w http.ResponseWriter, r *http.Request, code, detail st
 // books and what lets the mount-table census tell a BDP mount from a stray.
 func (s *Server) bdpMounts() []mount {
 	discovery := s.bdpRoute("bdpDiscovery", s.bdpDiscovery)
-	return []mount{
+	out := []mount{
 		// The base URL with and without its slash: a client joins `/` onto
 		// http://HOST/v-bdp and gets /v-bdp/, and an operator types /v-bdp.
 		{pattern: "GET " + BDPMountPath, handler: discovery, bdpOp: "bdpDiscovery"},
@@ -138,24 +150,34 @@ func (s *Server) bdpMounts() []mount {
 		{pattern: "POST " + BDPMountPath + "/" + bdpReflectCall + "/-/call", handler: s.bdpRoute("bdpReflect", s.bdpReflect), bdpOp: "bdpReflect"},
 		{pattern: "GET " + BDPMountPath + bdpChangesPath, handler: s.bdpRoute("bdpGetChanges", s.bdpChangesDescriptor), bdpOp: "bdpGetChanges"},
 		{pattern: "GET " + BDPMountPath + bdpChangesPullPath, handler: s.bdpStreamRoute("bdpPull", s.bdpChanges), bdpOp: "bdpPull"},
-		// The scope-level actions of the Core primitives this scope does not
-		// offer. A request for an un-offered primitive is refused
-		// capability-not-supported, not a bare 404 (core.lumen#Capabilities),
-		// so a client can tell "no such primitive here" from "no such
-		// resource".
+		// Core's primitives over bd's issues (bdp_core.go, bdp_bulk.go).
+		// enumerate is Core's listing at the scope root since
+		// gastownhall/bdp#819; its channels are pulled under
+		// sys/enumerations/. A POST enumerate is the selection spilled into a
+		// body, which this scope does not advertise (bodyFormSpill), so it is
+		// refused as an over-budget selection.
+		{pattern: "GET " + BDPMountPath + "/-/enumerate", handler: s.bdpRoute("bdpEnumerate", s.bdpEnumerate), bdpOp: "bdpEnumerate"},
+		{pattern: "POST " + BDPMountPath + "/-/enumerate", handler: s.bdpRoute("bdpEnumerate", s.bdpNoSpill), bdpOp: "bdpEnumerate"},
+		{pattern: "GET " + BDPMountPath + "/" + bdpEnumerationsPrefix + "{token}/-/pull", handler: s.bdpRoute("bdpPull", s.bdpEnumerationPull), bdpOp: "bdpPull"},
+		{pattern: "POST " + BDPMountPath + "/-/create", handler: s.bdpRoute("bdpCreate", s.bdpCreate), bdpOp: "bdpCreate"},
+		{pattern: "GET " + BDPMountPath + "/-/export", handler: s.bdpRoute("bdpExport", s.bdpExport), bdpOp: "bdpExport"},
+		{pattern: "POST " + BDPMountPath + "/-/import", handler: s.bdpRoute("bdpImport", s.bdpImport), bdpOp: "bdpImport"},
+		// show, on a one-segment id: an issue. Any other GET falls through to
+		// the unrouted answer below.
+		{pattern: "GET " + BDPMountPath + "/{id}", handler: s.bdpRoute("bdpShow", s.bdpShow), bdpOp: "bdpShow"},
+		// The resource-level writes, on any id: an issue's is served, and a
+		// system resource's or another path's refused (bdpNonIssueWrite).
+		{pattern: "PUT " + BDPMountPath + "/", handler: s.bdpRoute("bdpPut", s.bdpPut), bdpOp: "bdpPut"},
+		{pattern: "PATCH " + BDPMountPath + "/", handler: s.bdpRoute("bdpPatch", s.bdpPatch), bdpOp: "bdpPatch"},
+		{pattern: "DELETE " + BDPMountPath + "/", handler: s.bdpRoute("bdpDelete", s.bdpDelete), bdpOp: "bdpDelete"},
+		// Core's listing before gastownhall/bdp#819, kept so an older client
+		// is refused as such rather than with a 404.
 		{pattern: "GET " + BDPMountPath + "/-/list", handler: s.bdpRoute("bdpList", s.bdpNotOffered("list")), bdpOp: "bdpList"},
-		{pattern: "POST " + BDPMountPath + "/-/create", handler: s.bdpRoute("bdpCreate", s.bdpNotOffered("create")), bdpOp: "bdpCreate"},
-		{pattern: "GET " + BDPMountPath + "/-/export", handler: s.bdpRoute("bdpExport", s.bdpNotOffered("export")), bdpOp: "bdpExport"},
-		{pattern: "POST " + BDPMountPath + "/-/import", handler: s.bdpRoute("bdpImport", s.bdpNotOffered("import")), bdpOp: "bdpImport"},
-		// The resource-level writes, on any id: put, patch and delete are
-		// not offered either, so they too answer capability-not-supported
-		// rather than the unrouted 404 below.
-		{pattern: "PUT " + BDPMountPath + "/", handler: s.bdpRoute("bdpPut", s.bdpNotOffered("put")), bdpOp: "bdpPut"},
-		{pattern: "PATCH " + BDPMountPath + "/", handler: s.bdpRoute("bdpPatch", s.bdpNotOffered("patch")), bdpOp: "bdpPatch"},
-		{pattern: "DELETE " + BDPMountPath + "/", handler: s.bdpRoute("bdpDelete", s.bdpNotOffered("delete")), bdpOp: "bdpDelete"},
-		// Everything else under the scope: Core's own unrouted answer.
-		{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"},
 	}
+	// The catalog's operations this build serves (bdp_packages.go).
+	out = append(out, s.bdpPackageMounts()...)
+	// Everything else under the scope: Core's own unrouted answer.
+	return append(out, mount{pattern: BDPMountPath + "/", handler: s.bdpRoute("bdpUnrouted", s.bdpUnrouted), bdpOp: "bdpUnrouted"})
 }
 
 // bdpRoute is the request pipeline every BDP mount runs: the request deadline
@@ -175,9 +197,31 @@ func (s *Server) bdpRoute(op string, h http.HandlerFunc) http.Handler {
 	})
 }
 
+// Keep one route table for both URL spellings. The public request and
+// request log retain the caller's URL. Only the internal mux sees the prefix.
+type rootScopeKey struct{}
+
+func bdpRootRequest(r *http.Request) *http.Request {
+	path := r.URL.Path
+	if path == "/healthz" || path == "/v0" || strings.HasPrefix(path, "/v0/") || path == BDPMountPath || strings.HasPrefix(path, BDPMountPath+"/") {
+		return r
+	}
+	inner := r.WithContext(context.WithValue(r.Context(), rootScopeKey{}, true))
+	u := *r.URL
+	u.Path = BDPMountPath + path
+	if u.RawPath != "" {
+		u.RawPath = BDPMountPath + u.RawPath
+	}
+	inner.URL = &u
+	return inner
+}
+
 // bdpBase is the scope's absolute base URL as this request reached it. The
 // Host has already passed checkHost.
 func bdpBase(r *http.Request) string {
+	if root, _ := r.Context().Value(rootScopeKey{}).(bool); root {
+		return "http://" + r.Host
+	}
 	return "http://" + r.Host + BDPMountPath
 }
 
@@ -217,20 +261,7 @@ type bdpCapabilitiesRep struct {
 	} `json:"id"`
 	Type string `json:"type"`
 	Body struct {
-		Core struct {
-			Get struct {
-				Selector bool `json:"selector"`
-			} `json:"get"`
-			Call struct {
-				Async bool `json:"async"`
-			} `json:"call"`
-			Pull struct {
-				SSE      bool `json:"sse"`
-				JSONL    bool `json:"jsonl"`
-				Filter   bool `json:"filter"`
-				Selector bool `json:"selector"`
-			} `json:"pull"`
-		} `json:"core"`
+		Core  bdpCoreCaps `json:"core"`
 		Scope struct {
 			StorageClasses []string `json:"storageClasses"`
 			RevisionModel  string   `json:"revisionModel"`
@@ -239,21 +270,104 @@ type bdpCapabilitiesRep struct {
 	} `json:"body"`
 }
 
-// bdpCapabilities advertises the floor, `get` without a selector, and `call`,
-// sync only. The scope
-// traits are those of a scope that hosts no resources of its own yet: no
-// storage classes, no revisions, reusable ids (the pair Core permits).
+// bdpCoreCaps is core.lumen#CoreCapabilities, in the primitive names of
+// Core's current text (asdesired's Core): `show` (once `get`) and
+// `enumerate` (once `list`). bd's client reads either spelling.
+type bdpCoreCaps struct {
+	Show struct {
+		Selector bool `json:"selector"`
+	} `json:"show"`
+	Enumerate struct {
+		Conditions    []string `json:"conditions"`
+		Selector      bool     `json:"selector"`
+		Sort          bool     `json:"sort"`
+		CompactFilter bool     `json:"compactFilter"`
+		MatchModes    []string `json:"matchModes"`
+		MaxLimit      int      `json:"maxLimit"`
+	} `json:"enumerate"`
+	Pull struct {
+		SSE      bool `json:"sse"`
+		JSONL    bool `json:"jsonl"`
+		Filter   bool `json:"filter"`
+		Selector bool `json:"selector"`
+	} `json:"pull"`
+	Create struct {
+		ServerAllocatesID bool `json:"serverAllocatesId"`
+		ClientProposedID  bool `json:"clientProposedId"`
+		IdempotencyKey    bool `json:"idempotencyKey"`
+	} `json:"create"`
+	Put struct {
+		IfRevision   bool `json:"ifRevision"`
+		IfAbsent     bool `json:"ifAbsent"`
+		Precondition bool `json:"precondition"`
+		Revive       bool `json:"revive"`
+	} `json:"put"`
+	Patch struct {
+		IfRevision   bool `json:"ifRevision"`
+		Precondition bool `json:"precondition"`
+	} `json:"patch"`
+	Delete struct {
+		IfRevision   bool `json:"ifRevision"`
+		Precondition bool `json:"precondition"`
+		DryRun       bool `json:"dryRun"`
+	} `json:"delete"`
+	Export struct {
+		Revisions bool `json:"revisions"`
+		Selector  bool `json:"selector"`
+	} `json:"export"`
+	Import *struct {
+		HistoryRestore bool `json:"historyRestore"`
+	} `json:"import,omitempty"`
+	Call struct {
+		Async bool `json:"async"`
+	} `json:"call"`
+}
+
+// bdpCapabilities advertises exactly what the scope serves: show without a
+// selector; enumerate over every condition kind, with no projection, no
+// sort and no compact filter; pull, on the changefeed (page and sse) and on
+// enumerate's channels (page); create, put, patch and delete with their
+// state guard and no revision guard (the scope is unversioned, so delete's
+// guard is `precondition`, which a reusable scope must offer,
+// core.lumen#IdModel); export of current state only; import when this
+// server has the import role; and call, sync only.
+//
+// The scope hosts bd's issues: `durable` ones and `ephemeral` wisps, with
+// no revisions and reusable ids (a plain `bd delete` erases the row).
 func (s *Server) bdpCapabilities(w http.ResponseWriter, r *http.Request) {
 	var rep bdpCapabilitiesRep
 	rep.ID.ID = "sys/capabilities"
 	rep.Type = "core/capabilities"
-	// pull reads the changefeed (bdp_changes.go): page and sse, no jsonl,
-	// no filter, no projection.
-	rep.Body.Core.Pull.SSE = true
-	rep.Body.Scope.StorageClasses = []string{}
+	core := &rep.Body.Core
+	core.Enumerate.Conditions = bdpConditionKinds
+	core.Enumerate.MatchModes = bdpMatchModes
+	core.Enumerate.MaxLimit = bdpMaxLimit
+	core.Pull.SSE = true
+	core.Create.ServerAllocatesID = true
+	core.Create.ClientProposedID = true
+	core.Put.IfAbsent = true
+	core.Put.Precondition = true
+	core.Patch.Precondition = true
+	core.Delete.Precondition = true
+	core.Delete.DryRun = true
+	if s.offersImport() {
+		core.Import = &struct {
+			HistoryRestore bool `json:"historyRestore"`
+		}{}
+	}
+	rep.Body.Scope.StorageClasses = []string{"durable", "ephemeral"}
 	rep.Body.Scope.RevisionModel = "unversioned"
 	rep.Body.Scope.IDModel = "reusable"
 	writeJSON(w, rep)
+}
+
+// bdpNoSpill answers POST /-/enumerate: the selection spilled into a body,
+// which this scope does not advertise.
+//
+// OPEN(core): Core names request-too-large for an over-budget guard on a
+// scope without the spill; the same answer serves an enumerate selection.
+func (s *Server) bdpNoSpill(w http.ResponseWriter, r *http.Request) {
+	s.failBDP(w, r, "request-too-large", "enumerate: this scope does not take the selection in a body (no bodyFormSpill); send it on GET")
 }
 
 // bdpNotOffered answers a Core primitive this scope does not advertise in

@@ -1,0 +1,12 @@
+{
+  "id": {"id": "notes/old", "rev": "r9"},
+  "authority": {"id": "packages/notes", "rev": "1.0.0"},
+  "type": "note",
+  "body": {"text": "One line."},
+  "retired": true,
+  "metadata": {"owner": "ana", "source": {"id": "imports/7"}},
+  "provenance": {"committedAt": "2026-12-09T18:00:00Z"},
+  "createdAt": "2026-12-01T09:30:00Z",
+  "storageClass": "durable",
+  "somethingNew": [1, 2]
+}

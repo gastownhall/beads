@@ -95,7 +95,7 @@ func runShowPathIDs(ids []string) error {
 	if beadsDir == "" {
 		return HandleErrorRespectJSON("cannot resolve a workspace directory (set BEADS_DIR, or run from inside a workspace)")
 	}
-	target, err := httpclient.LoadTarget(beadsDir)
+	target, err := workspaceHTTPTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
 		return HandleErrorRespectJSON("%s is a path id, which names a resource of a BDP service; %s is not connected to one (run `bd connect <url> --protocol bdp`)", ids[0], beadsDir)
 	}

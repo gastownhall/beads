@@ -94,6 +94,10 @@ Examples:
 			result.Prefix = prefix
 		} else if prefix := config.GetStringFromDir(beadsDir, "issue_prefix"); prefix != "" {
 			result.Prefix = prefix
+		} else if settings, err := asdesiredSettings(cmd.Context()); err != nil {
+			return err
+		} else if settings != nil {
+			result.Prefix = settings["issue_prefix"]
 		} else if dbPath != "" && shouldReadWherePrefixFromStore(beadsDir) {
 			_ = withStorage(getRootContext(), nil, dbPath, func(currentStore storage.DoltStorage) error {
 				prefix, err := currentStore.GetConfig(getRootContext(), "issue_prefix")

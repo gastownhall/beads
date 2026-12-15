@@ -529,8 +529,8 @@ func TestUnsetSettingRemovesTheNamedKey(t *testing.T) {
 	if body["key"] != "status.custom" {
 		t.Errorf("key = %v, want the key the path named", body["key"])
 	}
-	// No `removed` flag: the storage seam discards the affected-row count, so
-	// the member would be a value one implementation had to invent. No `value`
+	// No `removed` flag: v0 confirms absence even when a backend
+	// can report the actual deletion count. No `value`
 	// either — on the one operation that withholds nothing, reporting what was
 	// there would publish exactly the credential the read redacts.
 	for _, member := range []string{"removed", "value", "redacted"} {

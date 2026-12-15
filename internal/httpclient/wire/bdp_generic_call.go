@@ -96,11 +96,17 @@ func CallOnlyReads(op string) bool {
 // refreshing the credential, as every request is, because a call refused
 // for its credential never ran.
 func (c *Client) Call(ctx context.Context, op string, args []CallArgument) (*CallResult, error) {
-	res, err := c.call(ctx, op, args)
+	return c.CallAs(ctx, op, args, "")
+}
+
+// CallAs carries caller attribution in Core provenance, independently of
+// operation arguments. An empty actor omits provenance, as Call does.
+func (c *Client) CallAs(ctx context.Context, op string, args []CallArgument, actor string) (*CallResult, error) {
+	res, err := c.call(ctx, op, args, actor)
 	return res, c.relabel(err)
 }
 
-func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*CallResult, error) {
+func (c *Client) call(ctx context.Context, op string, args []CallArgument, actor string) (*CallResult, error) {
 	if c.protocol != ProtocolBDP {
 		return nil, fmt.Errorf("call %s: the client speaks %s, not %s", op, c.Protocol(), ProtocolBDP)
 	}
@@ -119,6 +125,14 @@ func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*Cal
 	var cr Request
 	cr.Op = path
 	cr.Method = http.MethodPost
+	if actor != "" {
+		provenance, err := json.Marshal(map[string]any{"principals": []map[string]string{{"id": actor}}})
+		if err != nil {
+			return nil, err
+		}
+		cr.Header = make(http.Header)
+		cr.Header.Set("BDP-Provenance", string(provenance))
+	}
 	cr.Path = path + "/-/call"
 	u, err := c.resolve(cr.Path, nil)
 	if err != nil {

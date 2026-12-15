@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
 )
@@ -141,6 +143,17 @@ To list comments on an issue, use the plural form: bd comments <id>`,
 			return HandleErrorRespectJSON("%v", err)
 		}
 
+		if handled, err := asdesiredComment(id, commentText, ""); handled {
+			return err
+		}
+		// On a native BDP service the comment is one create
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpCommentAdd(rootCtx, "comment", id, "", commentText, func(comment *types.Comment) error {
+			return printCatalogComment(id, comment)
+		}); handled {
+			return err
+		}
+
 		author := getActorWithGit()
 
 		// Dispatched after the text is resolved so both backends read the
@@ -204,4 +217,29 @@ func init() {
 	registerTextSourceFlags(commentCmd, "comment text")
 	commentCmd.ValidArgsFunction = issueIDCompletion
 	rootCmd.AddCommand(commentCmd)
+}
+
+func printCatalogComment(id string, comment *types.Comment) error {
+	if jsonOutput {
+		return outputJSON(comment)
+	}
+	fmt.Printf("%s Comment added to %s\n", ui.RenderPass("✓"), formatFeedbackID(id, ""))
+	return nil
+}
+
+func asdesiredComment(id, body, author string) (bool, error) {
+	t, ok := asdesiredTarget()
+	if !ok {
+		return false, nil
+	}
+
+	ref, err := wire.ParseRef(id)
+	if err != nil {
+		return true, HandleErrorRespectJSON("%v", err)
+	}
+	params := []wire.CallArgument{arg("target", ref), arg("body", body)}
+	if author != "" {
+		params = append(params, arg("author", author))
+	}
+	return true, runAsdesired(rootCtx, t, desiredComment, params, false)
 }

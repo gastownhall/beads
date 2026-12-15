@@ -20,6 +20,7 @@ import (
 	"github.com/steveyegge/beads/internal/ceiling"
 	"github.com/steveyegge/beads/internal/gitenv"
 	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage/kvkeys"
 	"gopkg.in/yaml.v3"
 )
 
@@ -49,6 +50,23 @@ func IsCommandSettingKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// CatalogSettingWritable limits config set to database values that can be
+// returned in full and need no local file, migration or history preflight.
+// WorkspaceConfig still validates the key, value and storage limits.
+func CatalogSettingWritable(key, value string) bool {
+	return value != "" && CatalogSettingRemovable(key)
+}
+
+// CatalogSettingRemovable applies the same key restrictions to both writes.
+func CatalogSettingRemovable(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch k {
+	case "", "beads.role", "issue_prefix", "issue-prefix", "no-db", "versioned-history.enabled":
+		return false
+	}
+	return k == key && !strings.HasPrefix(k, kvkeys.Prefix) && !IsCommandSettingKey(k) && !IsYamlOnlyKey(k) && !IsSecretKey(k)
 }
 
 // YamlOnlyKeys are configuration keys that must be stored in config.yaml

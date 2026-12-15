@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,6 +93,15 @@ Examples:
 
 		localTime, _ := cmd.Flags().GetBool("local-time")
 		issueID := args[0]
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredIssueRef(rootCtx, t, desiredComments, issueID, localTime)
+		}
+
+		// On a native BDP service the comments are one list
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpComments(rootCtx, issueID, localTime); handled {
+			return err
+		}
 
 		if err := ensureStoreActive(); err != nil {
 			return HandleErrorRespectJSON("getting comments: %v", err)
@@ -119,43 +129,65 @@ Examples:
 			return HandleErrorRespectJSON("getting comments: %v", err)
 		}
 
-		if comments == nil {
-			comments = make([]*types.Comment, 0)
-		}
-
-		if jsonOutput {
-			return outputJSON(comments)
-		}
-
-		if len(comments) == 0 {
-			fmt.Printf("No comments on %s\n", issueID)
-			return nil
-		}
-
-		fmt.Printf("\nComments on %s:\n\n", issueID)
-		for _, comment := range comments {
-			ts := comment.CreatedAt
-			if localTime {
-				ts = ts.Local()
-			}
-			fmt.Printf("[%s] at %s\n", comment.Author, ts.Format("2006-01-02 15:04"))
-			rendered := uimd.RenderMarkdown(comment.Text)
-			for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
-				fmt.Printf("  %s\n", line)
-			}
-			fmt.Println()
-		}
-		return nil
+		return printCommentsList(issueID, comments, localTime)
 	},
 }
 
-var commentsMisplacedListCmd = &cobra.Command{
-	Use:           "list",
-	Short:         "Invalid — use bd comments <issue-id> to list comments",
-	SilenceUsage:  true,
-	SilenceErrors: true,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return HandleErrorRespectJSON(`"bd comments list" is not valid.
+func printAsdesiredComments(issueID string, raw json.RawMessage, localTime bool) error {
+	var entries []bdpResource
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return HandleErrorRespectJSON("comments: %v", err)
+	}
+	comments := make([]*types.Comment, 0, len(entries))
+	for _, entry := range entries {
+		c := commentOf(entry)
+		if !entry.isType("stdlib/comment") || c.ID == "" || c.IssueID != issueID || c.CreatedAt.IsZero() || c.Author == "" {
+			return HandleErrorRespectJSON("incomplete or mismatched comment for %s", issueID)
+		}
+		comments = append(comments, c)
+	}
+	return printCommentsList(issueID, comments, localTime)
+}
+
+// printCommentsList prints the comments on issueID, as JSON under --json.
+func printCommentsList(issueID string, comments []*types.Comment, localTime bool) error {
+	if comments == nil {
+		comments = make([]*types.Comment, 0)
+	}
+
+	if jsonOutput {
+		return outputJSON(comments)
+	}
+
+	if len(comments) == 0 {
+		fmt.Printf("No comments on %s\n", issueID)
+		return nil
+	}
+
+	fmt.Printf("\nComments on %s:\n\n", issueID)
+	for _, comment := range comments {
+		ts := comment.CreatedAt
+		if localTime {
+			ts = ts.Local()
+		}
+		fmt.Printf("[%s] at %s\n", comment.Author, ts.Format("2006-01-02 15:04"))
+		rendered := uimd.RenderMarkdown(comment.Text)
+		for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
+			fmt.Printf("  %s\n", line)
+		}
+		fmt.Println()
+	}
+	return nil
+}
+
+func newCommentsMisplacedListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "list",
+		Short:         "Invalid — use bd comments <issue-id> to list comments",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return HandleErrorRespectJSON(`"bd comments list" is not valid.
 
 To list comments on an issue, run:
   bd comments <issue-id>
@@ -164,7 +196,9 @@ Example:
   bd comments bd-123
 
 See: bd comments --help`)
-	},
+		},
+	}
+
 }
 
 // validateCommentsAddArgs runs as cobra's Args validation for "comments add",
@@ -215,6 +249,22 @@ Examples:
 		}
 
 		author, _ := cmd.Flags().GetString("author")
+		if handled, err := asdesiredComment(issueID, commentText, author); handled {
+			return err
+		}
+
+		// On a native BDP service the comment is one create
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpCommentAdd(rootCtx, "comments add", issueID, author, commentText, func(comment *types.Comment) error {
+			if jsonOutput {
+				return outputJSON(comment)
+			}
+			fmt.Printf("Comment added to %s\n", issueID)
+			return nil
+		}); handled {
+			return err
+		}
+
 		if author == "" {
 			author = getActorWithGit()
 		}
@@ -319,7 +369,7 @@ func addCommentDirect(ctx context.Context, st storage.DoltStorage, issueID, auth
 }
 
 func init() {
-	commentsCmd.AddCommand(commentsMisplacedListCmd)
+	commentsCmd.AddCommand(newCommentsMisplacedListCmd())
 	commentsCmd.AddCommand(commentsAddCmd)
 	commentsCmd.Flags().Bool("local-time", false, "Show timestamps in local time instead of UTC")
 	commentsAddCmd.Flags().StringP("file", "f", "", "Read comment text from file")

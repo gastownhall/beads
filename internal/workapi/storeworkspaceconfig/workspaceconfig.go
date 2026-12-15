@@ -20,14 +20,19 @@ import (
 // New returns the workspace settings surface backed by a store handle.
 // *DoltStore and *EmbeddedDoltStore answer identically because the difference
 // between them is below storage.DoltStorage, not above it.
-func New(store storage.DoltStorage) (issueops.WorkspaceConfig, error) {
-	if store == nil {
+func New(store storage.DoltStorage, remove func(context.Context, string) (bool, error)) (issueops.WorkspaceConfig, error) {
+	if store == nil || remove == nil {
 		return nil, &issueops.ErrUnsupported{Op: "storeworkspaceconfig.New", Backend: "nil"}
 	}
-	return &storeWorkspaceConfig{store: store}, nil
+	return &storeWorkspaceConfig{store: store, remove: remove}, nil
 }
 
-type storeWorkspaceConfig struct{ store storage.DoltStorage }
+type storeWorkspaceConfig struct {
+	store  storage.DoltStorage
+	remove func(context.Context, string) (bool, error)
+}
+
+func (*storeWorkspaceConfig) ReportsSettingRemoval() bool { return true }
 
 var _ issueops.WorkspaceConfig = (*storeWorkspaceConfig)(nil)
 
@@ -86,8 +91,9 @@ func (c *storeWorkspaceConfig) UnsetSetting(ctx context.Context, req issueops.Un
 	if err != nil {
 		return issueops.UnsetSettingResult{}, err
 	}
-	if err := c.store.DeleteConfig(ctx, key); err != nil {
+	removed, err := c.remove(ctx, key)
+	if err != nil {
 		return issueops.UnsetSettingResult{}, err
 	}
-	return issueops.UnsetSettingResult{Key: key}, nil
+	return issueops.UnsetSettingResult{Key: key, Removed: &removed}, nil
 }

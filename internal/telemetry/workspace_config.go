@@ -49,6 +49,10 @@ func (c *instrumentedWorkspaceConfig) SetSetting(ctx context.Context, request is
 	return result, err
 }
 
+func (c *instrumentedWorkspaceConfig) ReportsSettingRemoval() bool {
+	return issueops.ReportsSettingRemoval(c.inner)
+}
+
 func (c *instrumentedWorkspaceConfig) UnsetSetting(ctx context.Context, request issueops.UnsetSettingRequest) (result issueops.UnsetSettingResult, err error) {
 	ctx, span, started := c.storage.op(ctx, "WorkspaceConfig.UnsetSetting")
 	result, err = c.inner.UnsetSetting(ctx, request)

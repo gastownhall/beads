@@ -1,0 +1,7 @@
+{
+  "items": [
+    {"id": {"id": "bd-1", "rev": "r3"}, "retired": true, "provenance": {"committedAt": "2026-12-09T12:00:00Z"}},
+    {"id": {"id": "bd-1", "rev": "r2"}, "type": "issue/task", "body": {"title": "Write rows", "status": "closed"}, "provenance": {"committedAt": "2026-12-08T12:00:00Z"}},
+    {"id": {"id": "bd-1", "rev": "r1"}, "type": "issue/task", "body": {"title": "Write row", "status": "open"}, "provenance": {"committedAt": "2026-12-07T12:00:00Z"}}
+  ]
+}

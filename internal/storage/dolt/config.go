@@ -95,9 +95,18 @@ func (s *DoltStore) GetConfigByPrefix(ctx context.Context, prefix string) (map[s
 
 // DeleteConfig removes a configuration value
 func (s *DoltStore) DeleteConfig(ctx context.Context, key string) error {
-	return s.withRetryTx(ctx, func(tx *sql.Tx) error {
-		return issueops.DeleteConfigInTx(ctx, tx, key)
+	_, err := s.deleteConfigWithOutcome(ctx, key)
+	return err
+}
+
+func (s *DoltStore) deleteConfigWithOutcome(ctx context.Context, key string) (bool, error) {
+	var removed bool
+	err := s.withRetryTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		removed, err = issueops.DeleteConfigWithOutcome(ctx, tx, key)
+		return err
 	})
+	return removed, err
 }
 
 // SetMetadata sets a metadata value

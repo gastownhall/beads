@@ -1,0 +1,19 @@
+{
+  "id": {"id": "bd-42", "rev": "r7"},
+  "type": "issue/bug",
+  "body": {
+    "title": "Import drops the last row",
+    "status": "open",
+    "priority": 1,
+    "assignee": null,
+    "labels": ["import", "data-loss"],
+    "description": "# What happens\n\nThe last row of a CSV is dropped when the file has no trailing newline.\n\n## Steps\n\n1. Make a file with two rows and no trailing newline.\n2. Run the import.\n\n```sh\n# this line is code, not a heading\nprintf 'a,b\\n1,2' > two.csv\n```",
+    "notes": "Seen twice this week.",
+    "estimate": {"points": 3, "confidence": "low"},
+    "acceptance": ""
+  },
+  "provenance": {"committedAt": "2026-12-09T18:00:00Z", "actor": {"id": "people/ana"}},
+  "createdAt": "2026-12-01T09:30:00Z",
+  "storageClass": "durable",
+  "metadata": {}
+}

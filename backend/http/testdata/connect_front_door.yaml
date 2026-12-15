@@ -346,10 +346,23 @@ commands:
         words: 'connected over v0, not BDP'
         embedded_exit: 5
         bdp:
-          class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer list, and refuses it as capability-not-supported, which bd bdp exits 3 on'
-          exit: 3
-          words: 'capability-not-supported'
+          class: served-only
+          note: 'The issue service lists the seeded issues over BDP. The embedded oracle has no BDP scope.'
+          expect_stdout: '(?m)^e2e-fdalpha\s+FD alpha\s+in_progress\s+1\s*$'
+          embedded_exit: 5
+  - command: bd bdp explain
+    cases:
+      - id: bdp-explain
+        class: refuses
+        note: 'bd bdp explain reads the capabilities and reflected operations of --scope or of the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, explain, update, bd-1, --title, x]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp hosts only the as-built package, so explain says every command goes through it, and sends nothing but the two discovery reads; the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^  issue model\s+as-built only$'
           embedded_exit: 5
   - command: bd bdp get
     cases:
@@ -390,9 +403,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer create, and refuses it as capability-not-supported, which bd bdp exits 3 on'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'The issue service supports create but rejects a note type.'
+          exit: 4
+          words: 'invalid-parameter.*type "note".*only issues'
           embedded_exit: 5
   - command: bd bdp delete
     cases:
@@ -405,9 +418,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer delete on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'Deleting an absent resource must leave the store unchanged.'
+          exit: 4
+          words: 'resource-not-found.*DELETE /notes/x'
           embedded_exit: 5
   - command: bd bdp pull
     cases:
@@ -415,13 +428,13 @@ commands:
         class: refuses
         note: 'bd bdp pull is bd pull (bd pull is its top-level alias); this case names a channel no server has, so the server refuses before a stream opens. Over v0 the server has no such route'
         args: [bdp, pull, no/such-channel]
-        exit: 3
+        exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
           class: refuses
           note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, so pull is refused before a stream opens'
-          exit: 3
+          exit: 4
           words: 'refused pull on no/such-channel'
           embedded_exit: 1
   - command: bd bdp put
@@ -435,9 +448,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer put on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'The issue service rejects a nested resource id before writing.'
+          exit: 4
+          words: 'invalid-parameter.*put: this scope hosts only issues.*one-segment id'
           embedded_exit: 5
   - command: bd bdp revisions
     cases:
@@ -454,6 +467,20 @@ commands:
           exit: 3
           words: 'capability-not-supported'
           embedded_exit: 5
+  - command: bd bdp scope
+    cases:
+      - id: bdp-scope
+        class: refuses
+        note: 'bd bdp scope reads the service descriptor and the capabilities of --scope or of the workspace''s BDP connection; this workspace is connected over v0, so bd refuses before sending anything'
+        args: [bdp, scope]
+        exit: 5
+        words: 'connected over v0, not BDP'
+        embedded_exit: 5
+        bdp:
+          class: served-only
+          note: 'over BDP the server''s /v-bdp answers both discovery reads, GET / and GET /sys/capabilities, which bd bdp scope shows as the descriptor''s members and then each capability (text, the default output mode); the embedded oracle has no BDP connection'
+          expect_stdout: '(?m)^capabilities:$'
+          embedded_exit: 5
   - command: bd bdp update
     cases:
       - id: bdp-update
@@ -465,9 +492,9 @@ commands:
         embedded_exit: 5
         bdp:
           class: refuses
-          note: 'over BDP the server''s /v-bdp does not offer patch on any id, and refuses it as capability-not-supported'
-          exit: 3
-          words: 'capability-not-supported'
+          note: 'Updating an absent resource must leave the store unchanged.'
+          exit: 4
+          words: 'resource-not-found.*PATCH /notes/x'
           embedded_exit: 5
   - command: bd blocked
     cases:
@@ -706,10 +733,10 @@ commands:
     cases:
       - id: defer
         class: pending-ruling
-        native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd defer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
+        native_fix: [B8]
+        ruling: 'B8: over connect bd defer prints the per-id error, exits 1 and writes nothing. B8 will route writes through the Lifecycle role'
         args: [defer, e2e-tdefer, '--until', '2099-02-01', '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        observed: {exit: 1, stdout: '^\s*$', stderr: 'Error deferring e2e-tdefer: operation "UpdateIssue" not supported by the http backend', writes: none}
   - command: bd delete
     cases:
       - id: delete
@@ -1692,6 +1719,20 @@ commands:
         class: works
         note: 'the served workspace has no git history, so orphans never reaches the raw SearchIssues read B16 names; a git-backed case is future work'
         args: [orphans, '--json']
+  - command: bd package
+    cases:
+      - id: package-stdlib-list
+        class: refuses
+        note: 'The package tree requires BDP discovery. A v0 connection has no package binding.'
+        args: [package, stdlib, list, '--help']
+        exit: 1
+        words: 'connect a workspace with bd connect --protocol bdp first'
+        embedded_exit: 1
+        bdp:
+          class: served-only
+          note: 'The server publishes the typed stdlib/list operation through reflection.'
+          expect_stdout: 'BDP member: stdlib/list'
+          embedded_exit: 1
   - command: bd ping
     cases:
       - id: ping
@@ -1753,13 +1794,13 @@ commands:
         class: refuses
         note: 'bd pull reads a channel of the connected service live, so a case that listens cannot be compared; this one names a channel no server has, so the server refuses before a stream opens. bd pull speaks BDP whatever wire the workspace uses: over v0 the server has no such route'
         args: [pull, no/such-channel]
-        exit: 3
+        exit: 4
         words: 'no such route on this server'
         embedded_exit: 1
         bdp:
           class: refuses
           note: 'over BDP the server''s /v-bdp has no channel at no/such-channel, the unrouted 404, so pull is refused before a stream opens'
-          exit: 3
+          exit: 4
           words: 'refused pull on no/such-channel'
           embedded_exit: 1
   - command: bd purge
@@ -2179,10 +2220,10 @@ commands:
     cases:
       - id: undefer
         class: pending-ruling
-        native_fix: [B8, C1]
-        ruling: 'B8 + C1: over connect bd undefer prints the per-id error, exits 0 and writes nothing; B8 writes through the Lifecycle role, C1 makes a failed id exit 1'
+        native_fix: [B8]
+        ruling: 'B8: over connect bd undefer prints the per-id error, exits 1 and writes nothing. B8 will route writes through the Lifecycle role'
         args: [undefer, e2e-tundefer, '--json']
-        observed: {exit: 0, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
+        observed: {exit: 1, stdout: '^\s*$', stderr: 'Error undeferring e2e-tundefer: operation "UpdateIssue" not supported by the http backend', writes: none}
   - command: bd update
     cases:
       - id: update

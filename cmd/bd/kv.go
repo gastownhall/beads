@@ -252,6 +252,12 @@ Examples:
 		}
 		value := args[1]
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpKVSet(rootCtx, key, value); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runKVSetProxiedServer(rootCtx, key, value)
 		}
@@ -302,6 +308,12 @@ Examples:
 
 		key := args[0]
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpKVGet(rootCtx, key); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runKVGetProxiedServer(rootCtx, key)
 		}
@@ -347,6 +359,12 @@ Examples:
 		key := args[0]
 		if err := validateKVKey(key); err != nil {
 			return HandleErrorRespectJSON("invalid key: %v", err)
+		}
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpKVClear(rootCtx, key); handled {
+			return err
 		}
 
 		if usesProxiedServer() {
@@ -398,6 +416,12 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if handled, err := bdpKVList(rootCtx, kvListPrefix); handled {
+			return err
+		}
 
 		if usesProxiedServer() {
 			return runKVListProxiedServer(rootCtx, kvListPrefix)

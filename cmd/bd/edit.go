@@ -43,6 +43,19 @@ Examples:
 			return runEditProxiedServer(cmd, rootCtx, args)
 		}
 
+		// On a native BDP service it is a get, the editor, and a guarded
+		// patch (bdp_generic_writes.go).
+		bdpField := "description"
+		for _, f := range []struct{ flag, field string }{{"title", "title"}, {"design", "design"}, {"notes", "notes"}, {"acceptance", "acceptance_criteria"}} {
+			if cmd.Flags().Changed(f.flag) {
+				bdpField = f.field
+				break
+			}
+		}
+		if handled, err := bdpEdit(rootCtx, args[0], bdpField); handled {
+			return err
+		}
+
 		id := args[0]
 		ctx := rootCtx
 

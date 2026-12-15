@@ -40,6 +40,9 @@ Example:
 		autoMerge, _ := cmd.Flags().GetBool("auto-merge")
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
 
+		if handled, err := bdpDuplicates(rootCtx, autoMerge, dryRun); handled {
+			return err
+		}
 		if usesProxiedServer() {
 			return runDuplicatesProxiedServer(rootCtx, autoMerge, dryRun)
 		}

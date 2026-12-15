@@ -61,6 +61,9 @@ Examples:
 		typeFilter, _ := cmd.Flags().GetString("type")
 		statusFilter, _ := cmd.Flags().GetString("status")
 
+		if handled, err := bdpLint(rootCtx, args, typeFilter, statusFilter); handled {
+			return err
+		}
 		if usesProxiedServer() {
 			return runLintProxiedServer(rootCtx, args, typeFilter, statusFilter)
 		}
@@ -158,7 +161,12 @@ func runLint(issues []*types.Issue) error {
 		results = append(results, result)
 		totalWarnings += len(missing)
 	}
+	return printLintResults(results, totalWarnings, len(issues))
+}
 
+// printLintResults prints what bd lint found. checked is how many issues
+// were looked at, or a negative number when that is not known.
+func printLintResults(results []LintResult, totalWarnings, checked int) error {
 	if jsonOutput {
 		output := struct {
 			Total   int          `json:"total"`
@@ -175,7 +183,11 @@ func runLint(issues []*types.Issue) error {
 	}
 
 	if len(results) == 0 {
-		fmt.Printf("✓ No template warnings found (%d issues checked)\n", len(issues))
+		if checked < 0 {
+			fmt.Println("✓ No template warnings found")
+			return nil
+		}
+		fmt.Printf("✓ No template warnings found (%d issues checked)\n", checked)
 		return nil
 	}
 

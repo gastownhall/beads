@@ -43,6 +43,11 @@ Example:
 
 		CheckReadonly("q")
 
+		// On a native BDP service it is bd create, one create.
+		if handled, err := bdpQuick(cmd, args); handled {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runQuickProxiedServer(cmd, rootCtx, args)
 		}

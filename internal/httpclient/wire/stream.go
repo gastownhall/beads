@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -147,6 +149,9 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 		if c.v0NotOffered {
 			return nil, &V0NotOfferedError{Op: OpWatchEvents, ServerURL: c.base.Redacted()}
 		}
+		if err := c.checkPullSSE(ctx); err != nil {
+			return nil, err
+		}
 		path = BDPChangesPullPath
 		q.Set("after", strconv.FormatInt(since, 10))
 	} else {
@@ -178,6 +183,73 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 		}
 	}
 	return stream, err
+}
+
+// ErrChangefeedNotStreamed reports a BDP scope whose pull does not offer the
+// sse transport, which the event watch reads the changefeed with.
+var ErrChangefeedNotStreamed = errors.New("the BDP service does not stream its changefeed")
+
+// ChangefeedNotStreamedError is that refusal, raised before any pull is sent.
+// Offers says what the scope does offer, in words.
+type ChangefeedNotStreamedError struct {
+	ServerURL string
+	Offers    string
+}
+
+func (e *ChangefeedNotStreamedError) Error() string {
+	return fmt.Sprintf("the BDP service at %s does not stream its changefeed (%s), and bd's event watch reads pull's sse transport", e.ServerURL, e.Offers)
+}
+
+func (e *ChangefeedNotStreamedError) Unwrap() error { return ErrChangefeedNotStreamed }
+
+// pullSSECache holds the verdict of the first capabilities read the watch
+// made, so a reconnect does not read them again. err is nil when the scope
+// offers pull.sse.
+type pullSSECache struct {
+	mu    sync.Mutex
+	known bool
+	err   error
+}
+
+// checkPullSSE reads the scope's capabilities (`GET /sys/capabilities`) once
+// per client and refuses the watch when its pull does not offer sse
+// (core.lumen#PullCaps; gastownhall/bdp#854). A scope that cannot say what it
+// offers is pulled as before: the pull's own answer stands, and the verdict
+// is not kept, so a later connect asks again.
+func (c *Client) checkPullSSE(ctx context.Context) error {
+	c.pullSSE.mu.Lock()
+	defer c.pullSSE.mu.Unlock()
+	if c.pullSSE.known {
+		return c.pullSSE.err
+	}
+	core, err := c.CoreCapabilities(ctx)
+	if err != nil {
+		return nil
+	}
+	c.pullSSE.known = true
+	raw, ok := core["pull"]
+	if !ok {
+		c.pullSSE.err = &ChangefeedNotStreamedError{ServerURL: c.base.Redacted(), Offers: "it does not offer pull"}
+		return c.pullSSE.err
+	}
+	var pull struct {
+		SSE   bool `json:"sse"`
+		JSONL bool `json:"jsonl"`
+	}
+	if err := json.Unmarshal(raw, &pull); err != nil {
+		// The entry is there but not in a shape bd reads: let the pull answer.
+		c.pullSSE.known = false
+		return nil
+	}
+	if !pull.SSE {
+		// page is every pull's baseline transport; PullCaps flags the others.
+		words := "its pull offers page only"
+		if pull.JSONL {
+			words = "its pull offers page and jsonl"
+		}
+		c.pullSSE.err = &ChangefeedNotStreamedError{ServerURL: c.base.Redacted(), Offers: words}
+	}
+	return c.pullSSE.err
 }
 
 // streamClient clones the client's http.Client with the timeout removed.
@@ -214,6 +286,11 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	req.Header.Set("Accept", "text/event-stream")
 	bdp := c.protocol == ProtocolBDP
 	if bdp {
+		// Core is renaming the read parameter format to transport
+		// (gastownhall/bdp#826), a hard cut with no alias. During the
+		// switch bd sends both: a service reads the name it knows, and an
+		// unknown header is ignored. format goes once services have moved.
+		req.Header.Set("transport", "sse")
 		req.Header.Set("format", "sse")
 	}
 	// A raw stream is BDP's own pull on a channel; the unwrapped one carries

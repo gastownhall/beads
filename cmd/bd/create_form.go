@@ -371,6 +371,12 @@ func runCreateForm(cmd *cobra.Command) error {
 	fv := parseCreateFormInput(raw)
 	fv.ParentID = parentID
 
+	// On a native BDP service the form's values are bd create's, sent as
+	// its one create (bdp_generic_writes.go).
+	if handled, err := bdpCreateForm(fv); handled {
+		return err
+	}
+
 	issue, err := CreateIssueFromFormValues(rootCtx, store, fv, currentActor())
 	if err != nil {
 		return HandleError("%v", err)

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"os"
 	"runtime"
 	"sort"
@@ -486,6 +487,39 @@ Examples:
 			}
 		}
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if t, ok := asdesiredTarget(); ok {
+			if memoryKeyFlag == "" && isBareMemoryKey(insight) {
+				return runAsdesiredMemory(rootCtx, t, desiredRecall, insight)
+			}
+			key, err := memoryapi.ResolveKey(memoryKeyFlag, insight)
+			if err != nil {
+				return HandleErrorRespectJSON("%v", err)
+			}
+			if budget := memoryCorpusBudget(); budget > 0 {
+				raw, err := desiredViewRead(rootCtx, t, desiredMemories, nil)
+				if err != nil {
+					return err
+				}
+				values, err := decodeDesiredMemories(raw)
+				if err != nil {
+					return HandleErrorRespectJSON("%v", err)
+				}
+				line, refuse := rememberBudgetVerdict(values, key, insight, budget, memoryForceFlag)
+				if refuse {
+					return HandleErrorRespectJSON("%s", line)
+				}
+				if line != "" {
+					fmt.Fprintln(os.Stderr, line)
+				}
+			}
+			return runAsdesired(rootCtx, t, desiredRemember, []wire.CallArgument{arg("body", insight), arg("key", key)}, false)
+		}
+		if handled, err := bdpRemember(rootCtx, insight); handled {
+			return err
+		}
+
 		memories, err := openMemories("remember requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -659,6 +693,19 @@ Examples:
 			search = args[0]
 		}
 
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if t, ok := asdesiredTarget(); ok {
+			var callArgs []wire.CallArgument
+			if search != "" {
+				callArgs = append(callArgs, arg("search", search))
+			}
+			return runAsdesired(rootCtx, t, desiredMemories, callArgs, false)
+		}
+		if handled, err := bdpMemories(rootCtx, search); handled {
+			return err
+		}
+
 		memories, err := openMemories("memories requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -704,6 +751,15 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredMemory(rootCtx, t, desiredForget, args[0])
+		}
+		if handled, err := bdpForget(rootCtx, args[0]); handled {
+			return err
+		}
 
 		memories, err := openMemories("forget requires direct database access")
 		if err != nil {
@@ -751,6 +807,15 @@ Examples:
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is one request
+		// (bdp_generic_cmds.go).
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesiredMemory(rootCtx, t, desiredRecall, args[0])
+		}
+		if handled, err := bdpRecall(rootCtx, args[0]); handled {
+			return err
+		}
 
 		memories, err := openMemories("recall requires direct database access")
 		if err != nil {

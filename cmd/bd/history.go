@@ -40,6 +40,15 @@ Examples:
 			}
 		}()
 
+		// On a native BDP service the command is routed to one request,
+		// the resource's revisions (bdp_routed.go).
+		if handled, err := runRouted(cmd, "history", args); handled {
+			return err
+		}
+		if err := routedOnlyFlags(cmd, "output-mode"); err != nil {
+			return err
+		}
+
 		issueID := args[0]
 
 		if usesProxiedServer() {

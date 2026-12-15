@@ -803,6 +803,8 @@ func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database str
 	fail("IssueLifecycle")
 	cfg.Settings, err = s.WorkspaceConfig()
 	fail("WorkspaceConfig")
+	cfg.CustomTypes = s.GetCustomTypes
+	cfg.CustomStatuses = s.GetCustomStatusesDetailed
 	cfg.Stats, err = s.StatsReporter()
 	fail("StatsReporter")
 	cfg.CycleDetector, err = s.CycleDetector()

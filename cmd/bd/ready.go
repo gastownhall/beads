@@ -45,6 +45,9 @@ This is useful for agents executing molecules to see which steps can run next.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/readyRead", args)
+		}
 		evt := metrics.NewCommandEvent("ready")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -273,30 +276,7 @@ This is useful for agents executing molecules to see which steps can run next.`,
 		}
 		parentEpicMap := buildParentEpicMap(ctx, activeStore, issues)
 
-		usePlain := in.plainFormat || !in.prettyFormat
-		if usePlain {
-			fmt.Printf("\n%s Ready work (%d issues with no active blockers):\n\n", ui.RenderAccent("📋"), len(issues))
-			for i, issue := range issues {
-				fmt.Printf("%d. [%s] [%s] %s: %s\n", i+1,
-					ui.RenderPriority(issue.Priority),
-					ui.RenderType(string(issue.IssueType)),
-					ui.RenderID(issue.ID), issue.Title)
-				if issue.EstimatedMinutes != nil {
-					fmt.Printf("   Estimate: %d min\n", *issue.EstimatedMinutes)
-				}
-				if issue.Assignee != "" {
-					fmt.Printf("   Assignee: %s\n", issue.Assignee)
-				}
-			}
-			fmt.Println()
-		} else {
-			displayReadyList(issues, parentEpicMap)
-		}
-
-		if truncated {
-			fmt.Printf("%s\n\n", ui.RenderMuted(fmt.Sprintf("Showing %d of %d ready issues. Use -n to show more.", len(issues), totalReady)))
-		}
-
+		renderDesiredReadyText(in, issues, parentEpicMap, truncated, totalReady)
 		maybeShowTip(store)
 		return nil
 	},
@@ -392,6 +372,9 @@ var blockedCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/blocked", args)
+		}
 		evt := metrics.NewCommandEvent("blocked")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -416,31 +399,8 @@ var blockedCmd = &cobra.Command{
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		blocked := result.Items
-		if jsonOutput {
-			if blocked == nil {
-				blocked = []*types.BlockedIssue{}
-			}
-			return outputJSON(blocked)
-		}
-		if len(blocked) == 0 {
-			fmt.Printf("\n%s No blocked issues\n\n", ui.RenderPass("✨"))
-			return nil
-		}
-		fmt.Printf("\n%s Blocked issues (%d):\n\n", ui.RenderFail("🚫"), len(blocked))
-		for _, issue := range blocked {
-			fmt.Printf("[%s] %s: %s\n",
-				ui.RenderPriority(issue.Priority),
-				ui.RenderID(issue.ID), issue.Title)
-			blockedBy := issue.BlockedBy
-			if blockedBy == nil {
-				blockedBy = []string{}
-			}
-			fmt.Printf("  Blocked by %d open dependencies: %v\n",
-				issue.BlockedByCount, blockedBy)
-			fmt.Println()
-		}
-		return nil
+		return renderDesiredBlocked(result.Items)
+
 	},
 }
 
@@ -676,6 +636,9 @@ func runReadyExplain(_ *cobra.Command) error {
 
 	explanation := types.BuildReadyExplanation(readyIssues, blockedIssues, depCounts, allDeps, blockerMap, cycles)
 
+	return renderDesiredExplanation(explanation)
+}
+func renderDesiredExplanation(explanation types.ReadyExplanation) error {
 	if jsonOutput {
 		return outputJSON(explanation)
 	}
@@ -777,9 +740,20 @@ func runMoleculeReady(ctx context.Context, s storage.DoltStorage, resolve func(c
 		})
 	}
 
-	fmt.Printf("\n%s Ready steps in molecule: %s\n", ui.RenderAccent("🧪"), subgraph.Root.Title)
-	fmt.Printf("   ID: %s\n", moleculeID)
-	fmt.Printf("   Total: %d steps, %d ready\n", analysis.TotalSteps, len(readySteps))
+	return renderDesiredMoleculeSteps(MoleculeReadyOutput{MoleculeTitle: subgraph.Root.Title, MoleculeID: moleculeID, TotalSteps: analysis.TotalSteps, Steps: readySteps, ParallelGroups: analysis.ParallelGroups})
+}
+func renderDesiredMoleculeSteps(result MoleculeReadyOutput) error {
+	readySteps := result.Steps
+	stepIndex := map[string]*ParallelInfo{}
+	for _, step := range readySteps {
+		if step == nil || step.Issue == nil || step.ParallelInfo == nil {
+			return HandleErrorRespectJSON("invalid molecule step")
+		}
+		stepIndex[step.Issue.ID] = step.ParallelInfo
+	}
+	fmt.Printf("\n%s Ready steps in molecule: %s\n", ui.RenderAccent("🧪"), result.MoleculeTitle)
+	fmt.Printf("   ID: %s\n", result.MoleculeID)
+	fmt.Printf("   Total: %d steps, %d ready\n", result.TotalSteps, len(readySteps))
 
 	if len(readySteps) == 0 {
 		fmt.Printf("\n%s No ready steps (all blocked or completed)\n\n", ui.RenderWarn("✨"))
@@ -787,13 +761,13 @@ func runMoleculeReady(ctx context.Context, s storage.DoltStorage, resolve func(c
 	}
 
 	// Show parallel groups if any
-	if len(analysis.ParallelGroups) > 0 {
+	if len(result.ParallelGroups) > 0 {
 		fmt.Printf("\n%s Parallel Groups:\n", ui.RenderPass("⚡"))
-		for groupName, members := range analysis.ParallelGroups {
+		for groupName, members := range result.ParallelGroups {
 			// Check if any members are ready
 			readyInGroup := 0
 			for _, id := range members {
-				if info := analysis.Steps[id]; info != nil && info.IsReady {
+				if info := stepIndex[id]; info != nil && info.IsReady {
 					readyInGroup++
 				}
 			}
@@ -821,7 +795,7 @@ func runMoleculeReady(ctx context.Context, s storage.DoltStorage, resolve func(c
 		if len(step.ParallelInfo.CanParallel) > 0 {
 			readyParallel := []string{}
 			for _, pID := range step.ParallelInfo.CanParallel {
-				if pInfo := analysis.Steps[pID]; pInfo != nil && pInfo.IsReady {
+				if pInfo := stepIndex[pID]; pInfo != nil && pInfo.IsReady {
 					readyParallel = append(readyParallel, pID)
 				}
 			}
@@ -1107,4 +1081,63 @@ func readyListingUndecided(f types.WorkFilter, issue *types.Issue) bool {
 	return f.LabelPattern != "" || f.LabelRegex != "" || f.HasMetadataKey != "" ||
 		len(f.MetadataFields) > 0 || f.MolType != nil ||
 		(f.Status == types.StatusOpen && !issue.Status.IsValid())
+}
+
+func renderDesiredReadyText(in readyInput, issues []*types.Issue, parentEpicMap map[string]string, truncated bool, totalReady int) {
+	usePlain := in.plainFormat || !in.prettyFormat
+	if usePlain {
+		fmt.Printf("\n%s Ready work (%d issues with no active blockers):\n\n", ui.RenderAccent("📋"), len(issues))
+		for i, issue := range issues {
+			fmt.Printf("%d. [%s] [%s] %s: %s\n", i+1,
+				ui.RenderPriority(issue.Priority),
+				ui.RenderType(string(issue.IssueType)),
+				ui.RenderID(issue.ID), issue.Title)
+			if issue.EstimatedMinutes != nil {
+				fmt.Printf("   Estimate: %d min\n", *issue.EstimatedMinutes)
+			}
+			if issue.Assignee != "" {
+				fmt.Printf("   Assignee: %s\n", issue.Assignee)
+			}
+		}
+		fmt.Println()
+	} else {
+		displayReadyList(issues, parentEpicMap)
+	}
+
+	if truncated {
+		fmt.Printf("%s\n\n", ui.RenderMuted(fmt.Sprintf("Showing %d of %d ready issues. Use -n to show more.", len(issues), totalReady)))
+	}
+
+}
+
+func renderDesiredBlocked(blocked []*types.BlockedIssue) error {
+
+	if jsonOutput {
+		if blocked == nil {
+			blocked = []*types.BlockedIssue{}
+		}
+		return outputJSON(blocked)
+	}
+	if len(blocked) == 0 {
+		fmt.Printf("\n%s No blocked issues\n\n", ui.RenderPass("✨"))
+		return nil
+	}
+	fmt.Printf("\n%s Blocked issues (%d):\n\n", ui.RenderFail("🚫"), len(blocked))
+	for _, issue := range blocked {
+		fmt.Printf("[%s] %s: %s\n",
+			ui.RenderPriority(issue.Priority),
+			ui.RenderID(issue.ID), issue.Title)
+		blockedBy := issue.BlockedBy
+		if blockedBy == nil {
+			blockedBy = []string{}
+		}
+		fmt.Printf("  Blocked by %d open dependencies: %v\n",
+			issue.BlockedByCount, blockedBy)
+		fmt.Println()
+	}
+	return nil
+}
+
+func (p desiredCollectionPage) GetBlockedIssues(context.Context, types.WorkFilter) ([]*types.BlockedIssue, error) {
+	return p.Blocked, nil
 }

@@ -216,14 +216,18 @@ func init() {
 
 // getGitLabConfig returns GitLab configuration from bd config or environment.
 func getGitLabConfig() GitLabConfig {
+	return readGitLabConfig(getGitLabConfigValue)
+}
+
+func readGitLabConfig(get func(context.Context, string) string) GitLabConfig {
 	ctx := context.Background()
 	config := GitLabConfig{}
 
-	config.URL = getGitLabConfigValue(ctx, "gitlab.url")
-	config.Token = getGitLabConfigValue(ctx, "gitlab.token")
-	config.ProjectID = getGitLabConfigValue(ctx, "gitlab.project_id")
-	config.GroupID = getGitLabConfigValue(ctx, "gitlab.group_id")
-	config.DefaultProjectID = getGitLabConfigValue(ctx, "gitlab.default_project_id")
+	config.URL = get(ctx, "gitlab.url")
+	config.Token = get(ctx, "gitlab.token")
+	config.ProjectID = get(ctx, "gitlab.project_id")
+	config.GroupID = get(ctx, "gitlab.group_id")
+	config.DefaultProjectID = get(ctx, "gitlab.default_project_id")
 
 	return config
 }
@@ -358,7 +362,12 @@ func runGitLabStatus(cmd *cobra.Command, args []string) error {
 		}
 	}()
 
-	config := getGitLabConfig()
+	settings, err := asdesiredSettings(cmd.Context())
+	if err != nil {
+		return err
+	}
+	get := settings.lookup(getGitLabConfigValue, gitlabConfigToEnvVar, true)
+	config := readGitLabConfig(get)
 
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintln(out, "GitLab Configuration")
@@ -378,10 +387,10 @@ func runGitLabStatus(cmd *cobra.Command, args []string) error {
 
 	// Show configured filters
 	ctx := context.Background()
-	filterLabels := getGitLabConfigValue(ctx, "gitlab.filter_labels")
-	filterProject := getGitLabConfigValue(ctx, "gitlab.filter_project")
-	filterMilestone := getGitLabConfigValue(ctx, "gitlab.filter_milestone")
-	filterAssignee := getGitLabConfigValue(ctx, "gitlab.filter_assignee")
+	filterLabels := get(ctx, "gitlab.filter_labels")
+	filterProject := get(ctx, "gitlab.filter_project")
+	filterMilestone := get(ctx, "gitlab.filter_milestone")
+	filterAssignee := get(ctx, "gitlab.filter_assignee")
 	if filterLabels != "" || filterProject != "" || filterMilestone != "" || filterAssignee != "" {
 		_, _ = fmt.Fprintf(out, "\nFilters:\n")
 		if filterLabels != "" {

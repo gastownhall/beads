@@ -36,6 +36,12 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			if cmd.Flags().Changed("type") {
+				return desiredDependencyFlags(rootCtx, t, cmd, args, "link")
+			}
+			return runAsdesiredDependency(rootCtx, t, desiredLink, cmd, args)
+		}
 		if usesProxiedServer() {
 			return runLinkProxiedServer(cmd, rootCtx, args)
 		}

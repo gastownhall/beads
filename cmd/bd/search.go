@@ -46,6 +46,9 @@ Examples:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "stdlib/search", args)
+		}
 		evt := metrics.NewCommandEvent("search")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -86,6 +89,9 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		return fail("search query is required")
 	}
 
+	if handled, err := bdpSearch(rootCtx, cmd, query); handled {
+		return err
+	}
 	req, err := searchListRequest(cmd, query)
 	if err != nil {
 		return fail("%v", err)

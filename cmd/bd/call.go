@@ -17,17 +17,6 @@ import (
 	"github.com/steveyegge/beads/internal/ui"
 )
 
-// Exit codes of `bd call`, beyond 0 (success) and 1 (bd could not make the
-// call: no workspace, bad flags, the service unreachable).
-const (
-	// callExitNotOffered: the service has no such operation, or takes no
-	// calls.
-	callExitNotOffered = 3
-	// callExitFailed: the call settled as anything but success (failure,
-	// fault, canceled), or the service refused it before running it.
-	callExitFailed = 4
-)
-
 var (
 	callArgumentsJSON string
 	callArgFlags      []string
@@ -69,8 +58,11 @@ property view, a refusal's problem as a property view), json (the outcome,
 pretty) or raw (the outcome, compact; --json is raw). The bdp.output-mode
 setting changes the default (see bd bdp --help).
 
-Exit status: 0 success; 4 any other outcome, or a refusal; 3 the service has
-no such operation or does not take calls; 1 bd could not make the call.
+Exit status, by the Outcome: 0 success or canceled; 4 failure; a fault
+exits as its problem does. By the problem, for a fault or a refusal: 3
+capability-not-supported; 4 any other 4xx (not found, conflict, bad
+arguments); 5 anything else, a 501 with no code included. 1 bd could not
+make the call.
 
 Examples:
   bd call sys/packages/stdlib/reflect --arguments '{"memberType":"operation"}'
@@ -103,7 +95,7 @@ func newCallCommand(top bool) *cobra.Command {
 // addOutputModeFlag gives a top-level alias of a bd bdp command bd bdp's
 // --output-mode.
 func addOutputModeFlag(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
+	cmd.Flags().StringVar(&bdpOutputModeFlag, "output-mode", "", "text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text")
 }
 
 func runCallCommand(cmd *cobra.Command, args []string) error {
@@ -165,7 +157,7 @@ func dialCaller() (*caller, error) {
 	if beadsDir == "" {
 		return nil, HandleError("cannot resolve a workspace directory (set BEADS_DIR, or run from inside a workspace)")
 	}
-	target, err := httpclient.LoadTarget(beadsDir)
+	target, err := workspaceHTTPTarget(beadsDir)
 	if errors.Is(err, httpclient.ErrNotConnected) {
 		return nil, HandleError("%s is not connected to a service; run `bd connect <url> --protocol bdp` first", beadsDir)
 	}
@@ -183,6 +175,7 @@ func dialCaller() (*caller, error) {
 	if err != nil {
 		return nil, HandleError("%v", err)
 	}
+	bdpAnswerScope = target.String()
 	return &caller{conn: conn, serverURL: target.String()}, nil
 }
 
@@ -287,9 +280,11 @@ func jsonObjectMembers(raw []byte) ([]wire.CallArgument, error) {
 	return out, nil
 }
 
-// reportCallResult prints a call's answer and picks the exit status. stdout
-// always carries the outcome (or, for a refusal, the problem) as JSON; stderr
-// names whatever was not a success.
+// reportCallResult prints a call's answer and picks the exit status by
+// bdp-cli.md §10, as bd bdp does: bdpOutcomeExit for an Outcome,
+// bdpProblemExit for a refusal's Problem. (1, bd could not make the call, is
+// decided before.) stdout always carries the outcome (or, for a refusal, the
+// problem) as JSON; stderr names whatever was not a success.
 func reportCallResult(op, serverURL string, res *wire.CallResult, mode string) error {
 	var shown json.RawMessage
 	if res.Outcome != nil {
@@ -305,20 +300,28 @@ func reportCallResult(op, serverURL string, res *wire.CallResult, mode string) e
 	case res.Outcome != nil && res.Kind == "success":
 		return nil
 	case res.Outcome != nil:
+		code := bdpOutcomeExit(res.Status, res.Outcome)
 		if !jsonOutput {
-			fmt.Fprintf(os.Stderr, "Error: %s settled as %s%s\n", op, ui.SanitizeForTerminal(res.Kind), describeCallProblem(res))
+			label := "Error"
+			if code == 0 {
+				label = "Note"
+			}
+			fmt.Fprintf(os.Stderr, "%s: %s settled as %s%s\n", label, op, ui.SanitizeForTerminal(res.Kind), describeCallProblem(res))
 		}
-		return &exitError{Code: callExitFailed}
+		if code == 0 {
+			return nil
+		}
+		return &exitError{Code: code}
 	case res.NotOffered:
 		if !jsonOutput {
 			fmt.Fprintf(os.Stderr, "Error: the BDP service at %s does not offer %s (%d%s)\n", serverURL, op, res.Status, problemSummary(res.Problem))
 		}
-		return &exitError{Code: callExitNotOffered}
+		return &exitError{Code: bdpProblemExit(res.Status, res.Problem)}
 	default:
 		if !jsonOutput {
 			fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused %s before running it (%d%s)\n", serverURL, op, res.Status, problemSummary(res.Problem))
 		}
-		return &exitError{Code: callExitFailed}
+		return &exitError{Code: bdpProblemExit(res.Status, res.Problem)}
 	}
 }
 
@@ -348,6 +351,25 @@ func printCallAnswer(mode string, v json.RawMessage) error {
 			}
 		}
 		return bdpSanitized(os.Stdout, func(w io.Writer) error { return bdpPrintValue(w, shown) })
+	case "markdown":
+		// As text does: a success prints as its value, anything else as
+		// its problem or error.
+		var o struct {
+			Kind    string          `json:"kind"`
+			Value   json.RawMessage `json:"value"`
+			Error   json.RawMessage `json:"error"`
+			Problem json.RawMessage `json:"problem"`
+		}
+		if json.Unmarshal(v, &o) == nil {
+			switch {
+			case o.Kind == "success" && len(o.Value) > 0:
+				v = o.Value
+			case len(o.Problem) > 0:
+				v = o.Problem
+			case len(o.Error) > 0:
+				v = o.Error
+			}
+		}
 	}
 	return bdpPrint(os.Stdout, mode, v, false)
 }

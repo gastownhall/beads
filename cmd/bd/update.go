@@ -125,6 +125,15 @@ pointless).`,
 			}
 		}()
 
+		// On a native BDP service the command is routed to one request
+		// (bdp_routed.go).
+		if handled, err := runRouted(cmd, "update", args); handled {
+			return err
+		}
+		if err := routedOnlyFlags(cmd, "output-mode"); err != nil {
+			return err
+		}
+
 		// Refuse a mis-typed flag value that cobra parsed as a positional issue
 		// id, before any write path (direct or proxied) can apply a partial
 		// update. See bd-5247.

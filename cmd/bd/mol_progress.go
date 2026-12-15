@@ -42,6 +42,12 @@ Example:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			if len(args) != 1 {
+				return HandleErrorRespectJSON("experimental mol progress requires a molecule id")
+			}
+			return runAsdesiredIssueRef(rootCtx, t, desiredMolProgress, args[0], false)
+		}
 		if usesProxiedServer() {
 			return runMolProgressProxiedServer(rootCtx, args)
 		}
@@ -91,7 +97,10 @@ func runMolProgress(ctx context.Context, s storage.DoltStorage, resolve func(con
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
+	return printMolProgress(stats)
+}
 
+func printMolProgress(stats *types.MoleculeProgressStats) error {
 	if jsonOutput {
 		output := map[string]interface{}{
 			"molecule_id":     stats.MoleculeID,

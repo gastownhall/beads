@@ -1,0 +1,20 @@
+{
+  "id": {"id": "imp-write", "rev": "39cad219"},
+  "type": "issue/task",
+  "body": {"title": "Write rows", "status": "open", "priority": 2},
+  "outbound": {
+    "total": 4,
+    "items": [
+      {"type": "rel/dependency/blocks", "id": {"id": "edges/imp-write.blocks.imp-parse", "rev": "adb6ed1b"}, "far": {"id": "imp-parse"},
+       "rep": {"id": {"id": "imp-parse", "rev": "94c7bc3d"}, "type": "issue/task", "body": {"title": "Parse the file", "status": "closed", "priority": 1}}},
+      {"type": "rel/dependency/blocks", "id": {"id": "edges/imp-write.blocks.imp-schema", "rev": "b277529f"}, "far": {"id": "imp-schema"}}
+    ]
+  },
+  "inbound": {
+    "total": 2,
+    "items": [
+      {"type": "rel/dependency/blocks", "id": {"id": "edges/imp-docs.blocks.imp-write", "rev": "86e77b10"}, "far": {"id": "imp-docs"}},
+      {"type": "rel/dependency/discovered-from", "id": {"id": "edges/imp-schema.discovered-from.imp-write", "rev": "cbc81267"}, "far": {"id": "imp-schema"}}
+    ]
+  }
+}

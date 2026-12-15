@@ -48,6 +48,9 @@ This helps identify:
 		if status != "" && status != "open" && status != "in_progress" && status != "blocked" && status != "deferred" {
 			return HandleErrorRespectJSON("invalid status '%s'. Valid values: open, in_progress, blocked, deferred", status)
 		}
+		if handled, err := bdpStale(rootCtx, cmd, days, status, limit); handled {
+			return err
+		}
 		filter := types.StaleFilter{
 			Days:          days,
 			Status:        status,

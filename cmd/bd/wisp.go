@@ -187,7 +187,11 @@ func runWispCreateCore(cmd *cobra.Command, args []string) error {
 
 	ctx := rootCtx
 
-	if store == nil {
+	target, projected := asdesiredTarget()
+	if projected && (!in.dryRun) {
+		return HandleErrorRespectJSON("experimental projection supports only --dry-run")
+	}
+	if !projected && store == nil {
 		return HandleErrorWithHint("no database connection", diagHint())
 	}
 
@@ -218,6 +222,14 @@ func runWispCreateCore(cmd *cobra.Command, args []string) error {
 		// instead of falling through to the legacy proto-ID lookup below,
 		// which would otherwise mask this as "not found as formula or proto".
 		return HandleError("%v", err)
+	}
+
+	if projected && subgraph == nil {
+		subgraph, err = desiredProtoGraph(ctx, target, in.protoArg)
+		if err != nil {
+			return err
+		}
+		protoID = subgraph.Root.ID
 	}
 
 	if subgraph == nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -52,6 +53,12 @@ func (c *Client) Protocol() Protocol {
 	return c.protocol
 }
 
+// AsdesiredEnabled reports whether the CLI experiment is enabled for BDP
+// connections. v0 connections are unaffected.
+func AsdesiredEnabled() bool {
+	return os.Getenv("BD_EXPERIMENTAL_ASDESIRED") == "1"
+}
+
 // doBDP is Do's twin for ProtocolBDP. It differs from Do only where the wire
 // does: the request is a call body POSTed to the operation's call path, the
 // answer is a Reply (replyToV0 turns it back into the v0 response), and the
@@ -67,6 +74,12 @@ func (c *Client) doBDP(ctx context.Context, r Request, out any) error {
 func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	if c.v0NotOffered {
 		return &V0NotOfferedError{Op: r.Op, ServerURL: c.base.Redacted()}
+	}
+	// In the experiment, only discovery may use the v0 bridge. A command
+	// without a native operation must fail before dialing or reusing a
+	// cached asbuilt answer. Native operations use Client.Call directly.
+	if r.Op != OpGetContext && AsdesiredEnabled() {
+		return fmt.Errorf("%s: asbuilt fallback disabled in asdesired mode: %w", r.Op, ErrUnsupportedOverBDP)
 	}
 	if r.Op == OpWatchEvents {
 		return fmt.Errorf("%s: %w", r.Op, ErrUnsupportedOverBDP)
@@ -386,6 +399,21 @@ func (c *Client) CoreCapabilities(ctx context.Context) (map[string]json.RawMessa
 	}
 	if err := json.Unmarshal(res.body, &caps); err != nil {
 		return nil, fmt.Errorf("%s: decoding the capabilities from %s: %w", op, c.base.Redacted(), err)
+	}
+	// Core renamed the primitive get to show (gastownhall/bdp#806): a
+	// service on the new text advertises core.show, one on the old text
+	// core.get, with the same members. The rest of bd asks for "get", so
+	// bd files show's entry under get. show is the normative name, so when
+	// a service advertises both, show's members are the ones bd reads.
+	if show, ok := caps.Body.Core["show"]; ok {
+		caps.Body.Core["get"] = show
+	}
+	// Core replaced list with enumerate (gastownhall/bdp#819), and the
+	// rest of bd asks for "list" the same way. enumerate's entry is filed
+	// under list too, and stays under its own name, which is how bd knows
+	// to send GET /-/enumerate.
+	if enumerate, ok := caps.Body.Core["enumerate"]; ok {
+		caps.Body.Core["list"] = enumerate
 	}
 	return caps.Body.Core, nil
 }

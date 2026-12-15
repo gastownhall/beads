@@ -63,6 +63,9 @@ Use --limit or --range to view specific steps:
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if t, ok := asdesiredTarget(); ok {
+			return nativeDesiredRead(t, cmd, "issue/mol/current", args)
+		}
 		evt := metrics.NewCommandEvent("mol-current")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -150,20 +153,23 @@ func runMolCurrent(ctx context.Context, s storage.DoltStorage, resolve func(cont
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
-		if len(molecules) == 0 {
-			if jsonOutput {
-				return outputJSON([]interface{}{})
-			}
-			fmt.Printf("No molecules in progress")
-			if agent != "" {
-				fmt.Printf(" for %s", agent)
-			}
-			fmt.Println(".")
-			fmt.Println("\nTo start work on a molecule:")
-			fmt.Println("  bd mol wisp create <proto-id>  # Instantiate as ephemeral wisp")
-			fmt.Println("  bd update <step-id> --claim  # Claim a step")
-			return nil
+	}
+	return renderCurrentMolecules(molecules, agent)
+}
+func renderCurrentMolecules(molecules []*MoleculeProgress, agent string) error {
+	if len(molecules) == 0 {
+		if jsonOutput {
+			return outputJSON([]interface{}{})
 		}
+		fmt.Printf("No molecules in progress")
+		if agent != "" {
+			fmt.Printf(" for %s", agent)
+		}
+		fmt.Println(".")
+		fmt.Println("\nTo start work on a molecule:")
+		fmt.Println("  bd mol wisp create <proto-id>  # Instantiate as ephemeral wisp")
+		fmt.Println("  bd update <step-id> --claim  # Claim a step")
+		return nil
 	}
 
 	if jsonOutput {

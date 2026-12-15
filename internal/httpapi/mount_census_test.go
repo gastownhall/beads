@@ -85,8 +85,16 @@ var defaultSurfacePaths = []string{
 	"/v-bdp/sys/changes",
 	"/v-bdp/sys/changes/-/pull",
 	"/v-bdp/sys/packages/asbuilt/getIssue/-/call",
-	// The scope-level action of a Core primitive bd serve does not offer.
+	// The scope-level actions of the Core primitives bd serve offers there,
+	// the pull of an enumeration's channel, and the listing it replaced.
+	"/v-bdp/-/enumerate",
+	"/v-bdp/-/create",
+	"/v-bdp/-/export",
+	"/v-bdp/-/import",
+	"/v-bdp/sys/enumerations/W10/-/pull",
 	"/v-bdp/-/list",
+	// An issue on the scope: show, put, patch and delete.
+	"/v-bdp/bd-1",
 	// A single-segment resource address.
 	"/bd-1",
 	// A path outside every namespace.

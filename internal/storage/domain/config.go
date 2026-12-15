@@ -27,6 +27,7 @@ type ConfigSQLRepository interface {
 	GetConfig(ctx context.Context, key string) (string, error)
 	SetConfig(ctx context.Context, key, value string) error
 	DeleteConfig(ctx context.Context, key string) error
+	DeleteConfigWithOutcome(ctx context.Context, key string) (bool, error)
 	GetAllConfig(ctx context.Context) (map[string]string, error)
 
 	GetCustomTypes(ctx context.Context) ([]string, error)
@@ -51,6 +52,7 @@ type ConfigUseCase interface {
 	GetConfig(ctx context.Context, key string) (string, error)
 	SetConfig(ctx context.Context, key, value string) error
 	DeleteConfig(ctx context.Context, key string) error
+	DeleteConfigWithOutcome(ctx context.Context, key string) (bool, error)
 	GetAllConfig(ctx context.Context) (map[string]string, error)
 	GetMetadata(ctx context.Context, key string) (string, error)
 	// SetMetadata writes one durable metadata value inside the caller's unit of
@@ -226,10 +228,12 @@ func (u *configUseCaseImpl) SetConfig(ctx context.Context, key, value string) er
 }
 
 func (u *configUseCaseImpl) DeleteConfig(ctx context.Context, key string) error {
-	if err := u.cfgRepo.DeleteConfig(ctx, key); err != nil {
-		return fmt.Errorf("DeleteConfig: %w", err)
-	}
-	return nil
+	_, err := u.DeleteConfigWithOutcome(ctx, key)
+	return err
+}
+
+func (u *configUseCaseImpl) DeleteConfigWithOutcome(ctx context.Context, key string) (bool, error) {
+	return u.cfgRepo.DeleteConfigWithOutcome(ctx, key)
 }
 
 func (u *configUseCaseImpl) GetAllConfig(ctx context.Context) (map[string]string, error) {

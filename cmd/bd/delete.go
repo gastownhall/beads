@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/steveyegge/beads/internal/remedy"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -61,6 +63,15 @@ Force: Delete and orphan dependents
 				c.CloseEventAndAdd(evt)
 			}
 		}()
+
+		// On a native BDP service the command is routed to one request
+		// (bdp_routed.go).
+		if handled, err := runRouted(cmd, "delete", args); handled {
+			return err
+		}
+		if err := routedOnlyFlags(cmd, "output-mode"); err != nil {
+			return err
+		}
 
 		if usesProxiedServer() {
 			return runDeleteProxiedServer(cmd, rootCtx, args)
@@ -265,6 +276,9 @@ func renderSingleDeletePreview(
 	if err != nil {
 		return HandleError("getting dependency records: %v", err)
 	}
+	return renderSingleDeleteDetails(issueID, issue, dryRun, result, connectedIssues, dependents, depRecords)
+}
+func renderSingleDeleteDetails(issueID string, issue *types.Issue, dryRun bool, result issueops.DeleteResult, connectedIssues map[string]*types.Issue, dependents []*types.Issue, depRecords []*types.Dependency) error {
 	// The deletion's own citation rule, not a second copy: a preview naming a
 	// different set of neighbors than the deletion rewrites is worse than none.
 	cites := func(text string) bool { return types.CitesID(text, issueID) }
@@ -306,7 +320,11 @@ func renderSingleDeletePreview(
 		fmt.Printf("\n(Dry-run mode - no changes made)\n")
 	} else {
 		fmt.Printf("\n%s\n", ui.RenderWarn("This operation cannot be undone!"))
-		fmt.Printf("To proceed, run: %s\n\n", ui.RenderWarn("bd delete "+issueID+" --force"))
+		arg, note := remedy.CommandArg(runtime.GOOS, issueID, "<issue-id>")
+		fmt.Printf("To proceed, run: %s\n\n", ui.RenderWarn("bd delete "+arg+" --force"))
+		if note != "" {
+			fmt.Println(note)
+		}
 	}
 	return nil
 }

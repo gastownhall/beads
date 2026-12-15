@@ -1540,8 +1540,8 @@ func TestSetSettingRequestMembersMatchTheHandler(t *testing.T) {
 // `RemovedSetting` is unpinned, so nothing else fails when a member is added to
 // the Go type and to the schema together.
 //
-// Both absences are the contract. `removed` cannot be honest — the storage seam
-// discards the affected-row count on every implementation — and `value` would
+// Both absences are the contract. v0 confirms absence without requiring
+// a deletion count from every backend, and `value` would
 // publish, on the one settings operation that withholds nothing, exactly the
 // credential `GET /v0/beads/config/{key}` redacts.
 func TestRemovedSettingPublishesNothingButTheKey(t *testing.T) {

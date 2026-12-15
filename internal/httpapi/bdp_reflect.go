@@ -25,7 +25,7 @@ import (
 // same tree from either service:
 //
 //   - The Reply is `success` with a JSON array of bare core.lumen#Operation
-//     bodies: reflect itself first, then every operation `call` answers on
+//     bodies followed by whole package members. First reflect itself, then every operation `call` answers on
 //     sys/packages/asbuilt/, in the v0 document's order.
 //   - An asbuilt member's parameters are its path, query and header
 //     parameters, then its request body's top-level properties, by their
@@ -58,6 +58,86 @@ type bdpAuthorityRef struct {
 	Rev   string `json:"rev,omitempty"`
 }
 
+// ReflectedCLIAuthority identifies client command declarations. Only declarations
+// with a bound operation have a callable route.
+const ReflectedCLIAuthority = "urn:beads:cli:reflected"
+
+type ReflectedCommand struct {
+	// Operations are declared, mounted package calls with this CLI binding.
+	// Local actions and commands composed of other actions can have none.
+	Binding     string          `json:"binding,omitempty"`
+	Operations  []string        `json:"operations,omitempty"`
+	Path        string          `json:"path"`
+	Name        string          `json:"name"`
+	Mount       string          `json:"mount"`
+	Use         string          `json:"use"`
+	About       string          `json:"about"`
+	Aliases     []string        `json:"aliases,omitempty"`
+	Hidden      bool            `json:"hidden,omitempty"`
+	Status      string          `json:"status"`
+	Runnable    bool            `json:"runnable"`
+	Implemented bool            `json:"implemented"`
+	Flags       []ReflectedFlag `json:"flags"`
+}
+
+type ReflectedFlag struct {
+	Name        string              `json:"name"`
+	Type        string              `json:"type"`
+	Short       string              `json:"short,omitempty"`
+	Usage       string              `json:"usage"`
+	Default     string              `json:"default,omitempty"`
+	Implicit    string              `json:"implicit,omitempty"`
+	Annotations map[string][]string `json:"annotations,omitempty"`
+}
+
+type commandMetadata struct {
+	Extern struct {
+		CLI ReflectedCommand `json:"cli"`
+	} `json:"extern"`
+}
+
+func reflectedCommandMember(cmd ReflectedCommand) bdpMember {
+	meta := &commandMetadata{}
+	meta.Extern.CLI = cmd
+	m := bdpMember{
+		PackageAuthority: bdpAuthorityRef{Scope: "uri", ID: ReflectedCLIAuthority},
+		MemberName:       strings.ReplaceAll(cmd.Path, " ", "/"),
+		Signature:        bdpSignature{Async: "no", Parameters: []bdpParamDecl{}},
+		Metadata:         meta,
+	}
+	if cmd.Binding != "" {
+		op := bdpCatalog().Op(cmd.Binding)
+		m.Safe = &op.Safe
+		for _, p := range op.Params {
+			required := p.Required && p.Type != "Scope"
+			decl, _ := json.Marshal(map[string]any{"kind": "json-type", "jsonSchema": map[string]string{"kind": "inline", "text": op.ParameterSchema(p)}})
+			m.Signature.Parameters = append(m.Signature.Parameters, bdpParamDecl{Name: p.Name, Type: decl, Required: &required})
+		}
+		return m
+	}
+	for _, flag := range cmd.Flags {
+		kind := "string"
+		switch flag.Type {
+		case "bool":
+			kind = "boolean"
+		case "int", "int32", "int64", "uint", "uint32", "uint64":
+			kind = "integer"
+		case "float32", "float64":
+			kind = "number"
+		case "stringArray", "stringSlice":
+			kind = "array"
+		}
+		schema := `{"type":"` + kind + `"}`
+		if kind == "array" {
+			schema = `{"type":"array","items":{"type":"string"}}`
+		}
+		decl, _ := json.Marshal(map[string]any{"kind": "json-type", "jsonSchema": map[string]string{"kind": "inline", "text": schema}})
+		_, required := flag.Annotations["cobra_annotation_bash_completion_one_required_flag"]
+		m.Signature.Parameters = append(m.Signature.Parameters, bdpParamDecl{Name: flag.Name, Type: decl, Required: &required})
+	}
+	return m
+}
+
 type bdpParamDecl struct {
 	Name     string          `json:"name"`
 	Type     json.RawMessage `json:"type"`
@@ -72,11 +152,12 @@ type bdpSignature struct {
 // bdpMember is a core.lumen#Operation body, in core's field layout; an absent
 // marker is the spec's "unknown".
 type bdpMember struct {
-	PackageAuthority bdpAuthorityRef `json:"packageAuthority"`
-	MemberName       string          `json:"memberName"`
-	Signature        bdpSignature    `json:"signature"`
-	Pure             *bool           `json:"pure,omitempty"`
-	Safe             *bool           `json:"safe,omitempty"`
+	Metadata         *commandMetadata `json:"metadata,omitempty"`
+	PackageAuthority bdpAuthorityRef  `json:"packageAuthority"`
+	MemberName       string           `json:"memberName"`
+	Signature        bdpSignature     `json:"signature"`
+	Pure             *bool            `json:"pure,omitempty"`
+	Safe             *bool            `json:"safe,omitempty"`
 }
 
 func bdpTrue() *bool { t := true; return &t }
@@ -301,7 +382,7 @@ func (s *Server) bdpReflect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := []bdpMember{}
+	items := []any{}
 	if memberType == "" || memberType == "operation" {
 		for _, m := range append([]bdpMember{bdpReflectSelf()}, members...) {
 			if authority != nil && (m.PackageAuthority.ID != authority.ID ||
@@ -309,6 +390,31 @@ func (s *Server) bdpReflect(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			items = append(items, m)
+		}
+		if authority == nil || (authority.ID == ReflectedCLIAuthority && authority.Rev == "") {
+			for _, cmd := range s.reflectedBindings() {
+				items = append(items, reflectedCommandMember(cmd))
+			}
+		}
+		// The command server publishes whole package members alongside the
+		// asbuilt binding. Keep compiler metadata separate from installation
+		// state: even an unavailable operation retains its exact declaration.
+		ops := s.bdpPackageOps()
+		for _, op := range bdpCatalog().Ops() {
+			if authority != nil && (authority.ID != op.Authority || (authority.Rev != "" && authority.Rev != op.Revision)) {
+				continue
+			}
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(op.Member, &entry); err != nil {
+				panic(err)
+			}
+			id, _ := json.Marshal(map[string]string{"id": bdpPackagePrefix + op.Path})
+			entry["id"] = id
+			entry["storageClass"] = json.RawMessage(`"intrinsic"`)
+			if ops[op.Path] == nil {
+				entry["implemented"] = json.RawMessage("false")
+			}
+			items = append(items, entry)
 		}
 	}
 	value, err := json.Marshal(items)

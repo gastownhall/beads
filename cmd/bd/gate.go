@@ -69,6 +69,10 @@ By default, shows only open gates. Use --all to include closed gates.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if ok, err := runDesiredGate(cmd, args, "issue/gate/open", 0); ok {
+			return err
+		}
+
 		evt := metrics.NewCommandEvent("gate-list")
 		defer func() {
 			if c := metrics.Global(); c != nil {
@@ -241,6 +245,10 @@ This is used by 'bd done --phase-complete' to register for gate wake notificatio
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if ok, err := runDesiredGate(cmd, args, "issue/gate/wait", 2); ok {
+			return err
+		}
+
 		CheckReadonly("gate add-waiter")
 
 		evt := metrics.NewCommandEvent("gate-add-waiter")
@@ -534,6 +542,11 @@ Examples:
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return desiredCreateGate(cmd, func(path string, params []wire.CallArgument) error {
+				return runAsdesired(rootCtx, t, path, params, false)
+			})
+		}
 		in, err := gatherGateCreateInput(cmd)
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
@@ -698,6 +711,10 @@ This is similar to 'bd show' but validates that the issue is a gate.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if ok, err := runDesiredGate(cmd, args, "issue/gate/show", 1); ok {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runGateShowProxiedServer(cmd, rootCtx, args)
 		}
@@ -773,6 +790,10 @@ Use --reason to provide context for why the gate was resolved.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if ok, err := runDesiredGate(cmd, args, "issue/gate/resolve", 1); ok {
+			return err
+		}
+
 		if usesProxiedServer() {
 			return runGateResolveProxiedServer(cmd, rootCtx, args)
 		}
@@ -904,7 +925,16 @@ Examples:
 			}
 		}
 
-		results := evaluateGates(ctx, filteredGates, time.Now(), routedBeadGateGetter{localStore: store}, persistAwaitID, recordSeen)
+		var getter issueGetter = routedBeadGateGetter{localStore: store}
+		if t, ok := asdesiredTarget(); ok {
+			getter = desiredGateReader{t}
+			if !dryRun {
+				recordSeen = func(g *types.Issue) error {
+					return desiredGateChange(ctx, t, g.ID, "issue/gate/record", "seen", g.AwaitID)
+				}
+			}
+		}
+		results := evaluateGates(ctx, filteredGates, time.Now(), getter, persistAwaitID, recordSeen)
 
 		resolvedCount, escalatedCount, errorCount := applyGateCheckResults(
 			results, dryRun, escalateFlag,
@@ -927,6 +957,9 @@ Examples:
 // query (see listOpenGatesWith); the per-type selection stays with
 // filterCheckableGates.
 func listOpenGatesForCheck(ctx context.Context, limit int) ([]*types.Issue, error) {
+	if t, ok := asdesiredTarget(); ok {
+		return desiredGateList(ctx, t, "issue/gate/inspect", []wire.CallArgument{arg("limit", limit)})
+	}
 	querier, err := openQuerier()
 	if err != nil {
 		return nil, err
@@ -1018,6 +1051,9 @@ const awaitIDPatchRefusal = "W-IssuePatch.AwaitID"
 // this gate's error, so the rest of the sweep runs. Every other error,
 // another unsupported capability included, is returned as the role raised it.
 func persistGateCheckAwaitID(ctx context.Context, gateID, runID string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return desiredGateChange(ctx, t, gateID, "issue/gate/record", "awaitID", runID)
+	}
 	err := updateGateThroughLifecycle(ctx, gateID, issueops.IssuePatch{AwaitID: issueops.Field[string]{Set: true, Value: runID}})
 	var refused *httpclient.InexpressibleError
 	if errors.As(err, &refused) && refused.Refused != nil && refused.Refused.Row.ID == awaitIDPatchRefusal {
@@ -1908,6 +1944,9 @@ func beadGateRetargetUpdate(awaitID string, dropSeen bool) map[string]interface{
 
 // closeGate closes a gate issue with the given reason
 func closeGate(_ interface{}, gateID, reason string) error {
+	if t, ok := asdesiredTarget(); ok {
+		return desiredGateChange(rootCtx, t, gateID, "issue/gate/resolve", "reason", reason)
+	}
 	if err := store.CloseIssue(rootCtx, gateID, reason, currentActor(), ""); err != nil {
 		return err
 	}

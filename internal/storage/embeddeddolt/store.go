@@ -1554,9 +1554,18 @@ func (s *EmbeddedDoltStore) GetCommentsForIssues(ctx context.Context, issueIDs [
 // ---------------------------------------------------------------------------
 
 func (s *EmbeddedDoltStore) DeleteConfig(ctx context.Context, key string) error {
-	return s.withConn(ctx, true, func(tx *sql.Tx) error {
-		return issueops.DeleteConfigInTx(ctx, tx, key)
+	_, err := s.deleteConfigWithOutcome(ctx, key)
+	return err
+}
+
+func (s *EmbeddedDoltStore) deleteConfigWithOutcome(ctx context.Context, key string) (bool, error) {
+	var removed bool
+	err := s.withConn(ctx, true, func(tx *sql.Tx) error {
+		var err error
+		removed, err = issueops.DeleteConfigWithOutcome(ctx, tx, key)
+		return err
 	})
+	return removed, err
 }
 
 func (s *EmbeddedDoltStore) GetCustomStatuses(ctx context.Context) ([]string, error) {

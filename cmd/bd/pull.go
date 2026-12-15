@@ -47,9 +47,10 @@ ordinal, time, kind and subject), raw (each event as one line of compact
 JSON, as sent; --json is raw) or json (each event pretty). The
 bdp.output-mode setting changes the default (see bd bdp --help).
 
-Exit status: 0 the stream ended or was interrupted; 3 the service has no such
-channel or does not offer pull; 4 the service refused the request; 1 bd could
-not open the stream.
+Exit status: 0 the stream ended or was interrupted; 3 the service answered
+capability-not-supported; 4 any other 4xx (no such channel, a bad cursor); 5
+any other refusal, a 501 with no code included; 1 bd could not open the
+stream.
 
 Examples:
   bd pull
@@ -118,12 +119,8 @@ func runPull(ctx context.Context, c *caller, channel, after string) error {
 	if err != nil {
 		var prob *wire.ProblemError
 		if errors.As(err, &prob) {
-			code := callExitFailed
-			if prob.Status == 404 || prob.Status == 405 || prob.Status == 501 {
-				code = callExitNotOffered
-			}
 			fmt.Fprintf(os.Stderr, "Error: the BDP service at %s refused pull on %s: %v\n", c.serverURL, channel, err)
-			return &exitError{Code: code}
+			return &exitError{Code: bdpProblemErrorExit(prob)}
 		}
 		return HandleError("%v", err)
 	}
@@ -157,7 +154,9 @@ func printPullEvent(w io.Writer, mode string, data []byte) error {
 			_, err := w.Write(buf.Bytes())
 			return err
 		}
-	case "text":
+	case "text", "markdown":
+		// An event is one line in both: a stream has no document to lay
+		// out.
 		if line, ok := pullEventLine(data); ok {
 			_, err := fmt.Fprintln(w, ui.SanitizeForTerminal(line))
 			return err

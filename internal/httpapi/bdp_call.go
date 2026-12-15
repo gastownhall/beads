@@ -602,7 +602,7 @@ type bdpFault struct {
 // its `v0` extension member.
 type bdpV0Upstream struct {
 	bdpProblem
-	V0 json.RawMessage `json:"v0"`
+	V0 json.RawMessage `json:"v0,omitempty"`
 }
 
 // bdpFaultCode is the Core (status, code) a v0 answer at v0Status faults as:

@@ -172,16 +172,20 @@ func init() {
 
 // getADOConfig returns Azure DevOps configuration from bd config or environment.
 func getADOConfig() ADOConfig {
+	return readADOConfig(getADOConfigValue)
+}
+
+func readADOConfig(get func(context.Context, string) string) ADOConfig {
 	ctx := context.Background()
 	cfg := ADOConfig{}
 
-	cfg.PAT = getADOConfigValue(ctx, "ado.pat")
-	cfg.Org = getADOConfigValue(ctx, "ado.org")
-	cfg.URL = getADOConfigValue(ctx, "ado.url")
+	cfg.PAT = get(ctx, "ado.pat")
+	cfg.Org = get(ctx, "ado.org")
+	cfg.URL = get(ctx, "ado.url")
 
 	// Resolve projects from all sources.
-	pluralVal := getADOConfigValue(ctx, "ado.projects")
-	singularVal := getADOConfigValue(ctx, "ado.project")
+	pluralVal := get(ctx, "ado.projects")
+	singularVal := get(ctx, "ado.project")
 	cfg.Projects = tracker.ResolveProjectIDs(nil, pluralVal, singularVal)
 	if len(cfg.Projects) > 0 {
 		cfg.Project = cfg.Projects[0]
@@ -370,7 +374,12 @@ func runADOStatus(cmd *cobra.Command, _ []string) error {
 		}
 	}()
 
-	cfg := getADOConfig()
+	settings, err := asdesiredSettings(cmd.Context())
+	if err != nil {
+		return err
+	}
+	get := settings.lookup(getADOConfigValue, adoConfigToEnvVar, false)
+	cfg := readADOConfig(get)
 
 	if jsonOutput {
 		result := adoStatusResult{

@@ -18,6 +18,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/gitenv"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remotecache"
 	"github.com/steveyegge/beads/internal/storage"
@@ -209,6 +210,10 @@ var configSetCmd = &cobra.Command{
 			}
 		}
 
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
+			return runAsdesired(rootCtx, t, desiredConfigSet, []wire.CallArgument{arg("key", key), arg("value", value)}, false)
+		}
+
 		if config.IsYamlOnlyKey(key) {
 			var setErr error
 			location := "config.yaml"
@@ -297,19 +302,23 @@ var configSetCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
-		if jsonOutput {
-			if err := outputJSON(map[string]string{
-				"key":   result.Key,
-				"value": result.Value,
-			}); err != nil {
-				return err
-			}
-		} else {
-			fmt.Printf("Set %s = %s\n", result.Key, result.Value)
-		}
-		printConfigSideEffects(checkConfigSetSideEffects(result.Key, result.Value))
-		return nil
+		return printConfigSet(result.Key, result.Value)
 	},
+}
+
+func printConfigSet(key, value string) error {
+	if jsonOutput {
+		if err := outputJSON(map[string]string{
+			"key":   key,
+			"value": value,
+		}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Set %s = %s\n", key, value)
+	}
+	printConfigSideEffects(checkConfigSetSideEffects(key, value))
+	return nil
 }
 
 // openWorkspaceConfig hands back the workspace-settings role for whichever
@@ -528,7 +537,7 @@ func unsetLeakedSecretRow(key string) secretRowCleanup {
 // the table bd pushes", and collapsing it into the error alone renders it as an
 // unreachable database — the one case that needs no hedging.
 //
-// It READS BEFORE DELETING because UnsetSetting deliberately has no "removed"
+// It READS BEFORE DELETING because v0 UnsetSetting has no "removed"
 // flag and deleting an absent key is a success — so a blind delete could not
 // tell the caller whether anything had leaked, and the overwhelmingly common
 // case (a workspace that never stored the key) has to stay silent rather than
@@ -574,6 +583,10 @@ var configGetCmd = &cobra.Command{
 		}()
 
 		key := args[0]
+
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
+			return runAsdesired(rootCtx, t, desiredConfigGet, []wire.CallArgument{arg("key", key)}, false)
+		}
 
 		if key == "backup.enabled" {
 			// backup.enabled has an auto-detected effective value that
@@ -660,21 +673,25 @@ var configGetCmd = &cobra.Command{
 			return HandleError("getting config: %v", err)
 		}
 
-		if jsonOutput {
-			return outputJSON(map[string]string{
-				"key":   result.Key,
-				"value": result.Value,
-			})
-		}
-		// "(not set)" also prints for a key stored as the empty string: the
-		// role answers "" for both, and issueops.SettingResult.Value says why.
-		if result.Value == "" {
-			fmt.Printf("%s (not set)\n", result.Key)
-		} else {
-			fmt.Printf("%s\n", result.Value)
-		}
-		return nil
+		return printConfigSetting(result.Key, result.Value)
 	},
+}
+
+func printConfigSetting(key, value string) error {
+	if jsonOutput {
+		return outputJSON(map[string]string{
+			"key":   key,
+			"value": value,
+		})
+	}
+	// "(not set)" also prints for a key stored as the empty string: the
+	// role answers "" for both, and issueops.SettingResult.Value says why.
+	if value == "" {
+		fmt.Printf("%s (not set)\n", key)
+	} else {
+		fmt.Printf("%s\n", value)
+	}
+	return nil
 }
 
 // runConfigGetBackupEnabled reports the EFFECTIVE value of
@@ -729,6 +746,9 @@ var configListCmd = &cobra.Command{
 			}
 		}()
 
+		if t, ok := asdesiredTarget(); ok {
+			return runAsdesired(rootCtx, t, desiredConfigList, nil, false)
+		}
 		settings, err := openWorkspaceConfig("config list requires direct database access")
 		if err != nil {
 			return HandleError("%v", err)
@@ -737,34 +757,36 @@ var configListCmd = &cobra.Command{
 		if err != nil {
 			return HandleError("listing config: %v", err)
 		}
-		stored := result.Settings
-
-		if jsonOutput {
-			return outputJSON(stored)
-		}
-
-		if len(stored) == 0 {
-			fmt.Println("No configuration set")
-			return nil
-		}
-
-		keys := make([]string, 0, len(stored))
-		for k := range stored {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-
-		fmt.Println("\nConfiguration:")
-		for _, k := range keys {
-			fmt.Printf("  %s = %s\n", k, stored[k])
-		}
-
-		// The OTHER sources, reported beside the stored ones rather than merged
-		// into them: the role answers for the database, and config.yaml and the
-		// environment are files and variables of THIS process.
-		showConfigYAMLOverrides(stored)
-		return nil
+		return printStoredConfig(result.Settings)
 	},
+}
+
+func printStoredConfig(stored map[string]string) error {
+	if jsonOutput {
+		return outputJSON(stored)
+	}
+
+	if len(stored) == 0 {
+		fmt.Println("No configuration set")
+		return nil
+	}
+
+	keys := make([]string, 0, len(stored))
+	for k := range stored {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	fmt.Println("\nConfiguration:")
+	for _, k := range keys {
+		fmt.Printf("  %s = %s\n", k, stored[k])
+	}
+
+	// The OTHER sources, reported beside the stored ones rather than merged
+	// into them: the role answers for the database, and config.yaml and the
+	// environment are files and variables of THIS process.
+	showConfigYAMLOverrides(stored)
+	return nil
 }
 
 // showConfigYAMLOverrides warns when config.yaml or env vars override database settings.
@@ -927,6 +949,9 @@ var configUnsetCmd = &cobra.Command{
 
 		key := args[0]
 
+		if t, ok := asdesiredTarget(); ok && !config.IsYamlOnlyKey(key) {
+			return runAsdesired(rootCtx, t, desiredConfigUnset, []wire.CallArgument{arg("key", key)}, false)
+		}
 		if config.IsYamlOnlyKey(key) {
 			return runConfigUnsetYamlOnly(key)
 		}
@@ -968,48 +993,51 @@ var configUnsetCmd = &cobra.Command{
 			return HandleError("%v", err)
 		}
 
-		// Clear the config.yaml layer unconditionally and report what the
-		// write actually did. Pre-checking with GetYamlConfig would read
-		// viper's *merged* value - SetDefault values and AutomaticEnv
-		// included - so a key with a non-empty default (no-hooks, json,
-		// events-journal-retain-days, ...) looked present in config.yaml even
-		// in a workspace with no config.yaml at all. That produced a more
-		// specific false claim than the message this fix removed, and, with no
-		// project config.yaml, failed the command after the database row was
-		// already gone.
-		//
-		// A config.yaml the unset refuses to edit (a flow-style mapping, a
-		// block value) is reported as exactly that: any database row is
-		// already gone, but the key is still effective from the file, so this
-		// still fails. "Any": UnsetSettingResult cannot say whether a row
-		// existed, since the storage seam discards the affected-row count.
-		location := "database"
-		yamlCleared, err := config.UnsetYamlConfig(result.Key)
-		// A workspace with no project config.yaml has no YAML layer to clear, so
-		// the database write above is the whole unset and this succeeds - that is
-		// the case that used to fail the command after the row was already gone.
-		// A config.yaml that exists and refused the edit is the opposite: the key
-		// is still effective from the file, so that still fails.
-		if err != nil && !errors.Is(err, config.ErrNoProjectConfigYaml) {
-			return HandleError("%s is still set in config.yaml (any database row was removed): %v", result.Key, err)
-		}
-		if yamlCleared {
-			location = "database, config.yaml"
-		}
-
-		if jsonOutput {
-			if err := outputJSON(map[string]string{
-				"key":      result.Key,
-				"location": location,
-			}); err != nil {
-				return err
-			}
-		} else {
-			fmt.Printf("Unset %s (in %s)\n", result.Key, location)
-		}
-		printConfigSideEffects(checkConfigUnsetSideEffects(result.Key))
-		return nil
+		return finishConfigUnset(result.Key)
 	},
+}
+
+func finishConfigUnset(key string) error {
+	// Clear the config.yaml layer unconditionally and report what the
+	// write actually did. Pre-checking with GetYamlConfig would read
+	// viper's *merged* value - SetDefault values and AutomaticEnv
+	// included - so a key with a non-empty default (no-hooks, json,
+	// events-journal-retain-days, ...) looked present in config.yaml even
+	// in a workspace with no config.yaml at all. That produced a more
+	// specific false claim than the message this fix removed, and, with no
+	// project config.yaml, failed the command after the database row was
+	// already gone.
+	//
+	// A config.yaml the unset refuses to edit (a flow-style mapping, a
+	// block value) is reported as exactly that: any database row is
+	// already gone, but the key is still effective from the file, so this
+	// still fails. The v0 response only confirms the final state.
+	location := "database"
+	yamlCleared, err := config.UnsetYamlConfig(key)
+	// A workspace with no project config.yaml has no YAML layer to clear, so
+	// the database write above is the whole unset and this succeeds - that is
+	// the case that used to fail the command after the row was already gone.
+	// A config.yaml that exists and refused the edit is the opposite: the key
+	// is still effective from the file, so that still fails.
+	if err != nil && !errors.Is(err, config.ErrNoProjectConfigYaml) {
+		return HandleError("%s is still set in config.yaml (any database row was removed): %v", key, err)
+	}
+	if yamlCleared {
+		location = "database, config.yaml"
+	}
+
+	if jsonOutput {
+		if err := outputJSON(map[string]string{
+			"key":      key,
+			"location": location,
+		}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("Unset %s (in %s)\n", key, location)
+	}
+	printConfigSideEffects(checkConfigUnsetSideEffects(key))
+	return nil
 }
 
 var configValidateCmd = &cobra.Command{

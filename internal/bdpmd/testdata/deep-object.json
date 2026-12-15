@@ -1,0 +1,6 @@
+{
+  "command": "bd show bd-1",
+  "service": {"url": "https://example.test", "core": {"get": {"selector": true}, "list": {"maxLimit": 200}}},
+  "plan": {"steps": [{"primitive": "get", "id": "bd-1", "why": "one resource, by id"}], "notes": "First line.\nSecond line."},
+  "a": {"b": {"c": {"d": {"e": {"f": {"text": "deep\ntext"}}}}}}
+}

@@ -23,5 +23,5 @@ func newWorkspaceConfig(store *EmbeddedDoltStore) (issueops.WorkspaceConfig, err
 	if store == nil {
 		return nil, &storage.ErrUnsupported{Op: "newWorkspaceConfig", Backend: "nil"}
 	}
-	return storeworkspaceconfig.New(store)
+	return storeworkspaceconfig.New(store, store.deleteConfigWithOutcome)
 }

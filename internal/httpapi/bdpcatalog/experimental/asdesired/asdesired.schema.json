@@ -1,0 +1,3074 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gastownhall/bdp/specs/generated/schema/asdesired.schema.json",
+  "$defs": {
+    "ShowResult": {
+      "description": "The resources found, in request order, and the refs that did not resolve.",
+      "type": "object",
+      "properties": {
+        "found": {
+          "description": "The resolved resources, each tagged with the ref passed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShowHit"
+          }
+        },
+        "missing": {
+          "description": "The refs that did not resolve: absent, or retired.",
+          "type": "array",
+          "items": {
+            "$ref": "stdlib.schema.json#/$defs/MissingRef"
+          }
+        }
+      },
+      "required": [
+        "found",
+        "missing"
+      ],
+      "additionalProperties": false
+    },
+    "ShowHit": {
+      "description": "One resolved resource in a `show` answer.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "description": "The ref the caller passed. An alias stays as typed; `resource.id` is the canonical id.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "resource": {
+          "description": "The resource, projected by `select`.",
+          "$ref": "core.schema.json#/$defs/ProjectedResource"
+        }
+      },
+      "required": [
+        "ref",
+        "resource"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceCount": {
+      "description": "How many resources match, in all and optionally per group.",
+      "type": "object",
+      "properties": {
+        "total": {
+          "description": "How many match.",
+          "type": "integer"
+        },
+        "groups": {
+          "description": "One entry per distinct value of `groupBy`; absent when the count is not grouped.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CountGroup"
+          }
+        }
+      },
+      "required": [
+        "total"
+      ],
+      "additionalProperties": false
+    },
+    "CountGroup": {
+      "description": "One group in a grouped count.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The value at the `groupBy` field; absent for the resources that have none."
+        },
+        "count": {
+          "description": "How many resources have it.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "UpdateOutcome": {
+      "description": "What happened to one id in a `stdlib.update` call.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "description": "The id this outcome is for, as the caller passed it.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "status": {
+          "description": "What happened to the id.",
+          "enum": [
+            "updated",
+            "not-found",
+            "blocked",
+            "failed"
+          ]
+        },
+        "rev": {
+          "description": "The id's revision after the call, when `updated`.",
+          "$ref": "core.schema.json#/$defs/Rev"
+        },
+        "resource": {
+          "description": "The resource after the change, when `updated`, as Core's `patch` answers it.",
+          "$ref": "core.schema.json#/$defs/rep"
+        },
+        "reason": {
+          "description": "Why, when `blocked` (for example `precondition-failed`) or `not-found` (`retired` for a tombstone).",
+          "type": "string"
+        },
+        "problem": {
+          "description": "The fault this id's write raised, when `failed`.",
+          "$ref": "core.schema.json#/$defs/Problem"
+        }
+      },
+      "required": [
+        "ref",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "TypeSummary": {
+      "description": "One resource type the scope knows.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "The type path, such as `issue/Bug`.",
+          "$ref": "core.schema.json#/$defs/PathString"
+        },
+        "about": {
+          "description": "The type's one-line description.",
+          "type": "string"
+        },
+        "supertypes": {
+          "description": "The types it extends, nearest first.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/PathString"
+          }
+        },
+        "abstract": {
+          "description": "True for a type no resource can have directly, such as `issue/Dependency`.",
+          "type": "boolean"
+        },
+        "count": {
+          "description": "How many live resources have it, when the scope counts them.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "LabelChange": {
+      "description": "What happened to one label on one resource.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The resource.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "label": {
+          "description": "The label.",
+          "type": "string"
+        },
+        "change": {
+          "description": "What changed. `unchanged` means it already had the label, or never had it.",
+          "enum": [
+            "added",
+            "removed",
+            "unchanged"
+          ]
+        }
+      },
+      "required": [
+        "target",
+        "label",
+        "change"
+      ],
+      "additionalProperties": false
+    },
+    "LabelCount": {
+      "description": "One label and how many resources carry it.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "The label.",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many live resources carry it.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "label",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "DependencyType": {
+      "description": "The CLI word for a dependency type; each names the type of the same name (`blocks` is `issue/Blocks`).",
+      "enum": [
+        "blocks",
+        "conditional-blocks",
+        "waits-for",
+        "parent-child",
+        "related",
+        "discovered-from",
+        "replies-to",
+        "relates-to",
+        "duplicates",
+        "supersedes",
+        "authored-by",
+        "assigned-to",
+        "approved-by",
+        "attests",
+        "tracks",
+        "until",
+        "caused-by",
+        "validates",
+        "delegated-from"
+      ]
+    },
+    "GraphPlan": {
+      "description": "Resources to create and the relationships between them, joined by plan-local keys.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "description": "The resources to create.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphPlanNode"
+          }
+        },
+        "edges": {
+          "description": "The relationships to create, each end a key from `nodes` or an existing id.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphPlanEdge"
+          }
+        }
+      },
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "additionalProperties": false
+    },
+    "GraphPlanNode": {
+      "description": "One resource to create in a graph plan.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The plan-local key; edges and the answer name the node by it.",
+          "type": "string"
+        },
+        "type": {
+          "description": "The resource type, such as `issue/Task`.",
+          "$ref": "core.schema.json#/$defs/PathString"
+        },
+        "body": {
+          "description": "The resource body."
+        },
+        "metadata": {
+          "description": "The resource's metadata.",
+          "$ref": "core.schema.json#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "GraphPlanEdge": {
+      "description": "One relationship to create in a graph plan.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "The relationship type, such as `issue/Blocks`.",
+          "$ref": "core.schema.json#/$defs/PathString"
+        },
+        "source": {
+          "description": "The source end: a node key, or the id of an existing resource.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The target end: a node key, or the id of an existing resource.",
+          "type": "string"
+        },
+        "metadata": {
+          "description": "The relationship's metadata.",
+          "$ref": "core.schema.json#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "type",
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "GraphResult": {
+      "description": "What a graph plan created: each node key with the id it got.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "description": "Each node key, with the id it got.",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        },
+        "edges": {
+          "description": "The relationships created, in plan order.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        }
+      },
+      "required": [
+        "ids",
+        "edges"
+      ],
+      "additionalProperties": false
+    },
+    "Priority": {
+      "description": "An issue's priority, 0 (P0, the highest) to 4.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "IssueStatus": {
+      "description": "An issue's status label, such as `open` or `in_progress`; the provider may define more.",
+      "type": "string",
+      "minLength": 1
+    },
+    "WispType": {
+      "description": "An ephemeral issue's kind, which sets how long it lives before compaction.",
+      "enum": [
+        "heartbeat",
+        "ping",
+        "patrol",
+        "gc_report",
+        "recovery",
+        "error",
+        "escalation"
+      ]
+    },
+    "ReadySort": {
+      "description": "How ready work is ordered.",
+      "enum": [
+        "priority",
+        "hybrid",
+        "oldest"
+      ]
+    },
+    "BlockedIssue": {
+      "description": "An issue that is blocked, and what blocks it.",
+      "type": "object",
+      "properties": {
+        "issue": {
+          "description": "The issue.",
+          "$ref": "core.schema.json#/$defs/rep"
+        },
+        "blockedBy": {
+          "description": "The open issues it waits on.",
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/ResourceRef"
+          }
+        }
+      },
+      "required": [
+        "issue",
+        "blockedBy"
+      ],
+      "additionalProperties": false
+    },
+    "StatusSummary": {
+      "description": "How many issues there are, by status and by kind.",
+      "type": "object",
+      "properties": {
+        "total": {
+          "description": "Every issue, of every status.",
+          "type": "integer"
+        },
+        "byStatus": {
+          "description": "How many have each status, keyed by status label.",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "ready": {
+          "description": "How many are ready to work; absent when blocking was not computed.",
+          "type": "integer"
+        },
+        "blocked": {
+          "description": "How many are blocked; absent when blocking was not computed.",
+          "type": "integer"
+        },
+        "pinned": {
+          "description": "How many are pinned.",
+          "type": "integer"
+        },
+        "epicsCloseable": {
+          "description": "How many epics have every child closed.",
+          "type": "integer"
+        },
+        "gates": {
+          "description": "How many are gates, of any status.",
+          "type": "integer"
+        },
+        "templates": {
+          "description": "How many are templates, of any status.",
+          "type": "integer"
+        },
+        "averageLeadTimeHours": {
+          "description": "The mean time from create to close, in hours.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "total",
+        "byStatus",
+        "pinned",
+        "epicsCloseable",
+        "gates",
+        "templates"
+      ],
+      "additionalProperties": false
+    },
+    "IssueType": {
+      "description": "The CLI word for an issue type; each names the type of the same name (`bug` is `issue/Bug`).",
+      "enum": [
+        "bug",
+        "feature",
+        "task",
+        "epic",
+        "chore",
+        "decision",
+        "spike",
+        "story",
+        "milestone",
+        "message",
+        "molecule",
+        "gate",
+        "event"
+      ]
+    },
+    "StateChange": {
+      "description": "One state dimension's change on an issue.",
+      "type": "object",
+      "properties": {
+        "issue": {
+          "description": "The issue.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "dimension": {
+          "description": "The dimension, such as `patrol`.",
+          "type": "string"
+        },
+        "before": {
+          "description": "The value before; absent when the dimension was unset.",
+          "type": "string"
+        },
+        "after": {
+          "description": "The value now.",
+          "type": "string"
+        },
+        "event": {
+          "description": "The event that records the change.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        }
+      },
+      "required": [
+        "issue",
+        "dimension",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "EpicProgress": {
+      "description": "An epic and how far its children are.",
+      "type": "object",
+      "properties": {
+        "epic": {
+          "description": "The epic.",
+          "$ref": "core.schema.json#/$defs/rep"
+        },
+        "totalChildren": {
+          "description": "How many children it has.",
+          "type": "integer"
+        },
+        "closedChildren": {
+          "description": "How many of them are closed.",
+          "type": "integer"
+        },
+        "closeable": {
+          "description": "True when every child is closed, so the epic can close.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "epic",
+        "totalChildren",
+        "closedChildren",
+        "closeable"
+      ],
+      "additionalProperties": false
+    },
+    "DepDirection": {
+      "description": "Which way to walk dependencies: `down` to what an issue depends on, `up` to what depends on it.",
+      "enum": [
+        "down",
+        "up",
+        "both"
+      ]
+    },
+    "DependencyTreeNode": {
+      "description": "One row of a dependency tree, depth first.",
+      "type": "object",
+      "properties": {
+        "issue": {
+          "description": "The issue at this row.",
+          "$ref": "core.schema.json#/$defs/rep"
+        },
+        "depth": {
+          "description": "Its depth; the root is 0.",
+          "type": "integer"
+        },
+        "parent": {
+          "description": "The issue one level up; absent on the root.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "edge": {
+          "description": "The dependency type of the edge from the parent.",
+          "$ref": "#/$defs/DependencyType"
+        },
+        "truncated": {
+          "description": "True when the walk stopped here at its depth limit.",
+          "type": "boolean"
+        },
+        "repeated": {
+          "description": "True on a row for an issue already shown earlier; it has no rows below it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "issue",
+        "depth"
+      ],
+      "additionalProperties": false
+    },
+    "GateType": {
+      "description": "What a gate waits for.",
+      "enum": [
+        "human",
+        "timer",
+        "gh:run",
+        "gh:pr",
+        "mail"
+      ]
+    },
+    "GateCheckScope": {
+      "description": "Which gates a check evaluates; `gh` is both GitHub kinds, `bead` a gate waiting on an issue.",
+      "enum": [
+        "gh",
+        "gh:run",
+        "gh:pr",
+        "timer",
+        "bead",
+        "all"
+      ]
+    },
+    "GateCheck": {
+      "description": "What one gate check found.",
+      "type": "object",
+      "properties": {
+        "gate": {
+          "description": "The gate.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "result": {
+          "description": "The outcome.",
+          "enum": [
+            "cleared",
+            "pending",
+            "expired",
+            "error"
+          ]
+        },
+        "detail": {
+          "description": "Why, in words, when the gate did not clear.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gate",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "MoleculeProgress": {
+      "description": "Where a molecule's work stands, step by step.",
+      "type": "object",
+      "properties": {
+        "molecule": {
+          "description": "The molecule.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        },
+        "assignee": {
+          "description": "Who it is assigned to.",
+          "type": "string"
+        },
+        "current": {
+          "description": "The step in progress.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "next": {
+          "description": "The next step to work.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "steps": {
+          "description": "Every step, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MoleculeStep"
+          }
+        },
+        "completed": {
+          "description": "How many steps are closed.",
+          "type": "integer"
+        },
+        "total": {
+          "description": "How many steps there are.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "molecule",
+        "title",
+        "steps",
+        "completed",
+        "total"
+      ],
+      "additionalProperties": false
+    },
+    "MoleculeStep": {
+      "description": "One step of a molecule and where it stands.",
+      "type": "object",
+      "properties": {
+        "issue": {
+          "description": "The step.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "state": {
+          "description": "Where it stands.",
+          "enum": [
+            "done",
+            "current",
+            "ready",
+            "blocked",
+            "pending"
+          ]
+        }
+      },
+      "required": [
+        "issue",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Formula": {
+      "description": "A reusable formula, distilled from a molecule.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The formula's name.",
+          "type": "string"
+        },
+        "source": {
+          "description": "The formula's source text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "MoleculeStats": {
+      "description": "A molecule's progress as counts.",
+      "type": "object",
+      "properties": {
+        "molecule": {
+          "description": "The molecule.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        },
+        "total": {
+          "description": "How many steps there are.",
+          "type": "integer"
+        },
+        "completed": {
+          "description": "How many are closed.",
+          "type": "integer"
+        },
+        "inProgress": {
+          "description": "How many are in progress.",
+          "type": "integer"
+        },
+        "current": {
+          "description": "The first step in progress.",
+          "$ref": "core.schema.json#/$defs/ResourceRef"
+        },
+        "firstClosedAt": {
+          "description": "When the first step closed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        },
+        "lastClosedAt": {
+          "description": "When the last step closed.",
+          "$ref": "core.schema.json#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "molecule",
+        "title",
+        "total",
+        "completed",
+        "inProgress"
+      ],
+      "additionalProperties": false
+    },
+    "Prime": {
+      "description": "The context an agent loads at the start of a session.",
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "The context, as Markdown.",
+          "$ref": "memory.schema.json#/$defs/markdown"
+        }
+      },
+      "required": [
+        "context"
+      ],
+      "additionalProperties": false
+    },
+    "ConfigUnset": {
+      "description": "What unsetting a setting did.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The setting's key.",
+          "$ref": "ops.schema.json#/$defs/ConfigKey"
+        },
+        "removed": {
+          "description": "True when it was set before.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "removed"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredNonnegative": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "DemoMemory": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "DemoStoredMemory": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "replaced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "value",
+        "replaced"
+      ],
+      "additionalProperties": false
+    },
+    "DemoStatus": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "category"
+      ],
+      "additionalProperties": false
+    },
+    "DemoGate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "issue_type": {
+          "const": "gate"
+        }
+      },
+      "required": [
+        "id",
+        "issue_type"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredIssueRow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "dependency_count": {
+          "type": "integer"
+        },
+        "dependent_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "dependency_count",
+        "dependent_count"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDetails": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBlocked": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "blocked_by_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "blocked_by_count"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredRelated": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "dependency_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "dependency_type"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredTreeNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "parent_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "depth",
+        "truncated",
+        "parent_id"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredCycle": {
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {}
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "members",
+        "partial"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredMoleculeReady": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "molecule_title": {
+          "type": "string"
+        },
+        "total_steps": {
+          "type": "integer"
+        },
+        "ready_steps": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "molecule_title",
+        "total_steps",
+        "ready_steps"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredGraph": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        },
+        "dependencies": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "issue_id": {
+                    "type": "string"
+                  },
+                  "depends_on_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "issue_id",
+                  "depends_on_id"
+                ],
+                "additionalProperties": true
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "root",
+        "issues",
+        "dependencies"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredOrphanCandidates": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        }
+      },
+      "required": [
+        "prefix",
+        "candidates"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredExport": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "Issue": {
+                "$ref": "#/$defs/DesiredDetails"
+              },
+              "DependencyCount": {
+                "type": "integer"
+              },
+              "DependentCount": {
+                "type": "integer"
+              },
+              "CommentCount": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "Issue",
+              "DependencyCount",
+              "DependentCount",
+              "CommentCount"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "settings": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "rows",
+        "settings"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBurn": {
+      "type": "object",
+      "properties": {
+        "deleted_count": {
+          "type": "integer"
+        },
+        "deleted_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "deleted_count",
+        "deleted_ids"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredSquash": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "squashed_count": {
+          "type": "integer"
+        },
+        "digest_id": {
+          "type": "string"
+        },
+        "deleted_count": {
+          "type": "integer"
+        },
+        "kept_children": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "squashed_count",
+        "digest_id",
+        "deleted_count",
+        "kept_children"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDistillation": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "graph": {
+          "$ref": "#/$defs/DesiredGraph"
+        }
+      },
+      "required": [
+        "name",
+        "graph"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteIssue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "issue_type": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "priority",
+        "status",
+        "issue_type",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": true
+    },
+    "DemoReclaimedLease": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "previous_owner": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "previous_owner",
+        "revision"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteGraphPlan": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "assignee": {
+                "type": "string"
+              },
+              "parent_key": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "priority": {
+                "$ref": "#/$defs/Priority"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "title"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false
+    },
+    "DemoWriteGraphResult": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": true
+    },
+    "DemoWriteDeleteResult": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer"
+        },
+        "dependencies": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "integer"
+        },
+        "referencesUpdated": {
+          "type": "integer"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "deletedIDs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orphaned": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "deleted",
+        "dependencies",
+        "events",
+        "labels",
+        "referencesUpdated",
+        "dryRun",
+        "deletedIDs",
+        "orphaned"
+      ],
+      "additionalProperties": true
+    },
+    "DemoSweepPreview": {
+      "type": "object",
+      "properties": {
+        "DryRun": {
+          "const": true
+        },
+        "Swept": {
+          "type": "integer"
+        },
+        "Dependencies": {
+          "type": "integer"
+        },
+        "Labels": {
+          "type": "integer"
+        },
+        "Events": {
+          "type": "integer"
+        },
+        "Skipped": {
+          "type": "object",
+          "properties": {
+            "Pinned": {
+              "type": "integer"
+            },
+            "Referenced": {
+              "type": "integer"
+            },
+            "LiveDependent": {
+              "type": "integer"
+            },
+            "NotClosed": {
+              "type": "integer"
+            },
+            "UnknownClosedAt": {
+              "type": "integer"
+            },
+            "ClosedAtOrAfterCutoff": {
+              "type": "integer"
+            },
+            "Unreadable": {
+              "type": "integer"
+            },
+            "RetentionRequired": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Pinned",
+            "Referenced",
+            "LiveDependent",
+            "NotClosed",
+            "UnknownClosedAt",
+            "ClosedAtOrAfterCutoff",
+            "Unreadable",
+            "RetentionRequired"
+          ],
+          "additionalProperties": true
+        },
+        "Remaining": {
+          "type": "integer"
+        },
+        "RetainIDs": {
+          "type": "boolean"
+        },
+        "ReferencedIDs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "DryRun",
+        "Swept",
+        "Dependencies",
+        "Labels",
+        "Events",
+        "Skipped",
+        "Remaining",
+        "RetainIDs",
+        "ReferencedIDs"
+      ],
+      "additionalProperties": true
+    },
+    "DemoBlockedMaintenance": {
+      "type": "object",
+      "properties": {
+        "maintainedBy": {
+          "const": "server"
+        }
+      },
+      "required": [
+        "maintainedBy"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredListRequest": {
+      "type": "object",
+      "properties": {
+        "Status": {
+          "type": "string"
+        },
+        "ExcludeStatus": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "IssueType": {
+          "type": "string"
+        },
+        "Assignee": {
+          "type": "string"
+        },
+        "TitleSearch": {
+          "type": "string"
+        },
+        "SpecPrefix": {
+          "type": "string"
+        },
+        "IDFilter": {
+          "type": "string"
+        },
+        "Query": {
+          "type": "string"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelPattern": {
+          "type": "string"
+        },
+        "LabelRegex": {
+          "type": "string"
+        },
+        "TitleContains": {
+          "type": "string"
+        },
+        "DescContains": {
+          "type": "string"
+        },
+        "NotesContains": {
+          "type": "string"
+        },
+        "ExternalContains": {
+          "type": "string"
+        },
+        "ExternalRef": {
+          "type": "string"
+        },
+        "CreatedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "CreatedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "UpdatedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "UpdatedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ClosedAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ClosedBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DueAfter": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DueBefore": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "EmptyDesc": {
+          "type": "boolean"
+        },
+        "NoAssignee": {
+          "type": "boolean"
+        },
+        "NoLabels": {
+          "type": "boolean"
+        },
+        "SkipLabels": {
+          "type": "boolean"
+        },
+        "SkipCounts": {
+          "type": "boolean"
+        },
+        "IncludeComments": {
+          "type": "boolean"
+        },
+        "Brief": {
+          "type": "boolean"
+        },
+        "Priority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PriorityMin": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PriorityMax": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "PinnedFlag": {
+          "type": "boolean"
+        },
+        "NoPinnedFlag": {
+          "type": "boolean"
+        },
+        "IncludeTemplates": {
+          "type": "boolean"
+        },
+        "IncludeGates": {
+          "type": "boolean"
+        },
+        "IncludeInfra": {
+          "type": "boolean"
+        },
+        "IncludeEphemeral": {
+          "type": "boolean"
+        },
+        "IncludeAllTypes": {
+          "type": "boolean"
+        },
+        "ExcludeTypes": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ParentID": {
+          "type": "string"
+        },
+        "NoParent": {
+          "type": "boolean"
+        },
+        "MolType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "WispType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "DeferredFlag": {
+          "type": "boolean"
+        },
+        "OverdueFlag": {
+          "type": "boolean"
+        },
+        "MetadataFields": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "HasMetadataKey": {
+          "type": "string"
+        },
+        "AllFlag": {
+          "type": "boolean"
+        },
+        "ReadyFlag": {
+          "type": "boolean"
+        },
+        "SortBy": {
+          "type": "string"
+        },
+        "Reverse": {
+          "type": "boolean"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        },
+        "AfterCreatedAt": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "AfterID": {
+          "type": "string"
+        },
+        "AfterPriority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "MaxRows": {
+          "type": "integer"
+        },
+        "MaxRowsSource": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredQueryRequest": {
+      "type": "object",
+      "properties": {
+        "Expression": {
+          "type": "string"
+        },
+        "IncludeClosed": {
+          "type": "boolean"
+        },
+        "SortBy": {
+          "type": "string"
+        },
+        "Reverse": {
+          "type": "boolean"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredListPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredIssueRow"
+          }
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "edges": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "targets": {
+          "type": "array",
+          "items": {}
+        },
+        "blocking": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "items",
+        "hasMore"
+      ],
+      "additionalProperties": true
+    },
+    "DemoIssueChanges": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "design": {
+          "type": "string"
+        },
+        "acceptance": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "appendNotes": {
+          "type": "string"
+        },
+        "specId": {
+          "type": "string"
+        },
+        "awaitId": {
+          "type": "string"
+        },
+        "closedBySession": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "parentId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "estimate": {
+          "$ref": "#/$defs/DesiredNonnegative"
+        },
+        "externalRef": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dueAt": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deferUntil": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "persistence": {
+          "enum": [
+            "persistent",
+            "ephemeral",
+            "no_history"
+          ]
+        },
+        "setLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mergeMetadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "setMetadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "addLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "removeLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unsetMetadata": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredReadyRequest": {
+      "type": "object",
+      "properties": {
+        "IssueType": {
+          "type": "string"
+        },
+        "Assignee": {
+          "type": "string"
+        },
+        "Unassigned": {
+          "type": "boolean"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelPattern": {
+          "type": "string"
+        },
+        "LabelRegex": {
+          "type": "string"
+        },
+        "Priority": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ParentID": {
+          "type": "string"
+        },
+        "MolType": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "IncludeDeferred": {
+          "type": "boolean"
+        },
+        "IncludeEphemeral": {
+          "type": "boolean"
+        },
+        "ExcludeTypes": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "MetadataFields": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "HasMetadataKey": {
+          "type": "string"
+        },
+        "Sort": {
+          "type": "string"
+        },
+        "Limit": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Offset": {
+          "type": "integer"
+        },
+        "Brief": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredBlockedRequest": {
+      "type": "object",
+      "properties": {
+        "ParentID": {
+          "type": "string"
+        },
+        "Labels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "LabelsAny": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ExcludeLabels": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredReadyExplanation": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "type": "array",
+          "items": {}
+        },
+        "blocked": {
+          "type": "array",
+          "items": {}
+        },
+        "summary": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "ready",
+        "blocked",
+        "summary"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredGatedRow": {
+      "type": "object",
+      "properties": {
+        "molecule_id": {
+          "type": "string"
+        },
+        "molecule_title": {
+          "type": "string"
+        },
+        "closed_gate": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "ready_step": {
+          "$ref": "#/$defs/DesiredDetails"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "molecule_title",
+        "closed_gate",
+        "ready_step"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredBlockedFlags": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "DesiredCountFilter": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DesiredCountResult": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DesiredSummary": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DemoCreateFields": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "design": {
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "spec_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "external_ref": {
+          "type": "string"
+        },
+        "due_at": {
+          "type": "string"
+        },
+        "defer_until": {
+          "type": "string"
+        },
+        "storage_class": {
+          "type": "string"
+        },
+        "mol_type": {
+          "type": "string"
+        },
+        "wisp_type": {
+          "type": "string"
+        },
+        "event_kind": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string"
+        },
+        "ephemeral": {
+          "type": "boolean"
+        },
+        "no_history": {
+          "type": "boolean"
+        },
+        "estimated_minutes": {
+          "$ref": "#/$defs/DesiredNonnegative"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DemoCreateDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "TargetID": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "Reverse": {
+            "type": "boolean"
+          },
+          "Metadata": {
+            "type": "string"
+          },
+          "ThreadID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "TargetID",
+          "Type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "DemoWaitsFor": {
+      "type": "object",
+      "properties": {
+        "SpawnerID": {
+          "type": "string"
+        },
+        "Gate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "SpawnerID"
+      ],
+      "additionalProperties": false
+    },
+    "DemoBatchIssue": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        },
+        "initial": {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "design": {
+              "type": "string"
+            },
+            "acceptance_criteria": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            },
+            "spec_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "assignee": {
+              "type": "string"
+            },
+            "external_ref": {
+              "type": "string"
+            },
+            "due_at": {
+              "type": "string"
+            },
+            "defer_until": {
+              "type": "string"
+            },
+            "storage_class": {
+              "type": "string"
+            },
+            "mol_type": {
+              "type": "string"
+            },
+            "wisp_type": {
+              "type": "string"
+            },
+            "event_kind": {
+              "type": "string"
+            },
+            "actor": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "string"
+            },
+            "ephemeral": {
+              "type": "boolean"
+            },
+            "no_history": {
+              "type": "boolean"
+            },
+            "estimated_minutes": {
+              "$ref": "#/$defs/DesiredNonnegative"
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "metadata": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "TargetID": {
+                "type": "string"
+              },
+              "Type": {
+                "type": "string"
+              },
+              "Reverse": {
+                "type": "boolean"
+              },
+              "Metadata": {
+                "type": "string"
+              },
+              "ThreadID": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "TargetID",
+              "Type"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "title",
+        "type",
+        "initial"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredTemplate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "issue_type": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "source_formula": {
+          "type": "string"
+        },
+        "source_location": {
+          "type": "string"
+        },
+        "await_type": {
+          "type": "string"
+        },
+        "await_id": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "metadata": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": true
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout": {
+          "type": "integer"
+        },
+        "is_template": {
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "issue_type",
+        "priority",
+        "is_template"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredTemplateEdge": {
+      "type": "object",
+      "properties": {
+        "issue_id": {
+          "type": "string"
+        },
+        "depends_on_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "issue_id",
+        "depends_on_id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredThread": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/DesiredDetails"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesiredDetails"
+          }
+        },
+        "repliesTo": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "root",
+        "messages",
+        "repliesTo"
+      ],
+      "additionalProperties": true
+    },
+    "DemoSweepApplied": {
+      "type": "object",
+      "properties": {
+        "DryRun": {
+          "const": false
+        },
+        "Swept": {
+          "type": "integer"
+        },
+        "Dependencies": {
+          "type": "integer"
+        },
+        "Labels": {
+          "type": "integer"
+        },
+        "Events": {
+          "type": "integer"
+        },
+        "Skipped": {
+          "type": "object",
+          "properties": {
+            "Pinned": {
+              "type": "integer"
+            },
+            "Referenced": {
+              "type": "integer"
+            },
+            "LiveDependent": {
+              "type": "integer"
+            },
+            "NotClosed": {
+              "type": "integer"
+            },
+            "UnknownClosedAt": {
+              "type": "integer"
+            },
+            "ClosedAtOrAfterCutoff": {
+              "type": "integer"
+            },
+            "Unreadable": {
+              "type": "integer"
+            },
+            "RetentionRequired": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Pinned",
+            "Referenced",
+            "LiveDependent",
+            "NotClosed",
+            "UnknownClosedAt",
+            "ClosedAtOrAfterCutoff",
+            "Unreadable",
+            "RetentionRequired"
+          ],
+          "additionalProperties": true
+        },
+        "Remaining": {
+          "type": "integer"
+        },
+        "RetainIDs": {
+          "type": "boolean"
+        },
+        "ReferencedIDs": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "DryRun",
+        "Swept",
+        "Dependencies",
+        "Labels",
+        "Events",
+        "Skipped",
+        "Remaining",
+        "RetainIDs",
+        "ReferencedIDs"
+      ],
+      "additionalProperties": true
+    },
+    "DesiredDepEdge": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredDepResult": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              "type": {
+                "type": "string"
+              },
+              "edge": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "source",
+              "target",
+              "type",
+              "edge"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cycles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          }
+        },
+        "warning": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "added"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredEdgeAnchor": {
+      "type": "object",
+      "properties": {
+        "ID": {
+          "type": "string"
+        },
+        "Missing": {
+          "type": "boolean"
+        },
+        "Edges": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {}
+            }
+          ]
+        }
+      },
+      "required": [
+        "ID",
+        "Missing",
+        "Edges"
+      ],
+      "additionalProperties": true
+    },
+    "DemoCloseFollowup": {
+      "type": "object",
+      "properties": {
+        "closed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "unblocked": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "advance": {
+          "type": "object",
+          "properties": {
+            "ClosedStep": {
+              "$ref": "#/$defs/DemoWriteIssue"
+            },
+            "NextStep": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/DemoWriteIssue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "MoleculeID": {
+              "type": "string"
+            },
+            "Complete": {
+              "type": "boolean"
+            },
+            "Claimed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ClosedStep",
+            "MoleculeID",
+            "Complete",
+            "Claimed"
+          ],
+          "additionalProperties": true
+        },
+        "warning": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "additionalProperties": false
+    },
+    "DesiredPrefixResult": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    },
+    "DemoWriteDeleteReport": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer"
+        },
+        "dependencies": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "integer"
+        },
+        "referencesUpdated": {
+          "type": "integer"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "deletedIDs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orphaned": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "titles": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "connected": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "incoming": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DemoWriteIssue"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "issue_id": {
+                "type": "string"
+              },
+              "depends_on_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "issue_id",
+              "depends_on_id",
+              "type"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "deleted",
+        "dependencies",
+        "events",
+        "labels",
+        "referencesUpdated",
+        "dryRun",
+        "deletedIDs",
+        "orphaned"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

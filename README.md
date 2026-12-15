@@ -225,6 +225,109 @@ migrations are additive and safe for your specific workload.
 
 ## 🔌 HTTP Backend (experimental)
 
+For a disposable workspace start `bd serve --protocol bdp --addr 127.0.0.1:12345`.
+From a separate client workspace run `bd connect http://127.0.0.1:12345`.
+BDP discovery is served at the root. The old `/v-bdp` prefix remains an alias.
+Connect tries v0 first and selects BDP if the service offers BDP instead.
+With `bd serve --protocol both`, pass `--protocol bdp` to `bd connect` to
+choose BDP explicitly.
+
+Run `bd package --help` to browse the connected service's `sys/packages`.
+The path after `package` names the package and operation, including any nested
+segments. Try `bd package issue dep --help` and `bd package stdlib list --json`.
+Unavailable members are listed for discovery and refuse execution locally.
+
+For the experimental native routing and reflected CLI, set
+`BD_EXPERIMENTAL_ASDESIRED=1`.
+
+Run `bd reflected --help` for the live command tree,
+`bd reflected dep --help` for a dependency group when offered, and
+`bd reflect --commands` for its operation bindings. The client asks the
+connected service for declarations on every invocation. It uses the
+operation address, signature and CLI metadata to build the command, sends
+the typed arguments to the service and renders the returned value generically.
+Use `--json` for the value as JSON. Discovery failures stop the command.
+Preview-only operations are unavailable for execution.
+
+The available commands depend on the service. For example, try
+`bd reflected ready` on a service offering ready work or
+`bd reflected list` on one offering a resource list. Use the command's
+`--help` to inspect the parameters before issuing a write.
+
+The client accepts whole operation beads and the older CLI declarations under
+`urn:beads:cli:reflected`. Whole beads supply the operation address in
+`id.id`, the signature in `body.signature` and placement in
+`metadata.extern.cli`. In the older format, a bound member such as
+`bd/list` accepts a call at `POST /v-bdp/sys/packages/bd/list/-/call`.
+
+### Local parity experiment
+
+`bd asdesired` retains the earlier local catalog projection for comparing
+native command behavior against the
+connect cases in `backend/http/testdata/connect_front_door.yaml`. It can share
+native handlers and formatters. The examples below apply to this experiment.
+Use separate disposable workspaces with identical initial data for write
+comparisons to avoid applying a change twice.
+
+The CLI parameter overlay in `cmd/bd/asdesired.parameters.json` describes
+command-local flags. A matching parser does not guarantee that the server
+can honor every combination. Cursor continuation, historical reads and
+remote claim leases have restrictions. Use a disposable workspace for writes,
+especially cleanup commands. Prefer `--dry-run` where available.
+
+| Current CLI | Projected CLI |
+| --- | --- |
+| `bd label add ID LABEL --json` | `bd asdesired label add ID LABEL --json` |
+| `bd label remove ID LABEL --json` | `bd asdesired label remove ID LABEL --json` |
+| `bd comment ID TEXT --json` | `bd asdesired comment ID TEXT --json` |
+| `bd comments add ID TEXT --json` | `bd asdesired comments add ID TEXT --json` |
+| `bd label list ID --json` | `bd asdesired label list ID --json` |
+| `bd dep add SOURCE TARGET --json` | `bd asdesired dep add SOURCE TARGET --json` |
+| `bd link SOURCE TARGET --json` | `bd asdesired link SOURCE TARGET --json` |
+| `bd dep remove SOURCE TARGET --json` | `bd asdesired dep remove SOURCE TARGET --json` |
+| `bd heartbeat ID --json` | `bd asdesired heartbeat ID --json` |
+| `bd set-state ID DIMENSION=VALUE [--reason TEXT] --json` | `bd asdesired set-state ID DIMENSION=VALUE [--reason TEXT] --json` |
+| `bd state ID DIMENSION --json` | `bd asdesired state ID DIMENSION --json` |
+| `bd comments ID --json` | `bd asdesired comments ID --json` |
+| `bd forget KEY --json` | `bd asdesired forget KEY --json` |
+| `bd recall KEY --json` | `bd asdesired recall KEY --json` |
+| `bd types --json` | `bd asdesired types --json` |
+| `bd ping --json` | `bd asdesired ping --json` |
+| `bd config get KEY --json` | `bd asdesired config get KEY --json` |
+| `bd config set KEY VALUE --json` | `bd asdesired config set KEY VALUE --json` |
+| `bd config unset KEY --json` | `bd asdesired config unset KEY --json` |
+| `bd config list --json` | `bd asdesired config list --json` |
+| `bd mol progress ID --json` | `bd asdesired mol progress ID --json` |
+| `bd status --json` | `bd asdesired status --json` |
+| `bd count [--include-ephemeral] --json` | `bd asdesired count [--include-ephemeral] --json` |
+
+Use full, unversioned issue IDs and literal memory keys. Label edits accept
+one issue and one label at a time. Quote multiword comment text as a single
+argument. Both parsers reject the reserved issue IDs `list`, `add`, `rm` and
+`delete` on comment writes. To read comments, use `comments ID`. Both parsers
+write to the connected project. `forget` and `dep remove`
+require `--json` because the deletion result omits the previous memory text and
+issue titles. Use exact local issue IDs for both ends of a dependency.
+For `dep add` and `link` use two positional IDs, the default `blocks` type
+and `--json`. The second issue blocks the first.
+`heartbeat` uses the server's default lease length and refuses `--ttl`.
+
+The default `status` summary requires every issue to be open, in progress,
+closed or deferred. Other statuses make the breakdown incomplete, so the
+server refuses that request.
+
+Configuration commands cover database settings only. For `config set`, use a
+lowercase key without surrounding whitespace and a nonempty value. Protected
+keys and the versioned history switch are excluded. If any requested value is
+withheld or empty, the whole request fails because the catalog requires a value
+for each key. Both forms of `config unset` also clear the matching local
+config.yaml entry after the server confirms deletion or absence. Servers
+without an exact deletion count refuse the operation before writing.
+
+The experiment blocks implicit fallback to the v0 bridge for data operations. Other
+commands may fail while it is enabled. Unset the variable to restore the
+default BDP behavior. The separate `bd asbuilt` tree reflects v0 operations.
+
 A workspace can also talk to a remote `bd serve` over HTTP instead of opening
 a local Dolt database — useful for a thin client against a shared server, or
 for embedding beads in another program as a library.

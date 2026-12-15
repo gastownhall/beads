@@ -220,7 +220,11 @@ Examples:
 		// HEAD-before/HEAD-after comparison approximated (the mybd-z9h7j
 		// threading: CommitPending already had the shape), so the concurrent-
 		// writer misattribution race that comparison carried is gone.
-		committed, err := store.CommitAll(ctx, vcCommitMessage)
+		st, err := desiredCommitStore(ctx, store)
+		if err != nil {
+			return err
+		}
+		committed, err := st.CommitAll(ctx, vcCommitMessage)
 		if err != nil {
 			if isDoltNothingToCommit(err) {
 				committed = false
@@ -236,7 +240,7 @@ Examples:
 			return nil
 		}
 
-		hash, err := store.GetCurrentCommit(ctx)
+		hash, err := st.GetCurrentCommit(ctx)
 		if err != nil {
 			hash = "(unknown)"
 		}

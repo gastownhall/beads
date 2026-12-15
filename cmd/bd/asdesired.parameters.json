@@ -1,0 +1,4437 @@
+{
+  "ado status": [],
+  "assign": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Allow overwriting another actor's live in_progress claim (use only for abandoned claims — crashed agent, expired lease; prefer bd reclaim)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-revision",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the write only if the issue's current revision equals this value (the decimal int64 from `bd show --json`'s \"revision\" field). One id only: refused before any write when combined with more than one issue id. A mismatch writes nothing and exits 13 (vs 1 for other failures)."
+    }
+  ],
+  "audit record": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "error",
+      "short": "",
+      "type": "string",
+      "usage": "Error string (llm_call/tool_call)"
+    },
+    {
+      "annotations": null,
+      "default": "-1",
+      "implicit": "",
+      "name": "exit-code",
+      "short": "",
+      "type": "int",
+      "usage": "Exit code (tool_call)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "issue-id",
+      "short": "",
+      "type": "string",
+      "usage": "Related issue id (bd-...)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "kind",
+      "short": "",
+      "type": "string",
+      "usage": "Entry kind (e.g. llm_call, tool_call, label)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "model",
+      "short": "",
+      "type": "string",
+      "usage": "Model name (llm_call)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "prompt",
+      "short": "",
+      "type": "string",
+      "usage": "Prompt text (llm_call)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "response",
+      "short": "",
+      "type": "string",
+      "usage": "Response text (llm_call)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "stdin",
+      "short": "",
+      "type": "bool",
+      "usage": "Read a JSON object from stdin (must match audit.Entry schema)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "tool-name",
+      "short": "",
+      "type": "string",
+      "usage": "Tool name (tool_call)"
+    }
+  ],
+  "backup status": [],
+  "blocked": [
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-label",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issues that have ANY of these labels"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "flags",
+      "short": "",
+      "type": "bool",
+      "usage": "Print the blocked flag for each id read from stdin (one per line) instead of the listing; with --json, [{\"id\",\"is_blocked\"}]"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL). Can combine with --label-any"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "Filter to descendants of this bead/epic"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "raw",
+      "short": "",
+      "type": "bool",
+      "usage": "With --flags: the stored blocked column itself, without the external-dependency policy (an unsatisfied external: blocker does not set it)"
+    }
+  ],
+  "children": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "pretty",
+      "short": "",
+      "type": "bool",
+      "usage": "Show children in tree format"
+    }
+  ],
+  "close": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "claim-next",
+      "short": "",
+      "type": "bool",
+      "usage": "Automatically claim the next highest priority available issue"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "continue",
+      "short": "",
+      "type": "bool",
+      "usage": "Auto-advance to next step in molecule"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "f",
+      "type": "bool",
+      "usage": "Force close pinned issues or unsatisfied gates"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-revision",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the write only if the issue's current revision equals this value (the decimal int64 from `bd show --json`'s \"revision\" field). One id only: refused before any write when combined with more than one issue id. A mismatch writes nothing and exits 13 (vs 1 for other failures)."
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-auto",
+      "short": "",
+      "type": "bool",
+      "usage": "With --continue, show next step but don't claim it"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "r",
+      "type": "string",
+      "usage": "Reason for closing"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read close reason from file (use - for stdin)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "session",
+      "short": "",
+      "type": "string",
+      "usage": "Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "suggest-next",
+      "short": "",
+      "type": "bool",
+      "usage": "Show newly unblocked issues after closing"
+    }
+  ],
+  "codex-hook": [],
+  "comment": [
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "file",
+      "short": "",
+      "type": "string",
+      "usage": "Read comment text from file"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin file"
+        ]
+      },
+      "default": "false",
+      "implicit": "true",
+      "name": "stdin",
+      "short": "",
+      "type": "bool",
+      "usage": "Read comment text from stdin"
+    }
+  ],
+  "comments": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "local-time",
+      "short": "",
+      "type": "bool",
+      "usage": "Show timestamps in local time instead of UTC"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "comments add": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "author",
+      "short": "a",
+      "type": "string",
+      "usage": "Add author to comment"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "file",
+      "short": "f",
+      "type": "string",
+      "usage": "Read comment text from file"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "comments list": [],
+  "config get": [],
+  "config list": [],
+  "config set": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force-git-tracked",
+      "short": "",
+      "type": "bool",
+      "usage": "Allow writing secret keys to git-tracked config files (use with caution)"
+    }
+  ],
+  "config show": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "source",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by source (e.g., config.yaml, env, default, metadata, database, git)"
+    }
+  ],
+  "config unset": [],
+  "config validate": [],
+  "context": [],
+  "cook": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Replace existing proto if it exists (requires --persist)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "mode",
+      "short": "",
+      "type": "string",
+      "usage": "Cooking mode: compile (keep placeholders) or runtime (substitute vars)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "persist",
+      "short": "",
+      "type": "bool",
+      "usage": "Persist proto to database (legacy behavior)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "prefix",
+      "short": "",
+      "type": "string",
+      "usage": "Prefix to prepend to proto ID (e.g., 'gt-' creates 'gt-mol-feature')"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "search-path",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Additional paths to search for formula inheritance"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Variable substitution (key=value), enables runtime mode"
+    }
+  ],
+  "count": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Filter by assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "by-assignee",
+      "short": "",
+      "type": "bool",
+      "usage": "Group count by assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "by-label",
+      "short": "",
+      "type": "bool",
+      "usage": "Group count by label"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "by-priority",
+      "short": "",
+      "type": "bool",
+      "usage": "Group count by priority"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "by-status",
+      "short": "",
+      "type": "bool",
+      "usage": "Group count by status"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "by-type",
+      "short": "",
+      "type": "bool",
+      "usage": "Group count by issue type"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "desc-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by description substring"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "empty-description",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with empty description"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-status",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude statuses from the count (comma-separated or repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-type",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issue types from the count (comma-separated or repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "has-metadata-key",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues that have this metadata key set"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "id",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by specific issue IDs (comma-separated)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-ephemeral",
+      "short": "",
+      "type": "bool",
+      "usage": "Include ephemeral wisp-plane rows in the count (normally hidden), without lifting type exclusions"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-infra",
+      "short": "",
+      "type": "bool",
+      "usage": "Include infrastructure beads and the wisps tier (matches 'bd list --include-infra --all' cardinality)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "metadata-field",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Filter by metadata field (key=value, repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-assignee",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-labels",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no labels"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-parent",
+      "short": "",
+      "type": "bool",
+      "usage": "Count only top-level issues (exclude child issues)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "notes-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by notes substring"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by parent issue ID (count children of specified issue)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "priority",
+      "short": "p",
+      "type": "int",
+      "usage": "Filter by priority (0-4: 0=critical, 1=high, 2=medium, 3=low, 4=backlog)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "priority-max",
+      "short": "",
+      "type": "int",
+      "usage": "Filter by maximum priority (inclusive)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "priority-min",
+      "short": "",
+      "type": "int",
+      "usage": "Filter by minimum priority (inclusive)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "s",
+      "type": "string",
+      "usage": "Filter by stored status (open, in_progress, blocked, deferred, closed). Note: dependency-blocked issues use 'bd blocked'"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by title text (case-insensitive substring match)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by title substring"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Filter by type (bug, feature, task, epic, chore, decision, merge-request, molecule, gate)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated before date (YYYY-MM-DD or RFC3339)"
+    }
+  ],
+  "create": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "acceptance",
+      "short": "",
+      "type": "string",
+      "usage": "Acceptance criteria"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "allow-empty-description",
+      "short": "",
+      "type": "bool",
+      "usage": "Allow empty description input from stdin or file"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "append-notes",
+      "short": "",
+      "type": "string",
+      "usage": "Append to existing notes (with newline separator)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Assignee"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin body-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "body-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read description from file (use - for stdin)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "context",
+      "short": "",
+      "type": "string",
+      "usage": "Additional context for the issue"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "defer",
+      "short": "",
+      "type": "string",
+      "usage": "Defer until date (issue hidden from bd ready until then). Same formats as --due"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "deps",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Dependencies as 'type:id' or bare 'id'. Bare 'id', 'depends-on:id', and 'blocked-by:id' all make THIS issue depend on id; 'blocks:id' reverses direction (id depends on this issue). E.g. 'blocked-by:bd-20,discovered-from:bd-15'"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin description"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "description",
+      "short": "d",
+      "type": "string",
+      "usage": "Issue description"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "design design-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "design",
+      "short": "",
+      "type": "string",
+      "usage": "Design notes"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "design design-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "design-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read design from file (use - for stdin)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created without actually creating"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "due",
+      "short": "",
+      "type": "string",
+      "usage": "Due date/time. Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "ephemeral",
+      "short": "",
+      "type": "bool",
+      "usage": "Create as ephemeral (short-lived, subject to TTL compaction)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "estimate",
+      "short": "e",
+      "type": "int",
+      "usage": "Time estimate in minutes (e.g., 60 for 1 hour)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "event-actor",
+      "short": "",
+      "type": "string",
+      "usage": "Entity URI who caused this event (requires --type=event)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "event-category",
+      "short": "",
+      "type": "string",
+      "usage": "Event category (e.g., patrol.muted, agent.started) (requires --type=event)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "event-payload",
+      "short": "",
+      "type": "string",
+      "usage": "Event-specific JSON data (requires --type=event)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "event-target",
+      "short": "",
+      "type": "string",
+      "usage": "Entity URI or bead ID affected (requires --type=event)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "external-ref",
+      "short": "",
+      "type": "string",
+      "usage": "External reference (e.g., 'gh-9', 'jira-ABC', Linear URL)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "file",
+      "short": "f",
+      "type": "string",
+      "usage": "Create one issue per ## heading (### fields attach to that issue); for title plus description-from-file, use --body-file"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Force creation even if prefix doesn't match database prefix"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "graph",
+      "short": "",
+      "type": "string",
+      "usage": "Create a graph of issues with dependencies from JSON plan file"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "id",
+      "short": "",
+      "type": "string",
+      "usage": "Explicit issue ID (e.g., 'bd-42' for partitioning)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "labels",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Labels (comma-separated)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "metadata",
+      "short": "",
+      "type": "string",
+      "usage": "Set custom metadata (JSON object, or @file.json to read from file)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "mol-type",
+      "short": "",
+      "type": "string",
+      "usage": "Molecule type: swarm (multi-agent), patrol (recurring ops), work (default)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-history",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip Dolt commit history without making GC-eligible (for permanent agent beads)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-inherit-labels",
+      "short": "",
+      "type": "bool",
+      "usage": "Don't inherit labels from parent issue"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "notes",
+      "short": "",
+      "type": "string",
+      "usage": "Notes"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "Parent issue ID for hierarchical child (e.g., 'bd-a3f8e9')"
+    },
+    {
+      "annotations": null,
+      "default": "2",
+      "implicit": "",
+      "name": "priority",
+      "short": "p",
+      "type": "string",
+      "usage": "Priority (0-4 or P0-P4, 0=highest)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "repo",
+      "short": "",
+      "type": "string",
+      "usage": "Target repository for issue (overrides auto-routing)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "silent",
+      "short": "",
+      "type": "bool",
+      "usage": "Output only the issue ID (for scripting)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "skills",
+      "short": "",
+      "type": "string",
+      "usage": "Required skills for this issue"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "spec-id",
+      "short": "",
+      "type": "string",
+      "usage": "Link to specification document"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "s",
+      "type": "string",
+      "usage": "Initial status"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin body-file",
+          "stdin description-file",
+          "stdin description",
+          "stdin body",
+          "stdin message"
+        ]
+      },
+      "default": "false",
+      "implicit": "true",
+      "name": "stdin",
+      "short": "",
+      "type": "bool",
+      "usage": "Read description from stdin (alias for --body-file -)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "storage-class",
+      "short": "",
+      "type": "string",
+      "usage": "Storage class: versioned, unversioned, or ephemeral (default: storage-class.<type> config, else versioned)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title",
+      "short": "",
+      "type": "string",
+      "usage": "Issue title (alternative to positional argument)"
+    },
+    {
+      "annotations": null,
+      "default": "task",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Issue type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "validate",
+      "short": "",
+      "type": "bool",
+      "usage": "Validate description contains required sections for issue type"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "waits-for",
+      "short": "",
+      "type": "string",
+      "usage": "Spawner issue ID to wait for (creates waits-for dependency for fanout gate)"
+    },
+    {
+      "annotations": null,
+      "default": "all-children",
+      "implicit": "",
+      "name": "waits-for-gate",
+      "short": "",
+      "type": "string",
+      "usage": "Gate type: all-children (wait for all) or any-children (wait for first)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "wisp-type",
+      "short": "",
+      "type": "string",
+      "usage": "Wisp type for TTL-based compaction: heartbeat, ping, patrol, gc_report, recovery, error, escalation"
+    }
+  ],
+  "cursor-hook": [],
+  "delete": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "cascade",
+      "short": "",
+      "type": "bool",
+      "usage": "Also delete parent-child descendants; other dependents survive"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be deleted without making changes"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "f",
+      "type": "bool",
+      "usage": "Actually delete (without this flag, shows preview)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "from-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read issue IDs from file (one per line)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-revision",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the write only if the issue's current revision equals this value (the decimal int64 from `bd show --json`'s \"revision\" field). One id only: refused before any write when combined with more than one issue id. A mismatch writes nothing and exits 13 (vs 1 for other failures)."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "dep": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "blocks",
+      "short": "b",
+      "type": "string",
+      "usage": "Issue ID that this issue blocks (shorthand for: bd dep add <blocked> <blocker>)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-cycle-check",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip the post-add cycle warning (the per-edge cycle check still runs)"
+    }
+  ],
+  "dep add": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "blocked-by",
+      "short": "",
+      "type": "string",
+      "usage": "Issue ID that blocks the first issue (alternative to positional arg)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "depends-on",
+      "short": "",
+      "type": "string",
+      "usage": "Issue ID that the first issue depends on (alias for --blocked-by)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "file",
+      "short": "",
+      "type": "string",
+      "usage": "Read dependency edges from JSONL file, or '-' for stdin"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-cycle-check",
+      "short": "",
+      "type": "bool",
+      "usage": "On bulk --file adds, skip per-edge cycle checks and the post-add cycle warning (one final whole-graph check still runs before commit); on a single-edge add, skip only the post-add cycle warning"
+    },
+    {
+      "annotations": null,
+      "default": "blocks",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Dependency type (blocks|tracks|related|parent-child|discovered-from|until|caused-by|validates|relates-to|supersedes); 'blocked-by' and 'depends-on' are accepted as aliases for 'blocks'"
+    }
+  ],
+  "dep cycles": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-tracks",
+      "short": "",
+      "type": "bool",
+      "usage": "Also walk 'tracks' edges: reports every cycle the default walk finds plus cycles that close through a tracks edge, never a loop made only of tracks edges (diagnostic for molecule-root deadlocks hidden by tracks-only propagation)"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "limit",
+      "short": "",
+      "type": "int",
+      "usage": "Maximum cycles to print (0 = no limit); the reported total is always the whole count, and --json is never truncated"
+    }
+  ],
+  "dep list": [
+    {
+      "annotations": null,
+      "default": "down",
+      "implicit": "",
+      "name": "direction",
+      "short": "",
+      "type": "string",
+      "usage": "Direction: 'down' (dependencies), 'up' (dependents)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Filter by dependency type (e.g., tracks, blocks, parent-child)"
+    }
+  ],
+  "dep remove": [],
+  "dep tree": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "direction",
+      "short": "",
+      "type": "string",
+      "usage": "Tree direction: 'down' (dependencies), 'up' (dependents), or 'both'"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "format",
+      "short": "",
+      "type": "string",
+      "usage": "Output format: 'mermaid' for Mermaid.js flowchart"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "max-depth",
+      "short": "d",
+      "type": "int",
+      "usage": "Maximum tree depth to display (safety limit)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "max-rows",
+      "short": "",
+      "type": "int",
+      "usage": "Hard upper bound on rows returned. Returns a non-zero exit (code 2) and an error to stderr if exceeded. 0 disables (the default). Overrides BEADS_MAX_ROWS for this invocation. Useful in CI/agent rigs that want a circuit breaker against pathological queries. Honored on both the direct and the --proxied-server route."
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "reverse",
+      "short": "",
+      "type": "bool",
+      "usage": "Show dependent tree (deprecated: use --direction=up)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "show-all-paths",
+      "short": "",
+      "type": "bool",
+      "usage": "Deprecated no-op: accepted and ignored. A node reached by two paths is expanded once, under the first; later paths list it as (shown above)."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "",
+      "type": "string",
+      "usage": "Filter to only show issues with this status (open, in_progress, blocked, deferred, closed)"
+    }
+  ],
+  "dolt commit": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "message",
+      "short": "m",
+      "type": "string",
+      "usage": "Commit message (default: auto-generated)"
+    }
+  ],
+  "dolt show": [],
+  "export": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "all",
+      "short": "",
+      "type": "bool",
+      "usage": "Include all records (infra, templates, gates, memories)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "cursor",
+      "short": "",
+      "type": "string",
+      "usage": "Continue an earlier export on a BDP service after this cursor, the one it printed. The filter is not given again"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-owner",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Exclude issues created by this identity (repeatable; also reads export.exclude_owners config)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-infra",
+      "short": "",
+      "type": "bool",
+      "usage": "Include infrastructure beads (agents, roles, messages)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-memories",
+      "short": "",
+      "type": "bool",
+      "usage": "Include persistent memories (from 'bd remember') in the export"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "limit",
+      "short": "",
+      "type": "int",
+      "usage": "On a BDP service, the most records one answer holds; the rest is continued with --cursor"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output",
+      "short": "o",
+      "type": "string",
+      "usage": "Output file path (default: stdout)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "Accepted on a BDP service as the other commands take it, and changes nothing: an export is the service's own stream, written as it came, in every mode"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "revisions",
+      "short": "",
+      "type": "bool",
+      "usage": "On a BDP service, export every revision of every resource, not the current state"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "scrub",
+      "short": "",
+      "type": "bool",
+      "usage": "Exclude test/pollution records"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "verbose",
+      "short": "",
+      "type": "bool",
+      "usage": "Print filtered issue count when owners are excluded"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "where",
+      "short": "",
+      "type": "stringArray",
+      "usage": "On a BDP service, export only what passes this test, written FIELD OP VALUE as bd list --where takes it (repeatable)"
+    }
+  ],
+  "forget": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "gate add-waiter": [],
+  "gate check": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Show what would happen without making changes"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "escalate",
+      "short": "e",
+      "type": "bool",
+      "usage": "Escalate failed/expired gates"
+    },
+    {
+      "annotations": null,
+      "default": "100",
+      "implicit": "",
+      "name": "limit",
+      "short": "l",
+      "type": "int",
+      "usage": "Limit results (default 100)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Gate type to check (gh, gh:run, gh:pr, timer, bead, all)"
+    }
+  ],
+  "gate create": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "await-id",
+      "short": "",
+      "type": "string",
+      "usage": "Condition identifier (run ID, PR number, etc.)"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_bash_completion_one_required_flag": [
+          "true"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "blocks",
+      "short": "",
+      "type": "string",
+      "usage": "Issue ID to block (required)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "r",
+      "type": "string",
+      "usage": "Reason for the gate"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "repo",
+      "short": "",
+      "type": "string",
+      "usage": "GitHub repository the gh:run/gh:pr condition is checked in (OWNER/REPO or HOST/OWNER/REPO); default: the blocked issue's metadata.repo, else the current repository"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "timeout",
+      "short": "",
+      "type": "string",
+      "usage": "Timeout duration (e.g., 2h, 30m)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title",
+      "short": "",
+      "type": "string",
+      "usage": "Custom gate title (default: \"Gate: <type>\")"
+    },
+    {
+      "annotations": null,
+      "default": "human",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Gate type (human, timer, gh:run, gh:pr)"
+    }
+  ],
+  "gate discover": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "branch",
+      "short": "b",
+      "type": "string",
+      "usage": "Filter runs by branch (default: current branch)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "n",
+      "type": "bool",
+      "usage": "Preview mode: show matches without updating"
+    },
+    {
+      "annotations": null,
+      "default": "10",
+      "implicit": "",
+      "name": "limit",
+      "short": "l",
+      "type": "int",
+      "usage": "Max runs to query from GitHub"
+    },
+    {
+      "annotations": null,
+      "default": "30m0s",
+      "implicit": "",
+      "name": "max-age",
+      "short": "a",
+      "type": "duration",
+      "usage": "Max age for gate/run matching"
+    }
+  ],
+  "gate list": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "all",
+      "short": "a",
+      "type": "bool",
+      "usage": "Show all gates including closed"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "limit",
+      "short": "n",
+      "type": "int",
+      "usage": "Limit results (default 50)"
+    }
+  ],
+  "gate resolve": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "r",
+      "type": "string",
+      "usage": "Reason for resolving the gate"
+    }
+  ],
+  "gate show": [],
+  "github status": [],
+  "gitlab status": [],
+  "heartbeat": [
+    {
+      "annotations": null,
+      "default": "0s",
+      "implicit": "",
+      "name": "ttl",
+      "short": "",
+      "type": "duration",
+      "usage": "The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend"
+    }
+  ],
+  "human dismiss": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "",
+      "type": "string",
+      "usage": "Reason for dismissal (optional)"
+    }
+  ],
+  "init-safety": [],
+  "label add": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "label list": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "label remove": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "prefix",
+      "short": "",
+      "type": "string",
+      "usage": "Remove every label matching this prefix instead of an exact label (e.g., 'pool:refused:' removes all pool:refused:* labels). No label positional argument is needed when set. CAUTION: a short prefix removes every match on an issue in a single edit, including labels you may not have meant to touch (e.g. --prefix t removes both 'tier:opus' and 'test-needed') — check `bd label list <issue-id>` first if unsure. State-dimension labels (e.g. 'launch:', 'scalegate:') should move via `bd set-state` instead, which this flag bypasses without its event-bead audit trail."
+    }
+  ],
+  "link": [
+    {
+      "annotations": null,
+      "default": "blocks",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Dependency type (blocks|tracks|related|parent-child|discovered-from)"
+    }
+  ],
+  "list": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "all",
+      "short": "",
+      "type": "bool",
+      "usage": "Lift default status and pinned exclusions and the default limit (type and plane suppressions still apply; see --include-all-types)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Filter by assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "brief",
+      "short": "",
+      "type": "bool",
+      "usage": "Omit the free-form text (description, design, acceptance criteria, notes, payload, waiters) from each row. Filters that read those fields, such as --desc-contains, still select on them. An omitted field is indistinguishable from an empty one in --json; fetch a whole issue with bd show."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "cursor",
+      "short": "",
+      "type": "string",
+      "usage": "Continue an earlier list on a BDP service after this cursor, the one its last page printed. The filter, order and selector are not given again"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "defer-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues deferred after date (supports relative: +6h, tomorrow)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "defer-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues deferred before date (supports relative: +6h, tomorrow)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "deferred",
+      "short": "",
+      "type": "bool",
+      "usage": "Show only issues with defer_until set"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "scheduling",
+      "name": "deps",
+      "short": "",
+      "type": "string",
+      "usage": "Annotate tree with dependency edges and order siblings by them: 'scheduling' (bare --deps) or 'all'"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "desc-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by description substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "due-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues due after date (supports relative: +6h, tomorrow)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "due-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues due before date (supports relative: +6h, tomorrow)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "empty-description",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with empty or missing description"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-label",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issues that have ANY of these labels"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-type",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issue types from results (comma-separated or repeatable, e.g., --exclude-type=convoy,epic)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "external-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by external ref substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "external-ref",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by exact external_ref value"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "flat",
+      "short": "",
+      "type": "bool",
+      "usage": "Disable tree format and use legacy flat list output"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "format",
+      "short": "",
+      "type": "string",
+      "usage": "Export the dependency graph of the listed issues: 'digraph' (edge list for golang.org/x/tools/cmd/digraph), 'dot' (Graphviz), or a Go template rendered once per edge over .IssueID, .DependsOnID, .Type, .Issue, .Dependency. 'json' is the exception and does not export the graph: it is equivalent to --json, which also wins when both flags are given. 'digraph' and templates print nothing when no listed issue depends on another; 'dot' still prints the nodes"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "has-metadata-key",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues that have this metadata key set"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "id",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by specific issue IDs (comma-separated or repeated, e.g., bd-1,bd-5,bd-10)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-all-types",
+      "short": "",
+      "type": "bool",
+      "usage": "Include all issue types and the ephemeral wisp plane (default status and pinned exclusions still apply; see --all)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-comments",
+      "short": "",
+      "type": "bool",
+      "usage": "Populate each row's comments field with full comment bodies in JSON output (--json only; costs one query per row that has comments). Without it, a row with comments carries comments_omitted=true, so an absent comments field is never mistaken for having none. Text output is unaffected either way."
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-ephemeral",
+      "short": "",
+      "type": "bool",
+      "usage": "Include ephemeral wisp-plane rows in output (normally hidden)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-gates",
+      "short": "",
+      "type": "bool",
+      "usage": "Include gate issues in output (normally hidden)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-infra",
+      "short": "",
+      "type": "bool",
+      "usage": "Include infrastructure beads (agent/role/message) in output"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-templates",
+      "short": "",
+      "type": "bool",
+      "usage": "Include template molecules in output"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL). Can combine with --label-any"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "label-pattern",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by label glob pattern (e.g., 'tech-*' matches tech-debt, tech-legacy)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "label-regex",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by label regex pattern (e.g., 'tech-(debt|legacy)')"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "limit",
+      "short": "n",
+      "type": "int",
+      "usage": "Limit results (an explicit --limit always wins, 0 meaning unlimited; otherwise --all is unlimited; otherwise a configured list.limit applies; otherwise unlimited when piped, else 20 in agent mode at a terminal, else 50)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "long",
+      "short": "",
+      "type": "bool",
+      "usage": "Show detailed multi-line output for each issue"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "max-rows",
+      "short": "",
+      "type": "int",
+      "usage": "Hard upper bound on rows returned. Returns a non-zero exit (code 2) and an error to stderr if exceeded. 0 disables (the default). Overrides BEADS_MAX_ROWS for this invocation. Useful in CI/agent rigs that want a circuit breaker against pathological queries. Honored on both the direct and the --proxied-server route."
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "metadata-field",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Filter by metadata field (key=value, repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "mol-type",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by molecule type: swarm, patrol, or work"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-assignee",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-labels",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no labels"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-pager",
+      "short": "",
+      "type": "bool",
+      "usage": "Disable pager output"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-parent",
+      "short": "",
+      "type": "bool",
+      "usage": "Exclude child issues (show only top-level issues)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-pinned",
+      "short": "",
+      "type": "bool",
+      "usage": "Exclude pinned issues"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "notes-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by notes substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "offset",
+      "short": "",
+      "type": "int",
+      "usage": "Skip the first N matching results (0-based). Only supported under --proxied-server."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "overdue",
+      "short": "",
+      "type": "bool",
+      "usage": "Show only issues with due_at in the past (not closed)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by parent issue ID (shows children of specified issue)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "pinned",
+      "short": "",
+      "type": "bool",
+      "usage": "Show only pinned issues"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "pretty",
+      "short": "",
+      "type": "bool",
+      "usage": "Display issues in a tree format with status/priority symbols"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority",
+      "short": "p",
+      "type": "string",
+      "usage": "Priority (0-4 or P0-P4, 0=highest)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority-max",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by maximum priority (inclusive, 0-4 or P0-P4)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority-min",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by minimum priority (inclusive, 0-4 or P0-P4)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "ready",
+      "short": "",
+      "type": "bool",
+      "usage": "Show only ready issues (no active blockers, same semantics as bd ready)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "reverse",
+      "short": "r",
+      "type": "bool",
+      "usage": "Invert the sort field's default direction (created/updated/closed default to newest-first, so --sort updated --reverse is oldest-first)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "skip-labels",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip label hydration. The labels field in output will be empty regardless of actual labels. Use only when the caller does not depend on label data. Cannot combine with --label, --label-any, --label-pattern, --label-regex, --exclude-label, or --no-labels."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "sort",
+      "short": "",
+      "type": "string",
+      "usage": "Sort by field: priority, created, updated, closed, status, id, title, type, assignee"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "spec",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by spec_id prefix"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "s",
+      "type": "string",
+      "usage": "Filter by stored status (open, in_progress, blocked, deferred, closed). Comma-separated or repeated for multiple: --status open,in_progress"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by title text (case-insensitive substring match)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by title substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "true",
+      "implicit": "true",
+      "name": "tree",
+      "short": "",
+      "type": "bool",
+      "usage": "Hierarchical tree format (default: true; use --flat to disable)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Filter by type (bug, feature, task, epic, chore, decision, merge-request, molecule, gate, convoy). Aliases: mr→merge-request, feat→feature, mol→molecule, dec/adr→decision"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "watch",
+      "short": "w",
+      "type": "bool",
+      "usage": "Watch for changes and auto-update display (implies --pretty)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "where",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Keep the issues that pass this test on one property, written FIELD OP VALUE (repeatable; all must hold). BDP services only, for now. OP is one of = != < <= > >= in matches contains excludes; \"has FIELD\" and \"missing FIELD\" test whether a property is there. FIELD is a property of the issue (priority, assignee), or a path from the resource's root when it starts with / (/type, /createdAt, /metadata/team). VALUE is a number, true, false or null when it reads as one, and text otherwise; quote it to keep it text (title='\"42\"'). Examples: --where 'priority<=1' --where 'status in open,blocked' --where 'missing assignee' --where 'title matches importer'. A test on status or closedAt shows closed issues too. != does not match an issue that lacks the property"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "wisp-type",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by wisp type: heartbeat, ping, patrol, gc_report, recovery, error, escalation"
+    }
+  ],
+  "memories": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "mol burn": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be deleted"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip confirmation prompt"
+    }
+  ],
+  "mol current": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "for",
+      "short": "",
+      "type": "string",
+      "usage": "Show molecules for a specific agent/assignee"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "limit",
+      "short": "",
+      "type": "int",
+      "usage": "Maximum number of steps to display (0 = auto, use 'all' threshold)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "range",
+      "short": "",
+      "type": "string",
+      "usage": "Display specific step range (e.g., '1-50', '100-150')"
+    }
+  ],
+  "mol distill": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output",
+      "short": "",
+      "type": "string",
+      "usage": "Output directory for formula file"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Replace value with {{variable}} placeholder (variable=value)"
+    }
+  ],
+  "mol pour": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "",
+      "type": "string",
+      "usage": "Assign the root issue to this agent/user"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "attach",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Proto to attach after spawning (repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "sequential",
+      "implicit": "",
+      "name": "attach-type",
+      "short": "",
+      "type": "string",
+      "usage": "Bond type for attachments: sequential, parallel, or conditional"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Variable substitution (key=value); a name the proto cannot consume is an error"
+    }
+  ],
+  "mol progress": [],
+  "mol seed": [
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Variable substitution for condition filtering (key=value)"
+    }
+  ],
+  "mol show": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "parallel",
+      "short": "p",
+      "type": "bool",
+      "usage": "Show parallel step analysis"
+    }
+  ],
+  "mol squash": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be squashed"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "keep-children",
+      "short": "",
+      "type": "bool",
+      "usage": "Don't delete ephemeral children after squash"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "summary",
+      "short": "",
+      "type": "string",
+      "usage": "Agent-provided summary (bypasses auto-generation)"
+    }
+  ],
+  "mol wisp": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "root-only",
+      "short": "",
+      "type": "bool",
+      "usage": "Create only the root issue (no child step issues)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Variable substitution (key=value); a name the proto cannot consume is an error"
+    }
+  ],
+  "mol wisp create": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be created"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "root-only",
+      "short": "",
+      "type": "bool",
+      "usage": "Create only the root issue (no child step issues)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "var",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Variable substitution (key=value); a name the proto cannot consume is an error"
+    }
+  ],
+  "notion status": [],
+  "orphans": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "details",
+      "short": "",
+      "type": "bool",
+      "usage": "Show full commit information"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "fix",
+      "short": "f",
+      "type": "bool",
+      "usage": "Close orphaned issues with confirmation"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL). Can combine with --label-any"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label"
+    }
+  ],
+  "ping": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "prime": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "export",
+      "short": "",
+      "type": "bool",
+      "usage": "Output default content (ignores PRIME.md override)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "full",
+      "short": "",
+      "type": "bool",
+      "usage": "Force full CLI output (ignore MCP detection)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "hook-json",
+      "short": "",
+      "type": "bool",
+      "usage": "Wrap output in the SessionStart hook JSON envelope (Claude Code, Gemini CLI, Codex)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "max-memories",
+      "short": "",
+      "type": "int",
+      "usage": "Cap injected persistent memories to N entries (0 = unlimited; falls back to the prime.max-memories config key)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "max-memory-chars",
+      "short": "",
+      "type": "int",
+      "usage": "Cap the total bytes of injected memory entries, at whole-memory boundaries; section header and banner are not counted (0 = unlimited; falls back to the prime.max-memory-chars config key)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "mcp",
+      "short": "",
+      "type": "bool",
+      "usage": "Force MCP mode (minimal output)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "memories-only",
+      "short": "",
+      "type": "bool",
+      "usage": "Output only persistent memories for compact hook contexts"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-memories",
+      "short": "",
+      "type": "bool",
+      "usage": "Omit the persistent memories section (ignored when --memories-only is set, which wins)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "stealth",
+      "short": "",
+      "type": "bool",
+      "usage": "Stealth mode (no git operations, flush only)"
+    }
+  ],
+  "promote": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "r",
+      "type": "string",
+      "usage": "Reason for promotion"
+    }
+  ],
+  "prune": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be pruned with stats"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "f",
+      "type": "bool",
+      "usage": "Actually prune (without this, shows preview)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "ignore-references",
+      "short": "",
+      "type": "bool",
+      "usage": "Delete closed beads even when referenced by open beads (use with care; see --help for details)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "older-than",
+      "short": "",
+      "type": "string",
+      "usage": "Only prune beads closed more than N ago (e.g., 30d, 2w, 60, 36h)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "pattern",
+      "short": "",
+      "type": "string",
+      "usage": "Only prune beads matching ID glob pattern (e.g., 'gm-old-*')"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "retain-ids",
+      "short": "",
+      "type": "bool",
+      "usage": "Retire every pruned id with a permanent tombstone so it can never be created again (see --help)"
+    }
+  ],
+  "purge": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview what would be purged with stats"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "f",
+      "type": "bool",
+      "usage": "Actually purge (without this, shows preview)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "limit",
+      "short": "",
+      "type": "int",
+      "usage": "Purge at most N beads this run, oldest-closed first (0 = no limit); --json reports remaining/has_more"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "older-than",
+      "short": "",
+      "type": "string",
+      "usage": "Only purge beads closed more than N ago (e.g., 7d, 2w, 30, 36h)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "pattern",
+      "short": "",
+      "type": "string",
+      "usage": "Only purge beads matching ID glob pattern (e.g., *-wisp-*)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "retain-ids",
+      "short": "",
+      "type": "bool",
+      "usage": "Retire every purged id with a permanent tombstone so it can never be created again (see --help)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "wisps-plane",
+      "short": "",
+      "type": "bool",
+      "usage": "Select every closed row in the wisps table, including --no-history beads (requires --older-than or --pattern)"
+    }
+  ],
+  "query": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "all",
+      "short": "a",
+      "type": "bool",
+      "usage": "Include closed issues (default: exclude closed)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "cursor",
+      "short": "",
+      "type": "string",
+      "usage": "Continue an earlier query on a BDP service after this cursor, the one its last page printed. The expression and the order are not given again"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "limit",
+      "short": "n",
+      "type": "int",
+      "usage": "Limit results (default: 50, 0 = unlimited)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "long",
+      "short": "",
+      "type": "bool",
+      "usage": "Show detailed multi-line output for each issue"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "offset",
+      "short": "",
+      "type": "int",
+      "usage": "Skip the first N matching results (0-based). Only supported under --proxied-server."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "parse-only",
+      "short": "",
+      "type": "bool",
+      "usage": "Only parse the query and show the AST (for debugging)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "reverse",
+      "short": "r",
+      "type": "bool",
+      "usage": "Invert the sort field's default direction (created/updated/closed default to newest-first, so --sort updated --reverse is oldest-first)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "sort",
+      "short": "",
+      "type": "string",
+      "usage": "Sort by field: priority, created, updated, closed, status, id, title, type, assignee"
+    }
+  ],
+  "ready": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Filter by assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "brief",
+      "short": "",
+      "type": "bool",
+      "usage": "Omit the free-form text (description, design, acceptance criteria, notes, payload, waiters) from each row. Filters that read those fields still select on them. An omitted field is indistinguishable from an empty one; fetch a whole issue with bd show. Requires --json, and cannot be combined with --claim, --gated, --mol or --explain."
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "claim",
+      "short": "",
+      "type": "bool",
+      "usage": "Atomically claim the first ready issue matching the filters"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-label",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issues that have ANY of these labels"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-type",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Exclude issue types from results (comma-separated or repeatable, e.g., --exclude-type=convoy,epic)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "explain",
+      "short": "",
+      "type": "bool",
+      "usage": "Show dependency-aware reasoning for why issues are ready or blocked"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "flat",
+      "short": "",
+      "type": "bool",
+      "usage": "Alias for --plain, spelled the way bd list spells it"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "gated",
+      "short": "",
+      "type": "bool",
+      "usage": "Find molecules ready for gate-resume dispatch"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "has-metadata-key",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues that have this metadata key set"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-deferred",
+      "short": "",
+      "type": "bool",
+      "usage": "Include issues with future defer_until timestamps"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-ephemeral",
+      "short": "",
+      "type": "bool",
+      "usage": "Include ephemeral issues (wisps) in results"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL). Can combine with --label-any"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE). Can combine with --label"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "label-pattern",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by label glob pattern (e.g., 'tech-*' matches tech-debt, tech-legacy)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "label-regex",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by label regex pattern (e.g., 'tech-(debt|legacy)')"
+    },
+    {
+      "annotations": null,
+      "default": "100",
+      "implicit": "",
+      "name": "limit",
+      "short": "n",
+      "type": "int",
+      "usage": "Maximum issues to show (use 0 for unlimited)"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "max-rows",
+      "short": "",
+      "type": "int",
+      "usage": "Hard upper bound on rows fetched from storage. Returns a non-zero exit (code 2) and an error to stderr if exceeded. 0 disables (the default). Overrides BEADS_MAX_ROWS for this invocation. Useful in CI/agent rigs that want a circuit breaker against pathological queries. Not supported under --proxied-server: an explicit --max-rows or BEADS_MAX_ROWS cap errors out rather than silently going unenforced."
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "metadata-field",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Filter by metadata field (key=value, repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "mol",
+      "short": "",
+      "type": "string",
+      "usage": "Filter to steps within a specific molecule"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "mol-type",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by molecule type: swarm, patrol, or work"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "offset",
+      "short": "",
+      "type": "int",
+      "usage": "Skip the first N matching results (0-based). Only supported under --proxied-server."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "Filter to descendants of this bead/epic"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "plain",
+      "short": "",
+      "type": "bool",
+      "usage": "Display issues as a plain numbered list"
+    },
+    {
+      "annotations": null,
+      "default": "true",
+      "implicit": "true",
+      "name": "pretty",
+      "short": "",
+      "type": "bool",
+      "usage": "Display issues in a tree format with status/priority symbols"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "priority",
+      "short": "p",
+      "type": "int",
+      "usage": "Filter by priority"
+    },
+    {
+      "annotations": null,
+      "default": "priority",
+      "implicit": "",
+      "name": "sort",
+      "short": "s",
+      "type": "string",
+      "usage": "Sort policy: priority (default), hybrid, oldest"
+    },
+    {
+      "annotations": null,
+      "default": "0s",
+      "implicit": "",
+      "name": "ttl",
+      "short": "",
+      "type": "duration",
+      "usage": "With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Filter by issue type (task, bug, feature, epic, decision, merge-request). Aliases: mr→merge-request, feat→feature, mol→molecule, dec/adr→decision"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "unassigned",
+      "short": "u",
+      "type": "bool",
+      "usage": "Show only unassigned issues"
+    }
+  ],
+  "recall": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "reclaim": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "any-replica",
+      "short": "",
+      "type": "bool",
+      "usage": "Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "stringSlice",
+      "usage": "Only reclaim leases held by these assignees (repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "List the leases a sweep would revert and change nothing"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "exclude-label",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Never reclaim issues carrying ANY of these labels"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "id",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Only reclaim these issue IDs (repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Only reclaim issues with ALL these labels (AND). Can combine with --label-any"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Only reclaim issues with AT LEAST ONE of these labels (OR). Can combine with --label"
+    },
+    {
+      "annotations": null,
+      "default": "10m0s",
+      "implicit": "",
+      "name": "older-than",
+      "short": "",
+      "type": "duration",
+      "usage": "Only reclaim leases that expired at least this long ago (grace window)"
+    }
+  ],
+  "recompute-blocked": [],
+  "remember": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "key",
+      "short": "",
+      "type": "string",
+      "usage": "Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "reopen": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-revision",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the write only if the issue's current revision equals this value (the decimal int64 from `bd show --json`'s \"revision\" field). One id only: refused before any write when combined with more than one issue id. A mismatch writes nothing and exits 13 (vs 1 for other failures)."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "r",
+      "type": "string",
+      "usage": "Reason for reopening"
+    }
+  ],
+  "restore": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "apply",
+      "short": "",
+      "type": "bool",
+      "usage": "Write the restored content back into the issue (default: display only)"
+    }
+  ],
+  "rules audit": [
+    {
+      "annotations": null,
+      "default": ".claude/rules/",
+      "implicit": "",
+      "name": "path",
+      "short": "",
+      "type": "string",
+      "usage": "Path to rules directory"
+    },
+    {
+      "annotations": null,
+      "default": "0.6",
+      "implicit": "",
+      "name": "threshold",
+      "short": "",
+      "type": "float64",
+      "usage": "Jaccard similarity threshold"
+    }
+  ],
+  "rules compact": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "auto",
+      "short": "",
+      "type": "bool",
+      "usage": "Use audit suggestions to select merge groups"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "dry-run",
+      "short": "",
+      "type": "bool",
+      "usage": "Preview without applying (the default without --force)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Write the composite and delete the source files (without this flag, shows preview)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "group",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Rule names to merge"
+    },
+    {
+      "annotations": null,
+      "default": ".claude/rules/",
+      "implicit": "",
+      "name": "path",
+      "short": "",
+      "type": "string",
+      "usage": "Path to rules directory"
+    }
+  ],
+  "search": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Filter by assignee"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "closed-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues closed before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "created-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues created before date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "desc-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by description substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "empty-description",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with empty or missing description"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "external-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by external ref substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "has-metadata-key",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues that have this metadata key set"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Filter by labels (AND: must have ALL)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "label-any",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Filter by labels (OR: must have AT LEAST ONE)"
+    },
+    {
+      "annotations": null,
+      "default": "50",
+      "implicit": "",
+      "name": "limit",
+      "short": "n",
+      "type": "int",
+      "usage": "Limit results (default: 50)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "long",
+      "short": "",
+      "type": "bool",
+      "usage": "Show detailed multi-line output for each issue"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "metadata-field",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Filter by metadata field (key=value, repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-assignee",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no assignee"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-labels",
+      "short": "",
+      "type": "bool",
+      "usage": "Filter issues with no labels"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "notes-contains",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by notes substring (case-insensitive)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority-max",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by maximum priority (inclusive, 0-4 or P0-P4)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority-min",
+      "short": "",
+      "type": "string",
+      "usage": "Filter by minimum priority (inclusive, 0-4 or P0-P4)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "query",
+      "short": "",
+      "type": "string",
+      "usage": "Search query (alternative to positional argument)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "reverse",
+      "short": "r",
+      "type": "bool",
+      "usage": "Invert the sort field's default direction (created/updated/closed default to newest-first, so --sort updated --reverse is oldest-first)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "sort",
+      "short": "",
+      "type": "string",
+      "usage": "Sort by field: priority, created, updated, closed, status, id, title, type, assignee"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "s",
+      "type": "string",
+      "usage": "Filter by stored status (comma-separated for OR; open, in_progress, blocked, deferred, closed, all). Default searches all statuses including closed. Note: dependency-blocked issues use 'bd blocked'"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "Filter by type (bug, feature, task, epic, chore, decision, message, molecule, gate, spike, story, milestone); custom types require types.custom config, and an unknown type is an error. Aliases: feat/enhancement→feature, mol→molecule, dec/adr→decision, mr→merge-request"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-after",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated after date (YYYY-MM-DD or RFC3339)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "updated-before",
+      "short": "",
+      "type": "string",
+      "usage": "Filter issues updated before date (YYYY-MM-DD or RFC3339)"
+    }
+  ],
+  "set-state": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "",
+      "type": "string",
+      "usage": "Reason for the state change (recorded in event)"
+    }
+  ],
+  "show": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "as-of",
+      "short": "",
+      "type": "string",
+      "usage": "Show issue as it existed at a specific commit hash or branch (requires Dolt; commit hashes must be the full 32-character hash from 'bd history', not a prefix)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "brief-deps",
+      "short": "",
+      "type": "bool",
+      "usage": "Reduce each dependency to its identity fields in JSON output (--json only; drops description, design, notes and acceptance criteria)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "children",
+      "short": "",
+      "type": "bool",
+      "usage": "Show only the children of this issue"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "comments-tail",
+      "short": "",
+      "type": "int",
+      "usage": "Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only, except that with --head it also sets how many comments --json carries; 0 renders every comment unchanged and is the default without --head; N must be >= 0)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "current",
+      "short": "",
+      "type": "bool",
+      "usage": "Show the currently active issue (in-progress, hooked, or last touched)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "head",
+      "short": "",
+      "type": "bool",
+      "usage": "Show a short view of a long issue: the last 1 KB of the notes in place of the description, design, notes and acceptance criteria, and the last 3 comments (--comments-tail N changes the count), followed by one line naming what was withheld; the header, labels, metadata and dependency lists print as usual, and a comment is never cut. With --json the same subset is one object per issue: description, design and acceptance_criteria are absent, notes is the last 1 KB, comments holds the newest bodies, each dependency is reduced as by --brief-deps, and a withheld object counts what was left out (cannot be combined with --short, --long, --refs, --children, --thread, --as-of, --watch or --include-comments)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "id",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Issue ID (use for IDs that look like flags, e.g., --id=gt--xyz)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-comments",
+      "short": "",
+      "type": "bool",
+      "usage": "Stream full comment bodies in JSON output (--json only; may be slow on issues with many comments). Without it the comments field is absent entirely, not truncated: an issue with comments carries comment_count and comments_omitted=true, so check those before reading an absent comments field as none."
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "include-dependents",
+      "short": "",
+      "type": "bool",
+      "usage": "Stream full dependent issues in JSON output (--json only; may be slow on hub beads)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "local-time",
+      "short": "",
+      "type": "bool",
+      "usage": "Show timestamps in local time instead of UTC (date-only fields are always local)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "long",
+      "short": "",
+      "type": "bool",
+      "usage": "Show all available fields (extended metadata, agent identity, gate fields, etc.)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-inbound",
+      "short": "",
+      "type": "bool",
+      "usage": "Leave out the relationships that end at this issue, such as what it blocks (BDP services only, for now)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-outbound",
+      "short": "",
+      "type": "bool",
+      "usage": "Leave out the relationships that start at this issue, such as what it depends on (BDP services only, for now)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-relationships",
+      "short": "",
+      "type": "bool",
+      "usage": "Leave the issue's relationships out (BDP services only, for now: there bd show prints every relationship, inbound and outbound, by default)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "refs",
+      "short": "",
+      "type": "bool",
+      "usage": "Show issues that reference this issue (reverse lookup)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "short",
+      "short": "",
+      "type": "bool",
+      "usage": "Show compact one-line output per issue"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "thread",
+      "short": "",
+      "type": "bool",
+      "usage": "Show full conversation thread (for messages)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "watch",
+      "short": "w",
+      "type": "bool",
+      "usage": "Watch for changes and auto-refresh display"
+    }
+  ],
+  "state": [],
+  "state list": [],
+  "status": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "all",
+      "short": "",
+      "type": "bool",
+      "usage": "Show all issues (default behavior)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "assigned",
+      "short": "",
+      "type": "bool",
+      "usage": "Show issues assigned to current user"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-activity",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip git activity summary (faster)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-blocked",
+      "short": "",
+      "type": "bool",
+      "usage": "Skip blocked-count computation (faster on large rigs; not supported in proxied-server mode)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (this command's own output), json (the service's answer itself, pretty) or raw (the same, compact); default: the bdp.output-mode setting, else text"
+    }
+  ],
+  "statuses": [],
+  "todo done": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "reason",
+      "short": "",
+      "type": "string",
+      "usage": "Reason for closing (default: Completed)"
+    }
+  ],
+  "types": [
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "sections",
+      "short": "",
+      "type": "bool",
+      "usage": "Show required sections for each issue type"
+    }
+  ],
+  "update": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "acceptance",
+      "short": "",
+      "type": "string",
+      "usage": "Acceptance criteria"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "add-label",
+      "short": "l",
+      "type": "stringSlice",
+      "usage": "Add labels (repeatable); -l matches bd create -l"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "allow-empty-description",
+      "short": "",
+      "type": "bool",
+      "usage": "Allow empty description replacement when reading from stdin or file"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "clear-notes append-notes"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "append-notes",
+      "short": "",
+      "type": "string",
+      "usage": "Append to existing notes (with newline separator)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "assignee",
+      "short": "a",
+      "type": "string",
+      "usage": "Assignee ('', '-' or whitespace-only text unassigns)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "await-id",
+      "short": "",
+      "type": "string",
+      "usage": "Set gate await_id (e.g., GitHub run ID for gh:run gates)"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin body-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "body-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read description from file (use - for stdin)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "claim",
+      "short": "",
+      "type": "bool",
+      "usage": "Atomically claim the issue (sets assignee to you, status to in_progress; idempotent if already claimed by you; issues assigned to a pool alias listed in the claim.pools config are claimable too; refused while the issue has an open local blocker unless --force)"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "clear-notes notes",
+          "clear-notes append-notes"
+        ]
+      },
+      "default": "false",
+      "implicit": "true",
+      "name": "clear-notes",
+      "short": "",
+      "type": "bool",
+      "usage": "Clear the notes field (--notes \"\" is refused: an empty value is usually a dead command substitution)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "defer",
+      "short": "",
+      "type": "string",
+      "usage": "Defer until date (empty to clear). Issue hidden from bd ready until then, then auto-wakes to open"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin description"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "description",
+      "short": "d",
+      "type": "string",
+      "usage": "Issue description"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "design design-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "design",
+      "short": "",
+      "type": "string",
+      "usage": "Design notes"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "design design-file"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "design-file",
+      "short": "",
+      "type": "string",
+      "usage": "Read design from file (use - for stdin)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "due",
+      "short": "",
+      "type": "string",
+      "usage": "Due date/time (empty to clear). Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "ephemeral",
+      "short": "",
+      "type": "bool",
+      "usage": "Mark issue as ephemeral (wisp) - not exported to JSONL"
+    },
+    {
+      "annotations": null,
+      "default": "0",
+      "implicit": "",
+      "name": "estimate",
+      "short": "e",
+      "type": "int",
+      "usage": "Time estimate in minutes (e.g., 60 for 1 hour)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "external-ref",
+      "short": "",
+      "type": "string",
+      "usage": "External reference (e.g., 'gh-9', 'jira-ABC', Linear URL)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "force",
+      "short": "",
+      "type": "bool",
+      "usage": "Override refusals: let -a/--assignee overwrite another actor's live in_progress claim (use only for abandoned claims — crashed agent, expired lease; prefer bd reclaim), let -s/--status move the issue into closed (or a configured done status) despite open children or a live blocker (same as bd close --force), let --notes overwrite existing non-empty notes (use --append-notes to preserve history instead), and let --claim take an issue that still has an open local blocker (an unresolved external dependency still refuses the claim)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "history",
+      "short": "",
+      "type": "bool",
+      "usage": "Clear no-history flag (re-enable Dolt commit history)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-assignee",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the update only if the current assignee equals this value (--if-assignee '' requires unassigned); a mismatch writes nothing and exits 13 (vs 1 for other failures). Requires a field update; cannot combine with --claim"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-revision",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the write only if the issue's current revision equals this value (the decimal int64 from `bd show --json`'s \"revision\" field). One id only: refused before any write when combined with more than one issue id. A mismatch writes nothing and exits 13 (vs 1 for other failures). Composes with --if-assignee/--if-status: all guards present must hold."
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "if-status",
+      "short": "",
+      "type": "string",
+      "usage": "Apply the update only if the current status equals this value; a mismatch writes nothing and exits 13 (vs 1 for other failures). Requires a field update; cannot combine with --claim"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "metadata",
+      "short": "",
+      "type": "string",
+      "usage": "Set custom metadata (JSON object, or @file.json to read from file)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "no-history",
+      "short": "",
+      "type": "bool",
+      "usage": "Mark issue as no-history (skip Dolt commits, not GC-eligible)"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "clear-notes notes"
+        ]
+      },
+      "default": "",
+      "implicit": "",
+      "name": "notes",
+      "short": "",
+      "type": "string",
+      "usage": "Replace the notes field (requires --force over existing non-empty notes; --clear-notes clears; --append-notes appends instead)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "output-mode",
+      "short": "",
+      "type": "string",
+      "usage": "How a BDP service's answer is printed: text (shape-aware), markdown (experimental), json (pretty) or raw (compact); default: the bdp.output-mode setting, else text"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "parent",
+      "short": "",
+      "type": "string",
+      "usage": "New parent issue ID (reparents the issue, use empty string to remove parent)"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "persistent",
+      "short": "",
+      "type": "bool",
+      "usage": "Mark issue as persistent (promote wisp to regular issue)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "priority",
+      "short": "p",
+      "type": "string",
+      "usage": "Priority (0-4 or P0-P4, 0=highest)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "remove-label",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Remove labels (repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "session",
+      "short": "",
+      "type": "string",
+      "usage": "Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "set-labels",
+      "short": "",
+      "type": "stringSlice",
+      "usage": "Set labels, replacing all existing (repeatable)"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "set-metadata",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Set metadata key=value (repeatable, e.g., --set-metadata team=platform)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "spec-id",
+      "short": "",
+      "type": "string",
+      "usage": "Link to specification document"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "status",
+      "short": "s",
+      "type": "string",
+      "usage": "New status"
+    },
+    {
+      "annotations": {
+        "cobra_annotation_mutually_exclusive": [
+          "stdin body-file",
+          "stdin description-file",
+          "stdin description",
+          "stdin body",
+          "stdin message"
+        ]
+      },
+      "default": "false",
+      "implicit": "true",
+      "name": "stdin",
+      "short": "",
+      "type": "bool",
+      "usage": "Read description from stdin (alias for --body-file -)"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "title",
+      "short": "",
+      "type": "string",
+      "usage": "New title"
+    },
+    {
+      "annotations": null,
+      "default": "0s",
+      "implicit": "",
+      "name": "ttl",
+      "short": "",
+      "type": "duration",
+      "usage": "With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
+    },
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "type",
+      "short": "t",
+      "type": "string",
+      "usage": "New type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
+    },
+    {
+      "annotations": null,
+      "default": "[]",
+      "implicit": "",
+      "name": "unset-metadata",
+      "short": "",
+      "type": "stringArray",
+      "usage": "Remove metadata key (repeatable, e.g., --unset-metadata team)"
+    }
+  ],
+  "upgrade status": [],
+  "vc commit": [
+    {
+      "annotations": null,
+      "default": "",
+      "implicit": "",
+      "name": "message",
+      "short": "m",
+      "type": "string",
+      "usage": "Commit message"
+    },
+    {
+      "annotations": null,
+      "default": "false",
+      "implicit": "true",
+      "name": "stdin",
+      "short": "",
+      "type": "bool",
+      "usage": "Read commit message from stdin"
+    }
+  ],
+  "where": []
+}

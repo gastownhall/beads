@@ -100,10 +100,12 @@ func (r *configSQLRepositoryImpl) SetConfig(ctx context.Context, key, value stri
 }
 
 func (r *configSQLRepositoryImpl) DeleteConfig(ctx context.Context, key string) error {
-	if _, err := r.runner.ExecContext(ctx, "DELETE FROM config WHERE `key` = ?", key); err != nil {
-		return fmt.Errorf("db: DeleteConfig %s: %w", key, err)
-	}
-	return nil
+	_, err := r.DeleteConfigWithOutcome(ctx, key)
+	return err
+}
+
+func (r *configSQLRepositoryImpl) DeleteConfigWithOutcome(ctx context.Context, key string) (bool, error) {
+	return issueops.DeleteConfigWithOutcome(ctx, r.runner, key)
 }
 
 func (r *configSQLRepositoryImpl) GetAllConfig(ctx context.Context) (map[string]string, error) {

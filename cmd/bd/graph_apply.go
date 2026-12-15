@@ -374,6 +374,9 @@ func createIssuesFromGraph(planFile string, dryRun bool, opts GraphApplyOptions)
 		return HandleErrorRespectJSON("graph create: %v", err)
 	}
 
+	return printGraphApplyResult(result)
+}
+func printGraphApplyResult(result *GraphApplyResult) error {
 	if jsonOutput {
 		return outputJSON(result)
 	}
