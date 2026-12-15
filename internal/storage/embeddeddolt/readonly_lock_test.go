@@ -4,6 +4,7 @@ package embeddeddolt_test
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	holdNomsLocks(t, filepath.Join(beadsDir, "embeddeddolt"))
+	releaseLocks := holdNomsLocks(t, filepath.Join(beadsDir, "embeddeddolt"))
 
 	// Control: a writable open really waits on the held lock.
 	writeCtx, cancelWrite := context.WithTimeout(ctx, 2*time.Second)
@@ -84,6 +85,32 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		defer func() { _ = preview.Close() }()
 		requireLockProbeValue(t, readCtx, preview, "OpenForPreviewCommand")
 		t.Logf("preview open and read under a held LOCK took %s", time.Since(start))
+	})
+
+	// Runs last: it releases the held locks.
+	t.Run("writes through the read-only store are refused", func(t *testing.T) {
+		readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+		defer cancelRead()
+		ro, err := embeddeddolt.OpenReadOnly(readCtx, beadsDir, "lockdb", "main")
+		if err != nil {
+			t.Fatalf("OpenReadOnly under a held LOCK: %v", err)
+		}
+		err = ro.SetLocalMetadata(readCtx, readOnlyLockKey, "written-under-lock")
+		if !errors.Is(err, embeddeddolt.ErrReadOnly) {
+			_ = ro.Close()
+			t.Fatalf("SetLocalMetadata on read-only store = %v, want an error matching embeddeddolt.ErrReadOnly", err)
+		}
+		if err := ro.Close(); err != nil {
+			t.Fatalf("Close read-only store: %v", err)
+		}
+
+		releaseLocks()
+		w, err := embeddeddolt.Open(readCtx, beadsDir, "lockdb", "main")
+		if err != nil {
+			t.Fatalf("writable Open after releasing the locks: %v", err)
+		}
+		defer func() { _ = w.Close() }()
+		requireLockProbeValue(t, readCtx, w, "writable Open after release")
 	})
 }
 
