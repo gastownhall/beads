@@ -4,6 +4,7 @@ package embeddeddolt_test
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 
 	// Hold every noms/LOCK exclusively from a separate file description, as
 	// another bd process would.
-	holdNomsLocks(t, dataDir)
+	release := holdNomsLocks(t, dataDir)
 
 	// Control: a writable open really waits on the held lock (AC-4).
 	t.Run("WritableOpenWaitsForHeldLock", func(t *testing.T) {
@@ -107,6 +108,35 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 			t.Fatalf("GetConfig after idle reopen = %q, %v (after %s); want %q, nil", got, err, time.Since(start), "ro")
 		}
 		t.Logf("idle reopen read took %s while the lock was held", time.Since(start))
+	})
+
+	// AC-3: writes through the read-only store are refused, and the refused
+	// write leaves the committed value intact once the lock is free again.
+	// Runs last: it releases the held locks.
+	t.Run("ReadOnlyStoreRefusesWrites", func(t *testing.T) {
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+		defer rcancel()
+		ro, err := embeddeddolt.OpenReadOnly(rctx, beadsDir, "testdb", "main")
+		if err != nil {
+			t.Fatalf("OpenReadOnly while lock held: %v", err)
+		}
+		if err := ro.SetConfig(rctx, "issue_prefix", "mutated"); !errors.Is(err, embeddeddolt.ErrReadOnly) {
+			ro.Close()
+			t.Fatalf("SetConfig on read-only store = %v; want ErrReadOnly", err)
+		}
+		if err := ro.Close(); err != nil {
+			t.Fatalf("close read-only store: %v", err)
+		}
+		release()
+		w, err := embeddeddolt.Open(ctx, beadsDir, "testdb", "main")
+		if err != nil {
+			t.Fatalf("writable Open after lock release: %v", err)
+		}
+		defer w.Close()
+		got, err := w.GetConfig(ctx, "issue_prefix")
+		if err != nil || got != "ro" {
+			t.Fatalf("GetConfig after release = %q, %v; want %q, nil (the refused write must not have landed)", got, err, "ro")
+		}
 	})
 }
 
