@@ -33,19 +33,19 @@ instead.
 
 ```bash
 bd init --non-interactive
-db=$(bd create "Set up database" -t task -p 1 --silent)
-api=$(bd create "Create API" -t feature -p 2 --silent)
-bd dep add "$api" "$db"    # The API depends on the database
-bd ready                   # Only "Set up database" is ready
+draft=$(bd create "Draft the README" --silent)
+review=$(bd create "Review the README" --silent)
+bd dep add "$review" "$draft"    # Review waits for the draft
+bd ready                         # Only "Draft the README" is ready
 ```
 
-`--silent` returns just the new ID. Claim the database work, then close it
-when you're done.
+`--silent` returns just the new issue ID. Claim the draft, then pretend
+you've finished it and close the issue. You can try this without writing a README.
 
 ```bash
-bd update "$db" --claim
-bd close "$db" --reason "Database is ready"
-bd ready                   # "Create API" is now ready
+bd update "$draft" --claim
+bd close "$draft" --reason "Draft ready for review"
+bd ready                         # "Review the README" is now ready
 ```
 
 `bd init` creates a local [Dolt](https://github.com/dolthub/dolt) database,
@@ -58,8 +58,8 @@ for `bd setup --list`, individual integrations and `bd onboard`.
 
 Ask your agent to try this in the demo project.
 
-> Find the ready issue, claim it and leave a note about the first test
-> you would write. Leave the issue open so we can resume in a new session.
+> Find the ready issue, claim it and leave a note about what you would
+> check first in a README review. Leave the issue open so we can resume in a new session.
 
 Start a new session and ask for the issue and its next step. Follow
 [the agent workflow](https://beads.gascity.com/getting-started/agents)

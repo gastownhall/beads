@@ -88,14 +88,9 @@ bd dep add issue-2 issue-1 --type caused-by
 bd ready
 ```
 
-Output:
-```
-📋 Ready work (1 issues with no blockers):
-
-1. [P1] bd-a1b2: Set up database
-```
-
-An issue is ready when ALL of its blocking dependencies are closed.
+In the [Quick Start](/getting-started/quickstart), `bd ready` shows
+**Draft the README**. Closing that issue clears the only blocker for
+**Review the README**, so it appears the next time you run `bd ready`.
 
 ```bash
 # Filter ready work

@@ -1,13 +1,11 @@
 ---
 title: Quick Start
-description: Initialize beads, create issues with dependencies, find ready work, and unblock your next task
+description: Use two example tasks to see what you can start now and what has to wait.
 ---
 
-## Why Beads?
-
-You need a database before you can build the API. A list of open issues
-shows both. Beads records which issue depends on the other so the next
-person or agent can start with `bd ready`.
+You can draft a README right away. You can only review it once there's
+a draft. In this exercise you'll track both tasks in Beads. You don't
+need to write a file.
 
 ## Installation
 
@@ -31,33 +29,26 @@ Beads stores issues in Dolt, a database that keeps a history of changes.
 It runs inside `bd`, so you don't need a server. Setup also installs Git
 hooks and agent instructions and can commit these files to Git.
 
-### Role configuration
-
-`--non-interactive` skips prompts and defaults to the maintainer role.
-For your own project, use plain `bd init` for interactive setup.
-[`bd init`](/cli-reference/init) also offers `--contributor` for a separate
-planning repository, `--team` for team setup, `--stealth` for private use
-and `--server` for concurrent writers.
+`--non-interactive` skips setup prompts. For other options, see
+[`bd init`](/cli-reference/init).
 
 ## Your first issues
 
 ```bash
-db=$(bd create "Set up database" -t task -p 1 --silent)
-api=$(bd create "Create API" -t feature -p 2 --silent)
+draft=$(bd create "Draft the README" --silent)
+review=$(bd create "Review the README" --silent)
 bd list --status open
 ```
 
-Both issues are open. `--silent` prints just the new bead's hash ID.
-`$db` and `$api` now hold the IDs for this project. Lower priority numbers
-mean more urgent work, with P0 the highest.
+Both issues are open. `--silent` prints just the new issue ID, so
+`$draft` and `$review` hold the IDs you'll use next.
 
 ## Add dependencies
 
 Put the waiting issue first and its blocker second.
 
 ```bash
-bd dep add "$api" "$db"
-bd dep tree "$api"
+bd dep add "$review" "$draft"
 ```
 
 ## Find ready work
@@ -67,31 +58,30 @@ bd ready
 bd ready --explain
 ```
 
-Only **Set up database** is ready. The explanation shows why **Create API**
-is blocked. To inspect the same decision in a script, use
-`bd ready --explain --json` and look at `blocked[0].blocked_by`.
+Only **Draft the README** is ready. The explanation shows that
+**Review the README** is waiting for the draft.
 
-## Work the queue
+## Finish the draft
 
 ```bash
-bd update "$db" --claim
-bd show "$db"
+bd update "$draft" --claim
+bd show "$draft"
 ```
 
-The issue now has an assignee and the status `in_progress`. In this demo,
-assume the database is ready. Close the issue and check again.
+The issue now has an assignee and the status `in_progress`. Imagine
+you've finished the draft. Close its issue and check again.
 
 ```bash
-bd close "$db" --reason "Database is ready"
+bd close "$draft" --reason "Draft ready for review"
 bd ready
 ```
 
-Now **Create API** is ready. Open a new session in the same repository and
-run `bd ready` again. The dependency and the result survive the session.
+Now `bd ready` shows **Review the README**. Open a new session in the same
+repository and run `bd ready` again. You'll see the same review issue.
 
 ## Next steps
 
-- [Continue with an agent](/getting-started/agents) to claim the API issue and leave notes for the next session.
+- [Continue with an agent](/getting-started/agents) to claim the review and leave notes for the next session.
 - [Set up sync](/getting-started/sync-setup) to share issues. The demo has no remote.
 - [Group issues under an epic](/core-concepts/issues) or [organize them with labels and metadata](/core-concepts/issues#labels-and-metadata).
 - [See how Beads decides what's ready](/core-concepts/index).

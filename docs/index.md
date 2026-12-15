@@ -29,8 +29,8 @@ migration.
 
 ## Why Beads?
 
-- **Which task can start?** If the API needs a database, `bd ready` shows
-  the database work first. Closing it makes the API ready.
+- **Which task can start?** A README review needs a draft. `bd ready` shows
+  **Draft the README** first. Close it and **Review the README** appears.
 - **Who's working on it?** `bd update <id> --claim` assigns the issue
   and marks it in progress in one step.
 - **Where did we stop?** Append a note to the issue. In a new session,
