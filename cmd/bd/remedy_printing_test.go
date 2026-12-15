@@ -952,7 +952,13 @@ func TestStoreReadHintsNameTitlesEscaped(t *testing.T) {
 			_ = reportFindDuplicates(context.Background(), []*types.Issue{
 				{ID: "bd-1", Title: hostileName, Description: "one identical body of text", Status: types.StatusOpen},
 				{ID: "bd-2", Title: hostileName, Description: "one identical body of text", Status: types.StatusOpen},
-			}, "mechanical", 0.1, 0, "", nil)
+			}, "mechanical", weightingRaw, 0.1, 0, "", true, nil)
+		}},
+		{"bd find-duplicates --group=false", func() {
+			_ = reportFindDuplicates(context.Background(), []*types.Issue{
+				{ID: "bd-1", Title: hostileName, Description: "one identical body of text", Status: types.StatusOpen},
+				{ID: "bd-2", Title: hostileName, Description: "one identical body of text", Status: types.StatusOpen},
+			}, "mechanical", weightingRaw, 0.1, 0, "", false, nil)
 		}},
 		{"bd mol ready --gated", func() {
 			_ = renderGatedReadyMolecules([]*GatedMolecule{{MoleculeID: "bd-1", MoleculeTitle: hostileName,

@@ -534,5 +534,5 @@ Every metric name, span name, and attribute listed in this document is backed by
 | `hook.exec` events | `hook.stdout` / `hook.stderr` with `bytes` only | `internal/hooks/hooks_otel.go` (`addHookOutputEvents`) |
 | `anthropic.messages.new` | `bd.ai.model`, `bd.ai.operation` | `haiku.go:161-166` |
 | `anthropic.messages.new` | `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.attempts` | `haiku.go:199-203` |
-| `anthropic.messages.new` | `bd.ai.batch_size`; `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.duration_ms` (find_duplicates) | `cmd/bd/find_duplicates.go:498-502`; `find_duplicates.go:520-524` |
+| `anthropic.messages.new` | `bd.ai.batch_size`; `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.duration_ms` (find_duplicates) | `cmd/bd/find_duplicates.go:797-801`; `find_duplicates.go:819-823` |
 | `tracker.sync` / `tracker.detect_conflicts` / `tracker.pull` / `tracker.push` | `sync.*` | `internal/tracker/engine.go:179, 286, 354, 1226` |
