@@ -248,36 +248,23 @@ the Dolt-history compaction, `bd compact`, also hard-reset `main` in older
 releases (`bd compact` in v1.3.2 and earlier); builds with the fixes listed in
 the CHANGELOG move `main` with a soft reset, which this breakage does not
 affect. See
-[Maintenance](#maintenance--bd-prune-and-bd-purge).
+[Maintenance](#maintenance-%E2%80%94-bd-prune-and-bd-purge).
 
 ### New Project
 
-```bash
-# Embedded mode (single writer, no server — default for standalone)
-bd init
+Choose one setup for a new project.
 
-# Server mode (multi-writer, e.g. orchestrator)
-gt dolt start           # Start the Dolt server
-bd init --server        # Initialize with server mode
-
-# Shared server mode (one Dolt server for every project on this machine)
-bd init --prefix myproject --shared-server
-```
+| How you work | Command |
+| --- | --- |
+| Embedded, no server required | `bd init` |
+| Multiple writers on a Dolt server | `bd init --server` |
+| One shared server for projects on this machine | `bd init --prefix myproject --shared-server` |
 
 ### Migrate from SQLite (Legacy)
 
-If upgrading from an older version that used SQLite:
-
-> **Note:** The `bd migrate --to-dolt` command was removed in v0.58.0.
-> For pre-0.50 installations with JSONL data, use the migration script:
->
-> ```bash
-> scripts/migrate-jsonl-to-dolt.sh
-> ```
->
-> See [Troubleshooting](/reference/troubleshooting#circuit-breaker-server-appears-down-failing-fast) if you encounter connection errors after migration.
-
-Migration creates backups automatically. Your original SQLite database is preserved as `beads.backup-pre-dolt-*.db`.
+Preserve the original workspace before making changes. Follow
+[Cross-era upgrades](/getting-started/upgrading#cross-era-upgrades)
+to identify the storage format and choose the migration procedure.
 
 ## Modes of Operation
 
@@ -914,34 +901,26 @@ bd vc status         # Should show the current branch, no uncommitted changes
 
 ### Server Not Running
 
-**Symptom:** Connection refused errors when using server mode.
+Run `bd dolt status`. For a stopped, bd-managed server, use `bd dolt start`.
+For an external server, check the configured host and port or socket and
+confirm the server is listening there.
 
-```
-failed to create database: dial tcp 127.0.0.1:3307: connect: connection refused
-```
-
-**Fix:**
-```bash
-gt dolt start        # Orchestrator command
-# Or
-gt dolt status       # Check if running
-```
+In **proxied-server mode**, if an external upstream refuses a connection
+or its socket is missing, expect MySQL error 2003 with the prefix
+`beads db proxy:` after about a second. Check the upstream even if the
+local proxy is running. A network timeout or a connection lost after the
+MySQL greeting can take longer.
 
 ### Bootstrap Not Running
 
 **Symptom:** `bd list` shows nothing on fresh clone.
 
-**Check:**
-```bash
-ls .beads/dolt/            # Should NOT exist (pre-bootstrap)
-BD_DEBUG=1 bd list         # See bootstrap output
-```
-
-**Force bootstrap:**
-```bash
-rm -rf .beads/dolt         # Remove broken state
-bd list                    # Re-triggers bootstrap
-```
+Run `bd bootstrap --dry-run` in the fresh clone. Confirm that the remote
+has the expected database before running `bd bootstrap`. If a database
+already exists, bootstrap leaves it in place. Preserve the directory
+and check the [sync setup](/getting-started/sync-setup) and
+[recovery guidance](/recovery/init-safety#re-clone-gotchas) before moving
+any data.
 
 ### Database Corruption
 

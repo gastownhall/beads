@@ -3,36 +3,15 @@ title: Installation
 description: Install the bd CLI, Claude Code plugin, and MCP server on macOS, Linux, Windows, and FreeBSD via Homebrew, npm, or go install
 ---
 
-Complete installation guide for all platforms.
+Install `bd` once, then use it in each project. The CLI includes the
+embedded database. You can add [editor integrations](/getting-started/ide-setup)
+or an [MCP server](/integrations/mcp-server) for tools without shell access.
+The MCP server also needs `bd`.
 
-## Components Overview
-
-Beads has several components - here's what they are and when you need them:
-
-| Component | What It Is | When You Need It |
-|-----------|------------|------------------|
-| **bd CLI** | Core command-line tool | Always - this is the foundation |
-| **Claude Code Plugin** | Slash commands + enhanced UX | Optional - if you want `/beads:ready`, `/beads:create` commands |
-| **MCP Server (beads-mcp)** | Model Context Protocol interface | Only for MCP-only environments (Claude Desktop, Amp) |
-
-**How they relate:**
-- The **bd CLI** is the core - install it first via Homebrew, npm, or script
-- The **Plugin** enhances Claude Code with slash commands but *requires* the CLI installed
-- The **MCP server** is an *alternative* to the CLI for environments without shell access
-
-**Important:** Beads is installed system-wide, not cloned into your project. The `.beads/` directory in your project only contains the issue database.
-
-**Typical setups:**
-
-| Environment | What to Install |
-|-------------|-----------------|
-| Claude Code, Cursor, Windsurf | bd CLI (+ optional Plugin for Claude Code) |
-| GitHub Copilot (VS Code) | bd CLI + MCP server |
-| Claude Desktop (no shell) | MCP server only |
-| Terminal / scripts | bd CLI only |
-| CI/CD pipelines | bd CLI only |
-
-**Are they mutually exclusive?** No - you can have CLI + Plugin + MCP all installed. They don't conflict. But most users only need the CLI.
+<Warning>
+Already have a Beads database? [Back up before updating](/getting-started/upgrading).
+Beads 1.4.0 can refuse even `bd export` on an older database.
+</Warning>
 
 ## Quick Install (Recommended)
 
@@ -88,7 +67,7 @@ The installer will:
 On macOS, the script preserves the downloaded binary signature by default. If you explicitly want ad-hoc local re-signing, opt in:
 
 ```bash
-BEADS_INSTALL_RESIGN_MACOS=1 curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | BEADS_INSTALL_RESIGN_MACOS=1 bash
 ```
 
 ### Comparison of Installation Methods
@@ -100,9 +79,9 @@ BEADS_INSTALL_RESIGN_MACOS=1 curl -fsSL https://raw.githubusercontent.com/gastow
 | **npm** | JS/Node.js projects | `npm update -g @beads/bd` | Node.js | Convenient if npm is your ecosystem |
 | **bun** | JS/Bun.js projects | `bun install -g --trust @beads/bd` | Bun.js | Convenient if bun is your ecosystem |
 | **Install script** | Quick setup, CI/CD | Re-run script | curl, bash | Good for automation and one-liners |
-| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.24+ | **Server-mode only** (no embedded Dolt) |
-| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.24+, C compiler | Full embedded-Dolt support |
-| **From source** | Contributors only | `git pull && go build` | Go, git | Full control, can modify code |
+| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.27.4+ | **Server-mode only** (no embedded Dolt) |
+| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.4+, C compiler | Full embedded-Dolt support |
+| **From source** | Contributors only | `make install` | Go 1.27.4+, Git, Make | Full control, can modify code |
 | **AUR (Arch)** | Arch Linux users | `yay -Syu` | yay/paru | Community-maintained |
 
 **TL;DR:** Use Homebrew if available. Use npm if you're in a Node.js environment. Use the script for quick one-off installs or CI.
@@ -113,8 +92,8 @@ Use Homebrew, npm, or the install script if you do not specifically need `go ins
 
 `go install` has two supported modes that give different capabilities:
 
-- **Server-mode only (nocgo, simplest):** `CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest`. Works on any machine with a Go toolchain, no C compiler needed. Produces a server-mode-only binary — you must run an external `dolt sql-server` and use `bd init --server`. See [Dolt](/architecture/dolt) for server-mode setup.
-- **Embedded-capable (cgo):** `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest`. Requires a C compiler (gcc/clang on Unix, MinGW on Windows). Produces a binary with the default embedded-Dolt backend — `bd init` Just Works.
+- **Server-mode only (nocgo, simplest):** `CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest`. No C compiler needed. Produces a server-mode-only binary — you must run an external `dolt sql-server` and use `bd init --server`. See [Dolt](/architecture/dolt) for server-mode setup.
+- **Embedded-capable (cgo):** `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest`. Requires a C compiler (gcc/clang on Unix, MinGW on Windows). Produces a binary with the default embedded-Dolt backend — run `bd init` to start a project.
 
 ICU headers are not required. The embedded-capable command uses `gms_pure_go` so go-mysql-server uses Go's stdlib regexp instead of ICU.
 
@@ -256,7 +235,7 @@ half natively:
 Beads ships with native Windows support—no MSYS or MinGW required.
 
 **Prerequisites:**
-- [Go 1.24+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
+- [Go 1.27.4+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
 - Git for Windows
 
 **Via PowerShell script**:
@@ -303,41 +282,21 @@ Move-Item bd.exe $env:USERPROFILE\AppData\Local\Microsoft\WindowsApps\
 
 ### CLI + Hooks (Recommended)
 
-The recommended approach for Claude Code, Cursor, Windsurf, and other editors with shell access:
+Run `bd init` once in a new project. By default it creates or updates
+`AGENTS.md` and installs project integrations for Claude Code, Codex and
+Cursor. Use `--skip-agents` to skip that step.
+
+To add another tool, run `bd setup --list` and choose one recipe. For
+example, to install and check the Copilot CLI integration, run
 
 ```bash
-# 1. Install bd CLI (see Quick Install above)
-brew install beads
-
-# 2. Initialize in your project
-cd your-project
-bd init --quiet
-
-# 3. Setup editor integration (choose one)
-bd setup claude   # Claude Code - installs SessionStart hooks
-bd setup copilot  # GitHub Copilot CLI - creates .copilot-plugin/plugin.json + .github/copilot-instructions.md
-bd setup cursor   # Cursor IDE - creates .cursor/rules/beads.mdc
-bd setup aider    # Aider - creates .aider.conf.yml
-bd setup codex    # Codex CLI - installs Beads skill, AGENTS.md guidance, and native hooks
-bd setup factory  # Factory.ai Droid - creates/updates AGENTS.md
-bd setup mux      # Mux - creates/updates AGENTS.md
+bd setup copilot
+bd setup copilot --check
 ```
 
-**How it works:**
-- `bd init` creates or updates `AGENTS.md` and installs project Claude/Codex integrations by default unless you use `--skip-agents` or `--stealth`
-- Editor hooks/rules inject `bd prime` automatically on session start
-- Codex 0.129.0+ uses native `/hooks`: SessionStart injects `bd prime`, compact hooks mark context stale, and the next prompt after compaction refreshes Beads context once
-- `bd prime` provides ~1-2k tokens of workflow context
-- You use `bd` CLI commands directly
-- Git hooks (installed by `bd init`) refresh exports and legacy fallbacks; `bd dolt push/pull` syncs the database
-- `bd onboard` prints the small manual snippet for unsupported agents or custom instruction files
-
-**Why this is recommended:**
-- **Context efficient** - ~1-2k tokens vs 10-50k for MCP tool schemas
-- **Lower latency** - Direct CLI calls, no MCP protocol overhead
-- **Universal** - Works with any editor that has shell access
-
-**Verify installation:** every recipe supports a check flag, e.g. `bd setup claude --check` or `bd setup copilot --check`.
+Use `bd onboard` for instructions you can paste into a custom file.
+See [Agent and IDE setup](/getting-started/ide-setup) for hooks and
+per-editor settings.
 
 ### Claude Code Plugin (Optional)
 
@@ -371,7 +330,7 @@ This setup is currently project-scoped only. It writes `.copilot-plugin/plugin.j
 
 ### MCP Server (Alternative)
 
-Use MCP only when CLI is unavailable (Claude Desktop, Sourcegraph Amp without shell):
+For clients without shell access, install `beads-mcp` alongside `bd`.
 
 ```bash
 # Using uv (recommended)
@@ -463,84 +422,14 @@ See [Claude Code Plugin](/integrations/claude-code-plugin) for alternative insta
 
 ## Updating bd
 
-Upgrade checklist:
+Follow [Upgrading](/getting-started/upgrading) for the commands for each
+installation method. Back up first with your current binary. If several
+clones sync through a Dolt remote, only one migrates. The others need
+their old binary to pull the result.
 
-1. With your current `bd`, sync remote-backed databases before installing the
-   new binary:
-   `bd dolt pull`
-   `bd dolt commit`
-   `bd dolt push`
-2. Back up before migration:
-   `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`
-3. Upgrade using the command for your install method below.
-4. After upgrading:
-   `bd info --whats-new`
-   `bd hooks install`
-   `bd version`
-5. If crossing a schema migration on a remote-backed database, only the
-   designated migrator runs:
-   `bd migrate schema`
-   `bd dolt push`
-
-Other clones should install the new binary and run `bd bootstrap`, not
-independently migrate. For the full procedure, see [Upgrading](/getting-started/upgrading).
-
-### Quick install script (macOS/Linux/FreeBSD)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
-```
-
-### PowerShell installer (Windows)
-
-```pwsh
-irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 | iex
-```
-
-### Homebrew
-
-```bash
-brew upgrade beads
-```
-
-### npm
-
-```bash
-npm update -g @beads/bd
-```
-
-### bun
-
-```bash
-bun install -g --trust @beads/bd
-```
-
-### go install
-
-Use whichever mode you installed with originally:
-
-```bash
-# Server-mode only
-CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest
-
-# Embedded-capable
-CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest
-```
-
-### From source
-
-```bash
-cd beads
-git pull
-make build
-sudo mv bd /usr/local/bin/
-```
-
-Prereleases (e.g. release candidates) are published only as GitHub prereleases
-and are not pushed to the stable Homebrew/npm/PyPI channels, so `brew upgrade`
-and friends will not move you onto them — fetch the prerelease build explicitly.
-
-For post-upgrade steps (hooks, migrations), see [Upgrading](/getting-started/upgrading).
+Release candidates are available from
+[GitHub prereleases](https://github.com/gastownhall/beads/releases).
+The stable Homebrew, npm and PyPI channels skip them.
 
 ## Uninstalling
 

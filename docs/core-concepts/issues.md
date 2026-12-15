@@ -3,29 +3,32 @@ title: "Issues & Dependencies"
 description: "The issue model: fields, types, priorities, and the dependencies that decide what work is ready"
 ---
 
-Understanding the issue model in beads.
+Each bead records a piece of work. Use dependencies to tell Beads when
+work can start, labels to group issues and metadata for project-specific
+fields.
 
 ## Issue Structure
 
-Every issue has:
+`bd show <id> --json` returns an array even for one issue. For example,
+filter the response to the fields your script needs with `jq`.
 
 ```bash
-bd show bd-42 --json
+bd show bd-a1b2 --json | jq '.[0] | {id, title, issue_type, status, priority}'
 ```
+
+Example with a sample ID (replace `bd-a1b2` with an ID from `bd list`).
 
 ```json
 {
-  "id": "bd-42",
+  "id": "bd-a1b2",
   "title": "Implement authentication",
-  "description": "Add JWT-based auth",
-  "type": "feature",
+  "issue_type": "feature",
   "status": "open",
-  "priority": 1,
-  "labels": ["backend", "security"],
-  "created_at": "2024-01-15T10:30:00Z",
-  "updated_at": "2024-01-15T10:30:00Z"
+  "priority": 1
 }
 ```
+
+See the [JSON reference](/reference/json-schema) for the complete response.
 
 ## Issue Types
 
@@ -65,29 +68,60 @@ bd create "Update dependencies" -t chore -l "maintenance,security"
 bd create "Task" -t task --json
 ```
 
+## Labels and metadata
+
+Try this in a scratch project. `bd label rename` changes the label across
+the entire database, including closed issues and wisps. See
+[Renaming labels](/core-concepts/labels#renaming-labels) and
+[Count issues by metadata](/core-concepts/metadata#count-issues-by-metadata).
+
+```bash
+id=$(bd create "Fix login timeout" -t bug -l authn --metadata '{"team":"identity","area":"login"}' --silent)
+bd count --metadata-field team=identity --metadata-field area=login
+bd label rename authn auth --dry-run
+```
+
+The count includes issues that match both fields. The preview shows how
+many issues would change and lists up to ten. Check it before applying.
+
+```bash
+bd label rename authn auth
+bd show "$id"
+```
+
+An issue that already has `auth` keeps it and loses `authn`. Repeating
+the rename after the old label is gone changes nothing.
+
+## Reading long discussions
+
+Using the same issue, add two comments and read the latest one.
+
+```bash
+bd comments add "$id" "Reproduced on mobile"
+bd comments add "$id" "Check token expiry"
+bd show "$id" --comments-tail 1
+```
+
+The text view reports one hidden comment and shows “Check token expiry”.
+Omit `--comments-tail` or pass `0` to read them all.
+
+For agents, `bd show "$id" --json` returns `comment_count` and sets
+`comments_omitted` to `true` when it leaves out comment bodies.
+`--comments-tail` only affects text. Request `--json --include-comments`
+when you need the full thread.
+
 ## Dependencies
 
 ### Blocking Dependencies
 
-The `blocks` relationship affects the ready queue:
-
-```bash
-# Add dependency: bd-2 depends on bd-1
-bd dep add bd-2 bd-1
-
-# View dependencies
-bd dep tree bd-2
-
-# See blocked issues
-bd blocked
-
-# See ready work (not blocked)
-bd ready
-```
+`bd dep add <blocked> <blocker>` makes the first bead wait for the second.
+Use `bd dep tree <id>` to see dependencies and `bd ready --explain` to see
+why work is blocked. The [Quick Start](/getting-started/quickstart#add-dependencies)
+shows the effect of closing a blocker.
 
 ### Structural Relationships
 
-These don't affect the ready queue:
+These links organize work. A blocked parent can also keep its children out of ready work.
 
 ```bash
 # Parent-child (epic subtasks)
@@ -106,7 +140,7 @@ bd dep relate bd-1 bd-2
 | Type | Description | Ready Queue Impact |
 |------|-------------|-------------------|
 | `blocks` | Hard dependency | Yes - blocked items not ready |
-| `parent-child` | Epic/subtask hierarchy | No |
+| `parent-child` | Epic/subtask hierarchy | Indirectly, through the parent |
 | `discovered-from` | Tracks origin of discovery | No |
 | `related` | Soft relationship | No |
 
@@ -165,15 +199,14 @@ bd list --status in_progress
 
 # By priority
 bd list --priority 1
-bd list --priority 0,1  # Multiple
+bd list --priority-max 1  # P0 and P1
 
 # By type
 bd list --type bug
-bd list --type feature,task
 
 # By label
 bd list --label-any urgent,critical
-bd list --label-all backend,security
+bd list --label backend,security
 
 # Combined filters
 bd list --status open --priority 1 --type bug --json

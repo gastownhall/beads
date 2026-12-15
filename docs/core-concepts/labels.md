@@ -382,19 +382,15 @@ Output:
 
 ### Renaming Labels
 
-`bd label rename` fixes a label everywhere it appears, in one command, instead
-of a per-issue add-then-remove loop:
+Preview a database-wide change first. The preview shows a count and up
+to ten matching issues.
 
 ```bash
-# Fix a typo or a taxonomy drift across the whole database
-bd label rename Backend backend
-
-# Preview the blast radius first - no writes, just a count and the first issues
 bd label rename Backend backend --dry-run
 ```
 
-If an issue already carries the new label, the rename doesn't error - it
-drops the stale old label and reports that issue as a merge:
+Once you've checked the matches, run `bd label rename Backend backend`.
+If an issue already carries the new label, Beads removes the old one and counts the issue as a merge.
 
 ```
 Renamed label 'Backend' to 'backend': 6 issues (2 already had 'backend')

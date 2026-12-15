@@ -3,12 +3,21 @@ title: Issue Metadata
 description: Storing arbitrary JSON on issues as the extension point for integrations and execution hints
 ---
 
-The `metadata` field on issues accepts arbitrary JSON. Any valid JSON value is stored as-is.
+Use `metadata` for project-specific fields that you want to query without
+parsing an issue's title or description.
 
-Metadata is the preferred extension point for data that is specific to an
-integration, orchestrator, team workflow, or experimental automation. Before
-adding first-class fields, commands, or schema changes, check the
-[Project Charter](https://github.com/gastownhall/beads/blob/main/engdocs/PROJECT_CHARTER.md#schema-boundary).
+## Count issues by metadata
+
+```bash
+bd create "Fix login timeout" -t bug --metadata '{"team":"identity","area":"login"}'
+bd count --metadata-field team=identity
+bd count --metadata-field team=identity --metadata-field area=login
+```
+
+The first count covers the identity team. The second counts only that
+team's login issues. Each filter must match. Use `bd list` with the same
+filters to see matching issues. Specify `--status open` on both commands
+to compare open issues.
 
 ## Example: Agent Execution Metadata
 

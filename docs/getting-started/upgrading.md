@@ -1,52 +1,67 @@
 ---
 title: Upgrading
-description: Upgrade the bd binary, refresh git hooks, run schema migrations, and handle remote-backed and cross-era databases
+description: Back up before installing Beads 1.4.0, choose who migrates, and verify the result.
 ---
 
-How to upgrade bd and keep your projects in sync.
+Upgrading from 1.3.x or earlier? Installing the 1.4.0 binary leaves your
+database alone. By default, even `bd ready` and `bd export` refuse an older
+database until you consent to the schema change.
+
+<Warning>
+**Migration is one-way.** Back up with your current `bd` before installing
+1.4.0. Running `bd migrate schema` grants consent without a prompt.
+To go back, [restore the backup](#recovery-after-upgrade).
+Never run an old client against a migrated database. In proxied-server
+mode, 1.3.4 can still read and write it despite what the CLI warning says.
+</Warning>
 
 ## Checking for Updates
 
-```bash
-# Current version
-bd version
-
-# What changed since the version you were running — the delta, not the archive
-bd upgrade review
-bd upgrade review --json  # Machine-readable
-
-# The full release history (large; every version bd knows about)
-bd info --whats-new
-```
+Check `bd version` and the [release notes](https://github.com/gastownhall/beads/releases/tag/v1.4.0).
+If you use Gas City, follow the [Gas City 1.5.2 upgrade guide](https://github.com/gastownhall/gascity/releases/tag/v1.5.2)
+first. Gas City 1.5.1 and older can't use the migrated database.
+Homebrew can upgrade both tools together.
 
 ## Short Version
 
-1. With your current `bd`, sync remote-backed databases before installing the
-   new binary:
-   `bd dolt pull`
-   `bd dolt commit`
-   `bd dolt push`
-2. Back up **with that same current binary**, before installing:
-   `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`
-3. Upgrade using the command that matches your install method.
-4. After upgrading:
-   `bd upgrade review`
-   `bd hooks install`
-   `bd version`
-5. If crossing a schema migration on a remote-backed database, only the
-   designated migrator runs:
-   `bd migrate schema`
-   `bd dolt push`
+1. Pause agents, CI jobs and other writers. Stop long-running `bd serve`
+   processes. Unset `BD_ALLOW_MIGRATE` and `BD_ALLOW_REMOTE_MIGRATE` wherever
+   `bd` runs. Either set to `1` can let the first command migrate without asking.
+2. With your current `bd`, run `bd dolt remote list` in the project if you
+   use embedded mode. Even a solo project can have a Dolt remote from Git
+   `origin`. Choose your path below **before installing**.
+3. [Back up](#back-up-first-with-the-binary-you-have-now) each database.
+   If you sync with a remote, follow the sync and backup order in the table.
 
-Other clones must not migrate independently. After the migrator pushes, each
-other clone runs `bd dolt pull` with its current binary, then installs the new
-one. A clone that already has the new binary adopts the migrated database by
-moving its local database aside and running `bd bootstrap`; `bd bootstrap` on
-its own leaves an existing database untouched. The full procedure is below.
+| Where your issues live | What to do |
+| --- | --- |
+| Embedded, no remote | Back up, [install](#upgrading), confirm `bd version`, then run `bd migrate schema` once in the project when ready. |
+| Database with a Dolt remote | [Sync all clones first](#remote-backed-databases-and-multiple-clones). One clone migrates and pushes. The others pull with the old CLI before upgrading. |
+| Shared, external or proxied Dolt server | [Coordinate all clients](#shared-servers) and migrate once per database. If there's also a remote, both rules apply. |
+| Historical SQLite or legacy Dolt workspace | Start with [Cross-era upgrades](#cross-era-upgrades). |
+
+After migrating, [verify each workspace](#after-upgrading). To postpone
+the upgrade, keep using the matching old binary on the unmigrated store.
+
+### Back up first, with the binary you have now
+
+For an embedded project, copy the whole `.beads/` directory to a new
+location outside the project while no process is using it. For example,
+in a Unix shell with a fresh destination, run `cp -R .beads ../beads-before-1.4`.
+Keep the copy until you've checked the upgrade.
+
+Alternatively, configure a separate destination once with
+`bd backup init <path>` and run `bd backup sync`. Bare `bd backup` prints
+help. On a shared or external Dolt server, back up each database on the
+server with `dolt backup` before upgrading Dolt.
+
+The automatic backup in `.beads/backup` can be overwritten after migration.
+An issue export lacks audit events and Dolt history. Neither is a rollback
+point.
 
 ## Upgrading
 
-Use the command that matches your install method.
+Use the command that matches your install method. For Go builds of 1.4.0, use Go 1.27.4 or newer.
 
 | Install method | Platforms | Command |
 |---|---|---|
@@ -57,19 +72,7 @@ Use the command that matches your install method.
 | go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
-| From source (Unix shell) | macOS, Linux, FreeBSD | `git pull && make build` |
-
-### Quick install script (macOS/Linux/FreeBSD)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
-```
-
-### PowerShell installer (Windows)
-
-```pwsh
-irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 | iex
-```
+| From source (Unix shell) | macOS, Linux, FreeBSD | `make install` from a checkout of `v1.4.0` |
 
 ### Homebrew
 
@@ -89,116 +92,49 @@ brew untap steveyegge/beads 2>/dev/null || true
 brew install beads
 ```
 
-### go install
-
-```bash
-# Server-mode only
-CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest
-
-# Embedded-capable
-CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest
-```
-
-### From Source
-
-```bash
-cd beads
-git pull
-make build
-sudo mv bd /usr/local/bin/
-```
-
 ## After Upgrading
 
-**Important:** After upgrading, update your hooks:
+A successful `bd migrate schema` can print `Schema already at v74` even
+on the first run. The database can reach v74 while the command opens it.
+In server mode, if `bd doctor` still reports a 1.3.x version marker, run
+bare `bd migrate` once per database to update the marker.
+
+Run these checks in each workspace, then restart services with the new
+binary. Skip the hooks step if you don't use Git hooks.
 
 ```bash
-# 1. Check what changed
-bd info --whats-new
-
-# 2. Update git hooks to match new version
+bd version
+bd recompute-blocked
 bd hooks install
-
-# 3. Check for any outdated hooks
-bd info  # Shows warnings if hooks are outdated
-
-# 4. If using Dolt backend, restart the server
-bd dolt stop && bd dolt start
+bd ready
 ```
 
-**Why update hooks?** Git hooks are versioned with bd. Outdated hooks may miss export refresh, legacy fallback, or safety fixes.
+Check that the expected issues are ready. Refresh the
+[agent integration](/getting-started/ide-setup) you use, such as `bd setup codex`.
+See the [release checklist](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md)
+for settings permissions, credential rotation and persisted protos with gates.
+Use `bd info --whats-new` to browse changes after migrating.
 
 ## Database Migrations
 
-After major upgrades, check for database migrations:
+1.4.0 migrates a 1.3.x database from schema v66 to v74. A 1.2.2 or
+1.1.x database can go from v53 to v74 in one consented run. If upgrading
+from 1.2.x or older, also read the [1.3.0 breaking changes](https://github.com/gastownhall/beads/releases/tag/v1.3.0).
+Follow the 1.4.0 backup and consent steps here. The old schema cursor
+rollback procedure cannot undo this upgrade.
 
-```bash
-# Inspect migration plan (AI agents)
-bd migrate --inspect --json
-
-# Preview migration changes
-bd migrate --dry-run
-
-# Apply migrations
-bd migrate schema
-
-# Migrate and clean up old files
-bd migrate --yes
-```
+**For agents**, a refusal is a decision for the operator. In JSON output,
+show them `migrate_consent.options` or `remote_migrate_gate.options`.
+Don't run migration commands, add `--force` or set consent variables to
+clear the error. A forced migration also grants consent.
 
 ### Upgrading to 1.3.0
 
-A 1.2.2 or 1.1.x database sits at schema v53, and 1.3.0 knows v66. That is more
-than a routine upgrade: 1.2.2 was a recovery release that shipped the 1.1 code
-under a higher version number, so there is a release line's worth of schema
-between the two.
+If you are still targeting 1.3.0, use its
+[version-specific instructions](https://github.com/gastownhall/beads/releases/tag/v1.3.0).
+If you passed through 1.3.x, check for stale blocked issues after upgrading.
 
-#### Back up first, with the binary you have now
-
-Do this **before** you install 1.3.0. Under the new binary, `bd export` triggers
-the migration before it exports, so a snapshot taken afterwards is a
-post-migration snapshot and cannot protect you against the migration going
-wrong. The same ordering rule as the section below applies: do all syncing with
-your **current** binary, since once 1.3.0 is installed the pending-migration
-gate refuses `bd dolt push` and `bd dolt pull` too.
-
-```bash
-# with your CURRENT bd:
-bd dolt push                                                   # remote-backed stores only
-bd export --all -o .beads/backup/pre-1.3.0-$(date +%Y%m%d).jsonl
-```
-
-For a Dolt-native snapshot that keeps history and config, configure a
-destination and sync it. Bare `bd backup` takes no backup — it is a command
-group that prints help and exits 0:
-
-```bash
-bd backup init <path-or-dolthub-url>   # once, to configure a destination
-bd backup sync                         # take the snapshot
-```
-
-#### What the migration looks like
-
-On an embedded or local store, the first command you run after installing
-applies the whole set, in place. (A shared `dolt sql-server` is never
-auto-migrated — see [Shared servers](#shared-servers) below.) The main series
-runs 0054 → 0066 (13 migrations), and then the clone-local series runs through
-the same printer with its own numbering, 0012 → 0026 — so it is about
-**28 migrations**, and the counter visibly restarts partway through:
-
-```
-Applying migration 0065: widen_wisp_comments_text…
-Applying migration 0066: add_events_journal_actor…
-Applying migration 0012: create_leases…      ← clone-local series, not a restart
-```
-
-A counter jumping backwards looks exactly like a loop. It is not one — let it
-finish. Expect the run to take noticeably longer than the commands after it
-(two passes rewrite rows rather than reshaping tables). It is crash-resumable
-and picks up where it left off.
-
-Those lines go to stderr, and only when stderr is a terminal, so a piped or CI
-upgrade prints nothing at all. Silence there is not a stall either.
+### Checking an upgraded database
 
 #### Repair blocked flags after migrating
 
@@ -213,8 +149,11 @@ releases that link Dolt older than 2.4.0 (every release through v1.3.x) is
 likely affected too. Upgrading bd does not fix these rows by itself, because
 0059 never runs again.
 
-**Releases after v1.3.4** repair them automatically. The schema migration
-(migration 0075, applied with your consent like any other) records that a
+**On 1.4.0, run `bd recompute-blocked` once per workspace.** This release
+ends at schema v74. Only builds that include migration 0075 repair them automatically.
+
+<Accordion title="How the repair works in builds with migration 0075">
+Migration 0075 records that a
 repair is owed, and the clone-local step that follows recomputes every flag
 from the dependency graph and commits issues, dependencies and metadata in
 one commit labeled `schema: repair is_blocked flags left by 0059
@@ -259,7 +198,9 @@ Recomputing is_blocked for every issue and wisp (gastownhall/beads#7037)…
   cause (a skipped post-pull recompute, a conflict resolved by hand) is
   corrected and counted too.
 
-**With v1.3.4 or earlier**, run `bd recompute-blocked --json` once in each
+</Accordion>
+
+On 1.4.0 and on **v1.3.4 or earlier**, run `bd recompute-blocked --json` once in each
 database, and in each clone that has wisps. It recomputes every flag from the
 dependency graph and commits the result, so it is safe on any database and
 changes nothing where the flags already agree. It works in embedded, server
@@ -280,179 +221,68 @@ migration's partial changes.
 
 #### Upgrade every client that shares a store, together
 
-A bd binary refuses a database migrated past the schema it knows, rather than
-proceeding blind. One machine upgrading takes the shared store forward and every
-client still on 1.2.2 stops working. Check for a second binary earlier in your
-`PATH` with `which -a bd`, and restart any long-running `bd serve` — noting that
-`bd --readonly serve` is now refused outright, so a server scripted with that
-flag will not come back up until you drop it.
-
-If the store is a shared `dolt sql-server` rather than a local one, follow
-[Shared servers](#shared-servers) below: 1.3.0 will not migrate it without
-explicit consent, precisely so the fleet upgrade can come first.
-
-If you need to go back, the rollback is a schema-cursor rollback rather than a
-downgrade of the data — see
-[Accidental v1.2.1 Release](/recovery/accidental-1-2-1-release), whose
-procedure is the same for any cursor rollback even though its worked example is
-that release.
-
-Once you are on the new binary, `bd upgrade review` prints exactly the changes
-between the version you were running and this one. Several commands changed
-defaults, so read it before your first session.
+Check for stray binaries with `which -a bd` on Unix. Restart `bd serve`
+with 1.4.0 only after migration. If your service uses `bd --readonly serve`,
+that combination is refused. Review access controls before enabling writes.
 
 ### Remote-backed databases and multiple clones
 
-`bd` refuses to silently apply pending schema migrations to a database that has
-a Dolt remote configured. Migrating more than one clone of a shared remote
-independently forks the schema, after which `bd dolt pull` can no longer merge —
-the break is silent and, across a primary-key-reshaping migration, unrecoverable
-([#4259](https://github.com/gastownhall/beads/issues/4259)). The supported flow
-is: one machine migrates and publishes; every other clone takes the migrated
-database from the remote instead of migrating its own.
+Choose one clone to migrate and publish the result. Migrating two clones
+independently can fork the schema and prevent later merges
+([#4259](https://github.com/gastownhall/beads/issues/4259)).
+A single clone with a remote follows steps 1 and 2. For a shared or proxied server,
+see [Shared servers](#shared-servers) before running any commands.
 
-This applies to **every** upgrade that crosses a pending migration on a
-remote-backed database — the same procedure whether you are moving to a
-prerelease or to a stable release.
-
-The gate is **state-aware by default**
-([#4516](https://github.com/gastownhall/beads/issues/4516)): before blocking,
-`bd` consults the remote's *cached* schema state and
-
-- **auto-migrates** when the remote is at the same schema version as this
-  clone — no one has migrated yet, so this clone is a safe first-mover
-  (concurrent first-movers converge to identical tables). It reminds you to
-  `bd dolt push` afterwards. This applies to embedded mode only: a shared
-  server always stops for consent, because migrating it changes the schema
-  every connected client sees (see [Shared servers](#shared-servers) below).
-- **stops and directs you to adopt** (`bd bootstrap`) when the remote has
-  already been migrated by another clone. On a clone that already has a local
-  database, `bd bootstrap` by itself reports `Nothing to do.` and changes
-  nothing; adopt with the steps under *Multiple clones sharing one remote*
-  below.
-- **stops for a human decision** when this clone and the remote applied
-  different content for the same migration (a genuine fork), or when the
-  remote's schema state cannot be read from the cached ref.
-
-Set `BD_SMART_GATE=0` to opt out and make the gate block unconditionally.
-The recipes below are the explicit path and work the same in either mode.
-
-**Important ordering:** once the new binary is installed, a database with
-pending migrations is gated on **every** open — `bd dolt push` and `bd dolt
-pull` are refused too, not just `bd migrate`. So do all syncing with your
-**current** binary, *before* you install the new one.
-
-There is one exception, and the gate names it when it applies: if the stop is
-the *data-behind* one — this clone is level with the remote on schema but is
-missing commits it has not pulled — then `bd dolt pull` is the remedy and is
-allowed through, because migrating before that pull is what wedges the clone.
-A proxied-server workspace refuses `bd dolt pull` outright, so there the pull
-runs on the server host instead. See
-[Clone behind the remote](#clone-behind-the-remote). Every other
-pending-migration refusal still blocks the pull, so the ordering rule above is
-what to plan for.
-
-**Back up before you migrate.** Schema migrations assume the database matches
-the shape the previous migrations left behind; real databases sometimes drift
-(interrupted writes, tooling bugs, very old bootstraps). A JSONL export is
-cheap, issue-complete, and importable by any bd version:
+**1. On every clone, use the old binary.** Stop editing, sync and
+[back up the full database](#back-up-first-with-the-binary-you-have-now).
+Keep a separate issue export too, for local data such as wisps.
 
 ```bash
-bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl
-```
-
-`bd export` captures issues, not Dolt history or config — for a full snapshot
-also copy the `.beads` directory (or `dolt backup` in server mode) while no
-`bd` command is running.
-
-**Single clone (including a solo user with a remote):**
-
-```bash
-bd dolt push                              # 1. CURRENT binary: publish all local work
-bd export --all -o .beads/backup/pre-migrate.jsonl   # 2. backup (see above)
-# 3. install the new binary (see Upgrading above)
-bd migrate schema                         # 4. migrate as the designated migrator
-bd dolt push                              # 5. publish the migrated schema
-bd version                                # 6. confirm the new version is active
-```
-
-If `bd`'s remote-migrate gate blocks the run, it prints the available options —
-migrating here as the designated migrator, adopting the remote's already-migrated
-database, or recovering a fork — and asks for an explicit operator decision.
-Follow the guidance it prints.
-
-For scripted or CI upgrades where nobody reads the output, run
-`bd migrate schema` as an explicit step in exactly one job, never in all of
-them. If the gate blocks a run it prints both the available options and the
-scripted override that fits the situation.
-
-**Multiple clones sharing one remote:**
-
-```bash
-# 1. With your CURRENT (old) binary, on EVERY clone: get in sync, commit and
-#    publish all work, and back up, then stop editing until the upgrade is
-#    done. If the push is rejected because another clone pushed first, run
-#    the first three commands again.
 bd dolt pull
 bd dolt commit
 bd dolt push
-mkdir -p .beads/backup
-bd export --all -o .beads/backup/pre-migrate.jsonl
-
-# 2. Designated migrator ONLY, once every other clone has finished step 1:
-#    run step 1's pull, commit and push once more with the CURRENT binary,
-#    then install the new binary, migrate and publish.
-bd migrate schema
-bd dolt push
-
-# 3. Every OTHER clone, after the migrator has pushed: pull the migrated
-#    database while still on the CURRENT binary, then install the new binary.
-bd dolt pull
-bd version                    # after installing: confirm the new version
 ```
 
-The pull in step 3 brings the migrated schema down with the data, so the new
-binary finds nothing to migrate and the clone keeps its local state. Between
-that pull and the install, the old binary refuses the database (it is now
-newer than the schema the old binary knows), so install straight away. On the
-upgrade to 1.3.0 the clone's earlier `events` audit rows are the exception:
-they stop syncing with migration 0062, so after that pull they remain only in
-history.
+After the full backup, export to a fresh file outside the workspace.
+
+```bash
+bd export --all -o ../pre-migrate.jsonl
+```
+
+Use a different filename for each clone. If the push was rejected because
+another clone pushed first, repeat the sync and backup before proceeding.
+
+**2. On the designated clone only**, repeat the pull, commit and push with
+the old binary after all other clones finish. The remote check uses cached
+state. Once you're up to date, install 1.4.0, then migrate and publish.
+
+```bash
+bd migrate schema && bd dolt push
+```
+
+If migration stops, don't push. If you're [behind](#clone-behind-the-remote),
+pull first. If another clone has migrated, adopt its database. For a fork
+or unknown remote state, stop and resolve it with the operator. Never force
+a second migration.
+
+**3. On each remaining clone**, after the migrator pushes, run `bd dolt pull`
+with the old binary, then immediately install 1.4.0. Run no other old
+commands on the migrated store. [Verify each workspace](#after-upgrading).
 
 Run `bd dolt commit` in step 1 even on a clone where you wrote nothing, so
 that the step 3 pull is a fast-forward: on 1.2.2 a pull that merges can leave
 part of the merge uncommitted, and on the upgrade to 1.3.0 that leftover turns
 the step 3 pull into a merge that cannot succeed (see
 [Pull fails on a clone still on the old release](/recovery/sync-failures#pull-fails-on-a-clone-still-on-the-old-release)).
-It prints `Nothing to commit.` when nothing is pending. The migrator syncs
-again in step 2 because the gate judges whether a clone is behind from its
-last fetch: a migrator that has not fetched since the other clones pushed
-migrates as if it were level, and its push is then rejected as a
-non-fast-forward. On the upgrade to 1.3.0 that leaves the migrator in
-[Merge blocked on the events table (migration 0062)](/recovery/sync-failures#merge-blocked-on-the-events-table-migration-0062).
+It prints `Nothing to commit.` when nothing is pending.
 
-**A clone that already runs the new binary** cannot take step 3 as written: the
-gate refuses `bd dolt pull` while the clone has pending migrations. Adopt the
-migrated database by re-cloning it. `bd bootstrap` never replaces an existing
-database — run against one, it prints `Database already exists` and
-`Nothing to do.` and leaves the clone on the old schema — so move the local
-database aside first, then re-apply the step 1 backup:
-
-```bash
-mv .beads/embeddeddolt .beads/backup/embeddeddolt.pre-adopt   # embedded mode (the default)
-bd bootstrap                                 # clones the migrated database from the remote
-bd import .beads/backup/pre-migrate.jsonl    # restores what a re-clone cannot bring
-```
-
-The re-clone brings only what the remote has, so the import restores this
-clone's clone-local beads (wisps, for example) and anything step 1 did not
-push; rows the remote already holds in a newer version are skipped as stale.
-The backup has to come from the old binary, as in step 1: on a clone with
-pending migrations the new binary's `bd export` fails. Keep the moved-aside
-directory until you have checked the result — the old binary can still open
-it. In server mode the database lives under `.beads/dolt/` instead; stop the
-server and move the database outside `.beads/dolt/` (see
-[re-clone-gotchas](/recovery/init-safety#re-clone-gotchas)).
+**A clone that already runs the new binary** can refuse the step 3 pull.
+If its database is still unmigrated, use its matching old binary for step 3.
+Check the local schema and backups first. If unsure, preserve the original
+workspace and [bootstrap a fresh clone](/getting-started/sync-setup).
+`bd bootstrap` leaves an existing database untouched. A fresh clone brings
+only what's on the remote. Check local-only data against the old export
+before retiring the original workspace.
 
 A clone that adopts the migrated database this way, by the pull in step 3 or
 by `bd bootstrap`, can start with an empty `events` audit table; see
@@ -588,12 +418,8 @@ bd dolt pull        # allowed through this stop, unlike other refusals
 # then re-run the command that was refused
 ```
 
-Nothing local is discarded: with no commits of its own the pull is a pure
-fast-forward, and if the clone has diverged the pull merges (resolve any
-conflicts, or decide them in bulk with `bd dolt pull --strategy ours|theirs`
-on embedded storage / `bd conflicts resolve` on a server store). Once there is
-nothing left to pull, the clone is the first-mover it looked like and the
-migration proceeds on its own.
+Resolve any conflicts before continuing. Once the pull succeeds, only the
+designated clone should consent with `bd migrate schema` and publish the result.
 
 If the clone already migrated past schema 61 and the pull then refuses with
 `local changes would be stomped by merge: events`, see
@@ -641,112 +467,46 @@ bd dolt pull                     # on the server host, with direct database acce
 bd migrate schema --force        # then, from the proxied workspace; restart the clients after
 ```
 
-Nothing in the proxied workspace enforces that order. It refuses the bare
-`bd migrate` and `bd migrate schema` verbs but not `bd migrate schema --force`, and
-`BD_ALLOW_REMOTE_MIGRATE=1` grants the same consent to any command. Both are
-honored before this stop is reached, so the stop never sees them: run either
-one before the pull and it migrates the database while it is still behind.
-Do not reach for either to get past the stop.
+A forced migration or `BD_ALLOW_REMOTE_MIGRATE=1` can bypass the pull-first
+check. Confirm the pull succeeded before granting consent.
 
 ### Shared servers
 
-A server-mode database is served to every `bd` client connected to that
-`dolt sql-server`, so a schema migration is not a local event: it promotes the
-schema version for **all** of them at once, and clients still running an older
-`bd` refuse the database until they are upgraded too. `bd` therefore never
-auto-migrates a shared database on a version bump — with or without a remote
-configured, though the two cases consent differently
-([#5920](https://github.com/gastownhall/beads/issues/5920)).
+For a team server that manages its own schema, ask its administrator to
+upgrade the database. For other servers, a migration changes the database
+for every connected client at once.
+Schedule this as one maintenance window. An upgraded client cannot read
+issues on the old schema. An old client may still write to a migrated one.
 
-Upgrade one server's clients like this:
+1. Stop writers and `bd serve`. With a remote, [sync first](#remote-backed-databases-and-multiple-clones).
+   [Back up on the server](#back-up-first-with-the-binary-you-have-now).
+   For a local managed proxy, stop the proxy with `bd dolt stop` and copy
+   the workspace, including its data directory, while nothing uses it.
+2. Upgrade the `dolt` CLI and every `dolt sql-server` to **2.6.0 or newer**.
+   Restart each server on the new version. For a bd-managed server, use
+   `bd dolt stop` then `bd dolt start`. In proxied-server mode, use
+   `bd dolt stop` only. The next command starts the proxy.
+3. Install 1.4.0 on every client of that database and check `bd version`.
+4. From one already configured workspace, run `bd migrate schema` once per
+   database (add `--global` for the global database). If there is a remote,
+   only the designated migrator may do this. Publish with `bd dolt push`.
+5. [Verify each workspace](#after-upgrading) before resuming work.
 
-```bash
-# 0. With the bd you have now, back up each database:
-#    bd export --all -o backup-$(date +%Y%m%d).jsonl
-#    (once a client runs 1.4, its bd export and bd backup are refused until step 2)
-# 1. Upgrade bd on every client of the server. Until step 2 an upgraded
-#    client cannot write, and coming from bd 1.3.x or older it cannot read
-#    issues either (see below): do steps 1-3 in one sitting.
-bd version                     # on each client, confirm the new version
+**With a remote**, if the server requires stronger consent, confirm that
+the designated clone is current and no other clone has migrated. Only then
+use `bd migrate schema --force`. Never force past an instruction to adopt,
+resolve a fork or [pull first](#clone-behind-the-remote).
 
-# 2. Once, from a workspace already set up against this server: consent.
-bd migrate schema              # add --global for the shared global database
+**In proxied-server mode**, stop library clients of the proxy's backend
+before migrating. Run any pulls and pushes on the server host with direct
+database access. The proxied workspace refuses them. With a remote, the
+designated migrator needs `bd migrate schema --force` under the same
+conditions above. Without a remote, use `bd migrate schema`. Restart clients
+afterwards.
 
-# 3. Confirm.
-bd doctor
-```
-
-Between steps 1 and 2, an upgraded client's writes are refused with the gate's
-guidance. Its reads keep working only while the old schema has every column
-the new `bd` reads. Coming from bd 1.3.x or older to 1.4, every issue read
-fails with `schema version mismatch` until step 2: 1.4 reads `arrival_seq`
-(migration 0073), which the old schema lacks, and `BD_IGNORE_SCHEMA_SKEW=1`
-does not help. Back up with the old `bd` first, since `bd export` and
-`bd backup` are refused too. Nothing is silently promoted, so there is no
-deadline, but plan steps 1-3 as one sitting.
-
-That includes a server still at v53 or older (1.1.x, or 1.2.2, the
-re-release of the 1.1 line): 1.4 refuses its reads at open with the same
-`schema version mismatch` (bd 1.3 failed them later, with
-`table not found: leases`;
-[#6929](https://github.com/gastownhall/beads/issues/6929)).
-
-**If the shared server also has a Dolt remote**, step 2 is not enough. Two
-hazards now apply at once — the co-resident lockout above and the cross-clone
-fork of [Remote-backed databases](#remote-backed-databases-and-multiple-clones)
-— so `bd` requires the stronger designated-migrator consent it describes:
-`bd migrate --force`, from exactly one machine, followed by `bd dolt push`. If
-another clone has already migrated and pushed, adopt its database instead of
-migrating, as described under
-[Remote-backed databases](#remote-backed-databases-and-multiple-clones) —
-`bd bootstrap` alone does not replace an existing database. On a shared
-server, adopting also promotes the schema for every client of that server, so
-step 1 still comes first either way.
-
-In proxied-server mode, which refuses `bd migrate` and `bd dolt push`, the
-designated migrator stops every library client connected to the proxy's
-backend, runs `bd migrate schema --force` instead, restarts the clients, and
-pushes from the server host. That `--force` skips the adopt and pull-first
-stops just as `bd migrate --force` does, so run a read command such as
-`bd list` first: if it prints one of those stops, follow it instead of
-forcing.
-
-<Warning>
-Migrating is one-way for the fleet: after step 2, a client still on the older
-`bd` refuses the database until it is upgraded. Do step 1 first, and confirm it
-— the gate cannot see the other clients' versions and will take your word for
-it.
-</Warning>
-
-A new client **joining** a server whose schema is behind is refused before its
-workspace is written, so there is nothing to run `bd migrate schema` from
-there: do step 2 from a client that is already set up, or join and migrate in
-one step with `BD_ALLOW_REMOTE_MIGRATE=1 bd init …`.
-
-The same rules apply in **proxied-server mode**, which is a shared server
-reached through a local proxy. Four differences worth knowing:
-
-- step 2 is `bd migrate schema --force`. The bare `bd migrate schema` is
-  refused (`proxy.migrate.unsupported`), and `BD_ALLOW_REMOTE_MIGRATE=1` does
-  not get past that refusal: in this mode opening the store applies the
-  migration, which changes the schema underneath every library client
-  connected to the proxy's backend, and the proxy does not track those
-  clients. Stop them, run the forced command (it prints a reminder to stderr),
-  then restart them. With a Dolt remote, that `--force` is also the
-  designated-migrator consent described above. Because the bare command is
-  refused, it is not a CI check here;
-- read commands print the refusal as a warning and keep serving the current
-  schema only while it has every column this `bd` reads. Coming from bd 1.3.x
-  or older it does not, and they fail with `schema version mismatch` until
-  step 2, as in server mode;
-- `bd serve` refuses to start against a database with pending migrations,
-  because a daemon has no operator to consent for it. Reconcile the schema
-  first with step 2, then start the daemon — or, for an unattended service,
-  put `BD_ALLOW_REMOTE_MIGRATE=1` in its environment as an explicit, auditable
-  standing consent;
-- the data-behind stop's remedy, `bd dolt pull`, cannot be run from the
-  proxied workspace: run it on the server host first, then consent from the
-  proxied workspace (see [Clone behind the remote](#clone-behind-the-remote)).
+If another clone already migrated the remote, **stop**. No 1.4.0 command
+adopts it in a proxied workspace. See the manual recovery instructions in
+the [1.4.0-rc.4 known issues](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#known-issues-1).
 
 ## Cross-era Upgrades
 
@@ -788,13 +548,8 @@ bridge below accepts SQLite sources only.
 
 ### `.beads/embeddeddolt/`: direct upgrade
 
-Upgrade the binary, apply the pending schema migrations, and update the
-database metadata:
-
-```bash
-bd migrate schema
-bd migrate
-```
+Start with the [upgrade checklist](#short-version). Check for a remote
+before choosing the migration path.
 
 If the project was initialized before `bd init` automatically wired git origin
 as the Dolt remote, verify the remote after upgrading:
@@ -947,22 +702,20 @@ bd hooks install
 
 ### Database schema changed
 
-```bash
-bd migrate --dry-run
-bd migrate schema
-```
+Check `bd version` on each client. If the database is older than the CLI,
+follow the [upgrade checklist](#short-version). If it is newer, upgrade
+the client. Bypassing a schema check cannot supply missing columns.
 
 ### Recovery after upgrade
 
-If you need to restore from a backup:
+Stop all clients and preserve the migrated database separately. Restore
+the pre-upgrade backup **before** reinstalling the old binary.
 
-```bash
-bd init
-bd backup restore [path] --force
-```
+- For a cold copy, put the saved `.beads/` back in place while nothing is using it.
+- For an embedded or bd-managed database saved with `bd backup sync`,
+  use 1.4.0 to run `bd backup restore --force <path>`. This overwrites the
+  database. Confirm the destination and backup path first.
+- Restore shared or external databases on the server.
 
-Or pull from a Dolt remote:
-
-```bash
-bd dolt pull
-```
+A remote that already received the migration also holds the new schema.
+Coordinate recovery across all clones before syncing again.

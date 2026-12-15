@@ -1,41 +1,33 @@
 ---
 title: Introduction
-description: Dependency-aware, Dolt-backed issue tracker built for AI coding agents that survive context loss
+description: Track dependencies, find ready work, and pick up where the last coding session ended.
 ---
 
-**Beads** (`bd`) is a Dolt-powered issue tracker designed for AI-supervised coding workflows.
+Beads (`bd`) keeps a project's issues and dependencies in a version-controlled
+Dolt database. A new agent can see what changed and what to do next without
+reading the previous session's chat.
 
-These docs are for the 1.3.4 release of beads — see the [v1.3.4 release notes](https://github.com/gastownhall/beads/releases/tag/v1.3.4). Upgrading from 1.2.2 or earlier crosses a schema migration; read [Upgrading](/getting-started/upgrading) first. After upgrading, run `bd recompute-blocked` once per workspace whose store crossed migration 0059 under bd 1.3.0 or later, which includes any workspace first created by bd 1.2.x or earlier.
-
-## Why Beads?
-
-Traditional issue trackers (Jira, GitHub Issues) weren't designed for AI agents. Beads was built from the ground up for:
-
-- **AI-native workflows** - Hash-based IDs prevent collisions when multiple agents work concurrently
-- **Dolt-backed storage** - Issues stored in a version-controlled SQL database, enabling collaboration via Dolt-native replication
-- **Dependency-aware execution** - `bd ready` shows only unblocked work
-- **Formula system** - Declarative templates for repeatable workflows
-- **Multi-agent coordination** - Routing, gates, and molecules for complex workflows
+<Warning>
+Upgrading to [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0)?
+[Back up before installing](/getting-started/upgrading). The new CLI refuses
+issue reads and exports from a 1.3.x database until you agree to a one-way
+migration.
+</Warning>
 
 ## Quick Start
 
-```bash
-# Install via Homebrew (macOS/Linux)
-brew install beads
+Suppose the API needs a database. Both issues are open, but only one can
+start. Record the dependency once. `bd ready` shows the database work
+first and the API once the database issue closes.
 
-# Or quick install (macOS/Linux/FreeBSD)
-curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
+[Try it in a new project](/getting-started/quickstart) or
+[join a team's existing project](/getting-started/sync-setup).
 
-# Initialize in your project
-cd your-project
-bd init --quiet
+## Why Beads?
 
-# Create your first issue
-bd create "Set up database" -p 1 -t task
-
-# See ready work
-bd ready
-```
+- **Resume work** with `bd prime` for project context and `bd ready` for the next issue.
+- **Coordinate agents** with `bd update <id> --claim` to assign an issue and mark it in progress together.
+- **Repeat a workflow** with a [formula](/workflows/formulas) that defines the steps and their dependencies.
 
 ## Core Concepts
 
@@ -52,35 +44,24 @@ The whole model on one page: [How Beads Works](/core-concepts/index).
 
 ## For AI Agents
 
-Beads is optimized for AI coding agents:
+Start with `bd ready --json`. Use an ID from that result with `bd show <id> --json`
+before claiming it. If the claim fails, refresh the list. Another agent may
+have claimed the issue.
 
-```bash
-# Always use --json for programmatic access
-bd list --json
-bd show bd-42 --json
+If a command reports `migrate_consent.human_decision_required` or
+`remote_migrate_gate.human_decision_required`, stop and show the options
+to the operator. Running a suggested migration command can change the
+database permanently.
 
-# Track discovered work during implementation
-bd create "Found bug in auth" --description="Details..." \
-  --deps discovered-from:bd-100 --json
-
-# Push changes at end of session
-bd dolt push
-```
-
-See the [Claude Code integration](/integrations/claude-code) for detailed agent instructions.
+See [Agent and IDE setup](/getting-started/ide-setup) and
+[JSON output](/reference/json-schema).
 
 ## Architecture
 
-```
-Dolt DB (.beads/embeddeddolt/ in embedded mode,
-         .beads/dolt/ in server mode; gitignored)
-    ↕ dolt commit
-Local Dolt history
-    ↕ dolt push/pull
-Remote Dolt repository (shared across machines)
-```
-
-The magic is automatic synchronization via Dolt's version-controlled database with built-in replication.
+The default [embedded database](/architecture/dolt) lives in
+`.beads/embeddeddolt/`. To share issues across machines, configure a
+[Dolt remote](/getting-started/sync-setup) and use `bd dolt push` and
+`bd dolt pull`. A Git commit alone doesn't publish the database.
 
 ## Next Steps
 

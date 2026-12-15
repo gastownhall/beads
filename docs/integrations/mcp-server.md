@@ -1,20 +1,21 @@
 ---
 title: MCP Server
-description: Run the beads-mcp server for MCP-only environments like Claude Desktop where the bd CLI is unavailable
+description: Let clients without shell access use the bd CLI through beads-mcp
 ---
-
-Use beads in MCP-only environments.
 
 ## When to Use MCP
 
-Use MCP server when CLI is unavailable:
-- Claude Desktop (no shell access)
-- Sourcegraph Amp without shell
-- Other MCP-only environments
-
-**Prefer CLI + hooks** when shell is available - it's more context efficient.
+Use `beads-mcp` when a client such as Claude Desktop can call MCP tools
+but can't run shell commands directly. If your agent has a shell, start
+with the [CLI and hooks](/getting-started/ide-setup).
 
 ## Installation
+
+[Install `bd`](/getting-started/installation) on the machine that runs the
+MCP server. Make sure `bd` is on the server's `PATH` or set `BEADS_PATH` to
+the executable's absolute path. Updating `beads-mcp` leaves `bd` unchanged.
+For an existing database, [check the upgrade steps](/getting-started/upgrading)
+before changing the CLI.
 
 ### Using uv (Recommended)
 

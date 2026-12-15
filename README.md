@@ -1,8 +1,9 @@
 # bd - Beads
 
-**Distributed graph issue tracker for AI agents, powered by [Dolt](https://github.com/dolthub/dolt).**
-
-**Platforms:** macOS, Linux, Windows, FreeBSD
+Beads (`bd`) tracks work for coding agents and their teammates. Each issue is a
+**bead**. Link two beads to say which one has to finish first. When a new
+session starts, `bd ready` shows what can move forward, even if the previous
+agent's conversation is gone.
 
 [![License](https://img.shields.io/github/license/gastownhall/beads)](LICENSE)
 [![Go Report Card](https://goreportcard.com/badge/github.com/steveyegge/beads)](https://goreportcard.com/report/github.com/steveyegge/beads)
@@ -10,74 +11,76 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-**Docs:** https://beads.gascity.com/
+[Documentation](https://beads.gascity.com/) · [Quick Start](https://beads.gascity.com/getting-started/quickstart) · [CLI reference](https://beads.gascity.com/cli-reference/index) · [Upgrading](https://beads.gascity.com/getting-started/upgrading)
 
-Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
-
-```mermaid
-flowchart LR
-    create["bd create<br/>new bead"] --> depgraph["dependency<br/>graph"]
-    depgraph --> ready["bd ready<br/>claimable work"]
-    ready --> claim["bd update --claim<br/>agent takes it"]
-    claim --> close["bd close<br/>work done"]
-    close -->|blockers released| ready
-    depgraph <-->|"bd dolt push / pull"| remote[("other machines<br/>and agents")]
-```
+> [!WARNING]
+> **Upgrading from 1.3.x or earlier?** Back up outside `.beads/` with your
+> current `bd` **before installing 1.4**. Even reads and exports can be
+> refused until you migrate. Running `bd migrate schema` gives consent
+> without a prompt. Only a backup can take you back.
+> [Choose the right upgrade steps for your database](https://beads.gascity.com/getting-started/upgrading).
 
 ## ⚡ Quick Start
 
+Install the CLI once. On macOS or Linux, run `brew install beads`.
+For npm, run `npm install -g @beads/bd`. For Windows, FreeBSD or the install script, see
+[Installation](https://beads.gascity.com/getting-started/installation).
+
+Try this in a new Git repository using Bash or Zsh. If your team already
+uses Beads, [join their project](https://beads.gascity.com/getting-started/sync-setup)
+instead.
+
 ```bash
-# Install beads CLI (system-wide - don't clone this repo into your project)
-curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
-
-# Initialize in YOUR project
-cd your-project
 bd init
-
-# Optional: refresh or install richer instructions for your agent
-bd setup codex    # Codex CLI - installs skill, AGENTS.md guidance, and hooks
-bd setup claude   # Claude Code - installs hooks/settings
-bd setup factory  # Factory.ai Droid - creates/updates AGENTS.md
+db=$(bd create "Set up database" -t task -p 1 --silent)
+api=$(bd create "Create API" -t feature -p 2 --silent)
+bd dep add "$api" "$db"    # The API depends on the database
+bd ready                   # Only "Set up database" is ready
 ```
 
-**Note:** Beads is a CLI tool you install once and use everywhere. You don't need to clone this repository into your project.
+`--silent` returns just the new ID. Claim the database work, then close it
+when you're done.
 
-`bd init` creates or updates `AGENTS.md` by default so agents can discover the beads workflow, and also installs the project Claude Code, Codex, and Cursor integrations unless you pass `--skip-agents` or `--stealth`. Use `bd setup --list` to see supported integrations, including `bd setup codex`, `bd setup factory`, `bd setup claude`, `bd setup mux`, `bd setup cursor`, and more. See [Agent and IDE setup](docs/getting-started/ide-setup.md).
-
-Manual copy-paste is only for unsupported agents, existing projects where you cannot rerun `bd init`/`bd setup`, or custom instruction files. In those cases, run `bd onboard` and paste the printed snippet into the file your agent reads.
-
-If your agent is not covered by `bd setup`, add this minimal `AGENTS.md` section:
-
-```markdown
-This project uses bd (beads) for issue tracking.
-
-- Run `bd prime` for workflow context and command guidance.
-- Use `bd ready`, `bd show <id>`, `bd update <id> --claim`, and `bd close <id>`.
-- Use `bd remember "a project insight"` for durable project facts; keep per-operator preferences in your harness's own memory.
-- Do not use markdown TODO lists for task tracking.
+```bash
+bd update "$db" --claim
+bd close "$db" --reason "Database is ready"
+bd ready                   # "Create API" is now ready
 ```
+
+`bd init` creates a local [Dolt](https://github.com/dolthub/dolt) database,
+installs Git hooks and sets up project instructions for agents. For a private
+trial in a shared project, start with `bd init --stealth`. See
+[Agent and IDE setup](https://beads.gascity.com/getting-started/ide-setup)
+for `bd setup --list`, individual integrations and `bd onboard`.
 
 ## 🛠 Features
 
-* **[Dolt](https://github.com/dolthub/dolt)-Powered:** Version-controlled SQL database with cell-level merge, native branching, and built-in sync via Dolt remotes.
-* **Agent-Optimized:** JSON output, dependency tracking, and auto-ready task detection.
-* **Zero Conflict:** Hash-based IDs (`bd-a1b2`) prevent merge collisions in multi-agent/multi-branch workflows.
-* **Compaction:** Semantic "memory decay" summarizes old closed tasks to save context window.
-* **Messaging:** Message issue type with threading (`--thread`), ephemeral lifecycle, and mail delegation.
-* **Graph Links:** `relates-to`, `duplicates`, `supersedes`, and `replies-to` for knowledge graphs.
+- [Track dependencies](https://beads.gascity.com/core-concepts/index) and share work across sessions.
+- [Preview a label rename](https://beads.gascity.com/core-concepts/labels#renaming-labels)
+  with `bd label rename authn auth --dry-run`.
+- [Count issues by metadata](https://beads.gascity.com/core-concepts/metadata#count-issues-by-metadata)
+  with `bd count --metadata-field team=identity`.
+- [Reuse a workflow](https://beads.gascity.com/workflows/formulas) across projects.
 
 ## 📖 Essential Commands
 
-| Command | Action |
+| Command | When to use it |
 | --- | --- |
-| `bd ready` | List tasks with no open blockers. |
-| `bd create "Title" -p 0` | Create a P0 task. |
-| `bd update <id> --claim` | Atomically claim a task (sets assignee + in_progress). |
-| `bd dep add <child> <parent>` | Link tasks (blocks, related, parent-child). |
-| `bd show <id>` | View task details and audit trail. |
-| `bd prime` | Print agent workflow context and persistent memories. |
-| `bd remember "a project insight"` | Store project memory that `bd prime` injects later. |
-| `bd remember some-key` | Recall an exact key, including long and dotted ones like `api.v2`; a missing key fails without storing anything. Use `--key some-key` to write single-word content, and `bd recall` for keys with other characters. |
+| `bd prime` | Start a session with project memories and workflow guidance. |
+| `bd ready --json` | Find ready work in a format an agent can parse. |
+| `bd ready --explain` | See which issues are blocked and why. |
+| `bd show <id> --comments-tail 3` | Read the latest three comments in text output. |
+| `bd update <id> --claim` | Assign the issue to yourself and mark it in progress in one operation. |
+| `bd dep add <blocked> <blocker>` | Make the first issue wait for the second. |
+| `bd close <id> --reason "Fixed"` | Record the outcome and release dependents. |
+| `bd remember "Run make check before pushing"` | Save a project fact for later sessions. |
+
+<details>
+<summary>Memory keys and date filters on main</summary>
+
+`bd remember some-key` recalls an exact key, including long and dotted ones
+like `api.v2`. A missing key fails without storing anything. Use `--key some-key`
+to write single-word content and `bd recall` for keys with other characters.
 
 Date flags such as `--defer`, `--due`, `bd defer --until` and `--created-after`
 take compact durations from now (`+6h`, `-1d`), natural language (`tomorrow`,
@@ -89,6 +92,8 @@ without one are local. `bd query` date filters take the same forms, except
 that a duration is unsigned and counts back from now (`updated>7d` means
 updated in the last 7 days). Any other input that starts with a dashed date
 (`2025-1-15`, `01-15-2025`, `2025-01-15 10:00 PM`) is rejected.
+
+</details>
 
 ## 🔗 Hierarchy & Workflow
 
@@ -115,26 +120,15 @@ children hidden until a writable read has woken the parent.
 
 ## 📦 Installation
 
-```bash
-brew install beads           # macOS / Linux (recommended)
-npm install -g @beads/bd     # Node.js users
-```
-
-**Other methods:** [install script](docs/getting-started/installation.md#quick-install-script-all-platforms) | [go install](docs/getting-started/installation.md#a-note-on-go-install-capability) | [from source](docs/getting-started/installation.md#build-dependencies-contributors-only) | [Windows](docs/getting-started/installation.md#windows-11) | [Arch AUR](docs/getting-started/installation.md#linux)
-
-**Requirements:** macOS, Linux, Windows, or FreeBSD. See [docs/getting-started/installation.md](docs/getting-started/installation.md) for complete installation guide.
-
-**Upgrading?** Replacing the binary is not always the whole story. Short
-version: sync remote-backed databases with your current `bd`, back up with
-`bd export --all`, upgrade the binary, then run `bd info --whats-new`,
-`bd hooks install`, and `bd version`. If the upgrade crosses a schema
-migration on a remote-backed database, exactly one designated clone runs
-`bd migrate schema` and `bd dolt push`; other clones install the new
-binary and run `bd bootstrap`. See the full
-[upgrade guide](https://beads.gascity.com/getting-started/upgrading)
-or [docs/getting-started/installation.md](docs/getting-started/installation.md#updating-bd).
+[Install Beads](https://beads.gascity.com/getting-started/installation) on macOS,
+Linux, Windows or FreeBSD. The install scripts verify release checksums.
+For manual downloads, compare the archive with `checksums.txt` from the
+[same release](https://github.com/gastownhall/beads/releases) before use.
 
 ### Security And Verification
+
+<details>
+<summary>Workspace settings, credentials and platform-specific verification</summary>
 
 Command and credential-target settings must come from your shell environment or
 user configuration, not `.beads/.env`. `.beads/.env` only admits non-command
@@ -160,68 +154,31 @@ the replicated database; the workspace settings API rejects `mail.delegate`.
 Mail delegation also ignores project `.beads/config.yaml`; only shell environment
 variables and user-global YAML can select the delegate.
 
-Before trusting any downloaded binary, verify its checksum against the release `checksums.txt`.
-
-The install scripts verify release checksums before install. For manual installs, do this verification yourself before first run.
-
 On macOS, `scripts/install.sh` preserves the downloaded signature by default. Local ad-hoc re-signing is explicit opt-in via `BEADS_INSTALL_RESIGN_MACOS=1`.
 
 See [docs/reference/antivirus.md](docs/reference/antivirus.md) for Windows AV false-positive guidance and verification workflow.
 
+</details>
+
 ## 💾 Storage Modes
 
-Beads uses [Dolt](https://github.com/dolthub/dolt) as its database. Two modes:
+By default, `bd init` runs Dolt in-process and stores work in
+`.beads/embeddeddolt/`. For concurrent writers, `bd init --server` connects
+to a Dolt SQL server. The default local server data directory is `.beads/dolt/`.
 
-- **Embedded (default)** — `bd init`. Dolt runs in-process, data lives in
-  `.beads/embeddeddolt/`, single writer. Recommended for most users.
-- **Server** — `bd init --server`. Connects to an external `dolt sql-server`
-  for multiple concurrent writers; data lives in `.beads/dolt/`.
-
-Cross-machine sync uses `bd dolt push` / `bd dolt pull` against
-`refs/dolt/data` on your git remote; `.beads/issues.jsonl` is an export for
-viewers and interchange, not the source of truth or a backup. Back up and
-migrate between modes with `bd backup`; reclaim space with `bd prune` /
-`bd purge`.
-
-Full detail — connection flags, sockets, maintenance, backup, and migration —
-in the [Dolt backend guide](docs/architecture/dolt.md).
+Share work with `bd dolt push` and `bd dolt pull`. On a Git remote the
+database travels under `refs/dolt/data`, separately from your code.
+`.beads/issues.jsonl` is an export for viewers and interchange.
+See [team sync](https://beads.gascity.com/getting-started/sync-setup)
+and [storage and backups](https://beads.gascity.com/architecture/dolt).
 
 ### Schema Version Guard
 
-`bd` checks the database schema version at open time. If the database has been
-migrated by a newer binary and an older binary tries to open it, `bd` exits
-with an actionable error rather than issuing queries that fail with cryptic SQL
-errors:
-
-````
-schema version mismatch: database is at v45, binary knows up to v42 (3 migrations ahead)
-
-  Your bd binary is stale. Queries for dropped or renamed columns will fail
-  with cryptic SQL errors (e.g. "column X could not be found in any table in scope").
-
-  Rebuild from main:
-    CGO_ENABLED=0 go build -tags gms_pure_go ./cmd/bd
-
-  Or install the latest release:
-    CGO_ENABLED=0 go install -tags gms_pure_go github.com/steveyegge/beads/cmd/bd@latest
-
-  To proceed despite the risk (some read commands may still work):
-    BD_IGNORE_SCHEMA_SKEW=1 bd <command>
-    bd --ignore-schema-skew <command>
-````
-
-**When this fires:** only when the database schema is *ahead* of the binary
-(a newer binary migrated the database; this binary doesn't know those
-migrations). Normal upgrades, where the binary migrates the database forward,
-are unaffected. The check runs whenever a store opens: embedded, server mode,
-a proxied-server workspace, and `bd serve` at startup. A `bd serve` that was
-already running when a newer `bd` migrated the database keeps serving until it
-is restarted, and proxied `--dry-run`/`--inspect` previews don't check, so
-restart long-running servers after migrating with a newer `bd`.
-
-**Escape hatch:** `BD_IGNORE_SCHEMA_SKEW=1` (or `--ignore-schema-skew`) bypasses
-the guard with a warning on stderr. Use this only if you know the forward
-migrations are additive and safe for your specific workload.
+If `bd` reports a schema mismatch, stop and check `bd version` on every
+machine using that database, including CI and agent shells. Older clients
+can still write to some migrated databases. Keep them stopped. Agents
+should report the refusal to the operator and leave the schema and consent
+settings alone. See the [upgrade guide](https://beads.gascity.com/getting-started/upgrading).
 
 ## 🔌 HTTP Backend (experimental)
 
@@ -230,25 +187,16 @@ a local Dolt database — useful for a thin client against a shared server, or
 for embedding beads in another program as a library.
 
 ```bash
-# Point this workspace at a server (verifies the server first; writes nothing on failure)
 bd connect https://bd.example.com --expect-project-id my-project
-
-# The everyday commands work the same way: create, show, list, update, close,
-# dependencies (including `bd dep tree`), comments, ready/count queries, and
-# batch apply all round-trip over the wire with the same semantics as a local
-# database. So does `bd ready --claim`, except against an older server or while
-# any issue holds an unsatisfied external ref: then it lists and claims in two
-# steps rather than one transaction (ledger row L14, linked below).
-bd create "Fix auth bug" -p 1 -t bug
 bd ready --json
-bd close bd-a1b2 "Fixed"
-
-# Loopback needs no TLS
-bd connect http://127.0.0.1:8080
-
-# Forget the server and restore this workspace's previous backend selection
 bd connect --clear
 ```
+
+See [`bd connect`](https://beads.gascity.com/cli-reference/connect)
+for project identity, authentication and loopback examples.
+
+<details>
+<summary>HTTP compatibility, credentials, timeouts and SDK details on main</summary>
 
 HTTP mode is not a byte-for-byte mirror of local mode, though: some
 operations are knowingly refused (the wire has no way to express them) or
@@ -377,6 +325,8 @@ workspace with a credential scoped to one caller via
 `beads.OpenBestAvailableWith` — see that package's doc comment for the
 multi-tenant case. This surface is EXPERIMENTAL: pin an exact beads version.
 
+</details>
+
 ## 🧹 Compacting Claude Rules
 
 `bd rules audit` scans `.claude/rules/*.md` for contradictions and
@@ -395,6 +345,9 @@ composite or backup path already exists. To undo a merge, delete the composite
 and rename each `<name>.md.backup` back to `<name>.md`.
 
 ## 🔁 GitHub Issues Sync
+
+<details>
+<summary>How sync handles multiple repositories, renames and transfers</summary>
 
 `bd github sync` (and `bd github pull`/`push`) syncs the one repository named
 by `github.owner` and `github.repo`, but a database can hold beads from
@@ -429,6 +382,8 @@ which sync reads from GitHub first. If GitHub answers that request with a 404,
 push and conflict detection handle the issue as the configured repository's;
 any other failure stops the command, as above.
 
+</details>
+
 ## 🌐 Community Tools
 
 See [docs/community-tools.md](docs/community-tools.md) for a curated list of community-built UIs, extensions, and integrations—including terminal interfaces, web UIs, editor extensions, and native apps.
@@ -445,12 +400,11 @@ integration (hooks, repo discovery, identity) is optional.
 export BEADS_DIR=/path/to/your/project/.beads
 bd init --quiet --stealth
 
-# All core commands work with zero git calls
-bd create "Fix auth bug" -p 1 -t bug
+id=$(bd create "Fix auth bug" -p 1 -t bug --silent)
 bd ready --json
-bd update bd-a1b2 --claim
+bd update "$id" --claim
 bd prime
-bd close bd-a1b2 "Fixed"
+bd close "$id" --reason "Fixed"
 ```
 
 `BEADS_DIR` tells bd where to put the `.beads/` database directory,
