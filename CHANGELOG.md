@@ -1741,6 +1741,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd --readonly` no longer queues behind a journal-lock holder in
+  embedded mode (Linux/macOS).** A strict read-only open — `bd --readonly`,
+  a `--dry-run`/`--inspect` preview, cross-repo hydration — waited for the
+  exclusive `.dolt/noms/LOCK` like a writer, because bd's lock-retry backoff
+  switched off Dolt's lock-free read-only fallback, so one long `bd list
+  --json` could delay another process's single-id `bd --readonly show` for
+  its whole run. The read-only store's opens now go to the driver without
+  that backoff: a contended open takes Dolt's 100 ms journal-lock timeout
+  per locked database and is then served read-only from the last committed
+  state, without the lock. An uncontended open still takes and holds the
+  lock as before, writes through a read-only store are still refused with
+  `ErrReadOnly`, and a lock-free read is a snapshot of the last committed
+  state, as a server-mode read-only connection sees. Ordinary read commands
+  (`bd show`, `bd list`), schema migrations, `bd doctor` and server mode are
+  unchanged: their opens are writable by design and keep waiting. On
+  Windows, read-only opens also still wait — a lock-free reader there can
+  block a concurrent writer's garbage collection and crash the writer
+  (#8814, PR #8813).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

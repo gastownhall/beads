@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,7 +54,15 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 // Callers must treat the returned database as read-only: a contended open
 // is a snapshot of the last root a writer flushed, and Dolt refuses writes
 // through it.
+//
+// On Windows the lock-free fallback stays off (lockFreeReadOnlyOpen): a
+// lock-free reader holds the journal file open, which blocks a concurrent
+// writer's gc journal delete and panics the writer; there this open waits
+// exactly like OpenSQL.
 func OpenSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	if !lockFreeReadOnlyOpen(runtime.GOOS) {
+		return OpenSQL(ctx, dir, database, branch)
+	}
 	return openSQL(ctx, dir, database, branch, nil)
 }
 
