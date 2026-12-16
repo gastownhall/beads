@@ -32,6 +32,7 @@ go_binary(
 go_library(
     name = "bd_lib",
     srcs = [
+        "accountability.go",
         "admin.go",
         "ado.go",
         "agent_hook.go",
@@ -576,6 +577,7 @@ go_test(
     timeout = "long",
     srcs = [
         "aaa_stdio_baseline_test.go",
+        "accountability_test.go",
         "actor_test.go",
         "ado_roundtrip_test.go",
         "ado_test.go",
@@ -1392,6 +1394,7 @@ go_test(
         "store_selection_failloud_nocgo_test.go",
         "store_selection_failloud_test.go",
         "store_selection_removed_backend_test.go",
+        "strict_identity_embedded_test.go",
         "suite_temp_test.go",
         "supersede_embedded_test.go",
         "swarm_embedded_test.go",

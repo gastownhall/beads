@@ -1874,6 +1874,7 @@ bd create
   flag --storage-class type=string default="" usage="Storage class: versioned, unversioned, or ephemeral (default: storage-class.<type> config, else versioned)"
   flag --title type=string default="" usage="Issue title (alternative to positional argument)"
   flag --type -t type=string default="task" usage="Issue type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
+  flag --unassigned type=string default="" usage="Under strict-identity, allow creating an issue with no --assignee by passing --unassigned=i-know-the-fee"
   flag --validate type=bool default="false" usage="Validate description contains required sections for issue type"
   flag --waits-for type=string default="" usage="Spawner issue ID to wait for (creates waits-for dependency for fanout gate)"
   flag --waits-for-gate type=string default="all-children" usage="Gate type: all-children (wait for all) or any-children (wait for first)"
