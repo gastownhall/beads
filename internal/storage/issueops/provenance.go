@@ -93,8 +93,8 @@ func ValidateProvenanceEvent(ev types.ProvenanceEvent) error {
 
 // ProvenanceEventID computes the deterministic, idempotent id for a provenance
 // event from source:issue:kind:(ref or occurred_at). A producer firing twice
-// with the same facts yields the same id, so the INSERT IGNORE in
-// RecordProvenanceEventInTx is a harmless no-op the second time. The
+// with the same facts yields the same id, so RecordProvenanceEventInTx's
+// INSERT hits the duplicate primary key, a harmless no-op, the second time. The
 // discriminator is the ref when present, otherwise the fixed-width occurred_at,
 // which is why a ref-less event requires --at (so the id is caller-owned, never
 // clock-derived at insert time). ValidateProvenanceEvent enforces that.
@@ -120,10 +120,19 @@ func ProvenanceEventID(ev types.ProvenanceEvent) string {
 
 // RecordProvenanceEventInTx validates and appends a provenance event. The id is
 // always derived deterministically (content-addressed) — a caller-supplied
-// ev.ID is ignored so the idempotency invariant cannot be bypassed. A duplicate
-// insert is a no-op: inserted is false when the id already existed. Append-only
+// ev.ID is ignored so the idempotency invariant cannot be bypassed. Append-only
 // at the event level — there is no UPDATE or DELETE of an individual event; an
 // event is removed only if its issue is (ON DELETE CASCADE), like the events table.
+//
+// The results:
+//   - (id, true, nil): the event was stored.
+//   - (id, false, nil): an event with this id already existed (a duplicate
+//     primary key, the only no-op); nothing was written.
+//   - ("", false, err): nothing was written. err is the ValidateProvenanceEvent
+//     refusal; ErrProvenanceOnWisp (also storage.ErrValidation) when the id is
+//     a wisp, which carries no provenance (ADR-0003); storage.ErrNotFound when
+//     it names neither an issue nor a wisp; or any other refusal of the write
+//     (the FK, a value too long for its column), never read as a duplicate.
 func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
 	if err := ValidateProvenanceEvent(ev); err != nil {
 		return "", false, err
