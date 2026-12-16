@@ -3,9 +3,11 @@
 package embeddeddolt_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -160,5 +162,190 @@ func TestEmbeddedMigrateRevertsAFailedStep(t *testing.T) {
 	}
 	if n := scalarInt(t, ctx, conn, "SELECT COUNT(*) FROM config AS OF 'HEAD' WHERE `key` = ?", dirtKey); n != 0 {
 		t.Errorf("the user change was committed by the retry (%d HEAD rows), want it left uncommitted", n)
+	}
+}
+
+// issueVersionsDDL and storeEpochDDL are 0067's CREATE TABLEs, verbatim from
+// its frozen file: what a 1.4.0 pass refused on 0067's ALTER left behind.
+const (
+	issueVersionsDDL = `CREATE TABLE IF NOT EXISTS issue_versions (
+    issue_id VARCHAR(255) NOT NULL,
+    revision BIGINT NOT NULL,
+    epoch INT NOT NULL,
+    durable_state JSON,
+    change_actor VARCHAR(255),
+    change_agent VARCHAR(255),
+    change_message TEXT,
+    change_at DATETIME NOT NULL,
+    removed_at DATETIME,
+    removed_reason VARCHAR(255),
+    PRIMARY KEY (issue_id, revision)
+)`
+	storeEpochDDL = `CREATE TABLE IF NOT EXISTS store_epoch (
+    id TINYINT(1) NOT NULL DEFAULT 1,
+    epoch INT NOT NULL DEFAULT 1,
+    bumped_at DATETIME,
+    bumped_reason VARCHAR(255),
+    PRIMARY KEY (id),
+    CONSTRAINT ck_store_epoch_singleton CHECK (id = 1)
+)`
+)
+
+// leaveUnrecordedLeftovers creates 0067's two tables, uncommitted, on a store
+// whose cursor is clean: the working set a 1.4.0 pass refused on 0067's ALTER
+// left behind.
+func leaveUnrecordedLeftovers(t *testing.T, ctx context.Context, conn *sql.Conn) {
+	t.Helper()
+	for _, ddl := range []string{issueVersionsDDL, storeEpochDDL} {
+		if _, err := conn.ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create leftover table: %v", err)
+		}
+	}
+}
+
+// captureStdLog redirects the standard logger, where the schema package
+// reports what it did on the user's behalf, for the rest of the test.
+func captureStdLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	origOut, origFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(origOut); log.SetFlags(origFlags) })
+	return &buf
+}
+
+// TestEmbeddedMigrateDiscardsUnrecordedStepLeftovers is AC-5: a store at 66
+// whose only dirt is 0067's two empty tables, absent at HEAD, with a clean
+// cursor (what 1.4.0 left after a refused ALTER) converges on the next pass:
+// the leftovers are discarded with a log line naming 0067 and both tables,
+// 0067 re-runs, and its step commit carries both tables.
+func TestEmbeddedMigrateDiscardsUnrecordedStepLeftovers(t *testing.T) {
+	requireEmbedded(t)
+	ctx := t.Context()
+	dataDir := seedMainSchemaAt(t, ctx, failedStepVersion-1)
+	conn, closeConn := openPinnedConn(t, ctx, dataDir)
+	defer closeConn()
+	leaveUnrecordedLeftovers(t, ctx, conn)
+	logged := captureStdLog(t)
+
+	if _, err := schema.MigrateUp(ctx, conn); err != nil {
+		t.Fatalf("MigrateUp over 0067's leftovers: %v", err)
+	}
+	if v := headMainVersion(t, ctx, conn); v != schema.LatestVersion() {
+		t.Errorf("HEAD schema version = %d, want latest %d", v, schema.LatestVersion())
+	}
+	if got := committableDirtyTables(t, ctx, conn); len(got) != 0 {
+		t.Errorf("committable dirty tables after the pass = %v, want none", got)
+	}
+	step := stepCommitTables(t, ctx, conn, failedStepVersion)
+	for _, table := range []string{"issue_versions", "store_epoch", "issues"} {
+		if !slices.Contains(step, table) {
+			t.Errorf("0067's step commit changed %v, want it to include %s", step, table)
+		}
+	}
+	var line string
+	for _, l := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(l, "never recorded it") {
+			line = l
+		}
+	}
+	for _, want := range []string{"0067", "issue_versions", "store_epoch"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("discard log line %q lacks %q; log:\n%s", line, want, logged.String())
+		}
+	}
+}
+
+// TestEmbeddedMigrateKeepsLeftoversItCannotProve is AC-6: AC-5's leftover
+// store changed in exactly one way is no longer provably one step's own
+// debris, so the pass discards nothing and refuses with today's
+// *DirtyTablesError, and the leftovers are still there.
+func TestEmbeddedMigrateKeepsLeftoversItCannotProve(t *testing.T) {
+	requireEmbedded(t)
+	for _, tc := range []struct {
+		name string
+		seed int
+		// alter changes the leftover store in one way, after the leftovers exist.
+		alter func(t *testing.T, ctx context.Context, conn *sql.Conn)
+		want  []string
+	}{
+		{
+			name: "a leftover holds a row",
+			seed: failedStepVersion - 1,
+			alter: func(t *testing.T, ctx context.Context, conn *sql.Conn) {
+				mustExecOn(t, ctx, conn, "INSERT INTO store_epoch (id, epoch) VALUES (1, 1)")
+			},
+			want: []string{"issue_versions", "store_epoch"},
+		},
+		{
+			name: "issues is also modified",
+			seed: failedStepVersion - 1,
+			alter: func(t *testing.T, ctx context.Context, conn *sql.Conn) {
+				mustExecOn(t, ctx, conn,
+					"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) "+
+						"VALUES ('bd-user1', 'user row', '', '', '', '', 'open', 2, 'task')")
+			},
+			want: []string{"issue_versions", "issues", "store_epoch"},
+		},
+		{
+			name:  "0067 is not the next step",
+			seed:  failedStepVersion - 2,
+			alter: func(*testing.T, context.Context, *sql.Conn) {},
+			want:  []string{"issue_versions", "store_epoch"},
+		},
+		{
+			name: "the cursor holds a row findStrandedStep rejects",
+			seed: failedStepVersion - 1,
+			alter: func(t *testing.T, ctx context.Context, conn *sql.Conn) {
+				mustExecOn(t, ctx, conn, "INSERT INTO schema_migrations (version, content_hash) VALUES (?, ?)",
+					failedStepVersion, strings.Repeat("0", 64))
+			},
+			// The working cursor now reads 67, so only 0068 onward is
+			// pending, and of the leftovers only issue_versions is theirs.
+			want: []string{"issue_versions"},
+		},
+		{
+			name: "the ignored series also refuses",
+			seed: failedStepVersion - 1,
+			alter: func(t *testing.T, ctx context.Context, conn *sql.Conn) {
+				// child_counters is committable and touched by the pending
+				// ignored series (0002), and by no pending main migration.
+				mustExecOn(t, ctx, conn,
+					"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) "+
+						"VALUES ('bd-parent', 'parent', '', '', '', '', 'open', 2, 'task')")
+				mustExecOn(t, ctx, conn, "CALL DOLT_ADD('issues')")
+				mustExecOn(t, ctx, conn, "CALL DOLT_COMMIT('-m', 'test: parent issue')")
+				mustExecOn(t, ctx, conn, "INSERT INTO child_counters (parent_id, last_child) VALUES ('bd-parent', 3)")
+			},
+			want: []string{"child_counters", "issue_versions", "store_epoch"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dataDir := seedMainSchemaAt(t, ctx, tc.seed)
+			conn, closeConn := openPinnedConn(t, ctx, dataDir)
+			defer closeConn()
+			leaveUnrecordedLeftovers(t, ctx, conn)
+			tc.alter(t, ctx, conn)
+			logged := captureStdLog(t)
+
+			_, err := schema.MigrateUp(ctx, conn)
+			var dirty *schema.DirtyTablesError
+			if !errors.As(err, &dirty) {
+				t.Fatalf("MigrateUp err = %v, want *DirtyTablesError", err)
+			}
+			if !slices.Equal(dirty.Tables, tc.want) {
+				t.Errorf("DirtyTablesError tables = %v, want %v", dirty.Tables, tc.want)
+			}
+			for _, table := range []string{"issue_versions", "store_epoch"} {
+				if !tableExists(t, ctx, conn, table) {
+					t.Errorf("leftover %s was discarded", table)
+				}
+			}
+			if strings.Contains(logged.String(), "never recorded it") {
+				t.Errorf("the pass logged a discard:\n%s", logged.String())
+			}
+		})
 	}
 }
