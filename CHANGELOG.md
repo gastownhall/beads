@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd --readonly` reads in embedded mode while another process holds the
+  database lock.** A strict read-only embedded command (`bd --readonly`, a
+  `--dry-run`/`--inspect` preview, cross-repo hydration) opened the database
+  the way a writer does, so it queued behind another process's
+  `.dolt/noms/LOCK` until that process finished. It now keeps Dolt's own
+  read-only fallback: it waits Dolt's 100 ms lock timeout per database, then
+  reads the last committed state without the lock. Writable opens, including
+  plain `bd show` and `bd list`, still wait for the lock, and writes through a
+  read-only store are still refused. (#8814, #8813)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
@@ -1758,16 +1768,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one id still ends with the summary, `--json` still emits its failure report
   for one id, and the exit codes (1, or 13 for a guard mismatch) are
   unchanged.
-
-- **An embedded `bd --readonly` command no longer waits for another
-  process's database lock.** Every embedded open asked Dolt to fail when
-  `.dolt/noms/LOCK` was held, so that bd could retry it, and the strict
-  read-only open did the same, so it queued behind any writer or other
-  reader holding the lock. That open now leaves Dolt's own lock handling in
-  place: when the lock is held, Dolt waits its short internal timeout and
-  opens the database read-only without the lock. Writes through a read-only
-  store are still refused. Writable opens, including the ordinary
-  `bd show` and `bd list` without `--readonly`, are unchanged.
 
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
