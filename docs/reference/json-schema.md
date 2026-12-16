@@ -225,6 +225,12 @@ the two commands can report different numbers for the same issue by design.
 Neither command's count is the number of *open* dependents; see the Consumer
 Guidelines below before gating automation on one.
 
+The two counts do not read the same dependency planes. `dependency_count`
+counts the `blocks` edges on the issue's own plane (the durable one for a
+durable issue, the wisp one for a wisp), and `dependent_count` sums the
+`blocks` edges that point at the issue from both planes, so a wisp that
+depends on a durable issue is counted.
+
 ### bd ready --json
 
 Same schema as `bd list --json`. Items are filtered to unblocked issues only.
@@ -363,9 +369,10 @@ not to the interchange stream. The interchange's own version marker is the
 optional `_schema` header record (`{"_schema":"beads-jsonl/1"}`), which
 readers skip.
 
-Issue records carry `dependency_count` and `dependent_count` with the
-`bd list --json` meaning: outgoing and incoming `blocks` edges, summed over
-both dependency planes, not every edge type.
+Issue records carry `dependency_count` and `dependent_count` as counts of
+outgoing and incoming `blocks` edges, not of every edge type. Export sums
+both dependency planes in each direction, where `bd list --json` reads its
+outgoing count from the issue's own plane alone.
 
 Issue records carry an optional `wisp_plane` boolean: the explicit
 wisps-plane marker. Export stamps it on rows that live in the wisps table
