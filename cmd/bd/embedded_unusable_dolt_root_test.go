@@ -172,3 +172,29 @@ func TestEmbeddedUnusableHomeListJSONNamesHome(t *testing.T) {
 		t.Errorf("dolt_root = %q, want %q", got, ws.badHome)
 	}
 }
+
+// TestEmbeddedUnusableHomeCreateWritesNothing pins AC-2: `bd create` under
+// the unusable HOME exits 1 naming HOME and the path, without the identity
+// check's wrapper, and once HOME is usable again the store holds only the
+// original issue.
+func TestEmbeddedUnusableHomeCreateWritesNothing(t *testing.T) {
+	t.Parallel()
+	ws := newUnusableRootWorkspace(t, "uhc")
+
+	res := runBDUnderDoltRoot(t, ws.bd, ws.dir, doltRootEnv(ws.dir, ws.badHome, ""), "create", "second row")
+	requireNamesUnusableHome(t, "bd create", res, ws.badHome, "could not verify workspace identity")
+	if res.code != 1 {
+		t.Fatalf("bd create exit = %d, want 1\n%s", res.code, res.combined())
+	}
+	if !strings.Contains(res.stderr, "HOME") || !strings.Contains(res.stderr, ws.badHome) {
+		t.Errorf("bd create stderr does not name HOME and %s:\n%s", ws.badHome, res.stderr)
+	}
+
+	list := runBDUnderDoltRoot(t, ws.bd, ws.dir, doltRootEnv(ws.dir, ws.dir, ""), "list", "--json")
+	if list.code != 0 {
+		t.Fatalf("bd list with a usable HOME exit = %d\n%s", list.code, list.combined())
+	}
+	if ids := doltRootListedIDs(t, list.stdout); len(ids) != 1 || ids[0] != ws.issueID {
+		t.Fatalf("bd list after the refused create = %v, want only [%s]", ids, ws.issueID)
+	}
+}
