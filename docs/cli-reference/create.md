@@ -59,6 +59,7 @@ bd create [title] [flags]
       --storage-class string      Storage class: versioned, unversioned, or ephemeral (default: storage-class.<type> config, else versioned)
       --title string              Issue title (alternative to positional argument)
   -t, --type string               Issue type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision (default "task")
+      --unassigned string         Under strict-identity, allow creating an issue with no --assignee by passing --unassigned=i-know-the-fee
       --validate                  Validate description contains required sections for issue type
       --waits-for string          Spawner issue ID to wait for (creates waits-for dependency for fanout gate)
       --waits-for-gate string     Gate type: all-children (wait for all) or any-children (wait for first) (default "all-children")

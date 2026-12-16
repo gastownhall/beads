@@ -81,6 +81,9 @@ func runCommentProxiedServer(ctx context.Context, id, author, text string) error
 		return outputJSON(comment)
 	}
 	fmt.Printf("%s Comment added to %s\n", ui.RenderPass("✓"), formatFeedbackID(issue.ID, issue.Title))
+	if hint := unassignedClaimHint(issue.ID, issue.Assignee); hint != "" {
+		fmt.Println(hint)
+	}
 	return nil
 }
 
@@ -94,6 +97,9 @@ func runCommentsAddProxiedServer(ctx context.Context, issueID, author, text stri
 		return outputJSON(comment)
 	}
 	fmt.Printf("Comment added to %s\n", issue.ID)
+	if hint := unassignedClaimHint(issue.ID, issue.Assignee); hint != "" {
+		fmt.Println(hint)
+	}
 	return nil
 }
 

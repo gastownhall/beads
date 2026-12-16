@@ -201,6 +201,12 @@ func gatherCreateInput(cmd *cobra.Command, args []string) (createInput, error) {
 
 	in.status, _ = cmd.Flags().GetString("status")
 	in.assignee, _ = cmd.Flags().GetString("assignee")
+	if in.markdownFile == "" && in.graphFile == "" {
+		unassignedAck, _ := cmd.Flags().GetString("unassigned")
+		if err := validateCreateAssignee(in.assignee, unassignedAck); err != nil {
+			return in, HandleErrorRespectJSON("%v", err)
+		}
+	}
 	in.externalRef, _ = cmd.Flags().GetString("external-ref")
 	in.explicitID, _ = cmd.Flags().GetString("id")
 	in.parentID, _ = cmd.Flags().GetString("parent")
@@ -307,7 +313,7 @@ var singleIssueOnlyFlags = []string{
 	"title",
 	"id", "parent", "no-inherit-labels",
 	"deps", "waits-for", "waits-for-gate",
-	"type", "priority", "assignee", "external-ref", "spec-id",
+	"type", "priority", "assignee", "unassigned", "external-ref", "spec-id",
 	"status",
 	"description", "body", "message", "body-file", "description-file", "stdin",
 	"design", "design-file", "acceptance", "notes", "append-notes",
