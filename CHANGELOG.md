@@ -1741,6 +1741,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd repo add` and `bd repo remove` agree on which directory a path
+  names (#8189, bd-59llyl).** `bd repo add` stores a relative target as the
+  absolute path it names, so the entry means the same directory from any
+  working directory. `bd repo remove` refuses a path that is not configured
+  before it deletes any issue, and removes the hydrated issues of the entry it
+  matched. `bd doctor` compares `repos.additional` entries by the directory
+  each names, so a relative routing target still matches the stored absolute
+  path. `bd repo remove` and the "already configured" refusal of `bd repo add`
+  match a configured repository by the directory it names, so a working
+  directory reached through a symlink no longer makes remove report
+  "repository not found" or add store a second entry for the same directory.
+  A `~` entry and the absolute path of the directory it names are one
+  repository to both commands as well. An entry an older version stored as a
+  relative path still matches only the spelling it was stored under.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
