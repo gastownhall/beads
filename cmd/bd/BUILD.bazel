@@ -856,6 +856,7 @@ go_test(
         "embedded_dolt_root_controls_test.go",
         "embedded_dolt_root_create_test.go",
         "embedded_dolt_root_init_test.go",
+        "embedded_dolt_root_metrics_off_test.go",
         "embedded_dolt_root_readonly_doctor_test.go",
         "embedded_init_template_test.go",
         "embedded_missing_home_test.go",
