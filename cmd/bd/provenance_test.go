@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -389,4 +392,61 @@ func TestProvenanceNonGitShaRefKindWithRefWorks(t *testing.T) {
 	if !inserted {
 		t.Fatal("first record should report inserted=true")
 	}
+}
+
+// TestProvenanceRecordRefusesWispAndMissingIssue pins bd-4kuqnx (GH #8815):
+// provenance binds only to durable issues. Recording on a wisp (or on an id
+// that names nothing) used to return inserted=false with a nil error, the
+// "already recorded" answer, while INSERT IGNORE swallowed the FK violation.
+func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	event := func(issueID string) types.ProvenanceEvent {
+		return types.ProvenanceEvent{IssueID: issueID, Kind: types.ProvCommit, Source: "probe", Ref: &sha, RefKind: &refKind}
+	}
+	assertNoRows := func(t *testing.T, issueID string) {
+		t.Helper()
+		logged, err := s.GetProvenanceEvents(ctx, issueID, "")
+		if err != nil {
+			t.Fatalf("log: %v", err)
+		}
+		if len(logged) != 0 {
+			t.Fatalf("log for %s has %d events, want 0", issueID, len(logged))
+		}
+		byRef, err := s.GetProvenanceByRef(ctx, sha)
+		if err != nil {
+			t.Fatalf("by-ref: %v", err)
+		}
+		for _, ev := range byRef {
+			if ev.IssueID == issueID {
+				t.Fatalf("by-ref lists an event on %s: %+v", issueID, ev)
+			}
+		}
+	}
+
+	t.Run("wisp", func(t *testing.T) {
+		wisp := &types.Issue{
+			Title:     "a wisp",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+			CreatedAt: time.Now(),
+		}
+		if err := s.CreateIssue(ctx, wisp, "test"); err != nil {
+			t.Fatalf("create wisp: %v", err)
+		}
+		_, inserted, err := s.RecordProvenanceEvent(ctx, event(wisp.ID))
+		if !errors.Is(err, issueops.ErrProvenanceOnWisp) || !errors.Is(err, storage.ErrValidation) {
+			t.Fatalf("record on wisp %s: err = %v, want ErrProvenanceOnWisp and ErrValidation", wisp.ID, err)
+		}
+		if inserted {
+			t.Fatal("inserted = true on a refused wisp")
+		}
+		assertNoRows(t, wisp.ID)
+	})
 }
