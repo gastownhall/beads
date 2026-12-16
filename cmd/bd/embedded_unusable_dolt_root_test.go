@@ -225,3 +225,42 @@ func TestEmbeddedUnusableHomeReadOnlyPathsNameHome(t *testing.T) {
 		}
 	}
 }
+
+// TestEmbeddedInitUnusableHomeDoesNotPanic pins AC-4: `bd init` under an
+// unusable HOME used to reach Dolt's InitRepo with a nil config and panic.
+// It must exit with the refusal naming HOME, leave no database directory,
+// and a later init with a usable HOME must succeed in the same directory.
+func TestEmbeddedInitUnusableHomeDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	bd := buildEmbeddedBD(t)
+	dir := t.TempDir()
+	initGitRepoAt(t, dir)
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badHome := filepath.Join(blocker, "home")
+
+	res := runBDUnderDoltRoot(t, bd, dir, doltRootEnv(dir, badHome, ""), "init", "--quiet", "--prefix", "uhi")
+	requireNamesUnusableHome(t, "bd init", res, badHome)
+	if res.code == 2 {
+		t.Errorf("bd init exit = 2 (Go panic exit), want a refusal\n%s", res.combined())
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, ".beads", "embeddeddolt"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			t.Errorf("refused init left a database directory behind: %s", e.Name())
+		}
+	}
+
+	retry := runBDUnderDoltRoot(t, bd, dir, doltRootEnv(dir, dir, ""), "init", "--quiet", "--prefix", "uhi")
+	if retry.code != 0 {
+		t.Fatalf("bd init with a usable HOME after the refusal exit = %d\n%s", retry.code, retry.combined())
+	}
+}
