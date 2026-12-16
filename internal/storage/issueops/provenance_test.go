@@ -133,6 +133,47 @@ func TestRecordProvenanceEventInTxInsert(t *testing.T) {
 			t.Fatal("an append returns the deterministic id")
 		}
 	})
+
+	t.Run("other insert refusals are errors", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, true)
+		fkErr := &mysql.MySQLError{Number: 1452, Message: "Cannot add or update a child row: a foreign key constraint fails"}
+		mock.ExpectExec(provSQLInsert).WithArgs(
+			sqlmock.AnyArg(), id, "commit", nil, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, "probe", nil,
+		).WillReturnError(fkErr)
+
+		gotID, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err == nil {
+			t.Fatal("an insert refusal other than a duplicate key must be an error, not (id, false, nil)")
+		}
+		if !errors.Is(err, fkErr) {
+			t.Fatalf("error = %v, want it to wrap the engine refusal", err)
+		}
+		if errors.Is(err, ErrProvenanceOnWisp) {
+			t.Fatalf("the FK backstop is a generic refusal (the pre-check classifies wisps), got: %v", err)
+		}
+		if inserted || gotID != "" {
+			t.Fatalf("got (%q, %v), want (\"\", false) on refusal", gotID, inserted)
+		}
+	})
+
+	t.Run("rows affected zero is an error", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, true)
+		mock.ExpectExec(provSQLInsert).WithArgs(
+			sqlmock.AnyArg(), id, "commit", nil, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, "probe", nil,
+		).WillReturnResult(sqlmock.NewResult(0, 0))
+
+		_, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err == nil {
+			t.Fatal("a nil-error insert reporting 0 affected rows must be an error, not the silent no-op triple")
+		}
+		if inserted {
+			t.Fatal("inserted must be false when the insert is refused")
+		}
+	})
 }
 
 // TestRecordProvenanceEventInTxNotFound pins the missing-id refusal: an id

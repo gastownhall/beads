@@ -479,6 +479,48 @@ func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
 	})
 }
 
+// TestProvenanceRecordRefusesOverlongSource pins AC-5 of GH #8815: an insert
+// the database refuses for any reason other than a duplicate primary key must
+// surface as an error with no row stored. A source longer than the VARCHAR(64)
+// column is the example: INSERT IGNORE stored it truncated (with
+// inserted=true), silently corrupting the id basis, which is content-addressed
+// over the untruncated value.
+func TestProvenanceRecordRefusesOverlongSource(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+	issueID := newProvenanceTestIssue(t, ctx, s)
+
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	source := strings.Repeat("s", 65)
+	_, inserted, err := s.RecordProvenanceEvent(ctx, types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvCommit,
+		Source:  source,
+		Ref:     &sha,
+		RefKind: &refKind,
+	})
+	if err == nil {
+		t.Fatal("an over-long source must be refused with an error, not stored (truncated or otherwise)")
+	}
+	if inserted {
+		t.Fatal("inserted must be false when the insert is refused")
+	}
+	logged, lerr := s.GetProvenanceEvents(ctx, issueID, "")
+	if lerr != nil {
+		t.Fatalf("log: %v", lerr)
+	}
+	for _, ev := range logged {
+		if ev.Source == source || ev.Source == source[:64] {
+			t.Fatalf("refused over-long source stored as %d chars", len(ev.Source))
+		}
+	}
+	if len(logged) != 0 {
+		t.Fatalf("refused insert stored %d rows, want 0", len(logged))
+	}
+}
+
 // TestProvenanceRecordOnWispIsStoredOrRefused reproduces bd-4kuqnx (GH #8815):
 // recording provenance on a wisp must either store the event (log returns it)
 // or fail loudly. It must never report inserted=false ("already recorded")

@@ -1750,7 +1750,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ephemeral or no-history bead. Recording on a wisp now exits non-zero with an
   error naming the wisp and a hint to make it durable first (`bd promote`;
   `bd update <id> --persistent` for a no-history bead), and recording on an id
-  that is neither an issue nor a wisp fails with `not found` instead.
+  that is neither an issue nor a wisp fails with `not found` instead. Values
+  too long for their column (for example a `--source` over 64 characters) now
+  fail instead of being stored truncated: the plain insert treats only a
+  duplicate id as the idempotent no-op, so every other database refusal — the
+  foreign-key backstop included — surfaces as an error.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

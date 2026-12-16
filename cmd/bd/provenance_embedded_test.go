@@ -121,6 +121,31 @@ func TestEmbeddedProvenanceRecordRefusesWisp(t *testing.T) {
 		}
 	})
 
+	t.Run("overlong_source_refused", func(t *testing.T) {
+		issue := bdCreate(t, bd, dir, "overlong source subject")
+		longSha := "fedcba9876543210fedcba9876543210fedcba98"
+
+		stdout, stderr, exit := bdRunStreams(t, bd, dir,
+			"provenance", "record", "--issue", issue.ID,
+			"--kind", "commit", "--source", strings.Repeat("s", 65),
+			"--ref", longSha, "--ref-kind", "git-sha")
+		if exit == 0 {
+			t.Fatalf("record with a 65-char source exited 0, want non-zero\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+		}
+
+		logOut, _, logExit := bdRunStreams(t, bd, dir, "provenance", "log", issue.ID, "--json")
+		if logExit != 0 {
+			t.Fatalf("log exited %d:\n%s", logExit, logOut)
+		}
+		var events []map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(logOut)), &events); err != nil {
+			t.Fatalf("log --json output is not a JSON array: %v\n%s", err, logOut)
+		}
+		if len(events) != 0 {
+			t.Fatalf("refused over-long source stored %d events, want 0 (truncated or otherwise): %v", len(events), events)
+		}
+	})
+
 	t.Run("promote_then_record_succeeds", func(t *testing.T) {
 		wisp := bdCreate(t, bd, dir, "a wisp to promote", "--ephemeral")
 
