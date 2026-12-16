@@ -139,3 +139,44 @@ func TestRecordProvenanceEventInTxDuplicateIsIdempotent(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordProvenanceEventInTxSurfacesOtherRefusals: a refusal that is not a
+// duplicate primary key is an error, never the inserted=false no-op, and a
+// write that reports success but touched no row is an error too, so the old
+// silent (id, false, nil) cannot come back through RowsAffected.
+func TestRecordProvenanceEventInTxSurfacesOtherRefusals(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		exec func(*sqlmock.ExpectedExec)
+	}{
+		{"server FK violation", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnError(errors.New("Error 1452 (23000): Cannot add or update a child row: a foreign key constraint fails"))
+		}},
+		{"embedded FK violation", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnError(errors.New("cannot add or update a child row - Foreign key violation on fk: `fk_provenance_events_issue`"))
+		}},
+		{"value too long", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnError(errors.New("string 'xxx' is too large for column 'source'"))
+		}},
+		{"no row affected without an error", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnResult(sqlmock.NewResult(0, 0))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, mock, tx := beginMockTx(t)
+			expectProvIssue(mock, "bd-1")
+			tt.exec(mock.ExpectExec(provInsert))
+
+			_, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent("bd-1"))
+			if err == nil {
+				t.Fatalf("err = nil (inserted=%v), want the refusal surfaced", inserted)
+			}
+			if inserted {
+				t.Fatal("inserted = true on a refused write")
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}
