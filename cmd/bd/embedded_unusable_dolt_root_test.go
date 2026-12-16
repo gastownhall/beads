@@ -198,3 +198,30 @@ func TestEmbeddedUnusableHomeCreateWritesNothing(t *testing.T) {
 		t.Fatalf("bd list after the refused create = %v, want only [%s]", ids, ws.issueID)
 	}
 }
+
+// TestEmbeddedUnusableHomeReadOnlyPathsNameHome pins AC-3: the read-only
+// open (`bd --readonly list --json`) and the doctor export check both exit
+// non-zero naming HOME and the path, and neither suggests bd init or says
+// the database is missing.
+func TestEmbeddedUnusableHomeReadOnlyPathsNameHome(t *testing.T) {
+	t.Parallel()
+	ws := newUnusableRootWorkspace(t, "uhr")
+	env := doltRootEnv(ws.dir, ws.badHome, "")
+
+	for _, args := range [][]string{
+		{"--readonly", "list", "--json"},
+		{"doctor", "--check=export", "--json"},
+	} {
+		label := "bd " + strings.Join(args, " ")
+		res := runBDUnderDoltRoot(t, ws.bd, ws.dir, env, args...)
+		requireNamesUnusableHome(t, label, res, ws.badHome, "bd init")
+		obj := decodeDoltRootJSONError(t, res.stderr+res.stdout)
+		msg, _ := obj["error"].(string)
+		if !strings.Contains(msg, "HOME="+ws.badHome) {
+			t.Errorf("%s: JSON error %q does not name HOME=%s", label, msg, ws.badHome)
+		}
+		if hint, _ := obj["hint"].(string); !strings.Contains(hint, "DOLT_ROOT_PATH") {
+			t.Errorf("%s: JSON hint %q does not name DOLT_ROOT_PATH", label, hint)
+		}
+	}
+}
