@@ -161,6 +161,7 @@ go_test(
         "detection_test.go",
         "dirty_tables_gate_test.go",
         "dolt_root_embedded_test.go",
+        "dolt_root_fresh_embedded_test.go",
         "dolt_root_source_test.go",
         "dualwrite_history_contract_test.go",
         "dualwrite_participation_generation_contract_test.go",

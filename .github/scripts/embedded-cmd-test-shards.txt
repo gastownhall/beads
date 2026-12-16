@@ -403,6 +403,7 @@
 
 100 71 TestEmbeddedCloseJSONReportsMoleculeAutoClose
 100 71 TestEmbeddedInitRoleRoutingExplicitDefault
+100 71 TestEmbeddedInitUnusableHomeDoesNotPanic
 100 71 TestEmbeddedPrimeChangeDirRedirectNoticeFollowsTarget
 100 71 TestEmbeddedRoutedCreateHonorsTheEnvOverrideOverTheTargetsConfig
 100 71 TestEmbeddedSearchRoutesAgree
