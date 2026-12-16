@@ -524,6 +524,12 @@ func renderTypedOpenError(err error) bool {
 	if renderSchemaEncodingDrift(err) {
 		return true
 	}
+	// GH#8819: embedded Dolt cannot load its global configuration from HOME
+	// or DOLT_ROOT_PATH. The store is healthy, so name the root and its
+	// remedy, not the generic "failed to open database ... bd init" advice.
+	if renderDoltRootError(err) {
+		return true
+	}
 	return false
 }
 

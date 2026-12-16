@@ -1,0 +1,174 @@
+//go:build cgo
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// GH#8819: in embedded mode, a HOME that Dolt cannot use for its global
+// configuration (missing and uncreatable, here because its parent is a
+// regular file) with DOLT_ROOT_PATH unset made every command on a healthy
+// store fail with "Error 1049: database not found". These tests pin the
+// refusal that names HOME instead, and that the store is left unharmed.
+
+// unusableRootWorkspace is an embedded workspace holding one issue, created
+// under a usable HOME, plus a HOME path Dolt cannot use.
+type unusableRootWorkspace struct {
+	bd      string
+	dir     string
+	issueID string
+	badHome string
+}
+
+func newUnusableRootWorkspace(t *testing.T, prefix string) unusableRootWorkspace {
+	t.Helper()
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt integration tests")
+	}
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", prefix)
+	issue := bdCreate(t, bd, dir, "probe row")
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return unusableRootWorkspace{bd: bd, dir: dir, issueID: issue.ID, badHome: filepath.Join(blocker, "home")}
+}
+
+// doltRootEnv is bdEnv(dir) with HOME set to home, DOLT_ROOT_PATH set to
+// doltRoot (removed when empty), and the variables that could otherwise
+// create or stand in for HOME removed. Metrics stay disabled (bdEnv), so
+// the metrics bootstrap cannot create HOME and hide the bug.
+func doltRootEnv(dir, home, doltRoot string) []string {
+	env := bdEnv(dir)
+	for _, name := range []string{"HOME", "DOLT_ROOT_PATH", "XDG_CONFIG_HOME", "DO_NOT_TRACK"} {
+		env = envWithout(env, name)
+	}
+	env = append(env, "HOME="+home, "DO_NOT_TRACK=1")
+	if doltRoot != "" {
+		env = append(env, "DOLT_ROOT_PATH="+doltRoot)
+	}
+	return env
+}
+
+type doltRootRunResult struct {
+	stdout, stderr string
+	code           int
+}
+
+func (r doltRootRunResult) combined() string { return r.stdout + r.stderr }
+
+func runBDUnderDoltRoot(t *testing.T, bd, dir string, env []string, args ...string) doltRootRunResult {
+	t.Helper()
+	cmd := exec.Command(bd, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := doltRootRunResult{stdout: stdout.String(), stderr: stderr.String()}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &ee):
+		res.code = ee.ExitCode()
+	default:
+		t.Fatalf("bd %s did not run: %v", strings.Join(args, " "), err)
+	}
+	return res
+}
+
+// requireNamesUnusableHome fails unless res failed with a message naming HOME
+// and home, and none of the misleading "missing database" phrasing.
+func requireNamesUnusableHome(t *testing.T, label string, res doltRootRunResult, home string, forbidden ...string) {
+	t.Helper()
+	if res.code == 0 {
+		t.Fatalf("%s: exit 0 under an unusable HOME, want a refusal\n%s", label, res.combined())
+	}
+	out := res.combined()
+	if !strings.Contains(out, "HOME") || !strings.Contains(out, home) {
+		t.Errorf("%s: output does not name HOME and %s:\n%s", label, home, out)
+	}
+	for _, bad := range append([]string{"database not found", "1049"}, forbidden...) {
+		if strings.Contains(out, bad) {
+			t.Errorf("%s: output contains %q:\n%s", label, bad, out)
+		}
+	}
+	if strings.Contains(out, "panic:") {
+		t.Errorf("%s: output contains a Go panic:\n%s", label, out)
+	}
+}
+
+// decodeDoltRootJSONError decodes the first JSON object in s.
+func decodeDoltRootJSONError(t *testing.T, s string) map[string]any {
+	t.Helper()
+	start := strings.Index(s, "{")
+	if start < 0 {
+		t.Fatalf("no JSON object in output:\n%s", s)
+	}
+	var obj map[string]any
+	if err := json.NewDecoder(strings.NewReader(s[start:])).Decode(&obj); err != nil {
+		t.Fatalf("decode JSON error object: %v\n%s", err, s)
+	}
+	if inner, ok := obj["data"].(map[string]any); ok {
+		obj = inner
+	}
+	return obj
+}
+
+func doltRootListedIDs(t *testing.T, stdout string) []string {
+	t.Helper()
+	start := strings.Index(stdout, "[")
+	if start < 0 {
+		t.Fatalf("no JSON array in bd list output:\n%s", stdout)
+	}
+	var issues []struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(strings.NewReader(stdout[start:])).Decode(&issues); err != nil {
+		t.Fatalf("decode bd list output: %v\n%s", err, stdout)
+	}
+	ids := make([]string, 0, len(issues))
+	for _, is := range issues {
+		ids = append(ids, is.ID)
+	}
+	return ids
+}
+
+// TestEmbeddedUnusableHomeListJSONNamesHome pins AC-1: `bd list --json`
+// exits 1 with a JSON error naming HOME and the path, whose hint names
+// DOLT_ROOT_PATH, and never says the database is missing.
+func TestEmbeddedUnusableHomeListJSONNamesHome(t *testing.T) {
+	t.Parallel()
+	ws := newUnusableRootWorkspace(t, "uhl")
+
+	res := runBDUnderDoltRoot(t, ws.bd, ws.dir, doltRootEnv(ws.dir, ws.badHome, ""), "list", "--json")
+	requireNamesUnusableHome(t, "bd list --json", res, ws.badHome)
+	if res.code != 1 {
+		t.Fatalf("bd list --json exit = %d, want 1\n%s", res.code, res.combined())
+	}
+	obj := decodeDoltRootJSONError(t, res.stderr+res.stdout)
+	msg, _ := obj["error"].(string)
+	hint, _ := obj["hint"].(string)
+	if !strings.Contains(msg, "HOME") || !strings.Contains(msg, ws.badHome) {
+		t.Errorf("JSON error %q does not name HOME and %s", msg, ws.badHome)
+	}
+	if !strings.Contains(hint, "DOLT_ROOT_PATH") {
+		t.Errorf("JSON hint %q does not name DOLT_ROOT_PATH", hint)
+	}
+	if got, _ := obj["dolt_root_source"].(string); got != "HOME" {
+		t.Errorf("dolt_root_source = %q, want HOME", got)
+	}
+	if got, _ := obj["dolt_root"].(string); got != ws.badHome {
+		t.Errorf("dolt_root = %q, want %q", got, ws.badHome)
+	}
+}
