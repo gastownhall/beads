@@ -81,6 +81,14 @@ Examples:
 		}
 		labels = utils.NormalizeLabels(labels)
 
+		// The same holds for --id: a supplied --id with no usable id must
+		// not read as "no id filter", which skips the ids restriction and
+		// selects every issue in --from, --ids-file or not.
+		if err := rejectEmptyIDFilter(cmd, ids); err != nil {
+			return err
+		}
+		ids = utils.NormalizeLabels(ids)
+
 		if idsFile != "" {
 			fileIDs, err := loadIDsFromFile(idsFile)
 			if err != nil {

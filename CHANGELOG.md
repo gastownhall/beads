@@ -1741,6 +1741,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A supplied-but-empty label pattern, or migration `--label` or `--id`,
+  is an error.** `bd list --label-pattern ""`, `bd ready --label-regex ""`
+  and `bd migrate issues --from A --to B --label "" --yes` read the empty
+  value as no filter and exited 0, listing or moving every issue; `bd migrate
+  issues --id ""` did the same. Each now exits 1 with an error that names the
+  flag, before anything is listed or moved. A glob of only whitespace counts as empty;
+  a regex of only whitespace does not, because it matches labels that hold a
+  space. `bd migrate issues --label` and `--id` now trim their values, drop
+  blank ones and remove duplicates before the candidate scan, so `--label
+  " frontend "` matches `frontend` (#6636).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

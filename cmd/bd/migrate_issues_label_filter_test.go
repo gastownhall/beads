@@ -234,3 +234,100 @@ func TestMigrateIssuesNormalizesLabelFilter(t *testing.T) {
 		}
 	}
 }
+
+// TestMigrateIssuesRefusesEmptyIDFilter is TestMigrateIssuesRefusesEmptyLabelFilter's
+// twin for --id: pflag parses --id "" to an empty slice, which the candidate
+// scan read as "no id filter", so the run selected every issue in --from (the
+// same hazard GH#6636 closes for --label). A supplied --id with no usable id
+// must be refused before the store is touched, on both command spellings, even
+// when --ids-file supplies ids of its own.
+func TestMigrateIssuesRefusesEmptyIDFilter(t *testing.T) {
+	modes := []struct {
+		name  string
+		json  bool
+		extra []string
+	}{
+		{"dry-run", false, []string{"--dry-run"}},
+		{"text-yes", false, []string{"--yes"}},
+		{"json-no-yes", true, nil},
+	}
+	idsFile := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(idsFile, []byte("mig-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for spelling, runE := range migrateIssuesRunEs(t) {
+		for _, id := range []string{"", "  ", ",,", " , ,\t"} {
+			for _, withFile := range []bool{false, true} {
+				for _, m := range modes {
+					name := spelling + "/" + strconv.Quote(id) + "/file=" + strconv.FormatBool(withFile) + "/" + m.name
+					t.Run(name, func(t *testing.T) {
+						stub := setupMigrateLabelStub(t, m.json)
+						args := append([]string{"--from", "repo-a", "--to", "repo-b", "--id=" + id}, m.extra...)
+						if withFile {
+							args = append(args, "--ids-file", idsFile)
+						}
+						stdout, stderr, err := runMigrateIssues(t, runE, args...)
+
+						var ee *exitError
+						if !errors.As(err, &ee) || ee.Code != 1 {
+							t.Fatalf("err = %v, want exit code 1 (stdout %q, stderr %q)", err, stdout, stderr)
+						}
+						const want = "--id was supplied but contains no usable issue id"
+						shown := stdout + stderr
+						if strings.Count(shown, want) != 1 {
+							t.Errorf("output = %q, want the %q error exactly once", shown, want)
+						}
+						if m.json && stderr != "" {
+							t.Errorf("stderr = %q, want the JSON error on stdout only", stderr)
+						}
+						if !m.json && stdout != "" {
+							t.Errorf("stdout = %q, want the text error on stderr only", stdout)
+						}
+						if len(stub.searches) != 0 || stub.transactions != 0 {
+							t.Errorf("store saw %d searches and %d transactions, want none: the refusal must precede any migration read or write",
+								len(stub.searches), stub.transactions)
+						}
+						if strings.Contains(shown, "Migration Plan") || strings.Contains(shown, `"plan"`) {
+							t.Errorf("output = %q, want no migration plan", shown)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestMigrateIssuesPassesUsableIDFilter is the control for the refusal above:
+// a usable --id still narrows the candidate scan, padded and blank elements are
+// dropped, and an omitted --id puts no id restriction on the scan.
+func TestMigrateIssuesPassesUsableIDFilter(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"omitted", nil, nil},
+		{"single", []string{"--id", "mig-1"}, []string{"mig-1"}},
+		{"repeated-flag", []string{"--id", "mig-1", "--id", "mig-2"}, []string{"mig-1", "mig-2"}},
+		{"padded-blank", []string{"--id", " mig-1 ,,mig-2 "}, []string{"mig-1", "mig-2"}},
+	}
+	for spelling, runE := range migrateIssuesRunEs(t) {
+		for _, c := range cases {
+			t.Run(spelling+"/"+c.name, func(t *testing.T) {
+				stub := setupMigrateLabelStub(t, false)
+				args := append([]string{"--from", "repo-a", "--to", "repo-b", "--dry-run"}, c.args...)
+				stdout, stderr, err := runMigrateIssues(t, runE, args...)
+				if err != nil {
+					t.Fatalf("RunE(%q) = %v (stdout %q, stderr %q), want no error", c.args, err, stdout, stderr)
+				}
+				scans := stub.candidateSearches()
+				if len(scans) != 1 {
+					t.Fatalf("got %d candidate scans (all searches %+v), want exactly 1", len(scans), stub.searches)
+				}
+				if got := scans[0].IDs; !slices.Equal(got, c.want) {
+					t.Errorf("candidate scan IDs = %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
