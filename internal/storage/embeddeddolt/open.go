@@ -48,11 +48,17 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 // as by OpenSQL. On Windows it opens exactly as OpenSQL does (see
 // lockFreeReadOnlyOpen).
 func OpenSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
-	if !lockFreeReadOnlyOpen(runtime.GOOS) {
+	if !lockFreeReadOnlyOpen(readOnlyOpenGOOS) {
 		return OpenSQL(ctx, dir, database, branch)
 	}
 	return openSQL(ctx, dir, database, branch, nil)
 }
+
+// readOnlyOpenGOOS is the platform OpenSQLReadOnly applies
+// lockFreeReadOnlyOpen to. It is runtime.GOOS outside tests. No CI lane runs
+// this package on Windows, so a test sets it to "windows" to run the waiting
+// path on Linux and macOS (SetReadOnlyOpenGOOSForTest).
+var readOnlyOpenGOOS = runtime.GOOS
 
 func openSQL(ctx context.Context, dir, database, branch string, bo backoff.BackOff) (*sql.DB, func() error, error) {
 	dsn := buildDSN(dir, database)

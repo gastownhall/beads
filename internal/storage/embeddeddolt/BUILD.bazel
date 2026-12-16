@@ -164,6 +164,7 @@ go_test(
         "epoch_cas_status_test.go",
         "events_since_test.go",
         "expected_revision_contract_test.go",
+        "export_test.go",
         "external_dependencies_test.go",
         "federation_credentials_test.go",
         "flatten_clone_local_fks_test.go",

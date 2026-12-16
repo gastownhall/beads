@@ -26,7 +26,8 @@ const (
 // exclusive .dolt/noms/LOCK, instead of waiting for the holder to finish
 // (GH#8814). A writable open of the same database, under the same held lock,
 // is the control: it must still wait, so the read is shown to pass a lock that
-// is really held.
+// is really held. With the platform set to Windows, the strict read-only opens
+// must wait too.
 func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
@@ -87,8 +88,9 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		requireLockProbeValue(t, readCtx, ro, "OpenReadOnly")
 		t.Logf("read-only open and read under a held LOCK took %s", time.Since(start))
 
-		// Outlast the store's idle expiry (200 ms) so the next read reopens
-		// the engine through the slot's opener, not the drift probe's.
+		// Outlast the store's idle expiry (200 ms), so the next read opens
+		// a new engine through the slot's opener: a reopen after the idle
+		// disposal must not wait for the lock either.
 		time.Sleep(500 * time.Millisecond)
 		requireLockProbeValue(t, readCtx, ro, "OpenReadOnly after idle reopen")
 	})
@@ -104,6 +106,44 @@ func TestEmbeddedOpenReadOnly_DoesNotWaitForHeldLock(t *testing.T) {
 		defer func() { _ = preview.Close() }()
 		requireLockProbeValue(t, readCtx, preview, "OpenForPreviewCommand")
 		t.Logf("preview open and read under a held LOCK took %s", time.Since(start))
+	})
+
+	// On Windows the strict read-only opens keep waiting (lockFreeReadOnlyOpen):
+	// there a lock-free reader would make a concurrent writer's gc crash. No
+	// CI lane runs this package on Windows, so this runs that path here, with
+	// OpenSQLReadOnly told it is on Windows.
+	t.Run("on Windows the strict read-only opens wait for the held lock", func(t *testing.T) {
+		embeddeddolt.SetReadOnlyOpenGOOSForTest(t, "windows")
+		strict := []struct {
+			name string
+			open func(context.Context, string, string, string) (*embeddeddolt.EmbeddedDoltStore, error)
+		}{
+			{"OpenReadOnly", embeddeddolt.OpenReadOnly},
+			{"OpenForPreviewCommand", embeddeddolt.OpenForPreviewCommand},
+		}
+		const deadline = 2 * time.Second
+		for _, tc := range strict {
+			waitCtx, cancelWait := context.WithTimeout(ctx, deadline)
+			start := time.Now()
+			s, err := tc.open(waitCtx, beadsDir, "lockdb", "main")
+			took := time.Since(start)
+			cancelWait()
+			if err == nil {
+				if s != nil {
+					_ = s.Close()
+				}
+				t.Fatalf("%s on Windows under a held LOCK = nil error after %s, want it to wait until its deadline", tc.name, took)
+			}
+			if s != nil {
+				_ = s.Close()
+				t.Fatalf("%s on Windows under a held LOCK returned a store with error %v, want no store", tc.name, err)
+			}
+			// An error well before the deadline is some other failure, not
+			// the wait this subtest pins.
+			if took < deadline/2 {
+				t.Fatalf("%s on Windows under a held LOCK failed after %s with %v, want it to wait for about %s", tc.name, took, err, deadline)
+			}
+		}
 	})
 
 	// Runs last: it releases the held locks.
