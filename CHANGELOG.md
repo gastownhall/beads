@@ -3378,9 +3378,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `YYYY-MM-DDTHH:MM`, read in local time like the forms with seconds. Input
   that starts with a dashed date but is not a supported form (an invalid
   date such as `2026-02-30`, a missing or extra digit such as `2026-1-15` or
-  `2026-011-07`, another field order such as `11-07-2026`, a leading space,
-  `08:30 PM`, a zone suffix on a minute form, trailing text) is now an error
-  instead of being read as a time today.
+  `2026-011-07`, a missing field such as `2026-11 08:30` or `2026--07 08:30`,
+  another field order such as `11-07-2026`, a leading space, `08:30 PM`, a
+  zone suffix on a minute form, trailing text) is now an error instead of
+  being read as a time today. So are a year and month followed by words
+  (`2026-11 tomorrow`) and clock ranges that start like a dashed date: a
+  doubled dash (`5--7pm`), or three or more digits, a dash and one or two
+  digits followed by a space (`1030-11 am`, `800-5 pm`). `1030-11am`,
+  `3-5pm` and `10-15` still read as clock times. A month and day without a
+  year is not a date form: `11-07 08:30` is still read as 11:07 today.
 - **`bd setup` keeps a `.beads/recipes.toml` recipe's files inside the
   directory it runs in.** For a recipe from the workspace's
   `.beads/recipes.toml` (a custom recipe, or one that overrides `windsurf`,

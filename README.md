@@ -88,7 +88,9 @@ fractional seconds), or RFC3339 with `Z` or an offset (`2025-01-15T10:00:00Z`,
 without one are local. `bd query` date filters take the same forms, except
 that a duration is unsigned and counts back from now (`updated>7d` means
 updated in the last 7 days). Any other input that starts with a dashed date
-(`2025-1-15`, `01-15-2025`, `2025-01-15 10:00 PM`) is rejected.
+that has a year (`2025-1-15`, `2025-01 10:00`, `01-15-2025`,
+`2025-01-15 10:00 PM`) is rejected. A month and day without a year is not a
+date form: `01-15 10:00` is read as the clock time 01:15 today.
 
 ## 🔗 Hierarchy & Workflow
 
