@@ -1188,6 +1188,24 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	if err != nil && len(touchedDirtyTables) == 0 {
 		return finished, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
 	}
+	// gastownhall/beads#8818: an earlier pass that stopped inside the next
+	// step's body before recording it, and could not undo it, left the
+	// tables that step created. When the leftovers are provably that step's
+	// own (discardUnrecordedStep's checks, with a clean cursor and nothing
+	// the ignored series refuses), discard them and let the step re-run
+	// instead of refusing them as user changes.
+	if len(touchedDirtyTables) > 0 && !cursorDirty && err == nil && len(touchedIgnoredDirtyTables) == 0 {
+		discarded, discardErr := mainSource.discardUnrecordedStep(ctx, db, mainVersionBefore, touchedDirtyTables)
+		if discardErr != nil {
+			return finished, errors.Join(&DirtyTablesError{Tables: touchedDirtyTables}, discardErr)
+		}
+		if discarded != nil {
+			for _, table := range touchedDirtyTables {
+				delete(dirtyBefore, table)
+			}
+			touchedDirtyTables = nil
+		}
+	}
 	if len(touchedDirtyTables) > 0 || len(touchedIgnoredDirtyTables) > 0 {
 		tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
 		sort.Strings(tables)
