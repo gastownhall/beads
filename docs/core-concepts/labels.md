@@ -290,7 +290,11 @@ that contain a space.
 `bd migrate issues --label` follows the same rule: a supplied `--label` with
 no usable label (`""`, `"  "`, `",,"`) exits with an error before anything is
 selected or moved, rather than migrating every issue in `--from`. Usable
-labels are trimmed and deduplicated.
+labels are trimmed and deduplicated. A supplied `--id` with no usable id is
+refused the same way, whether or not `--ids-file` is also given, and so is a
+supplied `--ids-file` that holds no usable id (empty, blank lines or only `#`
+comments), whether or not `--id` is also given. An id named in both places is
+migrated once.
 
 ## Workflow Examples
 
