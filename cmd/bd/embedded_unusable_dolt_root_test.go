@@ -291,3 +291,25 @@ func TestEmbeddedUsableDoltRootControlsStillOpen(t *testing.T) {
 		}
 	}
 }
+
+// TestEmbeddedMissingHomeUnderWritableParentIsNotCreated pins AC-7: a HOME
+// that does not exist but whose parent is writable is refused by name, as
+// Dolt refuses it, and bd does not create it.
+func TestEmbeddedMissingHomeUnderWritableParentIsNotCreated(t *testing.T) {
+	t.Parallel()
+	ws := newUnusableRootWorkspace(t, "uhm")
+	missing := filepath.Join(t.TempDir(), "missing-home")
+
+	res := runBDUnderDoltRoot(t, ws.bd, ws.dir, doltRootEnv(ws.dir, missing, ""), "list", "--json")
+	requireNamesUnusableHome(t, "bd list --json", res, missing)
+	if res.code != 1 {
+		t.Fatalf("bd list --json exit = %d, want 1\n%s", res.code, res.combined())
+	}
+	obj := decodeDoltRootJSONError(t, res.stderr+res.stdout)
+	if got, _ := obj["dolt_root_source"].(string); got != "HOME" {
+		t.Errorf("dolt_root_source = %q, want HOME", got)
+	}
+	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("bd created or touched the missing HOME %s (lstat err = %v)", missing, err)
+	}
+}

@@ -190,6 +190,7 @@
 100 37 TestEmbeddedSpawnMolecule_SubstitutesTemplatedStepFields
 
 100 38 TestEmbeddedGraphConcurrent
+100 38 TestEmbeddedMissingHomeUnderWritableParentIsNotCreated
 100 38 TestEmbeddedRoutedCreateJournalsIntoTheTargetWorkspace
 100 38 TestEmbeddedUnclaimIfAssigneeFlagValidation
 
