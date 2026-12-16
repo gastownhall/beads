@@ -264,3 +264,30 @@ func TestEmbeddedInitUnusableHomeDoesNotPanic(t *testing.T) {
 		t.Fatalf("bd init with a usable HOME after the refusal exit = %d\n%s", retry.code, retry.combined())
 	}
 }
+
+// TestEmbeddedUsableDoltRootControlsStillOpen pins AC-6: the refusal never
+// fires for a root Dolt can use. A writable DOLT_ROOT_PATH overrides an
+// unusable HOME, and an existing writable HOME without a .dolt directory
+// opens as before.
+func TestEmbeddedUsableDoltRootControlsStillOpen(t *testing.T) {
+	t.Parallel()
+	ws := newUnusableRootWorkspace(t, "uhk")
+	freshHome := t.TempDir()
+
+	for _, c := range []struct {
+		name string
+		env  []string
+	}{
+		{"unusable HOME with a writable DOLT_ROOT_PATH", doltRootEnv(ws.dir, ws.badHome, t.TempDir())},
+		{"writable HOME without .dolt and DOLT_ROOT_PATH unset", doltRootEnv(ws.dir, freshHome, "")},
+	} {
+		res := runBDUnderDoltRoot(t, ws.bd, ws.dir, c.env, "list", "--json")
+		if res.code != 0 {
+			t.Errorf("%s: bd list --json exit = %d, want 0\n%s", c.name, res.code, res.combined())
+			continue
+		}
+		if ids := doltRootListedIDs(t, res.stdout); len(ids) != 1 || ids[0] != ws.issueID {
+			t.Errorf("%s: bd list = %v, want [%s]", c.name, ids, ws.issueID)
+		}
+	}
+}
