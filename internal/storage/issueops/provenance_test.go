@@ -91,3 +91,51 @@ func TestRecordProvenanceEventInTxRefusesMissingIssue(t *testing.T) {
 		})
 	}
 }
+
+// provInsert matches the provenance write: a plain INSERT, never INSERT IGNORE,
+// which downgraded every refusal (FK, NOT NULL, truncation) to a warning.
+var provInsert = regexp.QuoteMeta(`INSERT INTO provenance_events`)
+
+// expectProvIssue answers the existence probe for a durable issue.
+func expectProvIssue(mock sqlmock.Sqlmock, id string) {
+	mock.ExpectQuery(provIssuesProbe).WithArgs(id).
+		WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(true))
+}
+
+// TestRecordProvenanceEventInTxDuplicateIsIdempotent: a duplicate primary key
+// is the only no-op. The first write reports inserted=true; a duplicate-key
+// refusal reports the same id with inserted=false and a nil error.
+func TestRecordProvenanceEventInTxDuplicateIsIdempotent(t *testing.T) {
+	ev := provTestEvent("bd-1")
+	wantID := ProvenanceEventID(ev)
+	for _, tt := range []struct {
+		name         string
+		exec         func(*sqlmock.ExpectedExec)
+		wantInserted bool
+	}{
+		{"first write", func(e *sqlmock.ExpectedExec) { e.WillReturnResult(sqlmock.NewResult(0, 1)) }, true},
+		{"server duplicate", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnError(errors.New("Error 1062 (23000): Duplicate entry '" + wantID + "' for key 'provenance_events.PRIMARY'"))
+		}, false},
+		{"embedded duplicate", func(e *sqlmock.ExpectedExec) {
+			e.WillReturnError(errors.New("duplicate primary key given: [" + wantID + "]"))
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, mock, tx := beginMockTx(t)
+			expectProvIssue(mock, "bd-1")
+			tt.exec(mock.ExpectExec(provInsert))
+
+			id, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, ev)
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if id != wantID || inserted != tt.wantInserted {
+				t.Fatalf("got (%s, %v), want (%s, %v)", id, inserted, wantID, tt.wantInserted)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -139,13 +140,21 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 		occurredAt = ev.OccurredAt.UTC().Truncate(time.Second)
 	}
 
+	// A plain INSERT, not INSERT IGNORE: IGNORE downgrades every refusal (the
+	// FK, NOT NULL, CHECK, truncation of an over-long value) to a warning, so
+	// a refused write read as the duplicate no-op. Only a duplicate primary
+	// key (the content-addressed id, the table's only unique key) is the
+	// idempotent no-op; any other refusal is an error.
 	result, err := tx.ExecContext(ctx, `
-		INSERT IGNORE INTO provenance_events
+		INSERT INTO provenance_events
 			(id, issue_id, kind, actor, ref, ref_kind, payload, source, occurred_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, ev.IssueID, string(ev.Kind), NullStringPtr(ev.Actor), NullStringPtr(ev.Ref),
 		NullStringPtr(ev.RefKind), NullStringPtr(ev.Payload), ev.Source, occurredAt)
 	if err != nil {
+		if dberrors.IsDuplicateKey(err) {
+			return id, false, nil
+		}
 		return "", false, fmt.Errorf("recording provenance event: %w", err)
 	}
 	affected, err := result.RowsAffected()
