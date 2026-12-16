@@ -1741,6 +1741,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd provenance record` on a wisp now fails and names the wisp instead of
+  reporting "already recorded".** `RecordProvenanceEventInTx` wrote with
+  `INSERT IGNORE`, which downgraded the foreign-key violation on
+  `provenance_events.issue_id` (a wisp's id lives in `wisps`, not `issues`) to
+  a warning, so the command exited 0 printing "already recorded" while nothing
+  was stored — silent data loss for anyone recording provenance on an
+  ephemeral or no-history bead. Recording on a wisp now exits non-zero with an
+  error naming the wisp and a hint to make it durable first (`bd promote`;
+  `bd update <id> --persistent` for a no-history bead), and recording on an id
+  that is neither an issue nor a wisp fails with `not found` instead.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -50,7 +51,10 @@ var provenanceRecordCmd = &cobra.Command{
 deterministic id is computed from source:issue:kind:(ref or --at), so re-running
 the same record is a no-op.
 
-An event recorded without --ref requires --at so the id is caller-owned.`,
+An event recorded without --ref requires --at so the id is caller-owned.
+
+Provenance binds only to durable issues: recording on a wisp (an ephemeral or
+no-history issue) fails; make it durable first with bd promote.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		CheckReadonly("provenance record")
 		ctx := rootCtx
@@ -94,6 +98,15 @@ An event recorded without --ref requires --at so the id is caller-owned.`,
 
 		id, inserted, err := store.RecordProvenanceEvent(ctx, ev)
 		if err != nil {
+			// The wisp refusal carries its remedy here rather than in the
+			// store, so library callers get a classifiable error with no CLI
+			// command names in it. bd promote keeps the id, so the same
+			// record command works afterwards.
+			if errors.Is(err, issueops.ErrProvenanceOnWisp) {
+				return HandleErrorWithHintRespectJSON(err.Error(), fmt.Sprintf(
+					"make %s durable first (bd promote %s; for a no-history issue, bd update %s --persistent), then record again",
+					issueID, issueID, issueID))
+			}
 			return HandleErrorRespectJSON("%v", err)
 		}
 		if inserted {

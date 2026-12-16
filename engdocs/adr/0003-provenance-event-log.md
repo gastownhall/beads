@@ -59,6 +59,11 @@ provenance events for the same `ON DELETE CASCADE` reason as any other issue
 deletion. This is an accepted consequence, not a gap: wisps are cheap,
 short-lived, ephemeral-by-design records, and there is deliberately no wisp
 counterpart to `provenance_events` to preserve history across the demotion.
+Symmetrically, **recording on a wisp is refused**: the FK on `issue_id` binds
+provenance to durable issues, so `record` on a wisp id returns a typed error
+(`ErrProvenanceOnWisp`, wrapping the validation sentinel) naming the wisp and
+hinting `bd promote` — never the silent "already recorded" no-op an `INSERT
+IGNORE` over the FK violation used to produce (GH #8815).
 
 Key design points:
 
