@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,10 +122,11 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 	}
 	defaultHost := firstNonEmpty(os.Getenv("GITLAB_HOST"), os.Getenv("GITLAB_URI"), os.Getenv("GL_HOST"), yamlScalar(root, "host"), glabDefaultHost)
 	if _, rest, ok := strings.Cut(defaultHost, "://"); ok {
-		defaultHost = strings.ToLower(rest)
+		defaultHost = rest
 	}
 	// glab api --hostname never applies a path in GITLAB_HOST, so drop it.
 	defaultHost, _, _ = strings.Cut(defaultHost, "/")
+	defaultHost = glabHostKey(hosts, defaultHost)
 	if defaultHost != "" {
 		host, ok := hosts[defaultHost]
 		if !ok {
@@ -143,6 +145,20 @@ func glabHostsFromConfig(root *yaml.Node) map[string]glabHost {
 		hosts[key] = host
 	}
 	return hosts
+}
+
+// glabHostKey returns the configured key that names host, ignoring case, or
+// host in lower case when no key does.
+func glabHostKey(hosts map[string]glabHost, host string) string {
+	if _, ok := hosts[host]; ok {
+		return host
+	}
+	for key := range hosts {
+		if strings.EqualFold(key, host) {
+			return key
+		}
+	}
+	return strings.ToLower(host)
 }
 
 // readGLabHostSettings overwrites host's settings with the scalar values node
@@ -266,12 +282,7 @@ func matchGLabHost(urlHost, urlPath string, hosts map[string]glabHost) (key, pat
 }
 
 func compareRank(a, b [4]int) int {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] - b[i]
-		}
-	}
-	return 0
+	return slices.Compare(a[:], b[:])
 }
 
 func boolRank(b bool) int {

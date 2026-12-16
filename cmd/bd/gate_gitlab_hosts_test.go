@@ -259,6 +259,46 @@ hosts:
 			t.Fatalf("hosts = %v", hosts)
 		}
 	})
+	t.Run("default host case", func(t *testing.T) {
+		for name, defaultHost := range map[string]string{"bare": "Web.Corp.Test", "with scheme": "https://Web.Corp.Test"} {
+			t.Run(name, func(t *testing.T) {
+				clearGLabEnv(t)
+				useConfig(t, "hosts:\n  web.corp.test:\n    subfolder: gitlab\n")
+				t.Setenv("GITLAB_HOST", defaultHost)
+				want := map[string]glabHost{"web.corp.test": {Subfolder: "gitlab", Own: true, Default: true}}
+				if hosts := load(t); !reflect.DeepEqual(hosts, want) {
+					t.Fatalf("hosts = %v", hosts)
+				}
+			})
+		}
+		t.Run("no config entry", func(t *testing.T) {
+			clearGLabEnv(t)
+			useConfig(t, "hosts: {}\n")
+			t.Setenv("GITLAB_HOST", "Web.Corp.Test")
+			want := map[string]glabHost{"web.corp.test": {Default: true}}
+			if hosts := load(t); !reflect.DeepEqual(hosts, want) {
+				t.Fatalf("hosts = %v", hosts)
+			}
+		})
+		t.Run("exact config key wins", func(t *testing.T) {
+			clearGLabEnv(t)
+			useConfig(t, "hosts:\n  Web.Corp.Test:\n    subfolder: a\n  web.corp.test:\n    subfolder: b\n")
+			t.Setenv("GITLAB_HOST", "web.corp.test")
+			want := map[string]glabHost{"Web.Corp.Test": {Subfolder: "a", Own: true}, "web.corp.test": {Subfolder: "b", Own: true, Default: true}}
+			if hosts := load(t); !reflect.DeepEqual(hosts, want) {
+				t.Fatalf("hosts = %v", hosts)
+			}
+		})
+		t.Run("config key keeps its case", func(t *testing.T) {
+			clearGLabEnv(t)
+			useConfig(t, "hosts:\n  Web.Corp.Test:\n    subfolder: gitlab\n")
+			t.Setenv("GITLAB_HOST", "web.corp.test")
+			want := map[string]glabHost{"Web.Corp.Test": {Subfolder: "gitlab", Own: true, Default: true}}
+			if hosts := load(t); !reflect.DeepEqual(hosts, want) {
+				t.Fatalf("hosts = %v", hosts)
+			}
+		})
+	})
 	t.Run("environment", func(t *testing.T) {
 		for _, tt := range []struct {
 			name, urlHost, urlPath, key, path string

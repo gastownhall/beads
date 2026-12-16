@@ -111,6 +111,10 @@ HEAD commit that ran on the current branch, or on the merge request head ref
 only run merge request pipelines report. It inspects the newest 20 pipelines for
 that commit and skips tag and other-branch pipelines. It preserves existing IDs
 and honors `--dry-run`. Formula gates can also set `repo` for either GitLab type.
+A merge train pipeline runs on the merge request's train ref for a commit
+that is not HEAD, so discovery does not pick it, and a `gl:pipeline` gate can
+resolve on the HEAD pipeline before the train finishes. To wait until a merge
+request is merged, use a `gl:mr` gate.
 
 `bd close` uses the same GitLab checks: pending and failed conditions require
 `--force`. As with GitHub gates, a CLI or API error produces a warning and
