@@ -4,14 +4,17 @@ package embeddeddolt
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/testutil"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock pins gastownhall/beads#8814
@@ -67,6 +70,22 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 		for _, dir := range dbDirs {
 			testutil.HoldDoltDatabaseLock(t, dir)
 		}
+
+		// Control (AC-3): a writable open still fails with the lock error,
+		// which proves the locks above are really held — the read-only
+		// subtests that follow cannot pass by accident.
+		t.Run("writable open still fails", func(t *testing.T) {
+			wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			_, cleanup, err := OpenSQL(wctx, dataDir, database, "main")
+			if err == nil {
+				_ = cleanup()
+				t.Fatal("writable OpenSQL under a held lock succeeded; the lock is not really held")
+			}
+			if !strings.Contains(err.Error(), "locked by another dolt process") {
+				t.Fatalf("writable OpenSQL under a held lock = %v; want the lock error, not only a deadline", err)
+			}
+		})
 
 		// AC-1: both strict read-only entry points open and read the
 		// committed issue well inside their deadline.
@@ -141,6 +160,57 @@ func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {
 					t.Fatalf("opened %d engines, want 2 (before and after the idle expiry)", n)
 				}
 			})
+		}
+
+		// AC-3: writes through either read-only store are refused with
+		// ErrReadOnly, without waiting on the lock.
+		for _, entry := range []struct {
+			name string
+			open func(context.Context, string, string, string) (*EmbeddedDoltStore, error)
+		}{
+			{"OpenReadOnly", OpenReadOnly},
+			{"OpenForPreviewCommand", OpenForPreviewCommand},
+		} {
+			t.Run("writes refused "+entry.name, func(t *testing.T) {
+				openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				store, err := entry.open(openCtx, beadsDir, database, "main")
+				if err != nil {
+					t.Fatalf("open with noms/LOCK held: %v", err)
+				}
+				defer func() { _ = store.Close() }()
+				if err := store.SetConfig(openCtx, "issue_prefix", "xx"); !errors.Is(err, ErrReadOnly) {
+					t.Fatalf("SetConfig on %s store = %v; want ErrReadOnly", entry.name, err)
+				}
+				err = store.RunInTransaction(openCtx, "bd: create rl-2", func(tx storage.Transaction) error {
+					return tx.CreateIssue(openCtx, engineTestIssue("rl-2"), "tester")
+				})
+				if !errors.Is(err, ErrReadOnly) {
+					t.Fatalf("RunInTransaction on %s store = %v; want ErrReadOnly", entry.name, err)
+				}
+			})
+		}
+	})
+
+	// AC-3, after the locks are released: a writable open finds the one
+	// issue and the original config, proving the read-only reads left no
+	// trace and the refused writes wrote nothing.
+	t.Run("writable open after release", func(t *testing.T) {
+		store, err := Open(ctx, beadsDir, database, "main")
+		if err != nil {
+			t.Fatalf("Open after release: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		found, err := store.SearchIssues(ctx, "", types.IssueFilter{})
+		if err != nil {
+			t.Fatalf("SearchIssues after release: %v", err)
+		}
+		if len(found) != 1 || found[0].ID != "rl-1" {
+			t.Fatalf("issues after release = %v, want exactly [rl-1]", issueIDs(found))
+		}
+		prefix, err := store.GetConfig(ctx, "issue_prefix")
+		if err != nil || prefix != "rl" {
+			t.Fatalf("issue_prefix after release = %q, %v; want rl, nil", prefix, err)
 		}
 	})
 }
