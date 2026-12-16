@@ -524,6 +524,12 @@ func renderTypedOpenError(err error) bool {
 	if renderSchemaEncodingDrift(err) {
 		return true
 	}
+	// GH#8819: an embedded open refuses when Dolt's global root cannot
+	// load; the variable, the path and the remedy replace the engine's
+	// "database not found" against a healthy store.
+	if renderDoltRootOpenError(err) {
+		return true
+	}
 	return false
 }
 
