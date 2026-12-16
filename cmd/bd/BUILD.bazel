@@ -854,6 +854,7 @@ go_test(
         "duplicates_proxied_integration_test.go",
         "duplicates_test.go",
         "embedded_dolt_root_create_test.go",
+        "embedded_dolt_root_init_test.go",
         "embedded_dolt_root_readonly_doctor_test.go",
         "embedded_init_template_test.go",
         "embedded_missing_home_test.go",
