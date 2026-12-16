@@ -96,6 +96,31 @@ func TestEmbeddedProvenanceRecordRefusesWisp(t *testing.T) {
 		}
 	})
 
+	t.Run("idempotent_re_record_on_ordinary_issue", func(t *testing.T) {
+		issue := bdCreate(t, bd, dir, "ordinary")
+
+		stdout, _, exit := bdRunStreams(t, bd, dir, recordArgs(issue.ID)...)
+		if exit != 0 || !strings.Contains(stdout, "Recorded") {
+			t.Fatalf("first record must print Recorded with exit 0, got exit %d:\n%s", exit, stdout)
+		}
+		stdout, _, exit = bdRunStreams(t, bd, dir, recordArgs(issue.ID)...)
+		if exit != 0 || !strings.Contains(stdout, "already recorded") {
+			t.Fatalf("re-record must print already recorded with exit 0, got exit %d:\n%s", exit, stdout)
+		}
+
+		byRefOut, _, byRefExit := bdRunStreams(t, bd, dir, "provenance", "by-ref", sha, "--json")
+		if byRefExit != 0 {
+			t.Fatalf("by-ref exited %d:\n%s", byRefExit, byRefOut)
+		}
+		var events []map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(byRefOut)), &events); err != nil {
+			t.Fatalf("by-ref --json output is not a JSON array: %v\n%s", err, byRefOut)
+		}
+		if len(events) != 1 || events[0]["issue_id"] != issue.ID {
+			t.Fatalf("re-record must leave exactly one event for %s, got: %v", issue.ID, events)
+		}
+	})
+
 	t.Run("promote_then_record_succeeds", func(t *testing.T) {
 		wisp := bdCreate(t, bd, dir, "a wisp to promote", "--ephemeral")
 

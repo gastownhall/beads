@@ -85,6 +85,56 @@ func TestRecordProvenanceEventInTxRefusesWisp(t *testing.T) {
 	}
 }
 
+// TestRecordProvenanceEventInTxInsert pins the append contract: a plain
+// INSERT (no IGNORE — the anchor regex rejects it), where only a duplicate
+// primary key is the idempotent no-op and a one-row insert reports
+// inserted=true. INSERT IGNORE used to return the silent (id, false, nil)
+// triple for every refusal, which read as "already recorded" (GH #8815).
+func TestRecordProvenanceEventInTxInsert(t *testing.T) {
+	t.Parallel()
+	const id = "test-4kq-a1"
+
+	t.Run("duplicate key is the idempotent no-op", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, true)
+		mock.ExpectExec(provSQLInsert).WithArgs(
+			sqlmock.AnyArg(), id, "commit", nil, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, "probe", nil,
+		).WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'PRIMARY'"})
+
+		gotID, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err != nil {
+			t.Fatalf("duplicate key must be the idempotent no-op, got error: %v", err)
+		}
+		if inserted {
+			t.Fatal("a duplicate must report inserted=false")
+		}
+		if gotID == "" {
+			t.Fatal("a duplicate still returns the deterministic id")
+		}
+	})
+
+	t.Run("append reports inserted", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, true)
+		mock.ExpectExec(provSQLInsert).WithArgs(
+			sqlmock.AnyArg(), id, "commit", nil, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, "probe", nil,
+		).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		gotID, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err != nil {
+			t.Fatalf("append failed: %v", err)
+		}
+		if !inserted {
+			t.Fatal("a one-row insert must report inserted=true")
+		}
+		if gotID == "" {
+			t.Fatal("an append returns the deterministic id")
+		}
+	})
+}
+
 // TestRecordProvenanceEventInTxNotFound pins the missing-id refusal: an id
 // that names neither an issue nor a wisp returns ErrNotFound — the same typed
 // form RequireIssueOrWispInTx answers with — instead of appending (or silently

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -93,8 +94,9 @@ func ValidateProvenanceEvent(ev types.ProvenanceEvent) error {
 
 // ProvenanceEventID computes the deterministic, idempotent id for a provenance
 // event from source:issue:kind:(ref or occurred_at). A producer firing twice
-// with the same facts yields the same id, so the INSERT IGNORE in
-// RecordProvenanceEventInTx is a harmless no-op the second time. The
+// with the same facts yields the same id, so the plain INSERT in
+// RecordProvenanceEventInTx hits a duplicate primary key the second time — the
+// insert's only no-op path. The
 // discriminator is the ref when present, otherwise the fixed-width occurred_at,
 // which is why a ref-less event requires --at (so the id is caller-owned, never
 // clock-derived at insert time). ValidateProvenanceEvent enforces that.
@@ -150,8 +152,10 @@ func requireProvenanceIssueInTx(ctx context.Context, tx *sql.Tx, id string) erro
 
 // RecordProvenanceEventInTx validates and appends a provenance event. The id is
 // always derived deterministically (content-addressed) — a caller-supplied
-// ev.ID is ignored so the idempotency invariant cannot be bypassed. A duplicate
-// insert is a no-op: inserted is false when the id already existed. Append-only
+// ev.ID is ignored so the idempotency invariant cannot be bypassed. The append
+// is a plain INSERT: only a duplicate primary key (the id already existing) is
+// the no-op, reported as inserted=false; any other database refusal is an
+// error. Append-only
 // at the event level — there is no UPDATE or DELETE of an individual event; an
 // event is removed only if its issue is (ON DELETE CASCADE), like the events table.
 //
@@ -178,19 +182,35 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 	}
 
 	result, err := tx.ExecContext(ctx, `
-		INSERT IGNORE INTO provenance_events
+		INSERT INTO provenance_events
 			(id, issue_id, kind, actor, ref, ref_kind, payload, source, occurred_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, ev.IssueID, string(ev.Kind), NullStringPtr(ev.Actor), NullStringPtr(ev.Ref),
 		NullStringPtr(ev.RefKind), NullStringPtr(ev.Payload), ev.Source, occurredAt)
 	if err != nil {
+		// Only a duplicate primary key is the idempotent no-op: id is the
+		// table's only unique key, so a re-record of the same deterministic
+		// id arrives as 1062/1586 (or the embedded engine's matching text).
+		// Every other refusal — the FK backstop on issue_id, an over-long
+		// column value — must surface as the error it is: INSERT IGNORE used
+		// to downgrade each of them to (id, false, nil), which the CLI
+		// printed as "already recorded" while nothing was stored (GH #8815).
+		if dberrors.IsDuplicateKey(err) {
+			return id, false, nil
+		}
 		return "", false, fmt.Errorf("recording provenance event: %w", err)
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return "", false, fmt.Errorf("provenance rows affected: %w", err)
 	}
-	return id, affected == 1, nil
+	if affected != 1 {
+		// A plain INSERT that reports anything but one row is not a state the
+		// contract describes; refuse it rather than infer a no-op from a count
+		// the way the IGNORE path did.
+		return "", false, fmt.Errorf("recording provenance event: insert affected %d rows, want 1", affected)
+	}
+	return id, true, nil
 }
 
 // GetProvenanceEventsInTx returns the provenance events for an issue, ordered by
