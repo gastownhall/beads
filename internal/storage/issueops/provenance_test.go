@@ -1,0 +1,85 @@
+package issueops
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/types"
+)
+
+// These are sqlmock tests for the RecordProvenanceEventInTx contract: which
+// statements it runs before the append, and which refusals reach the caller
+// as errors rather than as the silent (id, false, nil) triple that read as
+// "already recorded" while nothing was written (GH #8815). sqlmock rejects
+// any statement without a registered expectation, so a case that registers
+// no INSERT is a case that forbids the write. What a refusal means for real
+// rows is checked against real engines by the cmd/bd provenance tests.
+
+const (
+	// The existence probes the record path owes its caller before appending.
+	provSQLIssuesProbe = `SELECT EXISTS\(SELECT 1 FROM issues WHERE id = \?\)`
+	provSQLWispsProbe  = `SELECT EXISTS\(SELECT 1 FROM wisps WHERE id = \?\)`
+	// The append itself, anchored without IGNORE: INSERT IGNORE downgraded
+	// every refusal (the FK on issue_id for a wisp id, an over-long source)
+	// to a warning, which is the bug this contract pins shut.
+	provSQLInsert = `INSERT INTO provenance_events\s+\(id, issue_id, kind, actor, ref, ref_kind, payload, source, occurred_at\)\s+VALUES \(\?, \?, \?, \?, \?, \?, \?, \?, \?\)`
+)
+
+// provTestEvent returns a structurally-valid event for issueID, with the
+// fields the deterministic id is derived from.
+func provTestEvent(issueID string) types.ProvenanceEvent {
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	return types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvCommit,
+		Source:  "probe",
+		Ref:     &sha,
+		RefKind: &refKind,
+	}
+}
+
+// expectProvProbe registers one existence probe answer: exists says whether
+// the id was found in table.
+func expectProvProbe(mock sqlmock.Sqlmock, table, id string, exists bool) {
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM ` + table + ` WHERE id = \?\)`).
+		WithArgs(id).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(exists))
+}
+
+// TestRecordProvenanceEventInTxRefusesWisp pins the wisp refusal (GH #8815):
+// provenance binds to durable issues only — the FK on issue_id already says
+// so — and the refusal is a typed error the caller classifies, never the
+// silent inserted=false that INSERT IGNORE produced for the FK violation.
+// The case registers no INSERT, so the write itself is forbidden too.
+func TestRecordProvenanceEventInTxRefusesWisp(t *testing.T) {
+	t.Parallel()
+	_, mock, tx := beginMockTx(t)
+	const id = "test-wisp-a1"
+	expectProvProbe(mock, "issues", id, false)
+	expectProvProbe(mock, "wisps", id, true)
+
+	gotID, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+	if err == nil {
+		t.Fatal("recording on a wisp must be refused with an error, not (id, false, nil)")
+	}
+	if !errors.Is(err, ErrProvenanceOnWisp) {
+		t.Fatalf("error = %v, want it to match ErrProvenanceOnWisp", err)
+	}
+	if !errors.Is(err, storage.ErrValidation) {
+		t.Fatalf("error = %v, want it to match storage.ErrValidation so every front door classifies it", err)
+	}
+	if inserted {
+		t.Fatal("inserted must be false when the event is refused")
+	}
+	if gotID != "" {
+		t.Fatalf("id = %q, want empty on refusal", gotID)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("a refused record must not run the INSERT: %v", err)
+	}
+}

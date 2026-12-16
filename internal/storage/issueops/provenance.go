@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -42,6 +44,13 @@ var knownProvRefKinds = map[string]struct{}{
 const ReservedProvSource = "ingest-backfill"
 
 var gitSHARE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ErrProvenanceOnWisp means the id a provenance event was recorded on names a
+// wisp (an ephemeral or no-history issue), and provenance binds only to
+// durable issues — the schema's FK on provenance_events.issue_id already says
+// so. It wraps inside storage.ErrValidation so every front door classifies the
+// refusal without knowing the type; the CLI maps it to a remedy (bd promote).
+var ErrProvenanceOnWisp = errors.New("provenance binds only to durable issues, not wisps")
 
 // ValidateProvenanceEvent checks the structural fields of a provenance event
 // before it is recorded: kind, ref_kind (when present), the git-sha ref shape,
@@ -109,17 +118,53 @@ func ProvenanceEventID(ev types.ProvenanceEvent) string {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", h[0:8], h[8:12], h[12:16], h[16:20], h[20:32])
 }
 
+// requireProvenanceIssueInTx refuses an id a provenance event cannot bind to.
+// Provenance is issue-only (ADR-0003): the FK on issue_id references issues(id),
+// and a wisp's id lives in the wisps table, so a wisp must be refused here —
+// with a typed error — rather than by the FK, whose violation INSERT IGNORE
+// used to swallow into the silent (id, false, nil) "already recorded" triple
+// (GH #8815). The probes run in the caller's transaction, so the check and the
+// write see one snapshot; the FK stays as the backstop for a concurrent delete.
+func requireProvenanceIssueInTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?)`, id).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("check issue existence in issues: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wisps WHERE id = ?)`, id).Scan(&exists)
+	if err != nil && !isTableNotExistError(err) {
+		return fmt.Errorf("check issue existence in wisps: %w", err)
+	}
+	if err == nil && exists {
+		return fmt.Errorf("%w: %w: %s is a wisp (an ephemeral or no-history issue)",
+			storage.ErrValidation, ErrProvenanceOnWisp, id)
+	}
+	return nil
+}
+
 // RecordProvenanceEventInTx validates and appends a provenance event. The id is
 // always derived deterministically (content-addressed) — a caller-supplied
 // ev.ID is ignored so the idempotency invariant cannot be bypassed. A duplicate
 // insert is a no-op: inserted is false when the id already existed. Append-only
 // at the event level — there is no UPDATE or DELETE of an individual event; an
 // event is removed only if its issue is (ON DELETE CASCADE), like the events table.
+//
+// Refusals: an event whose subject is a wisp returns an error wrapping
+// ErrProvenanceOnWisp (and storage.ErrValidation); (id, inserted, err) is
+// ("", false, err) for every refusal, (id, true, nil) for an appended event,
+// and (id, false, nil) only for a true duplicate of an already-recorded id.
 func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
 	if err := ValidateProvenanceEvent(ev); err != nil {
 		return "", false, err
 	}
 	id = ProvenanceEventID(ev)
+
+	if err := requireProvenanceIssueInTx(ctx, tx, ev.IssueID); err != nil {
+		return "", false, err
+	}
 
 	var occurredAt any
 	if ev.OccurredAt != nil {

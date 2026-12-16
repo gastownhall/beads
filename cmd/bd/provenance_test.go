@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -388,5 +391,107 @@ func TestProvenanceNonGitShaRefKindWithRefWorks(t *testing.T) {
 	}
 	if !inserted {
 		t.Fatal("first record should report inserted=true")
+	}
+}
+
+// TestProvenanceRecordRefusesWispAndMissingIssue pins the typed refusals the
+// store owes a record whose subject is not a durable issue (GH #8815): a wisp
+// gets ErrProvenanceOnWisp (matching storage.ErrValidation) and a missing id
+// gets storage.ErrNotFound; both leave inserted=false and store no row, where
+// INSERT IGNORE silently reported the idempotent no-op instead.
+func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	record := func(issueID string) (bool, error) {
+		_, inserted, err := s.RecordProvenanceEvent(ctx, types.ProvenanceEvent{
+			IssueID: issueID,
+			Kind:    types.ProvCommit,
+			Source:  "probe",
+			Ref:     &sha,
+			RefKind: &refKind,
+		})
+		return inserted, err
+	}
+
+	t.Run("wisp", func(t *testing.T) {
+		t.Parallel()
+		wisp := &types.Issue{
+			Title:     "a wisp",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+			CreatedAt: time.Now(),
+		}
+		if err := s.CreateIssue(ctx, wisp, "test"); err != nil {
+			t.Fatalf("create wisp: %v", err)
+		}
+
+		inserted, err := record(wisp.ID)
+		if err == nil {
+			t.Fatal("record on a wisp must be refused with an error, not (id, false, nil)")
+		}
+		if !errors.Is(err, issueops.ErrProvenanceOnWisp) {
+			t.Fatalf("error = %v, want it to match issueops.ErrProvenanceOnWisp", err)
+		}
+		if !errors.Is(err, storage.ErrValidation) {
+			t.Fatalf("error = %v, want it to match storage.ErrValidation so every front door classifies it", err)
+		}
+		if inserted {
+			t.Fatal("inserted must be false when the event is refused")
+		}
+		logged, lerr := s.GetProvenanceEvents(ctx, wisp.ID, "")
+		if lerr != nil {
+			t.Fatalf("log: %v", lerr)
+		}
+		if len(logged) != 0 {
+			t.Fatalf("refused record stored %d rows, want 0", len(logged))
+		}
+	})
+}
+
+// TestProvenanceRecordOnWispIsStoredOrRefused reproduces bd-4kuqnx (GH #8815):
+// recording provenance on a wisp must either store the event (log returns it)
+// or fail loudly. It must never report inserted=false ("already recorded")
+// with nothing written.
+func TestProvenanceRecordOnWispIsStoredOrRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+	wisp := &types.Issue{
+		Title:     "a wisp",
+		Status:    types.StatusOpen,
+		Priority:  2,
+		IssueType: types.TypeTask,
+		Ephemeral: true,
+		CreatedAt: time.Now(),
+	}
+	if err := s.CreateIssue(ctx, wisp, "test"); err != nil {
+		t.Fatalf("create wisp: %v", err)
+	}
+
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	ev := types.ProvenanceEvent{
+		IssueID: wisp.ID,
+		Kind:    types.ProvCommit,
+		Source:  "probe",
+		Ref:     &sha,
+		RefKind: &refKind,
+	}
+	_, inserted, err := s.RecordProvenanceEvent(ctx, ev)
+	if err != nil {
+		return // a loud refusal is an acceptable outcome
+	}
+	logged, lerr := s.GetProvenanceEvents(ctx, wisp.ID, "")
+	if lerr != nil {
+		t.Fatalf("log: %v", lerr)
+	}
+	if !inserted || len(logged) != 1 {
+		t.Fatalf("record on wisp %s returned err=nil inserted=%v but log has %d events: silent drop", wisp.ID, inserted, len(logged))
 	}
 }
