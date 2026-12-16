@@ -147,8 +147,10 @@ the refusal asks you to adopt, resolve a fork or pull first, **stop**
 and follow [upgrade recovery](/recovery/upgrade).
 
 Only the designated operator should then run `bd migrate schema`.
-If a shared server requires stronger consent, or you're using a proxy
-with a remote, use `bd migrate schema --force` after those same checks.
+If the server requires stronger consent, follow the options in the
+refusal for that database. For a proxy with a remote, check the
+[1.4.0 operator instructions](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md#L176-L192)
+first. Keep library clients stopped and publish from the server host.
 
 ## Upgrading
 

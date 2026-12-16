@@ -1,10 +1,16 @@
 ---
-title: Sync Setup Guide
-description: "Set up Dolt sync so issue data follows you across machines: remotes, bootstrapping a clone, and day-to-day push and pull"
+title: Sync Setup
+description: Share issues with teammates or pick up your work on a second computer.
 ---
 
-Beads shares issues through a Dolt remote. With a Git remote, your code
-travels on branches and the issue database travels under `refs/dolt/data`.
+Agents in [one working directory](/getting-started/tour) share a local
+database. Teammates in separate clones each have their own copy.
+They see your changes after you run `bd dolt push` and they run
+`bd dolt pull`. Until then, two people can claim the same issue.
+
+Dolt, the database inside Beads, can store issue history on the same
+Git remote as your code. Code travels on branches and issue history
+travels under `refs/dolt/data`.
 
 - **Joining a team?** Start with [Cloning to a new computer](#cloning-to-a-new-computer).
 - **Publishing an existing database?** [Check for a remote](#existing-projects-without-a-dolt-remote).

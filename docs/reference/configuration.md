@@ -30,14 +30,6 @@ Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `int
 
 A `config.local.yaml` next to the project `config.yaml` is also merged in last for machine-specific overrides that should not be committed.
 
-<Accordion title="macOS configuration changes on main after 1.4.0">
-Source builds use `$XDG_CONFIG_HOME` or `~/.config` on macOS. Check
-`bd/config.yaml` and `beads/PRIME.md` there. Move any settings you still
-need from `~/Library/Application Support/`. Check `node_id` before using
-`bd reclaim`, and use `bd metrics` to confirm the metrics preference.
-See [the macOS migration details](https://github.com/gastownhall/beads/blob/main/engdocs/cli-compatibility.md#macos-user-configuration).
-</Accordion>
-
 ### Missing `metadata.json`
 
 In 1.4.0, a missing `.beads/metadata.json` can cause Beads to open an
@@ -109,8 +101,6 @@ Plus these individual keys:
 
 `json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
 
-On main after 1.4.0, `no-db` is obsolete: the JSONL-only mode it selected is gone, and issues always live in the Dolt database. `bd config set no-db` is refused; an old `no-db: true` in any `config.yaml` or `config.local.yaml` (or `BD_NO_DB=true`) is ignored with a warning on stderr. `bd config unset no-db` removes it from the workspace's own `config.yaml`; delete an entry in a user-level `config.yaml` or in `config.local.yaml` (see [Configuration Locations](#configuration-locations)) by hand.
-
 Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `password` is treated as a secret: it is refused on git-tracked `config.yaml` files unless you pass `--force-git-tracked`. Prefer exporting the value as an environment variable instead (e.g. `LINEAR_API_KEY`).
 
 `bd config unset` on one of these secret keys clears the `config.yaml` entry and also deletes any copy an older bd stored in the database, reporting which of them it removed. Keys reached YAML routing at different points in bd's history, so a workspace configured before the move can still hold the value in a table that `bd dolt push` replicates. The database half is best effort: the command never creates a database to look in, so it is skipped where reaching the row would mean provisioning one — but not for a server-mode or proxied workspace whose database is real and simply not on local disk; a database that refuses the delete is reported as a row that is still stored. Deleting it locally does not unpublish it — rotate a secret that has already been pushed.
@@ -125,8 +115,6 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `identity` | `--identity` | `BEADS_IDENTITY` | (git user / hostname) | Sender identity for `bd mail` |
 | `no-push` | `--no-push` | `BD_NO_PUSH` | `false` | Skip pushing to the remote in `bd dolt push` |
 | `no-git-ops` | — | — | `false` | Disable git ops in `bd prime` close protocol. Does not affect Dolt remote sync or auto-push; set `dolt.local-only` to stop those |
-| `hooks.manage` | — | `BD_HOOKS_MANAGE` | `true` | On main after 1.4.0, when `false`, bd never installs, reinstalls, injects into or migrates git hooks in this repository (see [below](#repositories-that-manage-their-own-hooks-or-gitignore)) |
-| `gitignore.manage` | — | `BD_GITIGNORE_MANAGE` | `true` | On main after 1.4.0, when `false`, bd never creates, appends to or rewrites `.beads/.gitignore`, and never adds its patterns to the project `.gitignore` (see [below](#repositories-that-manage-their-own-hooks-or-gitignore)) |
 | `agent.profile` | — | `BD_AGENT_PROFILE` | `conservative` | Policy profile `bd prime` uses for git/commit authority: `conservative`, `minimal`, `team-maintainer`; invalid values fall back to `conservative` |
 | `prime.max-memories` | `--max-memories` | `BD_PRIME_MAX_MEMORIES` | `0` | Max persistent memories injected by `bd prime` (0 = unlimited) |
 | `prime.max-memory-chars` | `--max-memory-chars` | `BD_PRIME_MAX_MEMORY_CHARS` | `0` | Max total bytes of memory entries injected by `bd prime`, at whole-memory boundaries (0 = unlimited) |
@@ -176,62 +164,6 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `ai.model` | — | `BD_AI_MODEL` | `claude-haiku-4-5-20251001` | Default AI model |
 | `agents.file` | — | — | `AGENTS.md` | Agents instruction filename; see routing note below |
 
-### Repositories that manage their own hooks or .gitignore
-
-**Source builds after 1.4.0 only.** The release lacks these controls.
-
-A repository that runs its own hook manager, or keeps its own `.beads/.gitignore`,
-can tell bd to keep its hands off both. Commit the setting in `.beads/config.yaml`
-so every clone agrees:
-
-```bash
-bd config set hooks.manage false
-bd config set gitignore.manage false
-```
-
-```yaml
-hooks:
-  manage: false
-gitignore:
-  manage: false
-```
-
-With `hooks.manage: false`:
-
-- `bd hooks install` and `bd migrate hooks --apply` refuse with an error that
-  names where the key is set and how to undo it there, and exit non-zero.
-  `bd migrate hooks` checks the repository whose hooks it would rewrite, from
-  any of its subdirectories, as well as the workspace it runs in.
-- `bd init` and `bd config apply` skip hook installation with one informational
-  line; `bd config drift` reports the hooks check as skipped, not as drift.
-- `bd doctor` reports the Git Hooks and Git Hooks Dolt Compatibility checks as
-  "Not managed by bd (hooks.manage=false)" with status ok, reports no pending
-  hook migration, and `bd doctor --fix` leaves the hooks alone, so a legacy
-  inline bd hook the compatibility check would flag is yours to fix.
-  `bd doctor --check-health` and `bd info` stop reporting hooks.
-- `bd hooks uninstall` and `bd hooks run` are unchanged, and `bd doctor --fix`
-  still clears a `core.hooksPath` left pointing at a missing bd hooks directory.
-
-With `gitignore.manage: false`, `bd init`, `bd bootstrap`, `bd connect` and
-`bd doctor --fix` leave `.beads/.gitignore` and the project `.gitignore`
-byte-for-byte as they are (the `bd init --stealth` and `bd doctor --fix` removal
-of bd's section from the project `.gitignore` included). Your own ignore rules
-must then keep the database and the machine-local files under `.beads` out of
-git: `bd init` commits only its own files there (`config.yaml`,
-`metadata.json`, `README.md` and `hooks/`), and `bd doctor` warns, with no fix,
-while `.beads/.gitignore` is missing or lacks a pattern bd requires. It reports
-the Project Gitignore check as not managed. The key does not cover
-`.git/info/exclude`, which `bd init --stealth` and fork protection still update,
-or the `.gitignore` entry `bd worktree create` adds for the worktree it creates.
-
-Unlike `doctor.suppress.*`, which only hides a `bd doctor` warning and lives in
-the database, these keys stop the writes themselves. bd reads them in this
-order: `BD_HOOKS_MANAGE` or `BD_GITIGNORE_MANAGE`, the workspace's
-`config.local.yaml` and `config.yaml`, then your user-level `config.yaml`. A
-user-level `false` applies to every repository you run bd in, including the one
-a `bd init` creates. Any value other than `true` or `false` is refused by
-`bd config set` and read as the default, `true`.
-
 <Warning>
 **JSONL export is opt-in**
 
@@ -268,14 +200,11 @@ On 1.4.0, refresh explicitly with `bd export -o .beads/issues.jsonl`
 or use your configured export path. This release rejects the `export`
 doctor check.
 
-**On main after 1.4.0**, `bd doctor --check=export` is the missing-ID staleness detector: it exits 0
-with a warning when an in-scope store issue ID is absent from the export
-file, and names `bd export -o <resolved-path>` as the refresh action: the
-path is the file auto-export writes, including a custom `export.path`, so
-use it in place of the default path in the example above. It reports ID
-coverage only — not full record content equality, and not backup validity.
-Bare `bd doctor` and `bd doctor --check=artifacts` do not perform this
-coverage check.
+<Accordion title="Why does my source build offer a different check?">
+Only on main after 1.4.0, `bd doctor --check=export` is the missing-ID staleness detector.
+It warns about missing IDs and names `bd export -o <resolved-path>` as the refresh action.
+It checks ID coverage only. Bare `bd doctor` and `bd doctor --check=artifacts` do not perform this coverage check.
+</Accordion>
 
 The export file is not a database backup: for recovery, use `bd backup`
 with the `init` and `sync` subcommands (see [Dolt History, Backup, and Push](#dolt-history-backup-and-push)).
@@ -434,7 +363,7 @@ Some settings also have environment variables, including
 | `max_collision_prob` | Hash ID collision tolerance (default `0.25`) |
 | `claim.pools` | Comma-separated pool aliases: placeholder assignees that any actor can take with `bd update <id> --claim` (see [below](#claim-pools)). Unset by default, which turns pool claiming off |
 | `versioned-history.enabled` | `true` records a version row for every issue write to this store; off by default. Unlike the rest of this table it also honors an environment variable, which can only turn it on (see [below](#versioned-issue-history)) |
-| `doctor.suppress.*` | Suppress specific `bd doctor` warnings by check slug (warnings only; errors always show). To stop bd writing git hooks or `.gitignore` files at all, use the config.yaml keys `hooks.manage` and `gitignore.manage` instead (see [above](#repositories-that-manage-their-own-hooks-or-gitignore)) |
+| `doctor.suppress.*` | Suppress specific `bd doctor` warnings by check slug (warnings only; errors always show). |
 
 Issue prefix (`issue_prefix`) is **not** settable via `bd config set` — use `bd init --prefix`, `bd bootstrap`, or `bd rename-prefix`. To change only the prefix new issues get, run `bd rename-prefix <new-prefix> --mint-only`: existing IDs stay, and the old prefix is added to `allowed_prefixes` so they remain valid. A dependency between an old-prefix and a new-prefix issue does not block, though (see [Prefix Rename](/reference/advanced#prefix-rename)).
 

@@ -3,7 +3,11 @@ title: Work across agent sessions
 description: Find and claim ready work, leave a useful handoff, and finish the issue in a fresh session.
 ---
 
-Continue the [Quick Start](/getting-started/quickstart) with **Review the README**.
+Use this exercise after the [Quick Start](/getting-started/quickstart)
+while **Review the README** is still ready. To practice assigning the
+review and running two agents together, [take the tour](/getting-started/tour)
+instead.
+
 In your own project, choose an issue the operator has authorized you to
 work on. For editor hooks, see [Agent and IDE setup](/getting-started/ide-setup).
 

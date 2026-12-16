@@ -6,6 +6,8 @@ description: Configure bd setup recipes, hooks, and instruction files for Claude
 A new agent session needs to know where to find the project's work.
 Beads can add instructions and startup hooks to your editor so the agent
 can [resume an issue](/getting-started/agents) without your previous chat.
+Any agent with shell access can run `bd` directly. You can
+[try the tour](/getting-started/tour) before configuring an integration.
 
 Last reviewed: 2026-12-15
 

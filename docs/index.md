@@ -3,10 +3,11 @@ title: Introduction
 description: Track dependencies, find ready work, and pick up where the last coding session ended.
 ---
 
-When a coding session ends, the next person or agent needs to know
-what's finished, what's blocked and where to pick up. Beads (`bd`) keeps
-those answers in your project. Each issue is a **bead**. Link two beads
-to record which one has to finish first.
+When you work with several coding agents, each needs to know what's
+ready, who's already working on it and where the last session stopped.
+Beads (`bd`) is a self-hosted issue tracker that keeps those answers in
+your project. Each issue is a **bead**. Link two beads to record which
+one has to finish first.
 
 These docs are for the [Beads 1.4.0 release](https://github.com/gastownhall/beads/releases/tag/v1.4.0).
 The [CLI reference](/cli-reference/index) comes from the same release.
@@ -22,6 +23,8 @@ migration.
 
 - **Trying Beads?** Bring a terminal and Git. The [Quick Start](/getting-started/quickstart)
   shows why two open issues can mean just one ready task.
+- **Directing agents?** [Take the tour](/getting-started/tour). Assign a
+  review, then let two agents choose separate tasks in the same project.
 - **Joining a project?** [Get your team's issues](/getting-started/sync-setup#cloning-to-a-new-computer)
   after cloning the code.
 - **Working with a coding agent?** [Follow one issue across sessions](/getting-started/agents)
@@ -38,16 +41,16 @@ migration.
 
 ## Core Concepts
 
-The whole model on one page: [How Beads Works](/core-concepts/index).
+[How Beads Works](/core-concepts/index) explains how issues fit together.
 
 | Concept | Description |
 |---------|-------------|
 | [**Beads (issues)**](/core-concepts/issues) | Work items with priorities, types, labels, and dependencies |
 | [**Dependencies**](/core-concepts/dependencies) | `blocks`, `parent-child`, `discovered-from`, `related` |
-| [**Sync**](/core-concepts/sync-concepts) | Dolt push/pull over your git remote — no server to run |
-| [**Formulas**](/workflows/formulas) | Declarative workflow templates (TOML or JSON) |
-| [**Molecules**](/workflows/molecules) | Work graphs instantiated from formulas |
-| [**Gates**](/workflows/gates) | Async coordination primitives (human, timer, GitHub) |
+| [**Sync**](/core-concepts/sync-concepts) | Exchange issue history between clones through a Git remote |
+| [**Formulas**](/workflows/formulas) | Save the steps of a recurring task as a template |
+| [**Molecules**](/workflows/molecules) | Turn a template into a set of linked issues for one run |
+| [**Gates**](/workflows/gates) | Wait for approval, a timer or a GitHub event before continuing |
 
 ## For AI Agents
 

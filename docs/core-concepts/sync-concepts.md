@@ -49,11 +49,11 @@ database indefinitely.
 On 1.4.0, refresh with `bd export -o .beads/issues.jsonl` or use
 `bd export -o <resolved-path>` if you've configured `export.path`.
 
-**On main after 1.4.0**, `bd doctor --check=export` is the missing-ID staleness detector. It
-compares the in-scope store issue IDs against the IDs in the export file —
-coverage only: it does not check full record contents and does not validate
-a backup. Bare `bd doctor` and `bd doctor --check=artifacts` do not run
-this coverage check.
+<Accordion title="Why does my source build offer a different check?">
+Only on main after 1.4.0, `bd doctor --check=export` is the missing-ID staleness detector.
+It checks ID coverage only. Matching IDs tell you nothing about changes
+to an issue's description or status.
+</Accordion>
 
 ## Hooks
 

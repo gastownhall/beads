@@ -1,9 +1,11 @@
 # bd - Beads
 
-Beads (`bd`) tracks work for coding agents and their teammates. Each issue is a
-**bead**. Link two beads to say which one has to finish first. When a new
-session starts, `bd ready` shows what can move forward, even if the previous
-agent's conversation is gone.
+When you direct several coding agents, how do you keep them from picking
+the same task or starting a review before the draft is ready?
+
+Beads (`bd`) is a self-hosted issue tracker for you and your agents.
+Each issue is a **bead**. Link beads to show what has to finish first.
+Agents can claim ready work and leave notes that survive a new chat.
 
 [![License](https://img.shields.io/github/license/gastownhall/beads)](LICENSE)
 [![Go Report Card](https://goreportcard.com/badge/github.com/steveyegge/beads)](https://goreportcard.com/report/github.com/steveyegge/beads)
@@ -27,7 +29,8 @@ Install the CLI once. On macOS or Linux, run `brew install beads`.
 For npm, run `npm install -g @beads/bd`. For Windows, FreeBSD or the install script, see
 [Installation](https://beads.gascity.com/getting-started/installation).
 
-Try this in a new Git repository using Bash or Zsh. If your team already
+Try this in a new Git repository using Bash or Zsh. Setup installs Git
+hooks and can commit files. If your team already
 uses Beads, [join their project](https://beads.gascity.com/getting-started/sync-setup)
 instead.
 
@@ -48,15 +51,20 @@ bd close "$draft" --reason "Draft ready for review"
 bd ready                         # "Review the README" is now ready
 ```
 
-`bd init` creates a local [Dolt](https://github.com/dolthub/dolt) database,
-installs Git hooks and can commit setup files to Git. For a private
+`bd init` uses [Dolt](https://github.com/dolthub/dolt), a local database
+that keeps a history of changes. For a private
 trial in a shared project, start with `bd init --stealth`. See
 [Agent and IDE setup](https://beads.gascity.com/getting-started/ide-setup)
 for `bd setup --list`, individual integrations and `bd onboard`.
 
 ## Working with an agent
 
-Ask your agent to try this in the demo project.
+[Take the tour](https://beads.gascity.com/getting-started/tour) to turn the
+draft into a real README. Assign the review, then let two agents choose
+their own tasks. The examples use Claude Code and work with any agent
+that can run `bd`.
+
+For a shorter handoff exercise instead, ask your agent in the demo project.
 
 > Find the ready issue, claim it and leave a note about what you would
 > check first in a README review. Leave the issue open so we can resume in a new session.
@@ -102,8 +110,9 @@ By default, `bd init` runs Dolt in-process and stores work in
 `.beads/embeddeddolt/`. For concurrent writers, `bd init --server` connects
 to a Dolt SQL server. The default local server data directory is `.beads/dolt/`.
 
-Share work with `bd dolt push` and `bd dolt pull`. On a Git remote the
-database travels under `refs/dolt/data`, separately from your code.
+Teammates in separate clones see your changes after you run `bd dolt push`
+and they run `bd dolt pull`. On a Git remote the database travels under
+`refs/dolt/data`, separately from your code.
 `.beads/issues.jsonl` is an export for viewers and interchange.
 See [team sync](https://beads.gascity.com/getting-started/sync-setup)
 and [storage and backups](https://beads.gascity.com/architecture/dolt).

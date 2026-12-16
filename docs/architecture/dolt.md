@@ -1291,25 +1291,15 @@ dolt blame issues
 
 ## Migration Cleanup
 
-After successful migration from SQLite, you may have backup files:
+After moving from SQLite, keep the original database and any
+`.beads/*.backup-*.db` files outside the workspace. Compare
+`bd list --all` with your old issue list. Check a familiar issue with
+`bd show <id>` and verify its notes, status and dependencies.
 
-```
-.beads/beads.backup-pre-dolt-20260122-213600.db
-.beads/sqlite.backup-pre-dolt-20260123-192812.db
-```
-
-These are safe to delete once you've verified Dolt is working:
-
-```bash
-# Verify Dolt works
-bd list
-bd doctor
-
-# Then clean up (after appropriate waiting period)
-rm .beads/*.backup-*.db
-```
-
-**Recommendation:** Keep backups for at least a week before deleting.
+Keep the old files until you've tested a restore in a separate directory
+and confirmed your [new backup](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now)
+covers the migrated database. If issues are missing, stop and follow
+[legacy upgrade recovery](/recovery/legacy-upgrades).
 
 ## See Also
 
