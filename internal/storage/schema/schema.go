@@ -2396,8 +2396,13 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // the step. No pass runs for a stranded step that is the series' latest when
 // nothing else is pending: its cursor row already reads latest, so
 // migrationWorkNeeded (and alreadyConverged) report no work, and the step
-// stays uncommitted until a later commit carries it. A kill before the cursor
-// row leaves a body of unknown completeness, and a stranded step beside a
+// stays uncommitted until a later commit carries it. A step that returns an
+// error before its cursor INSERT is attempted (its updated_at snapshot,
+// pre-repair, body or updated_at restore) has the tables it newly dirtied
+// returned to HEAD before the error comes back (revertFailedStep,
+// gastownhall/beads#8818), so a refused statement leaves the working set as
+// the step found it. A kill before the cursor row, or a revert that failed,
+// leaves a body of unknown completeness, and a stranded step beside a
 // dirty table it does not touch cannot be told apart from user writes; neither
 // is finished, and both reach the guard as before. The guard refuses when a
 // pending migration touches a dirty table. When none does (a stranded 0073
@@ -2483,13 +2488,26 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		// Snapshot updated_at before the repair and the body can stamp it,
 		// for the frozen migrations registered in updatedAtGuards (#5981);
 		// nil and query-free for every other step.
+		// From here until the cursor INSERT is attempted, a failed step undoes
+		// the tables it newly dirtied (gastownhall/beads#8818), so its partial
+		// body never reaches the next pass's dirty-table guard. The window
+		// closes before the INSERT: a client-side cancel can fail that
+		// statement after the server applied the row, and a reverted body
+		// beside a surviving cursor row would let findStrandedStep record the
+		// step as applied without its changes.
+		failStep := func(stepErr error) error {
+			if !commitEachStep {
+				return stepErr
+			}
+			return revertFailedStep(ctx, db, src.cursorTable, mf.name, dirtyBeforeStep, stepErr)
+		}
 		stamps, err := snapshotUpdatedAtForStep(ctx, db, src, mf.version)
 		if err != nil {
-			return count, fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err))
 		}
 
 		if err := src.preMigrationRepair(ctx, db, mf.version); err != nil {
-			return count, fmt.Errorf("pre-repair for migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("pre-repair for migration %s: %w", mf.name, err))
 		}
 
 		fmt.Fprintf(stderr, "Applying migration %04d: %s…\n", mf.version, humanMigrationName(mf.name))
@@ -2516,12 +2534,17 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		if err := runMigrationWithWatchdog(ctx, watchdogStderr, mf.version, humanMigrationName(mf.name), migrationWatchdogIntervalDuration(),
 			func(ctx context.Context) error { return execMigrationBody(ctx, db, body) },
 		); err != nil {
-			return count, fmt.Errorf("migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("migration %s: %w", mf.name, err))
+		}
+		if migrateStepBodyFaultHook != nil {
+			if err := migrateStepBodyFaultHook(ctx, db, mf.version); err != nil {
+				return count, failStep(fmt.Errorf("migration %s: %w", mf.name, err))
+			}
 		}
 		// Restore before the cursor row and the per-step commit, so neither
 		// the step's commit nor a later pass ever records the stamped values.
 		if err := stamps.restore(ctx, db); err != nil {
-			return count, fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err))
 		}
 		sum := sha256.Sum256(data)
 		contentHash := hex.EncodeToString(sum[:])
