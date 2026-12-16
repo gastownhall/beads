@@ -53,3 +53,41 @@ func TestRecordProvenanceEventInTxRefusesWisp(t *testing.T) {
 		t.Fatalf("unmet SQL expectations (an INSERT must not run): %v", err)
 	}
 }
+
+// TestRecordProvenanceEventInTxRefusesMissingIssue: an id that names neither an
+// issue nor a wisp is ErrNotFound before any INSERT, including when the wisps
+// table does not exist. It used to read as "already recorded".
+func TestRecordProvenanceEventInTxRefusesMissingIssue(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		wisps func(*sqlmock.ExpectedQuery)
+	}{
+		{"no issue and no wisp", func(q *sqlmock.ExpectedQuery) {
+			q.WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(false))
+		}},
+		{"no issue and no wisps table", func(q *sqlmock.ExpectedQuery) {
+			q.WillReturnError(errors.New("Error 1146 (42S02): table not found: wisps"))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, mock, tx := beginMockTx(t)
+			mock.ExpectQuery(provIssuesProbe).WithArgs("bd-gone").
+				WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(false))
+			tt.wisps(mock.ExpectQuery(provWispsProbe).WithArgs("bd-gone"))
+
+			_, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent("bd-gone"))
+			if !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("err = %v, want storage.ErrNotFound", err)
+			}
+			if errors.Is(err, ErrProvenanceOnWisp) {
+				t.Fatalf("err = %v: a missing id is not a wisp", err)
+			}
+			if inserted {
+				t.Fatal("inserted = true for a missing issue")
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet SQL expectations (an INSERT must not run): %v", err)
+			}
+		})
+	}
+}
