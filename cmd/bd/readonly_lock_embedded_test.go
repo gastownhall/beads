@@ -21,7 +21,8 @@ import (
 // reads while another process holds the database's .dolt/noms/LOCK, instead
 // of queueing until the holder lets go. It also pins that --readonly still
 // routes to the strict read-only store, which keeps Dolt's read-only
-// fallback. Unix-only for the same reason as the storage test: whether
+// fallback. Unix-only for the same reasons as the storage test: on Windows
+// the strict read-only opens still wait for the lock, and whether
 // testutil.HoldDoltDatabaseLock's Windows lock conflicts with Dolt's is
 // unverified.
 func TestEmbeddedReadonlyShowDoesNotWaitForHeldLock(t *testing.T) {

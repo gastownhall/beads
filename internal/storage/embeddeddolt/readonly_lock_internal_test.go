@@ -28,7 +28,8 @@ const readOnlyHeldLockBudget = 5 * time.Second
 // read-only stores (OpenReadOnly, OpenForPreviewCommand) read while another
 // open file description holds every .dolt/noms/LOCK, through Dolt's
 // read-only fallback, instead of queueing behind the lock as a writer does
-// (gastownhall/beads#8814, #8813). It is unix-only because whether
+// (gastownhall/beads#8814, #8813). It is unix-only: on Windows the strict
+// read-only opens still wait for the lock (lockFreeReadOnlyOpen), and whether
 // testutil.HoldDoltDatabaseLock's Windows LockFileEx conflicts with Dolt's
 // own lock there is unverified.
 func TestEmbeddedOpenReadOnlyDoesNotWaitForHeldLock(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -44,8 +45,12 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 // Dolt's own busy-lock handling stays on: when another process holds the
 // database's lock, Dolt waits its lockFileTimeout (100 ms) and then opens the
 // database read-only without the lock, instead of queueing behind the holder.
-// An uncontended open still takes the lock as before.
+// An uncontended open still takes the lock as before. On Windows it opens
+// exactly as OpenSQL does and waits for the lock (see lockFreeReadOnlyOpen).
 func openSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	if !lockFreeReadOnlyOpen(runtime.GOOS) {
+		return OpenSQL(ctx, dir, database, branch)
+	}
 	return openSQL(ctx, dir, database, branch, nil)
 }
 

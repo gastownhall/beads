@@ -1749,7 +1749,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read-only fallback: it waits Dolt's 100 ms lock timeout per database, then
   reads the last committed state without the lock. Writable opens, including
   plain `bd show` and `bd list`, still wait for the lock, and writes through a
-  read-only store are still refused. (#8814, #8813)
+  read-only store are still refused. On Windows the strict read-only opens
+  still wait for the lock too: there a lock-free reader would make a
+  concurrent writer's `bd gc` crash. (#8814, #8813)
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

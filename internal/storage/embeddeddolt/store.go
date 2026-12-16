@@ -375,10 +375,12 @@ func newStore(ctx context.Context, beadsDir, database, branch string, intent ope
 // opens of the same directory keep their own lifecycle. Write transactions on
 // the returned store are refused.
 //
-// The store never waits for the database's lock: when another process holds
-// it, each engine open (at open and after every idle expiry) waits Dolt's
-// 100 ms lock timeout per database and then reads, without the lock, the
-// committed state the database has when the engine opens.
+// Outside Windows the store never waits for the database's lock: when another
+// process holds it, each engine open (at open and after every idle expiry)
+// waits Dolt's 100 ms lock timeout per database and then reads, without the
+// lock, the committed state the database has when the engine opens. On
+// Windows it waits for the lock as a writable store does (see
+// lockFreeReadOnlyOpen).
 func OpenReadOnly(ctx context.Context, beadsDir, database, branch string) (*EmbeddedDoltStore, error) {
 	return openReadOnly(ctx, beadsDir, database, branch, true)
 }
@@ -388,9 +390,9 @@ func OpenReadOnly(ctx context.Context, beadsDir, database, branch string) (*Embe
 // OpenReadOnly, it permits a behind schema cursor so --dry-run/--inspect can
 // still validate state that is query-compatible with the current binary. A
 // missing column or other genuine incompatibility is reported by the preview
-// query itself; it is never repaired implicitly. Like OpenReadOnly, it never
-// waits for the database's lock: under contention it reads the committed state
-// the database has when its engine opens.
+// query itself; it is never repaired implicitly. Like OpenReadOnly, outside
+// Windows it never waits for the database's lock: under contention it reads
+// the committed state the database has when its engine opens.
 func OpenForPreviewCommand(ctx context.Context, beadsDir, database, branch string) (*EmbeddedDoltStore, error) {
 	return openReadOnly(ctx, beadsDir, database, branch, false)
 }

@@ -20,8 +20,8 @@ const defaultEngineIdle = 200 * time.Millisecond
 
 // sqlOpener opens an embedded engine. Writable stores use OpenSQL, which
 // waits for the database's lock; read-only stores use openSQLReadOnly, which
-// keeps Dolt's lock-free read-only fallback. It is a per-store seam, so tests
-// can also wrap it to count engine opens.
+// keeps Dolt's lock-free read-only fallback outside Windows. It is a
+// per-store seam, so tests can also wrap it to count engine opens.
 type sqlOpener func(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error)
 
 // engineSlot owns the one embedded engine a store reuses across operations
