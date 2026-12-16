@@ -1191,7 +1191,30 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	if len(touchedDirtyTables) > 0 || len(touchedIgnoredDirtyTables) > 0 {
 		tables := append(touchedDirtyTables, touchedIgnoredDirtyTables...)
 		sort.Strings(tables)
-		return finished, &DirtyTablesError{Tables: slices.Compact(tables)}
+		guardErr := &DirtyTablesError{Tables: slices.Compact(tables)}
+		// gastownhall/beads#8818: the refused tables may be nothing but an
+		// unrecorded step's own leftovers — empty new tables the next
+		// pending main migration creates, beside a clean main cursor. A
+		// step that died on a denied statement (an account without ALTER)
+		// left exactly that, and the 'bd dolt commit' this error prescribes
+		// would checkpoint half a schema while the cursor still reads the
+		// pre-step version. That one provable shape is discarded and the
+		// step re-run from the top; every other dirty set reaches the
+		// guard exactly as before.
+		discarded := false
+		if len(touchedDirtyTables) > 0 && len(touchedIgnoredDirtyTables) == 0 && err == nil {
+			var discardErr error
+			discarded, discardErr = mainSource.discardUnrecordedStepTables(ctx, db, cursorDirty, touchedDirtyTables, mainVersionBefore)
+			if discardErr != nil {
+				return finished, errors.Join(guardErr, discardErr)
+			}
+		}
+		if !discarded {
+			return finished, guardErr
+		}
+		for _, table := range touchedDirtyTables {
+			delete(dirtyBefore, table)
+		}
 	}
 	// gastownhall/beads#7037: the is_blocked repair commits issues,
 	// dependencies and metadata, so none may carry user changes into it.
@@ -2137,6 +2160,18 @@ func migrationSQLTouchesTable(sqlText, table string) bool {
 		}
 	}
 	return false
+}
+
+// migrationSQLCreatesTable reports whether sqlText creates table with a
+// CREATE TABLE [IF NOT EXISTS] statement, PREPARE strings included the way
+// migrationSQLTouchesTable counts them. Unlike touches it does not count
+// writes into an existing table: a table this returns true for is one the
+// migration itself brings into being, the property the unrecorded-step
+// discard (#8818) keys on.
+func migrationSQLCreatesTable(sqlText, table string) bool {
+	tableRef := "`?" + regexp.QuoteMeta(table) + "`?"
+	return regexp.MustCompile(`(?i)\bcreate\s+table(?:\s+if\s+not\s+exists)?\s+` + tableRef + `\b`).
+		MatchString(sqlText)
 }
 
 // DrainCall runs a statement (or multi-statement body) that invokes a Dolt

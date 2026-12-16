@@ -27,6 +27,7 @@ go_library(
         "smart_remote_migrate_gate.go",
         "stranded_step.go",
         "transaction_commit.go",
+        "unrecorded_step.go",
         "wisp_dep_forward_repair.go",
     ],
     embedsrcs = [
