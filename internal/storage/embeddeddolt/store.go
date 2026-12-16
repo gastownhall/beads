@@ -1023,7 +1023,9 @@ func (s *EmbeddedDoltStore) EventsSince(ctx context.Context, cursor storage.Even
 }
 
 // RecordProvenanceEvent appends a provenance event idempotently. inserted is
-// false when the deterministic id already existed. Append-only — no update path.
+// false only when the deterministic id already existed; any other refusal,
+// including a wisp or missing issue id, is an error (see
+// issueops.RecordProvenanceEventInTx). Append-only — no update path.
 func (s *EmbeddedDoltStore) RecordProvenanceEvent(ctx context.Context, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
 	err = s.withConn(ctx, true, func(tx *sql.Tx) error {
 		var txErr error

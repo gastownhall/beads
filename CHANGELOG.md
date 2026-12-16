@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd provenance record` on a wisp fails instead of reporting "already
+  recorded".** Recording provenance on a wisp (an ephemeral or no-history
+  issue) printed `• Provenance <kind> already recorded` and exited 0 while
+  storing nothing: the write's `INSERT IGNORE` downgraded the foreign-key
+  refusal to a warning. It now exits 1, names the wisp, and points at `bd
+  promote`; an id that names nothing is reported not found. Values too long
+  for their column (for example a `--source` over 64 characters) now fail
+  instead of being stored truncated. Only a duplicate event id is the
+  idempotent no-op. (GH#8815)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
