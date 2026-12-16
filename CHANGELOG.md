@@ -1741,6 +1741,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Embedded mode refuses, naming the environment, when Dolt's global root
+  cannot load.** With `DOLT_ROOT_PATH` unset and `HOME` missing,
+  unwritable, or not a directory, the embedded engine silently opened with
+  no databases: every command on a healthy store failed with
+  `Error 1049: database not found`, and `bd init` on a fresh workspace
+  panicked inside Dolt's repository initialization. bd now runs Dolt's own
+  global-config load before the engine is built and refuses with a typed
+  error naming the variable (`DOLT_ROOT_PATH` or `HOME`), the path, and
+  the remedy; nothing is opened, no lock outlives the refusal, and the
+  store is unchanged once the environment is fixed. `--json` carries
+  `dolt_root_source` and `dolt_root` beside `error` and `hint`, and
+  `bd doctor --check=export` renders the same refusal instead of advising
+  `bd init` on a healthy store. bd still neither redirects Dolt's root nor
+  creates `HOME` itself. (#8819)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

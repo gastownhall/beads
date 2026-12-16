@@ -103,6 +103,43 @@ bd init --quiet
 BEADS_DIR=/path/to/.beads bd list
 ```
 
+### Embedded mode: "embedded Dolt cannot load its global configuration"
+
+In embedded mode, bd opens the store only after Dolt can load its global
+configuration from the directory `DOLT_ROOT_PATH` names, or `HOME` when
+that variable is unset. When that directory is missing, unwritable, or not
+a directory at all, bd refuses before the engine starts:
+
+```text
+Error: embedded Dolt cannot load its global configuration: HOME at
+/home/you (stat /home/you: no such file or directory); no database was
+opened; the store is unchanged; create the directory HOME names, point
+HOME at a writable directory, or export DOLT_ROOT_PATH to a writable
+directory in the environment
+```
+
+The store itself is healthy and untouched: fix the environment and the
+same command works again. Before the refusal existed, this state surfaced
+as `Error 1049: database not found` against a healthy store — or as a
+panic from `bd init` on a fresh one — which sent the reader to the
+database instead of the environment.
+
+```bash
+# Create the directory the variable names
+mkdir -p "$HOME"
+
+# Or point DOLT_ROOT_PATH at a writable directory
+export DOLT_ROOT_PATH=/path/to/writable/dir
+
+# Or fix HOME for the session (a missing or mis-set HOME is common in
+# cron jobs, containers, and service contexts)
+export HOME=/home/you
+```
+
+Set the variable in the environment. A project `.beads/.env` refuses
+`DOLT_ROOT_PATH` (it can name an executable credential helper), so the
+remedy never lives there.
+
 ### Missing metadata.json: bd refuses to open, or picked the wrong database
 
 In releases after v1.3.4, an embedded workspace without
