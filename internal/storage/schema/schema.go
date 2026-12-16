@@ -2414,7 +2414,8 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // pre-repair, body, updated_at restore, cursor row or step commit, that carries
 // a schema-encoding-drift signature comes back as a *SchemaEncodingDriftError
 // naming that step (gastownhall/beads#5699). The pass still stops where it did:
-// nothing is skipped, retried or rolled back, and a raw panic is not caught.
+// nothing is skipped or retried, a drift stop is not rolled back (not even
+// by revertFailedStep), and a raw panic is not caught.
 func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersion, upTo int, commitEachStep bool) (count int, err error) {
 	// selected is the numbered step in progress, nil outside one, so a drift
 	// error is never attributed to a step it did not come from.
