@@ -1,8 +1,7 @@
 # 0001. Publish and verify the Beads 1.4 docs
 
-Status: Active. Reviewed 2026-12-16 on
-the branch [docs/1.4-upgrade-and-first-workflow](https://github.com/gastownhall/beads/tree/docs/1.4-upgrade-and-first-workflow). [PR #8811](https://github.com/gastownhall/beads/pull/8811)
-was open. The base was `4c21ddec8` on `main`.
+Status: Branch work complete in [PR #8811](https://github.com/gastownhall/beads/pull/8811).
+Active until the published site is verified.
 
 Readers should be able to identify their release, finish a small dependency
 workflow and upgrade without losing access to their work. The evidence
@@ -26,7 +25,7 @@ below covers the branch. Publication has its own check.
 - [#7285](https://github.com/gastownhall/beads/issues/7285) and
   [#6572](https://github.com/gastownhall/beads/issues/6572) concern reads
   before migration. The guide distinguishes the older case and explains
-  the 1.4.0 outage. Product messages need separate review.
+  the 1.4.0 outage. The CLI messages are a separate product issue.
 - [#6687](https://github.com/gastownhall/beads/issues/6687) and
   [#7385](https://github.com/gastownhall/beads/issues/7385) concern adoption
   and initial setup. Reserve bootstrap for fresh clones. The manual path
@@ -34,28 +33,34 @@ below covers the branch. Publication has its own check.
 - [#8709](https://github.com/gastownhall/beads/issues/8709) concerns a
   missing export directory. Use an independent database backup before
   upgrading. [#8744](https://github.com/gastownhall/beads/pull/8744)
-  addresses export behavior.
+  tracks the separate export fix.
 
-## Open for publication
+## After publication
 
-1. **Review and land #8811.** Check CI on the current head and get maintainer
-   review. Confirm the resolution of #7285 after merge.
-2. **Verify publication after merge.** Mintlify publishes from `main`.
-   On 2026-12-15 the [live homepage](https://beads.gascity.com/) still said
-   1.3.4. Confirm [the tour](https://beads.gascity.com/getting-started/tour),
-   [agent handoff](https://beads.gascity.com/getting-started/agents) and
-   [bd versions](https://beads.gascity.com/cli-reference/versions) load.
-   Check the release links and run the example through the second `bd ready`.
+Mintlify publishes from `main`. On 2026-12-16 the [live homepage](https://beads.gascity.com/)
+and the pin on `main` still said 1.3.4. The [live Quick Start](https://beads.gascity.com/getting-started/quickstart)
+still used `bd dep add bd-2 bd-1`. Three new routes returned 404.
+Confirm [the tour](https://beads.gascity.com/getting-started/tour),
+[agent handoff](https://beads.gascity.com/getting-started/agents) and
+[bd versions](https://beads.gascity.com/cli-reference/versions) load.
+Check the banner and release links against GitHub Latest. Run the
+published example through the second `bd ready`.
 
 ## Separate follow-ups
 
 - **Executable examples.** [#8812](https://github.com/gastownhall/beads/issues/8812)
-  owns the README and Quick Start CI checks. Use the embedded-capable release,
-  verify the same review ID in a fresh shell and prove a reversed dependency
-  fails. Consider repeating it in ten clean repositories.
+  owns the README and Quick Start CI checks. Run the actual examples with
+  an embedded-capable release binary, locally and in CI. The docs build
+  in `scripts/resolve-docs-bd.sh` uses `CGO_ENABLED=0`.
+  Its 1.4.0 binary failed at `bd init` in a disposable repository. The
+  release binary passed. Verify the same review ID in a fresh shell and
+  prove a reversed dependency fails. Consider ten clean repositories.
 - **Release drift.** The release checklist is manual. Consider comparing GitHub
   Latest with the pin, README, banner, homepage and deployed site. Replay
   the 1.3.4 to 1.4.0 mismatch and exclude prereleases.
+- **At the next pin**, revisit the export and blocked-flag tests in the
+  [release decision](../decisions/2026-07-17-docs-release-pin.md#implementation-review-2026-12-16).
+  Remove source-only notes when the release and tests agree.
 - **Migration help.** `cmd/bd/migrate.go` and
   [generated help](../../docs/cli-reference/migrate.md) overstate old-client
   lockout. Correct the source for a future release and regenerate at cutover.

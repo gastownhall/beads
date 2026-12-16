@@ -1,8 +1,9 @@
 # 0002. Help readers learn Beads by doing
 
-Status: Active, 2026-12-16. [PR #8811](https://github.com/gastownhall/beads/pull/8811)
-includes the first workflow, tour, agent handoff and
-[authoring guidance](../../.claude/skills/beads-docs/SKILL.md).
+Status: Active for broader reader trials. The onboarding work is complete
+on [PR #8811](https://github.com/gastownhall/beads/pull/8811).
+Commit `0a0dbf1e4` added the tour and `6877013e8`
+updated the [authoring guidance](../../.claude/skills/beads-docs/SKILL.md).
 The 2027 work below is proposed.
 
 ## What the reader should accomplish
@@ -42,6 +43,15 @@ without Git origin, plain `bd init` exited 0 and created a writable embedded
 Dolt database. The local-only run warned about the missing sync destination.
 Both runs rejected `bd dep add bd-2 bd-1` because `bd-2` didn't exist.
 Using the IDs from `bd create --silent` fixed both runs in place.
+The [Quick Start](../../docs/getting-started/quickstart.md#initialize)
+now shows how to verify local initialization. Changing the CLI warning
+to an informational message in new local projects is a separate suggestion.
+
+**Pasting the README into Zsh.** Interactive Zsh passed an inline comment
+to `bd dep add` as extra arguments. Both tasks then appeared ready.
+Moving the comments into prose restored the expected draft and review
+sequence in Bash and interactive Zsh. A successful `bd ready` exit code
+alone would have missed the failure.
 
 **Agent handoff.** Two independent agents received the same prompt and
 claimed different tasks as blue and green. Assembly had two blockers,
@@ -73,9 +83,11 @@ with the current [Quick Start](../../docs/getting-started/quickstart.md).
 
 ## Follow-up trials
 
-Compare the [original Getting Started pages](https://github.com/gastownhall/beads/tree/4c21ddec8/docs/getting-started)
-with all seven current pages. Include installation on a clean machine,
-editor setup, team sync and an upgrade from a disposable 1.3.4 copy.
+Have a new reader and a fresh coding agent try the five
+[original Getting Started pages](https://github.com/gastownhall/beads/tree/4c21ddec8/docs/getting-started)
+and their revisions with only a task and the docs. Test the new tour and
+handoff separately. Include installation on a clean machine, interactive
+Claude Code setup, team sync and an upgrade from a disposable 1.3.4 copy.
 Use the same timing boundaries for each attempt. Record the first
 hesitation, undefined terms, commands, any intervention and outcome.
 Check whether new readers can finish the dependency exercise unaided
@@ -90,8 +102,9 @@ for existing coverage.
 2. Publish a glossary and reconcile terminology with Gas City.
 3. Teach [formulas](../../docs/workflows/formulas.md),
    [molecules](../../docs/workflows/molecules.md) and [gates](../../docs/workflows/gates.md)
-   with one repeatable example. Extend the [agent guide](../../docs/getting-started/agents.md)
-   with worked examples of resuming work and handling failed claims.
+   with one repeatable example. The [agent guide](../../docs/getting-started/agents.md)
+   already demonstrates resuming work. Add a worked example of recovering
+   from a failed claim.
 
 Check [ROADMAP.md](../../ROADMAP.md) and the release status of
 [version history](https://github.com/gastownhall/beads/issues/6132),

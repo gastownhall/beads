@@ -45,8 +45,9 @@ they now enforce the policy in decision 1 instead of docs-match-main.
 Releases up to v1.1.0 emit the CLI reference in the pre-overhaul Docusaurus
 form (`website/docs/cli-reference/`). `tools/docsmint` detects that layout
 and converts it to the generic staging form before its normal Mintlify
-transform (`tools/docsmint/legacy.go`). The shim is removable once the pin
-reaches a release whose emitter writes `build/cli-docs/` natively.
+transform (`tools/docsmint/legacy.go`). At the 1.4.0 pin,
+[`writeGeneratedCLIDocs`](https://github.com/gastownhall/beads/blob/v1.4.0/cmd/bd/help_all.go#L295) writes `build/cli-docs/`
+directly. The shim now matters only for regenerating older releases.
 
 ### 4. Hidden escape hatches are not documented
 
@@ -67,9 +68,12 @@ publishes from `main`, so a branch preview cannot establish publication.
 
 [Generation](../../scripts/generate-cli-docs.sh) checks the reference and
 CLI navigation against the pin. [Docsync](../../test/docsync/docsync_test.go)
-checks navigation and links. Neither compares the pin with GitHub Latest
-or exercises the examples. [#8812](https://github.com/gastownhall/beads/issues/8812)
-tracks executable examples.
+checks navigation and links with `TestMintNavigationPagesExist`,
+`TestEveryDocsPageIsPublished` and `TestDocsSiteLinks`. Neither compares
+the pin with GitHub Latest or exercises the examples. The pure-Go docs
+binary cannot initialize embedded Dolt in 1.4.0. Executable examples
+need an embedded-capable build of the pinned release
+([#8812](https://github.com/gastownhall/beads/issues/8812)).
 
 The [upgrade guide](../../docs/getting-started/upgrading.md) retains
 the [release warning](https://github.com/gastownhall/beads/releases/tag/v1.4.0)
@@ -82,3 +86,20 @@ Two tests still require development details on user pages.
 [blocked flag repair](../../scripts/is_blocked_repair_docs_test.go)
 require wording about features absent in 1.4.0. These notes are
 collapsed and explicitly labeled. Revisit the tests at the next pin.
+
+## Getting Started, 2026-12-16
+
+The [Quick Start](../../docs/getting-started/quickstart.md) uses IDs
+returned by `bd create --silent` so a fresh project can demonstrate a
+blocked review becoming ready. The [tour](../../docs/getting-started/tour.md)
+replaces the longer introductory walkthrough. A reader assigns a review
+before letting two agents claim separate writing tasks in one workspace.
+[Sync Setup](../../docs/getting-started/sync-setup.md) covers asynchronous
+sharing across clones, where two people can claim the same task before
+syncing. The [agent guide](../../docs/getting-started/agents.md) covers
+resuming work in a new session.
+
+The [authoring guide](../../.claude/skills/beads-docs/SKILL.md) sets out
+how to test those examples. The [trials](../plans/0002-learning-beads.md#what-the-trials-showed)
+verified the queue transitions and independent claims on Linux.
+Installation time and interactive Claude Code sessions remain unverified.
