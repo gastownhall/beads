@@ -26,10 +26,23 @@ import (
 // the session's branch. Tables dirty before the step are user (or earlier)
 // changes and are never touched.
 //
+// Like commitMigrationStep, it takes every table newly dirtied while the step
+// ran to be the step's own, so it assumes no other session writes to the
+// branch's working set during the step. A writer that holds no migration
+// lock (an older bd already at its own latest schema, on a shared server)
+// breaks that: a table it first dirties inside the step's window is checked
+// out with the step's tables, and its uncommitted changes there are lost.
+//
 // A step stopped by schema-encoding drift is not reverted: #5699 and the
 // recovery runbook promise that its partial changes stay in the working set as
-// evidence. The revert runs on a context detached from ctx's cancellation, so
-// a pass that failed on a cancel or deadline still cleans up.
+// evidence. The revert runs on a context detached from ctx's cancellation,
+// which helps only while the session survives the cancel: embedded, or a
+// server cancel that lands between statements. A cancel during a statement
+// on a server closes the pinned connection (go-sql-driver's cancel), so the
+// revert cannot run and the tables stay for the next pass, which discards
+// them only in discardUnrecordedStep's shape and otherwise refuses them at
+// the dirty-table guard. The revert does not move to a fresh session: the
+// session-scoped migration lock (GET_LOCK) ends with the old one.
 func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName string, dirtyBeforeStep map[string]dirtyTableState, stepErr error) error {
 	if isMigrationEncodingDriftErr(stepErr) {
 		return stepErr

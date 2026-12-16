@@ -8,11 +8,14 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
@@ -257,15 +260,51 @@ func TestEmbeddedMigrateDiscardsUnrecordedStepLeftovers(t *testing.T) {
 	}
 }
 
+// leave0067Leftovers is leaveUnrecordedLeftovers that returns the tables it
+// left.
+func leave0067Leftovers(t *testing.T, ctx context.Context, conn *sql.Conn) []string {
+	t.Helper()
+	leaveUnrecordedLeftovers(t, ctx, conn)
+	return []string{"issue_versions", "store_epoch"}
+}
+
+// seedFreshDatabase creates the embedded database testdb with no schema at
+// all (main schema v0) and returns its data directory.
+func seedFreshDatabase(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	dataDir := filepath.Join(t.TempDir(), ".beads", "embeddeddolt")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	boot, bootCleanup, err := embeddeddolt.OpenSQL(ctx, dataDir, "", "")
+	if err != nil {
+		t.Fatalf("OpenSQL boot: %v", err)
+	}
+	defer func() { _ = bootCleanup() }()
+	if _, err := boot.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS testdb"); err != nil {
+		t.Fatalf("CREATE DATABASE: %v", err)
+	}
+	return dataDir
+}
+
 // TestEmbeddedMigrateKeepsLeftoversItCannotProve is AC-6: AC-5's leftover
 // store changed in exactly one way is no longer provably one step's own
 // debris, so the pass discards nothing and refuses with today's
-// *DirtyTablesError, and the leftovers are still there.
+// *DirtyTablesError, and the leftovers are still there, uncommitted. The same
+// holds on a fresh database (schema v0) for an empty table 0001 creates: that
+// dirt belongs to the fresh-bootstrap heal (gastownhall/beads#5012), which
+// only the open that created the database may run.
 func TestEmbeddedMigrateKeepsLeftoversItCannotProve(t *testing.T) {
 	requireEmbedded(t)
 	for _, tc := range []struct {
 		name string
+		// seed is the main schema version the store is committed at. 0 is a
+		// fresh database with no schema (seedMainSchemaAt would migrate it
+		// to the latest).
 		seed int
+		// leave creates the leftovers and returns their names; nil leaves
+		// 0067's two tables.
+		leave func(t *testing.T, ctx context.Context, conn *sql.Conn) []string
 		// alter changes the leftover store in one way, after the leftovers exist.
 		alter func(t *testing.T, ctx context.Context, conn *sql.Conn)
 		want  []string
@@ -320,13 +359,35 @@ func TestEmbeddedMigrateKeepsLeftoversItCannotProve(t *testing.T) {
 			},
 			want: []string{"child_counters", "issue_versions", "store_epoch"},
 		},
+		{
+			// Another actor's empty, uncommitted issues table, not 0001's
+			// schema, in a database this open did not create: 0001 creates
+			// issues, so the table passes every check but the version's.
+			name: "the database is fresh (schema v0)",
+			seed: 0,
+			leave: func(t *testing.T, ctx context.Context, conn *sql.Conn) []string {
+				mustExecOn(t, ctx, conn, "CREATE TABLE issues (id INT PRIMARY KEY)")
+				return []string{"issues"}
+			},
+			alter: func(*testing.T, context.Context, *sql.Conn) {},
+			want:  []string{"issues"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			dataDir := seedMainSchemaAt(t, ctx, tc.seed)
+			var dataDir string
+			if tc.seed == 0 {
+				dataDir = seedFreshDatabase(t, ctx)
+			} else {
+				dataDir = seedMainSchemaAt(t, ctx, tc.seed)
+			}
 			conn, closeConn := openPinnedConn(t, ctx, dataDir)
 			defer closeConn()
-			leaveUnrecordedLeftovers(t, ctx, conn)
+			leave := tc.leave
+			if leave == nil {
+				leave = leave0067Leftovers
+			}
+			leftovers := leave(t, ctx, conn)
 			tc.alter(t, ctx, conn)
 			logged := captureStdLog(t)
 
@@ -338,9 +399,12 @@ func TestEmbeddedMigrateKeepsLeftoversItCannotProve(t *testing.T) {
 			if !slices.Equal(dirty.Tables, tc.want) {
 				t.Errorf("DirtyTablesError tables = %v, want %v", dirty.Tables, tc.want)
 			}
-			for _, table := range []string{"issue_versions", "store_epoch"} {
-				if !tableExists(t, ctx, conn, table) {
-					t.Errorf("leftover %s was discarded", table)
+			// Still an uncommitted new table: a discard the step then
+			// re-created would pass a plain existence check.
+			for _, table := range leftovers {
+				if n := scalarInt(t, ctx, conn,
+					"SELECT COUNT(*) FROM dolt_status WHERE table_name = ? AND status = 'new table'", table); n == 0 {
+					t.Errorf("leftover %s is no longer an uncommitted new table: it was discarded", table)
 				}
 			}
 			if strings.Contains(logged.String(), "never recorded it") {

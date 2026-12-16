@@ -1751,9 +1751,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (with `DOLT_CHECKOUT`, which needs only EXECUTE) and logs a line when the
   undo fails too; migration bodies now run one statement at a time, so a
   refused statement no longer leaves the server session unusable for that
-  undo. A pass that finds only the empty tables the next pending
-  migration creates, absent at HEAD, with a clean `schema_migrations` (what
-  1.4.0 left behind), logs and discards them and re-runs the step. Every
+  undo. A pass over a store that already has a schema version and finds
+  only the empty tables the next pending migration creates, absent at HEAD,
+  with a clean `schema_migrations` (what 1.4.0 left behind), logs and
+  discards them and re-runs the step. Every
   pass reports the refused statement, and the store converges once an
   account with ALTER migrates it. A schema-encoding drift stop is still
   left in the working set as evidence.

@@ -181,7 +181,8 @@ func assertDenied(t *testing.T, pass string, err error) {
 
 // TestMigrateWithoutAlterRevertsTheFailedStep reproduces
 // gastownhall/beads#8818 on a real server. An account that may CREATE but not
-// ALTER runs two consented passes (what one `bd migrate schema` does), each
+// ALTER runs two consented passes (what one `bd migrate schema` does; the
+// package's TestMain grants the consent), each
 // the way a server-mode open runs it (initSchemaOnDB: a session pinned from
 // the account's pool, schema.MigrateUpWithLock, MigrateUp). Both must report
 // 0067's refused ALTER, not "pre-existing dirty tables", and leave the store
@@ -196,8 +197,6 @@ func TestMigrateWithoutAlterRevertsTheFailedStep(t *testing.T) {
 	skipIfNoDolt(t)
 	acquireTestSlot()
 	t.Cleanup(releaseTestSlot)
-	schema.SetLocalMigrateConsent(true)
-	t.Cleanup(func() { schema.SetLocalMigrateConsent(false) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()

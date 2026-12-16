@@ -23,6 +23,11 @@ import (
 // leftovers it discarded, or nil, with nothing discarded, unless all of these
 // hold:
 //
+//   - current is above 0. Dirt in a fresh database (schema v0) is the
+//     fresh-bootstrap heal's (FreshBootstrapHealCapability,
+//     gastownhall/beads#5012), which only the open that created the
+//     database may discard; 0001 creates tables by common names such as
+//     issues, so another actor's table there keeps the #4566 refusal;
 //   - every name is a plain identifier;
 //   - every table is created, as CREATE TABLE [IF NOT EXISTS], by the frozen
 //     SQL of the next pending main migration (the first above current);
@@ -37,7 +42,7 @@ import (
 // CALL DOLT_CHECKOUT('--', ...) revertFailedStep uses, which deletes a table
 // absent at HEAD and needs only EXECUTE.
 func (m migrationSource) discardUnrecordedStep(ctx context.Context, db DBConn, current int, tables []string) (*migrationFile, error) {
-	if len(tables) == 0 {
+	if len(tables) == 0 || current <= 0 {
 		return nil, nil
 	}
 	for _, table := range tables {
