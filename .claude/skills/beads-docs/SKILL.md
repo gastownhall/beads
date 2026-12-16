@@ -91,13 +91,23 @@ prose-vs-literal rename discipline is in
 - **Docs are not the project's history.** No `internal/*` package paths, no
   "this was removed in vX", no "(v0.20.1+)" gating on user pages — beads is a
   1.x product and pre-1.0 archaeology belongs in `engdocs/` or the CHANGELOG.
-- **Lead with the value.** Beads' value is persistent, dependency-aware memory
-  for coding agents — agents that survive context loss because the work graph
-  outlives the session. The comparison framing (vs GitHub Issues, Jira,
-  markdown TODO lists) is the best newcomer conversion tool; keep it early
-  where it exists.
-- **One concrete example beats three abstract sentences.** Where you assert a
-  capability, show a `bd` invocation and what it prints.
+- **Start with a reader's decision.** A developer directing two agents
+  wants to know which task each can start. Show how closing the draft
+  makes the review appear in `bd ready`. Give agents a direct path to
+  the commands, expected results and reasons to stop.
+- **Explain terms at first use.** Name the prerequisites and where to run
+  the commands. Introduce Dolt as a database that keeps a history of
+  changes. Explain which actions write files or change the database
+  before the reader runs them.
+- **Keep the Quick Start short.** Aim for five minutes to see a blocked
+  task become ready. Use `--silent` to capture generated IDs, explain
+  shell variables and show how to recognize success. Move extended
+  practice into the tour and link out to setup and recovery procedures.
+- **Give agents a concrete assignment.** In the tour, use Claude Code
+  for examples that any shell-capable agent can follow. Show the terminal
+  equivalent. Start with a specific assignment, then let agents choose.
+  Give each session its own actor and file. Distinguish claims in one
+  workspace from sharing history across clones by Dolt push and pull.
 
 ## 4. Information architecture
 
@@ -206,6 +216,14 @@ The short list: `bazel test //test/docsync:docsync_test --config=ci`
 `./scripts/generate-cli-docs.sh --check` (generated docs fresh),
 `./scripts/check-doc-freshness.sh` (Last reviewed markers), and a live
 preview with `make docs-dev` (or `./mint.sh dev`) at `localhost:3000`.
+
+For onboarding changes, run the published commands with the pinned CLI
+in a disposable repository. Check the issue IDs, assignments and queue
+after each transition and reopen the project in a fresh shell. Compare
+the original and revised pages with a reader or agent given only the
+task and docs. Record the first hesitation, undefined terms, commands
+to the first useful result and any intervention. Report installation,
+human trials and scripted checks separately.
 
 When you **move or remove a page**: add a redirect to the `redirects` array
 in `docs/docs.json`, rewrite inbound links repo-wide (README, engdocs/,

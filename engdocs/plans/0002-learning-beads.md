@@ -1,0 +1,100 @@
+# 0002. Help readers learn Beads by doing
+
+Status: Active, 2026-12-16. [PR #8811](https://github.com/gastownhall/beads/pull/8811)
+includes the first workflow, tour, agent handoff and
+[authoring guidance](../../.claude/skills/beads-docs/SKILL.md).
+The 2027 work below is proposed.
+
+## What the reader should accomplish
+
+Start with a decision a new user can explain. Two issues are open, but
+only **Draft the README** can start. Closing it makes **Review the README**
+ready. No service, external database or actual draft is needed. This
+replaces the earlier database and API scenario. A coding agent can then
+claim the review, leave a note and resume in another session.
+
+[A Tour of Beads](../../docs/getting-started/tour.md) starts with that review
+or a fresh demo. The reader directs one review, then lets two agents choose
+their own writing tasks under an epic. Each writes a separate file. The
+reader verifies the suggestions and assembles a real README. Claude Code
+is the example. Any agent with shell access can participate, and a reader
+can play both roles in the terminal. The agents use one local database.
+[Sync Setup](../../docs/getting-started/sync-setup.md) covers the separate
+case of teammates exchanging history across clones.
+
+## What the trials showed
+
+Fresh coding agents tried the [original](https://github.com/gastownhall/beads/blob/4c21ddec8/docs/getting-started/quickstart.md)
+and revised instructions independently. Both used disposable Linux
+workspaces with Beads 1.4.0 installed.
+
+| Trial | First useful queue | Observation |
+| --- | --- | --- |
+| Original | Command 12 after intervention | Command 8 used literal IDs. Substituting the generated IDs let the agent reach the second queue at command 16. The guide also assumed familiarity with type and priority flags and claims. |
+| Revised | Command 9 including `bd version` | Only the draft appeared. The agent completed the review and terminal tour unaided. We then explained the remote warning, lease and heartbeat and clarified when to exit the chat. |
+
+Timing covered different intervals. The original took 14 seconds from
+opening the guide to the first queue. The revision took 3.35 seconds of
+command execution. Neither measures a new user's time from installation.
+
+**Why the original failed.** In two more fresh repositories, with and
+without Git origin, plain `bd init` exited 0 and created a writable embedded
+Dolt database. The local-only run warned about the missing sync destination.
+Both runs rejected `bd dep add bd-2 bd-1` because `bd-2` didn't exist.
+Using the IDs from `bd create --silent` fixed both runs in place.
+
+**Agent handoff.** Two independent agents received the same prompt and
+claimed different tasks as blue and green. Assembly had two blockers,
+then one, then became ready. The completed guide answered both review
+questions, the epic showed 3/3 and the queue was empty. The standalone
+terminal path passed too. Interactive Claude Code remains untested.
+
+## Where the original Quick Start went
+
+Compare [the original at 4c21ddec8](https://github.com/gastownhall/beads/blob/4c21ddec8/docs/getting-started/quickstart.md)
+with the current [Quick Start](../../docs/getting-started/quickstart.md).
+
+| Original section | Current home and remaining work |
+| --- | --- |
+| Why Beads? | [Introduction](../../docs/index.md) and the two-task opening |
+| Installation | [Installation](../../docs/getting-started/installation.md). Measure the detour from the tutorial. |
+| Initialize and Role configuration | Quick Start and [bd init](../../docs/cli-reference/init.md) |
+| Your first issues | Quick Start captures the generated IDs |
+| Hierarchical issues (epics) | [Issues](../../docs/core-concepts/issues.md#hierarchical-issues). The tour groups three tasks. |
+| Add dependencies and Find ready work | Quick Start and [dependencies](../../docs/core-concepts/dependencies.md) |
+| Work the queue | Finish the draft, then continue in the agent handoff |
+| Track progress | [Blocked work](../../docs/cli-reference/blocked.md) and [status](../../docs/cli-reference/status.md). The tour checks blockers and epic progress. |
+| Team sync | [Sync setup](../../docs/getting-started/sync-setup.md). The guide shows two clones. |
+| Optional: Notion sync | [Notion](../../docs/integrations/notion.md) |
+| Database location | Quick Start and [Dolt](../../docs/architecture/dolt.md) |
+| Migrating databases | [Upgrading](../../docs/getting-started/upgrading.md) |
+| Database maintenance | [FAQ](../../docs/reference/faq.md#what-if-my-database-gets-too-large) and [gc](../../docs/cli-reference/gc.md). |
+| Next steps | Quick Start links to the tour, handoff, sync and core concepts. |
+
+## Follow-up trials
+
+Compare the [original Getting Started pages](https://github.com/gastownhall/beads/tree/4c21ddec8/docs/getting-started)
+with all seven current pages. Include installation on a clean machine,
+editor setup, team sync and an upgrade from a disposable 1.3.4 copy.
+Use the same timing boundaries for each attempt. Record the first
+hesitation, undefined terms, commands, any intervention and outcome.
+Check whether new readers can finish the dependency exercise unaided
+in five minutes and identify the backup point and sole migrator before
+changing either clone. See [the release plan](0001-beads-1-4-docs.md)
+for existing coverage.
+
+## Proposed 2027 sequence
+
+1. Group navigation by reader goals. Preserve old links and test whether
+   readers can find setup, handoff, sync and recovery tasks.
+2. Publish a glossary and reconcile terminology with Gas City.
+3. Teach [formulas](../../docs/workflows/formulas.md),
+   [molecules](../../docs/workflows/molecules.md) and [gates](../../docs/workflows/gates.md)
+   with one repeatable example. Extend the [agent guide](../../docs/getting-started/agents.md)
+   with worked examples of resuming work and handling failed claims.
+
+Check [ROADMAP.md](../../ROADMAP.md) and the release status of
+[version history](https://github.com/gastownhall/beads/issues/6132),
+[Graph Preview 2](https://github.com/gastownhall/beads/issues/7170) and
+[contributor onboarding](https://github.com/gastownhall/beads/issues/7228)
+before promising workflows.

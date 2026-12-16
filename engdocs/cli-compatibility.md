@@ -248,3 +248,64 @@ If the old file cannot be read or parsed, nothing is carried and metrics are lef
 Metrics on macOS also stay off, silently, when the user config has a commented-out `metrics` block, unparseable YAML, a top level that is not a mapping (for example a file holding only `---`), a `metrics` key that is not a section, a dangling symlink or a non-bool `metrics.disabled`; `bd metrics on` or `bd metrics off` settles it (first fix unparseable YAML, a non-mapping top level or a non-section `metrics` key, and create the target folder of a dangling symlink).
 
 On macOS bd leaves a `.lock` file named after the user config (`config.yaml.lock`), or after its target when the config is a symlink to an existing file. Paths are unchanged on Linux and Windows.
+
+## Workspace configuration after 1.4.0
+
+On main, Dolt stores all issues. Setting `no-db` now fails. Beads warns
+and ignores `no-db: true` and `BD_NO_DB=true`. Use `bd config unset no-db`
+for the workspace setting. Remove any user-level or `config.local.yaml`
+entries by hand.
+
+### Repositories that manage their own hooks or .gitignore
+
+A repository that runs its own hook manager, or keeps its own `.beads/.gitignore`,
+can disable automatic changes. Commit the settings in `.beads/config.yaml`
+to share them across clones.
+
+```bash
+bd config set hooks.manage false
+bd config set gitignore.manage false
+```
+
+```yaml
+hooks:
+  manage: false
+gitignore:
+  manage: false
+```
+
+With `hooks.manage: false`:
+
+- `bd hooks install` and `bd migrate hooks --apply` refuse with an error that
+  names where the key is set and how to undo it there, and exit non-zero.
+  `bd migrate hooks` checks the repository whose hooks it would rewrite, from
+  any of its subdirectories, as well as the workspace it runs in.
+- `bd init` and `bd config apply` skip hook installation with one informational
+  line; `bd config drift` reports the hooks check as skipped, not as drift.
+- `bd doctor` reports the Git Hooks and Git Hooks Dolt Compatibility checks as
+  "Not managed by bd (hooks.manage=false)" with status ok, reports no pending
+  hook migration, and `bd doctor --fix` leaves the hooks alone, so a legacy
+  inline bd hook the compatibility check would flag is yours to fix.
+  `bd doctor --check-health` and `bd info` stop reporting hooks.
+- `bd hooks uninstall` and `bd hooks run` are unchanged, and `bd doctor --fix`
+  still clears a `core.hooksPath` left pointing at a missing bd hooks directory.
+
+With `gitignore.manage: false`, `bd init`, `bd bootstrap`, `bd connect` and
+`bd doctor --fix` leave `.beads/.gitignore` and the project `.gitignore`
+byte-for-byte as they are (the `bd init --stealth` and `bd doctor --fix` removal
+of bd's section from the project `.gitignore` included). Your own ignore rules
+must then keep the database and the machine-local files under `.beads` out of
+git: `bd init` commits only its own files there (`config.yaml`,
+`metadata.json`, `README.md` and `hooks/`), and `bd doctor` warns, with no fix,
+while `.beads/.gitignore` is missing or lacks a pattern bd requires. It reports
+the Project Gitignore check as not managed. The key does not cover
+`.git/info/exclude`, which `bd init --stealth` and fork protection still update,
+or the `.gitignore` entry `bd worktree create` adds for the worktree it creates.
+
+Unlike `doctor.suppress.*`, which only hides a `bd doctor` warning and lives in
+the database, these keys stop the writes themselves. bd reads them in this
+order: `BD_HOOKS_MANAGE` or `BD_GITIGNORE_MANAGE`, the workspace's
+`config.local.yaml` and `config.yaml`, then your user-level `config.yaml`. A
+user-level `false` applies to every repository you run bd in, including the one
+a `bd init` creates. Any value other than `true` or `false` is refused by
+`bd config set` and read as the default, `true`.

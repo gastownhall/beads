@@ -54,3 +54,31 @@ reaches a release whose emitter writes `build/cli-docs/` natively.
 migrate flag) stay out of the user docs. The remote-migrate gate prints its
 own operator guidance by design; docs defer to it rather than teaching
 agents a ready-to-run bypass.
+
+## Implementation review, 2026-12-16
+
+On [PR #8811](https://github.com/gastownhall/beads/pull/8811) the
+[release checklist](../../RELEASING.md#documentation-site-mintlify) pairs
+`docs/cli-docs.pin` with three hand-maintained labels.
+The [Mintlify banner](../../docs/docs.json) reaches readers who enter
+through a command page. The [homepage](../../docs/index.md) and
+[README](../../README.md) identify the same stable release. Mintlify
+publishes from `main`, so a branch preview cannot establish publication.
+
+[Generation](../../scripts/generate-cli-docs.sh) checks the reference and
+CLI navigation against the pin. [Docsync](../../test/docsync/docsync_test.go)
+checks navigation and links. Neither compares the pin with GitHub Latest
+or exercises the examples. [#8812](https://github.com/gastownhall/beads/issues/8812)
+tracks executable examples.
+
+The [upgrade guide](../../docs/getting-started/upgrading.md) retains
+the [release warning](https://github.com/gastownhall/beads/releases/tag/v1.4.0)
+to unset standing consent. It directs the operator to the refusal for
+server-specific consent. The released CLI help itself exposes overrides.
+Development configuration belongs in [CLI compatibility](../cli-compatibility.md).
+
+Two tests still require development details on user pages.
+[Export coverage](../../test/docsync/export_contract_test.go) and
+[blocked flag repair](../../scripts/is_blocked_repair_docs_test.go)
+require wording about features absent in 1.4.0. These notes are
+collapsed and explicitly labeled. Revisit the tests at the next pin.
