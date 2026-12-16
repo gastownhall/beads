@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -211,6 +212,12 @@ func openExportCheckStore(ctx context.Context, beadsDir string) error {
 	}
 	s, err := newReadOnlyStoreFromConfig(ctx, beadsDir)
 	if err != nil {
+		// GH#8819: the embedded root refusal names its own remedy; the
+		// generic open-store hint would send a healthy store to "bd init".
+		var rootErr *embeddeddolt.DoltRootError
+		if errors.As(err, &rootErr) {
+			return HandleErrorWithHint(rootErr.Error(), rootErr.Hint())
+		}
 		return HandleError("%v\nHint: %s", openStoreError(backendNameForErrorFraming(beadsDir), err), diagHint())
 	}
 	lockStore()
