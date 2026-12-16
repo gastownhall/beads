@@ -278,6 +278,22 @@ reports `pending schema migrations alter pre-existing dirty tables` instead,
 do not run the `bd dolt commit` it suggests: those tables hold the stopped
 migration's partial changes.
 
+#### If a migration is denied mid-step
+
+A migration run over a SQL connection by an account that lacks a right one
+of its statements needs (`ALTER`, typically, on a shared server where an
+operator granted the account everything else) stops at that statement and
+keeps the server's refusal in bd's error, naming the migration. The tables
+the step had already created are reverted from the working set before the
+error is returned, so the store is exactly as it was and a pass by an
+account with the right converges. This is also what heals a 1.4.0 store
+already wedged this way: its leftovers — empty `issue_versions` and
+`store_epoch` beside a clean schema cursor at 66 — are recognized as one
+step's own debris and discarded on the next consented pass, which then
+re-runs migration 0067. A dirty working set of any other shape is still
+refused with the same `pending schema migrations alter pre-existing dirty
+tables` error as before.
+
 #### Upgrade every client that shares a store, together
 
 A bd binary refuses a database migrated past the schema it knows, rather than

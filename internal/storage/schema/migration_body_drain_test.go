@@ -1,65 +1,85 @@
 package schema
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
 	"io/fs"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// TestProcedureCallReClassifiesStatements pins the statement-boundary matching
-// that decides which migration bodies take the result-set-draining apply path
-// (execMigrationBody). False positives are harmless (an extra, no-op drain);
-// false negatives reintroduce the bug, so the boundary cases matter.
-func TestProcedureCallReClassifiesStatements(t *testing.T) {
-	cases := []struct {
-		name string
-		sql  string
-		want bool
-	}{
-		{"bare call at start", "CALL DOLT_COMMIT('-Am', 'x')", true},
-		{"lowercase call", "call dolt_commit('-Am', 'x')", true},
-		{"call after newline", "INSERT INTO t VALUES (1);\nCALL DOLT_COMMIT('-Am', 'x')", true},
-		{"call after semicolon same line", "INSERT INTO t VALUES (1); CALL DOLT_COMMIT('-Am', 'x')", true},
-		{"indented call", "  \tCALL DOLT_COMMIT('-Am', 'x')", true},
-		{"plain ddl only", "ALTER TABLE issues ADD COLUMN is_blocked BOOLEAN", false},
-		{"recall is not a call", "UPDATE t SET note = 'please recall this' WHERE id = 1", false},
-		{"call as a column-ish word", "SELECT recall_count FROM t", false},
-		{"call inside a midline string literal", "UPDATE t SET s = 'we CALL it later'", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := procedureCallRe.MatchString(tc.sql); got != tc.want {
-				t.Fatalf("procedureCallRe.MatchString(%q) = %v, want %v", tc.sql, got, tc.want)
-			}
-		})
+// expectDrainedBody stages what execMigrationBody issues for a body on the
+// drained apply path (#8818): one QueryContext per split statement, each
+// returning a drained-empty result set.
+func expectDrainedBody(mock sqlmock.Sqlmock, body string) {
+	for _, stmt := range splitMigrationBody(body) {
+		mock.ExpectQuery(regexp.QuoteMeta(stmt)).WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	}
 }
 
-// TestMigrationsWithProcedureCallsTakeDrainPath guards the real embedded
-// migrations: every migration whose body actually contains a CALL DOLT_COMMIT
-// stored-procedure invocation must be classified for the draining apply path,
-// and migrations without one must not be. This is the blast radius of the fix —
-// today exactly 0040 and 0041 — and it must track the migrations, not a
-// hard-coded list, so a future CALL-bearing migration is covered automatically.
-func TestMigrationsWithProcedureCallsTakeDrainPath(t *testing.T) {
-	for _, src := range []migrationSource{mainSource, ignoredSource} {
-		for _, mf := range src.list() {
-			data, err := fs.ReadFile(src.files, src.dir+"/"+mf.name)
-			if err != nil {
-				t.Fatalf("reading migration %s: %v", mf.name, err)
-			}
-			body := string(data)
-			hasCall := strings.Contains(strings.ToUpper(body), "CALL DOLT_COMMIT")
-			detected := procedureCallRe.MatchString(body)
-			if hasCall && !detected {
-				t.Errorf("%s contains CALL DOLT_COMMIT but is NOT routed to the draining apply path", mf.name)
-			}
-			if detected && !hasCall {
-				t.Errorf("%s is routed to the draining apply path but contains no CALL DOLT_COMMIT", mf.name)
-			}
-		}
+// expectDrainedBodyFailingOnFirstStatement stages the body's first statement
+// to fail with err. The pass aborts at it, so no later statement is staged.
+func expectDrainedBodyFailingOnFirstStatement(mock sqlmock.Sqlmock, body string, err error) {
+	stmts := splitMigrationBody(body)
+	if len(stmts) == 0 {
+		panic("expectDrainedBodyFailingOnFirstStatement: body splits to nothing")
 	}
+	mock.ExpectQuery(regexp.QuoteMeta(stmts[0])).WillReturnError(err)
 }
+
+// newDrainedBodyDB returns a *sql.DB whose every QueryContext answers with an
+// empty, fully drained result set — the shape each statement of a split body
+// produces on the drained apply path (#8818). It exists because *sql.Rows
+// has no constructor outside a real driver, so mockDB-based fakes (which
+// cannot fabricate rows) delegate body statements here instead of staging
+// per-statement expectations. ExecContext, prepares and transactions stay
+// errors: anything but a body statement reaching this DB fails loudly.
+func newDrainedBodyDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(drainedBodyConnector{})
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+type drainedBodyConnector struct{}
+
+func (drainedBodyConnector) Connect(context.Context) (driver.Conn, error) {
+	return drainedBodyConn{}, nil
+}
+
+func (drainedBodyConnector) Driver() driver.Driver { return drainedBodyDriver{} }
+
+type drainedBodyDriver struct{}
+
+func (drainedBodyDriver) Open(string) (driver.Conn, error) { return drainedBodyConn{}, nil }
+
+type drainedBodyConn struct{}
+
+func (drainedBodyConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("drainedBodyConn: prepare not expected")
+}
+
+func (drainedBodyConn) Close() error { return nil }
+
+func (drainedBodyConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("drainedBodyConn: begin not expected")
+}
+
+func (drainedBodyConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return drainedBodyRows{}, nil
+}
+
+type drainedBodyRows struct{}
+
+func (drainedBodyRows) Columns() []string         { return []string{"status"} }
+func (drainedBodyRows) Close() error              { return nil }
+func (drainedBodyRows) Next([]driver.Value) error { return io.EOF }
 
 // TestFrozenNonIdempotentMigrationsHaveRepairs guards the second half of the
 // shared-server brick fix (ahdr-ovz / hq-oi0db). The init retry loop re-runs a

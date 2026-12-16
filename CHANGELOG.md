@@ -1741,6 +1741,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A migration stopped by a denied SQL statement no longer wedges the
+  store.** In server mode, `bd migrate schema` run by an account granted
+  DML, `CREATE` and `EXECUTE` but not `ALTER` stopped a migration partway
+  (migration 0067 created `issue_versions` and `store_epoch`, then its
+  guarded `ALTER TABLE issues` was denied), and the retry refused the two
+  new tables as `pending schema migrations alter pre-existing dirty tables`
+  — advising a `bd dolt commit` that would have checkpointed half a schema —
+  while hiding the server's `command denied` text, for every account with
+  any rights (gastownhall/beads#8818). A step that now fails before its
+  cursor row is recorded reverts exactly the tables it newly dirtied (`CALL
+  DOLT_CHECKOUT('--', ...)`, which needs only `EXECUTE`), keeps the denied
+  statement in the error, and leaves pre-existing uncommitted work alone, so
+  a pass by an account with full rights converges. A schema-encoding-drift
+  stop still keeps its partial changes (#5699), and a consented pass also
+  recognizes the one leftover shape 1.4.0 could leave — empty tables the
+  next pending migration creates, beside a clean schema cursor — discards
+  them and re-runs the step; any other dirty shape is refused exactly as
+  before. Under the same account, every migration body now runs
+  statement-by-statement, so a failed statement no longer strands the
+  statement batch's unread results on bd's pinned connection (the
+  go-sql-driver/mysql error-path asymmetry that made the revert itself die
+  with `busy buffer`).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

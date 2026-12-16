@@ -2139,14 +2139,12 @@ func migrationSQLTouchesTable(sqlText, table string) bool {
 	return false
 }
 
-// procedureCallRe matches a stored-procedure invocation (CALL ...) at a
-// statement boundary, case-insensitively. It decides whether a migration body
-// must have its result sets drained explicitly (see execMigrationBody).
-var procedureCallRe = regexp.MustCompile(`(?i)(?:^|;|\n)\s*CALL\s`)
-
 // DrainCall runs a statement (or multi-statement body) that invokes a Dolt
 // stored procedure and fully consumes EVERY result set it returns, leaving the
-// pinned connection clean for the next command.
+// pinned connection clean for the next command. Since #8818 every migration
+// body statement takes this path too (see execMigrationBody): a multi-
+// statement batch that fails mid-file strands result sets in a way no drain
+// can recover, which is why bodies are split before they run.
 //
 // Why this matters is an ERROR-PATH asymmetry in go-sql-driver/mysql, not a
 // happy-path gap: mysqlConn.exec (behind ExecContext) does end with
@@ -2309,9 +2307,15 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 }
 
 // execMigrationBody applies one migration file's SQL on the pinned migration
-// connection. Bodies that invoke a stored procedure (today 0040 and 0041, both
-// CALL DOLT_COMMIT) are routed through DrainCall so their result sets are
-// consumed; all other migrations keep the unchanged ExecContext path.
+// connection, one statement at a time, each through DrainCall so its result
+// sets are consumed. Statement-at-a-time is load-bearing on the error path,
+// not the happy path (#8818): Dolt's server executes a multi-statement batch
+// past a statement that errors, and go-sql-driver cannot drain the results it
+// then streams behind the error, so a failed batch leaves the pinned
+// connection unusable ("busy buffer") — precisely the connection the
+// failed-step revert (#8818) must keep using to read dolt_status and check
+// the step's tables out. A failing single statement is its own last unread
+// response; the connection stays clean (see splitMigrationBody).
 //
 // sqlText is always a compile-time embedded migration body (go:embed above;
 // frozen once merged per scripts/check-migration-hygiene.sh), or that body
@@ -2320,11 +2324,12 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 // unaltered apart from those plans is the migration contract, so SAST
 // "SQL injection" findings on this call are accepted by design.
 func execMigrationBody(ctx context.Context, db DBConn, sqlText string) error {
-	if !procedureCallRe.MatchString(sqlText) {
-		_, err := db.ExecContext(ctx, sqlText)
-		return err
+	for _, stmt := range splitMigrationBody(sqlText) {
+		if err := DrainCall(ctx, db, stmt); err != nil {
+			return err
+		}
 	}
-	return DrainCall(ctx, db, sqlText)
+	return nil
 }
 
 // migrate brings the source up to its latest version and returns the number of
@@ -2408,8 +2413,13 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // An error returned while a numbered step is selected, from its snapshots,
 // pre-repair, body, updated_at restore, cursor row or step commit, that carries
 // a schema-encoding-drift signature comes back as a *SchemaEncodingDriftError
-// naming that step (gastownhall/beads#5699). The pass still stops where it did:
-// nothing is skipped, retried or rolled back, and a raw panic is not caught.
+// naming that step (gastownhall/beads#5699). The pass still stops where it
+// did: nothing is skipped, retried or rolled back, and a raw panic is not
+// caught. An error from before the step's cursor row is attempted comes back
+// with the tables the step newly dirtied reverted from the working set
+// (revertFailedStep, gastownhall/beads#8818); errors from the cursor row, the
+// per-step commit and later statements stay with findStrandedStep and the
+// guard, unchanged.
 func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersion, upTo int, commitEachStep bool) (count int, err error) {
 	// selected is the numbered step in progress, nil outside one, so a drift
 	// error is never attributed to a step it did not come from.
@@ -2480,16 +2490,30 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 			}
 		}
 
+		// A step that fails before its cursor INSERT is attempted has left
+		// whatever statements already ran in the working set (#8818): the
+		// next pass would meet them at the #4566 guard, which calls them
+		// pre-existing dirt. failStep returns such an error with the step's
+		// own newly-dirtied tables reverted. Errors from the cursor row and
+		// later statements are not covered, for the reason revertFailedStep
+		// records.
+		failStep := func(stepErr error) error {
+			if dirtyBeforeStep == nil {
+				return stepErr
+			}
+			return revertFailedStep(ctx, db, src.cursorTable, mf.name, dirtyBeforeStep, stepErr)
+		}
+
 		// Snapshot updated_at before the repair and the body can stamp it,
 		// for the frozen migrations registered in updatedAtGuards (#5981);
 		// nil and query-free for every other step.
 		stamps, err := snapshotUpdatedAtForStep(ctx, db, src, mf.version)
 		if err != nil {
-			return count, fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("snapshotting updated_at before migration %s: %w", mf.name, err))
 		}
 
 		if err := src.preMigrationRepair(ctx, db, mf.version); err != nil {
-			return count, fmt.Errorf("pre-repair for migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("pre-repair for migration %s: %w", mf.name, err))
 		}
 
 		fmt.Fprintf(stderr, "Applying migration %04d: %s…\n", mf.version, humanMigrationName(mf.name))
@@ -2516,12 +2540,12 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		if err := runMigrationWithWatchdog(ctx, watchdogStderr, mf.version, humanMigrationName(mf.name), migrationWatchdogIntervalDuration(),
 			func(ctx context.Context) error { return execMigrationBody(ctx, db, body) },
 		); err != nil {
-			return count, fmt.Errorf("migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("migration %s: %w", mf.name, err))
 		}
 		// Restore before the cursor row and the per-step commit, so neither
 		// the step's commit nor a later pass ever records the stamped values.
 		if err := stamps.restore(ctx, db); err != nil {
-			return count, fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err)
+			return count, failStep(fmt.Errorf("restoring updated_at after migration %s: %w", mf.name, err))
 		}
 		sum := sha256.Sum256(data)
 		contentHash := hex.EncodeToString(sum[:])
@@ -2620,4 +2644,97 @@ func commitMigrationStep(ctx context.Context, db DBConn, cursorTable, migrationN
 		}
 	}
 	return nil
+}
+
+// revertFailedStep undoes what a main migration step that failed before its
+// cursor row was attempted left in the working set: the tables that are dirty
+// now but were not in dirtyBeforeStep, the snapshot runMigrations took before
+// the step ran, minus the cursor table. That is the body's share of the set
+// commitMigrationStep would have committed on success, so pre-existing user
+// dirt is never touched. unstagePreExistingTables unstaged every pre-existing
+// table at the start of the pass, so staged equals HEAD here and
+// CALL DOLT_CHECKOUT('--', t) returns each table to HEAD: a table the step
+// created is deleted, a table it altered or rewrote is restored (cmd/bd's
+// conflict advice documents the new-table deletion). The call needs only
+// EXECUTE, so the revert also runs under the least-privilege account whose
+// denied statement stopped the step (#8818); it needs no DROP, which such an
+// account may not hold.
+//
+// The step's own error is returned unchanged when the revert succeeds or has
+// nothing to do: what failed is still the migration, now without its debris,
+// and a later run by an account with the rights converges. When the revert
+// itself fails the two are joined, the step's error first, and one log line
+// names the migration, the step error and the tables left behind — visible
+// even where the caller swallows the returned error (autoMigrateOnVersionBump
+// in cmd/bd). The revert runs on a fresh timeout detached from the pass's
+// cancellation, so a canceled or timed-out pass still cleans up after itself
+// (migrationLockCleanupTimeout, as lock release does).
+//
+// Not covered: an error from the cursor INSERT itself. A client-side cancel
+// or deadline can return an error after the server applied the row; reverting
+// the body could then leave the row surviving alone, and the next pass's
+// findStrandedStep would accept it and commit a cursor row whose step never
+// landed. Today the same ambiguous INSERT resolves correctly, because the
+// body's work is still present and commits with the row; a real no-row
+// failure needs no revert here — the unrecorded-step discard in the guard
+// covers its leftover shape (#8818).
+func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName string, dirtyBeforeStep map[string]dirtyTableState, stepErr error) error {
+	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationLockCleanupTimeout)
+	defer cancel()
+	dirtyNow, err := dirtyTables(revertCtx, db, true)
+	if err != nil {
+		return joinFailedRevert(stepErr, migrationName, nil, fmt.Errorf("reading dirty tables: %w", err))
+	}
+	var tables []string
+	for table := range dirtyNow {
+		if table == cursorTable {
+			continue
+		}
+		if _, wasDirty := dirtyBeforeStep[table]; wasDirty {
+			continue
+		}
+		if !doltStatusTableNameRE.MatchString(table) {
+			return joinFailedRevert(stepErr, migrationName, nil, fmt.Errorf("unsafe dolt status table name %q", table))
+		}
+		tables = append(tables, table)
+	}
+	if len(tables) == 0 {
+		return stepErr
+	}
+	sort.Strings(tables)
+	query, args := doltCheckoutTablesSQL(tables)
+	if err := DrainCall(revertCtx, db, query, args...); err != nil {
+		return joinFailedRevert(stepErr, migrationName, tables, err)
+	}
+	return stepErr
+}
+
+// joinFailedRevert is revertFailedStep's failure path: the step's own error
+// stays first (errors.Is and errors.As still find it), the revert failure is
+// joined after it, and one log line records the tables left behind, the
+// precedent finishStrandedStep sets for state the pass could not put right.
+func joinFailedRevert(stepErr error, migrationName string, tables []string, revertErr error) error {
+	left := strings.Join(tables, ", ")
+	if left == "" {
+		left = "unknown tables"
+	}
+	log.Printf("schema migration: reverting failed migration %s left the working set dirty (%s): %v",
+		migrationName, left, stepErr)
+	return errors.Join(stepErr, fmt.Errorf("reverting migration %s: %w", migrationName, revertErr))
+}
+
+// doltCheckoutTablesSQL builds CALL DOLT_CHECKOUT('--', ?, …) for tables,
+// which returns each table to HEAD in the working set. The '--' separator is
+// mandatory: without it a table whose name matches a branch switches the
+// session's branch instead of discarding the table's working changes.
+func doltCheckoutTablesSQL(tables []string) (string, []any) {
+	var b strings.Builder
+	b.WriteString("CALL DOLT_CHECKOUT('--'")
+	args := make([]any, 0, len(tables))
+	for _, table := range tables {
+		b.WriteString(", ?")
+		args = append(args, table)
+	}
+	b.WriteString(")")
+	return b.String(), args
 }
