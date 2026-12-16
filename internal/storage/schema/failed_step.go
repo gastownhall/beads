@@ -30,6 +30,9 @@ import (
 // evidence. The revert runs on a context detached from ctx's cancellation, so
 // a pass that failed on a cancel or deadline still cleans up.
 func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName string, dirtyBeforeStep map[string]dirtyTableState, stepErr error) error {
+	if isMigrationEncodingDriftErr(stepErr) {
+		return stepErr
+	}
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationLockCleanupTimeout)
 	defer cancel()
 

@@ -64,3 +64,31 @@ func TestRunMigrationsDoesNotRevertACursorInsertFailure(t *testing.T) {
 		t.Errorf("unmet expectations: %v", err)
 	}
 }
+
+// TestRunMigrationsDoesNotRevertADriftStop is AC-7: a step that fails on a
+// schema-encoding-drift signature comes back as the drift refusal and issues
+// no revert. Recovery from drift (gastownhall/beads#5699) starts from the
+// working set as the pass left it, and a revert there would read and rewrite
+// the very tables whose encoding the engine cannot decode.
+func TestRunMigrationsDoesNotRevertADriftStop(t *testing.T) {
+	db, mock := newFailedStepMock(t)
+	cause := errors.New("Error 1105 (HY000): panic recovered: invalid hash length: 19")
+	mock.ExpectQuery(guardDirtyStatusQuery).
+		WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}))
+	mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0035))).
+		WillReturnError(cause)
+
+	applied, err := runMigrations(context.Background(), db, mainSource, 34, 35, true)
+
+	assertDriftRefusal(t, err, cause, migration0035, 35, "schema_migrations")
+	var drift *SchemaEncodingDriftError
+	if errors.As(err, &drift) && strings.Contains(drift.Cause.Error(), "reverting") {
+		t.Errorf("drift refusal cause = %q: the drifted step was reverted", drift.Cause)
+	}
+	if applied != 0 {
+		t.Errorf("applied = %d, want 0", applied)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
