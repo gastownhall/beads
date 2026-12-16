@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/remedy"
 )
 
 // unassignedAckValue is the exact value required on `bd create --unassigned`
@@ -69,7 +71,8 @@ func unassignedClaimHint(issueID, assignee string) string {
 	if strings.TrimSpace(issueID) == "" || strings.TrimSpace(assignee) != "" {
 		return ""
 	}
+	idArg, idNote := remedy.CommandArg(runtime.GOOS, issueID, "<id>")
 	return fmt.Sprintf(
-		"Hint: %s has no assignee; claim it with: bd update %s --claim (or bd update %s --assignee <name>)",
-		issueID, issueID, issueID)
+		"Hint: %s has no assignee; claim it with: bd update %s --claim (or bd update %s --assignee <name>)%s",
+		remedy.PrintedWord(issueID), idArg, idArg, idNote)
 }
