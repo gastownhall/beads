@@ -370,9 +370,11 @@ optional `_schema` header record (`{"_schema":"beads-jsonl/1"}`), which
 readers skip.
 
 Issue records carry `dependency_count` and `dependent_count` as counts of
-outgoing and incoming `blocks` edges, not of every edge type. Export sums
-both dependency planes in each direction, where `bd list --json` reads its
-outgoing count from the issue's own plane alone.
+outgoing and incoming `blocks` edges, not of every edge type. On a local
+store, direct or proxied, export sums both dependency planes in each
+direction. Through a remote backend (`bd connect`) export copies the counts of
+the server's listing, which reads its outgoing count from the issue's own
+plane alone, as `bd list --json` does.
 
 Issue records carry an optional `wisp_plane` boolean: the explicit
 wisps-plane marker. Export stamps it on rows that live in the wisps table

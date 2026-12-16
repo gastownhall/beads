@@ -1240,8 +1240,9 @@ type Dependency struct {
 // durable and wisp dependency planes. On the proxied-server route
 // DependencyUseCase.CountsByIssueIDs reads the durable plane alone for both
 // directions, so there a wisp that depends on the issue is not counted, and a
-// claimed wisp reports zero for its own blockers. Edges of every other type
-// are not counted, and neither count is status-filtered: these are not "open
+// claimed wisp reports zero for its own blockers. That difference between the
+// routes is a gap, not a contract (GH#8829). Edges of every other type are
+// not counted, and neither count is status-filtered: these are not "open
 // dependents". They are edge-row sums, not distinct-far-end counts,
 // so they can differ from IssueWithCounts' blocks-only work-row counts (which
 // sqlbuild.SearchCountsSQL computes) as well as from a detail view, which
@@ -2014,9 +2015,10 @@ type ReadyExplanation struct {
 // DependencyCount / DependentCount carry the DependencyCounts the explanation
 // was built from: outgoing and incoming `blocks` edge rows of any status,
 // summed across the durable and wisp planes on a direct store and read from
-// the durable plane alone on the proxied-server route. They are not "open
-// dependents" and need not equal a list row's same-named fields; the
-// every-type counts live on `bd show` (IssueDetails) (GH#5688).
+// the durable plane alone on the proxied-server route, which is a gap
+// (GH#8829). They are not "open dependents" and need not equal a list row's
+// same-named fields; the every-type counts live on `bd show` (IssueDetails)
+// (GH#5688).
 type ReadyItem struct {
 	*Issue
 	Reason             string   `json:"reason"`

@@ -2383,6 +2383,10 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 		"proxied-server", "CountsByIssueIDs", "durable plane alone", "both directions")
 	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"],
 		"durable and wisp planes", "direct store", "durable plane alone", "proxied-server")
+	// The proxied read is a known difference between the routes, and the
+	// comments must not present it as the contract.
+	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"], "routes", "gap", "GH#8829")
+	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"], "proxied-server", "gap", "GH#8829")
 
 	const refFile = "../../docs/reference/json-schema.md"
 	raw, err := os.ReadFile(refFile)
@@ -2417,8 +2421,12 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 	requireTerms(refFile+" bd show --json", section("### bd show --json"),
 		"`dependency_count`", "`dependent_count`", "every edge type", "distinct", "`bd list`")
 	requireTerms(refFile+" bd export --json", section("### bd export --json"), "`blocks` edges")
+	// Export sums both planes on a local store (exportRelations) and copies
+	// the listing's counts through a remote backend (roleExportSource).
 	requireOrdered(refFile+" bd export --json", section("### bd export --json"),
-		"Export", "both dependency planes", "each direction", "`bd list --json`", "outgoing count", "own plane")
+		"local store", "export sums", "both dependency planes", "each direction")
+	requireOrdered(refFile+" bd export --json", section("### bd export --json"),
+		"remote backend", "copies the counts", "listing", "outgoing count", "own plane", "`bd list --json`")
 	requireTerms(refFile+" Consumer Guidelines", section("## Consumer Guidelines"),
 		"open dependents",
 		"bd show <ids...> --json",
