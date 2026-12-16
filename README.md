@@ -38,18 +38,22 @@ instead.
 bd init --non-interactive
 draft=$(bd create "Draft the README" --silent)
 review=$(bd create "Review the README" --silent)
-bd dep add "$review" "$draft"    # Review waits for the draft
-bd ready                         # Only "Draft the README" is ready
+bd dep add "$review" "$draft"
+bd ready
 ```
 
-`--silent` returns just the new issue ID. Claim the draft, then pretend
-you've finished it and close the issue. You can try this without writing a README.
+Only **Draft the README** should appear. `--silent` returns each new issue's
+ID. Putting the review ID first in `bd dep add` makes it wait for the draft.
+Claim the draft, then imagine you've finished it and close the issue.
 
 ```bash
 bd update "$draft" --claim
 bd close "$draft" --reason "Draft ready for review"
-bd ready                         # "Review the README" is now ready
+bd ready
 ```
+
+Now **Review the README** is ready. Open a new shell in this repository
+and run `bd ready` again to see the same issue.
 
 `bd init` uses [Dolt](https://github.com/dolthub/dolt), a local database
 that keeps a history of changes. For a private
