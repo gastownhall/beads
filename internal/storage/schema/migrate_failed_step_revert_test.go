@@ -1,8 +1,10 @@
 package schema
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,7 +15,8 @@ import (
 // These tests cover revertFailedStep (#8818): a main step that fails before
 // its cursor row is attempted has the tables it newly dirtied checked out to
 // HEAD, so the next pass does not meet its own debris at the #4566 guard
-// mislabeled "pre-existing dirty tables".
+// mislabeled "pre-existing dirty tables". A schema-encoding-drift stop keeps
+// its partial changes (#5699).
 
 const migration0067Name = "0067_add_versioned_beads_schema.up.sql"
 
@@ -121,6 +124,56 @@ func TestRunMigrationsFailedStepRevertsWhatItNewlyDirtied(t *testing.T) {
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Errorf("unmet expectations (pre-existing dirt must be spared): %v", err)
+		}
+	})
+
+	t.Run("encoding drift stop keeps the partial changes", func(t *testing.T) {
+		cause := errors.New("Error 1105 (HY000): panic recovered: invalid hash length: 19")
+		body := migrationBody(t, migration0067Name)
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		defer db.Close()
+		mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(statusRows())
+		// Mid-body failure, so the stop has a partial change to keep: the
+		// first CREATE lands, the second statement panics with the
+		// encoding-drift signature (#5699).
+		stmts := splitMigrationBody(body)
+		mock.ExpectQuery(regexp.QuoteMeta(stmts[0])).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}))
+		mock.ExpectQuery(regexp.QuoteMeta(stmts[1])).WillReturnError(cause)
+		// Nothing is staged past the failing statement: the revert's first
+		// act is a dolt_status re-read, which must never be issued.
+		// classifyMigrationDrift replaces the surfaced error wholesale, so
+		// a wrongly-engaged revert would be invisible in the returned text —
+		// its failure log line is what proves the DOLT_CHECKOUT path stayed
+		// dark.
+		var logBuf bytes.Buffer
+		origLog := log.Writer()
+		log.SetOutput(&logBuf)
+		t.Cleanup(func() { log.SetOutput(origLog) })
+
+		applied, err := runMigrations(context.Background(), db, mainSource, 66, 67, true)
+
+		if applied != 0 {
+			t.Errorf("applied = %d, want 0", applied)
+		}
+		var drift *SchemaEncodingDriftError
+		if !errors.As(err, &drift) {
+			t.Fatalf("runMigrations err = %T (%v), want *SchemaEncodingDriftError", err, err)
+		}
+		if drift.Migration != migration0067Name {
+			t.Errorf("drift refusal names %q, want %q", drift.Migration, migration0067Name)
+		}
+		if strings.Contains(err.Error(), "DOLT_CHECKOUT") || strings.Contains(err.Error(), "reverting migration") {
+			t.Errorf("a drift stop was reverted: %v", err)
+		}
+		if logged := logBuf.String(); strings.Contains(logged, "reverting failed migration") {
+			t.Errorf("a drift stop engaged the revert machinery:\n%s", logged)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("unmet expectations: %v", err)
 		}
 	})
 }

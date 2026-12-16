@@ -2448,10 +2448,10 @@ func (m migrationSource) migrate(ctx context.Context, db DBConn, upTo int) (int,
 // An error returned while a numbered step is selected, from its snapshots,
 // pre-repair, body, updated_at restore, cursor row or step commit, that carries
 // a schema-encoding-drift signature comes back as a *SchemaEncodingDriftError
-// naming that step (gastownhall/beads#5699). The pass still stops where it
-// did: nothing is skipped, retried or rolled back, and a raw panic is not
-// caught. An error from before the step's cursor row is attempted comes back
-// with the tables the step newly dirtied reverted from the working set
+// naming that step (gastownhall/beads#5699). A drift stop keeps its partial
+// changes: nothing is skipped, retried or rolled back, and a raw panic is not
+// caught. Any other error from before the step's cursor row is attempted comes
+// back with the tables the step newly dirtied reverted from the working set
 // (revertFailedStep, gastownhall/beads#8818); errors from the cursor row, the
 // per-step commit and later statements stay with findStrandedStep and the
 // guard, unchanged.
@@ -2529,11 +2529,11 @@ func runMigrations(ctx context.Context, db DBConn, src migrationSource, minVersi
 		// whatever statements already ran in the working set (#8818): the
 		// next pass would meet them at the #4566 guard, which calls them
 		// pre-existing dirt. failStep returns such an error with the step's
-		// own newly-dirtied tables reverted. Errors from the cursor row and
-		// later statements are not covered, for the reason revertFailedStep
-		// records.
+		// own newly-dirtied tables reverted. A drift stop keeps its partial
+		// changes (#5699); errors from the cursor row and later statements
+		// are not covered, for the reason revertFailedStep records.
 		failStep := func(stepErr error) error {
-			if dirtyBeforeStep == nil {
+			if dirtyBeforeStep == nil || isMigrationEncodingDriftErr(stepErr) {
 				return stepErr
 			}
 			return revertFailedStep(ctx, db, src.cursorTable, mf.name, dirtyBeforeStep, stepErr)
@@ -2712,7 +2712,8 @@ func commitMigrationStep(ctx context.Context, db DBConn, cursorTable, migrationN
 // landed. Today the same ambiguous INSERT resolves correctly, because the
 // body's work is still present and commits with the row; a real no-row
 // failure needs no revert here — the unrecorded-step discard in the guard
-// covers its leftover shape (#8818).
+// covers its leftover shape (#8818). Drift stops never reach this function
+// (#5699: a drift stop rolls nothing back); that check lives at the caller.
 func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName string, dirtyBeforeStep map[string]dirtyTableState, stepErr error) error {
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), migrationLockCleanupTimeout)
 	defer cancel()
