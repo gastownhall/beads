@@ -92,3 +92,64 @@ func TestRunMigrationsDoesNotRevertADriftStop(t *testing.T) {
 		t.Errorf("unmet expectations: %v", err)
 	}
 }
+
+// TestRunMigrationsRevertFailureKeepsTheStepError is AC-8: when the step
+// fails and undoing it fails too, the returned error leads with the step's
+// own error and adds the revert's, and a log line names the migration, both
+// errors, and the tables left in the working set. The log line matters
+// because autoMigrateOnVersionBump swallows the returned error, and those
+// tables block every later pass.
+func TestRunMigrationsRevertFailureKeepsTheStepError(t *testing.T) {
+	db, mock := newFailedStepMock(t)
+	logged := captureLog(t)
+	bodyErr := errors.New("Error 1142 (42000): command denied to user 'app'@'%' for table 'issues'")
+	checkoutErr := errors.New("Error 1105 (HY000): the checkout could not run")
+	statusRows := func(tables ...string) *sqlmock.Rows {
+		rows := sqlmock.NewRows([]string{"table_name", "staged"})
+		for _, table := range tables {
+			rows.AddRow(table, false)
+		}
+		return rows
+	}
+	// config was dirty before the step; the step dirtied issues, and the
+	// cursor table is never reverted.
+	mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(statusRows("config"))
+	mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0035))).WillReturnError(bodyErr)
+	mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(statusRows("config", "issues", "schema_migrations"))
+	mock.ExpectQuery(`CALL DOLT_CHECKOUT\('--', \?\)`).WithArgs("issues").WillReturnError(checkoutErr)
+
+	applied, err := runMigrations(context.Background(), db, mainSource, 34, 35, true)
+
+	if !errors.Is(err, bodyErr) {
+		t.Errorf("runMigrations err = %v, want the step's error in the chain", err)
+	}
+	if !errors.Is(err, checkoutErr) {
+		t.Errorf("runMigrations err = %v, want the revert's error in the chain", err)
+	}
+	if err != nil {
+		lines := strings.Split(err.Error(), "\n")
+		if want := "migration " + migration0035 + ": " + bodyErr.Error(); lines[0] != want {
+			t.Errorf("first line of err = %q, want the step's error %q", lines[0], want)
+		}
+		if !strings.Contains(err.Error(), "reverting migration "+migration0035) {
+			t.Errorf("runMigrations err = %q, want it to name the failed revert", err)
+		}
+	}
+	if applied != 0 {
+		t.Errorf("applied = %d, want 0", applied)
+	}
+	line := ""
+	for _, l := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(l, "undoing its changes also failed") {
+			line = l
+		}
+	}
+	for _, want := range []string{migration0035, bodyErr.Error(), checkoutErr.Error(), "left in the working set: issues"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("revert-failure log line %q lacks %q; log:\n%s", line, want, logged.String())
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 )
@@ -43,6 +44,15 @@ func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName
 	if revertErr == nil {
 		return stepErr
 	}
+	left := "unknown (the working set could not be read)"
+	if tables != nil {
+		left = strings.Join(tables, ", ")
+	}
+	// Logged as well as returned: autoMigrateOnVersionBump swallows the
+	// returned error, and these tables now block every later pass at the
+	// dirty-table guard.
+	log.Printf("schema migration: %s failed (%v) and undoing its changes also failed (%v); left in the working set: %s",
+		migrationName, stepErr, revertErr, left)
 	return errors.Join(stepErr, fmt.Errorf("reverting migration %s: %w", migrationName, revertErr))
 }
 
