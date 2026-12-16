@@ -5,15 +5,23 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
 // Provenance event log on types.ProvenanceEvent (migration 0063; see ADR-0003).
+
+// ErrProvenanceOnWisp means a provenance event named a wisp (an ephemeral or
+// no-history issue). Provenance binds only to durable issues (ADR-0003):
+// provenance_events.issue_id references issues(id), and wisps have no
+// provenance table. A refusal carrying it also matches storage.ErrValidation.
+var ErrProvenanceOnWisp = errors.New("provenance binds only to durable issues, not wisps")
 
 // knownProvKinds is the closed set of structurally-valid provenance kinds.
 var knownProvKinds = map[types.ProvKind]struct{}{
@@ -119,6 +127,9 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 	if err := ValidateProvenanceEvent(ev); err != nil {
 		return "", false, err
 	}
+	if err := requireProvenanceIssueInTx(ctx, tx, ev.IssueID); err != nil {
+		return "", false, err
+	}
 	id = ProvenanceEventID(ev)
 
 	var occurredAt any
@@ -142,6 +153,30 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 		return "", false, fmt.Errorf("provenance rows affected: %w", err)
 	}
 	return id, affected == 1, nil
+}
+
+// requireProvenanceIssueInTx refuses an id a provenance event cannot bind to,
+// inside the caller's transaction so the write that follows sees the same
+// snapshot. An issue passes. A wisp is refused with ErrProvenanceOnWisp (and
+// storage.ErrValidation). A missing wisps table counts as "not a wisp", the
+// tolerance RequireIssueOrWispInTx has; any other probe error is returned.
+func requireProvenanceIssueInTx(ctx context.Context, tx DBTX, id string) error {
+	var isIssue bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?)`, id).Scan(&isIssue); err != nil {
+		return fmt.Errorf("check provenance issue %s: %w", id, err)
+	}
+	if isIssue {
+		return nil
+	}
+	var isWisp bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wisps WHERE id = ?)`, id).Scan(&isWisp)
+	switch {
+	case err != nil && !isTableNotExistError(err):
+		return fmt.Errorf("check provenance issue %s in wisps: %w", id, err)
+	case isWisp:
+		return fmt.Errorf("%w: %w: %s is a wisp (an ephemeral or no-history issue)", storage.ErrValidation, ErrProvenanceOnWisp, id)
+	}
+	return nil
 }
 
 // GetProvenanceEventsInTx returns the provenance events for an issue, ordered by
