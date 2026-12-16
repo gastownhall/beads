@@ -105,11 +105,15 @@ BEADS_DIR=/path/to/.beads bd list
 
 ### "embedded Dolt cannot use HOME=... for its global configuration"
 
-In embedded mode, Dolt keeps its global configuration under `DOLT_ROOT_PATH`
-when that is set, and under `HOME` otherwise. When that directory is missing
-and cannot be created, is a regular file, or is read-only without a `.dolt`
-directory inside, every command on the workspace, `bd init` included, stops
-with this error, which names the variable and the path:
+In embedded mode, Dolt keeps its global configuration in
+`.dolt/config_global.json` under `DOLT_ROOT_PATH` when that is set, and under
+`HOME` otherwise. When Dolt cannot use that directory, every command on the
+workspace, `bd init` included, stops with this error, which names the
+variable and the path. That happens when `HOME` is missing (Dolt never
+creates it), when `DOLT_ROOT_PATH` is missing and cannot be created, when
+the directory is a regular file or is read-only without a `.dolt` directory
+inside, or when its `.dolt/config_global.json` cannot be read or is not
+valid JSON:
 
 ```text
 Error: embedded Dolt cannot use HOME=/nonexistent/home for its global configuration: ...; no database was opened; the store is unchanged; ...
@@ -132,6 +136,12 @@ HOME=/path/to/writable/home bd list
 export DOLT_ROOT_PATH=/path/to/writable/dolt-root
 bd list
 ```
+
+When the cause is the file itself, a hand-edited `config_global.json` that
+is not valid JSON (`invalid character ...`, `unexpected end of JSON input`)
+or one this account cannot read, fix the file or its permissions, or remove
+it: Dolt writes a fresh one on the next command. Pointing `HOME` or
+`DOLT_ROOT_PATH` elsewhere also works, but leaves your Dolt settings behind.
 
 Set `DOLT_ROOT_PATH` in the environment (your shell profile, the service
 unit, or the CI job), not in `.beads/.env`: bd ignores `DOLT_ROOT_PATH`

@@ -15,11 +15,12 @@ import (
 	doltembed "github.com/dolthub/driver/v2"
 )
 
-// GH#8819: when Dolt cannot load its global configuration (HOME missing and
-// uncreatable, HOME a file or read-only, DOLT_ROOT_PATH uncreatable), the
-// embedded engine logs a warning and opens with no databases, and bd used to
-// report a healthy store as "Error 1049: database not found" (or panic on a
-// fresh one). These tests pin the refusal that names the root instead.
+// GH#8819: when Dolt cannot load its global configuration (HOME missing, a
+// file or read-only, DOLT_ROOT_PATH uncreatable, config_global.json
+// malformed), the embedded engine logs a warning and opens with no databases,
+// and bd used to report a healthy store as "Error 1049: database not found"
+// (or panic on a fresh one). These tests pin the refusal that names the root
+// instead, and that a fault in the data dir itself is never blamed on it.
 
 const doltRootTestDB = "rootdb"
 
@@ -113,6 +114,21 @@ func unusableDoltRootCases() []doltRootCase {
 					t.Fatal(err)
 				}
 				return home, droot, droot
+			},
+		},
+		{
+			name:       "home_config_global_malformed",
+			wantSource: DoltRootSourceHome,
+			setup: func(t *testing.T, base string) (string, string, string) {
+				home := filepath.Join(base, "home")
+				doltDir := filepath.Join(home, ".dolt")
+				if err := os.MkdirAll(doltDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(doltDir, "config_global.json"), []byte(`{"user.name": "x",}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return home, "", home
 			},
 		},
 	}
@@ -327,6 +343,91 @@ func TestEmbeddedDoltRootCheckAgreesWithEngine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEmbeddedDataDirFaultIsNotBlamedOnDoltRoot: a fault in the data dir
+// itself is not a Dolt root problem, whichever of HOME or DOLT_ROOT_PATH
+// names the root. A data dir this account cannot search (one another account
+// created, as `sudo bd` in a fresh clone does) fails the open with the
+// engine's own error naming the data dir, never a *DoltRootError, so the
+// remedy cannot send anyone to change a working HOME. A malformed
+// .dolt/config.json at the data dir, which the engine only warns about,
+// leaves the store open.
+func TestEmbeddedDataDirFaultIsNotBlamedOnDoltRoot(t *testing.T) {
+	requireEmbeddedDoltRootTest(t)
+	ctx := context.Background()
+	beadsDir, issueID := newDoltRootFixture(t)
+	goodHome := os.Getenv("HOME")
+	dataDir := filepath.Join(beadsDir, "embeddeddolt")
+	roots := []struct{ name, doltRoot string }{
+		{"HOME", ""},
+		{"DOLT_ROOT_PATH", t.TempDir()},
+	}
+
+	t.Run("data_dir_unsearchable", func(t *testing.T) {
+		if reason := skipReadOnlyDirUnsupported(); reason != "" {
+			t.Skip(reason)
+		}
+		info, err := os.Stat(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dataDir, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dataDir, info.Mode().Perm()) })
+
+		for _, root := range roots {
+			setDoltRootEnv(t, goodHome, root.doltRoot)
+			if err := checkDoltRoot(dataDir); err != nil {
+				t.Errorf("root from %s: checkDoltRoot blamed the root for an unsearchable data dir: %v", root.name, err)
+			}
+			for _, op := range doltRootOpeners {
+				store, err := op.open(ctx, beadsDir, doltRootTestDB, "main")
+				if err == nil {
+					_ = store.Close()
+					t.Fatalf("root from %s: %s opened an unsearchable data dir", root.name, op.name)
+				}
+				var rootErr *DoltRootError
+				if errors.As(err, &rootErr) || errors.Is(err, ErrDoltRootUnusable) {
+					t.Errorf("root from %s: %s blamed the Dolt root for an unsearchable data dir: %v", root.name, op.name, err)
+				}
+				if !strings.Contains(err.Error(), dataDir) {
+					t.Errorf("root from %s: %s error does not name the data dir %s: %v", root.name, op.name, dataDir, err)
+				}
+			}
+		}
+	})
+
+	t.Run("data_dir_config_malformed", func(t *testing.T) {
+		doltDir := filepath.Join(dataDir, ".dolt")
+		if err := os.MkdirAll(doltDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(doltDir) })
+		if err := os.WriteFile(filepath.Join(doltDir, "config.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, root := range roots {
+			setDoltRootEnv(t, goodHome, root.doltRoot)
+			if err := checkDoltRoot(dataDir); err != nil {
+				t.Errorf("root from %s: checkDoltRoot blamed the root for a malformed data-dir config: %v", root.name, err)
+			}
+			if err := rawEngineUse(ctx, t, dataDir, doltRootTestDB); err != nil {
+				t.Fatalf("root from %s: the engine lost the database over a malformed data-dir config: %v", root.name, err)
+			}
+			store, err := OpenReadOnly(ctx, beadsDir, doltRootTestDB, "main")
+			if err != nil {
+				t.Fatalf("root from %s: OpenReadOnly with a malformed data-dir config: %v", root.name, err)
+			}
+			_, getErr := store.GetIssue(ctx, issueID)
+			_ = store.Close()
+			if getErr != nil {
+				t.Fatalf("root from %s: GetIssue(%s): %v", root.name, issueID, getErr)
+			}
+		}
+	})
 }
 
 // rawEngineUse opens the embedded engine at dataDir without bd's check and

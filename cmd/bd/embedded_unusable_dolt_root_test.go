@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 )
 
 // GH#8819: in embedded mode, a HOME that Dolt cannot use for its global
@@ -201,28 +203,49 @@ func TestEmbeddedUnusableHomeCreateWritesNothing(t *testing.T) {
 
 // TestEmbeddedUnusableHomeReadOnlyPathsNameHome pins AC-3: the read-only
 // open (`bd --readonly list --json`) and the doctor export check both exit
-// non-zero naming HOME and the path, and neither suggests bd init or says
-// the database is missing.
+// non-zero naming HOME and the path, with dolt_root_source and dolt_root in
+// the JSON error, flat and enveloped, and neither suggests bd init or says
+// the database is missing. In text mode the doctor check prints the remedy
+// once, as the other open paths do.
 func TestEmbeddedUnusableHomeReadOnlyPathsNameHome(t *testing.T) {
 	t.Parallel()
 	ws := newUnusableRootWorkspace(t, "uhr")
 	env := doltRootEnv(ws.dir, ws.badHome, "")
 
-	for _, args := range [][]string{
-		{"--readonly", "list", "--json"},
-		{"doctor", "--check=export", "--json"},
-	} {
-		label := "bd " + strings.Join(args, " ")
-		res := runBDUnderDoltRoot(t, ws.bd, ws.dir, env, args...)
-		requireNamesUnusableHome(t, label, res, ws.badHome, "bd init")
-		obj := decodeDoltRootJSONError(t, res.stderr+res.stdout)
-		msg, _ := obj["error"].(string)
-		if !strings.Contains(msg, "HOME="+ws.badHome) {
-			t.Errorf("%s: JSON error %q does not name HOME=%s", label, msg, ws.badHome)
+	for _, mode := range envelopeModes {
+		modeEnv := append(envWithout(env, "BD_JSON_ENVELOPE"), "BD_JSON_ENVELOPE="+mode.env)
+		for _, args := range [][]string{
+			{"--readonly", "list", "--json"},
+			{"doctor", "--check=export", "--json"},
+		} {
+			label := "bd " + strings.Join(args, " ") + " (" + mode.name + ")"
+			res := runBDUnderDoltRoot(t, ws.bd, ws.dir, modeEnv, args...)
+			requireNamesUnusableHome(t, label, res, ws.badHome, "bd init")
+			if mode.envelope && !strings.Contains(res.stderr, `"data": {`) {
+				t.Errorf("%s: JSON error is not enveloped:\n%s", label, res.stderr)
+			}
+			obj := decodeDoltRootJSONError(t, res.stderr+res.stdout)
+			msg, _ := obj["error"].(string)
+			if !strings.Contains(msg, "HOME="+ws.badHome) {
+				t.Errorf("%s: JSON error %q does not name HOME=%s", label, msg, ws.badHome)
+			}
+			if hint, _ := obj["hint"].(string); !strings.Contains(hint, "DOLT_ROOT_PATH") {
+				t.Errorf("%s: JSON hint %q does not name DOLT_ROOT_PATH", label, hint)
+			}
+			if got, _ := obj["dolt_root_source"].(string); got != "HOME" {
+				t.Errorf("%s: dolt_root_source = %q, want HOME", label, got)
+			}
+			if got, _ := obj["dolt_root"].(string); got != ws.badHome {
+				t.Errorf("%s: dolt_root = %q, want %q", label, got, ws.badHome)
+			}
 		}
-		if hint, _ := obj["hint"].(string); !strings.Contains(hint, "DOLT_ROOT_PATH") {
-			t.Errorf("%s: JSON hint %q does not name DOLT_ROOT_PATH", label, hint)
-		}
+	}
+
+	res := runBDUnderDoltRoot(t, ws.bd, ws.dir, env, "doctor", "--check=export")
+	requireNamesUnusableHome(t, "bd doctor --check=export", res, ws.badHome, "bd init")
+	hint := (&embeddeddolt.DoltRootError{Source: embeddeddolt.DoltRootSourceHome, Path: ws.badHome}).Hint()
+	if n := strings.Count(res.stderr, hint); n != 1 {
+		t.Errorf("bd doctor --check=export printed the remedy %d times, want once:\n%s", n, res.stderr)
 	}
 }
 

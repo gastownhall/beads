@@ -254,6 +254,7 @@
 40 9 TestUpdateMergeOps_DoltEngine
 
 40 10 TestEmbeddedClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween
+40 10 TestEmbeddedDataDirFaultIsNotBlamedOnDoltRoot
 40 10 TestEmbeddedDependencyEditorRemoveIsIdempotent
 40 10 TestEmbeddedIgnoredMigration0031SkipsASourceFailingMidway
 40 10 TestEmbeddedIssueOperationsUpdateClaimCASAndTransferMatrix
