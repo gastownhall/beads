@@ -16,7 +16,8 @@ import (
 // its cursor row is attempted has the tables it newly dirtied checked out to
 // HEAD, so the next pass does not meet its own debris at the #4566 guard
 // mislabeled "pre-existing dirty tables". A schema-encoding-drift stop keeps
-// its partial changes (#5699).
+// its partial changes (#5699), and a revert that itself fails joins its error
+// behind the step's own.
 
 const migration0067Name = "0067_add_versioned_beads_schema.up.sql"
 
@@ -176,4 +177,58 @@ func TestRunMigrationsFailedStepRevertsWhatItNewlyDirtied(t *testing.T) {
 			t.Errorf("unmet expectations: %v", err)
 		}
 	})
+}
+
+// TestRunMigrationsFailedStepRevertFailureKeepsTheStepError: when the revert
+// itself fails, the returned error still carries the step's own error first
+// (errors.Is finds it), with the revert failure joined after it, and one log
+// line names the migration, the original error and the tables left behind.
+func TestRunMigrationsFailedStepRevertFailureKeepsTheStepError(t *testing.T) {
+	quietStderr(t)
+	stubUpdatedAtGuard(t)
+	zeroIssueRowCounter(t)
+
+	var logBuf bytes.Buffer
+	origLog := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origLog) })
+
+	body := migrationBody(t, migration0067Name)
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	failedStepExpectations(mock, body,
+		statusRows(),
+		statusRows("store_epoch", "issue_versions"))
+	revertErr := errors.New("driver: bad connection")
+	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_CHECKOUT('--', ?, ?)")).
+		WithArgs("issue_versions", "store_epoch").
+		WillReturnError(revertErr)
+
+	applied, err := runMigrations(context.Background(), db, mainSource, 66, 67, true)
+
+	if applied != 0 {
+		t.Errorf("applied = %d, want 0", applied)
+	}
+	if !errors.Is(err, deniedErr) {
+		t.Fatalf("runMigrations err = %v, want errors.Is to find the step's denied error", err)
+	}
+	msg := err.Error()
+	if step, revert := strings.Index(msg, deniedErr.Error()), strings.Index(msg, "reverting migration"); step < 0 || revert < 0 || step > revert {
+		t.Fatalf("err text does not put the step error before the revert failure:\n%s", msg)
+	}
+	if !strings.Contains(msg, revertErr.Error()) {
+		t.Errorf("err text lacks the revert failure %q:\n%s", revertErr.Error(), msg)
+	}
+	logged := logBuf.String()
+	for _, want := range []string{migration0067Name, "issue_versions, store_epoch", deniedErr.Error()} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log line lacks %q:\n%s", want, logged)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
 }
