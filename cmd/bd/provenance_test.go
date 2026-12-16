@@ -449,4 +449,15 @@ func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
 		}
 		assertNoRows(t, wisp.ID)
 	})
+	t.Run("missing", func(t *testing.T) {
+		const missing = "test-nosuch"
+		_, inserted, err := s.RecordProvenanceEvent(ctx, event(missing))
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("record on missing %s: err = %v, want ErrNotFound", missing, err)
+		}
+		if inserted {
+			t.Fatal("inserted = true for a missing issue")
+		}
+		assertNoRows(t, missing)
+	})
 }

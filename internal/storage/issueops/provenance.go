@@ -158,7 +158,8 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 // requireProvenanceIssueInTx refuses an id a provenance event cannot bind to,
 // inside the caller's transaction so the write that follows sees the same
 // snapshot. An issue passes. A wisp is refused with ErrProvenanceOnWisp (and
-// storage.ErrValidation). A missing wisps table counts as "not a wisp", the
+// storage.ErrValidation). An id that names neither is storage.ErrNotFound, the
+// form RequireIssueOrWispInTx uses. A missing wisps table counts as "not a wisp", the
 // tolerance RequireIssueOrWispInTx has; any other probe error is returned.
 func requireProvenanceIssueInTx(ctx context.Context, tx DBTX, id string) error {
 	var isIssue bool
@@ -176,7 +177,7 @@ func requireProvenanceIssueInTx(ctx context.Context, tx DBTX, id string) error {
 	case isWisp:
 		return fmt.Errorf("%w: %w: %s is a wisp (an ephemeral or no-history issue)", storage.ErrValidation, ErrProvenanceOnWisp, id)
 	}
-	return nil
+	return fmt.Errorf("%w: issue %s", storage.ErrNotFound, id)
 }
 
 // GetProvenanceEventsInTx returns the provenance events for an issue, ordered by
