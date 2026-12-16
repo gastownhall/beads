@@ -461,3 +461,38 @@ func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
 		assertNoRows(t, missing)
 	})
 }
+
+// TestProvenanceRecordRefusesOverlongSource pins the other half of bd-4kuqnx:
+// INSERT IGNORE also truncated a value too long for its column and stored it
+// with inserted=true, so the stored source no longer matched the id basis. A
+// plain INSERT refuses it, and nothing is stored.
+func TestProvenanceRecordRefusesOverlongSource(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+	issueID := newProvenanceTestIssue(t, ctx, s)
+
+	sha := "fedcbafedcbafedcbafedcbafedcbafedcbafedc"
+	refKind := "git-sha"
+	ev := types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvCommit,
+		Source:  strings.Repeat("s", 65), // source is VARCHAR(64)
+		Ref:     &sha,
+		RefKind: &refKind,
+	}
+	_, inserted, err := s.RecordProvenanceEvent(ctx, ev)
+	if err == nil {
+		t.Fatalf("record with a 65-character source: err = nil (inserted=%v), want a refusal", inserted)
+	}
+	if inserted {
+		t.Fatal("inserted = true on a refused write")
+	}
+	logged, err := s.GetProvenanceEvents(ctx, issueID, "")
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	if len(logged) != 0 {
+		t.Fatalf("log has %d events (source %q), want none stored", len(logged), logged[0].Source)
+	}
+}

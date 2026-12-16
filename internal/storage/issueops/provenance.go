@@ -161,7 +161,12 @@ func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.Provena
 	if err != nil {
 		return "", false, fmt.Errorf("provenance rows affected: %w", err)
 	}
-	return id, affected == 1, nil
+	if affected != 1 {
+		// A write that succeeded without storing one row is not the duplicate
+		// path (that arrives as an error above); never report it as one.
+		return "", false, fmt.Errorf("recording provenance event %s: insert affected %d rows, want 1", id, affected)
+	}
+	return id, true, nil
 }
 
 // requireProvenanceIssueInTx refuses an id a provenance event cannot bind to,
