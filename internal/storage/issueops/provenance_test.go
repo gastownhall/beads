@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
@@ -82,4 +83,60 @@ func TestRecordProvenanceEventInTxRefusesWisp(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("a refused record must not run the INSERT: %v", err)
 	}
+}
+
+// TestRecordProvenanceEventInTxNotFound pins the missing-id refusal: an id
+// that names neither an issue nor a wisp returns ErrNotFound — the same typed
+// form RequireIssueOrWispInTx answers with — instead of appending (or silently
+// dropping) an event for a subject the store does not hold. Both subtests
+// register no INSERT, so no row can be written.
+func TestRecordProvenanceEventInTxNotFound(t *testing.T) {
+	t.Parallel()
+	const id = "test-missing-a1"
+
+	t.Run("neither issue nor wisp", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, false)
+		expectProvProbe(mock, "wisps", id, false)
+
+		gotID, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err == nil {
+			t.Fatal("recording on a missing id must be refused with an error")
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("error = %v, want it to match storage.ErrNotFound", err)
+		}
+		if inserted || gotID != "" {
+			t.Fatalf("got (%q, %v), want (\"\", false) on refusal", gotID, inserted)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("a refused record must not run the INSERT: %v", err)
+		}
+	})
+
+	t.Run("wisps table absent", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		expectProvProbe(mock, "issues", id, false)
+		// A missing wisps table counts as "not a wisp" (the tolerance
+		// RequireIssueOrWispInTx applies), so the refusal is still
+		// ErrNotFound, not the probe's own error.
+		mock.ExpectQuery(provSQLWispsProbe).WithArgs(id).
+			WillReturnError(&mysql.MySQLError{Number: 1146, Message: "table 'beads.wisps' doesn't exist"})
+
+		_, inserted, err := RecordProvenanceEventInTx(context.Background(), tx, provTestEvent(id))
+		if err == nil {
+			t.Fatal("recording on a missing id must be refused with an error")
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("error = %v, want it to match storage.ErrNotFound", err)
+		}
+		if inserted {
+			t.Fatal("inserted must be false when the event is refused")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("a refused record must not run the INSERT: %v", err)
+		}
+	})
 }

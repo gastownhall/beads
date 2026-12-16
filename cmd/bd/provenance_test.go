@@ -452,6 +452,31 @@ func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
 			t.Fatalf("refused record stored %d rows, want 0", len(logged))
 		}
 	})
+
+	t.Run("missing_issue", func(t *testing.T) {
+		t.Parallel()
+		const missing = "test-missing-001"
+
+		inserted, err := record(missing)
+		if err == nil {
+			t.Fatal("record on a missing id must be refused with an error, not (id, false, nil)")
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("error = %v, want it to match storage.ErrNotFound", err)
+		}
+		if inserted {
+			t.Fatal("inserted must be false when the event is refused")
+		}
+		byRef, rerr := s.GetProvenanceByRef(ctx, sha)
+		if rerr != nil {
+			t.Fatalf("by-ref: %v", rerr)
+		}
+		for _, ev := range byRef {
+			if ev.IssueID == missing {
+				t.Fatalf("refused record stored a row for %s", missing)
+			}
+		}
+	})
 }
 
 // TestProvenanceRecordOnWispIsStoredOrRefused reproduces bd-4kuqnx (GH #8815):

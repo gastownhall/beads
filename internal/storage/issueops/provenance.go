@@ -123,8 +123,11 @@ func ProvenanceEventID(ev types.ProvenanceEvent) string {
 // and a wisp's id lives in the wisps table, so a wisp must be refused here —
 // with a typed error — rather than by the FK, whose violation INSERT IGNORE
 // used to swallow into the silent (id, false, nil) "already recorded" triple
-// (GH #8815). The probes run in the caller's transaction, so the check and the
-// write see one snapshot; the FK stays as the backstop for a concurrent delete.
+// (GH #8815). An id naming neither plane gets the same typed ErrNotFound
+// RequireIssueOrWispInTx answers with; a missing wisps table counts as "not a
+// wisp" (the tolerance that helper applies). The probes run in the caller's
+// transaction, so the check and the write see one snapshot; the FK stays as
+// the backstop for a concurrent delete.
 func requireProvenanceIssueInTx(ctx context.Context, tx *sql.Tx, id string) error {
 	var exists bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?)`, id).Scan(&exists)
@@ -142,7 +145,7 @@ func requireProvenanceIssueInTx(ctx context.Context, tx *sql.Tx, id string) erro
 		return fmt.Errorf("%w: %w: %s is a wisp (an ephemeral or no-history issue)",
 			storage.ErrValidation, ErrProvenanceOnWisp, id)
 	}
-	return nil
+	return fmt.Errorf("%w: issue %s", storage.ErrNotFound, id)
 }
 
 // RecordProvenanceEventInTx validates and appends a provenance event. The id is
@@ -153,7 +156,8 @@ func requireProvenanceIssueInTx(ctx context.Context, tx *sql.Tx, id string) erro
 // event is removed only if its issue is (ON DELETE CASCADE), like the events table.
 //
 // Refusals: an event whose subject is a wisp returns an error wrapping
-// ErrProvenanceOnWisp (and storage.ErrValidation); (id, inserted, err) is
+// ErrProvenanceOnWisp (and storage.ErrValidation); an id that names neither
+// an issue nor a wisp returns storage.ErrNotFound. (id, inserted, err) is
 // ("", false, err) for every refusal, (id, true, nil) for an appended event,
 // and (id, false, nil) only for a true duplicate of an already-recorded id.
 func RecordProvenanceEventInTx(ctx context.Context, tx *sql.Tx, ev types.ProvenanceEvent) (id string, inserted bool, err error) {
