@@ -42,6 +42,13 @@ func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func()
 	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
+	// GH#8819: refuse before the engine is built when Dolt's global root
+	// cannot load. The engine would open with no databases and report the
+	// store as "database not found" (or panic on a fresh database).
+	if err := checkDoltRoot(dir); err != nil {
+		return nil, nil, err
+	}
+
 	connector, err := doltembed.NewConnector(cfg)
 	if err != nil {
 		return nil, nil, err
