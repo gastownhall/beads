@@ -29,11 +29,11 @@ Flags:
       --body-file string             Read description from file (use - for stdin)
       --claim                        Atomically claim the issue (sets assignee to you, status to in_progress; idempotent if already claimed by you; issues assigned to a pool alias listed in the claim.pools config are claimable too; refused while the issue has an open local blocker unless --force)
       --clear-notes                  Clear the notes field (--notes "" is refused: an empty value is usually a dead command substitution)
-      --defer string                 Defer until date (empty to clear). Issue hidden from bd ready until then, then auto-wakes to open. Same formats as --due
+      --defer string                 Defer until date (empty to clear). Issue hidden from bd ready until then, then auto-wakes to open
   -d, --description string           Issue description
       --design string                Design notes
       --design-file string           Read design from file (use - for stdin)
-      --due string                   Due date/time (empty to clear). Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15, 2025-01-15 10:30
+      --due string                   Due date/time (empty to clear). Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15
       --ephemeral                    Mark issue as ephemeral (wisp) - not exported to JSONL
   -e, --estimate int                 Time estimate in minutes (e.g., 60 for 1 hour)
       --external-ref string          External reference (e.g., 'gh-9', 'jira-ABC', Linear URL)

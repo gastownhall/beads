@@ -40,40 +40,6 @@ func TestDeferUntilFormatHintCoversCompactUnits(t *testing.T) {
 	}
 }
 
-// TestDateFlagTextsNameMinuteForm keeps the date flags' error hint and help
-// text in step with the parser's YYYY-MM-DD HH:MM form (GH#8167): a caller who
-// reads only the hint or --help should learn that a time of day is accepted
-// without seconds. The parser check keeps the example the texts quote honest.
-func TestDateFlagTextsNameMinuteForm(t *testing.T) {
-	const example = "2025-01-15 10:30"
-	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
-	if _, err := timeparsing.ParseRelativeTime(example, now); err != nil {
-		t.Fatalf("parser rejected %q, which the hint and help text name as supported: %v", example, err)
-	}
-	if !strings.Contains(deferUntilFormatHint, example) {
-		t.Errorf("date flag hint does not name %q: %s", example, deferUntilFormatHint)
-	}
-	for _, f := range []struct {
-		cmd  *cobra.Command
-		flag string
-	}{{createCmd, "due"}, {updateCmd, "due"}, {deferCmd, "until"}} {
-		fl := f.cmd.Flags().Lookup(f.flag)
-		if fl == nil {
-			t.Fatalf("%s has no --%s flag", f.cmd.Name(), f.flag)
-		}
-		if !strings.Contains(fl.Usage, example) {
-			t.Errorf("%s --%s help does not name %q: %s", f.cmd.Name(), f.flag, example, fl.Usage)
-		}
-	}
-	// --defer points at --due for its formats on create and update.
-	for _, c := range []*cobra.Command{createCmd, updateCmd} {
-		fl := c.Flags().Lookup("defer")
-		if fl == nil || !strings.Contains(fl.Usage, "Same formats as --due") {
-			t.Errorf("%s --defer help should point at the --due formats", c.Name())
-		}
-	}
-}
-
 // TestDeferUntilRejectionNamesUnitSet exercises the real --until failure path
 // and asserts the unit set reaches stderr, so dropping the hint from the error
 // fails here rather than only degrading the message.

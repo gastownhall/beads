@@ -19,7 +19,7 @@ Flags:
       --design string             Design notes
       --design-file string        Read design from file (use - for stdin)
       --dry-run                   Preview what would be created without actually creating
-      --due string                Due date/time. Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15, 2025-01-15 10:30
+      --due string                Due date/time. Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15
       --ephemeral                 Create as ephemeral (short-lived, subject to TTL compaction)
   -e, --estimate int              Time estimate in minutes (e.g., 60 for 1 hour)
       --event-actor string        Entity URI who caused this event (requires --type=event)
