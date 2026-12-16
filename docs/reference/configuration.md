@@ -104,7 +104,7 @@ The full namespaces routed to YAML are:
 
 Plus these individual keys:
 
-`json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `hooks.manage`, `gitignore.manage`, `agent.profile`, `create.require-description`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
+`json`, `db`, `actor`, `identity`, `no-push`, `no-git-ops`, `hooks.manage`, `gitignore.manage`, `agent.profile`, `create.require-description`, `strict-identity`, `import.auto`, `import.path`, `prime.max-memories`, `prime.max-memory-chars`, `prime.disabled`, `memories.budget-chars`, and the secret keys `github.token`, `gitlab.token`, `jira.api_token`, `ado.pat`, `linear.api_key`, `linear.oauth_client_id`, `linear.oauth_client_secret`, `notion.token`.
 
 `no-db` is obsolete: the JSONL-only mode it selected is gone, and issues always live in the Dolt database. `bd config set no-db` is refused; an old `no-db: true` in any `config.yaml` or `config.local.yaml` (or `BD_NO_DB=true`) is ignored with a warning on stderr. `bd config unset no-db` removes it from the workspace's own `config.yaml`; delete an entry in a user-level `config.yaml` or in `config.local.yaml` (see [Configuration Locations](#configuration-locations)) by hand.
 
@@ -139,6 +139,7 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `git.author` | — | `BD_GIT_AUTHOR` | (none) | Override commit author for beads commits |
 | `git.no-gpg-sign` | — | `BD_GIT_NO_GPG_SIGN` | `false` | Disable GPG signing for beads commits |
 | `create.require-description` | — | `BD_CREATE_REQUIRE_DESCRIPTION` | `false` | Require description on `bd create` |
+| `strict-identity` | — | `BD_STRICT_IDENTITY` | `false` | Accountable-writes opt-in for shared automation: `bd create` requires `--assignee` unless the caller passes `--unassigned=i-know-the-fee`, and actor resolution fails loud (non-zero, naming `--actor`/`BEADS_ACTOR`) instead of borrowing `git config user.name`, `$USER`, or `"unknown"` (see [Actor Identity Resolution](#actor-identity-resolution)) |
 | `validation.on-create` | — | `BD_VALIDATION_ON_CREATE` | `none` | Template validation: `none`, `warn`, `error` |
 | `validation.on-close` | — | `BD_VALIDATION_ON_CLOSE` | `none` | Template validation on close |
 | `validation.on-sync` | — | `BD_VALIDATION_ON_SYNC` | `none` | Template validation before sync |
@@ -398,6 +399,33 @@ For most developers no configuration is needed — issue authorship matches comm
 ```bash
 export BEADS_ACTOR="my-github-handle"
 ```
+
+### Accountable writes (`strict-identity`)
+
+On a shared unix account the fallback chain above attributes every nameless
+client to the same machine identity. Workspaces that run shared automation can
+opt into the accountable-writes contract in `.beads/config.yaml`:
+
+```yaml
+strict-identity: true
+```
+
+(or export `BD_STRICT_IDENTITY=1`). With it on:
+
+- `bd create` refuses a missing `--assignee` (non-zero exit, no row created)
+  and names both `--assignee` and the deliberate escape hatch
+  `--unassigned=i-know-the-fee`, which creates the ownerless record only when
+  passed with exactly that value. An explicit `--assignee` or the escape hatch
+  still records `created_by` from a resolvable actor.
+- Actor resolution refuses to borrow `git config user.name`, `$USER`, or
+  `"unknown"`: a write that needs an actor fails loud and names the remedy
+  (`--actor <name>`, `BEADS_ACTOR`, or `actor` in `config.yaml`). `--actor ""`
+  is not an identity.
+- Commenting on an unassigned row prints a claim hint (`bd update <id> --claim`).
+
+The default is off, so ordinary manual use is unchanged — a create without
+`--assignee` still succeeds and actor resolution keeps the documented fallback
+order above.
 
 ## Project-Level Settings (Database)
 
@@ -715,6 +743,9 @@ dolt:
 # Issue creation policies
 create:
   require-description: true
+
+# Accountable-writes contract for shared automation (see Actor Identity Resolution)
+# strict-identity: true
 
 validation:
   on-create: warn    # Warn when creating issues missing required sections

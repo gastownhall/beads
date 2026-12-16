@@ -113,6 +113,11 @@ var YamlOnlyKeys = map[string]bool{
 	// Create command settings
 	"create.require-description": true,
 
+	// Opt-in accountable-writes contract (shared automation): read through
+	// viper before the store opens, so it must live in config.yaml rather
+	// than the database.
+	"strict-identity": true,
+
 	// Prime memory-injection caps (read at session start, possibly before
 	// the database is reachable, so they must live in yaml)
 	"prime.max-memories":     true,

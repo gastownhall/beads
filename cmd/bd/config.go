@@ -1428,6 +1428,7 @@ var recognizedConfigKeys = map[string]bool{
 	"identity": true, "no-push": true, "no-git-ops": true,
 	"node_id":                    true, // replica identity for the lease guard (read from yaml/env, never the DB)
 	"create.require-description": true, "beads.role": true,
+	"strict-identity":      true, // accountable-writes contract: require assignee + explicit actor (opt-in)
 	"auto_compact_enabled": true, "schema_version": true,
 	"output.title-length": true,
 	// The default --output-mode of bd bdp (yaml-only).

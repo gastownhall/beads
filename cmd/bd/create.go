@@ -178,6 +178,10 @@ var createCmd = &cobra.Command{
 
 		issueType, _ := cmd.Flags().GetString("type")
 		assignee, _ := cmd.Flags().GetString("assignee")
+		unassignedAck, _ := cmd.Flags().GetString("unassigned")
+		if err := validateCreateAssignee(assignee, unassignedAck); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 		statusFlag, _ := cmd.Flags().GetString("status")
 		if statusFlag != "" {
 			if !types.Status(statusFlag).IsValidWithCustom(loadEmbeddedCustomStatuses()) {
@@ -944,6 +948,7 @@ func init() {
 	createCmd.Flags().Bool("dry-run", false, "Preview what would be created without actually creating")
 	registerPriorityFlag(createCmd, strconv.Itoa(issueops.DefaultCreatePriority))
 	createCmd.Flags().StringP("type", "t", "task", "Issue type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision")
+	createCmd.Flags().String("unassigned", "", "Under strict-identity, allow creating an issue with no --assignee by passing --unassigned=i-know-the-fee")
 	createCmd.Flags().StringP("status", "s", "", "Initial status")
 	registerCommonIssueFlags(createCmd)
 	createCmd.Flags().String("spec-id", "", "Link to specification document")

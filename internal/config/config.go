@@ -378,6 +378,11 @@ func initialize(beadsDirSetting string) error {
 
 	// Create command defaults
 	v.SetDefault("create.require-description", false)
+	// Opt-in accountable-writes contract for shared automation: create
+	// refuses an ownerless birth unless --unassigned=i-know-the-fee is given,
+	// and actor resolution fails loud instead of borrowing git config
+	// user.name / $USER / "unknown". Default false keeps manual use unchanged.
+	v.SetDefault("strict-identity", false)
 
 	// Validation configuration defaults (bd-t7jq)
 	// Values: "warn" | "error" | "none"

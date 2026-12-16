@@ -270,6 +270,9 @@ Examples:
 		}
 
 		fmt.Printf("Comment added to %s\n", issueID)
+		if hint := unassignedClaimHint(issueID, result.Issue.Assignee); hint != "" {
+			fmt.Println(hint)
+		}
 		return nil
 	},
 }

@@ -1196,6 +1196,14 @@ func resolveActorWithGit() string {
 		return bdActor
 	}
 
+	// Accountable-writes contract (strict-identity): everything below borrows
+	// the machine — git user.name, then $USER, then "unknown". On a shared
+	// automation account that collapses every nameless caller into one
+	// identity, so refuse loud with the remedy instead of guessing.
+	if err := missingActorRefusal(config.GetBool("strict-identity"), actor); err != nil {
+		failLoudNoExplicitActor(err)
+	}
+
 	// Try git config user.name - the natural default for a git-native tool
 	if out, err := exec.Command("git", "config", "user.name").Output(); err == nil {
 		if gitUser := strings.TrimSpace(string(out)); gitUser != "" {
@@ -1209,6 +1217,15 @@ func resolveActorWithGit() string {
 	}
 
 	return "unknown"
+}
+
+// failLoudNoExplicitActor reports a strict-identity actor refusal and exits
+// non-zero. A variable so unit tests can observe the refusal without killing
+// the test process; CLI paths run it for real.
+var failLoudNoExplicitActor = func(err error) {
+	fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+	metrics.CloseAndFlush()
+	os.Exit(1)
 }
 
 // getOwner returns the human owner for CV attribution.

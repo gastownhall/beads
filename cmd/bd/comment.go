@@ -196,6 +196,9 @@ To list comments on an issue, use the plural form: bd comments <id>`,
 			return outputJSON(comment)
 		}
 		fmt.Printf("%s Comment added to %s\n", ui.RenderPass("✓"), formatFeedbackID(result.ResolvedID, result.Issue.Title))
+		if hint := unassignedClaimHint(result.ResolvedID, result.Issue.Assignee); hint != "" {
+			fmt.Println(hint)
+		}
 		return nil
 	},
 }
