@@ -3,7 +3,6 @@ package schema
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -13,7 +12,9 @@ import (
 // These tests pin the boundaries of revertFailedStep (gastownhall/beads#8818)
 // on the per-step-commit path. sqlmock matches statements in order and refuses
 // anything unexpected, so each expectation list is the whole statement
-// sequence the step may send.
+// sequence the step may send. Bodies run one split statement at a time on the
+// drained apply path, so they are staged with expectDrainedBody (or fail on
+// their first statement).
 
 // newFailedStepMock returns a sqlmock with stderr, the large-rig counter and
 // the updated_at guard stubbed, so runMigrations over main 0035 sends only
@@ -42,8 +43,7 @@ func TestRunMigrationsDoesNotRevertACursorInsertFailure(t *testing.T) {
 	injected := errors.New("context deadline exceeded")
 	mock.ExpectQuery(guardDirtyStatusQuery).
 		WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}))
-	mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0035))).
-		WillReturnResult(sqlmock.NewResult(0, 0))
+	expectDrainedBody(mock, migrationBody(t, migration0035))
 	mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(35, sqlmock.AnyArg()).
 		WillReturnError(injected)
 
@@ -75,8 +75,7 @@ func TestRunMigrationsDoesNotRevertADriftStop(t *testing.T) {
 	cause := errors.New("Error 1105 (HY000): panic recovered: invalid hash length: 19")
 	mock.ExpectQuery(guardDirtyStatusQuery).
 		WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}))
-	mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0035))).
-		WillReturnError(cause)
+	expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, migration0035), cause)
 
 	applied, err := runMigrations(context.Background(), db, mainSource, 34, 35, true)
 
@@ -114,7 +113,7 @@ func TestRunMigrationsRevertFailureKeepsTheStepError(t *testing.T) {
 	// config was dirty before the step; the step dirtied issues, and the
 	// cursor table is never reverted.
 	mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(statusRows("config"))
-	mock.ExpectExec(regexp.QuoteMeta(migrationBody(t, migration0035))).WillReturnError(bodyErr)
+	expectDrainedBodyFailingOnFirstStatement(mock, migrationBody(t, migration0035), bodyErr)
 	mock.ExpectQuery(guardDirtyStatusQuery).WillReturnRows(statusRows("config", "issues", "schema_migrations"))
 	mock.ExpectQuery(`CALL DOLT_CHECKOUT\('--', \?\)`).WithArgs("issues").WillReturnError(checkoutErr)
 

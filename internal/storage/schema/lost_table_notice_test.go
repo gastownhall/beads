@@ -37,7 +37,8 @@ func migrateLostTombstonesUpToFirstApply(t *testing.T, raw int) string {
 	expectCursorProbe(mock, "ignored_schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM ignored_schema_migrations", "version", raw)
 	boom := errors.New("stop here: the replay started")
-	mock.ExpectExec(".*").WillReturnError(boom)
+	// The replayed body arrives on the drained apply path (#8818).
+	mock.ExpectQuery(".*").WillReturnError(boom)
 
 	if _, _, err := ignoredSource.migrate(context.Background(), db, 0); !errors.Is(err, boom) {
 		t.Fatalf("migrate = %v, want it to reach the replay", err)

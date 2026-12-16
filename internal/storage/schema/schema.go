@@ -2157,14 +2157,12 @@ func migrationSQLTouchesTable(sqlText, table string) bool {
 	return false
 }
 
-// procedureCallRe matches a stored-procedure invocation (CALL ...) at a
-// statement boundary, case-insensitively. It decides whether a migration body
-// must have its result sets drained explicitly (see execMigrationBody).
-var procedureCallRe = regexp.MustCompile(`(?i)(?:^|;|\n)\s*CALL\s`)
-
 // DrainCall runs a statement (or multi-statement body) that invokes a Dolt
 // stored procedure and fully consumes EVERY result set it returns, leaving the
-// pinned connection clean for the next command.
+// pinned connection clean for the next command. Since #8818 every migration
+// body statement takes this path too (see execMigrationBody): a multi-
+// statement batch that fails mid-file strands result sets in a way no drain
+// can recover, which is why bodies are split before they run.
 //
 // Why this matters is an ERROR-PATH asymmetry in go-sql-driver/mysql, not a
 // happy-path gap: mysqlConn.exec (behind ExecContext) does end with
@@ -2327,9 +2325,15 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 }
 
 // execMigrationBody applies one migration file's SQL on the pinned migration
-// connection. Bodies that invoke a stored procedure (today 0040 and 0041, both
-// CALL DOLT_COMMIT) are routed through DrainCall so their result sets are
-// consumed; all other migrations keep the unchanged ExecContext path.
+// connection, one statement at a time, each through DrainCall so its result
+// sets are consumed. Statement-at-a-time is load-bearing on the error path,
+// not the happy path (#8818): Dolt's server executes a multi-statement batch
+// past a statement that errors, and go-sql-driver cannot drain the results it
+// then streams behind the error, so a failed batch leaves the pinned
+// connection unusable ("busy buffer") — precisely the connection the
+// failed-step revert (#8818) must keep using to read dolt_status and check
+// the step's tables out. A failing single statement is its own last unread
+// response; the connection stays clean (see splitMigrationBody).
 //
 // sqlText is always a compile-time embedded migration body (go:embed above;
 // frozen once merged per scripts/check-migration-hygiene.sh), or that body
@@ -2338,11 +2342,12 @@ func scanRowByColumn(rows *sql.Rows) (CallRow, error) {
 // unaltered apart from those plans is the migration contract, so SAST
 // "SQL injection" findings on this call are accepted by design.
 func execMigrationBody(ctx context.Context, db DBConn, sqlText string) error {
-	if !procedureCallRe.MatchString(sqlText) {
-		_, err := db.ExecContext(ctx, sqlText)
-		return err
+	for _, stmt := range splitMigrationBody(sqlText) {
+		if err := DrainCall(ctx, db, stmt); err != nil {
+			return err
+		}
 	}
-	return DrainCall(ctx, db, sqlText)
+	return nil
 }
 
 // migrate brings the source up to its latest version and returns the number of
