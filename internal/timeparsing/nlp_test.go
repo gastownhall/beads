@@ -386,6 +386,7 @@ func TestParseRelativeTimeRejectsMalformedDatePrefix(t *testing.T) {
 		"2026-01-7 08:30",
 		"2026-12-1 09:00",
 		" 2026-11-07 08:30",
+		"  2026-11-07 08:30",
 		"\t2026-11-07",
 		// An extra or missing digit in the year or month, and other field
 		// orders, which NLP also reads as a time today ("2026-011-07 20:30"
@@ -396,6 +397,15 @@ func TestParseRelativeTimeRejectsMalformedDatePrefix(t *testing.T) {
 		"206-11-07 08:30",
 		"07-11-2026",
 		"11-07-2026 08:30",
+		// A missing field, which NLP also reads as a time today ("2026-11
+		// 08:30" and "2026-11- 08:30" as 08:30, "2026-11-8am" as 08:00).
+		"2026-11 08:30",
+		"2026-11- 08:30",
+		"2026-11--07 08:30",
+		"2026--07 08:30",
+		"2026-11-8am",
+		"206-11 08:30",
+		"11--07 08:30",
 		// Invalid or unsupported time suffixes.
 		"2026-11-07 24:00",
 		"2026-11-07 08:60",
@@ -459,6 +469,10 @@ func TestParseRelativeTimeKeepsAcceptedForms(t *testing.T) {
 		// Natural language.
 		{input: "tomorrow at 9am", now: utcNow, want: time.Date(2026, 11, 7, 9, 0, 0, 0, time.UTC)},
 		{input: "tomorrow at 9am", now: zonedNow, want: time.Date(2026, 8, 1, 15, 0, 0, 0, time.UTC)},
+		// One dash between short digit runs is a clock range, not a dashed
+		// date, so the leading-date guard leaves it to NLP.
+		{input: "3-5pm", now: utcNow, want: time.Date(2026, 11, 6, 17, 0, 0, 0, time.UTC)},
+		{input: "10-15", now: utcNow, want: time.Date(2026, 11, 6, 10, 15, 0, 0, time.UTC)},
 	}
 
 	for _, tt := range tests {

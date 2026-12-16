@@ -141,12 +141,16 @@ func parseNaturalLanguage(s string, now time.Time) (time.Time, error) {
 // dateOnlyRe matches date-only format YYYY-MM-DD to avoid NLP misinterpretation.
 var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// datePrefixRe matches input that starts like a dashed date: digits, a dash,
-// digits, a dash and a digit, after optional leading whitespace. Besides
-// YYYY-MM-DD that covers a missing or extra digit (2025-1-5, 2025-011-05,
-// 20255-01-05) and other field orders (05-01-2025). It is not end-anchored:
-// any such input is meant as an absolute time.
-var datePrefixRe = regexp.MustCompile(`^\s*\d+-\d+-\d`)
+// datePrefixRe matches input that starts like a dashed date, after optional
+// leading whitespace: three or more digits and a dash (a year, or a year with
+// an extra digit), or digits, a dash, optional digits and a second dash.
+// Besides YYYY-MM-DD that covers a missing or extra digit (2025-1-5,
+// 2025-011-05, 20255-01-05), a missing field (2025-11 08:30, 2025-11-
+// 08:30, 2025--07 08:30) and other field orders (05-01-2025). It is not
+// end-anchored: any such input is meant as an absolute time. A short
+// clock-like range with one dash (10-15, 3-5pm) is not a dashed date and stays
+// with natural language parsing.
+var datePrefixRe = regexp.MustCompile(`^\s*(\d{3,}-|\d+-\d*-)`)
 
 // ParseRelativeTime parses a time expression using the layered architecture (ADR-001).
 //
@@ -159,7 +163,7 @@ var datePrefixRe = regexp.MustCompile(`^\s*\d+-\d+-\d`)
 //
 // Timezone-less inputs are interpreted in now's location. Input that starts
 // like a dashed date but matches no absolute format (an invalid date, a
-// missing or extra digit, another field order, leading whitespace, a 12-hour
+// missing or extra digit or field, another field order, leading whitespace, a 12-hour
 // or zoned minute suffix, trailing text) is rejected rather than passed to
 // natural language parsing. Returns the parsed time in UTC or an error if no
 // layer could parse the input.

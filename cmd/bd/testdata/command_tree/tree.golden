@@ -1843,7 +1843,7 @@ bd create
   flag --design type=string default="" annotations={cobra_annotation_mutually_exclusive=["design design-file"]} usage="Design notes"
   flag --design-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["design design-file"]} usage="Read design from file (use - for stdin)"
   flag --dry-run type=bool default="false" usage="Preview what would be created without actually creating"
-  flag --due type=string default="" usage="Due date/time. Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15"
+  flag --due type=string default="" usage="Due date/time. Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15, 2025-01-15 10:30"
   flag --ephemeral type=bool default="false" usage="Create as ephemeral (short-lived, subject to TTL compaction)"
   flag --estimate -e type=int default="0" usage="Time estimate in minutes (e.g., 60 for 1 hour)"
   flag --event-actor type=string default="" usage="Entity URI who caused this event (requires --type=event)"
@@ -1957,7 +1957,7 @@ bd defer
     |   bd defer bd-abc --reason="waiting on API access"
     |   bd defer bd-abc bd-def           # Defer multiple issues
   flag --reason type=string default="" usage="Record why this issue is being deferred (appended to notes)"
-  flag --until type=string default="" usage="Defer until specific time (e.g., +1h, tomorrow, next monday)"
+  flag --until type=string default="" usage="Defer until specific time (e.g., +1h, tomorrow, next monday, 2025-01-15 10:30)"
 
 bd delete
   use: "delete <issue-id> [issue-id...]"
@@ -8014,12 +8014,12 @@ bd update
   flag --body-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["stdin body-file"]} usage="Read description from file (use - for stdin)"
   flag --claim type=bool default="false" usage="Atomically claim the issue (sets assignee to you, status to in_progress; idempotent if already claimed by you; issues assigned to a pool alias listed in the claim.pools config are claimable too; refused while the issue has an open local blocker unless --force)"
   flag --clear-notes type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["clear-notes notes" "clear-notes append-notes"]} usage="Clear the notes field (--notes \"\" is refused: an empty value is usually a dead command substitution)"
-  flag --defer type=string default="" usage="Defer until date (empty to clear). Issue hidden from bd ready until then, then auto-wakes to open"
+  flag --defer type=string default="" usage="Defer until date (empty to clear). Issue hidden from bd ready until then, then auto-wakes to open. Same formats as --due"
   flag --description -d type=string default="" annotations={cobra_annotation_mutually_exclusive=["stdin description"]} usage="Issue description"
   flag --description-file type=string default="" hidden annotations={cobra_annotation_mutually_exclusive=["stdin description-file"]} usage="Alias for --body-file"
   flag --design type=string default="" annotations={cobra_annotation_mutually_exclusive=["design design-file"]} usage="Design notes"
   flag --design-file type=string default="" annotations={cobra_annotation_mutually_exclusive=["design design-file"]} usage="Read design from file (use - for stdin)"
-  flag --due type=string default="" usage="Due date/time (empty to clear). Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15"
+  flag --due type=string default="" usage="Due date/time (empty to clear). Formats: +6h, +1d, +2w, tomorrow, next monday, 2025-01-15, 2025-01-15 10:30"
   flag --ephemeral type=bool default="false" usage="Mark issue as ephemeral (wisp) - not exported to JSONL"
   flag --estimate -e type=int default="0" usage="Time estimate in minutes (e.g., 60 for 1 hour)"
   flag --external-ref type=string default="" usage="External reference (e.g., 'gh-9', 'jira-ABC', Linear URL)"
