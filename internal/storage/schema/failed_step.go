@@ -53,8 +53,25 @@ func revertFailedStep(ctx context.Context, db DBConn, cursorTable, migrationName
 	// dirty-table guard.
 	log.Printf("schema migration: %s failed (%v) and undoing its changes also failed (%v); left in the working set: %s",
 		migrationName, stepErr, revertErr, left)
-	return errors.Join(stepErr, fmt.Errorf("reverting migration %s: %w", migrationName, revertErr))
+	return errors.Join(stepErr, &FailedStepRevertError{Migration: migrationName, Err: revertErr})
 }
+
+// FailedStepRevertError is joined to a failed step's error when undoing the
+// step failed too, so its changes may still be in the working set. On Dolt
+// sql-server a statement refused part-way through a multi-statement body can
+// leave the session unusable (the driver finds unread bytes and drops it), so
+// the revert cannot run where the step failed. A caller with a connection
+// pool then runs DiscardFailedStepLeftovers on a fresh session.
+type FailedStepRevertError struct {
+	Migration string
+	Err       error
+}
+
+func (e *FailedStepRevertError) Error() string {
+	return fmt.Sprintf("reverting migration %s: %v", e.Migration, e.Err)
+}
+
+func (e *FailedStepRevertError) Unwrap() error { return e.Err }
 
 // failedStepTables returns, sorted, the committable tables dirty now that were
 // not in dirtyBeforeStep, without the cursor table.

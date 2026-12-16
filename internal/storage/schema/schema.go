@@ -1195,7 +1195,7 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, seedChanged bool) (
 	// the ignored series refuses), discard them and let the step re-run
 	// instead of refusing them as user changes.
 	if len(touchedDirtyTables) > 0 && !cursorDirty && err == nil && len(touchedIgnoredDirtyTables) == 0 {
-		discarded, discardErr := mainSource.discardUnrecordedStep(ctx, db, mainVersionBefore, touchedDirtyTables)
+		discarded, discardErr := mainSource.discardUnrecordedStep(ctx, db, mainVersionBefore, touchedDirtyTables, "an earlier pass", " and re-running the step")
 		if discardErr != nil {
 			return finished, errors.Join(&DirtyTablesError{Tables: touchedDirtyTables}, discardErr)
 		}

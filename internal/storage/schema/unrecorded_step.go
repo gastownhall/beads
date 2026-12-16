@@ -36,7 +36,10 @@ import (
 // one the step creates, which the step then re-creates. The discard is the
 // CALL DOLT_CHECKOUT('--', ...) revertFailedStep uses, which deletes a table
 // absent at HEAD and needs only EXECUTE.
-func (m migrationSource) discardUnrecordedStep(ctx context.Context, db DBConn, current int, tables []string) (*migrationFile, error) {
+//
+// who and then name the pass that left the leftovers and what follows the
+// discard, for the log line.
+func (m migrationSource) discardUnrecordedStep(ctx context.Context, db DBConn, current int, tables []string, who, then string) (*migrationFile, error) {
 	if len(tables) == 0 {
 		return nil, nil
 	}
@@ -87,12 +90,56 @@ func (m migrationSource) discardUnrecordedStep(ctx context.Context, db DBConn, c
 	// Logged rather than written to the TTY-gated stderr: this drops tables
 	// from the user's working set, so it must leave a trace under bd serve,
 	// agents and CI too, as finishStrandedStep does.
-	log.Printf("schema migration: an earlier pass created %s for migration %04d but never recorded it; discarding them and re-running the step",
-		strings.Join(tables, ", "), next.version)
+	log.Printf("schema migration: %s created %s for migration %04d but never recorded it; discarding them%s",
+		who, strings.Join(tables, ", "), next.version, then)
 	if err := checkoutTablesFromHead(ctx, db, tables); err != nil {
 		return nil, fmt.Errorf("discarding the leftovers of migration %s: %w", next.name, err)
 	}
 	return next, nil
+}
+
+// DiscardFailedStepLeftovers discards, on a fresh session conn, the tables a
+// failed main step created when MigrateUpWithLock could not undo them on its
+// own session (its error carries a *FailedStepRevertError). It takes the
+// migration lock first, so it never touches a pass in progress on another
+// session, and discards only what discardUnrecordedStep proves is the next
+// pending step's own debris, with the cursor table clean and nothing the
+// ignored series would refuse. Anything else is left for the next pass's
+// dirty-table guard. It reports whether it discarded anything.
+func DiscardFailedStepLeftovers(ctx context.Context, conn *sql.Conn, databaseName string) (discarded bool, err error) {
+	lockName := MigrationLockName(databaseName)
+	if err := AcquireMigrationLock(ctx, conn, lockName); err != nil {
+		return false, err
+	}
+	defer func() {
+		if releaseErr := ReleaseMigrationLock(conn, lockName); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	dirty, err := dirtyTables(ctx, conn, true)
+	if err != nil {
+		return false, fmt.Errorf("reading dirty tables: %w", err)
+	}
+	if _, cursorDirty := dirty[mainSource.cursorTable]; cursorDirty || len(dirty) == 0 {
+		return false, nil
+	}
+	current, err := mainSource.currentVersion(ctx, conn)
+	if err != nil {
+		return false, fmt.Errorf("reading schema version: %w", err)
+	}
+	touched, err := mainSource.pendingMigrationDirtyTables(ctx, conn, dirty)
+	if err != nil {
+		return false, fmt.Errorf("checking dirty tables against pending migrations: %w", err)
+	}
+	touchedIgnored, err := ignoredSource.pendingMigrationDirtyTables(ctx, conn, dirty)
+	if err != nil {
+		return false, fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
+	}
+	if len(touchedIgnored) > 0 {
+		return false, nil
+	}
+	mf, err := mainSource.discardUnrecordedStep(ctx, conn, current, touched, "the failed pass", "")
+	return mf != nil, err
 }
 
 // tableIsNewInWorkingSet reports whether every dolt_status row for table

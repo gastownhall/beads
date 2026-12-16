@@ -278,6 +278,19 @@ reports `pending schema migrations alter pre-existing dirty tables` instead,
 do not run the `bd dolt commit` it suggests: those tables hold the stopped
 migration's partial changes.
 
+#### If a migration is refused for lack of a privilege
+
+A database account that may create tables but not alter them (no ALTER
+grant) cannot finish migration 0067, and bd refuses with the server's
+`command denied to user` error naming that migration. bd undoes what the
+refused migration had changed, so the store stays at its old schema and
+every later run reports the same refusal. Grant the account ALTER, or run
+`bd migrate schema` once as an account that has it. If an earlier bd
+(1.4.0) left `issue_versions` and `store_epoch` behind after this refusal
+and later runs report `pending schema migrations alter pre-existing dirty
+tables` for them, do not commit them: the next run discards the two empty
+tables and retries the migration.
+
 #### Upgrade every client that shares a store, together
 
 A bd binary refuses a database migrated past the schema it knows, rather than

@@ -1741,6 +1741,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A migration an account may not finish no longer wedges the store
+  (#8818).** On an account that may CREATE but not ALTER, migration 0067
+  created its two tables and was then refused on its `ALTER TABLE issues`;
+  the tables stayed uncommitted, so every later pass, even one with full
+  rights, stopped with `pending schema migrations alter pre-existing dirty
+  tables: issue_versions, store_epoch` and suggested a `bd dolt commit` that
+  would have recorded them. A failed step now undoes the tables it changed
+  (with `DOLT_CHECKOUT`, which needs only EXECUTE), on a fresh session when
+  the server left the step's own session unusable, and logs a line when the
+  undo fails too. A pass that finds only the empty tables the next pending
+  migration creates, absent at HEAD, with a clean `schema_migrations` (what
+  1.4.0 left behind), logs and discards them and re-runs the step. Every
+  pass reports the refused statement, and the store converges once an
+  account with ALTER migrates it. A schema-encoding drift stop is still
+  left in the working set as evidence.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

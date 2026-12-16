@@ -3594,6 +3594,7 @@ func initSchemaOnDBWithBootstrapHeal(
 	if err != nil {
 		return 0, fmt.Errorf("schema: pin connection: %w", err)
 	}
+	var dbName string
 	defer func() {
 		if err != nil {
 			// Cleanup results never replace the attempt's error or count; a
@@ -3602,9 +3603,12 @@ func initSchemaOnDBWithBootstrapHeal(
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		_ = conn.Close()
+		var revertFailed *schema.FailedStepRevertError
+		if err != nil && dbName != "" && errors.As(err, &revertFailed) {
+			discardFailedStepLeftovers(ctx, db, dbName)
+		}
 	}()
 
-	var dbName string
 	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&dbName); err != nil {
 		return 0, fmt.Errorf("schema: read database name: %w", err)
 	}
@@ -3619,6 +3623,30 @@ func initSchemaOnDBWithBootstrapHeal(
 	}
 	return applied, nil
 }
+
+// discardFailedStepLeftovers runs schema.DiscardFailedStepLeftovers on a
+// fresh session from db after a migration step failed and could not be undone
+// on its own session (gastownhall/beads#8818): on Dolt sql-server a statement
+// refused part-way through a multi-statement body leaves that session
+// unusable. It runs on a context detached from ctx's cancellation, like the
+// in-session revert, and its failure never replaces the attempt's error; the
+// next pass's dirty-table guard sees whatever it leaves.
+func discardFailedStepLeftovers(ctx context.Context, db *sql.DB, dbName string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failedStepCleanupTimeout)
+	defer cancel()
+	conn, err := db.Conn(cleanupCtx)
+	if err == nil {
+		defer func() { _ = conn.Close() }()
+		_, err = schema.DiscardFailedStepLeftovers(cleanupCtx, conn, dbName)
+	}
+	if err != nil {
+		log.Printf("schema migration: discarding the failed step's leftovers on a fresh session failed: %v", err)
+	}
+}
+
+// failedStepCleanupTimeout bounds discardFailedStepLeftovers, which waits on
+// the migration lock (5s) and then reads the working set.
+const failedStepCleanupTimeout = 30 * time.Second
 
 func initSchemaOnDBWithRetry(ctx context.Context, db *sql.DB) (int, error) {
 	return initSchemaOnDBWithRetryAndGate(ctx, db, nil)
