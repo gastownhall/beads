@@ -404,6 +404,9 @@ func TestParseRelativeTimeRejectsMalformedDatePrefix(t *testing.T) {
 		"2026-11--07 08:30",
 		"2026--07 08:30",
 		"2026-11-8am",
+		"2026-11",
+		"2026-1",
+		"2026-11 tomorrow",
 		"206-11 08:30",
 		"11--07 08:30",
 		// Invalid or unsupported time suffixes.
@@ -473,6 +476,16 @@ func TestParseRelativeTimeKeepsAcceptedForms(t *testing.T) {
 		// date, so the leading-date guard leaves it to NLP.
 		{input: "3-5pm", now: utcNow, want: time.Date(2026, 11, 6, 17, 0, 0, 0, time.UTC)},
 		{input: "10-15", now: utcNow, want: time.Date(2026, 11, 6, 10, 15, 0, 0, time.UTC)},
+		// A run of three or more digits before one dash is a clock range
+		// (10:30-11am), not a year, so the guard leaves it alone too.
+		{input: "1030-11am", now: utcNow, want: time.Date(2026, 11, 6, 11, 0, 0, 0, time.UTC)},
+		{input: "1030-11am", now: zonedNow, want: time.Date(2026, 7, 31, 17, 0, 0, 0, time.UTC)},
+		{input: "0900-1700 tomorrow", now: utcNow, want: time.Date(2026, 11, 7, 18, 0, 0, 0, time.UTC)},
+		{input: "0900-1700 tomorrow", now: zonedNow, want: time.Date(2026, 8, 2, 3, 40, 15, 0, time.UTC)},
+		// A three-digit end after the dash is no month either, and a leading
+		// dash is no first field of a dashed date.
+		{input: "900-130 tomorrow", now: utcNow, want: time.Date(2026, 11, 7, 18, 0, 0, 0, time.UTC)},
+		{input: "-5-7pm", now: utcNow, want: time.Date(2026, 11, 6, 19, 0, 0, 0, time.UTC)},
 	}
 
 	for _, tt := range tests {
