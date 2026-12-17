@@ -1327,3 +1327,38 @@ func TestInitServerModeFailedOpenLeavesNoDataDir(t *testing.T) {
 	}
 }
 
+// TestInitServerModeFailedOpenRetrySameError pins GH#8836 AC-2: after that
+// failed first init, a retry with the server still unreachable fails the
+// same way — the store-open error naming the unreachable endpoint — and
+// never claims an existing database, an already-initialized workspace, or
+// offers --reinit-local.
+func TestInitServerModeFailedOpenRetrySameError(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	args := []string{"init", "--prefix", "demo", "--non-interactive"}
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs(args)
+	var first error
+	firstStderr := captureStderr(t, func() { first = rootCmd.Execute() })
+	if first == nil || !strings.Contains(firstStderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the first init must fail at the store open, got %v:\n%s", first, firstStderr)
+	}
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs(args)
+	var second error
+	secondStderr := captureStderr(t, func() { second = rootCmd.Execute() })
+	if second == nil {
+		t.Fatalf("the retry must still fail: the server is still unreachable, got success:\n%s", secondStderr)
+	}
+	if !strings.Contains(secondStderr, "failed to open Dolt store") || !strings.Contains(secondStderr, "unreachable at 127.0.0.1:1") {
+		t.Errorf("the retry must fail the same way the first run did, got error %v and output:\n%s", second, secondStderr)
+	}
+	for _, bad := range []string{"Found existing Dolt database", "already initialized", "--reinit-local"} {
+		if strings.Contains(secondStderr, bad) || strings.Contains(second.Error(), bad) {
+			t.Errorf("the retry after a failed init must not claim prior initialization (%q); no database exists and the server was never reached.\nfirst run:\n%s\nsecond run:\n%s", bad, firstStderr, secondStderr)
+		}
+	}
+}
+
