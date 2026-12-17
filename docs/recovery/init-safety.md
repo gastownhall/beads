@@ -530,6 +530,12 @@ rows rarely apply there.
   cannot tell "never initialized here" from "initialized here, storage since
   lost"), and why `--recreate-missing` is the permanent resolution path rather
   than a stopgap.
+- A server-mode `bd init` that fails before its clone or store open succeeds
+  (for example because the server is unreachable) removes the empty data dir
+  it created, so a retry is not refused as already initialized (GH#8836). A
+  dir that existed before the run, or that holds anything, is left alone. A
+  workspace stuck with an empty `.beads/dolt/` from an older `bd` recovers
+  with `rmdir .beads/dolt` (which refuses a non-empty dir), then `bd init`.
 - Server mode only, and shared-server mode counts as server mode — the guard
   tests for *this project's* database directory under the resolved Dolt data
   dir, not for the data dir itself, which in shared mode is the machine-global
