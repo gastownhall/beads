@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
@@ -1241,3 +1243,87 @@ func TestInitGuard_ReinitLocal_NoProjectID_RecreateMissingAllows(t *testing.T) {
 		t.Fatalf("--recreate-missing must still permit --reinit-local for a pre-project_id workspace; got:\n%v", err)
 	}
 }
+
+// initServerModeUnreachableWorkspace writes the GH#8836 fixture: a fresh
+// clone whose committed metadata.json declares server mode at 127.0.0.1:1
+// (dolt_database myproject) with no project_id and no local dolt/ directory.
+// It returns the workspace's .beads directory. Port 1 refuses connections at
+// once — the deterministic-unreachable technique
+// TestInitGuard_UnreachableServerRefuses uses — so no Dolt binary is needed.
+func initServerModeUnreachableWorkspace(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	beadsDir := filepath.Join(ws, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_server_host":"127.0.0.1","dolt_server_port":1,"dolt_database":"myproject"}`
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return beadsDir
+}
+
+// initServerModeUnreachableEnv isolates an in-process `bd init` against the
+// unreachable server: it chdirs into the workspace's project, exports
+// BEADS_DIR and the port-1 endpoint, keeps bd from starting a server of its
+// own, and snapshots the globals plus cobra flags an init RunE mutates.
+// resetInitFlagsForServerInit lives in a cgo-tagged file, so this file
+// resets through resetCommandFlags directly.
+func initServerModeUnreachableEnv(t *testing.T, beadsDir string) {
+	t.Helper()
+	saveAndRestoreGlobals(t)
+	saveStorageMode(t)
+	// saveStorageMode exports BEADS_DOLT_SHARED_SERVER=0, but
+	// initModeExplicitlyRequested treats any non-empty value as an explicit
+	// mode choice, which would stop init from inheriting server mode from
+	// metadata.json — the same trap initGuardE2EEnv documents for the child
+	// environment. An empty value keeps shared mode off the same way.
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+	oldAllow := initAllowRecreateMissing
+	t.Cleanup(func() { initAllowRecreateMissing = oldAllow })
+	beads.ResetCaches()
+	git.ResetCaches()
+	t.Cleanup(func() {
+		beads.ResetCaches()
+		git.ResetCaches()
+	})
+	t.Chdir(filepath.Dir(beadsDir))
+	t.Setenv("BEADS_DIR", beadsDir)
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "1")
+	t.Setenv("BEADS_DOLT_AUTO_START", "0")
+	t.Cleanup(func() { resetCommandFlags(rootCmd) })
+}
+
+// TestInitServerModeFailedOpenLeavesNoDataDir pins GH#8836 AC-1: a
+// server-mode `bd init` that fails before its store opens (the external
+// server is unreachable) must not leave the empty .beads/dolt marker
+// directory behind. bd creates that directory before the store open, and a
+// retry's guard reads it as local evidence of an earlier initialization —
+// refusing a workspace where no database exists and the server was never
+// reached.
+func TestInitServerModeFailedOpenLeavesNoDataDir(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive"})
+	var runErr error
+	stderr := captureStderr(t, func() { runErr = rootCmd.Execute() })
+	if runErr == nil {
+		t.Fatalf("init against an unreachable server must fail, got success:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "failed to open Dolt store") {
+		t.Fatalf("init must fail at the store open, got error %v and output:\n%s", runErr, stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(beadsDir, "dolt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed server-mode init must not leave the empty data-dir marker behind (GH#8836), stat err = %v", err)
+	}
+	// The guard's own answer for the workspace afterwards: nothing was
+	// initialized, so a plain init must be permitted again, not refused as
+	// already initialized.
+	if err := checkExistingBeadsDataAt(beadsDir, "demo"); err != nil {
+		t.Errorf("checkExistingBeadsDataAt after a failed init must permit a retry, got refusal:\n%v", err)
+	}
+}
+
