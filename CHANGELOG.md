@@ -237,6 +237,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A refused credential on a `bd connect` workspace says what was refused and
+  how to fix it.** The http client now parses the `WWW-Authenticate`
+  challenge on every 401 (RFC 9110 §11.6.1, bounded). The final error names
+  the rung the refused credential came from, or says no credential was
+  configured for the server's origin. It adds the server's sanitized `error`
+  and `realm`, and, for the default credential ladder, which settings to
+  check. Credential providers can implement the new optional
+  `RefreshChallenge`, which is told the exact `Authorization` value the
+  server refused.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
@@ -1740,6 +1750,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **A 401 re-runs `BEADS_HTTP_TOKEN_COMMAND` instead of resending its cached
+  token.** The command's token was cached for the process until near expiry
+  (about 50 s when the helper reports none), so a refused token was never
+  re-minted and the one retry was skipped. Now a 401 drops the cached token
+  if it is still the refused one, runs the command once more, and retries
+  once with the new token. A burst of 401s on one token runs the command
+  once, also across clients in one process. A command that prints the same
+  token again is not retried; one that fails stops the refused token from
+  being sent again. A revoked credential therefore costs one extra command
+  run per refused request.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

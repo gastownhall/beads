@@ -137,6 +137,16 @@ func (g *insecureCredentialGuard) RefreshChallenge(ctx context.Context, info wir
 	return g.inner.Refresh(ctx)
 }
 
+// UnauthenticatedHint forwards the inner provider's hint, if it gives one, so
+// wrapping the default ladder keeps its hint and wrapping anything else adds
+// none.
+func (g *insecureCredentialGuard) UnauthenticatedHint() string {
+	if h, ok := g.inner.(interface{ UnauthenticatedHint() string }); ok {
+		return h.UnauthenticatedHint()
+	}
+	return ""
+}
+
 // Source forwards the inner provider's provenance report, structurally
 // satisfying wire's unexported credentialSourceReporter without importing it,
 // so a 401 after an ALLOWED insecure dial still names the right ladder rung.

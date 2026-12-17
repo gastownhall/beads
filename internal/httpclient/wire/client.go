@@ -494,10 +494,11 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
-	// sentAuth is the Authorization value the attempt carried, kept only on a
-	// non-2xx answer so a 401 can tell the provider exactly which credential
-	// was refused (RefreshInfo.Refused). It is never rendered, and a 2xx (the
-	// only kind the read memo stores) never holds it.
+	// sentAuth is the Authorization value the attempt carried, so a 401 can
+	// tell the provider exactly which credential was refused
+	// (RefreshInfo.Refused). It is kept on a 2xx too, because a BDP reply can
+	// carry a 401 failure outcome on an HTTP 200. It is never rendered, and the
+	// read memo stores answers without it.
 	sentAuth string
 }
 
@@ -688,11 +689,7 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	if int64(len(raw)) > c.maxBytes {
 		return nil, &ResponseTooLargeError{Op: r.Op, ServerURL: c.base.Redacted(), Limit: c.maxBytes}
 	}
-	res := &response{status: resp.StatusCode, header: resp.Header, body: raw}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		res.sentAuth = req.Header.Get("Authorization")
-	}
-	return res, nil
+	return &response{status: resp.StatusCode, header: resp.Header, body: raw, sentAuth: req.Header.Get("Authorization")}, nil
 }
 
 // stampRequest applies the headers every request on this surface shares: the
