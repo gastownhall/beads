@@ -216,3 +216,21 @@ func TestInitServerModeFailedOpenInitIfMissingDoesNotSkip(t *testing.T) {
 		t.Errorf("bd init --init-if-missing must not skip a workspace whose only init failed before opening the store:\n%s", out)
 	}
 }
+
+// TestInitServerModeFailedOpenKeepsPreexistingDataDir pins GH#8836 (AC-4): the
+// cleanup only undoes a dir this run created. An empty .beads/dolt that was
+// already there (an earlier successful external-server init leaves exactly
+// that) survives a failing --recreate-missing init.
+func TestInitServerModeFailedOpenKeepsPreexistingDataDir(t *testing.T) {
+	projectDir, doltDir := writeUnreachableServerCloneFixture(t)
+	if err := os.Mkdir(doltDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := initGuardE2EEnv(t, 1)
+
+	out, err := runExternalServerBD(t, projectDir, env, "init", "--prefix", "demo", "--non-interactive", "--recreate-missing", "--skip-hooks", "--skip-agents")
+	assertInitFailedAtUnreachableOpen(t, "recreate-missing init", out, err)
+	if info, statErr := os.Lstat(doltDir); statErr != nil || !info.IsDir() {
+		t.Fatalf("a failing init must leave the pre-existing %s in place (stat err %v):\n%s", doltDir, statErr, out)
+	}
+}

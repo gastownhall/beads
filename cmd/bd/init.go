@@ -4826,11 +4826,20 @@ type initServerMarker struct {
 	path string
 }
 
-// createInitServerMarker creates the server-mode data dir at path and
-// returns a marker armed to remove it if init fails.
+// createInitServerMarker creates the server-mode data dir at path. The
+// returned marker is armed only when this call created the dir: anything
+// already at path (a dir an earlier init left, which may be the only
+// evidence of that init, a symlink, an explicit --db path, the shared
+// server's dir) is not this run's to remove, so the marker comes back
+// disarmed.
 func createInitServerMarker(path string) (*initServerMarker, error) {
+	_, statErr := os.Lstat(path)
+	created := errors.Is(statErr, os.ErrNotExist)
 	if err := os.MkdirAll(path, config.BeadsDirPerm); err != nil {
 		return nil, err
+	}
+	if !created {
+		return &initServerMarker{}, nil
 	}
 	return &initServerMarker{path: path}, nil
 }
