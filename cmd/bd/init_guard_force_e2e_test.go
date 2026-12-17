@@ -197,3 +197,22 @@ func TestInitServerModeFailedOpenRetryGivesSameAnswer(t *testing.T) {
 	second, err := runExternalServerBD(t, projectDir, env, args...)
 	assertInitFailedAtUnreachableOpen(t, "retry", second, err)
 }
+
+// TestInitServerModeFailedOpenInitIfMissingDoesNotSkip pins GH#8836 (AC-3):
+// after a failed first init, --init-if-missing must not report the workspace
+// as already initialized and exit 0 while nothing was initialized.
+func TestInitServerModeFailedOpenInitIfMissingDoesNotSkip(t *testing.T) {
+	projectDir, _ := writeUnreachableServerCloneFixture(t)
+	env := initGuardE2EEnv(t, 1)
+
+	first, err := runExternalServerBD(t, projectDir, env, "init", "--prefix", "demo", "--non-interactive", "--skip-hooks", "--skip-agents")
+	assertInitFailedAtUnreachableOpen(t, "first init", first, err)
+
+	out, err := runExternalServerBD(t, projectDir, env, "init", "--init-if-missing", "--non-interactive", "--skip-hooks", "--skip-agents")
+	if err == nil {
+		t.Fatalf("bd init --init-if-missing against an unreachable server with no database must fail, got success:\n%s", out)
+	}
+	if strings.Contains(out, "Skipping init") {
+		t.Errorf("bd init --init-if-missing must not skip a workspace whose only init failed before opening the store:\n%s", out)
+	}
+}
