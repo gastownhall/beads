@@ -53,6 +53,7 @@ go_test(
         "bdp_revisions_test.go",
         "bdp_test.go",
         "challenge_refresh_test.go",
+        "challenge_review_test.go",
         "challenge_roundtrip_test.go",
         "challenge_test.go",
         "client_test.go",

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Challenge is one challenge parsed from a 401's WWW-Authenticate field
@@ -218,6 +219,7 @@ func (p *challengeScanner) authParam(c *Challenge) bool {
 	if len(value) > maxChallengeValueBytes {
 		return false
 	}
+	value = sanitizeChallengeValue(value)
 	key := strings.ToLower(name)
 	if _, dup := c.Params[key]; dup {
 		return false
@@ -284,6 +286,20 @@ func (p *challengeScanner) quotedString() (string, bool) {
 	return "", false
 }
 
+// sanitizeChallengeValue makes a server-controlled value safe to hold and
+// render: invalid UTF-8 becomes U+FFFD, and control runes, format runes
+// (bidi overrides, zero-width characters) and the line and paragraph
+// separators are removed.
+func sanitizeChallengeValue(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	return strings.Map(func(r rune) rune {
+		if isControlRune(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // isTchar is RFC 9110 §5.6.2 tchar.
 func isTchar(c byte) bool {
 	switch {
@@ -301,8 +317,9 @@ func isToken68Char(c byte) bool {
 	return strings.IndexByte("-._~+/", c) >= 0
 }
 
-// UnauthenticatedHint is the next step a final 401 suggests. It names only
-// configuration, never a value.
+// UnauthenticatedHint is the next step a final 401 suggests when the
+// credential comes from bd's default ladder (the provider returns it from
+// UnauthenticatedHint()). It names only configuration, never a value.
 const UnauthenticatedHint = "check BEADS_HTTP_TOKEN, BEADS_HTTP_TOKEN_COMMAND or the server's [host:port] section in the credentials file"
 
 // maxChallengeEcho bounds each server value echoed into an error.
