@@ -1743,6 +1743,9 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 				syncFromRemote = false
 			} else {
 				bootstrappedFromRemote = true
+				// The clone landed: the data dir now stands for it, so a
+				// later failure (the #4259 finalize path included) keeps it.
+				marker.keep()
 				// Creation-consent for the migration-consent gate
 				// (schema/migrate_consent.go): this invocation just CLONED the
 				// database into a workspace that did not exist before, so the
@@ -1950,6 +1953,9 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			fmt.Fprintf(os.Stderr, "Error: failed to open Dolt store: %s\n", remedy.PrintedMessage(err))
 			return &exitError{Code: 1}
 		}
+		// The store is open: from here the data dir stands for real work (a
+		// database created on the server), so a later failure keeps it.
+		marker.keep()
 
 		// Initialize global database schema and config in shared-server mode.
 		// Opens a separate store connection to beads_global with CreateIfMissing
@@ -4842,6 +4848,14 @@ func createInitServerMarker(path string) (*initServerMarker, error) {
 		return &initServerMarker{}, nil
 	}
 	return &initServerMarker{path: path}, nil
+}
+
+// keep disarms the marker once the clone or store open succeeded: a later
+// failure leaves the dir in place, as it did before GH#8836.
+func (m *initServerMarker) keep() {
+	if m != nil {
+		m.path = ""
+	}
 }
 
 // removeIfFailed removes the marker dir when init failed (initErr != nil) and

@@ -1241,3 +1241,107 @@ func TestInitGuard_ReinitLocal_NoProjectID_RecreateMissingAllows(t *testing.T) {
 		t.Fatalf("--recreate-missing must still permit --reinit-local for a pre-project_id workspace; got:\n%v", err)
 	}
 }
+
+// TestInitServerMarkerRemoveIfFailed pins the GH#8836 marker lifecycle
+// (AC-5): a failed init removes only the empty data dir it created itself and
+// has not disarmed; a dir holding an entry, a disarmed marker (the clone or
+// store open succeeded), a successful run, a pre-existing dir or a symlink
+// are all left in place.
+func TestInitServerMarkerRemoveIfFailed(t *testing.T) {
+	failed := errors.New("failed to open Dolt store")
+
+	tests := map[string]struct {
+		setup      func(t *testing.T, path string)
+		afterMark  func(t *testing.T, m *initServerMarker, path string)
+		initErr    error
+		wantExists bool
+	}{
+		"created, failed, empty: removed": {
+			initErr:    failed,
+			wantExists: false,
+		},
+		"created, failed, holds a file: kept": {
+			afterMark: func(t *testing.T, _ *initServerMarker, path string) {
+				if err := os.WriteFile(filepath.Join(path, "clone-data"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			initErr:    failed,
+			wantExists: true,
+		},
+		"created, kept, then failed: kept": {
+			afterMark: func(t *testing.T, m *initServerMarker, _ string) {
+				m.keep()
+			},
+			initErr:    failed,
+			wantExists: true,
+		},
+		"created, succeeded: kept": {
+			initErr:    nil,
+			wantExists: true,
+		},
+		"pre-existing, failed: kept": {
+			setup: func(t *testing.T, path string) {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			initErr:    failed,
+			wantExists: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dolt")
+			if tc.setup != nil {
+				tc.setup(t, path)
+			}
+			m, err := createInitServerMarker(path)
+			if err != nil {
+				t.Fatalf("createInitServerMarker: %v", err)
+			}
+			if tc.afterMark != nil {
+				tc.afterMark(t, m, path)
+			}
+			m.removeIfFailed(tc.initErr)
+			_, statErr := os.Lstat(path)
+			if exists := statErr == nil; exists != tc.wantExists {
+				t.Fatalf("after removeIfFailed(%v): exists=%v (stat err %v), want exists=%v", tc.initErr, exists, statErr, tc.wantExists)
+			}
+			if name == "created, failed, holds a file: kept" {
+				if _, err := os.Stat(filepath.Join(path, "clone-data")); err != nil {
+					t.Fatalf("the dir's contents must be left in place: %v", err)
+				}
+			}
+		})
+	}
+
+	t.Run("symlink to a dir, failed: link and target kept", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "target")
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "dolt")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		m, err := createInitServerMarker(link)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.removeIfFailed(failed)
+		if _, err := os.Lstat(link); err != nil {
+			t.Fatalf("the symlink must be kept: %v", err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("the symlink's target must be kept: %v", err)
+		}
+	})
+
+	t.Run("nil marker: no-op", func(t *testing.T) {
+		var m *initServerMarker
+		m.keep()
+		m.removeIfFailed(failed)
+	})
+}
