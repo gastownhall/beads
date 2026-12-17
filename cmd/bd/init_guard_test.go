@@ -1390,3 +1390,31 @@ func TestInitServerModeFailedOpenInitIfMissingFails(t *testing.T) {
 	}
 }
 
+// TestInitServerModeFailedOpenKeepsPreexistingDataDir pins GH#8836 AC-4: a
+// .beads/dolt directory that existed before the run — even empty — survives
+// a server-mode init that passes the guard (--recreate-missing) and then
+// fails at the store open. The failure cleanup only ever takes back a
+// directory the failing run created itself; a pre-existing one is evidence
+// this fix must not destroy (it is the same shape a successful
+// external-server init leaves). Passes before the fix too: it pins the
+// ownership check against a cleanup that forgets it.
+func TestInitServerModeFailedOpenKeepsPreexistingDataDir(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	doltDir := filepath.Join(beadsDir, "dolt")
+	if err := os.MkdirAll(doltDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive", "--recreate-missing"})
+	var runErr error
+	stderr := captureStderr(t, func() { runErr = rootCmd.Execute() })
+	if runErr == nil || !strings.Contains(stderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the init must pass the guard and fail at the store open, got %v:\n%s", runErr, stderr)
+	}
+	if _, err := os.Lstat(doltDir); err != nil {
+		t.Errorf("a data dir that existed before the run must survive a failed init (GH#8836): %v", err)
+	}
+}
+
