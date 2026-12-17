@@ -28,12 +28,18 @@ selected only inside the credentials file, by the `[host:port]` section of the
 server being called:
 
 ```ini
+# Runs bd-credential-example from PATH for api.example.com:443.
 [api.example.com:443]
-method        = helper
-helper        = vault                     ; runs bd-credential-vault from PATH
-helper.account = ci                       ; every helper.<key> goes to the helper
-helper.state  = /home/ci/.local/state/bd-credential-vault
+method         = helper
+helper         = example
+# Every helper.<key> goes to the helper in the request's config object.
+helper.account = ci
+helper.state   = /home/ci/.local/state/bd-credential-example
 ```
+
+The credentials file treats `#` as the start of a comment anywhere on a line,
+so no value, `helper.<key>` values included, can contain `#`. There is no
+quoting or escaping.
 
 Rules that follow from that placement:
 
@@ -53,14 +59,20 @@ Rules that follow from that placement:
 
 - `helper = <name>`: `<name>` MUST match `^[a-z0-9][a-z0-9-]{0,62}$`. bd looks
   up `bd-credential-<name>` with Go's `exec.LookPath`, which searches `PATH`
-  and, on Windows, applies `PATHEXT`. A result relative to the current
-  directory (`exec.ErrDot`) is refused, so a checked-out repository cannot
-  plant a helper by putting `.` on `PATH`.
+  and, on Windows, applies `PATHEXT`. bd refuses a result relative to the
+  current directory (`exec.ErrDot`) and, in addition, any result for which
+  `filepath.IsAbs` is false, so an empty or relative `PATH` entry can never
+  resolve a helper from the working directory.
 - `helper = /absolute/path/to/program`: used as given. On Windows, a drive or
   UNC absolute path.
 - Anything else is refused with an error that names the file and section: a
   relative path, a name containing `/` or `\`, a name outside the character
   set.
+
+Lookup by name trusts `PATH`. A directory earlier on `PATH` that someone else
+can write can shadow the helper, exactly as it can shadow `git`, `ssh` or any
+other program run by name. A user who wants the binding to one file configures
+the absolute path.
 
 ## Invocation
 
@@ -69,7 +81,7 @@ through a shell, so nothing secret or user-controlled is on the command line.
 
 | Action | Required | When bd runs it |
 |---|---|---|
-| `get` | yes | Whenever bd needs a token for the section's origin and has no cached one, and once more after a 401. |
+| `get` | yes | Whenever bd needs a token for the section's origin and has no cached one, and once more after a 401 (see [Caching and refresh](#caching-and-refresh)). |
 | `login` | no | Only from `bd auth login <url>`. |
 | `logout` | no | Only from `bd auth logout <url>`. |
 
@@ -81,45 +93,83 @@ does not support that action.
 
 The request is one JSON object in the environment variable
 `BEADS_CREDENTIAL_REQUEST`. It is never secret. Using the environment leaves
-stdin free for an interactive login.
+stdin free for an interactive login. The encoded request is at most 8 KiB; bd
+refuses to run a helper whose section would make it larger (in practice, too
+many or too long `helper.<key>` values), with an error naming the section.
 
 | Stream | `get` and `logout` | `login` |
 |---|---|---|
 | stdin | the null device | the user's terminal |
 | stdout | captured: the response | captured: the response |
-| stderr | captured, at most 4 KiB kept, control characters stripped, appended to bd's error on failure | the user's terminal (prompts, device codes, URLs) |
+| stderr | captured: the first 4 KiB kept, the rest read and discarded so the helper never blocks on a full pipe; control characters stripped; appended to bd's error on failure | the user's terminal |
 
 Routine commands never prompt. Only `login`, run by `bd auth login`, may
 interact with the user. A `get` that needs the user MUST answer
 `interaction_required` rather than wait for input.
 
+During `login`, stdout is still captured for the response, so anything a helper
+prints there never reaches the user. Prompts, device codes and URLs MUST go to
+stderr (or directly to the terminal device).
+
+A helper MUST NOT pass the request, or any value from it, through a shell:
+no `eval`, no `sh -c "… $BEADS_CREDENTIAL_REQUEST …"`, no unquoted
+interpolation. `challenge` is server-controlled and `config` is free text.
+
 ### Environment
 
-The helper inherits bd's environment minus:
+bd removes these variables from the environment it passes to the helper:
 
-- every variable bd imported from a project `.beads/.env`, so a cloned
-  repository cannot steer a helper;
-- `BEADS_HTTP_TOKEN`, `BEADS_HTTP_TOKEN_COMMAND`, the other command-valued
-  settings bd knows (`BEADS_DOLT_CREDENTIAL_COMMAND`, …) and every variable
-  whose name ends in `_TOKEN`, `_PASSWORD` or `_COMMAND`, so a helper never
-  sees credentials meant for other servers.
+- every `BEADS_*` and `BD_*` variable;
+- every variable a project `.beads/.env` is allowed to set
+  (`creds.AllowedProjectEnvKey`): beyond `BEADS_*` and `BD_*`, the Dolt remote
+  credential pair and the other non-prefixed keys that filter admits;
+- every variable bd actually imported from a project `.beads/.env`;
+- every variable named by a `client_secret_env` key anywhere in the
+  credentials file, so a secret configured for one server never reaches a
+  helper for another.
 
-bd sets `BEADS_CREDENTIAL_REQUEST` last, so an inherited copy cannot shadow it.
+bd then sets `BEADS_CREDENTIAL_REQUEST` itself, last. Everything else passes
+through unchanged. That includes the helper ecosystem's own credentials
+(`VAULT_TOKEN`, `AWS_SESSION_TOKEN`, `AWS_PROFILE` and the like), which a
+helper may legitimately need.
 
-A helper MUST take its configuration only from the request's `config` object.
-Apart from `BEADS_CREDENTIAL_REQUEST`, it MUST NOT read `BEADS_*` or `BD_*`
-environment variables to decide what to do. Variables a helper's own ecosystem defines (a vault address, a cloud
-profile) are the helper's business.
+A helper MUST take its bd-facing configuration only from the request's
+`config` object, and MUST NOT read any `BEADS_*` or `BD_*` variable other than
+`BEADS_CREDENTIAL_REQUEST`.
+
+### Running under an older bd
+
+A v1 helper can also serve an older bd through the legacy
+`BEADS_HTTP_TOKEN_COMMAND` rung, which reads its stdout with a looser parser
+(see [Credential](#credential-from-get-exit-0)). That bd sets no request and
+does not scrub the environment, and it may have imported a
+`BEADS_CREDENTIAL_REQUEST` from a project's `.beads/.env`. So:
+
+- A helper MUST ignore `BEADS_CREDENTIAL_REQUEST` whenever its argv has
+  anything beyond the single action argument.
+- The documented legacy recipe passes the helper's own flags, so the helper
+  takes its configuration from them:
+
+  ```sh
+  BEADS_HTTP_TOKEN_COMMAND='api.example.com=bd-credential-example get --account ci'
+  ```
+
+- A helper run with exactly `[<executable>, <action>]` and no
+  `BEADS_CREDENTIAL_REQUEST` answers `invalid_request`.
+
+bd refuses `BEADS_CREDENTIAL_*` keys in a project `.beads/.env`. That refusal
+ships no later than the `method = helper` implementation.
 
 ### Limits
 
 | Limit | Value |
 |---|---|
-| `get` and `logout` run time | 30 s, then the process is killed. |
+| `get` and `logout` run time | 30 s. On expiry bd kills the helper's whole process group (a Job Object on Windows), not only the helper, then waits at most 5 s more for the output pipes to close (`exec.Cmd.WaitDelay`) before giving up on them, so a grandchild holding a pipe cannot stall bd. |
 | `login` run time | No bd timeout. The helper MUST bound its own flow (for example, the device code's `expires_in`). |
+| Request (`BEADS_CREDENTIAL_REQUEST`) | 8 KiB encoded. |
 | stdout | 64 KiB. Longer output is an error. |
-| stderr kept (`get`, `logout`) | 4 KiB. |
-| `challenge` in the request | Each value at most 256 bytes, the encoded object at most 1 KiB. |
+| stderr kept (`get`, `logout`) | 4 KiB; the rest is drained and discarded. |
+| `challenge` | See [The challenge](#the-challenge). |
 
 ## The request
 
@@ -132,8 +182,9 @@ profile) are the helper's business.
   "origin": "https://api.example.com:443",
   "interactive": false,
   "refresh": true,
+  "refused_token_sha256": "94756f3d03f2cb23140adf777087f2357d7cc08bbab8c26b3986193b1ab5bb73",
   "challenge": {"scheme": "Bearer", "realm": "beads", "error": "invalid_token"},
-  "config": {"account": "ci", "state": "/home/ci/.local/state/bd-credential-vault"},
+  "config": {"account": "ci", "state": "/home/ci/.local/state/bd-credential-example"},
   "client": {"name": "bd", "version": "1.5.0"}
 }
 ```
@@ -143,29 +194,69 @@ profile) are the helper's business.
 | `apiVersion` | always | The version bd is speaking. `beads.credential/v1` for this page. |
 | `kind` | always | `CredentialRequest`. |
 | `action` | always | `get`, `login` or `logout`, the same as argv. |
-| `resource` | always | The URL bd is about to call, with no userinfo, query or fragment. Its scheme, host and port are those of `origin`. |
+| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. |
 | `origin` | always | The scheme, host and port the credentials-file section matched, normalised: lowercase, IDNA, the port always spelled out. |
 | `interactive` | always | `true` exactly when `action` is `login`. |
-| `refresh` | always | `true` only on the single `get` bd sends after the server refused the previous token. The helper MUST NOT answer from its own cache. |
-| `challenge` | only with `refresh: true` | The parsed `WWW-Authenticate` challenge of that 401, when it carried one. See below. |
-| `config` | when the section has `helper.<key>` entries | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, all strings. Never secret: the credentials file is not a secret store. |
+| `refresh` | always | `true` only on the single `get` bd sends after the server refused a token. The helper MUST NOT answer from a cache entry holding that token. |
+| `refused_token_sha256` | exactly when `refresh` is true | Lowercase hex SHA-256 of the refused `access_token`. A helper that keeps its own cache can compare it: if its current token is already a different one, it may return that without minting. |
+| `challenge` | only with `refresh: true`, when the 401 carried a usable challenge | See [The challenge](#the-challenge). |
+| `config` | when the section has `helper.<key>` entries | Every `helper.<key> = value` of the section, key without the `helper.` prefix, value verbatim, all strings. These values are not treated as secret: the credentials file is readable configuration, and bd may show `config` in diagnostics. Never put a secret there. |
 | `client` | always | `name` and `version` of the program sending the request. For display and diagnostics only. |
 
-`challenge` holds only the known parameters `scheme`, `realm`, `error`,
-`scope` and `resource_metadata`, each bounded as in [Limits](#limits). **It is
-untrusted server input.** A helper that acts on `error` or `scope` MUST
-validate them, and MUST NOT treat anything in the challenge as a URL to fetch,
-a program to run, or an instruction to widen what it mints.
+A helper MUST ignore request fields it does not know.
 
 The helper SHOULD use `resource` to mint tokens bound to that server and
 project, and SHOULD refuse (`access_denied`) a resource it does not serve.
 
+### The challenge
+
+`challenge` carries what the server's `WWW-Authenticate` said on the 401 that
+triggered the refresh. **It is untrusted server input.**
+
+- **Which challenge.** When the response carries several challenges, bd passes
+  the first whose scheme is `Bearer` (case-insensitive). With no `Bearer`
+  challenge, bd sends no `challenge` object.
+- **Which parameters.** Only `scheme`, `realm`, `error`, `scope` and
+  `resource_metadata`. Every other parameter is dropped.
+- **Character set.** A value is passed only if every byte is printable ASCII
+  (0x20 to 0x7E). A value with any other byte is dropped.
+- **Length.** A value longer than 256 bytes is dropped, never truncated, so a
+  helper never sees a cut-off scope or URL. After that, if the values' byte
+  lengths sum to more than 1024, bd drops `resource_metadata`, then `scope`,
+  then `realm`, until they fit. Because every value is printable ASCII, this
+  bound holds whatever JSON encoder writes the request.
+- **Scheme.** `scheme` is always present in a `challenge` object.
+
+A helper that acts on `error` or `scope` MUST validate them, and MUST NOT treat
+anything in the challenge as a URL to fetch, a program to run, or an
+instruction to widen what it mints.
+
 ## Responses
 
-Every response is one JSON object on stdout. It MUST carry `apiVersion` (the
-version it was asked in) and `kind`. bd reads only the fields this page defines
-and ignores the rest, so later v1 revisions can add optional fields. Fields are
-case-sensitive.
+Every response is one JSON object on stdout.
+
+**Framing.**
+- The output MUST be UTF-8 and MUST NOT start with a byte-order mark.
+- Whitespace before and after the object is allowed (a trailing newline is
+  normal). Anything else after the object is an error.
+- Member names MUST be unique within each object; a duplicate name is an
+  error.
+- Member names are matched exactly, case included. `Access_Token` is not
+  `access_token`. bd refuses a response with a member name that differs only
+  in case from a defined name, because common JSON decoders (Go's among them)
+  would otherwise match it silently.
+
+**Envelope.** Every response MUST carry `apiVersion` and `kind`. Except for an
+`unsupported_version` error (see [Versioning](#versioning)), `apiVersion` MUST
+be the version the request asked in. bd ignores members it does not know, so
+later v1 revisions can add optional fields, with the reserved names below as
+the exception.
+
+**Reserved names.** `token` and `username`, in any letter case, are reserved in
+every v1 response. The legacy command-rung parser reads `token` before
+`access_token` and reads `username` as a credential username, so a response
+carrying either would mean one thing to this protocol and another to an older
+bd. A helper MUST NOT send them, and bd refuses a response that does.
 
 ### `Credential` (from `get`, exit 0)
 
@@ -185,18 +276,15 @@ case-sensitive.
 |---|---|---|
 | `access_token` | yes | Non-empty, no whitespace or control characters. Sent as `Authorization: Bearer <access_token>`. |
 | `token_type` | no | Defaults to `Bearer`. Compared case-insensitively (RFC 6749 §5.1). Any other value is refused. `DPoP` is reserved; bd does not sign resource requests. |
-| `expirationTimestamp` | no | RFC 3339 with a time zone. A value that does not parse is an error; bd never silently substitutes a default. Helpers SHOULD send this rather than `expires_in`, because an absolute time is immune to process start-up latency. |
-| `expires_in` | no | Seconds from now, a positive JSON integer (not a string). Read only when `expirationTimestamp` is absent. |
+| `expirationTimestamp` | no | An RFC 3339 `date-time` in exactly this form: `YYYY-MM-DDTHH:MM:SS`, an optional fraction of 1 to 9 digits, then `Z` or `±HH:MM`. Upper-case `T` and `Z` only. A value that does not match is an error; bd never silently substitutes a default. Helpers SHOULD send this rather than `expires_in`, because an absolute time is immune to process start-up latency. |
+| `expires_in` | no | Seconds from now, a JSON integer (not a string) from 1 to 31536000 (one year). Read only when `expirationTimestamp` is absent. |
 | `scope` | no | The token's space-separated scopes. Informational. |
-| `subject` | no | Who the token is for, for display by `bd auth status`. bd never makes a decision on it. |
+| `subject` | no | Who the token is for, for display by `bd auth status`. bd never makes a decision on it. Before display bd removes control characters and Unicode format characters (category Cf, which includes bidirectional overrides and zero-width characters) and shows at most 256 characters. |
 
 **Every v1 `Credential` is also a valid `BEADS_HTTP_TOKEN_COMMAND` output.**
 The legacy parser reads `access_token` and `expirationTimestamp` (or
-`expires_in`) and ignores the other fields, so a v1 helper keeps working when
-an older bd runs it through the command rung. (The command rung sets no
-`BEADS_CREDENTIAL_REQUEST`; a helper that wants to support that use reads its
-configuration from its own flags or files when the variable is absent.) The
-fixture test pins this promise.
+`expires_in`) and ignores the other fields, and the reserved names keep it
+from reading anything else. The fixture test pins this promise.
 
 ### `Status` (from `login` and `logout`, exit 0)
 
@@ -205,8 +293,13 @@ fixture test pins this promise.
  "subject": "user@example.com", "expirationTimestamp": "2026-12-18T05:00:00Z"}
 ```
 
-Both fields are optional. `expirationTimestamp` is when the helper's session
-(not an access token) ends. A `Status` never carries a token.
+Both fields are optional. `expirationTimestamp` (same format as above) is when
+the helper's session, not an access token, ends. `subject` is sanitised for
+display as in a `Credential`.
+
+**A `Status` never carries a token.** bd refuses a `Status` that has an
+`access_token`, `token` or `username` member, in any letter case, so a token
+printed by mistake is never accepted, logged or shown.
 
 ### Errors
 
@@ -222,14 +315,14 @@ stdout; without one, bd reports the exit status and the captured stderr.
 |---|---|---|
 | `interaction_required` | The helper needs the user (no session, session expired). | "not logged in to `<origin>`: run `bd auth login <origin>`". |
 | `access_denied` | The helper will not issue a token for this resource. | Shows `error_description`. |
-| `invalid_request` | The request was malformed or `config` is wrong. | Shows `error_description`. |
+| `invalid_request` | The request was malformed, missing, or `config` is wrong. | Shows `error_description`. |
 | `temporarily_unavailable` | The helper's backend is down. | Shows `error_description`. Never retried automatically. |
 | `unsupported_version` | The helper does not speak the requested `apiVersion`. MUST carry `supported`, a list of versions. | See [Versioning](#versioning). |
 | `unsupported_action` | The helper does not implement this action. | "helper `<name>` does not support `<action>`". |
 
 `error_description` is optional. bd shows it on one line, at most 256
-characters, with control characters removed. `supported` appears only with
-`unsupported_version`. Any other `error` value is a protocol error.
+characters, with control and format characters removed. `supported` appears
+only with `unsupported_version`. Any other `error` value is a protocol error.
 
 bd never prints a helper's stdout verbatim, in any case.
 
@@ -238,13 +331,18 @@ bd never prints a helper's stdout verbatim, in any case.
 On the `method = helper` path, bd refuses, with an error naming the helper and
 the origin but never a value:
 
-- a response that is not one JSON object, or is followed by more output;
-- a missing `apiVersion` or `kind`, or an `apiVersion` other than the one asked;
+- output that breaks the [framing](#responses) rules: not UTF-8, a byte-order
+  mark, not exactly one JSON object, a duplicate member name, a member name
+  that differs only in case from a defined one;
+- a missing `apiVersion` or `kind`, or an `apiVersion` other than the one asked
+  (outside `unsupported_version`);
+- a reserved member name (`token`, `username`) in any response, or a token
+  member in a `Status`;
 - a `kind` that does not fit the action (a `Credential` from `login`, a
   `Status` from `get`);
 - a `Credential` without `access_token`, or with a `token_type` other than
-  Bearer, or an `expirationTimestamp` that does not parse, or a non-positive
-  `expires_in`;
+  Bearer, an `expirationTimestamp` not in the format above, or an `expires_in`
+  outside 1 to 31536000;
 - a `CredentialError` with an unknown `error`, or on exit 0.
 
 The legacy command rung (`BEADS_HTTP_TOKEN_COMMAND`) is not this protocol and
@@ -252,30 +350,43 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 
 ## Versioning
 
-- bd sends the highest version it speaks.
-- A helper that cannot speak it answers `unsupported_version` with
-  `"supported": [...]`. That one error may carry any version the helper
-  speaks as its own `apiVersion`; bd reads only `error` and `supported` from
-  it. bd then retries once with the newest version both sides speak, or fails
-  naming both lists.
-- Within v1, new optional request and response fields are additive. A helper
-  MUST ignore request fields it does not know, and bd ignores response fields
-  it does not know. A change that removes a field, changes a meaning or adds a
-  required field is `beads.credential/v2`.
+- A helper MUST read `apiVersion` first, before interpreting any other request
+  field. If it does not speak that version it answers `unsupported_version` at
+  once, with `"supported": [...]`.
+- That one error is the only response whose `apiVersion` may differ from the
+  request's: it names a version the helper speaks. bd reads only `error` and
+  `supported` from it.
+- bd sends the highest version it speaks. On `unsupported_version` it retries
+  once with the newest version both sides speak, or fails naming both lists.
+  bd remembers the negotiated version per helper executable for the rest of
+  the process, so it negotiates at most once per helper per process.
+- Within v1, new optional request and response fields are additive: a helper
+  ignores request fields it does not know, and bd ignores response fields it
+  does not know (other than reserved names). A change that removes a field,
+  changes a meaning or adds a required field is `beads.credential/v2`.
 
 ## Caching and refresh
 
 - bd caches a helper's token in process, per (helper executable, origin,
-  digest of `config`), single-flight, until its expiry minus 10 s. Without an
-  expiry it uses 60 s, as the command rung does.
+  resource, digest of `config`), single-flight, until its expiry minus 10 s.
+  Without an expiry it uses 60 s, as the command rung does.
 - bd never writes a helper's token to disk. The helper owns persistence,
   refresh tokens and their rotation.
-- When the server answers 401, bd runs `get` once more with `refresh: true`
-  and the parsed challenge, then retries the request once if the token
-  changed. A second 401 is final. A 403 never refreshes.
+- When the server answers 401 with token T:
+  - bd runs `get` with `refresh: true` only if its cache entry still holds T.
+    If the entry already holds a different token, another request has
+    refreshed, and bd retries with that token without calling the helper.
+  - There is at most one refresh call per refused token. Concurrent 401s for
+    T share it.
+  - A refresh call never joins an in-flight non-refresh `get`, which could
+    return T again; it starts its own call.
+  - The request carries `refused_token_sha256` (the hash of T) and the
+    challenge.
+  - bd retries the original request once if the new token differs from T. A
+    second 401 is final. A 403 never refreshes.
 - A program that runs many short bd processes calls the helper about once per
-  process. A helper with a slow backend SHOULD keep its own cache, keyed by
-  its own notion of identity, and bypass it when `refresh` is true.
+  process. A helper with a slow backend SHOULD keep its own cache, and on
+  `refresh` SHOULD use `refused_token_sha256` to avoid minting twice.
 
 ## Host scoping
 
@@ -283,8 +394,10 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
   credentials file (lowercase, IDNA, default ports spelled out).
 - A token from a helper is attached only to requests to that origin. bd
   refuses every HTTP redirect, so a token never follows one to another host.
-- bd never sends a credential over plain `http://` to a non-loopback host,
-  whatever its source.
+- bd refuses to send any credential over plain `http://` to a non-loopback
+  host unless the user has explicitly accepted that risk (`bd connect
+  --allow-plaintext`, or `BEADS_HTTP_ALLOW_INSECURE=1` from the user's own
+  environment; a project `.beads/.env` cannot set it).
 
 ## Security requirements for helpers
 
@@ -292,12 +405,16 @@ A helper:
 
 - MUST NOT write a token, secret, refresh token or password to stderr, or to
   stdout outside `access_token`;
+- MUST NOT send the reserved names `token` or `username`;
 - MUST NOT expect a secret on argv or in `config`, and MUST NOT ask users to
   put one in the credentials file;
-- MUST take configuration only from `config`, never from other `BEADS_*` or
-  `BD_*` variables;
-- MUST treat `challenge` as untrusted input;
-- MUST NOT prompt during `get` or `logout`;
+- MUST take bd-facing configuration only from `config` (or, under an older bd,
+  from its own flags), never from other `BEADS_*` or `BD_*` variables;
+- MUST ignore `BEADS_CREDENTIAL_REQUEST` when argv has more than the action;
+- MUST treat `challenge` as untrusted input, and MUST NOT pass the request or
+  any part of it through a shell;
+- MUST NOT prompt during `get` or `logout`, and MUST NOT write prompts to
+  stdout during `login`;
 - SHOULD refuse a `resource` it does not serve;
 - SHOULD store anything persistent with owner-only permissions, under a path
   the user configured (`helper.state`) rather than one derived from `HOME`, so
@@ -307,15 +424,17 @@ A helper:
 ## Conformance fixtures
 
 `internal/creds/testdata/credhelper/valid/` holds one example of each request
-action and each response kind. `invalid/` holds envelopes bd must refuse, each
-listed in the test with the reason. The test:
+action, each response kind and each error code. `invalid/` holds envelopes bd
+must refuse, each listed in the test with the reason. The test:
 
-- decodes every valid fixture strictly into Go types that mirror this page
-  (unknown fields are a failure there, to catch typos in the fixtures; bd
-  itself ignores them) and applies the rules above;
+- applies the reader rules above to every fixture (framing, exact-case and
+  unique member names, reserved names, envelope, per-kind rules);
+- additionally decodes every valid fixture strictly into Go types that mirror
+  this page, refusing unknown members, to catch typos in the fixtures (bd
+  itself ignores unknown members);
 - requires every invalid fixture to be refused for its listed reason;
 - parses every valid `Credential` with the legacy command-rung parser and
-  checks it yields the same token and expiry.
+  checks it yields the same token, no username, and the same expiry.
 
-A third-party helper can run its own output through the same rules by copying
-the fixtures.
+A third-party helper can check its own output against the same rules by
+copying the fixtures.

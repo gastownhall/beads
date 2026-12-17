@@ -1,0 +1,9 @@
+{
+  "apiVersion": "beads.credential/v2",
+  "kind": "CredentialError",
+  "error": "unsupported_version",
+  "supported": [
+    "beads.credential/v2",
+    "beads.credential/v3"
+  ]
+}

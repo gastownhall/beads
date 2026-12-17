@@ -6,10 +6,12 @@ package creds
 // Credential is also a valid BEADS_HTTP_TOKEN_COMMAND output for the legacy
 // parser in command.go.
 //
-// The mirror types below are decoded strictly (unknown fields refused) so a
-// typo in a fixture fails here. bd itself ignores unknown response fields, as
-// the spec's additive-field rule requires; strictness is a property of this
-// conformance check, not of the protocol reader.
+// validateCredhelperFixture applies the reader rules the spec gives bd:
+// framing (UTF-8, no BOM, one object, unique member names), exact-case member
+// names, reserved names, the envelope and the per-kind rules. Like bd, it
+// ignores unknown response members. Requests are what bd emits, so they are
+// decoded strictly. The valid-fixture test additionally decodes every valid
+// fixture strictly into the mirror types, to catch typos in the fixtures.
 
 import (
 	"bytes"
@@ -20,19 +22,46 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	credhelperAPIVersion        = "beads.credential/v1"
 	credhelperChallengeValueMax = 256
-	credhelperChallengeMax      = 1024
+	credhelperChallengeSumMax   = 1024
+	credhelperRequestMax        = 8 * 1024
+	credhelperExpiresInMax      = 31536000 // one year
 	credhelperFixtureDir        = "testdata/credhelper"
 )
+
+var (
+	credhelperTimestampRE  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+	credhelperSHA256RE     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	credhelperAPIVersionRE = regexp.MustCompile(`^beads\.credential/v[1-9][0-9]*$`)
+)
+
+// credhelperDefinedNames is every member name the spec defines, in any object.
+// A member that matches one of them only case-insensitively is refused.
+var credhelperDefinedNames = []string{
+	"apiVersion", "kind",
+	"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256",
+	"challenge", "config", "client",
+	"scheme", "realm", "error", "scope", "resource_metadata",
+	"name", "version",
+	"access_token", "token_type", "expirationTimestamp", "expires_in", "subject",
+	"error_description", "supported",
+}
+
+// credhelperReservedNames may not appear in any response, in any letter case:
+// the legacy parser reads them (token before access_token; username as a
+// credential username).
+var credhelperReservedNames = []string{"token", "username"}
 
 type credhelperHeader struct {
 	APIVersion string `json:"apiVersion"`
@@ -53,16 +82,17 @@ type credhelperClient struct {
 }
 
 type credhelperRequest struct {
-	APIVersion  string               `json:"apiVersion"`
-	Kind        string               `json:"kind"`
-	Action      string               `json:"action"`
-	Resource    string               `json:"resource"`
-	Origin      string               `json:"origin"`
-	Interactive *bool                `json:"interactive"`
-	Refresh     *bool                `json:"refresh"`
-	Challenge   *credhelperChallenge `json:"challenge,omitempty"`
-	Config      map[string]string    `json:"config,omitempty"`
-	Client      *credhelperClient    `json:"client"`
+	APIVersion         string               `json:"apiVersion"`
+	Kind               string               `json:"kind"`
+	Action             string               `json:"action"`
+	Resource           string               `json:"resource"`
+	Origin             string               `json:"origin"`
+	Interactive        *bool                `json:"interactive"`
+	Refresh            *bool                `json:"refresh"`
+	RefusedTokenSHA256 string               `json:"refused_token_sha256,omitempty"`
+	Challenge          *credhelperChallenge `json:"challenge,omitempty"`
+	Config             map[string]string    `json:"config,omitempty"`
+	Client             *credhelperClient    `json:"client"`
 }
 
 type credhelperCredential struct {
@@ -104,6 +134,7 @@ var credhelperErrorCodes = map[string]bool{
 type credhelperFixture struct {
 	kind       string
 	action     string                // CredentialRequest only
+	errorCode  string                // CredentialError only
 	credential *credhelperCredential // Credential only
 	expiry     time.Time             // Credential with expirationTimestamp only
 }
@@ -122,40 +153,144 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
+// scanCredhelperMembers checks framing and member names over the whole value:
+// exactly one JSON object, unique names in every object, and no name that
+// differs only in case from a defined one (outside config, whose keys are
+// free-form). It returns the top-level member names.
+func scanCredhelperMembers(raw []byte) ([]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var top []string
+	var walk func(depth int, inConfig bool) error
+	walk = func(depth int, inConfig bool) error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := kt.(string)
+				if seen[key] {
+					return fmt.Errorf("duplicate member name %q", key)
+				}
+				seen[key] = true
+				if !inConfig {
+					for _, d := range credhelperDefinedNames {
+						if key != d && strings.EqualFold(key, d) {
+							return fmt.Errorf("member name %q differs only in case from %q", key, d)
+						}
+					}
+				}
+				if depth == 0 {
+					top = append(top, key)
+				}
+				if err := walk(depth+1, depth == 0 && key == "config"); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(depth+1, false); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	if err := walk(0, false); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the JSON object")
+	}
+	return top, nil
+}
+
 func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
+	if bytes.HasPrefix(raw, []byte("\xef\xbb\xbf")) {
+		return credhelperFixture{}, errors.New("output starts with a byte-order mark")
+	}
+	if !utf8.Valid(raw) {
+		return credhelperFixture{}, errors.New("output is not UTF-8")
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return credhelperFixture{}, errors.New("not a JSON object")
 	}
+	top, err := scanCredhelperMembers(trimmed)
+	if err != nil {
+		return credhelperFixture{}, err
+	}
 	var h credhelperHeader
-	if err := json.Unmarshal(firstJSONValue(trimmed), &h); err != nil {
+	if err := json.Unmarshal(trimmed, &h); err != nil {
 		return credhelperFixture{}, fmt.Errorf("header: %w", err)
 	}
 	if h.APIVersion == "" {
 		return credhelperFixture{}, errors.New("missing apiVersion")
 	}
-	if h.APIVersion != credhelperAPIVersion {
+	if h.Kind == "" {
+		return credhelperFixture{}, errors.New("missing kind")
+	}
+	if h.Kind != "CredentialRequest" {
+		for _, name := range top {
+			for _, r := range credhelperReservedNames {
+				if strings.EqualFold(name, r) {
+					return credhelperFixture{}, fmt.Errorf("reserved member name %q", name)
+				}
+			}
+		}
+	}
+	// Only an unsupported_version error may name a version other than the
+	// request's; every other response echoes it.
+	versionOK := h.APIVersion == credhelperAPIVersion
+	if h.Kind == "CredentialError" {
+		var e credhelperError
+		if json.Unmarshal(trimmed, &e) == nil && e.Error == "unsupported_version" {
+			versionOK = credhelperAPIVersionRE.MatchString(h.APIVersion)
+		}
+	}
+	if !versionOK {
 		return credhelperFixture{}, fmt.Errorf("apiVersion %q is not %q", h.APIVersion, credhelperAPIVersion)
 	}
 	switch h.Kind {
-	case "":
-		return credhelperFixture{}, errors.New("missing kind")
 	case "CredentialRequest":
 		var r credhelperRequest
 		if err := decodeStrict(trimmed, &r); err != nil {
 			return credhelperFixture{}, err
 		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, trimmed); err != nil {
+			return credhelperFixture{}, err
+		}
+		if compact.Len() > credhelperRequestMax {
+			return credhelperFixture{}, fmt.Errorf("request over %d bytes encoded", credhelperRequestMax)
+		}
 		return credhelperFixture{kind: h.Kind, action: r.Action}, validateCredhelperRequest(r)
 	case "Credential":
 		var c credhelperCredential
-		if err := decodeStrict(trimmed, &c); err != nil {
+		if err := json.Unmarshal(trimmed, &c); err != nil {
 			return credhelperFixture{}, err
 		}
 		exp, err := validateCredhelperCredential(c)
 		return credhelperFixture{kind: h.Kind, credential: &c, expiry: exp}, err
 	case "Status":
+		for _, name := range top {
+			if strings.EqualFold(name, "access_token") {
+				return credhelperFixture{}, errors.New("a Status never carries a token")
+			}
+		}
 		var s credhelperStatus
-		if err := decodeStrict(trimmed, &s); err != nil {
+		if err := json.Unmarshal(trimmed, &s); err != nil {
 			return credhelperFixture{}, err
 		}
 		if _, err := parseCredhelperTimestamp(s.ExpirationTimestamp); err != nil {
@@ -164,24 +299,13 @@ func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
 		return credhelperFixture{kind: h.Kind}, nil
 	case "CredentialError":
 		var e credhelperError
-		if err := decodeStrict(trimmed, &e); err != nil {
+		if err := json.Unmarshal(trimmed, &e); err != nil {
 			return credhelperFixture{}, err
 		}
-		return credhelperFixture{kind: h.Kind}, validateCredhelperError(e)
+		return credhelperFixture{kind: h.Kind, errorCode: e.Error}, validateCredhelperError(e)
 	default:
 		return credhelperFixture{}, fmt.Errorf("unknown kind %q", h.Kind)
 	}
-}
-
-// firstJSONValue returns the first JSON value of raw (or raw itself when it
-// does not decode), so the header read does not trip over trailing data that
-// decodeStrict reports with a clearer message.
-func firstJSONValue(raw []byte) []byte {
-	var m json.RawMessage
-	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&m); err != nil {
-		return raw
-	}
-	return m
 }
 
 func validateCredhelperRequest(r credhelperRequest) error {
@@ -203,6 +327,12 @@ func validateCredhelperRequest(r credhelperRequest) error {
 	}
 	if *r.Refresh && r.Action != "get" {
 		return errors.New("refresh is only valid on get")
+	}
+	if *r.Refresh != (r.RefusedTokenSHA256 != "") {
+		return errors.New("refused_token_sha256 is sent exactly with refresh")
+	}
+	if r.RefusedTokenSHA256 != "" && !credhelperSHA256RE.MatchString(r.RefusedTokenSHA256) {
+		return errors.New("refused_token_sha256 is not lowercase hex SHA-256")
 	}
 	if r.Client == nil || r.Client.Name == "" || r.Client.Version == "" {
 		return errors.New("missing client name or version")
@@ -274,11 +404,11 @@ func validateCredhelperResource(resource, origin string) error {
 			port = "80"
 		}
 	}
-	got := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname())
-	if strings.Contains(u.Hostname(), ":") {
-		got = strings.ToLower(u.Scheme) + "://[" + strings.ToLower(u.Hostname()) + "]"
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
-	if got+":"+port != origin {
+	if strings.ToLower(u.Scheme)+"://"+host+":"+port != origin {
 		return errors.New("resource is not on the request's origin")
 	}
 	return nil
@@ -288,17 +418,20 @@ func validateCredhelperChallenge(c credhelperChallenge) error {
 	if c.Scheme == "" {
 		return errors.New("challenge without scheme")
 	}
+	sum := 0
 	for _, v := range []string{c.Scheme, c.Realm, c.Error, c.Scope, c.ResourceMetadata} {
 		if len(v) > credhelperChallengeValueMax {
 			return fmt.Errorf("challenge value over %d bytes", credhelperChallengeValueMax)
 		}
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x20 || v[i] > 0x7e {
+				return errors.New("challenge value outside printable ASCII")
+			}
+		}
+		sum += len(v)
 	}
-	enc, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	if len(enc) > credhelperChallengeMax {
-		return fmt.Errorf("challenge over %d bytes encoded", credhelperChallengeMax)
+	if sum > credhelperChallengeSumMax {
+		return fmt.Errorf("challenge values sum to over %d bytes", credhelperChallengeSumMax)
 	}
 	return nil
 }
@@ -315,8 +448,8 @@ func validateCredhelperCredential(c credhelperCredential) (time.Time, error) {
 	if c.TokenType != "" && !strings.EqualFold(c.TokenType, "Bearer") {
 		return time.Time{}, errors.New("token_type is not Bearer")
 	}
-	if c.ExpiresIn != nil && *c.ExpiresIn <= 0 {
-		return time.Time{}, errors.New("expires_in must be a positive integer")
+	if c.ExpiresIn != nil && (*c.ExpiresIn < 1 || *c.ExpiresIn > credhelperExpiresInMax) {
+		return time.Time{}, fmt.Errorf("expires_in must be an integer from 1 to %d", credhelperExpiresInMax)
 	}
 	return parseCredhelperTimestamp(c.ExpirationTimestamp)
 }
@@ -325,9 +458,13 @@ func parseCredhelperTimestamp(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
+	const msg = "expirationTimestamp is not RFC 3339 YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)"
+	if !credhelperTimestampRE.MatchString(s) {
+		return time.Time{}, errors.New(msg)
+	}
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
-		return time.Time{}, errors.New("expirationTimestamp is not RFC 3339 with a time zone")
+		return time.Time{}, errors.New(msg)
 	}
 	return t, nil
 }
@@ -344,8 +481,8 @@ func validateCredhelperError(e credhelperError) error {
 			return errors.New("unsupported_version without supported")
 		}
 		for _, v := range e.Supported {
-			if v == "" {
-				return errors.New("empty entry in supported")
+			if !credhelperAPIVersionRE.MatchString(v) {
+				return errors.New("supported entry is not a beads.credential version")
 			}
 		}
 	} else if e.Supported != nil {
@@ -378,46 +515,6 @@ func readCredhelperFixtures(t *testing.T, sub string) map[string][]byte {
 	return out
 }
 
-func TestCredhelperValidFixturesConform(t *testing.T) {
-	seen := map[string]bool{}
-	for name, raw := range readCredhelperFixtures(t, "valid") {
-		t.Run(name, func(t *testing.T) {
-			f, err := validateCredhelperFixture(raw)
-			if err != nil {
-				t.Fatalf("valid fixture refused: %v", err)
-			}
-			if !strings.HasPrefix(name, kindFilePrefix(f.kind)) {
-				t.Fatalf("fixture of kind %s should be named %s*.json", f.kind, kindFilePrefix(f.kind))
-			}
-			seen[f.kind] = true
-			if f.action != "" {
-				seen[f.kind+"/"+f.action] = true
-			}
-		})
-	}
-	for _, want := range []string{
-		"CredentialRequest/get", "CredentialRequest/login", "CredentialRequest/logout",
-		"Credential", "Status", "CredentialError",
-	} {
-		if !seen[want] {
-			t.Errorf("no valid fixture covers %s", want)
-		}
-	}
-	// One valid CredentialError per code.
-	codes := map[string]bool{}
-	for name, raw := range readCredhelperFixtures(t, "valid") {
-		var e credhelperError
-		if strings.HasPrefix(name, "error-") && json.Unmarshal(raw, &e) == nil {
-			codes[e.Error] = true
-		}
-	}
-	for code := range credhelperErrorCodes {
-		if !codes[code] {
-			t.Errorf("no valid CredentialError fixture for %s", code)
-		}
-	}
-}
-
 func kindFilePrefix(kind string) string {
 	switch kind {
 	case "CredentialRequest":
@@ -432,12 +529,70 @@ func kindFilePrefix(kind string) string {
 	return "?"
 }
 
+func TestCredhelperValidFixturesConform(t *testing.T) {
+	seen := map[string]bool{}
+	for name, raw := range readCredhelperFixtures(t, "valid") {
+		t.Run(name, func(t *testing.T) {
+			f, err := validateCredhelperFixture(raw)
+			if err != nil {
+				t.Fatalf("valid fixture refused: %v", err)
+			}
+			if !strings.HasPrefix(name, kindFilePrefix(f.kind)) {
+				t.Fatalf("fixture of kind %s should be named %s*.json", f.kind, kindFilePrefix(f.kind))
+			}
+			// Strict decode: catches a typo that the reader would ignore.
+			var target any
+			switch f.kind {
+			case "CredentialRequest":
+				target = &credhelperRequest{}
+			case "Credential":
+				target = &credhelperCredential{}
+			case "Status":
+				target = &credhelperStatus{}
+			case "CredentialError":
+				target = &credhelperError{}
+			}
+			if err := decodeStrict(bytes.TrimSpace(raw), target); err != nil {
+				t.Fatalf("valid fixture has a member the spec does not define: %v", err)
+			}
+			seen[f.kind] = true
+			if f.action != "" {
+				seen[f.kind+"/"+f.action] = true
+			}
+			if f.errorCode != "" {
+				seen["CredentialError/"+f.errorCode] = true
+			}
+		})
+	}
+	want := []string{
+		"CredentialRequest/get", "CredentialRequest/login", "CredentialRequest/logout",
+		"Credential", "Status", "CredentialError",
+	}
+	for code := range credhelperErrorCodes {
+		want = append(want, "CredentialError/"+code)
+	}
+	for _, w := range want {
+		if !seen[w] {
+			t.Errorf("no valid fixture covers %s", w)
+		}
+	}
+}
+
 // credhelperInvalid lists every fixture in testdata/credhelper/invalid with a
 // substring of the reason it must be refused for.
 var credhelperInvalid = map[string]string{
 	"array.json":                                  "not a JSON object",
 	"not-json.json":                               "not a JSON object",
 	"trailing-data.json":                          "trailing data",
+	"credential-bom.json":                         "byte-order mark",
+	"credential-not-utf8.json":                    "not UTF-8",
+	"credential-duplicate-member.json":            "duplicate member name",
+	"credential-case-variant-field.json":          "differs only in case",
+	"credential-case-variant-access-token.json":   "differs only in case",
+	"credential-legacy-token-field.json":          `reserved member name "token"`,
+	"credential-token-case-variant.json":          `reserved member name "Token"`,
+	"credential-username-field.json":              `reserved member name "username"`,
+	"credential-username-upper.json":              `reserved member name "USERNAME"`,
 	"credential-missing-access-token.json":        "missing access_token",
 	"credential-empty-access-token.json":          "missing access_token",
 	"credential-whitespace-access-token.json":     "whitespace",
@@ -445,28 +600,38 @@ var credhelperInvalid = map[string]string{
 	"credential-mac-token-type.json":              "not Bearer",
 	"credential-bad-expiration.json":              "RFC 3339",
 	"credential-expiration-no-zone.json":          "RFC 3339",
-	"credential-zero-expires-in.json":             "positive integer",
+	"credential-expiration-lowercase.json":        "RFC 3339",
+	"credential-expiration-no-seconds.json":       "RFC 3339",
+	"credential-zero-expires-in.json":             "expires_in must be",
+	"credential-expires-in-too-large.json":        "expires_in must be",
 	"credential-string-expires-in.json":           "cannot unmarshal",
 	"credential-missing-apiversion.json":          "missing apiVersion",
 	"credential-wrong-apiversion.json":            "apiVersion",
 	"credential-missing-kind.json":                "missing kind",
 	"credential-unknown-kind.json":                "unknown kind",
-	"credential-legacy-token-field.json":          `unknown field "token"`,
-	"status-with-access-token.json":               `unknown field "access_token"`,
+	"status-with-access-token.json":               "a Status never carries a token",
+	"status-with-token-upper.json":                `reserved member name "TOKEN"`,
+	"status-with-username.json":                   `reserved member name "username"`,
 	"status-bad-expiration.json":                  "RFC 3339",
 	"error-missing-code.json":                     "missing error",
 	"error-unknown-code.json":                     "unknown error code",
 	"error-unsupported-version-no-supported.json": "without supported",
 	"error-supported-on-other-code.json":          "only sent with unsupported_version",
+	"error-other-apiversion.json":                 "apiVersion",
 	"request-missing-action.json":                 "missing action",
 	"request-unknown-action.json":                 "unknown action",
 	"request-interactive-get.json":                "interactive",
 	"request-login-not-interactive.json":          "interactive",
 	"request-refresh-on-login.json":               "refresh is only valid on get",
+	"request-refresh-without-hash.json":           "exactly with refresh",
+	"request-hash-without-refresh.json":           "exactly with refresh",
+	"request-hash-uppercase.json":                 "lowercase hex",
 	"request-challenge-without-refresh.json":      "only sent with refresh",
 	"request-challenge-unknown-param.json":        `unknown field "error_uri"`,
 	"request-challenge-value-too-long.json":       "challenge value over",
-	"request-challenge-too-large.json":            "encoded",
+	"request-challenge-non-ascii.json":            "printable ASCII",
+	"request-challenge-too-large.json":            "sum to over",
+	"request-too-large.json":                      "request over",
 	"request-resource-with-query.json":            "query",
 	"request-resource-with-userinfo.json":         "userinfo",
 	"request-resource-with-fragment.json":         "fragment",
