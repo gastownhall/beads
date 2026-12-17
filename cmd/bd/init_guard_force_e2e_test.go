@@ -183,3 +183,17 @@ func TestInitServerModeFailedOpenLeavesNoDataDir(t *testing.T) {
 		t.Fatalf("a server-mode init that failed at the store open must not leave %s behind (stat err %v):\n%s", doltDir, statErr, out)
 	}
 }
+
+// TestInitServerModeFailedOpenRetryGivesSameAnswer pins GH#8836 (AC-2): after
+// a failed first init, a retry against the still-unreachable server fails the
+// same way instead of reporting an existing database and --reinit-local.
+func TestInitServerModeFailedOpenRetryGivesSameAnswer(t *testing.T) {
+	projectDir, _ := writeUnreachableServerCloneFixture(t)
+	env := initGuardE2EEnv(t, 1)
+	args := []string{"init", "--prefix", "demo", "--non-interactive", "--skip-hooks", "--skip-agents"}
+
+	first, err := runExternalServerBD(t, projectDir, env, args...)
+	assertInitFailedAtUnreachableOpen(t, "first init", first, err)
+	second, err := runExternalServerBD(t, projectDir, env, args...)
+	assertInitFailedAtUnreachableOpen(t, "retry", second, err)
+}
