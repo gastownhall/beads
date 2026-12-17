@@ -13,7 +13,8 @@ below covers the branch. Publication has its own check.
 | --- | --- |
 | Match the latest stable CLI | [v1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0) matched `docs/cli-docs.pin`. Commit `873d02092` regenerated the reference. `scripts/generate-cli-docs.sh --check` passed. |
 | Make the version visible | [README](../../README.md), [Mintlify banner](../../docs/docs.json), [homepage](../../docs/index.md) and [release checklist](../../RELEASING.md). The preview showed the banner on 35 pages, including [bd versions](../../docs/cli-reference/versions.md). |
-| Put the reader's first result first | The README and [Quick Start](../../docs/getting-started/quickstart.md) use a README draft and review. Both examples ran on Linux with the 1.4.0 release binary. Only the draft was ready, claiming set `in_progress`, and closing it exposed the same review ID in a fresh shell. |
+| Keep installation short | The README installs the CLI once and runs `bd init` in the reader's own project. The installer verified the 1.4.0 archive checksum on Linux. Plain initialization created an embedded database. The Codex, Claude Code and Factory setup commands worked. |
+| Demonstrate dependencies | The [Quick Start](../../docs/getting-started/quickstart.md) uses a README draft and review. Only the draft was ready, claiming set `in_progress`, and closing it exposed the same review ID in a fresh shell. |
 | Let agents resume safely | [Agent workflow](../../docs/getting-started/agents.md). Verified the claim, appended note, resumed issue, close and discovered task. The guide tells agents to stop on migration refusals. |
 | Make first setup and team sync safe | [Installation](../../docs/getting-started/installation.md), [IDE setup](../../docs/getting-started/ide-setup.md) and [sync](../../docs/getting-started/sync-setup.md). Checked Claude and Codex recipes, bootstrapped a second clone, pushed a closure back and tested explicit remote setup in a third workspace. `5dc79b460` credits [#7393](https://github.com/gastownhall/beads/pull/7393). |
 | Protect upgrades and explain the read outage | [Upgrading](../../docs/getting-started/upgrading.md), [recovery](../../docs/recovery/upgrade.md) and [legacy upgrades](../../docs/recovery/legacy-upgrades.md). Verified 1.3.4 refusal under 1.4.0, v66 to v74, cold restore and adoption via a local Dolt remote. [#7285](https://github.com/gastownhall/beads/issues/7285) covers the older shared-server distinction. |
@@ -49,7 +50,8 @@ published example through the second `bd ready`.
 ## Separate follow-ups
 
 - **Executable examples.** [#8812](https://github.com/gastownhall/beads/issues/8812)
-  owns the README and Quick Start CI checks. Run the actual examples with
+  owns the README setup and Quick Start CI checks. Verify initialization
+  for the README and the dependency sequence for the guide. Run both with
   an embedded-capable release binary, locally and in CI. The docs build
   in `scripts/resolve-docs-bd.sh` uses `CGO_ENABLED=0`.
   Its 1.4.0 binary failed at `bd init` in a disposable repository. The

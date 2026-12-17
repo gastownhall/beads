@@ -47,11 +47,12 @@ The [Quick Start](../../docs/getting-started/quickstart.md#initialize)
 now shows how to verify local initialization. Changing the CLI warning
 to an informational message in new local projects is a separate suggestion.
 
-**Pasting the README into Zsh.** Interactive Zsh passed an inline comment
+**Pasting the README into Zsh.** In an earlier draft, interactive Zsh passed an inline comment
 to `bd dep add` as extra arguments. Both tasks then appeared ready.
 Moving the comments into prose restored the expected draft and review
 sequence in Bash and interactive Zsh. A successful `bd ready` exit code
-alone would have missed the failure.
+alone would have missed the failure. The README now covers installation
+and plain `bd init`. The dependency exercise lives in the Quick Start.
 
 **Agent handoff.** Two independent agents received the same prompt and
 claimed different tasks as blue and green. Assembly had two blockers,
