@@ -333,6 +333,8 @@ type credentialEnvelope struct {
 var (
 	credCacheMu sync.Mutex
 	credCache   = map[string]cachedCred{}
+	// credInflight holds the run in progress per command, under credCacheMu.
+	credInflight = map[string]*credCall{}
 
 	// credRunner runs the helper; a package var so tests can stub it without a shell.
 	credRunner = func(ctx context.Context, command string) ([]byte, error) {
@@ -361,6 +363,11 @@ var (
 // resolveCredentialToken returns the token (and any username/expiry) for the given
 // helper command, using a process-level cache keyed by the command so repeated opens
 // don't re-spawn the helper until the token is near expiry. It is concurrency-safe.
+//
+// Resolves that miss together share one run (single flight, per command): a
+// burst of 401s across separate providers re-mints once, not once each. A
+// waiter stops waiting when its own context ends; it shares the run's result,
+// error included.
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
 	env, err := resolveCredentialEnvelope(ctx, command)
 	if err != nil {
@@ -371,34 +378,65 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 
 // resolveCredentialEnvelope is resolveCredentialToken with the token type.
 func resolveCredentialEnvelope(ctx context.Context, command string) (credentialEnvelope, error) {
-	now := time.Now()
-
 	credCacheMu.Lock()
-	if c, ok := credCache[command]; ok && now.Before(c.expires.Add(-credExpirySkew)) {
-		env := credentialEnvelope{token: c.token, username: c.username, tokenType: c.tokenType, expiry: c.expires}
+	if c, ok := credCache[command]; ok && time.Now().Before(c.expires.Add(-credExpirySkew)) {
 		credCacheMu.Unlock()
-		return env, nil
+		return c.envelope(), nil
 	}
+	if call, ok := credInflight[command]; ok {
+		credCacheMu.Unlock()
+		select {
+		case <-call.done:
+			return call.cred.envelope(), call.err
+		case <-ctx.Done():
+			return credentialEnvelope{}, fmt.Errorf("credential command: %w", ctx.Err())
+		}
+	}
+	call := &credCall{done: make(chan struct{})}
+	credInflight[command] = call
 	credCacheMu.Unlock()
 
+	call.cred, call.err = runCredentialCommand(ctx, command)
+
+	credCacheMu.Lock()
+	if call.err == nil {
+		credCache[command] = call.cred
+	}
+	delete(credInflight, command)
+	credCacheMu.Unlock()
+	close(call.done)
+	return call.cred.envelope(), call.err
+}
+
+// envelope is the cached answer as a parsed one.
+func (c cachedCred) envelope() credentialEnvelope {
+	return credentialEnvelope{token: c.token, username: c.username, tokenType: c.tokenType, expiry: c.expires}
+}
+
+// credCall is one in-flight run of a credential command.
+type credCall struct {
+	done chan struct{}
+	cred cachedCred
+	err  error
+}
+
+// runCredentialCommand runs the helper once and parses its answer.
+func runCredentialCommand(ctx context.Context, command string) (cachedCred, error) {
+	now := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, credCommandTimeout)
 	defer cancel()
 	raw, err := credRunner(runCtx, command)
 	if err != nil {
-		return credentialEnvelope{}, fmt.Errorf("credential command failed: %w", err)
+		return cachedCred{}, fmt.Errorf("credential command failed: %w", err)
 	}
 	env, err := parseCredentialEnvelope(raw)
 	if err != nil {
-		return credentialEnvelope{}, err
+		return cachedCred{}, err
 	}
 	if env.expiry.IsZero() {
 		env.expiry = now.Add(credDefaultTTL)
 	}
-
-	credCacheMu.Lock()
-	credCache[command] = cachedCred{token: env.token, username: env.username, tokenType: env.tokenType, expires: env.expiry}
-	credCacheMu.Unlock()
-	return env, nil
+	return cachedCred{token: env.token, username: env.username, tokenType: env.tokenType, expires: env.expiry}, nil
 }
 
 // parseCredential extracts the token (and any username/expiry) from a helper's

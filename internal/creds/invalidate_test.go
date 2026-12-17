@@ -3,6 +3,7 @@ package creds
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -72,4 +73,68 @@ func TestCommandSourceIsAnInvalidator(t *testing.T) {
 	}
 	// An unconfigured source has nothing to drop, and must not panic.
 	CommandSource{}.InvalidateIf("canary-tok-2")
+}
+
+// TestConcurrentResolvesOfOneCommandRunItOnce: resolves of the same command
+// that miss the cache together share one run, so separate providers (one per
+// dialed client) re-mint once after a burst of 401s, not once each.
+func TestConcurrentResolvesOfOneCommandRunItOnce(t *testing.T) {
+	resetCache(t)
+	var mu sync.Mutex
+	calls := 0
+	release := make(chan struct{})
+	credRunner = func(context.Context, string) ([]byte, error) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-release
+		return []byte(`{"token":"canary-sf","expires_in":3600}`), nil
+	}
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cred, _, err := CommandSource{Command: "helper --sf"}.Resolve(context.Background())
+			if err == nil && cred.Value != "canary-sf" {
+				err = fmt.Errorf("value %q", cred.Value)
+			}
+			errs <- err
+		}()
+	}
+	time.Sleep(50 * time.Millisecond) // let every resolve reach the in-flight run
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("the helper ran %d times, want 1", calls)
+	}
+}
+
+// TestAWaiterHonoursItsOwnContext: a resolve that joined another's run stops
+// waiting when its own context ends.
+func TestAWaiterHonoursItsOwnContext(t *testing.T) {
+	resetCache(t)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	credRunner = func(context.Context, string) ([]byte, error) {
+		close(started)
+		<-release
+		return []byte("canary-late"), nil
+	}
+	defer close(release)
+	go func() { _, _, _ = CommandSource{Command: "helper --ctx"}.Resolve(context.Background()) }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := (CommandSource{Command: "helper --ctx"}).Resolve(ctx); err == nil {
+		t.Fatal("a canceled waiter still waited for the run")
+	}
 }

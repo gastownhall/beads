@@ -283,3 +283,86 @@ func TestTheInsecureGuardForwardsRefreshChallenge(t *testing.T) {
 		t.Fatalf("RefreshChallenge over a plain provider: %v", err)
 	}
 }
+
+// TestAFailedReMintDoesNotResendTheRefusedToken: when the re-run command
+// fails, the provider forgets the refused token, so the next request runs the
+// ladder again instead of sending what the server just refused.
+func TestAFailedReMintDoesNotResendTheRefusedToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the counter fixture is a POSIX sh script")
+	}
+	counter := filepath.Join(t.TempDir(), "runs")
+	q := "'" + strings.ReplaceAll(counter, "'", `'\''`) + "'"
+	command := fmt.Sprintf(`n=$(cat %s 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > %s; if [ "$n" -eq 1 ]; then printf %s; else exit 3; fi`, q, q, rerunT1)
+	clearCredentialEnvironment(t)
+	t.Setenv(TokenCommandEnv, "127.0.0.1="+command)
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	if got := authorizeWith(t, p); got != "Bearer "+rerunT1 {
+		t.Fatalf("Authorization = %q", redact(got))
+	}
+	if _, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer " + rerunT1}); err == nil {
+		t.Fatal("a failing re-mint reported no error")
+	}
+	got, err := authorizeRerun(t, p)
+	if got == "Bearer "+rerunT1 {
+		t.Fatal("the refused token was sent again after a failed re-mint")
+	}
+	if err == nil {
+		t.Error("the next request did not run the ladder again (the command still fails)")
+	}
+}
+
+// TestSeparateProvidersReMintOnce: eight clients, each with its own
+// provider, refused on one token re-run the shared command once between them.
+func TestSeparateProvidersReMintOnce(t *testing.T) {
+	command, runs := counterCommand(t, rerunT1, rerunT2)
+	clearCredentialEnvironment(t)
+	t.Setenv(TokenCommandEnv, "127.0.0.1="+command)
+	const n = 8
+	providers := make([]*BearerProvider, n)
+	for i := range providers {
+		providers[i] = NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+		if got := authorizeWith(t, providers[i]); got != "Bearer "+rerunT1 {
+			t.Fatalf("Authorization = %q", redact(got))
+		}
+	}
+	var wg sync.WaitGroup
+	for _, p := range providers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			retry, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer " + rerunT1})
+			if err != nil || !retry {
+				t.Errorf("RefreshChallenge = %v, %v; want a retry", retry, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := runs(); got != 2 {
+		t.Errorf("token command ran %d times, want 2", got)
+	}
+}
+
+func TestTheDefaultLadderGivesTheHint(t *testing.T) {
+	p := NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080"))
+	if p.UnauthenticatedHint() != wire.UnauthenticatedHint {
+		t.Errorf("BearerProvider hint = %q", p.UnauthenticatedHint())
+	}
+	g := &insecureCredentialGuard{inner: p}
+	if g.UnauthenticatedHint() != wire.UnauthenticatedHint {
+		t.Error("the plaintext guard hides the default ladder's hint")
+	}
+	if (&insecureCredentialGuard{inner: noopProvider{}}).UnauthenticatedHint() != "" {
+		t.Error("the plaintext guard invents a hint for a provider that gives none")
+	}
+}
+
+func authorizeRerun(t *testing.T, p *BearerProvider) (string, error) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v0/beads/context", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.Authorize(context.Background(), req)
+	return req.Header.Get("Authorization"), err
+}

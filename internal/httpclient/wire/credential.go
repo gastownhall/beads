@@ -88,4 +88,16 @@ func (c *Client) refreshAfter401(ctx context.Context, challenge *Challenge, refu
 func (c *Client) annotate401(prob *ProblemError, sentAuth string) {
 	prob.CredentialSource = credentialSource(c.creds)
 	prob.NoCredential = sentAuth == ""
+	if h, ok := c.creds.(unauthenticatedHinter); ok {
+		prob.Hint = stripControlRunes(h.UnauthenticatedHint())
+	}
+}
+
+// unauthenticatedHinter is the optional half of a CredentialProvider that
+// knows how its credential is configured, and so what an operator should
+// check after a final 401. The default bearer ladder returns
+// UnauthenticatedHint; a provider an embedder or a gateway build supplies
+// gives no hint, so a 401 never points its user at settings it does not read.
+type unauthenticatedHinter interface {
+	UnauthenticatedHint() string
 }

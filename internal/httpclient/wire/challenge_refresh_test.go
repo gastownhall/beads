@@ -60,6 +60,10 @@ func (p *challengeToken) RefreshChallenge(_ context.Context, info RefreshInfo) (
 
 func (p *challengeToken) Source() string { return p.source }
 
+// UnauthenticatedHint marks this test provider as standing in for the
+// default ladder, whose settings the hint names.
+func (p *challengeToken) UnauthenticatedHint() string { return UnauthenticatedHint }
+
 func (p *challengeToken) seen() []RefreshInfo {
 	p.mu.Lock()
 	defer p.mu.Unlock()
