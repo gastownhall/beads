@@ -46,16 +46,45 @@ var (
 	credhelperAPIVersionRE = regexp.MustCompile(`^beads\.credential/v[1-9][0-9]*$`)
 )
 
-// credhelperDefinedNames is every member name the spec defines, in any object.
-// A member that matches one of them only case-insensitively is refused.
-var credhelperDefinedNames = []string{
-	"apiVersion", "kind",
-	"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256",
-	"challenge", "config", "client",
-	"scheme", "realm", "error", "scope", "resource_metadata",
-	"name", "version",
-	"access_token", "token_type", "expirationTimestamp", "expires_in", "subject",
-	"error_description", "supported",
+// Member names the spec defines, per object. A member that matches a name
+// defined for its own object only case-insensitively is refused; a name
+// defined only for another object or kind is unknown and ignored.
+var (
+	credhelperEnvelopeNames = []string{"apiVersion", "kind"}
+	credhelperKindNames     = map[string][]string{
+		"CredentialRequest": {"action", "resource", "origin", "interactive", "refresh", "refused_token_sha256", "challenge", "config", "client"},
+		"Credential":        {"access_token", "token_type", "expirationTimestamp", "expires_in", "scope", "subject"},
+		"Status":            {"subject", "expirationTimestamp"},
+		"CredentialError":   {"error", "error_description", "supported"},
+	}
+	credhelperChallengeNames = []string{"scheme", "realm", "error", "scope", "resource_metadata"}
+	credhelperClientNames    = []string{"name", "version"}
+)
+
+// checkCredhelperCase refuses a key of obj that differs only in case from one
+// of defined.
+func checkCredhelperCase(keys []string, defined []string) error {
+	for _, key := range keys {
+		for _, d := range defined {
+			if key != d && strings.EqualFold(key, d) {
+				return fmt.Errorf("member name %q differs only in case from %q", key, d)
+			}
+		}
+	}
+	return nil
+}
+
+func credhelperObjectKeys(raw json.RawMessage) []string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // credhelperReservedNames may not appear in any response, in any letter case:
@@ -153,16 +182,15 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-// scanCredhelperMembers checks framing and member names over the whole value:
-// exactly one JSON object, unique names in every object, and no name that
-// differs only in case from a defined one (outside config, whose keys are
-// free-form). It returns the top-level member names.
+// scanCredhelperMembers checks framing over the whole value: exactly one JSON
+// object and unique member names in every object. It returns the top-level
+// member names.
 func scanCredhelperMembers(raw []byte) ([]string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var top []string
-	var walk func(depth int, inConfig bool) error
-	walk = func(depth int, inConfig bool) error {
+	var walk func(depth int) error
+	walk = func(depth int) error {
 		tok, err := dec.Token()
 		if err != nil {
 			return err
@@ -180,17 +208,10 @@ func scanCredhelperMembers(raw []byte) ([]string, error) {
 					return fmt.Errorf("duplicate member name %q", key)
 				}
 				seen[key] = true
-				if !inConfig {
-					for _, d := range credhelperDefinedNames {
-						if key != d && strings.EqualFold(key, d) {
-							return fmt.Errorf("member name %q differs only in case from %q", key, d)
-						}
-					}
-				}
 				if depth == 0 {
 					top = append(top, key)
 				}
-				if err := walk(depth+1, depth == 0 && key == "config"); err != nil {
+				if err := walk(depth + 1); err != nil {
 					return err
 				}
 			}
@@ -198,7 +219,7 @@ func scanCredhelperMembers(raw []byte) ([]string, error) {
 			return err
 		case json.Delim('['):
 			for dec.More() {
-				if err := walk(depth+1, false); err != nil {
+				if err := walk(depth + 1); err != nil {
 					return err
 				}
 			}
@@ -207,7 +228,7 @@ func scanCredhelperMembers(raw []byte) ([]string, error) {
 		}
 		return nil
 	}
-	if err := walk(0, false); err != nil {
+	if err := walk(0); err != nil {
 		return nil, err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -231,6 +252,9 @@ func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
 	if err != nil {
 		return credhelperFixture{}, err
 	}
+	if err := checkCredhelperCase(top, credhelperEnvelopeNames); err != nil {
+		return credhelperFixture{}, err
+	}
 	var h credhelperHeader
 	if err := json.Unmarshal(trimmed, &h); err != nil {
 		return credhelperFixture{}, fmt.Errorf("header: %w", err)
@@ -240,6 +264,21 @@ func validateCredhelperFixture(raw []byte) (credhelperFixture, error) {
 	}
 	if h.Kind == "" {
 		return credhelperFixture{}, errors.New("missing kind")
+	}
+	if err := checkCredhelperCase(top, credhelperKindNames[h.Kind]); err != nil {
+		return credhelperFixture{}, err
+	}
+	if h.Kind == "CredentialRequest" {
+		var objs map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &objs); err != nil {
+			return credhelperFixture{}, err
+		}
+		if err := checkCredhelperCase(credhelperObjectKeys(objs["challenge"]), credhelperChallengeNames); err != nil {
+			return credhelperFixture{}, err
+		}
+		if err := checkCredhelperCase(credhelperObjectKeys(objs["client"]), credhelperClientNames); err != nil {
+			return credhelperFixture{}, err
+		}
 	}
 	if h.Kind != "CredentialRequest" {
 		for _, name := range top {
@@ -581,67 +620,71 @@ func TestCredhelperValidFixturesConform(t *testing.T) {
 // credhelperInvalid lists every fixture in testdata/credhelper/invalid with a
 // substring of the reason it must be refused for.
 var credhelperInvalid = map[string]string{
-	"array.json":                                  "not a JSON object",
-	"not-json.json":                               "not a JSON object",
-	"trailing-data.json":                          "trailing data",
-	"credential-bom.json":                         "byte-order mark",
-	"credential-not-utf8.json":                    "not UTF-8",
-	"credential-duplicate-member.json":            "duplicate member name",
-	"credential-case-variant-field.json":          "differs only in case",
-	"credential-case-variant-access-token.json":   "differs only in case",
-	"credential-legacy-token-field.json":          `reserved member name "token"`,
-	"credential-token-case-variant.json":          `reserved member name "Token"`,
-	"credential-username-field.json":              `reserved member name "username"`,
-	"credential-username-upper.json":              `reserved member name "USERNAME"`,
-	"credential-missing-access-token.json":        "missing access_token",
-	"credential-empty-access-token.json":          "missing access_token",
-	"credential-whitespace-access-token.json":     "whitespace",
-	"credential-dpop-token-type.json":             "not Bearer",
-	"credential-mac-token-type.json":              "not Bearer",
-	"credential-bad-expiration.json":              "RFC 3339",
-	"credential-expiration-no-zone.json":          "RFC 3339",
-	"credential-expiration-lowercase.json":        "RFC 3339",
-	"credential-expiration-no-seconds.json":       "RFC 3339",
-	"credential-zero-expires-in.json":             "expires_in must be",
-	"credential-expires-in-too-large.json":        "expires_in must be",
-	"credential-string-expires-in.json":           "cannot unmarshal",
-	"credential-missing-apiversion.json":          "missing apiVersion",
-	"credential-wrong-apiversion.json":            "apiVersion",
-	"credential-missing-kind.json":                "missing kind",
-	"credential-unknown-kind.json":                "unknown kind",
-	"status-with-access-token.json":               "a Status never carries a token",
-	"status-with-token-upper.json":                `reserved member name "TOKEN"`,
-	"status-with-username.json":                   `reserved member name "username"`,
-	"status-bad-expiration.json":                  "RFC 3339",
-	"error-missing-code.json":                     "missing error",
-	"error-unknown-code.json":                     "unknown error code",
-	"error-unsupported-version-no-supported.json": "without supported",
-	"error-supported-on-other-code.json":          "only sent with unsupported_version",
-	"error-other-apiversion.json":                 "apiVersion",
-	"request-missing-action.json":                 "missing action",
-	"request-unknown-action.json":                 "unknown action",
-	"request-interactive-get.json":                "interactive",
-	"request-login-not-interactive.json":          "interactive",
-	"request-refresh-on-login.json":               "refresh is only valid on get",
-	"request-refresh-without-hash.json":           "exactly with refresh",
-	"request-hash-without-refresh.json":           "exactly with refresh",
-	"request-hash-uppercase.json":                 "lowercase hex",
-	"request-challenge-without-refresh.json":      "only sent with refresh",
-	"request-challenge-unknown-param.json":        `unknown field "error_uri"`,
-	"request-challenge-value-too-long.json":       "challenge value over",
-	"request-challenge-non-ascii.json":            "printable ASCII",
-	"request-challenge-too-large.json":            "sum to over",
-	"request-too-large.json":                      "request over",
-	"request-resource-with-query.json":            "query",
-	"request-resource-with-userinfo.json":         "userinfo",
-	"request-resource-with-fragment.json":         "fragment",
-	"request-resource-other-origin.json":          "not on the request's origin",
-	"request-origin-no-port.json":                 "port",
-	"request-origin-with-path.json":               "scheme://host:port only",
-	"request-origin-uppercase.json":               "lowercase",
-	"request-config-non-string.json":              "cannot unmarshal",
-	"request-missing-client.json":                 "client",
-	"request-missing-resource.json":               "missing resource",
+	"array.json":                                    "not a JSON object",
+	"not-json.json":                                 "not a JSON object",
+	"trailing-data.json":                            "trailing data",
+	"credential-bom.json":                           "byte-order mark",
+	"credential-not-utf8.json":                      "not UTF-8",
+	"credential-duplicate-member.json":              "duplicate member name",
+	"credential-case-variant-field.json":            "differs only in case",
+	"credential-case-variant-access-token.json":     "differs only in case",
+	"credential-legacy-token-field.json":            `reserved member name "token"`,
+	"credential-token-case-variant.json":            `reserved member name "Token"`,
+	"credential-username-field.json":                `reserved member name "username"`,
+	"credential-username-upper.json":                `reserved member name "USERNAME"`,
+	"credential-missing-access-token.json":          "missing access_token",
+	"credential-empty-access-token.json":            "missing access_token",
+	"credential-whitespace-access-token.json":       "whitespace",
+	"credential-dpop-token-type.json":               "not Bearer",
+	"credential-mac-token-type.json":                "not Bearer",
+	"credential-bad-expiration.json":                "RFC 3339",
+	"credential-expiration-no-zone.json":            "RFC 3339",
+	"credential-expiration-lowercase.json":          "RFC 3339",
+	"credential-expiration-no-seconds.json":         "RFC 3339",
+	"credential-expiration-comma-fraction.json":     "RFC 3339",
+	"credential-expiration-ten-digit-fraction.json": "RFC 3339",
+	"status-access-token-case-variant.json":         "a Status never carries a token",
+	"request-challenge-case-variant.json":           "differs only in case",
+	"credential-zero-expires-in.json":               "expires_in must be",
+	"credential-expires-in-too-large.json":          "expires_in must be",
+	"credential-string-expires-in.json":             "cannot unmarshal",
+	"credential-missing-apiversion.json":            "missing apiVersion",
+	"credential-wrong-apiversion.json":              "apiVersion",
+	"credential-missing-kind.json":                  "missing kind",
+	"credential-unknown-kind.json":                  "unknown kind",
+	"status-with-access-token.json":                 "a Status never carries a token",
+	"status-with-token-upper.json":                  `reserved member name "TOKEN"`,
+	"status-with-username.json":                     `reserved member name "username"`,
+	"status-bad-expiration.json":                    "RFC 3339",
+	"error-missing-code.json":                       "missing error",
+	"error-unknown-code.json":                       "unknown error code",
+	"error-unsupported-version-no-supported.json":   "without supported",
+	"error-supported-on-other-code.json":            "only sent with unsupported_version",
+	"error-other-apiversion.json":                   "apiVersion",
+	"request-missing-action.json":                   "missing action",
+	"request-unknown-action.json":                   "unknown action",
+	"request-interactive-get.json":                  "interactive",
+	"request-login-not-interactive.json":            "interactive",
+	"request-refresh-on-login.json":                 "refresh is only valid on get",
+	"request-refresh-without-hash.json":             "exactly with refresh",
+	"request-hash-without-refresh.json":             "exactly with refresh",
+	"request-hash-uppercase.json":                   "lowercase hex",
+	"request-challenge-without-refresh.json":        "only sent with refresh",
+	"request-challenge-unknown-param.json":          `unknown field "error_uri"`,
+	"request-challenge-value-too-long.json":         "challenge value over",
+	"request-challenge-non-ascii.json":              "printable ASCII",
+	"request-challenge-too-large.json":              "sum to over",
+	"request-too-large.json":                        "request over",
+	"request-resource-with-query.json":              "query",
+	"request-resource-with-userinfo.json":           "userinfo",
+	"request-resource-with-fragment.json":           "fragment",
+	"request-resource-other-origin.json":            "not on the request's origin",
+	"request-origin-no-port.json":                   "port",
+	"request-origin-with-path.json":                 "scheme://host:port only",
+	"request-origin-uppercase.json":                 "lowercase",
+	"request-config-non-string.json":                "cannot unmarshal",
+	"request-missing-client.json":                   "client",
+	"request-missing-resource.json":                 "missing resource",
 }
 
 func TestCredhelperInvalidFixturesRefused(t *testing.T) {

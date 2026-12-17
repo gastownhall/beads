@@ -41,6 +41,13 @@ The credentials file treats `#` as the start of a comment anywhere on a line,
 so no value, `helper.<key>` values included, can contain `#`. There is no
 quoting or escaping.
 
+**A `method = helper` section rejects unknown keys.** It may hold only
+`method`, `helper`, `helper.<key>` entries and `password`. A `password` is
+ignored by this bd and kept for older bd, which reads only `password`;
+`bd auth status` warns about it. Any other key is a hard error naming the
+file, the section and the key, never a value. This is the same policy as every
+other credentials-file method.
+
 Rules that follow from that placement:
 
 - **Only the matching section runs.** bd never runs a helper because a rung
@@ -129,9 +136,9 @@ bd removes these variables from the environment it passes to the helper:
   helper for another.
 
 bd then sets `BEADS_CREDENTIAL_REQUEST` itself, last. Everything else passes
-through unchanged. That includes the helper ecosystem's own credentials
-(`VAULT_TOKEN`, `AWS_SESSION_TOKEN`, `AWS_PROFILE` and the like), which a
-helper may legitimately need.
+through unchanged. That includes the helper ecosystem's own settings, such as
+a vault token or a cloud session or profile variable, which a helper may
+legitimately need.
 
 A helper MUST take its bd-facing configuration only from the request's
 `config` object, and MUST NOT read any `BEADS_*` or `BD_*` variable other than
@@ -156,6 +163,10 @@ does not scrub the environment, and it may have imported a
 
 - A helper run with exactly `[<executable>, <action>]` and no
   `BEADS_CREDENTIAL_REQUEST` answers `invalid_request`.
+- **Never configure a helper in `BEADS_HTTP_TOKEN_COMMAND` as a bare
+  `<executable> <action>`.** Under an older bd that form would make the helper
+  read a `BEADS_CREDENTIAL_REQUEST` a project's `.beads/.env` may have
+  planted. Always pass the helper's own flags.
 
 bd refuses `BEADS_CREDENTIAL_*` keys in a project `.beads/.env`. That refusal
 ships no later than the `method = helper` implementation.
@@ -164,8 +175,8 @@ ships no later than the `method = helper` implementation.
 
 | Limit | Value |
 |---|---|
-| `get` and `logout` run time | 30 s. On expiry bd kills the helper's whole process group (a Job Object on Windows), not only the helper, then waits at most 5 s more for the output pipes to close (`exec.Cmd.WaitDelay`) before giving up on them, so a grandchild holding a pipe cannot stall bd. |
-| `login` run time | No bd timeout. The helper MUST bound its own flow (for example, the device code's `expires_in`). |
+| `get` and `logout` run time | 30 s. bd runs the helper in its own process group (a Job Object on Windows). On expiry, and also when bd itself is interrupted or terminated, bd kills that whole group, not only the helper, then waits at most 5 s more for the output pipes to close (`exec.Cmd.WaitDelay`) before giving up on them, so a grandchild holding a pipe cannot stall bd. |
+| `login` run time | No bd timeout. The helper MUST bound its own flow (for example, the device code's `expires_in`). The helper stays in bd's foreground process group, so it can read the terminal and receives the user's Ctrl-C directly. |
 | Request (`BEADS_CREDENTIAL_REQUEST`) | 8 KiB encoded. |
 | stdout | 64 KiB. Longer output is an error. |
 | stderr kept (`get`, `logout`) | 4 KiB; the rest is drained and discarded. |
@@ -242,9 +253,11 @@ Every response is one JSON object on stdout.
 - Member names MUST be unique within each object; a duplicate name is an
   error.
 - Member names are matched exactly, case included. `Access_Token` is not
-  `access_token`. bd refuses a response with a member name that differs only
-  in case from a defined name, because common JSON decoders (Go's among them)
-  would otherwise match it silently.
+  `access_token`. bd refuses a response in which an object has a member name
+  that differs only in case from a name this page defines for that object
+  (the envelope plus that kind's fields at the top level), because common JSON
+  decoders (Go's among them) would otherwise match it silently. A name defined
+  only for another object or kind is simply unknown, and ignored.
 
 **Envelope.** Every response MUST carry `apiVersion` and `kind`. Except for an
 `unsupported_version` error (see [Versioning](#versioning)), `apiVersion` MUST
@@ -333,7 +346,7 @@ the origin but never a value:
 
 - output that breaks the [framing](#responses) rules: not UTF-8, a byte-order
   mark, not exactly one JSON object, a duplicate member name, a member name
-  that differs only in case from a defined one;
+  that differs only in case from one defined for that object;
 - a missing `apiVersion` or `kind`, or an `apiVersion` other than the one asked
   (outside `unsupported_version`);
 - a reserved member name (`token`, `username`) in any response, or a token
@@ -373,9 +386,10 @@ keeps its looser rules: a bare token, or JSON without `apiVersion`.
 - bd never writes a helper's token to disk. The helper owns persistence,
   refresh tokens and their rotation.
 - When the server answers 401 with token T:
-  - bd runs `get` with `refresh: true` only if its cache entry still holds T.
-    If the entry already holds a different token, another request has
-    refreshed, and bd retries with that token without calling the helper.
+  - bd runs `get` with `refresh: true` only if its cache entry still holds T
+    or is empty (for example, it expired meanwhile). If the entry already
+    holds a different token, another request has refreshed, and bd retries
+    with that token without calling the helper.
   - There is at most one refresh call per refused token. Concurrent 401s for
     T share it.
   - A refresh call never joins an in-flight non-refresh `get`, which could
@@ -424,8 +438,9 @@ A helper:
 ## Conformance fixtures
 
 `internal/creds/testdata/credhelper/valid/` holds one example of each request
-action, each response kind and each error code. `invalid/` holds envelopes bd
-must refuse, each listed in the test with the reason. The test:
+action, each response kind and each error code. `invalid/` holds responses bd
+must refuse and requests bd must never send, each listed in the test with the
+reason. The test:
 
 - applies the reader rules above to every fixture (framing, exact-case and
   unique member names, reserved names, envelope, per-kind rules);
