@@ -193,10 +193,13 @@ func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.Refresh
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// The rung list is still built inline (resolve), so the command rung is
-	// reached directly here.
-	var inv creds.Invalidator = commandTokenSource{Var: TokenCommandEnv, Base: p.base}
-	inv.InvalidateIf(refused)
+	// Every rung that caches what it resolves drops the refused token, if it
+	// still holds it. Today that is the command rung.
+	for _, s := range defaultLadder(p.base) {
+		if inv, ok := s.(creds.Invalidator); ok {
+			inv.InvalidateIf(refused)
+		}
+	}
 
 	fresh, source, err := p.resolve(ctx)
 	if err != nil {
@@ -249,11 +252,7 @@ func (p *BearerProvider) Source() string {
 // resolved token and the provenance slug of the rung that yielded it (empty for
 // both when the ladder is unconfigured).
 func (p *BearerProvider) resolve(ctx context.Context) (token, source string, err error) {
-	cred, ok, err := creds.ResolveLadder(ctx,
-		envTokenSource{Var: TokenEnv, Base: p.base},
-		commandTokenSource{Var: TokenCommandEnv, Base: p.base},
-		credentialsFileTokenSource{Host: p.host, Port: p.port},
-	)
+	cred, ok, err := creds.ResolveLadder(ctx, defaultLadder(p.base)...)
 	if err != nil {
 		return "", "", err
 	}
@@ -261,6 +260,24 @@ func (p *BearerProvider) resolve(ctx context.Context) (token, source string, err
 		return "", "", nil
 	}
 	return cred.Value, cred.Source, nil
+}
+
+// defaultLadder is the bearer ladder for base, highest rung first:
+// BEADS_HTTP_TOKEN, then BEADS_HTTP_TOKEN_COMMAND, then the credentials file's
+// [host:port] section. Each rung is scoped to base. New credentials-file
+// methods live inside the file rung (selected by the section's method key),
+// never as extra rungs, so the order an operator relies on never moves.
+func defaultLadder(base *url.URL) []creds.Source {
+	var host string
+	var port int
+	if base != nil {
+		host, port = base.Hostname(), endpointPort(base)
+	}
+	return []creds.Source{
+		envTokenSource{Var: TokenEnv, Base: base},
+		commandTokenSource{Var: TokenCommandEnv, Base: base},
+		credentialsFileTokenSource{Host: host, Port: port},
+	}
 }
 
 // warnInsecure fires once per provider, and only when a token is actually
@@ -414,11 +431,61 @@ func (s credentialsFileTokenSource) Resolve(context.Context) (creds.Credential, 
 	if s.Host == "" || s.Port <= 0 {
 		return creds.Credential{}, false, nil
 	}
-	// LookupCredentialsPassword warns on a group- or world-readable file, which
-	// is the 0600 posture this rung inherits rather than restates.
-	token := strings.TrimSpace(configfile.LookupCredentialsPassword(s.Host, s.Port))
+	// The section reader warns on a group- or world-readable file, which is the
+	// 0600 posture this rung inherits rather than restates. A split method
+	// section is a configured error: fail closed.
+	section, err := configfile.LookupCredentialsSection(s.Host, s.Port)
+	if err != nil {
+		return creds.Credential{}, true, err
+	}
+	token := strings.TrimSpace(section["password"])
+	if method, ok := section["method"]; ok {
+		// No method is built in yet (design R1). An unknown method is a hard
+		// error naming the file, section and method, unless the section also
+		// has a password, which older bd reads: then use it and warn once.
+		where := s.sectionLabel()
+		if token == "" {
+			return creds.Credential{}, true, fmt.Errorf("%s: method %s is not supported by this bd", where, methodLabel(method))
+		}
+		warnSectionOnce(where, fmt.Sprintf("Warning: %s: method %s is not supported by this bd; using the section's password instead.\n", where, methodLabel(method)))
+	}
 	if token == "" {
 		return creds.Credential{}, false, nil
 	}
 	return creds.Credential{Value: token, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
+}
+
+// sectionLabel names the file and the section spellings, never a value.
+func (s credentialsFileTokenSource) sectionLabel() string {
+	return "the credentials file " + configfile.CredentialsFilePath() + " [" + strings.Join(configfile.CredentialsSectionKeys(s.Host, s.Port), "] or [") + "]"
+}
+
+// methodLabel renders a method name for an error: quoted, control runes
+// escaped, bounded. A method name is configuration, not a secret.
+func methodLabel(method string) string {
+	const maxMethodLabel = 64
+	if len(method) > maxMethodLabel {
+		method = method[:maxMethodLabel] + "..."
+	}
+	return strconv.Quote(method)
+}
+
+// sectionWarn holds the once-per-process state of warnSectionOnce.
+var sectionWarn = struct {
+	mu   sync.Mutex
+	to   io.Writer
+	seen map[string]bool
+}{to: os.Stderr, seen: map[string]bool{}}
+
+// warnSectionOnce writes msg the first time a section is warned about in this
+// process. A ladder is re-walked on every refresh, and a warning per walk
+// would bury the one line that matters.
+func warnSectionOnce(where, msg string) {
+	sectionWarn.mu.Lock()
+	defer sectionWarn.mu.Unlock()
+	if sectionWarn.seen[where] {
+		return
+	}
+	sectionWarn.seen[where] = true
+	_, _ = io.WriteString(sectionWarn.to, msg)
 }

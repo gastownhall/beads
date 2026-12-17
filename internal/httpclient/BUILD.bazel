@@ -118,6 +118,7 @@ go_test(
         "counts_test.go",
         "create_priority_test.go",
         "credential_rerun_test.go",
+        "credential_section_test.go",
         "credential_source_test.go",
         "credential_test.go",
         "dial_header_timeout_test.go",
