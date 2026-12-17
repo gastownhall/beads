@@ -14,9 +14,11 @@ go_test(
     name = "creds_test",
     srcs = [
         "command_test.go",
+        "credhelper_fixtures_test.go",
         "creds_test.go",
         "testmain_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":creds"],
     deps = ["//internal/testutil/credentialcmd"],
 )

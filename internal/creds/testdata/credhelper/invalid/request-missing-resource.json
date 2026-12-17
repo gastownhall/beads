@@ -1,0 +1,16 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialRequest",
+  "action": "get",
+  "origin": "https://api.example.com:443",
+  "interactive": false,
+  "refresh": false,
+  "config": {
+    "account": "ci",
+    "state": "/home/ci/.local/state/bd-credential-example"
+  },
+  "client": {
+    "name": "bd",
+    "version": "1.5.0"
+  }
+}
