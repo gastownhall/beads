@@ -4,6 +4,7 @@ go_library(
     name = "oauth",
     srcs = [
         "errors.go",
+        "exchange.go",
         "token.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/httpclient/oauth",
@@ -12,7 +13,10 @@ go_library(
 
 go_test(
     name = "oauth_test",
-    srcs = ["token_test.go"],
+    srcs = [
+        "hardening_test.go",
+        "token_test.go",
+    ],
     embed = [":oauth"],
 )
 

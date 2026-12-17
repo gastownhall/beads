@@ -22,9 +22,12 @@ import (
 // Canary values. None of them may ever appear in an error string, a String()
 // or GoString() rendering, or a log record.
 const (
-	canarySecret  = "CANARY-SECRET-7f3a9c"
+	// The secret's form encoding, percent-decoding and squeezing all differ
+	// from the raw form: '+', '%', a space and non-ASCII.
+	canarySecret  = "CANARY+SEC%RET 7f3a9c-é"
 	canaryToken   = "CANARY-ACCESS-TOKEN-d41e"
 	canaryRefresh = "CANARY-REFRESH-TOKEN-88b2"
+	canaryIDToken = "CANARY-ID-TOKEN-5c0e"
 )
 
 // asRequest is what the test authorization server saw.
@@ -106,11 +109,19 @@ func basicRequest(ep *url.URL) TokenRequest {
 func assertNoCanary(t *testing.T, what, s string) {
 	t.Helper()
 	forbidden := []string{
-		canarySecret,
-		canaryToken,
-		canaryRefresh,
 		base64.StdEncoding.EncodeToString([]byte(canarySecret)),
 		base64.StdEncoding.EncodeToString([]byte("svc-ci-7:" + canarySecret)),
+		base64.StdEncoding.EncodeToString([]byte("svc-ci-7:" + url.QueryEscape(canarySecret))),
+		url.QueryEscape(canarySecret),
+	}
+	for _, c := range []string{canarySecret, canaryToken, canaryRefresh, canaryIDToken} {
+		forbidden = append(forbidden,
+			c,
+			// Byte renderings: %v of a []byte and its hex forms.
+			strings.TrimSuffix(fmt.Sprint([]byte(c)[:8]), "]"),
+			fmt.Sprintf("%x", c[:8]),
+			fmt.Sprintf("%X", c[:8]),
+		)
 	}
 	for _, f := range forbidden {
 		if strings.Contains(s, f) {
@@ -320,8 +331,13 @@ func TestInvalidRequestsSendNothing(t *testing.T) {
 		{"nil endpoint", func(r *TokenRequest) { r.Endpoint = nil }},
 		{"relative endpoint", func(r *TokenRequest) { r.Endpoint = mustParse("/token") }},
 		{"ftp endpoint", func(r *TokenRequest) { r.Endpoint = mustParse("ftp://auth.example.com/token") }},
-		{"query", func(r *TokenRequest) { r.Endpoint = mustParse(ep.String() + "?a=b") }},
-		{"empty query", func(r *TokenRequest) { r.Endpoint = mustParse(ep.String() + "?") }},
+		{"empty hostname", func(r *TokenRequest) { r.Endpoint = mustParse("http://:" + ep.Port() + "/oauth2/token") }},
+		{"header sets Authorization", func(r *TokenRequest) { r.Header = http.Header{"authorization": {"Bearer x"}} }},
+		{"header sets Content-Type", func(r *TokenRequest) { r.Header = http.Header{"Content-Type": {"text/plain"}} }},
+		{"header sets Accept", func(r *TokenRequest) { r.Header = http.Header{"Accept": {"*/*"}} }},
+		{"header sets Host", func(r *TokenRequest) { r.Header = http.Header{"Host": {"evil.example"}} }},
+		{"header value with CRLF", func(r *TokenRequest) { r.Header = http.Header{"Dpop": {"a\r\nX-Injected: 1"}} }},
+		{"header name with a colon", func(r *TokenRequest) { r.Header = http.Header{"Bad:Name": {"x"}} }},
 		{"fragment", func(r *TokenRequest) { r.Endpoint = mustParse(ep.String() + "#frag") }},
 		{"userinfo", func(r *TokenRequest) {
 			u := *ep
@@ -408,16 +424,23 @@ func TestSuccess(t *testing.T) {
 		"expires_in": 90,
 		"scope": "beads:read",
 		"refresh_token": "` + canaryRefresh + `",
+		"id_token": "` + canaryIDToken + `",
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 		"unknown_field": {"nested": [1, 2, 3]},
 		"another": null
 	}`
 	as := newTestAS(t, jsonAnswer(http.StatusOK, body))
+	before := time.Now()
 	got, err := RequestToken(context.Background(), as.srv.Client(), basicRequest(as.endpoint(t)))
 	if err != nil {
 		t.Fatalf("RequestToken: %v", err)
 	}
+	if got.ReceivedAt.Before(before) || got.ReceivedAt.After(time.Now()) {
+		t.Errorf("ReceivedAt = %v, want within the call", got.ReceivedAt)
+	}
 	want := TokenResponse{
+		ReceivedAt:      got.ReceivedAt,
+		IDToken:         canaryIDToken,
 		AccessToken:     canaryToken,
 		TokenType:       "bEaReR",
 		Scope:           "beads:read",
@@ -426,7 +449,10 @@ func TestSuccess(t *testing.T) {
 		ExpiresIn:       90,
 	}
 	if got != want {
-		t.Fatalf("response = %#v, want %#v", got, want)
+		// Not %v: the renderings redact the tokens being compared.
+		t.Fatalf("response mismatch: access %v refresh %v id %v type %q scope %q issued %q expires %d",
+			got.AccessToken == want.AccessToken, got.RefreshToken == want.RefreshToken, got.IDToken == want.IDToken,
+			got.TokenType, got.Scope, got.IssuedTokenType, got.ExpiresIn)
 	}
 }
 
@@ -461,7 +487,8 @@ func TestExpiresIn(t *testing.T) {
 		{`,"expires_in":1`, 1},
 		{`,"expires_in":3600`, 3600},
 		{`,"expires_in":"3600"`, 3600}, // digit string tolerated
-		{`,"expires_in":9223372036854775807`, 9223372036854775807},
+		{`,"expires_in":31536000`, 31536000},
+		{`,"expires_in":"31536000"`, 31536000},
 	}
 	for _, tc := range valid {
 		as := newTestAS(t, jsonAnswer(http.StatusOK, `{"access_token":"x","token_type":"Bearer"`+tc.raw+`}`))
@@ -477,6 +504,7 @@ func TestExpiresIn(t *testing.T) {
 	invalid := []string{
 		`0`, `-1`, `1.5`, `1e3`, `"abc"`, `""`, `"-5"`, `"+5"`, `" 5"`, `"0"`, `true`,
 		`{}`, `[]`, `9223372036854775808`, `"99999999999999999999"`,
+		`31536001`, `"31536001"`, `9223372036854775807`, `9223372037`, `18446744074`,
 	}
 	for _, raw := range invalid {
 		as := newTestAS(t, jsonAnswer(http.StatusOK, `{"access_token":"`+canaryToken+`","token_type":"Bearer","expires_in":`+raw+`}`))
@@ -545,21 +573,23 @@ func TestResponseCap(t *testing.T) {
 		}
 	})
 	t.Run("an endless body stops at the cap", func(t *testing.T) {
+		// The server writes until the client hangs up. Only the cap ends the
+		// read before the deadline; without it this is a transport error.
 		as := newTestAS(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			chunk := bytes.Repeat([]byte("a"), 32<<10)
-			for i := 0; i < 1024; i++ { // 32 MiB unless the client hangs up
+			for r.Context().Err() == nil {
 				if _, err := w.Write(chunk); err != nil {
-					return
-				}
-				if r.Context().Err() != nil {
 					return
 				}
 			}
 		})
-		_, err := RequestToken(context.Background(), as.srv.Client(), basicRequest(as.endpoint(t)))
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := RequestToken(ctx, as.srv.Client(), basicRequest(as.endpoint(t)))
 		if e := asError(t, err); e.Kind != KindOversize {
-			t.Fatalf("Kind = %q, want %q", e.Kind, KindOversize)
+			t.Fatalf("Kind = %q, want %q (after %v)", e.Kind, KindOversize, time.Since(start))
 		}
 	})
 	t.Run("an oversized error body is refused", func(t *testing.T) {
@@ -574,7 +604,7 @@ func TestResponseCap(t *testing.T) {
 }
 
 func TestErrorResponse(t *testing.T) {
-	desc := "client\tauthentication\x00 failed\r\nfor " + canarySecret + " ‮evil‬ " + strings.Repeat("é", 400)
+	desc := "client\tauthentication\x00 failed\r\nfor ‮evil‬ " + strings.Repeat("€", 400)
 	descJSON, err := json.Marshal(desc)
 	if err != nil {
 		t.Fatal(err)
@@ -586,15 +616,21 @@ func TestErrorResponse(t *testing.T) {
 	if e.Kind != KindOAuth || e.Code != "invalid_client" || e.HTTPStatus != http.StatusUnauthorized {
 		t.Fatalf("Kind/Code/HTTPStatus = %q/%q/%d", e.Kind, e.Code, e.HTTPStatus)
 	}
-	if n := utf8.RuneCountInString(e.Description); n > MaxDescriptionRunes {
-		t.Errorf("Description has %d runes, want at most %d", n, MaxDescriptionRunes)
+	if n := utf8.RuneCountInString(e.Description); n != MaxDescriptionRunes {
+		t.Errorf("Description has %d runes, want exactly %d (cut at the cap)", n, MaxDescriptionRunes)
+	}
+	if !utf8.ValidString(e.Description) {
+		t.Errorf("the cut Description is not valid UTF-8: %q", e.Description)
+	}
+	if e.Withheld {
+		t.Errorf("a description without a credential was withheld")
 	}
 	for _, r := range e.Description {
 		if r < 0x20 || r == 0x7f || r == '‮' || r == '‬' {
 			t.Errorf("Description keeps control/format rune %U: %q", r, e.Description)
 		}
 	}
-	if !strings.HasPrefix(e.Description, "client authentication failed for ") {
+	if !strings.HasPrefix(e.Description, "client authentication failed for evil €€") {
 		t.Errorf("Description = %q", e.Description)
 	}
 	if strings.Contains(e.Description, "\n") || strings.Contains(e.Error(), "\n") {
@@ -619,13 +655,13 @@ func TestErrorCodes(t *testing.T) {
 }
 
 func TestErrorCodeSanitized(t *testing.T) {
-	as := newTestAS(t, jsonAnswer(http.StatusBadRequest, `{"error":"bad\n\"code\\`+canarySecret+strings.Repeat("z", 200)+`"}`))
+	as := newTestAS(t, jsonAnswer(http.StatusBadRequest, `{"error":"bad\n\"code\\`+strings.Repeat("z", 200)+`"}`))
 	_, err := RequestToken(context.Background(), as.srv.Client(), basicRequest(as.endpoint(t)))
 	e := asError(t, err)
 	if e.Kind != KindOAuth {
 		t.Fatalf("Kind = %q", e.Kind)
 	}
-	if len(e.Code) > MaxCodeBytes || strings.ContainsAny(e.Code, "\n\"\\") {
+	if e.Code != "badcode"+strings.Repeat("z", MaxCodeBytes-len("badcode")) {
 		t.Errorf("Code not sanitized: %q", e.Code)
 	}
 }
@@ -664,19 +700,22 @@ func TestRetryAfter(t *testing.T) {
 		name     string
 		status   int
 		header   string
+		present  bool
 		min, max time.Duration
 	}{
-		{"seconds 429", http.StatusTooManyRequests, "7", 7 * time.Second, 7 * time.Second},
-		{"seconds 503", http.StatusServiceUnavailable, " 3 ", 3 * time.Second, 3 * time.Second},
-		{"zero", http.StatusTooManyRequests, "0", 0, 0},
-		{"http-date", http.StatusServiceUnavailable, future, 115 * time.Second, 121 * time.Second},
-		{"rfc850 date", http.StatusServiceUnavailable, time.Now().Add(60 * time.Second).UTC().Format("Monday, 02-Jan-06 15:04:05 GMT"), 55 * time.Second, 61 * time.Second},
-		{"past date", http.StatusServiceUnavailable, past, 0, 0},
-		{"negative", http.StatusTooManyRequests, "-5", 0, 0},
-		{"fraction", http.StatusTooManyRequests, "1.5", 0, 0},
-		{"garbage", http.StatusTooManyRequests, "soon", 0, 0},
-		{"overflow", http.StatusTooManyRequests, "99999999999999999999", 0, 0},
-		{"absent", http.StatusTooManyRequests, "", 0, 0},
+		{"seconds 429", http.StatusTooManyRequests, "7", true, 7 * time.Second, 7 * time.Second},
+		{"seconds 503", http.StatusServiceUnavailable, "3", true, 3 * time.Second, 3 * time.Second},
+		{"zero", http.StatusTooManyRequests, "0", true, 0, 0},
+		{"http-date", http.StatusServiceUnavailable, future, true, 115 * time.Second, 121 * time.Second},
+		{"rfc850 date", http.StatusServiceUnavailable, time.Now().Add(60 * time.Second).UTC().Format("Monday, 02-Jan-06 15:04:05 GMT"), true, 55 * time.Second, 61 * time.Second},
+		{"past date is a present 0", http.StatusServiceUnavailable, past, true, 0, 0},
+		{"saturates past time.Duration", http.StatusTooManyRequests, "9300000000", true, MaxRetryAfter, MaxRetryAfter},
+		{"saturates past int64", http.StatusTooManyRequests, "99999999999999999999", true, MaxRetryAfter, MaxRetryAfter},
+		{"largest exact", http.StatusTooManyRequests, "9223372036", true, 9223372036 * time.Second, 9223372036 * time.Second},
+		{"negative", http.StatusTooManyRequests, "-5", false, 0, 0},
+		{"fraction", http.StatusTooManyRequests, "1.5", false, 0, 0},
+		{"garbage", http.StatusTooManyRequests, "soon", false, 0, 0},
+		{"absent", http.StatusTooManyRequests, "", false, 0, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -693,8 +732,14 @@ func TestRetryAfter(t *testing.T) {
 			if e.HTTPStatus != tc.status {
 				t.Fatalf("HTTPStatus = %d", e.HTTPStatus)
 			}
+			if e.RetryAfterPresent != tc.present {
+				t.Fatalf("RetryAfterPresent = %v, want %v", e.RetryAfterPresent, tc.present)
+			}
 			if e.RetryAfter < tc.min || e.RetryAfter > tc.max {
 				t.Fatalf("RetryAfter = %v, want in [%v, %v]", e.RetryAfter, tc.min, tc.max)
+			}
+			if got := strings.Contains(e.Error(), "retry after"); got != tc.present {
+				t.Errorf("error mentions a retry delay = %v, want %v: %v", got, tc.present, e)
 			}
 		})
 	}
@@ -705,13 +750,38 @@ func TestRetryAfter(t *testing.T) {
 		})
 		_, err := RequestToken(context.Background(), as.srv.Client(), basicRequest(as.endpoint(t)))
 		e := asError(t, err)
-		if e.Kind != KindHTTP || e.RetryAfter != 4*time.Second {
-			t.Fatalf("Kind/RetryAfter = %q/%v", e.Kind, e.RetryAfter)
+		if e.Kind != KindHTTP || e.RetryAfter != 4*time.Second || !e.RetryAfterPresent {
+			t.Fatalf("Kind/RetryAfter/present = %q/%v/%v", e.Kind, e.RetryAfter, e.RetryAfterPresent)
 		}
 		if !strings.Contains(e.Error(), "retry after 4s") {
 			t.Errorf("error does not mention the retry delay: %v", e)
 		}
 	})
+}
+
+// TestParseRetryAfterDirect covers what net/http normalizes away before a
+// header reaches RequestToken (surrounding whitespace).
+func TestParseRetryAfterDirect(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		in      string
+		want    time.Duration
+		present bool
+	}{
+		{" 3 ", 3 * time.Second, true},
+		{"\t12\t", 12 * time.Second, true},
+		{" ", 0, false},
+		{"Thu, 17 Dec 2026 12:00:30 GMT", 30 * time.Second, true},
+		{" Thu, 17 Dec 2026 12:00:30 GMT ", 30 * time.Second, true},
+		{"Thu, 17 Dec 2026 11:00:00 GMT", 0, true},
+		{"9223372037", MaxRetryAfter, true},
+	}
+	for _, tc := range cases {
+		got, present := parseRetryAfter(tc.in, now)
+		if got != tc.want || present != tc.present {
+			t.Errorf("parseRetryAfter(%q) = (%v, %v), want (%v, %v)", tc.in, got, present, tc.want, tc.present)
+		}
+	}
 }
 
 func TestContextDeadline(t *testing.T) {
@@ -775,11 +845,26 @@ func TestConnectionRefused(t *testing.T) {
 // or a token.
 func TestRenderingsAreRedacted(t *testing.T) {
 	req := basicRequest(&url.URL{Scheme: "https", Host: "auth.example.com", Path: "/token"})
-	resp := TokenResponse{AccessToken: canaryToken, RefreshToken: canaryRefresh, TokenType: "Bearer", ExpiresIn: 60}
-	for _, v := range []any{req, &req, resp, &resp} {
-		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	req.Header = http.Header{"Dpop": {canaryToken}}
+	req.Form.Set("refresh_token", canaryRefresh)
+	resp := TokenResponse{AccessToken: canaryToken, RefreshToken: canaryRefresh, IDToken: canaryIDToken, TokenType: "Bearer", ExpiresIn: 60}
+	type exported struct {
+		Req  TokenRequest
+		Resp TokenResponse
+		Err  Error
+	}
+	errV := Error{Kind: KindOAuth, Endpoint: "https://auth.example.com/token", HTTPStatus: 401, Code: "invalid_client"}
+	verbs := []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%o", "%b", "%c", "%U", "%t", "%e", "%10.3v", "%-40s"}
+	for _, v := range []any{req, &req, resp, &resp, errV, &errV, exported{req, resp, errV}, &exported{req, resp, errV}, []TokenRequest{req}, map[string]TokenResponse{"k": resp}} {
+		for _, verb := range verbs {
 			assertNoCanary(t, fmt.Sprintf("%s of %T", verb, v), fmt.Sprintf(verb, v))
 		}
+	}
+	if s := fmt.Sprintf("%v", errV); s != errV.Error() {
+		t.Errorf("%%v of Error = %q, want Error()", s)
+	}
+	if s := fmt.Sprintf("%#v", req); !strings.Contains(s, "svc-ci-7") || strings.Contains(s, "[") && strings.Contains(s, " 67 ") {
+		t.Errorf("%%#v of TokenRequest = %q", s)
 	}
 	if s := req.String(); !strings.Contains(s, "svc-ci-7") || !strings.Contains(s, "auth.example.com") {
 		t.Errorf("TokenRequest.String() should name the client and endpoint: %s", s)
@@ -788,6 +873,7 @@ func TestRenderingsAreRedacted(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	log.Info("x", "req", req, "resp", resp, "preq", &req, "presp", &resp)
 	log.Info("y", slog.Any("req", req), slog.Any("resp", resp))
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("z", "req", req, "resp", resp, "e", exported{req, resp, errV})
 	assertNoCanary(t, "slog", buf.String())
 }
 
@@ -798,7 +884,7 @@ func TestNoCanaryInAnyError(t *testing.T) {
 		"oauth error echoing the secret": jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"bad secret `+canarySecret+`"}`),
 		"oauth error echoing the basic":  jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"got `+base64.StdEncoding.EncodeToString([]byte("svc-ci-7:"+canarySecret))+`"}`),
 		"oauth error echoing encoded":    jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"got `+url.QueryEscape(canarySecret)+`"}`),
-		"secret split by controls":       jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"CANARY-SECRET\u0000-7f3a9c"}`),
+		"secret split by controls":       jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"CANARY+SEC\u0000%RET 7f3a9c-é"}`),
 		"secret in the code":             jsonAnswer(http.StatusUnauthorized, `{"error":"`+canarySecret+`"}`),
 		"html echoing the token":         jsonAnswer(http.StatusInternalServerError, canaryToken),
 		"malformed echoing the token":    jsonAnswer(http.StatusOK, `{"access_token":"`+canaryToken+`"}`),
