@@ -9,9 +9,11 @@
 // a log value.
 //
 // TokenRequest, TokenResponse and Error implement fmt.Formatter and
-// slog.LogValuer with every secret redacted. fmt cannot call those methods on
-// a value held in an unexported struct field, so never keep a TokenRequest or
-// TokenResponse in an unexported field of a struct that may be printed.
+// slog.LogValuer with every secret redacted, so every fmt verb is safe
+// except %p on a non-pointer (which go vet flags). fmt cannot call those
+// methods on a value held in an unexported struct field, so never keep a
+// TokenRequest or TokenResponse in an unexported field of a struct that may
+// be printed.
 package oauth
 
 import (
@@ -73,7 +75,9 @@ type TokenRequest struct {
 	// Header holds extra request headers, e.g. an RFC 9449 DPoP proof, sent
 	// as given. It must not set a header this package owns (Authorization,
 	// Content-Type, Accept, Content-Length, Host, Cookie, Transfer-Encoding),
-	// and no value may contain a control character.
+	// and no value may contain a control character. Header values are not
+	// treated as credentials (an error does not check for an echo of them);
+	// a DPoP proof is per request and public. Revisit with P6.2.
 	Header http.Header
 }
 
@@ -85,7 +89,8 @@ func (r TokenRequest) String() string {
 		sortedKeys(r.Form), sortedKeys(r.Header))
 }
 
-// Format prints String() for every verb (%q quotes it).
+// Format prints String() for every verb (%q quotes it) except %p on a
+// non-pointer, which go vet flags.
 func (r TokenRequest) Format(f fmt.State, verb rune) { formatSafe(f, verb, r.String()) }
 
 // LogValue keeps slog from printing the secret.
@@ -141,7 +146,8 @@ func (r TokenResponse) String() string {
 		r.ExpiresIn, strconv.Quote(r.DPoPNonce), r.ReceivedAt.Format(time.RFC3339))
 }
 
-// Format prints String() for every verb (%q quotes it).
+// Format prints String() for every verb (%q quotes it) except %p on a
+// non-pointer, which go vet flags.
 func (r TokenResponse) Format(f fmt.State, verb rune) { formatSafe(f, verb, r.String()) }
 
 // LogValue keeps slog from printing a token.

@@ -43,6 +43,9 @@ var credentialFormKeys = []string{
 	"code", "code_verifier", "device_code", "password",
 }
 
+// defaultTimeout is DefaultTimeout; a test shortens it.
+var defaultTimeout = DefaultTimeout
+
 // ownedHeaders are set by this package and cannot come from postRequest.header.
 var ownedHeaders = []string{"Authorization", "Content-Type", "Accept", "Content-Length", "Host", "Cookie", "Transfer-Encoding"}
 
@@ -74,7 +77,7 @@ func post(ctx context.Context, hc *http.Client, p postRequest) (exchange, *Error
 
 	if _, ok := ctx.Deadline(); !ok && hc.Timeout == 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
+		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
 	// The query, if any, is kept verbatim (RFC 6749 §3.2).
@@ -82,6 +85,8 @@ func post(ctx context.Context, hc *http.Client, p postRequest) (exchange, *Error
 	if err != nil {
 		return exchange{}, &Error{Kind: KindRequest, Endpoint: endpoint, detail: "cannot build the request"}
 	}
+	// Extra header values are sent as given and are not added to the
+	// redactor: a DPoP proof is public (P6.2 revisits this).
 	for k, vs := range p.header {
 		for _, v := range vs {
 			req.Header.Add(k, v)

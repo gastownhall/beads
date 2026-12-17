@@ -23,8 +23,10 @@ import (
 // or GoString() rendering, or a log record.
 const (
 	// The secret's form encoding, percent-decoding and squeezing all differ
-	// from the raw form: '+', '%', a space and non-ASCII.
-	canarySecret  = "CANARY+SEC%RET 7f3a9c-é"
+	// from the raw form: '+', '%', a space and non-ASCII. Its byte length
+	// (26) is not a multiple of 3, so padded and unpadded base64 differ, and
+	// its base64 has a '/', so the std and url alphabets differ.
+	canarySecret  = "CANARY+SEC%RET 7f3a9c-é?ÿé"
 	canaryToken   = "CANARY-ACCESS-TOKEN-d41e"
 	canaryRefresh = "CANARY-REFRESH-TOKEN-88b2"
 	canaryIDToken = "CANARY-ID-TOKEN-5c0e"
@@ -884,7 +886,7 @@ func TestNoCanaryInAnyError(t *testing.T) {
 		"oauth error echoing the secret": jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"bad secret `+canarySecret+`"}`),
 		"oauth error echoing the basic":  jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"got `+base64.StdEncoding.EncodeToString([]byte("svc-ci-7:"+canarySecret))+`"}`),
 		"oauth error echoing encoded":    jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"got `+url.QueryEscape(canarySecret)+`"}`),
-		"secret split by controls":       jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"CANARY+SEC\u0000%RET 7f3a9c-é"}`),
+		"secret split by controls":       jsonAnswer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"CANARY+SEC\u0000%RET 7f3a9c-é?ÿé"}`),
 		"secret in the code":             jsonAnswer(http.StatusUnauthorized, `{"error":"`+canarySecret+`"}`),
 		"html echoing the token":         jsonAnswer(http.StatusInternalServerError, canaryToken),
 		"malformed echoing the token":    jsonAnswer(http.StatusOK, `{"access_token":"`+canaryToken+`"}`),

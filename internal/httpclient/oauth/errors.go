@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -26,7 +27,9 @@ const (
 	KindRequest ErrorKind = "request"
 	// KindTransport: the exchange did not complete (DNS, TCP, TLS, a proxy,
 	// a response that is not valid HTTP, or the context's deadline or
-	// cancellation). errors.Is sees the cause.
+	// cancellation). errors.Is sees the cause. When the cause's text was
+	// withheld, only errors.Is reaches it (errors.As does not), so match
+	// transport failures with sentinels such as context.DeadlineExceeded.
 	KindTransport ErrorKind = "transport"
 	// KindRedirect: the endpoint answered 3xx. Redirects are never followed.
 	KindRedirect ErrorKind = "redirect"
@@ -57,7 +60,8 @@ const MaxRetryAfter = time.Duration(1<<63 - 1)
 // RFC 6749 §5.2 error and error_description, and those are withheld
 // entirely when they echo a credential.
 //
-// Error implements fmt.Formatter, so every verb prints Error(). Like
+// Error implements fmt.Formatter, so every verb prints Error() (except %p
+// on a non-pointer, which go vet flags). Like
 // TokenRequest and TokenResponse, it holds nothing secret, but do not rely on
 // formatting a struct that embeds these types in an unexported field: fmt
 // cannot call their methods there.
@@ -150,7 +154,8 @@ func (e *Error) Error() string {
 // context.DeadlineExceeded) holds for a deadline.
 func (e *Error) Unwrap() error { return e.cause }
 
-// Format prints Error() for every verb (%q quotes it).
+// Format prints Error() for every verb (%q quotes it) except %p on a
+// non-pointer, which go vet flags.
 func (e Error) Format(f fmt.State, verb rune) { formatSafe(f, verb, e.Error()) }
 
 func formatSafe(f fmt.State, verb rune, s string) {
@@ -162,7 +167,8 @@ func formatSafe(f fmt.State, verb rune, s string) {
 
 // withheldCause stands in for a transport error whose text could carry
 // response bytes or a credential. errors.Is still sees the original (a
-// deadline stays a deadline); its text does not travel.
+// deadline stays a deadline); errors.As does not, and its text does not
+// travel.
 type withheldCause struct {
 	msg string
 	err error
@@ -173,16 +179,17 @@ func (w *withheldCause) Is(target error) bool { return errors.Is(w.err, target) 
 
 // transportCause makes a transport failure safe to show. The *url.Error
 // wrapper is dropped (it repeats the URL, query included). The text of an
-// error that can quote response bytes (a malformed status or header line,
-// a proxy's answer) is withheld, since a server may echo a token there; so
-// is any text that contains a credential of the request.
+// error of a kind not known to name only local facts (a malformed status or
+// header line that a server may have filled with a token, a proxy's answer,
+// a Proxy func or RoundTripper error) is withheld; so is any text that
+// contains a credential of the request.
 func transportCause(err error, red *redactor) error {
 	var ue *url.Error
 	if errors.As(err, &ue) && ue.Err != nil {
 		err = ue.Err
 	}
 	if !describable(err) {
-		return &withheldCause{msg: "the response is not valid HTTP (details withheld)", err: err}
+		return &withheldCause{msg: "the request failed (details withheld)", err: err}
 	}
 	if red.matches(err.Error()) {
 		return &withheldCause{msg: "details withheld: they echoed a credential", err: err}
@@ -205,7 +212,8 @@ func describable(err error) bool {
 	)
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
-		errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, http.ErrSchemeMismatch):
 		return true
 	case errors.As(err, &opErr), errors.As(err, &dnsErr), errors.As(err, &recErr), errors.As(err, &verErr),
 		errors.As(err, &uaErr), errors.As(err, &hostErr), errors.As(err, &invErr):
@@ -245,7 +253,7 @@ func newRedactor(clientID string, secret []byte, formCreds []string) *redactor {
 	if len(secret) > 0 {
 		s := string(secret)
 		add(s)
-		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 			r.exact = append(r.exact,
 				enc.EncodeToString([]byte(formEncode(clientID)+":"+formEncode(s))),
 				enc.EncodeToString([]byte(clientID+":"+s)))
@@ -270,9 +278,16 @@ func (r *redactor) matches(text string) bool {
 			}
 		}
 	}
+	// The squeezed views also catch an exact needle (a base64 form) that
+	// the server split or line-wrapped.
 	for _, v := range views {
 		sv := squeeze(v)
 		for _, n := range r.squeezed {
+			if strings.Contains(sv, n) {
+				return true
+			}
+		}
+		for _, n := range r.exact {
 			if strings.Contains(sv, n) {
 				return true
 			}

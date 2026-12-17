@@ -73,7 +73,9 @@ func lowerHex(s string) string {
 // TestEchoedCredentialWithheld: an error or error_description that echoes
 // the secret in any form is withheld whole, never spliced.
 func TestEchoedCredentialWithheld(t *testing.T) {
-	const id = "svc-ci-7"
+	// "svc-ci-07a:" is 11 bytes, so base64(id:secret) does not contain
+	// base64(secret) by alignment: each needle is tested on its own.
+	const id = "svc-ci-07a"
 	secret := canarySecret // '+', '%', a space and non-ASCII
 	q := url.QueryEscape(secret)
 	pct20 := strings.ReplaceAll(q, "+", "%20")
@@ -92,7 +94,15 @@ func TestEchoedCredentialWithheld(t *testing.T) {
 		{"Basic credential", secret, "invalid_client", "got Basic " + basicCredential(id, []byte(secret)), []string{basicCredential(id, []byte(secret))}},
 		{"Basic credential without padding", "CANARY-SECRET-7f3a9c", "invalid_client", "got " + base64.RawStdEncoding.EncodeToString([]byte(id+":CANARY-SECRET-7f3a9c")), []string{base64.RawStdEncoding.EncodeToString([]byte(id + ":CANARY-SECRET-7f3a9c"))}},
 		{"base64(raw id:secret)", secret, "invalid_client", "got " + base64.StdEncoding.EncodeToString([]byte(id+":"+secret)), []string{base64.StdEncoding.EncodeToString([]byte(id + ":" + secret))}},
-		{"split by a NUL", secret, "invalid_client", "CANARY+SEC\x00%RET 7f3a9c-é", []string{"CANARY+SEC %RET", "CANARY+SEC%RET"}},
+		{"split by a NUL", secret, "invalid_client", "CANARY+SEC\x00%RET 7f3a9c-é?ÿé", []string{"CANARY+SEC %RET", "CANARY+SEC%RET"}},
+		{"percent-encoded '%' only, literal '+' (the non-plus view)", secret, "invalid_client", "got " + strings.Replace(secret, "%", "%25", 1), []string{strings.Replace(secret, "%", "%25", 1)}},
+		{"base64(secret), no padding", secret, "invalid_client", "got " + base64.RawStdEncoding.EncodeToString([]byte(secret)), []string{base64.RawStdEncoding.EncodeToString([]byte(secret))}},
+		{"base64url(secret), padded", secret, "invalid_client", "got " + base64.URLEncoding.EncodeToString([]byte(secret)), []string{base64.URLEncoding.EncodeToString([]byte(secret))}},
+		{"base64(secret), line-wrapped", secret, "invalid_client", "got " + base64.StdEncoding.EncodeToString([]byte(secret))[:16] + "\r\n" + base64.StdEncoding.EncodeToString([]byte(secret))[16:], []string{base64.StdEncoding.EncodeToString([]byte(secret))[16:]}},
+		{"Basic credential, split by a space", secret, "invalid_client", "got " + basicCredential(id, []byte(secret))[:10] + " " + basicCredential(id, []byte(secret))[10:], []string{basicCredential(id, []byte(secret))[10:]}},
+		{"base64url(raw id:secret)", secret, "invalid_client", "got " + base64.URLEncoding.EncodeToString([]byte(id+":"+secret)), []string{base64.URLEncoding.EncodeToString([]byte(id + ":" + secret))}},
+		{"base64url(raw id:secret), no padding", secret, "invalid_client", "got " + base64.RawURLEncoding.EncodeToString([]byte(id+":"+secret)), []string{base64.RawURLEncoding.EncodeToString([]byte(id + ":" + secret))}},
+		{"as the code, revealed by the filter", "CANARY-SECRET-7f3a9c", `CANARY"-SECRET-7f3a9c`, "", []string{"CANARY-SECRET-7f3a9c"}},
 		{"plain secret split by a NUL", "CANARY-SECRET-7f3a9c", "invalid_client", "CANARY-SECRET\x00-7f3a9c", []string{"CANARY-SECRET -7f3a9c", "CANARY-SECRET"}},
 		{"secret with a tab", "CANARY\tSECRET-tab", "invalid_client", "bad CANARY\tSECRET-tab", []string{"CANARY SECRET-tab", "CANARYSECRET-tab"}},
 		{"secret with two spaces", "CANARY  SECRET-2sp", "invalid_client", "bad CANARY  SECRET-2sp", []string{"CANARY SECRET-2sp"}},
@@ -164,7 +174,8 @@ func TestEchoedCredentialWithheld(t *testing.T) {
 // TestEchoedFormCredentialWithheld: token-bearing form values (a refresh or
 // subject token) are credentials too.
 func TestEchoedFormCredentialWithheld(t *testing.T) {
-	for _, key := range []string{"refresh_token", "subject_token", "assertion", "device_code"} {
+	// Listed here, not read from credentialFormKeys, so dropping a key fails.
+	for _, key := range []string{"refresh_token", "subject_token", "actor_token", "assertion", "client_assertion", "code", "code_verifier", "device_code", "password"} {
 		as := newTestAS(t, jsonAnswer(http.StatusBadRequest, oauthErrBody(t, "invalid_grant", "token "+canaryRefresh+" is revoked")))
 		req := basicRequest(as.endpoint(t))
 		req.Form = url.Values{"grant_type": {"x"}, key: {canaryRefresh}}
@@ -199,6 +210,27 @@ func TestTransportErrorsWithheld(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a Proxy func error is withheld, neutrally", func(t *testing.T) {
+		as := newTestAS(t, okAnswer())
+		hc := &http.Client{Transport: &http.Transport{Proxy: func(*http.Request) (*url.URL, error) {
+			return nil, errors.New("proxy refused " + canaryToken)
+		}}}
+		_, err := RequestToken(context.Background(), hc, basicRequest(as.endpoint(t)))
+		e := asError(t, err)
+		if e.Kind != KindTransport || !strings.HasSuffix(e.Error(), "failed: the request failed (details withheld)") {
+			t.Fatalf("Kind = %q: %v", e.Kind, e)
+		}
+	})
+	t.Run("an HTTPS request to an HTTP server is described", func(t *testing.T) {
+		as := newTestAS(t, okAnswer())
+		ep := as.endpoint(t)
+		ep.Scheme = "https"
+		_, err := RequestToken(context.Background(), &http.Client{}, basicRequest(ep))
+		e := asError(t, err)
+		if e.Kind != KindTransport || !errors.Is(err, http.ErrSchemeMismatch) || !strings.Contains(e.Error(), "HTTP response to HTTPS client") {
+			t.Fatalf("Kind = %q: %v", e.Kind, e)
+		}
+	})
 	t.Run("errors.Is still sees a deadline", func(t *testing.T) {
 		w := &withheldCause{msg: "x", err: fmt.Errorf("wrapped: %w", context.DeadlineExceeded)}
 		e := &Error{Kind: KindTransport, cause: w}
@@ -386,5 +418,36 @@ func TestDribbledBodyHonorsDeadline(t *testing.T) {
 	_, err := RequestToken(ctx, as.srv.Client(), basicRequest(as.endpoint(t)))
 	if e := asError(t, err); e.Kind != KindTransport || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Kind = %q, err = %v", e.Kind, err)
+	}
+}
+
+// TestDefaultTimeoutApplied: with no context deadline and no Client.Timeout,
+// defaultTimeout bounds the exchange.
+func TestDefaultTimeoutApplied(t *testing.T) {
+	saved := defaultTimeout
+	defaultTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { defaultTimeout = saved })
+	release := make(chan struct{})
+	defer close(release)
+	as := newTestAS(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	start := time.Now()
+	_, err := RequestToken(context.Background(), &http.Client{}, basicRequest(as.endpoint(t)))
+	e := asError(t, err)
+	if e.Kind != KindTransport || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Kind = %q, err = %v", e.Kind, err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("took %v", d)
+	}
+
+	// A client Timeout, or a context deadline, takes over from the default.
+	_, err = RequestToken(context.Background(), &http.Client{Timeout: 600 * time.Millisecond}, basicRequest(as.endpoint(t)))
+	if d := time.Since(start); d < 700*time.Millisecond || err == nil {
+		t.Fatalf("a client Timeout did not replace the default: %v after %v", err, d)
 	}
 }
