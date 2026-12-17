@@ -102,7 +102,7 @@ The examples use Claude Code and work with any agent that can run `bd`.
 | `bd close <id>` | Mark a task complete. |
 | `bd prime` | Print agent workflow context and persistent memories. |
 | `bd remember "a project insight"` | Store project memory that `bd prime` injects later. |
-| `bd recall some-key` | Read a saved memory by key. |
+| `bd recall a-project-insight` | Read that memory by its key. `bd remember` prints the key, or set your own with `--key`. |
 
 For long threads, [show just the latest comments](docs/core-concepts/issues.md#reading-long-discussions).
 See [memory keys and date filters](engdocs/cli-compatibility.md#memory-keys-and-date-filters)
@@ -123,7 +123,18 @@ for details on source builds.
 
 ## 📦 Installation
 
-With Homebrew, run `brew install beads`. With npm, run `npm install -g @beads/bd`.
+Homebrew is recommended on macOS and Linux.
+
+```bash
+brew install beads
+```
+
+Node.js users can install with npm instead.
+
+```bash
+npm install -g @beads/bd
+```
+
 See [Installation](https://beads.gascity.com/getting-started/installation) for other methods.
 
 The install scripts verify release checksums.
@@ -209,6 +220,7 @@ export BEADS_DIR="$PWD/.beads"
 bd init --quiet --stealth
 bd create "Fix auth bug" -p 1 -t bug
 bd ready
+bd prime
 ```
 
 Use the ID from `bd ready` with `bd update <id> --claim` and `bd close <id>`.
