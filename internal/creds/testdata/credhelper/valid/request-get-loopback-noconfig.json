@@ -1,0 +1,13 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialRequest",
+  "action": "get",
+  "resource": "http://127.0.0.1:8765/v0/issues",
+  "origin": "http://127.0.0.1:8765",
+  "interactive": false,
+  "refresh": false,
+  "client": {
+    "name": "bd",
+    "version": "1.5.0"
+  }
+}
