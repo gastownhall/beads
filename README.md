@@ -73,16 +73,22 @@ This project uses bd (beads) for issue tracking.
 - Do not use markdown TODO lists for task tracking.
 ```
 
-## Working with an agent
+Ask your agent to run `bd ready`. A new project's queue starts empty.
+Try the [Quick Start](https://beads.gascity.com/getting-started/quickstart)
+to see how finishing a draft makes its review ready.
 
-Ask your agent to run `bd ready` to find work. In a new project the queue
-starts empty. Try the [Quick Start](https://beads.gascity.com/getting-started/quickstart)
-to see how finishing one task makes another ready.
-
-[Take the tour](https://beads.gascity.com/getting-started/tour) to assign a
-README review and let two agents choose their own writing tasks, or
-[practice a handoff](https://beads.gascity.com/getting-started/agents) across sessions.
+[Take the tour](https://beads.gascity.com/getting-started/tour) to split work
+between agents or [practice a handoff](https://beads.gascity.com/getting-started/agents) across sessions.
 The examples use Claude Code and work with any agent that can run `bd`.
+
+## 🛠 Features
+
+- **Ready work.** `bd ready` filters out blocked tasks. Agents can read the queue as JSON and claim work atomically.
+- **Project memory.** Save decisions and discoveries for the next session.
+- **Distributed tracking.** [Hash IDs](docs/core-concepts/hash-ids.md) let teams create issues independently. [Dolt](docs/core-concepts/sync-concepts.md) tracks changes so teammates can push and pull them between clones.
+- **Graph links.** [Connect related issues](docs/core-concepts/graph-links.md), mark duplicates and follow reply threads.
+- **Messaging.** [Delegate mail](docs/cli-reference/mail.md) to your agent's existing mail provider.
+- **Compaction.** [Summarize old closed issues](docs/cli-reference/admin.md#bd-admin-compact) to save space.
 
 ## 📖 Essential Commands
 
@@ -102,12 +108,11 @@ For long threads, [show just the latest comments](docs/core-concepts/issues.md#r
 See [memory keys and date filters](engdocs/cli-compatibility.md#memory-keys-and-date-filters)
 for details on source builds.
 
-## Organize a project
+## 🔗 Hierarchy & Workflow
 
 - [Group work under an epic](docs/core-concepts/issues.md#hierarchical-issues).
   An epic like `bd-a3f8` can have a task `bd-a3f8.1` and a subtask `bd-a3f8.1.1`.
   [Blocking dependencies](docs/core-concepts/dependencies.md) control which work can start.
-- Use [graph links](docs/core-concepts/graph-links.md) for threads, duplicates and related issues.
 - [Preview a label rename](https://beads.gascity.com/core-concepts/labels#renaming-labels)
   with `bd label rename authn auth --dry-run`.
 - [Count issues by metadata](https://beads.gascity.com/core-concepts/metadata#count-issues-by-metadata)
@@ -215,7 +220,6 @@ work with the local database. `--stealth` skips Git hooks and sets
 
 ## Learn more
 
-- [Hash IDs](docs/core-concepts/hash-ids.md) · [Sync concepts](docs/core-concepts/sync-concepts.md) · [Issue compaction](docs/cli-reference/admin.md#bd-admin-compact) · [Mail delegation](docs/cli-reference/mail.md)
 - [Copilot CLI](docs/integrations/copilot-cli.md) · [Copilot in VS Code](docs/integrations/github-copilot.md) · [Protected branches](docs/reference/protected-branches.md)
 - [Troubleshooting](https://beads.gascity.com/reference/troubleshooting) and [FAQ](https://beads.gascity.com/reference/faq)
 - [CLI compatibility on main](engdocs/cli-compatibility.md) covers date filters, credentials, HTTP and GitHub sync.
