@@ -143,10 +143,21 @@ create an empty local database.
 
 **Step 2. Initialize from the verified remote**
 
-Use a credential-free origin URL. Beads saves it to project configuration.
+Check the Git URL first.
 
 ```bash
-bd init --remote "$(git remote get-url origin)"
+git remote get-url origin
+```
+
+```text
+https://github.com/org/repo.git
+```
+
+Use your repository's URL in place of the example. Remove any embedded
+credentials first because Beads saves the URL in project configuration.
+
+```bash
+bd init --remote https://github.com/org/repo.git
 ```
 
 This clones the Dolt data and persists `sync.remote`. You can skip

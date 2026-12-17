@@ -75,12 +75,28 @@ See [Hash IDs](/core-concepts/hash-ids) and [Adaptive IDs](/core-concepts/adapti
 ### What are hierarchical child IDs?
 
 A child ID such as `bd-a3f8.1` identifies its parent epic, `bd-a3f8`.
-In Bash or Zsh, capture the new epic ID and reuse it.
+Create an epic and look for its ID in the first line of output.
 
 ```bash
-epic=$(bd create "Auth system" -t epic --silent)
-bd create "Login UI" --parent "$epic"
-bd create "Validation" --parent "$epic"
+bd create "Auth system" -t epic
+```
+
+```text
+✓ Created issue: beads-demo-efh — Auth system
+```
+
+Use the ID you received in place of `beads-demo-efh`.
+
+```bash
+bd create "Login UI" --parent beads-demo-efh
+bd create "Validation" --parent beads-demo-efh
+```
+
+Each child's ID starts with its parent's ID.
+
+```text
+✓ Created issue: beads-demo-efh.1 — Login UI
+✓ Created issue: beads-demo-efh.2 — Validation
 ```
 
 Use `bd dep add` when one issue has to wait for another.
@@ -95,8 +111,9 @@ Run `bd dolt status` to see the engine and data location. **Server mode** (`bd i
 
 ### Should I run bd init myself or have my agent do it?
 
-For a new project, run `bd init` yourself or use `bd init --non-interactive`
-for automation. Review any setup files and Git commits it creates.
+You or your agent can run `bd init` in a new project. See the
+[setup prompts](/getting-started/quickstart#initialize) and review any
+files and Git commits it creates.
 Joining a team? Run `bd bootstrap --dry-run` in the new clone and
 [verify its source](/getting-started/sync-setup#cloning-to-a-new-computer).
 

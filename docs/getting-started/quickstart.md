@@ -13,81 +13,132 @@ Already using Beads? Read [Upgrading](/getting-started/upgrading) before
 replacing your binary. Joining a project with a shared database? Follow
 [Sync setup](/getting-started/sync-setup) instead of initializing a new one.
 
-For a first install, run `brew install beads` on macOS or Linux, or
-`npm install -g @beads/bd` with npm. Check that `bd version` shows 1.4.0.
-See [Installation](/getting-started/installation) for other options.
+For a first install, choose one method from [Installation](/getting-started/installation).
+For example, with Homebrew on macOS or Linux, run `brew install beads`.
+With npm, run `npm install -g @beads/bd`. Check your version.
+
+```bash
+bd version
+```
+
+```text
+bd version 1.4.0 (98652e20e: HEAD@98652e20e06d)
+```
 
 ## Initialize
 
-Use a new Git repository. Setup installs Git hooks and agent instructions
-and can commit them to Git. Run the examples in one Bash or Zsh session
-so the issue IDs stay in your shell variables.
+Use a new Git repository. Beads installs Git hooks and agent instructions
+and can commit these files.
 
 ```bash
 git init beads-demo
 cd beads-demo
-bd init --non-interactive
+bd init
 ```
 
-Look for `Backend: dolt` and `Mode: embedded`. Dolt is a database that
-keeps a history of changes. It runs inside `bd`, so you don't need a
-server. “No Dolt remote configured” means the database is local and
-ready to use without syncing to another machine.
+Press **Enter** at each prompt to accept the default, **No**. This is
+your own demo, and you don't need a separate export of your issues.
 
-`--non-interactive` skips setup prompts. For other options, see
-[`bd init`](/cli-reference/init).
+```text
+Contributing to someone else's repo? [y/N]:
+Enable auto-export? [y/N]:
+```
+
+Look for these lines near the end of the output.
+
+```text
+✓ bd initialized successfully!
+
+  Backend: dolt
+  Mode: embedded
+  Database: beads_demo
+  Issue prefix: beads-demo
+```
+
+Dolt is a database that keeps a history of changes. It runs inside `bd`.
+“No Dolt remote configured” means your work stays on this computer.
 
 ## Your first issues
 
+Create the draft first. The examples show the relevant lines of output.
+
 ```bash
-draft=$(bd create "Draft the README" --silent)
-review=$(bd create "Review the README" --silent)
-bd list --status open
+bd create "Draft the README"
 ```
 
-Both issues are open. `--silent` prints just the new issue ID, so
-`$draft` and `$review` hold the IDs you'll use next.
+```text
+✓ Created issue: beads-demo-331 — Draft the README
+  Priority: P2
+  Status: open
+```
+
+`beads-demo-331` is the draft's ID. **Your IDs will differ.** Copy the
+ID you see and use it wherever this example shows `beads-demo-331`.
+
+Now create the review and take note of its ID too.
+
+```bash
+bd create "Review the README"
+```
+
+```text
+✓ Created issue: beads-demo-998 — Review the README
+  Priority: P2
+  Status: open
+```
 
 ## Add dependencies
 
-Put the waiting issue first and its blocker second.
+Both issues are open. The draft has to come first, so put the draft's ID
+before `--blocks` and the review's ID after it.
 
 ```bash
-bd dep add "$review" "$draft"
+bd dep beads-demo-331 --blocks beads-demo-998
+```
+
+```text
+✓ Added dependency: beads-demo-331 (Draft the README) blocks beads-demo-998 (Review the README)
 ```
 
 ## Find ready work
 
 ```bash
 bd ready
-bd ready --explain
 ```
 
-Only **Draft the README** is ready. The explanation shows that
-**Review the README** is waiting for the draft.
+```text
+○ beads-demo-331 P2 Draft the README
+```
+
+Only the draft is ready. To see why the review is missing, run `bd ready --explain`.
 
 ## Finish the draft
 
-Claiming assigns the task to you and marks it in progress.
+Claim the ID from `bd ready`. This assigns the draft to you and marks it
+in progress.
 
 ```bash
-bd update "$draft" --claim
-bd show "$draft"
+bd update beads-demo-331 --claim
 ```
 
-Look for your name and `in_progress`. The lease shows how long the claim
-stays fresh. A [heartbeat](/cli-reference/heartbeat) renews it.
+```text
+✓ Updated issue: beads-demo-331 — Draft the README
+```
 
-Imagine you've finished the draft.
-Close its issue and check again.
+Imagine you've finished the draft. Close it and check the queue again.
 
 ```bash
-bd close "$draft" --reason "Draft ready for review"
+bd close beads-demo-331
 bd ready
 ```
 
-Now `bd ready` shows **Review the README**. Open a new session in the same
-repository and run `bd ready` again. You'll see the same review issue.
+```text
+✓ Closed beads-demo-331 — Draft the README: Closed
+○ beads-demo-998 P2 Review the README
+```
+
+The review ID you saw earlier is now ready. Open a fresh terminal in
+`beads-demo` and run `bd ready` again. You'll see the same review.
 
 ## Next steps
 

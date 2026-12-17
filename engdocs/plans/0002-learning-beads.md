@@ -32,17 +32,24 @@ workspaces with Beads 1.4.0 installed.
 | Trial | First useful queue | Observation |
 | --- | --- | --- |
 | Original | Command 12 after intervention | Command 8 used literal IDs. Substituting the generated IDs let the agent reach the second queue at command 16. The guide also assumed familiarity with type and priority flags and claims. |
-| Revised | Command 9 including `bd version` | Only the draft appeared. The agent completed the review and terminal tour unaided. We then explained the remote warning, lease and heartbeat and clarified when to exit the chat. |
+| Earlier scripted revision | Command 9 including `bd version` | Only the draft appeared. The agent completed the review and terminal tour unaided. We then explained the remote warning, lease and heartbeat and clarified when to exit the chat. |
 
 Timing covered different intervals. The original took 14 seconds from
 opening the guide to the first queue. The revision took 3.35 seconds of
 command execution. Neither measures a new user's time from installation.
 
+**Interactive walkthrough.** The current examples show the two `bd init`
+prompts and the output of `bd create`. In fresh Linux repositories with
+1.4.0, accepting both defaults and substituting the printed IDs worked
+for the Quick Start, both ways into the terminal tour and the separate
+handoff. The order of the two blockers varied. The agent trial above
+predates the interactive revision.
+
 **Why the original failed.** In two more fresh repositories, with and
 without Git origin, plain `bd init` exited 0 and created a writable embedded
 Dolt database. The local-only run warned about the missing sync destination.
 Both runs rejected `bd dep add bd-2 bd-1` because `bd-2` didn't exist.
-Using the IDs from `bd create --silent` fixed both runs in place.
+Using the IDs printed by `bd create` fixed both runs in place.
 The [Quick Start](../../docs/getting-started/quickstart.md#initialize)
 now shows how to verify local initialization. Changing the CLI warning
 to an informational message in new local projects is a separate suggestion.
@@ -70,7 +77,7 @@ with the current [Quick Start](../../docs/getting-started/quickstart.md).
 | Why Beads? | [Introduction](../../docs/index.md) and the two-task opening |
 | Installation | [Installation](../../docs/getting-started/installation.md). Measure the detour from the tutorial. |
 | Initialize and Role configuration | Quick Start and [bd init](../../docs/cli-reference/init.md) |
-| Your first issues | Quick Start captures the generated IDs |
+| Your first issues | Quick Start shows how to reuse the IDs printed by `bd create` |
 | Hierarchical issues (epics) | [Issues](../../docs/core-concepts/issues.md#hierarchical-issues). The tour groups three tasks. |
 | Add dependencies and Find ready work | Quick Start and [dependencies](../../docs/core-concepts/dependencies.md) |
 | Work the queue | Finish the draft, then continue in the agent handoff |

@@ -18,46 +18,66 @@ Run these commands in the project directory.
 
 ```bash
 bd prime
-bd ready --brief --json
+bd ready
 ```
 
-`bd prime` prints project guidance. The JSON array lists ready work and
-omits longer fields such as notes. If it's empty, run `bd ready --explain`
-to see blockers. Report what's waiting if nothing is ready.
+`bd prime` prints project guidance. Here's the ready issue from the
+Quick Start. Output is abbreviated. **Use your own IDs** in each command.
+
+```text
+○ beads-demo-998 P2 Review the README
+```
+
+An agent can use `bd ready --brief --json` for a shorter list of fields.
+If the queue is empty, run `bd ready --explain` to see blockers.
 
 ## Inspect and claim
 
-In the Quick Start shell, `review` holds the review issue ID. In a fresh
-shell, set `review` to the full ID from the JSON result first.
+Use the ID from the queue to check the assignment.
 
 ```bash
-bd show "$review" --json
+bd show beads-demo-998
 ```
 
-Read the description, acceptance criteria and notes. To review the latest
-comments in text, use `bd show "$review" --comments-tail 3`. If the issue
-matches your assignment, claim it.
+```text
+○ beads-demo-998 · Review the README   [P2 · OPEN]
+```
+
+Read the description, acceptance criteria and notes. If the issue matches
+your assignment, claim it and check the result.
 
 ```bash
-bd update "$review" --claim --json
+bd update beads-demo-998 --claim
+bd show beads-demo-998
 ```
 
-Check the returned `assignee` and `in_progress` status before editing. If
-someone else claimed it, refresh the queue. Claims are atomic within one
-database. Separate offline clones can claim the same work before syncing.
+```text
+✓ Updated issue: beads-demo-998 — Review the README
+◐ beads-demo-998 · Review the README   [P2 · IN_PROGRESS]
+Created by: reader · Assignee: reader · Type: task
+```
+
+Check that you're the assignee before editing. If someone else claimed
+the issue, refresh the queue. Claims are atomic within one database.
+Separate offline clones can claim the same work before syncing.
 
 ## Leave a handoff
 
-Record what you verified and the next concrete step. Append to preserve
-previous notes. If you discover separate work, link it to its source.
+Append the next step to the review. If you spot separate work, link it
+to the review with `discovered-from`.
 
 ```bash
-bd update "$review" --append-notes "Next, check whether the opening paragraph explains who the project is for." --json
-bd create "Add a usage example to the README" --deps "discovered-from:$review" --json
+bd update beads-demo-998 --append-notes "Next, check whether the opening paragraph explains who the project is for."
+bd create "Add a usage example to the README" --deps discovered-from:beads-demo-998
 ```
 
-`discovered-from` records where the task came from. Add a
-[blocking dependency](/core-concepts/dependencies) if it must wait.
+```text
+✓ Updated issue: beads-demo-998 — Review the README
+✓ Created issue: beads-demo-3wj — Add a usage example to the README
+```
+
+The new issue has its own ID, `beads-demo-3wj`. It can start immediately.
+Add a [blocking dependency](/core-concepts/dependencies) if it must wait.
 In a synced clone, push the handoff with `bd dolt push`.
 
 ## Resume and finish
@@ -66,20 +86,34 @@ Start a fresh session in the same project. Check what was in progress.
 
 ```bash
 bd prime
-bd show --current --json
+bd show --current
 ```
 
-Check the ID, assignee, status and notes. `--current` can return the last
-issue touched. If needed, look up the original ID with `bd show <id> --json`.
-Set `review` again to the verified ID. For this exercise, imagine you've
-finished the review. In a real project, verify the work before closing.
+```text
+◐ beads-demo-998 · Review the README   [P2 · IN_PROGRESS]
+Created by: reader · Assignee: reader · Type: task
+
+NOTES
+  Next, check whether the opening paragraph explains who the project is for.
+```
+
+Check the ID and assignee. If `--current` shows a different issue, use
+the original review ID with `bd show beads-demo-998`. For this exercise,
+imagine you've finished the review. In a real project, verify the work first.
 
 ```bash
-bd close "$review" --reason "Reviewed the introduction and filed a follow-up for a usage example." --json
-bd ready --brief --json
+bd close beads-demo-998
+bd ready
 ```
 
-Look for **Add a usage example to the README** in the ready list.
+```text
+✓ Closed beads-demo-998 — Review the README: Closed
+○ beads-demo-3wj P2 Add a usage example to the README
+```
+
+The remaining issue has the ID from the handoff. For automation, add
+`--json` to `bd ready`, `bd show` and `bd update` to check IDs, status
+and assignees programmatically.
 
 If verification fails, leave the issue open and append the failure and next
 step. Publish issue changes with `bd dolt push` where configured. Push code

@@ -70,42 +70,67 @@ bd create "Task" -t task --json
 
 ## Labels and metadata
 
-Try this in a scratch project. `bd label rename` changes the label across
-the entire database, including closed issues and wisps. See
-[Renaming labels](/core-concepts/labels#renaming-labels) and
-[Count issues by metadata](/core-concepts/metadata#count-issues-by-metadata).
+[Labels](/core-concepts/labels#renaming-labels) group issues by name.
+[Metadata](/core-concepts/metadata#count-issues-by-metadata) lets you
+count issues by fields such as team. Try this in an empty scratch project.
 
 ```bash
-id=$(bd create "Fix login timeout" -t bug -l authn --metadata '{"team":"identity","area":"login"}' --silent)
-bd count --metadata-field team=identity --metadata-field area=login
+bd create "Fix login timeout" -t bug -l authn --metadata '{"team":"identity"}'
+```
+
+```text
+✓ Created issue: beads-demo-3mu — Fix login timeout
+  Priority: P2
+  Status: open
+```
+
+Count issues for the team you just specified.
+
+```bash
+bd count --metadata-field team=identity
+```
+
+```text
+1
+```
+
+A label rename affects the entire database, including closed issues and
+wisps. Preview the change and check the ID against the issue you created.
+
+```bash
 bd label rename authn auth --dry-run
 ```
 
-The count includes issues that match both fields. The preview shows how
-many issues would change and lists up to ten. Check it before applying.
-
-```bash
-bd label rename authn auth
-bd show "$id"
+```text
+Would rename label 'authn' to 'auth': 1 issues
+  beads-demo-3mu Fix login timeout
 ```
 
-An issue that already has `auth` keeps it and loses `authn`. Repeating
-the rename after the old label is gone changes nothing.
+To apply the rename, run `bd label rename authn auth`.
 
 ## Reading long discussions
 
-Using the same issue, add two comments and read the latest one.
+Pick an issue with comments from `bd list`. Replace `beads-demo-3mu`
+with its ID to read just the most recent comment.
 
 ```bash
-bd comments add "$id" "Reproduced on mobile"
-bd comments add "$id" "Check token expiry"
-bd show "$id" --comments-tail 1
+bd show beads-demo-3mu --comments-tail 1
 ```
 
-The text view reports one hidden comment and shows “Check token expiry”.
+For example, the comments section of an issue with two comments shows
+how many older comments were hidden.
+
+```text
+COMMENTS
+  … 1 older comment hidden — bd show beads-demo-3mu for the full record
+  2026-12-17 21:12 reader
+
+      Check token expiry
+```
+
 Omit `--comments-tail` or pass `0` to read them all.
 
-For agents, `bd show "$id" --json` returns `comment_count` and sets
+For agents, `bd show beads-demo-3mu --json` returns `comment_count` and sets
 `comments_omitted` to `true` when it leaves out comment bodies.
 `--comments-tail` only affects text. Request `--json --include-comments`
 when you need the full thread.

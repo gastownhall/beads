@@ -89,9 +89,9 @@ collapsed and explicitly labeled. Revisit the tests at the next pin.
 
 ## Getting Started, 2026-12-16
 
-The [Quick Start](../../docs/getting-started/quickstart.md) uses IDs
-returned by `bd create --silent` so a fresh project can demonstrate a
-blocked review becoming ready. The [tour](../../docs/getting-started/tour.md)
+The [Quick Start](../../docs/getting-started/quickstart.md) shows the prompts from
+`bd init` and the IDs printed by `bd create`. Readers use their own IDs
+to see a blocked review become ready. The [tour](../../docs/getting-started/tour.md)
 replaces the longer introductory walkthrough. A reader assigns a review
 before letting two agents claim separate writing tasks in one workspace.
 [Sync Setup](../../docs/getting-started/sync-setup.md) covers asynchronous

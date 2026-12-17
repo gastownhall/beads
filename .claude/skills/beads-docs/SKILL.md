@@ -100,8 +100,11 @@ prose-vs-literal rename discipline is in
   changes. Explain which actions write files or change the database
   before the reader runs them.
 - **Keep the Quick Start short.** Aim for five minutes to see a blocked
-  task become ready. Use `--silent` to capture generated IDs, explain
-  shell variables and show how to recognize success. Move extended
+  task become ready. Show plain `bd init`, its prompts and what to answer.
+  Pair each command with the relevant lines of real output. Show the
+  returned ID in the next command and tell readers to use their own.
+  Keep shell variables, `--silent` and `--non-interactive` for automation.
+  Keep output separate so readers can copy just the command. Move extended
   practice into the tour and link out to setup and recovery procedures.
 - **Give agents a concrete assignment.** In the tour, use Claude Code
   for examples that any shell-capable agent can follow. Show the terminal
@@ -218,7 +221,8 @@ The short list: `bazel test //test/docsync:docsync_test --config=ci`
 preview with `make docs-dev` (or `./mint.sh dev`) at `localhost:3000`.
 
 For onboarding changes, run the published commands with the pinned CLI
-in a disposable repository. Check the issue IDs, assignments and queue
+in a disposable repository. Substitute the IDs the CLI prints for the
+example IDs as a reader would. Check the assignments and queue
 after each transition and reopen the project in a fresh shell. Compare
 the original and revised pages with a reader or agent given only the
 task and docs. Record the first hesitation, undefined terms, commands
