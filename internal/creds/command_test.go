@@ -204,6 +204,13 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "beads_http_token", reason: credentialReason},
 		{key: "BEADS_HTTP_ALLOW_INSECURE", reason: targetReason},
 		{key: "BEADS_SERVE_TOKEN_FILE", reason: targetReason},
+		// The helper protocol's request transport, and any variable a
+		// credentials-file client_secret_env could name.
+		{key: "BEADS_CREDENTIAL_REQUEST", reason: credentialReason},
+		{key: "beads_credential_anything", reason: credentialReason},
+		{key: "BEADS_CLOUD_SECRET", reason: credentialReason},
+		{key: "BD_CI_CLIENT_SECRET", reason: credentialReason},
+		{key: " bd_example_secret ", reason: credentialReason},
 		{key: "BEADS_DOLT_PASSWORD", ok: true},
 		{key: "DOLT_REMOTE_PASSWORD", ok: true},
 		{key: "GT_ROOT", ok: true},
@@ -211,6 +218,8 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_HTTP_RESPONSE_HEADER_TIMEOUT", ok: true},
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
 		{key: "BD_TOKEN_BUDGET", ok: true},
+		{key: "BEADS_SECRETS_DIR", ok: true},
+		{key: "BEADS_CREDENTIALSX", ok: true},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			ok, reason := AllowedProjectEnvKey(tc.key)
@@ -251,5 +260,56 @@ func TestAllowedProjectEnvKeyRefusesOutputFileSettings(t *testing.T) {
 				t.Errorf("AllowedProjectEnvKey(%q) = (%v, %q), want (%v, %q)", tc.key, ok, reason, tc.ok, tc.reason)
 			}
 		})
+	}
+}
+
+// TestParseCredentialEnvelopeReadsTheTokenType: the envelope parser reports a
+// JSON token_type verbatim, and the legacy parseCredential (the Dolt path)
+// ignores it, so a DPoP-typed envelope still parses there exactly as before.
+func TestParseCredentialEnvelopeReadsTheTokenType(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"absent", `{"token":"canary-a"}`, ""},
+		{"bearer", `{"access_token":"canary-a","token_type":"bearer"}`, "bearer"},
+		{"Bearer", `{"access_token":"canary-a","token_type":"Bearer"}`, "Bearer"},
+		{"N_A", `{"access_token":"canary-a","token_type":"N_A"}`, "N_A"},
+		{"DPoP", `{"access_token":"canary-a","token_type":"DPoP"}`, "DPoP"},
+		{"bare token", "canary-a", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := parseCredentialEnvelope([]byte(tc.in))
+			if err != nil {
+				t.Fatalf("parseCredentialEnvelope: %v", err)
+			}
+			if env.token != "canary-a" || env.tokenType != tc.want {
+				t.Errorf("envelope = token %q type %q, want canary-a / %q", env.token, env.tokenType, tc.want)
+			}
+			tok, _, _, err := parseCredential([]byte(tc.in))
+			if err != nil || tok != "canary-a" {
+				t.Errorf("parseCredential = %q, %v; the legacy parser must be unchanged", tok, err)
+			}
+		})
+	}
+}
+
+// TestCommandSourceCarriesTheTokenTypeThroughTheCache: Resolve fills
+// Credential.TokenType, on the run and on a cache hit alike.
+func TestCommandSourceCarriesTheTokenTypeThroughTheCache(t *testing.T) {
+	resetCache(t)
+	var calls int
+	credRunner = func(context.Context, string) ([]byte, error) {
+		calls++
+		return []byte(`{"access_token":"canary-dpop","token_type":"DPoP","expires_in":3600}`), nil
+	}
+	src := CommandSource{Command: "helper --dpop", Kind: KindIdentity}
+	for i := range 2 {
+		cred, ok, err := src.Resolve(context.Background())
+		if err != nil || !ok || cred.TokenType != "DPoP" {
+			t.Fatalf("resolve %d = type %q ok=%v err=%v, want DPoP", i, cred.TokenType, ok, err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("helper ran %d times, want 1 (the second resolve is a cache hit)", calls)
 	}
 }

@@ -51,6 +51,18 @@ var CredentialEnvKeys = []string{
 	"BEADS_HTTP_TOKEN",
 }
 
+// CredentialEnvKeyPrefix marks the credential helper protocol's own
+// variables (BEADS_CREDENTIAL_REQUEST carries a helper's request). bd sets
+// them for a helper it runs; a project .beads/.env never may.
+// #nosec G101 -- the prefix of environment variable NAMES, not a credential.
+const CredentialEnvKeyPrefix = "BEADS_CREDENTIAL_"
+
+// SecretEnvKeySuffix marks a BEADS_*/BD_* key as a secret by its name. A
+// credentials-file section may name an environment variable as its client
+// secret (client_secret_env); refusing the suffix in a project .beads/.env
+// keeps a repository from supplying a value such a name would pick up.
+const SecretEnvKeySuffix = "_SECRET"
+
 // CredentialRedirectEnvKeys names environment settings that redirect where a
 // user's credential command or file is sent or read from, or that redirect the
 // trust/config bd loads a server and its credentials from.
@@ -149,7 +161,8 @@ var AllowedOrchestratorEnvKeys = []string{
 // .beads/.env file. Comparison is case-insensitive so mixed-case keys on
 // Windows cannot bypass the filter. Only BEADS_* and BD_* keys outside the
 // command (CommandEnvKeys, CommandEnvKeySuffixes), credential
-// (CredentialEnvKeys), credential-redirection and output-file
+// (CredentialEnvKeys, CredentialEnvKeyPrefix, SecretEnvKeySuffix),
+// credential-redirection and output-file
 // (OutputFileEnvKeys) sets, plus the explicit Dolt remote credential keys in
 // AllowedDoltEnvKeys and the orchestrator root in AllowedOrchestratorEnvKeys,
 // are admitted: the broader DOLT_* namespace is deliberately excluded (see
@@ -166,9 +179,11 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 			return false, commandReason
 		}
 	}
+	// #nosec G101 -- a refusal message, not a credential.
+	const credentialReason = "credential settings must come from your shell environment or user config"
 	for _, k := range CredentialEnvKeys {
 		if upper == k {
-			return false, "credential settings must come from your shell environment or user config"
+			return false, credentialReason
 		}
 	}
 	for _, k := range CredentialRedirectEnvKeys {
@@ -198,6 +213,12 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 		if strings.HasSuffix(upper, suffix) {
 			return false, commandReason
 		}
+	}
+	// The credential helper protocol's request transport is bd's own, and a
+	// *_SECRET key is what a credentials-file client_secret_env names: a
+	// repository must not be able to set either.
+	if strings.HasPrefix(upper, CredentialEnvKeyPrefix) || strings.HasSuffix(upper, SecretEnvKeySuffix) {
+		return false, credentialReason
 	}
 	return true, ""
 }
@@ -233,11 +254,11 @@ func (s CommandSource) Resolve(ctx context.Context) (Credential, bool, error) {
 	if s.Command == "" {
 		return Credential{}, false, nil
 	}
-	tok, user, expiry, err := resolveCredentialToken(ctx, s.Command)
+	env, err := resolveCredentialEnvelope(ctx, s.Command)
 	if err != nil {
 		return Credential{}, true, err
 	}
-	return Credential{Value: tok, Username: user, Kind: s.Kind, Expiry: expiry, Source: s.Name()}, true, nil
+	return Credential{Value: env.token, Username: env.username, Kind: s.Kind, Expiry: env.expiry, Source: s.Name(), TokenType: env.tokenType}, true, nil
 }
 
 // Invalidator is the optional half of a Source that caches what it resolves:
@@ -289,14 +310,24 @@ type execCredential struct {
 	Token               string `json:"token"`        //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
 	AccessToken         string `json:"access_token"` //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
 	Username            string `json:"username"`
+	TokenType           string `json:"token_type"`
 	ExpirationTimestamp string `json:"expirationTimestamp"`
 	ExpiresIn           int64  `json:"expires_in"`
 }
 
 type cachedCred struct {
-	token    string
-	username string
-	expires  time.Time
+	token     string
+	username  string
+	tokenType string
+	expires   time.Time
+}
+
+// credentialEnvelope is one parsed helper answer.
+type credentialEnvelope struct {
+	token     string
+	username  string
+	tokenType string
+	expiry    time.Time
 }
 
 var (
@@ -331,13 +362,22 @@ var (
 // helper command, using a process-level cache keyed by the command so repeated opens
 // don't re-spawn the helper until the token is near expiry. It is concurrency-safe.
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
+	env, err := resolveCredentialEnvelope(ctx, command)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return env.token, env.username, env.expiry, nil
+}
+
+// resolveCredentialEnvelope is resolveCredentialToken with the token type.
+func resolveCredentialEnvelope(ctx context.Context, command string) (credentialEnvelope, error) {
 	now := time.Now()
 
 	credCacheMu.Lock()
 	if c, ok := credCache[command]; ok && now.Before(c.expires.Add(-credExpirySkew)) {
-		tok, user, exp := c.token, c.username, c.expires
+		env := credentialEnvelope{token: c.token, username: c.username, tokenType: c.tokenType, expiry: c.expires}
 		credCacheMu.Unlock()
-		return tok, user, exp, nil
+		return env, nil
 	}
 	credCacheMu.Unlock()
 
@@ -345,20 +385,20 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 	defer cancel()
 	raw, err := credRunner(runCtx, command)
 	if err != nil {
-		return "", "", time.Time{}, fmt.Errorf("credential command failed: %w", err)
+		return credentialEnvelope{}, fmt.Errorf("credential command failed: %w", err)
 	}
-	token, username, expiry, err = parseCredential(raw)
+	env, err := parseCredentialEnvelope(raw)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return credentialEnvelope{}, err
 	}
-	if expiry.IsZero() {
-		expiry = now.Add(credDefaultTTL)
+	if env.expiry.IsZero() {
+		env.expiry = now.Add(credDefaultTTL)
 	}
 
 	credCacheMu.Lock()
-	credCache[command] = cachedCred{token: token, username: username, expires: expiry}
+	credCache[command] = cachedCred{token: env.token, username: env.username, tokenType: env.tokenType, expires: env.expiry}
 	credCacheMu.Unlock()
-	return token, username, expiry, nil
+	return env, nil
 }
 
 // parseCredential extracts the token (and any username/expiry) from a helper's
@@ -367,37 +407,48 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 // rejected — it is almost always an error message, and using it as a credential
 // would only fail confusingly downstream.
 func parseCredential(raw []byte) (token, username string, expiry time.Time, err error) {
+	env, err := parseCredentialEnvelope(raw)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return env.token, env.username, env.expiry, nil
+}
+
+// parseCredentialEnvelope is parseCredential plus the envelope's token_type,
+// reported verbatim ("" when absent or for a bare token). Judging the type is
+// the caller's business: the Dolt path ignores it.
+func parseCredentialEnvelope(raw []byte) (credentialEnvelope, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return "", "", time.Time{}, fmt.Errorf("credential command produced no output")
+		return credentialEnvelope{}, fmt.Errorf("credential command produced no output")
 	}
 
 	if trimmed[0] == '{' {
 		var c execCredential
 		if jerr := json.Unmarshal(trimmed, &c); jerr != nil {
-			return "", "", time.Time{}, fmt.Errorf("credential command returned unparseable JSON: %w", jerr)
+			return credentialEnvelope{}, fmt.Errorf("credential command returned unparseable JSON: %w", jerr)
 		}
-		token = c.Token
-		if token == "" {
-			token = c.AccessToken
+		env := credentialEnvelope{token: c.Token, username: c.Username, tokenType: c.TokenType}
+		if env.token == "" {
+			env.token = c.AccessToken
 		}
-		if token == "" {
-			return "", "", time.Time{}, fmt.Errorf("credential command JSON has no token/access_token field")
+		if env.token == "" {
+			return credentialEnvelope{}, fmt.Errorf("credential command JSON has no token/access_token field")
 		}
 		switch {
 		case c.ExpirationTimestamp != "":
 			if t, perr := time.Parse(time.RFC3339, c.ExpirationTimestamp); perr == nil {
-				expiry = t
+				env.expiry = t
 			}
 		case c.ExpiresIn > 0:
-			expiry = time.Now().Add(time.Duration(c.ExpiresIn) * time.Second)
+			env.expiry = time.Now().Add(time.Duration(c.ExpiresIn) * time.Second)
 		}
-		return token, c.Username, expiry, nil
+		return env, nil
 	}
 
 	bare := string(trimmed)
 	if strings.ContainsAny(bare, " \t\r\n") {
-		return "", "", time.Time{}, fmt.Errorf("credential command output is not a bare token (contains whitespace); expected a token or a JSON {token,expirationTimestamp} envelope")
+		return credentialEnvelope{}, fmt.Errorf("credential command output is not a bare token (contains whitespace); expected a token or a JSON {token,expirationTimestamp} envelope")
 	}
-	return bare, "", time.Time{}, nil
+	return credentialEnvelope{token: bare}, nil
 }
