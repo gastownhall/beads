@@ -513,7 +513,10 @@ func (e *erroringAuth) Authenticate(*http.Request) (Principal, error) {
 func TestChainExtrasOnlyGuardsBDP(t *testing.T) {
 	only := &fakeAuth{label: "only", accept: chainCanary, principal: Principal{Method: "jwt"}}
 	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, Authenticators: []Authenticator{only}})
-	for _, path := range []string{"/", "/sys/capabilities", bdpChangesPath, bdpChangesPullPath, "/no-such"} {
+	// The pull mount hands a valid request on to the guarded v0 route, so only
+	// a request its own decoder would refuse (an unknown parameter) shows that
+	// the mount checks the credential first, as every other BDP mount does.
+	for _, path := range []string{"/", "/sys/capabilities", bdpChangesPath, bdpChangesPullPath, bdpChangesPullPath + "?bogus=1", "/no-such"} {
 		status, _, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+path, "")
 		if status != http.StatusUnauthorized || body["code"] != "unauthenticated" {
 			t.Errorf("GET %s with no credential = %d %v, want 401 unauthenticated", path, status, body["code"])
