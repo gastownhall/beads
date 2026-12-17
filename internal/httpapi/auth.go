@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -280,27 +281,30 @@ func ValidateAuthPosture(allowNonLoopback, hasAuthenticator, insecureNoAuth bool
 // fixed:
 //
 //   - members are asked in order, and the first acceptance wins;
-//   - ErrNotMine (the request carries no credential of that member's kind)
-//     moves on to the next member;
-//   - a refusal (*AuthRefusal: a credential of that kind, presented and bad) is
-//     final, and the chain never falls through past it to a member that might
-//     accept something else;
+//   - ErrNotMine (the request carries no credential this member can vouch
+//     for) moves on to the next member;
+//   - a refusal (*AuthRefusal: a credential of that member's kind, presented
+//     and bad) is final, and the chain never falls through past it to a
+//     member that might accept something else;
+//   - any other error from a member is a refusal with reason "error": a
+//     member that cannot decide (its key set is unreachable, say) never lets
+//     the request through to the next one;
 //   - a request presenting more than one credential carrier is refused 400
 //     ambiguous_credential, but only on a server with more than one member,
 //     so a token-file-only server answers exactly what it answered before the
 //     chain existed.
 
 // ErrNotMine is what an Authenticator returns when the request carries no
-// credential of its kind. It is never a refusal on its own: the chain moves on
-// to the next member, and refuses only once every member has said it.
+// credential it can vouch for. It is never a refusal on its own: the chain
+// moves on to the next member, and refuses only once every member has said it.
 //
 // Test for it with errors.Is; NotMine wraps it with a refusal reason.
 var ErrNotMine = errors.New("httpapi: the request carries no credential of this kind")
 
 // NotMine returns an error that is ErrNotMine (under errors.Is) and carries the
-// reason the chain logs when every member says not-mine. reason is a fixed
-// token chosen by the authenticator ("missing", "malformed"); it must never be
-// built from the request.
+// reason the chain logs if no member accepts or refuses the request. reason is
+// a fixed token chosen by the authenticator ("missing", "unknown_token"),
+// matching [a-z0-9_]{1,64}; it must never be built from the request.
 func NotMine(reason string) error { return notMine{reason: reason} }
 
 type notMine struct{ reason string }
@@ -308,11 +312,16 @@ type notMine struct{ reason string }
 func (e notMine) Error() string        { return ErrNotMine.Error() + " (" + e.reason + ")" }
 func (e notMine) Is(target error) bool { return target == ErrNotMine }
 
-// AuthRefusal is a presented credential that its authenticator rejects. Reason
-// is a fixed token ("malformed", "unknown_token") that goes on the
-// auth_refused log line; it must never quote the credential.
+// AuthRefusal is a presented credential that its authenticator rejects.
 type AuthRefusal struct {
+	// Reason is a fixed token ("malformed", "expired") that goes on the
+	// auth_refused log line. It must match [a-z0-9_]{1,64} (the chain logs
+	// invalid_reason otherwise) and must never quote the credential.
 	Reason string
+	// Code is the RFC 6750 §3.1 error code for the challenge, such as
+	// "invalid_request" or "invalid_token", or "" for none. It is not yet
+	// put on the wire.
+	Code string
 }
 
 func (e *AuthRefusal) Error() string { return "credential refused: " + e.Reason }
@@ -321,6 +330,7 @@ func (e *AuthRefusal) Error() string { return "credential refused: " + e.Reason 
 type Principal struct {
 	// Method names the authenticator kind that accepted the request:
 	// "static-bearer" for the token file, later "jwt" or "edge-assertion".
+	// The request line logs "unknown" for an acceptance that leaves it empty.
 	Method string
 	// Subject is the verified identity, or "" for a shared secret: a token
 	// from the token file grants the whole surface and names nobody.
@@ -341,39 +351,65 @@ type ChallengeParam struct {
 	Name, Value string
 }
 
-// Challenge is an authenticator's contribution to WWW-Authenticate on a 401.
+// Challenge is one WWW-Authenticate challenge.
 type Challenge struct {
 	Scheme string
 	Params []ChallengeParam
 }
 
 // String renders the challenge in RFC 9110 §11.6.1 form, every param value as
-// a quoted-string.
+// a quoted-string. Characters a token cannot hold are dropped from the scheme
+// and param names; control characters are dropped from values (a
+// quoted-string cannot carry them, and a header must never carry CR or LF), and
+// `"` and `\` are escaped.
 func (c Challenge) String() string {
 	var b strings.Builder
-	b.WriteString(c.Scheme)
+	b.WriteString(httpToken(c.Scheme))
 	for i, p := range c.Params {
 		if i == 0 {
 			b.WriteByte(' ')
 		} else {
 			b.WriteString(", ")
 		}
-		b.WriteString(p.Name)
+		b.WriteString(httpToken(p.Name))
 		b.WriteString(`="`)
-		b.WriteString(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p.Value))
+		for _, r := range p.Value {
+			switch {
+			case r == '"' || r == '\\':
+				b.WriteByte('\\')
+				b.WriteRune(r)
+			case r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+				// dropped
+			default:
+				b.WriteRune(r)
+			}
+		}
 		b.WriteByte('"')
 	}
 	return b.String()
 }
 
+// httpToken keeps only RFC 9110 tchar characters of s.
+func httpToken(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("!#$%&'*+-.^_`|~", r)) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
 // Authenticator checks one kind of credential.
 type Authenticator interface {
 	// Authenticate returns (p, nil) when it accepts the request's credential,
-	// an error that is ErrNotMine when the request carries no credential of
-	// its kind, and a *AuthRefusal when it carries one it rejects.
+	// an error that is ErrNotMine when the request carries no credential it
+	// can vouch for, and a *AuthRefusal when it carries one it rejects.
 	Authenticate(r *http.Request) (Principal, error)
-	// Challenge is its contribution to WWW-Authenticate on a 401.
-	Challenge() Challenge
+	// Challenge is its contribution to WWW-Authenticate on a 401: zero or
+	// more challenges, since one member may offer several schemes (RFC 9449
+	// §7.1: Bearer and DPoP side by side).
+	Challenge() []Challenge
 	// Label describes it for logs. It never holds a secret.
 	Label() string
 }
@@ -390,6 +426,11 @@ type ReloadReporter interface {
 // CredentialCarrier is optional. An authenticator that reads its credential
 // from a header other than Authorization names it, so the ambiguity rule
 // counts that header as a carrier.
+//
+// A header that only accompanies a credential is not a carrier and must not
+// be named here: a DPoP proof (RFC 9449, the DPoP header) travels beside the
+// Authorization header it binds, and naming it would make every DPoP request
+// ambiguous.
 type CredentialCarrier interface {
 	CredentialHeader() string
 }
@@ -397,9 +438,15 @@ type CredentialCarrier interface {
 // MethodStaticBearer is the Principal.Method of a token-file acceptance.
 const MethodStaticBearer = "static-bearer"
 
-// Authenticate makes the token file a chain member. A missing Authorization
-// header and a scheme other than Bearer are not its kind of credential; a
-// Bearer credential with no token, or a token not in the file, is refused.
+// Authenticate makes the token file a chain member.
+//
+// A missing Authorization header, a scheme other than Bearer, and a Bearer
+// token that is not in the file are all not-mine: the last so that a later
+// member (a JWT verifier, say) can still accept a Bearer token the file does
+// not hold. A Bearer credential with no token at all is refused.
+//
+// On a token-file-only server every one of these is the same 401 with the same
+// logged reason as before the chain.
 func (a *TokenFileAuth) Authenticate(r *http.Request) (Principal, error) {
 	p, err, reloadErr := a.authenticate(r)
 	if reloadErr != nil {
@@ -433,19 +480,19 @@ func (a *TokenFileAuth) authenticate(r *http.Request) (p Principal, err, reloadE
 		// is this member's kind presented badly, and another scheme, which is
 		// not its kind at all.
 		if scheme, _, _ := strings.Cut(strings.TrimSpace(header), " "); strings.EqualFold(scheme, "Bearer") {
-			return Principal{}, &AuthRefusal{Reason: reason}, nil
+			return Principal{}, &AuthRefusal{Reason: reason, Code: "invalid_request"}, nil
 		}
 		return Principal{}, NotMine(reason), nil
 	}
 	ok, reloadErr := a.Verify(token)
 	if !ok {
-		return Principal{}, &AuthRefusal{Reason: "unknown_token"}, reloadErr
+		return Principal{}, NotMine("unknown_token"), reloadErr
 	}
 	return Principal{Method: MethodStaticBearer}, nil, reloadErr
 }
 
 // Challenge is the bare Bearer scheme v0 answers with today.
-func (a *TokenFileAuth) Challenge() Challenge { return Challenge{Scheme: "Bearer"} }
+func (a *TokenFileAuth) Challenge() []Challenge { return []Challenge{{Scheme: "Bearer"}} }
 
 // Label names the token FILE, never a token: the path is configuration an
 // operator already knows, and the contents are the secret.
@@ -478,9 +525,36 @@ func bearerCredential(header string) (token, reason string) {
 type authVerdict int
 
 const (
+	// authAccepted: a member accepted the credential.
 	authAccepted authVerdict = iota
+	// authUnclaimed: every member said not-mine. Today this is the same 401
+	// as authRefused; it is kept apart so a challenge can tell "no
+	// credential" from "a bad one" (RFC 6750 §3.1).
+	authUnclaimed
+	// authRefused: a member refused a presented credential.
 	authRefused
+	// authAmbiguous: more than one credential carrier on a multi-member chain.
 	authAmbiguous
+)
+
+// authResult is the chain's whole answer for one request.
+type authResult struct {
+	verdict   authVerdict
+	principal Principal
+	// reason is the auth_refused log reason for any verdict but authAccepted.
+	reason string
+	// code is the refusing member's RFC 6750 error code (authRefused only).
+	code string
+	// header names the carrier that made the request ambiguous.
+	header string
+}
+
+// Fallback log reasons for members that break the contract.
+const (
+	reasonError         = "error"
+	reasonInvalidReason = "invalid_reason"
+	reasonMissing       = "missing"
+	methodUnknown       = "unknown"
 )
 
 // ReasonAmbiguousCredential qualifies the 400 CodeInvalidArgument for a
@@ -492,10 +566,99 @@ const ReasonAmbiguousCredential Reason = "ambiguous_credential"
 // ambiguousCredentialDetail is fixed: the 400 never quotes what was presented.
 const ambiguousCredentialDetail = "the request presents more than one credential; send exactly one"
 
-// credentialCarriers counts the credential carriers the request presents:
-// every field line of every header some member reads its credential from.
-// Authorization is always one of those headers.
-func credentialCarriers(r *http.Request, chain []Authenticator) int {
+// runChain walks chain over r. onReload receives every reload error a member
+// reports, in order; it is how the server turns them into events.
+func runChain(chain []Authenticator, r *http.Request, onReload func(error)) authResult {
+	// The ambiguity rule only exists where there is a choice to be ambiguous
+	// about. A single-member server keeps reading the first Authorization
+	// value, exactly as it did before the chain.
+	if len(chain) > 1 {
+		if h := ambiguousCarrier(r, chain); h != "" {
+			return authResult{verdict: authAmbiguous, reason: string(ReasonAmbiguousCredential), header: h}
+		}
+	}
+
+	// reason is the first not-mine reason any member gave: on a server whose
+	// token file comes first, the token file's "missing", "malformed" or
+	// "unknown_token", exactly as before the chain.
+	reason := ""
+	for _, a := range chain {
+		p, err := authenticateOne(a, r, onReload)
+		if err == nil {
+			if p.Method == "" {
+				p.Method = methodUnknown
+			}
+			return authResult{verdict: authAccepted, principal: p}
+		}
+		var refusal *AuthRefusal
+		if errors.As(err, &refusal) {
+			if refusal == nil {
+				return authResult{verdict: authRefused, reason: reasonError}
+			}
+			return authResult{verdict: authRefused, reason: logReason(refusal.Reason, reasonError), code: refusal.Code}
+		}
+		if !errors.Is(err, ErrNotMine) {
+			return authResult{verdict: authRefused, reason: reasonError}
+		}
+		var nm notMine
+		if reason == "" && errors.As(err, &nm) && nm.reason != "" {
+			reason = logReason(nm.reason, reasonInvalidReason)
+		}
+	}
+	if reason == "" {
+		reason = reasonMissing
+	}
+	return authResult{verdict: authUnclaimed, reason: reason}
+}
+
+// authenticateOne asks one member and hands a reload error it reports to
+// onReload.
+func authenticateOne(a Authenticator, r *http.Request, onReload func(error)) (Principal, error) {
+	var (
+		p         Principal
+		err       error
+		reloadErr error
+	)
+	if tf, ok := a.(*TokenFileAuth); ok {
+		p, err, reloadErr = tf.authenticate(r)
+	} else {
+		p, err = a.Authenticate(r)
+		if rr, ok := a.(ReloadReporter); ok {
+			reloadErr = rr.ReloadError()
+		}
+	}
+	if reloadErr != nil {
+		onReload(reloadErr)
+	}
+	return p, err
+}
+
+// logReason admits a member-supplied reason onto the log only if it is a
+// short lowercase token. An empty one becomes ifEmpty; anything else becomes
+// invalid_reason, so a member that builds a reason from the request can never
+// put caller text, or a credential, on the log line.
+func logReason(reason, ifEmpty string) string {
+	if reason == "" {
+		return ifEmpty
+	}
+	if len(reason) > 64 {
+		return reasonInvalidReason
+	}
+	for i := 0; i < len(reason); i++ {
+		c := reason[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return reasonInvalidReason
+		}
+	}
+	return reason
+}
+
+// ambiguousCarrier returns the header that makes the request present more than
+// one credential carrier, or "" when it presents at most one. Every field line
+// of every header some member reads its credential from is a carrier;
+// Authorization is always one of those headers. The header named is the one
+// whose field line is the second carrier.
+func ambiguousCarrier(r *http.Request, chain []Authenticator) string {
 	headers := []string{"Authorization"}
 	for _, a := range chain {
 		if c, ok := a.(CredentialCarrier); ok {
@@ -508,6 +671,27 @@ func credentialCarriers(r *http.Request, chain []Authenticator) int {
 	n := 0
 	for _, h := range headers {
 		n += len(r.Header.Values(h))
+		if n > 1 {
+			return h
+		}
 	}
-	return n
+	return ""
+}
+
+// validAuthenticators refuses a nil member, including a typed nil (a nil
+// *TokenFileAuth in the interface), which would otherwise panic on the first
+// request instead of at startup.
+func validAuthenticators(chain []Authenticator) error {
+	for i, a := range chain {
+		if a == nil {
+			return fmt.Errorf("httpapi: Config.Authenticators[%d] is nil", i)
+		}
+		switch v := reflect.ValueOf(a); v.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+			if v.IsNil() {
+				return fmt.Errorf("httpapi: Config.Authenticators[%d] is a nil %T", i, a)
+			}
+		}
+	}
+	return nil
 }

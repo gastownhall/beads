@@ -662,10 +662,8 @@ func Listen(cfg Config) (*Server, error) {
 	// The same posture and allowlist rules the CLI applies, applied again here
 	// so a second caller of this package cannot assemble a Config that serves
 	// the whole surface to a network with no credential.
-	for i, a := range cfg.Authenticators {
-		if a == nil {
-			return nil, fmt.Errorf("httpapi: Config.Authenticators[%d] is nil", i)
-		}
+	if err := validAuthenticators(cfg.Authenticators); err != nil {
+		return nil, err
 	}
 	if err := ValidateAuthPosture(cfg.AllowNonLoopback, cfg.Auth != nil || len(cfg.Authenticators) > 0, cfg.InsecureNoAuth); err != nil {
 		return nil, err
@@ -2131,11 +2129,11 @@ func (s *Server) route(rt route) http.Handler {
 // the log gets instead is the reason — which of the three client mistakes it
 // was — and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	switch s.credentialAccepted(r, rec) {
+	switch res := s.credentialAccepted(r, rec); res.verdict {
 	case authAccepted:
 		return true
 	case authAmbiguous:
-		s.fail(w, r, InvalidArgument("Authorization", ReasonAmbiguousCredential, ambiguousCredentialDetail))
+		s.fail(w, r, InvalidArgument(res.header, ReasonAmbiguousCredential, ambiguousCredentialDetail))
 	default:
 		s.fail(w, r, newResult(CodeUnauthenticated, ""))
 	}
@@ -2143,80 +2141,27 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo)
 }
 
 // credentialAccepted runs the authenticator chain over the request and logs a
-// refusal. It writes nothing: v0 (authorize) and BDP (bdpRoute) each answer a
-// refusal in their own vocabulary. An acceptance records the principal on rec
-// (its Method, and its Subject when it has one), so the request line names
-// what let the request in.
+// refusal. It writes nothing: v0 (authorize) and BDP (bdpAuthorize) each
+// answer a refusal in their own vocabulary. An acceptance records the
+// principal on rec (its Method, and its Subject when it has one), so the
+// request line names what let the request in.
 //
 // The presented credential appears in no log field: a refusal is logged by its
-// reason, a fixed token the authenticator chose.
-func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) authVerdict {
-	chain := s.authenticators()
-	// The ambiguity rule only exists where there is a choice to be ambiguous
-	// about. A single-member server keeps reading the first Authorization
-	// value, exactly as it did before the chain.
-	if len(chain) > 1 && credentialCarriers(r, chain) > 1 {
-		s.event("auth_refused", "request_id", rec.id, "op", rec.op,
-			"reason", string(ReasonAmbiguousCredential), "remote_addr", r.RemoteAddr)
-		return authAmbiguous
-	}
-
-	reason := ""
-	for _, a := range chain {
-		p, err := s.authenticateOne(a, r, rec)
-		if err == nil {
-			rec.authMethod, rec.authSubject = p.Method, p.Subject
-			return authAccepted
-		}
-		var refusal *AuthRefusal
-		if errors.As(err, &refusal) {
-			reason = refusal.Reason
-			break
-		}
-		var nm notMine
-		if reason == "" && errors.As(err, &nm) {
-			// The first member's not-mine reason speaks for the request when
-			// nobody claims it: the token file's "missing" or "malformed".
-			reason = nm.reason
-		}
-		if !errors.Is(err, ErrNotMine) {
-			// An authenticator that broke its contract refuses; it never
-			// lets the request through to the next member.
-			reason = "error"
-			break
-		}
-	}
-	if reason == "" {
-		reason = "missing"
-	}
-
-	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
-		"reason", reason, "remote_addr", r.RemoteAddr)
-	return authRefused
-}
-
-// authenticateOne asks one member and surfaces a reload error it reports.
-func (s *Server) authenticateOne(a Authenticator, r *http.Request, rec *reqInfo) (Principal, error) {
-	var (
-		p         Principal
-		err       error
-		reloadErr error
-	)
-	if tf, ok := a.(*TokenFileAuth); ok {
-		p, err, reloadErr = tf.authenticate(r)
-	} else {
-		p, err = a.Authenticate(r)
-		if rr, ok := a.(ReloadReporter); ok {
-			reloadErr = rr.ReloadError()
-		}
-	}
-	if reloadErr != nil {
+// reason, a fixed token the authenticator chose and runChain vetted.
+func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) authResult {
+	res := runChain(s.authenticators(), r, func(err error) {
 		// A reload that failed leaves the last-good material in force, so
 		// this is not a refusal on its own — but it means the file the
 		// operator is rotating is unreadable, and nothing else would say so.
-		s.event("auth_reload_error", "request_id", rec.id, "error", reloadErr.Error())
+		s.event("auth_reload_error", "request_id", rec.id, "error", err.Error())
+	})
+	if res.verdict == authAccepted {
+		rec.authMethod, rec.authSubject = res.principal.Method, res.principal.Subject
+		return res
 	}
-	return p, err
+	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
+		"reason", res.reason, "remote_addr", r.RemoteAddr)
+	return res
 }
 
 // authenticators is the chain: the token file first, then the configured

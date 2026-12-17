@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,8 +43,8 @@ func (f *fakeAuth) Authenticate(r *http.Request) (Principal, error) {
 	return Principal{}, ErrNotMine
 }
 
-func (f *fakeAuth) Challenge() Challenge { return Challenge{Scheme: "Fake"} }
-func (f *fakeAuth) Label() string        { return f.label }
+func (f *fakeAuth) Challenge() []Challenge { return []Challenge{{Scheme: "Fake"}} }
+func (f *fakeAuth) Label() string          { return f.label }
 
 type fakeCarrierAuth struct{ *fakeAuth }
 
@@ -71,39 +72,44 @@ func requestWith(header http.Header) *http.Request {
 }
 
 // TestTokenFileAuthAsAuthenticator: the token file's three refusal reasons map
-// onto not-mine (no Bearer credential at all) and refusal (a Bearer credential,
-// presented and bad), and an acceptance is a static-bearer principal that names
-// nobody.
+// onto not-mine (no Bearer credential, or a Bearer token the file does not
+// hold, which a later member may still accept) and refusal (a Bearer scheme
+// with no token at all), and an acceptance is a static-bearer principal that
+// names nobody.
 func TestTokenFileAuthAsAuthenticator(t *testing.T) {
 	auth, _, _ := newAuthForTest(t, chainCanary+"\n")
 	for _, tc := range []struct {
 		name       string
 		header     http.Header
-		wantNotMe  bool
+		wantNotMe  string // the not-mine reason, when not-mine
 		wantRefuse string
 	}{
-		{"no header", nil, true, ""},
-		{"blank header", http.Header{"Authorization": {"   "}}, true, ""},
-		{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}, true, ""},
-		{"scheme only", http.Header{"Authorization": {"Bearer"}}, false, "malformed"},
-		{"empty token", http.Header{"Authorization": {"Bearer   "}}, false, "malformed"},
-		{"lowercase scheme, empty token", http.Header{"Authorization": {"bearer "}}, false, "malformed"},
-		{"unknown token", bearer("not-the-token"), false, "unknown_token"},
+		{"no header", nil, "missing", ""},
+		{"blank header", http.Header{"Authorization": {"   "}}, "missing", ""},
+		{"wrong scheme", http.Header{"Authorization": {"Basic cHc6cHc="}}, "malformed", ""},
+		{"unknown token", bearer("not-the-token"), "unknown_token", ""},
+		{"scheme only", http.Header{"Authorization": {"Bearer"}}, "", "malformed"},
+		{"empty token", http.Header{"Authorization": {"Bearer   "}}, "", "malformed"},
+		{"lowercase scheme, empty token", http.Header{"Authorization": {"bearer "}}, "", "malformed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := auth.Authenticate(requestWith(tc.header))
 			if p.Method != "" {
 				t.Errorf("principal = %+v on a non-acceptance", p)
 			}
-			if tc.wantNotMe {
-				if !errors.Is(err, ErrNotMine) {
-					t.Fatalf("err = %v, want ErrNotMine", err)
+			if tc.wantNotMe != "" {
+				var nm notMine
+				if !errors.Is(err, ErrNotMine) || !errors.As(err, &nm) || nm.reason != tc.wantNotMe {
+					t.Fatalf("err = %v, want ErrNotMine with reason %q", err, tc.wantNotMe)
 				}
 				return
 			}
 			var refusal *AuthRefusal
 			if !errors.As(err, &refusal) || refusal.Reason != tc.wantRefuse {
 				t.Fatalf("err = %v, want refusal %q", err, tc.wantRefuse)
+			}
+			if refusal.Code != "invalid_request" {
+				t.Errorf("refusal code = %q, want RFC 6750 invalid_request", refusal.Code)
 			}
 			if errors.Is(err, ErrNotMine) {
 				t.Error("a refusal is also ErrNotMine: the chain would fall through past it")
@@ -118,8 +124,8 @@ func TestTokenFileAuthAsAuthenticator(t *testing.T) {
 	if p.Method != MethodStaticBearer || p.Subject != "" || p.Basis != "" {
 		t.Errorf("principal = %+v, want static-bearer with no subject and no basis", p)
 	}
-	if got := auth.Challenge().String(); got != "Bearer" {
-		t.Errorf("Challenge() = %q, want the bare Bearer v0 sends today", got)
+	if got := auth.Challenge(); len(got) != 1 || got[0].String() != "Bearer" {
+		t.Errorf("Challenge() = %v, want the one bare Bearer v0 sends today", got)
 	}
 }
 
@@ -262,11 +268,13 @@ func TestChainAuthIsAlwaysTheFirstMember(t *testing.T) {
 		t.Errorf("the request line does not name static-bearer:\n%s", line)
 	}
 
-	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer("unknown")); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unknown token: status = %d, want 401", resp.StatusCode)
+	// A Bearer credential the file refuses outright (no token) never reaches
+	// the extras.
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", http.Header{"Authorization": {"Bearer "}}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("empty Bearer token: status = %d, want 401", resp.StatusCode)
 	}
 	if extra.calls.Load() != 0 {
-		t.Error("a Bearer token the file refused fell through to a later member")
+		t.Error("a Bearer credential the file refused fell through to a later member")
 	}
 
 	// The startup line's auth field lists the chain by label, file first.
@@ -455,9 +463,242 @@ func TestChallengeString(t *testing.T) {
 		{Challenge{Scheme: "Bearer"}, "Bearer"},
 		{Challenge{Scheme: "Bearer", Params: []ChallengeParam{{"realm", "beads"}}}, `Bearer realm="beads"`},
 		{Challenge{Scheme: "Bearer", Params: []ChallengeParam{{"realm", `a"b\c`}, {"error", "invalid_token"}}}, `Bearer realm="a\"b\\c", error="invalid_token"`},
+		// Control characters (CR/LF above all) never reach the header, and a
+		// scheme or name keeps only token characters.
+		{Challenge{Scheme: "Bearer\r\n", Params: []ChallengeParam{{"re alm", "be\r\nads\x00\x7f\u009b"}}}, `Bearer realm="beads"`},
 	} {
 		if got := tc.c.String(); got != tc.want {
 			t.Errorf("String() = %q, want %q", got, tc.want)
 		}
+	}
+}
+
+// TestChainPlainErrorMemberRefuses: a member that returns an error that is
+// neither ErrNotMine nor *AuthRefusal (its key set is unreachable, say)
+// refuses; the request never falls through to a later member.
+func TestChainPlainErrorMemberRefuses(t *testing.T) {
+	broken := &erroringAuth{fakeAuth: &fakeAuth{label: "broken"}, err: errors.New("jwks unreachable")}
+	later := &fakeAuth{label: "later", accept: chainCanary, principal: Principal{Method: "jwt"}}
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, Authenticators: []Authenticator{broken, later}})
+
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer(chainCanary)); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("v0 status = %d, want 401", resp.StatusCode)
+	}
+	if status, _, _ := ts.bdpDo(t, http.MethodGet, BDPMountPath+"/", chainCanary); status != http.StatusUnauthorized {
+		t.Errorf("BDP status = %d, want 401", status)
+	}
+	if later.calls.Load() != 0 {
+		t.Errorf("a plain error fell through to the next member (%d calls)", later.calls.Load())
+	}
+	if line := findLogLine(t, ts.stderr.String(), "event=auth_refused"); !strings.Contains(line, "reason=error") {
+		t.Errorf("auth_refused reason is not error:\n%s", line)
+	}
+	if strings.Contains(ts.stderr.String(), "jwks unreachable") {
+		t.Errorf("a member's error text reached the refusal log:\n%s", ts.stderr.String())
+	}
+}
+
+type erroringAuth struct {
+	*fakeAuth
+	err error
+}
+
+func (e *erroringAuth) Authenticate(*http.Request) (Principal, error) {
+	e.calls.Add(1)
+	return Principal{}, e.err
+}
+
+// TestChainExtrasOnlyGuardsBDP: a server whose only member is in
+// Config.Authenticators guards every BDP mount, the pull stream included.
+func TestChainExtrasOnlyGuardsBDP(t *testing.T) {
+	only := &fakeAuth{label: "only", accept: chainCanary, principal: Principal{Method: "jwt"}}
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, Authenticators: []Authenticator{only}})
+	for _, path := range []string{"/", "/sys/capabilities", bdpChangesPath, bdpChangesPullPath, "/no-such"} {
+		status, _, body := ts.bdpDo(t, http.MethodGet, BDPMountPath+path, "")
+		if status != http.StatusUnauthorized || body["code"] != "unauthenticated" {
+			t.Errorf("GET %s with no credential = %d %v, want 401 unauthenticated", path, status, body["code"])
+		}
+	}
+	if status, _, _ := ts.bdpDo(t, http.MethodGet, BDPMountPath+"/", chainCanary); status != http.StatusOK {
+		t.Errorf("GET / with the accepted credential = %d, want 200", status)
+	}
+}
+
+// TestChainJWTBehindTokenFile: with the token file first and a JWT-like member
+// second, a Bearer token the file does not hold reaches the second member and
+// is accepted there, a garbage token is refused with the file's
+// unknown_token, and a token from the file never reaches the second member.
+func TestChainJWTBehindTokenFile(t *testing.T) {
+	const jwtToken = "eyJhbGciOiJFUzI1NiJ9.e30.canary-sig"
+	jwt := &fakeAuth{label: "jwt", accept: jwtToken, principal: Principal{Method: "jwt", Subject: "alice"}}
+	ts := newTestServer(t, Config{Auth: authTokenFile(t, chainCanary), Authenticators: []Authenticator{jwt}})
+
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer(jwtToken)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("JWT: status = %d, want 200 from the second member", resp.StatusCode)
+	}
+	if line := findLogLine(t, ts.stderr.String(), "event=request "); !strings.Contains(line, "auth_method=jwt auth_subject=alice") {
+		t.Errorf("request line does not name the JWT principal:\n%s", line)
+	}
+
+	resetLog(ts)
+	resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer("garbage"))
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("garbage: %d %q, want 401 Bearer", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	if line := findLogLine(t, ts.stderr.String(), "event=auth_refused"); !strings.Contains(line, "reason=unknown_token") {
+		t.Errorf("garbage token reason is not unknown_token:\n%s", line)
+	}
+
+	before := jwt.calls.Load()
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer(chainCanary)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("file token: status = %d, want 200", resp.StatusCode)
+	}
+	if jwt.calls.Load() != before {
+		t.Error("a token the file accepts was also shown to the second member")
+	}
+	for _, secret := range []string{jwtToken, chainCanary, "garbage"} {
+		if strings.Contains(ts.stderr.String(), secret) {
+			t.Errorf("the server log records the credential %q", secret)
+		}
+	}
+}
+
+func resetLog(ts *testServer) {
+	ts.stderr.mu.Lock()
+	ts.stderr.b.Reset()
+	ts.stderr.mu.Unlock()
+}
+
+// scriptedAuth returns a fixed result.
+type scriptedAuth struct {
+	*fakeAuth
+	p   Principal
+	err error
+}
+
+func (s *scriptedAuth) Authenticate(*http.Request) (Principal, error) {
+	s.calls.Add(1)
+	return s.p, s.err
+}
+
+func scripted(p Principal, err error) *scriptedAuth {
+	return &scriptedAuth{fakeAuth: &fakeAuth{label: "scripted"}, p: p, err: err}
+}
+
+// TestRunChainMembersThatBreakTheRules: what the chain makes of a member's
+// result, whatever the member returns. A reason is logged only if it is a
+// short lowercase token; nothing a member builds from the request reaches the
+// log.
+func TestRunChainMembersThatBreakTheRules(t *testing.T) {
+	var nilRefusal *AuthRefusal
+	for _, tc := range []struct {
+		name        string
+		chain       []Authenticator
+		wantVerdict authVerdict
+		wantReason  string
+		wantMethod  string
+		wantCode    string
+	}{
+		{"typed-nil refusal", []Authenticator{scripted(Principal{}, nilRefusal)}, authRefused, "error", "", ""},
+		{"empty refusal reason", []Authenticator{scripted(Principal{}, &AuthRefusal{})}, authRefused, "error", "", ""},
+		{"request text in a refusal reason", []Authenticator{scripted(Principal{}, &AuthRefusal{Reason: "bad token " + chainCanary})}, authRefused, "invalid_reason", "", ""},
+		{"overlong refusal reason", []Authenticator{scripted(Principal{}, &AuthRefusal{Reason: strings.Repeat("a", 65)})}, authRefused, "invalid_reason", "", ""},
+		{"refusal carries its code", []Authenticator{scripted(Principal{}, &AuthRefusal{Reason: "expired", Code: "invalid_token"})}, authRefused, "expired", "", "invalid_token"},
+		{"request text in a not-mine reason", []Authenticator{scripted(Principal{}, NotMine("Bearer "+chainCanary))}, authUnclaimed, "invalid_reason", "", ""},
+		{"wrapped refusal", []Authenticator{scripted(Principal{}, fmt.Errorf("wrapped: %w", &AuthRefusal{Reason: "expired"}))}, authRefused, "expired", "", ""},
+		{"empty method", []Authenticator{scripted(Principal{}, nil)}, authAccepted, "", "unknown", ""},
+		{"nobody claims it", []Authenticator{scripted(Principal{}, ErrNotMine), scripted(Principal{}, ErrNotMine)}, authUnclaimed, "missing", "", ""},
+		{"first not-mine reason wins", []Authenticator{scripted(Principal{}, NotMine("unknown_token")), scripted(Principal{}, NotMine("no_assertion"))}, authUnclaimed, "unknown_token", "", ""},
+		{"a reasonless not-mine leaves the reason to the next", []Authenticator{scripted(Principal{}, ErrNotMine), scripted(Principal{}, NotMine("no_assertion"))}, authUnclaimed, "no_assertion", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runChain(tc.chain, requestWith(bearer(chainCanary)), func(error) {})
+			if res.verdict != tc.wantVerdict || res.reason != tc.wantReason || res.principal.Method != tc.wantMethod || res.code != tc.wantCode {
+				t.Errorf("runChain = %+v, want verdict %d reason %q method %q code %q", res, tc.wantVerdict, tc.wantReason, tc.wantMethod, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestChainContractBreakersOverHTTP: the same rules on a live server, where
+// they become the auth_refused reason and the request line's auth_method.
+func TestChainContractBreakersOverHTTP(t *testing.T) {
+	var nilRefusal *AuthRefusal
+	ts := newTestServer(t, Config{Authenticators: []Authenticator{scripted(Principal{}, nilRefusal)}})
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer(chainCanary)); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("typed-nil refusal: status = %d, want 401", resp.StatusCode)
+	}
+	if line := findLogLine(t, ts.stderr.String(), "event=auth_refused"); !strings.Contains(line, "reason=error") {
+		t.Errorf("typed-nil refusal reason:\n%s", line)
+	}
+
+	ts = newTestServer(t, Config{Authenticators: []Authenticator{scripted(Principal{}, &AuthRefusal{Reason: "bad " + chainCanary})}})
+	ts.do(t, http.MethodGet, "/v0/beads/context", bearer("x"))
+	if line := findLogLine(t, ts.stderr.String(), "event=auth_refused"); !strings.Contains(line, "reason=invalid_reason") {
+		t.Errorf("request-derived reason:\n%s", line)
+	}
+	if strings.Contains(ts.stderr.String(), chainCanary) {
+		t.Errorf("a member's reason put the canary on the log:\n%s", ts.stderr.String())
+	}
+
+	ts = newTestServer(t, Config{Authenticators: []Authenticator{scripted(Principal{}, nil)}})
+	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("empty-method acceptance: status = %d, want 200", resp.StatusCode)
+	}
+	if line := findLogLine(t, ts.stderr.String(), "event=request "); !strings.Contains(line, "auth_method=unknown") {
+		t.Errorf("empty method is not logged as unknown:\n%s", line)
+	}
+}
+
+// TestListenRefusesATypedNilAuthenticator: a nil *TokenFileAuth in the
+// interface is refused before the port is bound, not on the first request.
+func TestListenRefusesATypedNilAuthenticator(t *testing.T) {
+	var tf *TokenFileAuth
+	_, err := Listen(Config{Addr: "127.0.0.1:0", Provider: &fakeProvider{}, Authenticators: []Authenticator{tf}})
+	if err == nil || !strings.Contains(err.Error(), "Authenticators[0] is a nil *httpapi.TokenFileAuth") {
+		t.Fatalf("Listen = %v, want the typed-nil refusal", err)
+	}
+}
+
+// TestListenPostureCountsAuthenticators: Listen's posture check treats a
+// Config.Authenticators member as an authenticator, so --insecure-no-auth
+// beside one is the same contradiction as beside a token file. (Refused
+// before any bind.)
+func TestListenPostureCountsAuthenticators(t *testing.T) {
+	srv, err := Listen(Config{
+		Addr: "0.0.0.0:0", AllowNonLoopback: true, InsecureNoAuth: true, Provider: &fakeProvider{},
+		Authenticators: []Authenticator{&fakeAuth{label: "only"}},
+		Stdout:         &strings.Builder{}, Stderr: &lockedBuffer{},
+	})
+	if err == nil {
+		_ = srv.listener.Close()
+		t.Fatal("Listen accepted --insecure-no-auth beside a configured authenticator")
+	}
+	if !strings.Contains(err.Error(), "contradicts") {
+		t.Errorf("Listen = %v, want the posture contradiction", err)
+	}
+}
+
+// TestAmbiguityNamesTheRepeatedHeader: the 400 names the header that carried
+// the second credential, not always Authorization.
+func TestAmbiguityNamesTheRepeatedHeader(t *testing.T) {
+	edge := fakeCarrierAuth{&fakeAuth{label: "edge", header: "x-edge-assertion"}}
+	ts := newTestServer(t, Config{Protocol: ServeProtocolBoth, Auth: authTokenFile(t, chainCanary), Authenticators: []Authenticator{edge}})
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want string
+	}{
+		{"two assertions", http.Header{"X-Edge-Assertion": {"a", "b"}}, "X-Edge-Assertion"},
+		{"bearer and assertion", http.Header{"Authorization": {"Bearer " + chainCanary}, "X-Edge-Assertion": {"a"}}, "X-Edge-Assertion"},
+		{"two bearers", http.Header{"Authorization": {"Bearer a", "Bearer b"}}, "Authorization"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := ts.do(t, http.MethodGet, "/v0/beads/context", tc.h)
+			body := decodeBody(t, resp)
+			if resp.StatusCode != http.StatusBadRequest || body["param"] != tc.want {
+				t.Errorf("%d param=%v, want 400 param=%s", resp.StatusCode, body["param"], tc.want)
+			}
+		})
 	}
 }

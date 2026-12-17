@@ -183,11 +183,11 @@ func bdpBase(r *http.Request) string {
 // bdpAuthorize runs the authenticator chain for a BDP mount, answering a
 // refusal as a Core Problem and reporting whether the handler may run.
 func (s *Server) bdpAuthorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	switch s.credentialAccepted(r, rec) {
+	switch res := s.credentialAccepted(r, rec); res.verdict {
 	case authAccepted:
 		return true
 	case authAmbiguous:
-		s.failBDP(w, r, "malformed-request", string(ReasonAmbiguousCredential)+": "+ambiguousCredentialDetail)
+		s.failBDP(w, r, "malformed-request", string(ReasonAmbiguousCredential)+" ("+res.header+"): "+ambiguousCredentialDetail)
 	default:
 		s.failBDP(w, r, "unauthenticated", "")
 	}
