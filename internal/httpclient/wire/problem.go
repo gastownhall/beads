@@ -147,6 +147,17 @@ type ProblemError struct {
 	// in error text bound for logs and terminals.
 	CredentialSource string
 
+	// Challenge is the server's WWW-Authenticate challenge on a 401 (the Bearer
+	// one when it offered several), or nil when it sent none that parsed. Its
+	// values are server-controlled; Error renders only a sanitized error code
+	// and realm.
+	Challenge *Challenge
+
+	// NoCredential reports a 401 to a request that carried no Authorization
+	// header at all: nothing is configured for this server, which is a
+	// different fix from a credential it refused.
+	NoCredential bool
+
 	// RetryAfter is the server's Retry-After header, already bounded (see
 	// Options.MaxRetryAfter). Zero when the header was absent, unparseable or
 	// in the past.
@@ -283,8 +294,19 @@ func (e *ProblemError) Error() string {
 	// rotate or fix (design D7). The server never says which of missing,
 	// malformed or unrecognized it was, and this does not guess — it reports only
 	// the client-side provenance of the credential it presented.
-	if e.Status == http.StatusUnauthorized && e.CredentialSource != "" {
-		fmt.Fprintf(&b, " (credential from %s)", e.CredentialSource)
+	if e.Status == http.StatusUnauthorized {
+		switch {
+		case e.CredentialSource != "":
+			fmt.Fprintf(&b, " (credential from %s)", e.CredentialSource)
+		case e.NoCredential:
+			fmt.Fprintf(&b, " (no credential configured for %s)", originOf(e.ServerURL))
+		}
+		// What the server said about it, sanitized: its error code and realm
+		// only (challengeEcho), then the one next step.
+		if echo := challengeEcho(e.Challenge); echo != "" {
+			fmt.Fprintf(&b, "; the server said %s", echo)
+		}
+		fmt.Fprintf(&b, "; %s", UnauthenticatedHint)
 	}
 	return b.String()
 }
@@ -453,6 +475,9 @@ func mapProblem(t target, status int, header http.Header, body []byte, maxRetryA
 		DeclaredLater: p.DeclaredLater,
 	}
 	legacyRevisionFields(body, e)
+	if status == http.StatusUnauthorized {
+		e.Challenge = challengeFrom(header)
+	}
 
 	// The wrong-server arm, discriminated on REASON and taken BEFORE the code
 	// table. A project_mismatch is spelled invalid_argument on the wire, so the
