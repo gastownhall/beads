@@ -101,6 +101,8 @@ func TestParseChallengesTable(t *testing.T) {
 		{name: "a token68 over 1 KiB", values: []string{`Negotiate ` + strings.Repeat("A", 1025)}, want: nil},
 		{name: "fields over 8 KiB in total", values: []string{`Bearer realm="` + strings.Repeat("r", 1000) + `"`, strings.Repeat(`Basic realm="`+strings.Repeat("s", 1000)+`", `, 8) + "Basic"}, want: nil},
 		{name: "too many params", values: []string{"Bearer " + manyParams(maxChallengeParams+1)}, want: nil},
+		{name: "too many challenges in one field", values: []string{strings.Repeat("Basic, ", maxChallenges) + "Basic"}, want: nil},
+		{name: "too many challenges across fields", values: append(repeatField("Basic", maxChallenges), "Basic"), want: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,6 +131,21 @@ func TestParseChallengesTable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func repeatField(v string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = v
+	}
+	return out
+}
+
+// TestParseChallengesAcceptsTheChallengeCap: exactly maxChallenges parse.
+func TestParseChallengesAcceptsTheChallengeCap(t *testing.T) {
+	if got := ParseChallenges([]string{strings.Repeat("Basic, ", maxChallenges-1) + "Basic"}); len(got) != maxChallenges {
+		t.Errorf("parsed %d challenges, want %d", len(got), maxChallenges)
 	}
 }
 
