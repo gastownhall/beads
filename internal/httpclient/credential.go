@@ -200,6 +200,9 @@ func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.Refresh
 
 	fresh, source, err := p.resolve(ctx)
 	if err != nil {
+		// The refused token is not kept as current: the next request walks
+		// the ladder again rather than resending what the server refused.
+		p.token, p.source, p.resolved = "", "", false
 		return false, err
 	}
 	p.token, p.source, p.resolved = fresh, source, true
@@ -219,6 +222,11 @@ func (p *BearerProvider) current(ctx context.Context) (string, error) {
 	p.token, p.source, p.resolved = token, source, true
 	return p.token, nil
 }
+
+// UnauthenticatedHint is the next step a final 401 suggests for a credential
+// from this ladder: which of its settings to check. The wire client shows it
+// only for a provider that gives one.
+func (p *BearerProvider) UnauthenticatedHint() string { return wire.UnauthenticatedHint }
 
 // Source names the ladder rung the current credential came from, in the terms an
 // operator configured it (design D7): the env var, the token-command env var, or

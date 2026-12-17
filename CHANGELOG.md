@@ -1751,6 +1751,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A 401 re-runs `BEADS_HTTP_TOKEN_COMMAND` instead of resending its cached
+  token.** The command's token was cached for the process until near expiry
+  (about 50 s when the helper reports none), so a refused token was never
+  re-minted and the one retry was skipped. Now a 401 drops the cached token
+  if it is still the refused one, runs the command once more, and retries
+  once with the new token. A burst of 401s on one token runs the command
+  once, also across clients in one process. A command that prints the same
+  token again is not retried; one that fails stops the refused token from
+  being sent again. A revoked credential therefore costs one extra command
+  run per refused request.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
