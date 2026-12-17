@@ -1362,3 +1362,31 @@ func TestInitServerModeFailedOpenRetrySameError(t *testing.T) {
 	}
 }
 
+// TestInitServerModeFailedOpenInitIfMissingFails pins GH#8836 AC-3: after
+// that failed first init, `bd init --init-if-missing` with the server still
+// unreachable fails instead of reporting "Skipping init: workspace already
+// initialized." — nothing was initialized, so there is nothing to skip over.
+func TestInitServerModeFailedOpenInitIfMissingFails(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive"})
+	var first error
+	firstStderr := captureStderr(t, func() { first = rootCmd.Execute() })
+	if first == nil || !strings.Contains(firstStderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the first init must fail at the store open, got %v:\n%s", first, firstStderr)
+	}
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--init-if-missing", "--non-interactive"})
+	var second error
+	secondStderr := captureStderr(t, func() { second = rootCmd.Execute() })
+	if second == nil {
+		t.Fatalf("--init-if-missing must fail when nothing could be initialized, got success:\n%s", secondStderr)
+	}
+	if strings.Contains(secondStderr, "Skipping init: workspace already initialized.") {
+		t.Errorf("--init-if-missing must not report a skip after a failed init (GH#8836):\n%s", secondStderr)
+	}
+}
+
