@@ -634,6 +634,10 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 			return rootErr
 		}
 
+		// marker is the server-mode .beads/dolt dir when this run created it,
+		// so a failure before the store opens can undo it (GH#8836).
+		var marker *initServerMarker
+
 		prefix, _ := cmd.Flags().GetString("prefix")
 		quiet, _ := cmd.Flags().GetBool("quiet")
 		contributor, _ := cmd.Flags().GetBool("contributor")
@@ -1512,9 +1516,16 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// In embedded mode the engine creates its own directories under .beads/embeddeddolt/,
 		// so skip this to avoid leaving an empty .beads/dolt/ artifact (GH#2903).
 		if initServerMode {
-			if err := os.MkdirAll(initDBPath, config.BeadsDirPerm); err != nil {
+			createdMarker, err := createInitServerMarker(initDBPath)
+			if err != nil {
 				return fmt.Errorf("failed to create storage directory %s: %v", initDBPath, err)
 			}
+			// A failure before the store opens must not leave the empty
+			// marker behind: the next init's guard reads it as evidence of
+			// an earlier init (GH#8836). Registered after the gate-release
+			// defer, so the removal runs while the init gate is still held.
+			marker = createdMarker
+			defer func() { marker.removeIfFailed(retErr) }()
 			// Linux btrfs: disable compression on the dolt data dir to avoid
 			// kworker thrashing on the append-only write path. Best-effort; a
 			// non-btrfs filesystem returns nil from applyNoCOW.
@@ -4804,4 +4815,33 @@ func initArtifactGitCommand(workDir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = workDir, gitenv.ScrubRouting(os.Environ())
 	return cmd
+}
+
+// initServerMarker is the server-mode data dir (.beads/dolt) that bd init
+// creates as a marker before it clones or opens the store. When that init
+// then fails, the empty dir is the only thing it left, and the next init's
+// guard reads it as evidence of an earlier init (GH#8836). The marker lets
+// init undo its own mkdir. A nil marker or an empty path is disarmed.
+type initServerMarker struct {
+	path string
+}
+
+// createInitServerMarker creates the server-mode data dir at path and
+// returns a marker armed to remove it if init fails.
+func createInitServerMarker(path string) (*initServerMarker, error) {
+	if err := os.MkdirAll(path, config.BeadsDirPerm); err != nil {
+		return nil, err
+	}
+	return &initServerMarker{path: path}, nil
+}
+
+// removeIfFailed removes the marker dir when init failed (initErr != nil) and
+// the marker is still armed. os.Remove deletes only an empty dir, so a clone,
+// an own-server start or a created database that wrote into it keeps it. Best
+// effort: a dir that cannot be removed stays, as before GH#8836.
+func (m *initServerMarker) removeIfFailed(initErr error) {
+	if m == nil || m.path == "" || initErr == nil {
+		return
+	}
+	_ = os.Remove(m.path)
 }

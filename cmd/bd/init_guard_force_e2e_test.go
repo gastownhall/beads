@@ -132,3 +132,54 @@ func initGuardE2EEnv(t *testing.T, port int) []string {
 		"BD_NON_INTERACTIVE=1",
 	)
 }
+
+// writeUnreachableServerCloneFixture writes the GH#8836 fresh-clone shape: a
+// committed server-mode metadata.json naming 127.0.0.1:1 (nothing listens
+// there) with no project_id, and no local .beads/dolt. It returns the project
+// dir and the .beads/dolt path init would create.
+func writeUnreachableServerCloneFixture(t *testing.T) (projectDir, doltDir string) {
+	t.Helper()
+	projectDir = t.TempDir()
+	beadsDir := filepath.Join(projectDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_server_host":"127.0.0.1","dolt_server_port":1,"dolt_database":"myproject"}`
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return projectDir, filepath.Join(beadsDir, "dolt")
+}
+
+// assertInitFailedAtUnreachableOpen asserts that a bd init run failed at the store open
+// against the unreachable server, and not at the guard.
+func assertInitFailedAtUnreachableOpen(t *testing.T, label, out string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: bd init against an unreachable server must fail, got success:\n%s", label, out)
+	}
+	for _, want := range []string{"failed to open Dolt store", "unreachable at 127.0.0.1:1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%s: bd init must fail at the store open against the unreachable server (want %q), got:\n%s", label, want, out)
+		}
+	}
+	for _, bad := range []string{"Found existing Dolt database", "already initialized", "--reinit-local"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("%s: bd init claims prior initialization (%q) although no database exists and the server was never reached:\n%s", label, bad, out)
+		}
+	}
+}
+
+// TestInitServerModeFailedOpenLeavesNoDataDir pins GH#8836 (AC-1): a
+// server-mode init that fails because the server is unreachable removes the
+// .beads/dolt dir it created, so no evidence of a prior init is left behind.
+func TestInitServerModeFailedOpenLeavesNoDataDir(t *testing.T) {
+	projectDir, doltDir := writeUnreachableServerCloneFixture(t)
+	env := initGuardE2EEnv(t, 1)
+
+	out, err := runExternalServerBD(t, projectDir, env, "init", "--prefix", "demo", "--non-interactive", "--skip-hooks", "--skip-agents")
+	assertInitFailedAtUnreachableOpen(t, "first init", out, err)
+	if _, statErr := os.Lstat(doltDir); !os.IsNotExist(statErr) {
+		t.Fatalf("a server-mode init that failed at the store open must not leave %s behind (stat err %v):\n%s", doltDir, statErr, out)
+	}
+}
