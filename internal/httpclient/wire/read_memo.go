@@ -106,7 +106,10 @@ func (m *readMemo) put(key string, res *response, gen uint64) {
 			delete(m.entries, k)
 		}
 	}
-	m.entries[key] = memoEntry{res: res, at: now}
+	// The memo holds the answer, never the credential that fetched it.
+	stored := *res
+	stored.sentAuth = ""
+	m.entries[key] = memoEntry{res: &stored, at: now}
 }
 
 // clear drops every memoized answer and starts a new generation, so a read

@@ -153,6 +153,12 @@ type ProblemError struct {
 	// and realm.
 	Challenge *Challenge
 
+	// Hint is the next step a final 401 suggests, from the provider
+	// (unauthenticatedHinter); "" when the provider has none to give, as an
+	// embedder's or a gateway's provider whose credential is not configured
+	// through bd's own settings.
+	Hint string
+
 	// NoCredential reports a 401 to a request that carried no Authorization
 	// header at all: nothing is configured for this server, which is a
 	// different fix from a credential it refused.
@@ -306,7 +312,9 @@ func (e *ProblemError) Error() string {
 		if echo := challengeEcho(e.Challenge); echo != "" {
 			fmt.Fprintf(&b, "; the server said %s", echo)
 		}
-		fmt.Fprintf(&b, "; %s", UnauthenticatedHint)
+		if e.Hint != "" {
+			fmt.Fprintf(&b, "; %s", e.Hint)
+		}
 	}
 	return b.String()
 }
