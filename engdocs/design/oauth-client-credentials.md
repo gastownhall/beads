@@ -82,7 +82,8 @@ The credentials file treats `#` as the start of a comment anywhere on a line,
 so no value can contain `#`. There is no quoting or escaping.
 
 **A section with a `method` rejects unknown keys.** Every key must be one this
-method defines; anything else (`scopes =`, a misspelt `client_secret_file`) is
+method defines, or `password` (tolerated for older bd, see the table); anything
+else (`scopes =`, a misspelt `client_secret_file`) is
 a hard error naming the file, the section and the key. A section without
 `method` keeps today's behaviour, where only `password` is read and other keys
 are ignored. Validation errors never echo a value.
@@ -90,6 +91,7 @@ are ignored. Validation errors never echo a value.
 | Key | Required | Rule |
 |---|---|---|
 | `method` | yes | `client_credentials`. |
+| `password` | no | Ignored; read by older bd; `bd auth status` warns. Tolerated so one credentials file can serve a mix of bd versions (R1). |
 | `token_endpoint` | one of `token_endpoint` and `issuer` | An absolute `https` URL, or `http` only when the host is loopback. No userinfo, no fragment. A query in the configured URL is kept verbatim; bd adds none. |
 | `issuer` | one of `token_endpoint` and `issuer` | Optional in the first release. An absolute `https` URL with no userinfo, query or fragment; `http` only when the issuer's own host is loopback. See [Issuer discovery](#issuer-discovery). |
 | `client_id` | yes | Opaque, non-empty, no control characters. For an API key, this is the key's public identifier where the server issues one. Shown by `bd auth status`; not a secret. |
@@ -120,8 +122,11 @@ are ignored. Validation errors never echo a value.
 - The name MUST be one a project `.beads/.env` can never set. bd refuses, at
   configuration time, a name that the `.env` filter would admit (for example
   any `BEADS_*` or `BD_*` name that does not end in `_SECRET`, or
-  `DOLT_REMOTE_PASSWORD`). Names like `CI_BEADS_CLIENT_SECRET` or
-  `BEADS_CLIENT_SECRET` qualify.
+  `DOLT_REMOTE_PASSWORD`). A name outside `BEADS_*`/`BD_*`, like
+  `CI_BEADS_CLIENT_SECRET`, qualifies. `BEADS_CLIENT_SECRET` qualifies only
+  once bd refuses `BEADS_*`/`BD_*` names ending in `_SECRET` in `.beads/.env`,
+  which ships before or with this method; until then the `.env` filter would
+  admit it, so bd refuses it as a `client_secret_env` name.
 - The variable MUST be set and non-empty, and MUST NOT have been imported from
   a project `.beads/.env` (a second, provenance check).
 - One trailing line ending is removed, and the content rules below apply.
@@ -209,8 +214,9 @@ With `issuer =` instead of `token_endpoint =`:
   DPoP-bound tokens; this bd cannot use them". Any other type is refused.
 - `expires_in`, when present, MUST be an integer from 1 to 31536000 (one
   year). A JSON number is expected; a string of digits is tolerated for
-  interoperability. A value outside that range is refused. When it is absent,
-  bd assumes 60 s, never "does not expire".
+  interoperability. A value outside that range is refused; both the
+  token-endpoint client and the method enforce the range 1 to 31536000. When
+  it is absent, bd assumes 60 s, never "does not expire".
 - `scope`: when absent, the granted scope is the requested one (RFC 6749
   §5.1). When present and lacking scopes that were requested, bd warns once
   per process, naming the missing scopes. It still uses the token.
@@ -245,7 +251,9 @@ processes by default.
   audience, resource). The secret itself is never part of a key or an entry.
 - **The secret HMAC** is HMAC-SHA256 over the secret, keyed with a random
   32-byte key bd generates once per private dir and keeps in
-  `<private dir>/auth/cc/hmac.key` (`0600`, same checks as the entries). Its
+  `<private dir>/auth/cc/hmac.key` (`0600`, same checks as the entries). bd
+  creates it with `O_CREAT|O_EXCL`; a process that loses the creation race
+  reads the winner's key instead of writing its own. Its
   purpose is **rotation detection**: a new secret gives a new key, so a token
   minted with the old secret is never reused with the new one. It is not a
   protection for a low-entropy secret: anyone who can read the cache directory
@@ -287,9 +295,11 @@ first. There are no background goroutines and no timers.
   checks the opened descriptor, so a symlink or a swapped file is never
   read. If any check fails, bd warns once per process and uses the in-process
   cache only. It never fails the command, and never changes the mode or owner
-  of something it does not own. On Windows, where these mode bits do not
-  exist, bd relies on the per-user profile directory's ACL until an ACL check
-  exists.
+  of something it does not own.
+- **Windows.** These mode bits do not exist there, and bd has no ACL check
+  yet. bd uses the disk cache only when the private dir is inside the user's
+  profile directory, whose default ACL is per-user. Otherwise it uses the
+  in-process cache only, and `bd auth status` shows why.
 - **Read-only or unwritable directory.** If the credentials file sits in a
   directory where `auth/` cannot be created or written (a read-only mount, a
   file provisioned by an administrator), bd warns once per process and uses
@@ -301,12 +311,19 @@ first. There are no background goroutines and no timers.
   3. otherwise mints, writes the entry,
   4. and releases the lock.
 
-  The wait for the lock is bounded (5 s). On timeout bd mints without the lock
-  rather than stall, so a crashed or hung holder costs at most one extra mint.
-  Many short bd processes started together therefore mint about once, not
-  once each.
-- **Expired entries.** While holding a lock to write, bd deletes entries in
-  `auth/cc/` that it owns and whose expiry passed more than an hour ago.
+  The wait for the lock is bounded at one full mint attempt, 35 s (the 30 s
+  request timeout plus the 5 s `Retry-After` allowance), so a holder that is
+  still minting normally finishes first. A holder that crashed does not hold
+  anything up: the operating system releases its advisory lock when the
+  process dies. On timeout, which only a hung holder causes, bd mints without
+  the lock rather than stall, at the cost of one extra mint. Many short bd
+  processes started together therefore mint about once, not once each.
+- **Expired entries.** While writing an entry, bd also deletes entries in
+  `auth/cc/` that it owns and whose expiry passed more than an hour ago. It
+  deletes another key's entry only while holding that entry's own lock
+  (skipping it if the lock is busy), and never deletes `.lock` files: a lock
+  file removed while another process holds or waits on it would let two
+  processes lock different files for the same key.
 - **Why on by default:** many short bd processes against one machine
   credential would otherwise each mint a token, and token endpoints commonly
   budget mints per client. The cached artifact is a short-lived access token,
