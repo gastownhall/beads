@@ -221,6 +221,7 @@ release_cross_build(
         "//internal/httpapi/wireshape:wireshape",
         "//internal/httpapi:httpapi",
         "//internal/httpclient/encode:encode",
+        "//internal/httpclient/oauth:oauth",
         "//internal/httpclient/wire:wire",
         "//internal/httpclient:httpclient",
         "//internal/idgen:idgen",
