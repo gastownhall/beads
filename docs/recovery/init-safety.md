@@ -551,6 +551,13 @@ rows rarely apply there.
   mode before creating anything, and does not restore over a database the
   server already holds. Elsewhere, including shared-server mode named only
   by `dolt.shared-server` in a config.yaml, it uses the embedded store.
+- A server-mode `bd init` that fails before its clone or store open succeeds
+  now removes the empty data dir it created for itself, so a retry gives the
+  same answer as the first run instead of the "Found existing Dolt database"
+  refusal (GH#8836). A workspace already stuck with an empty `.beads/dolt/`
+  left by an older bd recovers the same way: `rmdir .beads/dolt` (which
+  refuses a non-empty dir, so real data cannot be removed by accident),
+  then `bd init` again once the server is reachable.
 
 ---
 
