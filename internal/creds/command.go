@@ -3,6 +3,7 @@ package creds
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -237,6 +238,41 @@ func (s CommandSource) Resolve(ctx context.Context) (Credential, bool, error) {
 		return Credential{}, true, err
 	}
 	return Credential{Value: tok, Username: user, Kind: s.Kind, Expiry: expiry, Source: s.Name()}, true, nil
+}
+
+// Invalidator is the optional half of a Source that caches what it resolves:
+// InvalidateIf drops the cached credential, but only if it is still the one a
+// server refused. A caller passes the refused value it saw on the wire, never
+// its own current one, so a burst of refusals of one token re-mints once: the
+// first drop re-runs the source, and every later compare sees the new value
+// and is a no-op.
+type Invalidator interface {
+	InvalidateIf(refused string)
+}
+
+// InvalidateIf implements Invalidator for the command's cache entry.
+func (s CommandSource) InvalidateIf(refused string) {
+	if s.Command == "" {
+		return
+	}
+	InvalidateIf(s.Command, refused)
+}
+
+// InvalidateIf deletes command's cache entry if it still holds refused, so the
+// next resolve runs the helper again. A different cached value (already
+// re-minted), an absent entry or an empty refused value is left alone. The
+// compare is constant-time. The cache is shared by every slot keyed by the same
+// command string, so a BEADS_DOLT_CREDENTIAL_COMMAND that holds the same
+// command also re-runs once, which is harmless.
+func InvalidateIf(command, refused string) {
+	if command == "" || refused == "" {
+		return
+	}
+	credCacheMu.Lock()
+	defer credCacheMu.Unlock()
+	if c, ok := credCache[command]; ok && subtle.ConstantTimeCompare([]byte(c.token), []byte(refused)) == 1 {
+		delete(credCache, command)
+	}
 }
 
 const (
