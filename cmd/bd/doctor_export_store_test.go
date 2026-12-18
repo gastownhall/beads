@@ -87,11 +87,21 @@ func TestCollectExportCoverageReadsStoreAndFile(t *testing.T) {
 }
 
 // runDoctorExportCheckInProcess runs `bd doctor --check=export --json` with
-// args through runInUserGlobalHome. It restores the maintenance opt-out the
-// check sets, which a later test calling PersistentPostRunE directly would
-// otherwise inherit.
+// args through runInUserGlobalHome. It creates home first: with
+// DOLT_ROOT_PATH unset the embedded engine stats HOME and drops the
+// database when the home is missing (GH#8755). It also clears
+// DOLT_ROOT_PATH, which the Bazel and pr-core test wrappers export, so every
+// lane resolves home the way bd does for a user and a missing home fails
+// here instead of only on Main's macOS job; t.Setenv restores the wrapper's
+// value at cleanup. It restores the maintenance opt-out the check sets,
+// which a later test calling PersistentPostRunE directly would otherwise
+// inherit.
 func runDoctorExportCheckInProcess(t *testing.T, home, dir string, env map[string]string, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOLT_ROOT_PATH", "")
 	original := commandSkipsPostRunMaintenance.Load()
 	t.Cleanup(func() { commandSkipsPostRunMaintenance.Store(original) })
 	return runInUserGlobalHome(t, home, dir, env, append([]string{"doctor", "--check=export", "--json"}, args...)...)
@@ -230,4 +240,52 @@ func TestDoctorExportCheckRefusesAWorkspaceWithNoDatabase(t *testing.T) {
 		wantRefused(t, exit, stdout, stderr)
 		assertFixtureWorkspaceUntouched(t, filepath.Join(workspace, ".beads"))
 	})
+}
+
+// TestDoctorExportCheckSelectedWorkspaceWithoutDoltRootPath reproduces
+// GH#8755: the "BEADS_DIR is not named .beads" subtest of
+// TestDoctorExportCheckTargetsTheSelectedWorkspace run as the macOS `Main`
+// lane runs it, with plain `go test` and no DOLT_ROOT_PATH. The Bazel test
+// wrapper exports DOLT_ROOT_PATH, so dolt never looks at HOME; without it
+// dolt resolves its root from HOME, which the subtest never creates.
+func TestDoctorExportCheckSelectedWorkspaceWithoutDoltRootPath(t *testing.T) {
+	root := exportCheckScratch(t)
+	selected := filepath.Join(root, "selected-store")
+	newFixtureWorkspace(t, selected)
+	seedExportCheckDatabase(t, selected)
+	exit, stdout, stderr := runDoctorExportCheckInProcess(t, filepath.Join(root, "home"), root,
+		map[string]string{"BEADS_DIR": selected, "DOLT_ROOT_PATH": ""})
+	if exit != 0 {
+		t.Fatalf("exit %d, want 0\nstdout:\n%s\nstderr:\n%s", exit, stdout, stderr)
+	}
+	var result exportCoverageResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("stdout is not the check's JSON: %v\n%s", err, stdout)
+	}
+	if want := filepath.Join(selected, "issues.jsonl"); result.Check != "export" || result.Path != want {
+		t.Fatalf("result = %+v, want the export check of %s", result, want)
+	}
+}
+
+// TestDoctorExportCheckRunnerClearsDoltRootPath pins that the runner clears
+// the DOLT_ROOT_PATH the Bazel and pr-core test wrappers export, so every
+// lane resolves the engine's home from HOME as bd does for a user, and a
+// missing home fails here as it does on Main's macOS job (GH#8755). The
+// wrapper's value comes back once the run's test ends.
+func TestDoctorExportCheckRunnerClearsDoltRootPath(t *testing.T) {
+	wrapper := filepath.Join(t.TempDir(), "dolt-root")
+	t.Setenv("DOLT_ROOT_PATH", wrapper)
+	t.Run("run", func(t *testing.T) {
+		root := exportCheckScratch(t)
+		mine, other := filepath.Join(root, "mine"), filepath.Join(root, "other")
+		newFixtureWorkspace(t, filepath.Join(mine, ".beads"))
+		newFixtureWorkspace(t, filepath.Join(other, ".beads"))
+		runDoctorExportCheckInProcess(t, filepath.Join(root, "home"), mine, nil, other)
+		if got, set := os.LookupEnv("DOLT_ROOT_PATH"); got != "" {
+			t.Fatalf("DOLT_ROOT_PATH = %q (set %v) during the run, want empty", got, set)
+		}
+	})
+	if got := os.Getenv("DOLT_ROOT_PATH"); got != wrapper {
+		t.Fatalf("DOLT_ROOT_PATH = %q after the run, want the wrapper's %q restored", got, wrapper)
+	}
 }
