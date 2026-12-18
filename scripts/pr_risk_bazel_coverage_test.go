@@ -963,7 +963,8 @@ func TestBazelRetiredLanesCannotBeNarrowed(t *testing.T) {
 		// case instead of skipping it.
 		"//internal/httpclient:httpclient_served_test": {
 			[]string{"$(rootpath :served_pinned_shards.txt)", "$(rootpath :httpclient_test)", "-test.v", "-test.count=1", "-test.timeout=19m"},
-			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_EMBEDDED_DOLT": "1"},
+			// CREDHELPER_FAKE_BIN: see http_served_test below.
+			map[string]string{"BEADS_HTTP_TEST_REQUIRED": "1", "BEADS_TEST_EMBEDDED_DOLT": "1", "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)"},
 		},
 		"//backend/http:http_served_test": {
 			[]string{"$(rootpath :served_pinned_shards.txt)", "$(rootpath :http_test)", "-test.v", "-test.count=1", "-test.timeout=19m"},

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/steveyegge/beads/internal/config"
@@ -26,7 +27,8 @@ const ExecutablePrefix = "bd-credential-"
 // ConfigKeyPrefix marks a section key passed to the helper in config.
 const ConfigKeyPrefix = "helper."
 
-var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+// nameRE compiles on first use (see timestampRE).
+var nameRE = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`) })
 
 // Config is a `method = helper` section after its keys were checked.
 type Config struct {
@@ -95,7 +97,7 @@ func checkHelperValue(v string) error {
 	if filepath.IsAbs(v) {
 		return nil
 	}
-	if nameRE.MatchString(v) {
+	if nameRE().MatchString(v) {
 		return nil
 	}
 	if strings.ContainsAny(v, `/\`) {
@@ -233,7 +235,9 @@ func (e *Error) Error() string {
 	var msg string
 	switch e.Code {
 	case CodeInteractionRequired:
-		msg = fmt.Sprintf("not logged in to %s: run `bd auth login %s`", e.Origin, e.Origin)
+		// bd auth login <url> runs the helper's login (PR-G); until a bd
+		// has it, the helper's own login command does the same.
+		msg = fmt.Sprintf("not logged in to %s: run `bd auth login %s`, or your credential helper's own login", e.Origin, e.Origin)
 		if e.Description != "" {
 			msg += " (helper " + e.Helper + ": " + e.Description + ")"
 		}

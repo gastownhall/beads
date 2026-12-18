@@ -3,7 +3,11 @@ load("@rules_go//go:def.bzl", "go_binary", "go_library")
 go_library(
     name = "fakehelper_lib",
     testonly = True,
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "proc_other.go",
+        "proc_unix.go",
+    ],
     importpath = "github.com/steveyegge/beads/internal/httpclient/credhelper/testdata/fakehelper",
     visibility = ["//visibility:private"],
 )

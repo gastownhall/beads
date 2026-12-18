@@ -46,14 +46,26 @@ type cacheEntry struct {
 	has     bool
 	sum     string // SHA-256 of token.Value, hex
 	expires time.Time
-	// gen moves whenever a refresh starts or the entry is invalidated, so a
-	// plain get that started before cannot put the refused token back.
+	// gen is the fence: it moves when a refresh starts, when the entry is
+	// invalidated and whenever a run stores a token. A run stores its answer
+	// only if gen is still what it was when the run started, so a plain get
+	// that was in flight across a refresh (or an invalidation) can never put
+	// the refused token back over a newer one.
 	gen uint64
 	// get is the in-flight plain get, joined by other plain gets only.
 	get *flight
-	// refreshes holds the refresh call per refused token, in flight or
-	// completed successfully: at most one call per refused token.
+	// refreshes holds the in-flight refresh call per refused token, so
+	// concurrent 401s on one token share one call. Completed calls leave it.
 	refreshes map[string]*flight
+	// latest is the most recently started in-flight refresh; a plain get
+	// that finds the cache empty joins it rather than starting a get that
+	// could return the refused token.
+	latest *flight
+	// refreshedFrom is the refused token hash whose refresh stored the
+	// current token, so another 401 on that same token (the helper handed
+	// it back) does not run the helper again: at most one refresh call per
+	// refused token, with no unbounded memory of past ones.
+	refreshedFrom string
 }
 
 var cache = struct {
@@ -112,8 +124,9 @@ func Resolve(ctx context.Context, cfg Config, t Target) (Token, error) {
 	var f *flight
 	switch {
 	case refresh:
-		if e.valid(now()) && e.sum != t.RefusedSHA256 {
-			// Another request has already refreshed.
+		if e.valid(now()) && (e.sum != t.RefusedSHA256 || e.refreshedFrom == t.RefusedSHA256) {
+			// Another request has already refreshed (or this token's one
+			// refresh handed the same token back).
 			tok := e.token
 			cache.mu.Unlock()
 			return tok, nil
@@ -131,11 +144,18 @@ func Resolve(ctx context.Context, cfg Config, t Target) (Token, error) {
 			return getToken(fctx, cfg, exe, t)
 		}, k, t.RefusedSHA256)
 		e.refreshes[t.RefusedSHA256] = f
+		e.latest = f
 	default:
 		if e.valid(now()) {
 			tok := e.token
 			cache.mu.Unlock()
 			return tok, nil
+		}
+		if e.latest != nil {
+			// A refresh is minting the replacement; a plain get started now
+			// could only return the refused token.
+			f = e.latest
+			break
 		}
 		if e.get != nil {
 			f = e.get
@@ -174,22 +194,13 @@ func start(ctx context.Context, e *cacheEntry, run func(context.Context) (Token,
 			cache.mu.Lock()
 			cur := cache.m[k]
 			if cur == e {
-				if refused == "" {
-					if e.get == f {
-						e.get = nil
-					}
-				} else if f.err != nil || f.abandoned {
-					// Only a success is remembered for its refused token, so
-					// a later 401 can try again after a failure.
-					if e.refreshes[refused] == f {
-						delete(e.refreshes, refused)
-					}
-				}
-				// A plain get stores only if no refresh or invalidation
-				// started since; a refresh always stores its answer.
-				if f.err == nil && !f.abandoned && (refused != "" || e.gen == gen) {
+				e.forget(f)
+				// Fenced: only a run that nothing has superseded stores.
+				if f.err == nil && !f.abandoned && e.gen == gen {
 					e.token, e.has, e.sum = f.tok, true, tokenSum(f.tok.Value)
 					e.expires = cacheUntil(f.tok, now())
+					e.refreshedFrom = refused
+					e.gen++
 				}
 			}
 			cache.mu.Unlock()
@@ -198,6 +209,21 @@ func start(ctx context.Context, e *cacheEntry, run func(context.Context) (Token,
 		f.tok, f.err = run(fctx)
 	}()
 	return f
+}
+
+// forget drops every in-flight reference to f, under cache.mu.
+func (e *cacheEntry) forget(f *flight) {
+	if e.get == f {
+		e.get = nil
+	}
+	if e.latest == f {
+		e.latest = nil
+	}
+	for sum, rf := range e.refreshes {
+		if rf == f {
+			delete(e.refreshes, sum)
+		}
+	}
 }
 
 // leave records that a caller gave up waiting on f; the last one abandons
@@ -216,14 +242,7 @@ func leave(k cacheKey, f *flight) {
 	}
 	f.abandoned = true
 	if e := cache.m[k]; e != nil {
-		if e.get == f {
-			e.get = nil
-		}
-		for sum, rf := range e.refreshes {
-			if rf == f {
-				delete(e.refreshes, sum)
-			}
-		}
+		e.forget(f)
 	}
 	f.cancel()
 }

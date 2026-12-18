@@ -27,7 +27,11 @@ go_library(
 
 go_test(
     name = "credhelper_test",
-    srcs = ["credhelper_test.go"],
+    srcs = [
+        "credhelper_test.go",
+        "proc_other_test.go",
+        "proc_unix_test.go",
+    ],
     data = [
         "//internal/creds:credhelper_fixtures",
         "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",

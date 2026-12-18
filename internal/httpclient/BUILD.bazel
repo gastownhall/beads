@@ -336,10 +336,12 @@ sh_test(
     data = [
         "served_pinned_shards.txt",
         ":httpclient_test",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
     ],
     env = {
         "BEADS_HTTP_TEST_REQUIRED": "1",
         "BEADS_TEST_EMBEDDED_DOLT": "1",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 26,
     tags = ["embedded"],

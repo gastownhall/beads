@@ -19,6 +19,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -78,9 +79,16 @@ var errorCodes = map[string]bool{
 	CodeUnsupportedAction:      true,
 }
 
+// The patterns compile on first use, not at package init: bd's startup
+// allocation budget (TestServePackagesInitStaysUnderBudget) covers every
+// package a command links.
 var (
-	timestampRE  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
-	apiVersionRE = regexp.MustCompile(`^beads\.credential/v[1-9][0-9]*$`)
+	timestampRE  = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+	})
+	apiVersionRE = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^beads\.credential/v[1-9][0-9]*$`)
+	})
 )
 
 // Member names the spec defines, per object.
@@ -268,7 +276,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 	}
 	unsupportedVersion := w.Kind == kindError && w.Error == CodeUnsupportedVersion
 	if unsupportedVersion {
-		if !apiVersionRE.MatchString(w.APIVersion) {
+		if !apiVersionRE().MatchString(w.APIVersion) {
 			return response{}, protoErr("apiVersion is not a beads.credential version")
 		}
 	} else if w.APIVersion != want {
@@ -300,7 +308,7 @@ func parseResponse(raw []byte, want string, now time.Time) (response, error) {
 				return response{}, protoErr("unsupported_version without supported")
 			}
 			for _, v := range w.Supported {
-				if !apiVersionRE.MatchString(v) {
+				if !apiVersionRE().MatchString(v) {
 					return response{}, protoErr("a supported entry is not a beads.credential version")
 				}
 			}
@@ -341,7 +349,7 @@ func parseTimestamp(s string) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	const msg = "expirationTimestamp is not RFC 3339 YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)"
-	if !timestampRE.MatchString(s) {
+	if !timestampRE().MatchString(s) {
 		return time.Time{}, protoErr(msg)
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
@@ -436,7 +444,10 @@ func quoteName(name string) string {
 func jsonErrorShape(err error) string {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
-		return fmt.Sprintf("member %s cannot unmarshal %s", quoteName(te.Field), te.Value)
+		// te.Value is "number 1.5" for a number: only its JSON kind is
+		// shown, never the literal.
+		kind, _, _ := strings.Cut(te.Value, " ")
+		return fmt.Sprintf("member %s cannot unmarshal a JSON %s", quoteName(te.Field), kind)
 	}
 	return "malformed JSON"
 }

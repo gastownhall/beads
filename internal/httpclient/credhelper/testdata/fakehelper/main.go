@@ -23,7 +23,10 @@
 //	grandchild when "1", start a grandchild that holds stdout and sleeps,
 //	          writing its pid to dir/grandchild.pid
 //	stderr    text written to stderr before answering
-//	expires_in the Credential's expires_in (default 3600)
+//	expires_in the Credential's expires_in (default 3600; "none" omits it)
+//	sleep_plain_ms, sleep_refresh_ms  override sleep_ms for a plain get or
+//	          a refresh get
+//	fail_calls comma-separated run numbers (counted in dir) that exit 1
 //	token     the Credential's access_token (default canary-tok-<n>)
 package main
 
@@ -75,8 +78,20 @@ func main() {
 			_ = os.WriteFile(filepath.Join(cfg["dir"], "grandchild.pid"), []byte(strconv.Itoa(gc.Process.Pid)), 0o600)
 		}
 	}
-	if ms, _ := strconv.Atoi(cfg["sleep_ms"]); ms > 0 {
+	sleep := cfg["sleep_ms"]
+	if req.Refresh && cfg["sleep_refresh_ms"] != "" {
+		sleep = cfg["sleep_refresh_ms"]
+	} else if !req.Refresh && cfg["sleep_plain_ms"] != "" {
+		sleep = cfg["sleep_plain_ms"]
+	}
+	if ms, _ := strconv.Atoi(sleep); ms > 0 {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
+	}
+	for _, c := range strings.Split(cfg["fail_calls"], ",") {
+		if c != "" && c == strconv.Itoa(n) {
+			fmt.Fprintln(os.Stderr, "failing call", n)
+			os.Exit(1)
+		}
 	}
 	if path := cfg["fixture"]; path != "" {
 		b, err := os.ReadFile(path)
@@ -115,17 +130,19 @@ func main() {
 		_, _ = os.Stdout.Write(b)
 		exit(cfg)
 	}
-	expiresIn := 3600
-	if v, err := strconv.Atoi(cfg["expires_in"]); err == nil {
-		expiresIn = v
-	}
-	b, _ := json.Marshal(map[string]any{
+	cred := map[string]any{
 		"apiVersion":   req.APIVersion,
 		"kind":         "Credential",
 		"access_token": token(cfg, n),
-		"expires_in":   expiresIn,
+		"expires_in":   3600,
 		"subject":      "user@example.com",
-	})
+	}
+	if v, err := strconv.Atoi(cfg["expires_in"]); err == nil {
+		cred["expires_in"] = v
+	} else if cfg["expires_in"] == "none" {
+		delete(cred, "expires_in")
+	}
+	b, _ := json.Marshal(cred)
 	_, _ = os.Stdout.Write(append(b, '\n'))
 	exit(cfg)
 }
@@ -158,6 +175,8 @@ func record(dir, raw string) int {
 		"request": json.RawMessage(raw),
 		"env":     os.Environ(),
 		"pid":     os.Getpid(),
+		"pgid":    processGroup(),
+		"stdin":   stdinTarget(),
 	}
 	b, _ := json.Marshal(rec)
 	name := fmt.Sprintf("call-%d-%d.json", time.Now().UnixNano(), os.Getpid())
