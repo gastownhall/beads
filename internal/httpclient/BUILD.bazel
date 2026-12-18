@@ -134,6 +134,7 @@ go_test(
         "gate_fields_test.go",
         "getissue_miss_test.go",
         "heartbeater_test.go",
+        "helper_method_test.go",
         "helpers_test.go",
         "insecure_credential_guard_test.go",
         "ladder_status_review3_test.go",
@@ -243,9 +244,11 @@ go_test(
         "testdata/v0_wire/*.golden",
         "testdata/bdp_call/*.golden",
     ]) + [
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "//internal/httpclient/wire:repo_go_srcs",
     ],
     embed = [":httpclient"],
+    env = {"CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)"},
     shard_count = 2,
     deps = [
         "//:beads",

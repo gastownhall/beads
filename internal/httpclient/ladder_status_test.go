@@ -199,7 +199,7 @@ func TestLadderStatusUnknownMethodIsAnErrorNamingTheMethod(t *testing.T) {
 
 func TestLadderStatusUnknownMethodWithPasswordUsesThePasswordAndWarns(t *testing.T) {
 	clearCredentialEnvironment(t)
-	writeSection(t, "[api.example.com:443]\nmethod = helper\npassword = "+statusCanary+"\n")
+	writeSection(t, "[api.example.com:443]\nmethod = oidc\npassword = "+statusCanary+"\n")
 	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
 	assertNoCanary(t, st)
 	if st.Active != RungCredentialsFile || st.Err != nil {
@@ -209,7 +209,7 @@ func TestLadderStatusUnknownMethodWithPasswordUsesThePasswordAndWarns(t *testing
 	if r.State != StateConfigured || r.File.Mechanism != MechanismPassword || r.File.MethodSupported {
 		t.Errorf("file = %+v", r.File)
 	}
-	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], `method "helper" is not supported by this bd`) || !strings.Contains(r.Warnings[0], "password") {
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], `method "oidc" is not supported by this bd`) || !strings.Contains(r.Warnings[0], "password") {
 		t.Errorf("warnings = %q", r.Warnings)
 	}
 }

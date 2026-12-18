@@ -24,12 +24,12 @@
         "spellings": [
           "api.example.com:443"
         ],
-        "method": "helper",
+        "method": "oidc",
         "mechanism": "password",
         "password_present": true
       },
       "warnings": [
-        "the credentials file @CREDENTIALS_FILE@ [api.example.com:443]: method \"helper\" is not supported by this bd; using the section's password instead."
+        "the credentials file @CREDENTIALS_FILE@ [api.example.com:443]: method \"oidc\" is not supported by this bd; using the section's password instead."
       ]
     }
   ]

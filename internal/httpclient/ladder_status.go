@@ -181,8 +181,8 @@ type SectionRequest struct {
 // method that is selected must either return one or an error (ok false with
 // no error is reported as an error). Describe reports, without network IO,
 // minting or running anything, the configuration and cache state bd auth
-// status shows. Neither ever puts a secret in text. No method is built in
-// yet: method = helper and method = client_credentials register here.
+// status shows. Neither ever puts a secret in text. method = helper
+// (helper_method.go) and method = client_credentials register here.
 type SectionMethod interface {
 	Resolve(ctx context.Context, req SectionRequest) (creds.Credential, bool, error)
 	Describe(req SectionRequest) MethodStatus
