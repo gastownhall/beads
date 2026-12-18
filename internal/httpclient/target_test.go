@@ -87,8 +87,7 @@ const sidecarGoldenEveryMember = `{
   "expect_project_id": "proj-1",
   "api": "v0",
   "ca_file": "//certs.example/beads/serve-ca.pem",
-  "previous_backend": "dolt",
-  "allow_plaintext": true
+  "previous_backend": "dolt"
 }`
 
 // sidecarMembersV0NeverWrites declares, each with its reason, the targetFile
@@ -96,9 +95,10 @@ const sidecarGoldenEveryMember = `{
 // sidecarGoldenEveryMember therefore cannot show. A member added to
 // targetFile goes into the every_member case of
 // TestSaveTargetV0SidecarBytesAreFrozen when some v0 connection writes it,
-// or here when none does. Empty today: a v0 connection can write every
-// member.
-var sidecarMembersV0NeverWrites = map[string]string{}
+// or here when none does.
+var sidecarMembersV0NeverWrites = map[string]string{
+	"allow_plaintext": "written by older bds only: it is parsed so their sidecars load, but grants nothing and is never written, since a file in the workspace must not waive the plaintext guard (TestLoadTargetIgnoresSidecarAllowPlaintext)",
+}
 
 // TestSaveTargetV0SidecarBytesAreFrozen pins, byte for byte, the
 // http_target.json SaveTarget writes for v0 connections. The sidecar outlives
@@ -169,8 +169,8 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 }`,
 		},
 		{
-			// bd connect --allow-plaintext to a non-loopback http server.
-			name: "allow_plaintext",
+			// An in-code plaintext grant is not persisted.
+			name: "allow_insecure_credential_not_written",
 			target: Target{
 				BaseURL:                 mustParseURL(t, "http://bd.internal:8080"),
 				ExpectProjectID:         "proj-1",
@@ -179,18 +179,16 @@ func TestSaveTargetV0SidecarBytesAreFrozen(t *testing.T) {
 			want: `{
   "url": "http://bd.internal:8080",
   "expect_project_id": "proj-1",
-  "api": "v0",
-  "allow_plaintext": true
+  "api": "v0"
 }`,
 		},
 		{
 			name: "every_member",
 			target: Target{
-				BaseURL:                 mustParseURL(t, "https://bd.example.com:8443/team-a"),
-				ExpectProjectID:         "proj-1",
-				CAFile:                  sidecarGoldenCAFile,
-				PreviousBackend:         "dolt",
-				AllowInsecureCredential: true,
+				BaseURL:         mustParseURL(t, "https://bd.example.com:8443/team-a"),
+				ExpectProjectID: "proj-1",
+				CAFile:          sidecarGoldenCAFile,
+				PreviousBackend: "dolt",
 			},
 			want: sidecarGoldenEveryMember,
 		},
@@ -275,11 +273,10 @@ func TestLoadTargetIgnoresUnknownMembers(t *testing.T) {
 			name:    "beside every known member",
 			sidecar: strings.TrimSuffix(sidecarGoldenEveryMember, "\n}") + "," + unknown + "\n}",
 			want: Target{
-				BaseURL:                 mustParseURL(t, "https://bd.example.com:8443/team-a"),
-				ExpectProjectID:         "proj-1",
-				CAFile:                  sidecarGoldenCAFile,
-				PreviousBackend:         "dolt",
-				AllowInsecureCredential: true,
+				BaseURL:         mustParseURL(t, "https://bd.example.com:8443/team-a"),
+				ExpectProjectID: "proj-1",
+				CAFile:          sidecarGoldenCAFile,
+				PreviousBackend: "dolt",
 			},
 		},
 		{
@@ -443,14 +440,12 @@ func TestLoadTargetAcceptsAbsoluteCAFile(t *testing.T) {
 	}
 }
 
-// TestSaveTargetRoundTripsPreviousBackendAndAllowInsecureCredential pins the
-// bee-ghosttrack CHANGES_REQUESTED findings on #7288 (should-fix 1 and 2):
-// `bd connect --clear` needs PreviousBackend back to restore metadata.json's
-// backend selection, and an ordinary command's dial needs
-// AllowInsecureCredential back to honor a plaintext grant made at connect
-// time. Neither is useful if the sidecar does not actually carry it through
-// a save/load round trip.
-func TestSaveTargetRoundTripsPreviousBackendAndAllowInsecureCredential(t *testing.T) {
+// TestSaveTargetRoundTripsPreviousBackendNotAllowInsecureCredential pins the
+// bee-ghosttrack CHANGES_REQUESTED finding on #7288 (should-fix 1): `bd
+// connect --clear` needs PreviousBackend back to restore metadata.json's
+// backend selection. AllowInsecureCredential does NOT round-trip: a file in
+// the workspace must not waive the plaintext guard.
+func TestSaveTargetRoundTripsPreviousBackendNotAllowInsecureCredential(t *testing.T) {
 	dir := t.TempDir()
 	target := Target{
 		BaseURL:                 mustParseURL(t, "http://127.0.0.1:8080"),
@@ -467,8 +462,8 @@ func TestSaveTargetRoundTripsPreviousBackendAndAllowInsecureCredential(t *testin
 	if got.PreviousBackend != "dolt" {
 		t.Errorf("PreviousBackend = %q, want %q", got.PreviousBackend, "dolt")
 	}
-	if !got.AllowInsecureCredential {
-		t.Error("AllowInsecureCredential = false after a round trip, want true")
+	if got.AllowInsecureCredential {
+		t.Error("AllowInsecureCredential = true after a round trip; the sidecar must not carry a plaintext grant")
 	}
 
 	raw, err := os.ReadFile(TargetPath(dir))
@@ -478,8 +473,8 @@ func TestSaveTargetRoundTripsPreviousBackendAndAllowInsecureCredential(t *testin
 	if !strings.Contains(string(raw), `"previous_backend": "dolt"`) {
 		t.Errorf("sidecar does not carry previous_backend: %s", raw)
 	}
-	if !strings.Contains(string(raw), `"allow_plaintext": true`) {
-		t.Errorf("sidecar does not carry allow_plaintext: %s", raw)
+	if strings.Contains(string(raw), "allow_plaintext") {
+		t.Errorf("sidecar carries allow_plaintext: %s", raw)
 	}
 }
 

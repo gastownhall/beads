@@ -39,7 +39,9 @@
 //     BEADS_HTTP_TOKEN_COMMAND and the credentials file (BEADS_CREDENTIALS_FILE,
 //     keyed [host:port]) are never read. CA trust comes from Target.CAFile alone
 //     (never BEADS_HTTP_CA_FILE), and the plaintext-to-non-loopback grant from
-//     Target.AllowInsecureCredential alone (never BEADS_HTTP_ALLOW_INSECURE).
+//     Target.AllowInsecureCredential alone (never BEADS_HTTP_ALLOW_INSECURE),
+//     set in code on Open, Handshake or Connect: OpenWith reads its Target
+//     from the workspace's http_target.json, which cannot carry that grant.
 //     The open reads no process environment on the credential's account.
 //   - The provider is held by the one store (or the one handshake) it was
 //     handed to, and anything it resolves or caches lives there. This package

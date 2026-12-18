@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Settings in `.beads/http_target.json` can no longer weaken the http
+  backend's transport security.** The sidecar lives in the workspace, and a
+  repository can ship one. Behavior changes:
+  - `"allow_plaintext"` in the sidecar is ignored, and `bd connect` no longer
+    writes it. `bd connect --allow-plaintext` covers connect's own handshake
+    only; later commands send a credential to a non-loopback `http://` server
+    only when `BEADS_HTTP_ALLOW_INSECURE` is set in the shell environment.
+    It now also takes a server scope (`host[:port]`) besides `1`. A workspace
+    connected with `--allow-plaintext` before this change needs that variable
+    set (or `https://`) to keep working.
+    `BEADS_HTTP_ALLOW_INSECURE=0` or `false` grants nothing. A refusal for a
+    sidecar that still says `allow_plaintext` says it is no longer honored.
+  - `0.0.0.0` and `[::]` are no longer treated as loopback by the plaintext
+    credential guard, the plaintext warning or `bd connect`'s refusal, whose
+    message points at `127.0.0.1` or `[::1]` instead. Loopback is
+    `localhost`, `127.0.0.0/8` and `::1` (IPv4-mapped forms included; an
+    address with a trailing dot is a name, not loopback), and the http
+    backend never routes a loopback request through `HTTP_PROXY`.
+  - bd trusts a `ca_file` in the sidecar only when it is written in clean
+    form and the file the dial opens lies outside the workspace and every git
+    checkout enclosing it (submodule superprojects and a linked worktree's
+    main checkout included) and not under `/proc` or `/dev`, besides the
+    existing ownership and permission checks. The workspace still loads; the
+    command that dials refuses and names the fixes: `bd connect <url>
+    --ca-file <file>`, `BEADS_HTTP_CA_FILE` (which now takes over from a
+    refused sidecar `ca_file`), or `bd connect --clear`. `bd connect
+    --ca-file` applies the same check.
+  - Embedders: `Target.AllowInsecureCredential` set in code still grants
+    plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
+    `OpenWith` reads its target from the sidecar and so cannot carry it.
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no

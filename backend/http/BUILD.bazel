@@ -44,6 +44,7 @@ go_test(
         "e2e_list_filters_test.go",
         "e2e_list_page_edges_test.go",
         "e2e_mol_test.go",
+        "e2e_plaintext_hardening_test.go",
         "e2e_promote_test.go",
         "e2e_read_your_own_write_test.go",
         "e2e_recompute_blocked_test.go",

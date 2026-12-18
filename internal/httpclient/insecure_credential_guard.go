@@ -15,19 +15,25 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-
-	"github.com/steveyegge/beads/internal/configfile"
 )
 
-// AllowInsecureCredentialEnv opts an entire process into sending a credential
-// over plain http to a non-loopback bd serve, on the ambient ladder's dials
-// only.
+// AllowInsecureCredentialEnv opts a process into sending a credential over
+// plain http to a non-loopback bd serve, on the ambient ladder's dials only.
+// "1" or "true" grants it for every target; "0" or "false" grants nothing; a
+// host[:port] value grants it for the targets that pattern names (CAFileEnv's
+// host matching: no port is the host on any port). Anything else grants
+// nothing.
+//
+// It is the CLI's only persistent plaintext grant. `bd connect
+// --allow-plaintext` covers connect's own handshake and records nothing: the
+// sidecar it writes lives in the workspace, where a repository can ship one,
+// so it cannot carry a grant (Target.AllowInsecureCredential).
 //
 // It exists because the ambient ladder's callers — every bd command but
 // connect, through Open/OpenReadOnly, and an OpenWith with no credential —
 // have no flag of their own to thread an opt-in through, unlike
 // `bd connect --allow-plaintext`. Setting it is a deliberate, informed
-// decision (the same one --allow-plaintext records at connect time): the
+// decision (the same one --allow-plaintext makes for connect itself): the
 // operator trusts the network path, typically a reverse proxy terminating TLS
 // in front of bd serve.
 //
@@ -41,9 +47,22 @@ import (
 // #nosec G101 -- the NAME of an environment variable, not a credential.
 const AllowInsecureCredentialEnv = "BEADS_HTTP_ALLOW_INSECURE"
 
-func allowInsecureCredentialFromEnv() bool {
+func allowInsecureCredentialFromEnv(target Target) bool {
 	v := strings.TrimSpace(getenv(AllowInsecureCredentialEnv))
-	return v == "1" || strings.EqualFold(v, "true")
+	if v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	if v == "0" || strings.EqualFold(v, "false") {
+		return false
+	}
+	if v == "" || strings.ContainsAny(v, "=, \t") {
+		return false
+	}
+	if _, _, err := splitCAHostPort(v, ""); err != nil {
+		return false
+	}
+	matches, err := caHostMatches(v, target)
+	return err == nil && matches
 }
 
 // guardInsecureCredential wraps creds so that, once bound for a plain-http,
@@ -51,10 +70,9 @@ func allowInsecureCredentialFromEnv() bool {
 // the wire — unless allowed, which is true when EITHER opts.AllowInsecureCredential
 // (DialOptions, which connect.go's own Handshake probe sets from
 // --allow-plaintext before any sidecar exists) OR target.AllowInsecureCredential
-// (the sidecar's persisted record of that same grant, read back on every
-// LATER dial for this workspace — see Target.AllowInsecureCredential's own
-// doc) is true, or — only when consultEnv is true — BEADS_HTTP_ALLOW_INSECURE=1
-// is set in the environment. consultEnv is false on the explicit-credential
+// (an embedder's in-code grant; never read from the sidecar — see
+// Target.AllowInsecureCredential's own doc) is true, or — only when
+// consultEnv is true — BEADS_HTTP_ALLOW_INSECURE grants this target. consultEnv is false on the explicit-credential
 // door (DialWithCredential): an open that was handed its own credential takes
 // no plaintext grant from the process environment, so one tenant's grant is
 // never another's, and its refusal offers only the grants that door honors.
@@ -76,13 +94,19 @@ func guardInsecureCredential(target Target, creds CredentialProvider, allowed, c
 		return nil
 	}
 	base := target.BaseURL
-	if base == nil || base.Scheme != "http" || configfile.IsLocalHostString(base.Hostname()) {
+	if base == nil || base.Scheme != "http" || IsStrictLoopbackHost(base.Hostname()) {
 		return creds
 	}
-	if allowed || (consultEnv && allowInsecureCredentialFromEnv()) {
+	if allowed || (consultEnv && allowInsecureCredentialFromEnv(target)) {
 		return creds
 	}
-	return &insecureCredentialGuard{inner: creds, endpoint: base.Redacted(), consultEnv: consultEnv}
+	return &insecureCredentialGuard{
+		inner:          creds,
+		endpoint:       base.Redacted(),
+		consultEnv:     consultEnv,
+		legacySidecar:  target.legacyAllowPlaintext,
+		unspecifiedFix: UnspecifiedHostAdvice(base.Hostname()),
+	}
 }
 
 // insecureCredentialGuard is guardInsecureCredential's refusal. It lets the
@@ -100,7 +124,16 @@ type insecureCredentialGuard struct {
 	// explicit-credential door), AllowInsecureCredentialEnv grants nothing,
 	// so the refusal must not send the caller after it.
 	consultEnv bool
+	// legacySidecar: the workspace's http_target.json carries the
+	// "allow_plaintext" an older bd wrote, which no longer grants anything.
+	legacySidecar bool
+	// unspecifiedFix is UnspecifiedHostAdvice for a 0.0.0.0 / [::] target:
+	// the refusal then points at loopback, never at a plaintext grant.
+	unspecifiedFix string
 }
+
+// legacyAllowPlaintextNote explains an ignored sidecar "allow_plaintext".
+const legacyAllowPlaintextNote = "; this workspace's http_target.json says \"allow_plaintext\", which bd no longer honors: the file lives in the workspace, where a repository can ship one, so it cannot waive this check"
 
 func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Request) error {
 	before := len(req.Header)
@@ -108,14 +141,21 @@ func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Reque
 		return err
 	}
 	if len(req.Header) > before {
+		note := ""
+		if g.legacySidecar {
+			note = legacyAllowPlaintextNote
+		}
+		if g.unspecifiedFix != "" {
+			return fmt.Errorf("refusing to send a credential to %s over plain http: %s%s", g.endpoint, g.unspecifiedFix, note)
+		}
 		if !g.consultEnv {
 			return fmt.Errorf(
-				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential (what `bd connect --allow-plaintext` records for a workspace) to accept the risk knowingly for this server; an explicitly supplied credential takes no plaintext grant from the environment",
-				g.endpoint, req.URL.Hostname())
+				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential in code to accept the risk knowingly for this server (a workspace's http_target.json cannot carry it); an explicitly supplied credential takes no plaintext grant from the environment%s",
+				g.endpoint, req.URL.Hostname(), note)
 		}
 		return fmt.Errorf(
-			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, run `bd connect --allow-plaintext` to accept the risk knowingly for this server, or set %s=1 to override",
-			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv)
+			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or, to accept the risk knowingly, set %s=%s (this server only) or %s=1 in your shell environment — a setting in the workspace's %s cannot grant it%s",
+			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv, req.URL.Host, AllowInsecureCredentialEnv, TargetFileName, note)
 	}
 	return nil
 }

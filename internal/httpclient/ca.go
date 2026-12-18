@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 
-	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
 )
 
@@ -101,6 +100,14 @@ const maxCAFileBytes = 1 << 20 // 1 MiB
 type resolvedCA struct {
 	path  string
 	label string
+	// sidecarDir is set when path came from a workspace's http_target.json:
+	// readCAFile then refuses a file inside that workspace or its repository
+	// (checkSidecarCAContainment). target names the server for the refusal.
+	sidecarDir string
+	target     string
+	// refusal, when set, is returned by DialWith instead of dialing: a
+	// caOverride whose sidecar ca_file failed its spelling check.
+	refusal error
 }
 
 // configured reports whether a CA applies at all; the zero value means
@@ -276,13 +283,10 @@ func sameCAFile(a, b string) bool {
 // CAFileEnv, now host-scoped: a "" path in the result means system roots
 // apply, unchanged from today, for a target that matches no configured CA.
 func resolveCAFile(target Target) (resolvedCA, error) {
-	sidecar := strings.TrimSpace(target.CAFile)
+	sidecarCA, sidecarErr := sidecarCAFor(target)
 	raw := strings.TrimSpace(getenv(CAFileEnv))
 	if raw == "" {
-		if sidecar == "" {
-			return resolvedCA{}, nil
-		}
-		return resolvedCA{path: sidecar, label: "ca_file"}, nil
+		return sidecarCA, sidecarErr
 	}
 
 	pattern, envPath, err := parseCAFileEnv(raw)
@@ -295,18 +299,42 @@ func resolveCAFile(target Target) (resolvedCA, error) {
 		return resolvedCA{}, fmt.Errorf("%s %q: %w", CAFileEnv, raw, err)
 	}
 	if !matches {
-		if sidecar == "" {
-			return resolvedCA{}, nil
-		}
-		return resolvedCA{path: sidecar, label: "ca_file"}, nil
+		return sidecarCA, sidecarErr
 	}
 
-	if sidecar != "" && !sameCAFile(sidecar, envPath) {
-		return resolvedCA{}, fmt.Errorf(
-			"%s (%s=...) names %q for %s, but its sidecar ca_file names %q for the same target; remove one so the CA used here is unambiguous",
-			CAFileEnv, pattern, envPath, target, sidecar)
+	// The env names this target. A sidecar ca_file the dial would refuse
+	// (see checkSidecarCAContainment) gives way to it: that is the
+	// documented way to replace one. Any other disagreement is refused.
+	if sidecarErr == nil && sidecarCA.configured() && !sameCAFile(sidecarCA.path, envPath) {
+		if _, vetErr := readCAFile(sidecarCA.path, sidecarCA); vetErr == nil || sidecarCA.sidecarDir == "" {
+			return resolvedCA{}, fmt.Errorf(
+				"%s (%s=...) names %q for %s, but its sidecar ca_file names %q for the same target; remove one so the CA used here is unambiguous",
+				CAFileEnv, pattern, envPath, target, sidecarCA.path)
+		}
 	}
 	return resolvedCA{path: envPath, label: CAFileEnv}, nil
+}
+
+// sidecarCAFor is target's own CA (Target.CAFile), before CAFileEnv. A
+// ca_file LoadTarget read from the sidecar keeps its exact spelling and
+// carries the workspace it came from, so readCAFile can vet it; one that is
+// not in clean form is refused here. An embedder's in-code CAFile is trimmed,
+// as it always was.
+func sidecarCAFor(target Target) (resolvedCA, error) {
+	if target.sidecarDir == "" {
+		if p := strings.TrimSpace(target.CAFile); p != "" {
+			return resolvedCA{path: p, label: "ca_file"}, nil
+		}
+		return resolvedCA{}, nil
+	}
+	if target.CAFile == "" {
+		return resolvedCA{}, nil
+	}
+	r := resolvedCA{path: target.CAFile, label: "ca_file", sidecarDir: target.sidecarDir, target: target.String()}
+	if why := sidecarCASpellingProblem(target.CAFile); why != "" {
+		return resolvedCA{}, sidecarCARefusal(r, why)
+	}
+	return r, nil
 }
 
 // TransportFor builds the http.RoundTripper that trusts ONLY the CA named by
@@ -386,7 +414,7 @@ func TransportFor(target Target) (http.RoundTripper, error) {
 	if !resolved.configured() {
 		return nil, nil
 	}
-	return transportForFile(resolved.path, resolved.label)
+	return transportForResolved(resolved)
 }
 
 // TransportForFile builds the http.RoundTripper that trusts ONLY the CA at
@@ -517,6 +545,13 @@ var errCAFileChangedSinceTransportBuilt = errors.New("CA file changed since this
 // than treating as a silent refusal indistinguishable from an unrelated
 // transport.
 func matchesCachedTransport(rt http.RoundTripper, path string) (bool, error) {
+	return matchesCachedCA(rt, resolvedCA{path: path, label: "ca_file"})
+}
+
+// matchesCachedCA is matchesCachedTransport for a resolved CA, so a sidecar
+// ca_file is re-read with its workspace check.
+func matchesCachedCA(rt http.RoundTripper, resolved resolvedCA) (bool, error) {
+	path := resolved.path
 	if rt == nil || path == "" {
 		return false, nil
 	}
@@ -540,7 +575,7 @@ func matchesCachedTransport(rt http.RoundTripper, path string) (bool, error) {
 	// pointer alone would accept a transport built from a CA that has since
 	// been rotated (or revoked) out from under it, whether or not this
 	// path's cache entry still names this same transport.
-	data, err := readCAFile(abs, "ca_file")
+	data, err := readCAFile(abs, resolved)
 	if err != nil {
 		return false, err
 	}
@@ -556,6 +591,13 @@ func matchesCachedTransport(rt http.RoundTripper, path string) (bool, error) {
 // build and cache a fresh one. label names which setting (CAFileEnv or
 // "ca_file") a refusal should point at.
 func transportForFile(path, label string) (http.RoundTripper, error) {
+	return transportForResolved(resolvedCA{path: path, label: label})
+}
+
+// transportForResolved is transportForFile for a resolved CA; a sidecar
+// ca_file is read with its workspace check (readCAFile).
+func transportForResolved(resolved resolvedCA) (http.RoundTripper, error) {
+	path, label := resolved.path, resolved.label
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s %q: resolve absolute path: %w", label, path, err)
@@ -571,7 +613,7 @@ func transportForFile(path, label string) (http.RoundTripper, error) {
 	mySeq := transportReadSeq
 	transportCacheMu.Unlock()
 
-	data, err := readCAFile(abs, label)
+	data, err := readCAFile(abs, resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +635,7 @@ func transportForFile(path, label string) (http.RoundTripper, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck // http.DefaultTransport is always *http.Transport
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 	transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
-	transport.Proxy = caAwareProxy
+	transport.Proxy = directForLoopback(caAwareProxy)
 
 	transportCacheMu.Lock()
 	defer transportCacheMu.Unlock()
@@ -680,7 +722,11 @@ var caFileReadHookForTest func(real string)
 // so a swap for a DIFFERENT regular file (same name, same directory) is also
 // caught before a single byte is trusted: reading is always from the fd just
 // opened, never from a second, independent path lookup.
-func readCAFile(path, label string) ([]byte, error) {
+func readCAFile(path string, src resolvedCA) ([]byte, error) {
+	label := src.label
+	if src.sidecarDir != "" && (underSpecialFS(filepath.Clean(src.path)) || underSpecialFS(path)) {
+		return nil, sidecarCARefusal(src, "is under /proc or /dev")
+	}
 	real, checked, err := checkCAFilePermissions(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s %q: %w", label, path, err)
@@ -707,6 +753,12 @@ func readCAFile(path, label string) ([]byte, error) {
 	}
 	if !os.SameFile(checked, opened) {
 		return nil, fmt.Errorf("%s %q: changed between the permission check and the read; refusing rather than trust whatever replaced it", label, path)
+	}
+	if src.sidecarDir != "" {
+		// src.path, not path: path may already be filepath.Abs-cleaned.
+		if err := checkSidecarCAContainment(src, src.path, real, opened); err != nil {
+			return nil, err
+		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxCAFileBytes+1))
@@ -784,7 +836,7 @@ func parseCAPool(data []byte, path, label string) (*x509.CertPool, error) {
 // unrelated dial or test ordering. httpproxy.FromEnvironment reads the
 // environment fresh on every call.
 func caAwareProxy(req *http.Request) (*url.URL, error) {
-	proxyURL, err := httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	proxyURL, err := envProxy(req)
 	if err != nil {
 		return nil, err
 	}
