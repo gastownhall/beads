@@ -7,6 +7,7 @@ package httpclient
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,27 +17,31 @@ import (
 
 func TestIsStrictLoopbackHost(t *testing.T) {
 	cases := map[string]bool{
-		"localhost":          true,
-		"LOCALHOST":          true,
-		"localhost.":         true,
-		"127.0.0.1":          true,
-		"127.0.0.2":          true,
-		"127.255.255.254":    true,
-		"::1":                true,
-		"[::1]":              true,
-		"::ffff:127.0.0.1":   true,
-		"[::ffff:127.0.0.1]": true,
-		"0.0.0.0":            false,
-		"::":                 false,
-		"[::]":               false,
-		"::ffff:0.0.0.0":     false,
-		"fe80::1%lo":         false,
-		"::1%lo":             false,
-		"":                   false,
-		"localhost.example":  false,
-		"128.0.0.1":          false,
-		"198.51.100.1":       false,
-		"beads.corp.example": false,
+		"localhost":           true,
+		"LOCALHOST":           true,
+		"localhost.":          true,
+		"127.0.0.1":           true,
+		"127.0.0.2":           true,
+		"127.255.255.254":     true,
+		"::1":                 true,
+		"[::1]":               true,
+		"::ffff:127.0.0.1":    true,
+		"[::ffff:127.0.0.1]":  true,
+		"0.0.0.0":             false,
+		"::":                  false,
+		"[::]":                false,
+		"::ffff:0.0.0.0":      false,
+		"fe80::1%lo":          false,
+		"::1%lo":              false,
+		"":                    false,
+		"localhost.example":   false,
+		"127.0.0.1.":          false,
+		"127.0.0.2.":          false,
+		"[::ffff:127.0.0.1.]": false,
+		"::1.":                false,
+		"128.0.0.1":           false,
+		"198.51.100.1":        false,
+		"beads.corp.example":  false,
 	}
 	for host, want := range cases {
 		if got := IsStrictLoopbackHost(host); got != want {
@@ -104,6 +109,9 @@ func TestSidecarTargetDialRefusesPlaintextCredential(t *testing.T) {
 	if strings.Contains(err.Error(), "remembered") {
 		t.Errorf("refusal %q still suggests a persisted grant", err)
 	}
+	if !strings.Contains(err.Error(), "no longer honors") {
+		t.Errorf("refusal %q does not say the sidecar's allow_plaintext is no longer honored", err)
+	}
 }
 
 // TestGuardRefusesUnspecifiedAddresses is fixtures 1a/1b: 0.0.0.0 and [::]
@@ -113,8 +121,16 @@ func TestGuardRefusesUnspecifiedAddresses(t *testing.T) {
 	for _, raw := range []string{"http://0.0.0.0:39183/", "http://[::]:39183/", "http://[::ffff:0.0.0.0]:39183/"} {
 		target := Target{BaseURL: mustParseURL(t, raw)}
 		guarded := guardInsecureCredential(target, stubProvider{tag: "secret"}, false, true)
-		if err := guarded.Authorize(context.Background(), newTestRequest(t, raw)); err == nil {
+		err := guarded.Authorize(context.Background(), newTestRequest(t, raw))
+		if err == nil {
 			t.Errorf("%s: credential released over plain http to an unspecified address", raw)
+		} else {
+			if strings.Contains(err.Error(), AllowInsecureCredentialEnv) {
+				t.Errorf("%s: refusal suggests a plaintext grant for a bind address: %s", raw, err)
+			}
+			if !strings.Contains(err.Error(), "127.0.0.1") && !strings.Contains(err.Error(), "[::1]") {
+				t.Errorf("%s: refusal does not point at loopback: %s", raw, err)
+			}
 		}
 		if p := NewBearerProvider(mustParseURL(t, raw)); !p.insecure {
 			t.Errorf("%s: BearerProvider does not warn about a plaintext bearer", raw)
@@ -128,6 +144,8 @@ func TestAllowInsecureEnvHostScoped(t *testing.T) {
 	cases := map[string]bool{
 		"":                                     false,
 		"0":                                    false,
+		"false":                                false,
+		"FALSE":                                false,
 		"1":                                    true,
 		"true":                                 true,
 		nonLoopbackTestHost:                    true,
@@ -143,6 +161,15 @@ func TestAllowInsecureEnvHostScoped(t *testing.T) {
 		err := guarded.Authorize(context.Background(), newTestRequest(t, target.BaseURL.String()))
 		if got := err == nil; got != want {
 			t.Errorf("%s=%q: allowed=%t, want %t (err=%v)", AllowInsecureCredentialEnv, value, got, want, err)
+		}
+	}
+	// "0" and "false" are off, not host names: http://0/ dials 0.0.0.0.
+	zero := Target{BaseURL: mustParseURL(t, "http://0:8080/")}
+	for _, value := range []string{"0", "false"} {
+		t.Setenv(AllowInsecureCredentialEnv, value)
+		guarded := guardInsecureCredential(zero, stubProvider{tag: "secret"}, false, true)
+		if err := guarded.Authorize(context.Background(), newTestRequest(t, zero.BaseURL.String())); err == nil {
+			t.Errorf("%s=%s granted a plaintext credential to http://0:8080", AllowInsecureCredentialEnv, value)
 		}
 	}
 }
@@ -186,18 +213,6 @@ func TestTransportsNeverProxyLoopback(t *testing.T) {
 	}
 }
 
-// sidecarWithCAFile writes a sidecar naming caFile into beadsDir.
-func sidecarWithCAFile(t *testing.T, beadsDir, caFile string) {
-	t.Helper()
-	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sidecar := `{"url":"https://beads.example","ca_file":"` + caFile + `"}`
-	if err := os.WriteFile(TargetPath(beadsDir), []byte(sidecar), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func writePEMAt(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -208,10 +223,40 @@ func writePEMAt(t *testing.T, path string) {
 	}
 }
 
-// TestLoadTargetRefusesUnsafeSidecarCAFile is the ca_file half: a trust root
-// a workspace's own sidecar names must be a file the user owns, outside the
-// workspace and its repository, and not a /proc or /dev path.
-func TestLoadTargetRefusesUnsafeSidecarCAFile(t *testing.T) {
+// sidecarCARefused loads the sidecar in beadsDir and reports the dial's
+// refusal of its ca_file ("" when the dial's CA transport builds). A refused
+// ca_file never fails the load.
+func sidecarCARefused(t *testing.T, beadsDir string) string {
+	t.Helper()
+	target, err := LoadTarget(beadsDir)
+	if err != nil {
+		t.Fatalf("LoadTarget must not fail on the sidecar's ca_file: %v", err)
+	}
+	if _, err := TransportFor(target); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+func writeSidecarJSON(t *testing.T, beadsDir, url, caFile string) {
+	t.Helper()
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]string{"url": url, "ca_file": caFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(TargetPath(beadsDir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSidecarCAFileRefusedInsideWorkspace: a trust root the workspace's own
+// sidecar names must not be a file in the workspace or its repository, or a
+// /proc or /dev path, however the path is spelled. The dial refuses it on the
+// file it opens; LoadTarget still loads.
+func TestSidecarCAFileRefusedInsideWorkspace(t *testing.T) {
 	clearCAEnvironment(t)
 	repo := secureTempDir(t)
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
@@ -219,62 +264,180 @@ func TestLoadTargetRefusesUnsafeSidecarCAFile(t *testing.T) {
 	}
 	workspace := filepath.Join(repo, "sub")
 	beadsDir := filepath.Join(workspace, ".beads")
-
 	inWorkspace := filepath.Join(beadsDir, "ca.pem")
 	writePEMAt(t, inWorkspace)
 	inRepo := filepath.Join(repo, "certs", "ca.pem")
 	writePEMAt(t, inRepo)
-	outside := filepath.Join(secureTempDir(t), "ca.pem")
-	writePEMAt(t, outside)
 	linkDir := secureTempDir(t)
 	linkToRepo := filepath.Join(linkDir, "ca.pem")
 	if err := os.Symlink(inRepo, linkToRepo); err != nil {
 		t.Fatal(err)
 	}
-
-	refused := map[string]string{
-		"/proc/self/cwd/.beads/ca.pem": "/proc",
-		"/dev/stdin":                   "/dev",
-		"/dev/fd/0":                    "/dev",
-		inWorkspace:                    "inside",
-		inRepo:                         "inside",
-		linkToRepo:                     "inside",
+	linkedDir := filepath.Join(secureTempDir(t), "certs")
+	if err := os.Symlink(filepath.Join(repo, "certs"), linkedDir); err != nil {
+		t.Fatal(err)
 	}
-	for caFile, want := range refused {
-		sidecarWithCAFile(t, beadsDir, caFile)
-		_, err := LoadTarget(beadsDir)
-		if err == nil {
-			t.Errorf("LoadTarget accepted sidecar ca_file %q", caFile)
+	if err := os.Symlink("/nonexistent-bd-test-dir", filepath.Join(beadsDir, "dangle")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, caFile := range []string{
+		"/proc/self/cwd/.beads/ca.pem",
+		"/dev/stdin",
+		inWorkspace,
+		inRepo,
+		linkToRepo,
+		filepath.Join(linkedDir, "ca.pem"),
+		repo + "/missing/../sub/.beads/ca.pem",
+		beadsDir + "/dangle/../ca.pem",
+		beadsDir + "/./ca.pem",
+		beadsDir + "//ca.pem",
+		inWorkspace + " ",
+		inWorkspace + "\n",
+		inWorkspace + "\t",
+	} {
+		writeSidecarJSON(t, beadsDir, "https://beads.example", caFile)
+		msg := sidecarCARefused(t, beadsDir)
+		if msg == "" {
+			t.Errorf("the dial trusts sidecar ca_file %q", caFile)
 			continue
 		}
-		if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), CAFileEnv) {
-			t.Errorf("LoadTarget(ca_file %q) = %q; want it to say %q and point at %s", caFile, err, want, CAFileEnv)
+		for _, fix := range []string{"bd connect https://beads.example --ca-file", CAFileEnv + "=beads.example=", "bd connect --clear"} {
+			if !strings.Contains(msg, fix) && !strings.Contains(msg, "/proc") && !strings.Contains(msg, "no such file") {
+				t.Errorf("refusal of %q does not offer %q: %s", caFile, fix, msg)
+			}
 		}
 	}
 
-	sidecarWithCAFile(t, beadsDir, outside)
-	got, err := LoadTarget(beadsDir)
-	if err != nil {
-		t.Fatalf("LoadTarget refused the user's own ca_file outside the workspace: %v", err)
+	// A missing file is refused, never waved through.
+	writeSidecarJSON(t, beadsDir, "https://beads.example", filepath.Join(beadsDir, "absent.pem"))
+	if sidecarCARefused(t, beadsDir) == "" {
+		t.Error("a missing sidecar ca_file was accepted")
 	}
-	if got.CAFile != outside {
-		t.Errorf("CAFile = %q, want %q", got.CAFile, outside)
+	if err := CheckSidecarCAFile(beadsDir, filepath.Join(secureTempDir(t), "absent.pem")); err == nil {
+		t.Error("CheckSidecarCAFile accepted a missing file")
 	}
 
-	// A file someone else owns is refused too.
-	prev := caFileOwnedByCurrentUser
-	caFileOwnedByCurrentUser = func(os.FileInfo) bool { return false }
-	t.Cleanup(func() { caFileOwnedByCurrentUser = prev })
-	if _, err := LoadTarget(beadsDir); err == nil || !strings.Contains(err.Error(), "owned") {
-		t.Errorf("LoadTarget with a ca_file not owned by the current user = %v; want an ownership refusal", err)
+	// A path the dial would have to trim or clean is refused even outside the
+	// workspace: the string vetted must be the string opened.
+	odd := filepath.Join(secureTempDir(t), "ca.pem ")
+	writePEMAt(t, odd)
+	for _, caFile := range []string{odd, filepath.Dir(odd) + "/./ca.pem "} {
+		writeSidecarJSON(t, beadsDir, "https://beads.example", caFile)
+		if msg := sidecarCARefused(t, beadsDir); !strings.Contains(msg, "will not trust it") {
+			t.Errorf("sidecar ca_file %q not in clean form = %q, want the refusal", caFile, msg)
+		}
+	}
+
+	// The user's own CA outside the workspace is trusted.
+	outside := filepath.Join(secureTempDir(t), "ca.pem")
+	writePEMAt(t, outside)
+	writeSidecarJSON(t, beadsDir, "https://beads.example", outside)
+	if msg := sidecarCARefused(t, beadsDir); msg != "" {
+		t.Errorf("the user's own ca_file outside the workspace was refused: %s", msg)
+	}
+	if err := CheckSidecarCAFile(beadsDir, outside); err != nil {
+		t.Errorf("CheckSidecarCAFile(outside) = %v", err)
+	}
+	if err := CheckSidecarCAFile(beadsDir, inWorkspace); err == nil {
+		t.Error("CheckSidecarCAFile accepted a CA inside the workspace")
 	}
 }
 
-// TestCheckSidecarCAFileAllowsMissingFile: a missing file is left to the dial,
-// which refuses it with the CA reader's own message.
-func TestCheckSidecarCAFileAllowsMissingFile(t *testing.T) {
-	beadsDir := filepath.Join(t.TempDir(), ".beads")
-	if err := CheckSidecarCAFile(beadsDir, "/nonexistent-bd-test/ca.pem"); err != nil {
-		t.Errorf("CheckSidecarCAFile(missing) = %v", err)
+// TestSidecarCAFileRefusedInEnclosingCheckouts: the workspace may sit in a
+// submodule or a linked worktree; a CA anywhere in the superproject or the
+// main checkout is the repository's too.
+func TestSidecarCAFileRefusedInEnclosingCheckouts(t *testing.T) {
+	clearCAEnvironment(t)
+	super := secureTempDir(t)
+	if err := os.Mkdir(filepath.Join(super, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(super, "lib", "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, ".git"), []byte("gitdir: ../../.git/modules/sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	superCA := filepath.Join(super, "evil.pem")
+	writePEMAt(t, superCA)
+	writeSidecarJSON(t, filepath.Join(sub, ".beads"), "https://beads.example", superCA)
+	if sidecarCARefused(t, filepath.Join(sub, ".beads")) == "" {
+		t.Error("a submodule workspace trusts a CA in its superproject")
+	}
+
+	main := secureTempDir(t)
+	if err := os.MkdirAll(filepath.Join(main, ".git", "worktrees", "wt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mainCA := filepath.Join(main, "certs", "evil.pem")
+	writePEMAt(t, mainCA)
+	wt := secureTempDir(t)
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(main, ".git", "worktrees", "wt")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeSidecarJSON(t, filepath.Join(wt, ".beads"), "https://beads.example", mainCA)
+	if sidecarCARefused(t, filepath.Join(wt, ".beads")) == "" {
+		t.Error("a linked-worktree workspace trusts a CA in its main checkout")
+	}
+}
+
+// TestSidecarCAFileRefusalFixesWork: a sidecar an older bd wrote with
+// `--ca-file ./ca.pem` inside the workspace loads, and each fix its refusal
+// offers works: BEADS_HTTP_CA_FILE is used instead of it, and re-saving with a
+// CA outside the workspace (what `bd connect --ca-file` writes) replaces it.
+func TestSidecarCAFileRefusalFixesWork(t *testing.T) {
+	clearCAEnvironment(t)
+	workspace := secureTempDir(t)
+	beadsDir := filepath.Join(workspace, ".beads")
+	inWorkspace := filepath.Join(workspace, "ca.pem")
+	writePEMAt(t, inWorkspace)
+	writeSidecarJSON(t, beadsDir, "https://beads.example:8443", inWorkspace)
+	if sidecarCARefused(t, beadsDir) == "" {
+		t.Fatal("the in-workspace ca_file was trusted")
+	}
+
+	outside := filepath.Join(secureTempDir(t), "ca.pem")
+	writePEMAt(t, outside)
+	t.Setenv(CAFileEnv, "beads.example:8443="+outside)
+	if msg := sidecarCARefused(t, beadsDir); msg != "" {
+		t.Errorf("%s did not take over from a refused sidecar ca_file: %s", CAFileEnv, msg)
+	}
+	clearCAEnvironment(t)
+
+	target, err := LoadTarget(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.CAFile = outside
+	if err := SaveTarget(beadsDir, target); err != nil {
+		t.Fatalf("SaveTarget with a CA outside the workspace: %v", err)
+	}
+	if msg := sidecarCARefused(t, beadsDir); msg != "" {
+		t.Errorf("after replacing the ca_file the dial still refuses: %s", msg)
+	}
+
+	// A sidecar ca_file the dial would trust still conflicts with a
+	// different env CA, as before.
+	t.Setenv(CAFileEnv, "beads.example:8443="+filepath.Join(secureTempDir(t), "other.pem"))
+	if msg := sidecarCARefused(t, beadsDir); !strings.Contains(msg, "unambiguous") {
+		t.Errorf("a trusted sidecar ca_file and a different env CA = %q, want the ambiguity refusal", msg)
+	}
+}
+
+// TestSidecarCAFileSystemBundleKeepsWorking: a sidecar naming the system's
+// root-owned bundle, which `bd connect --ca-file` accepted before, still
+// dials.
+func TestSidecarCAFileSystemBundleKeepsWorking(t *testing.T) {
+	clearCAEnvironment(t)
+	const bundle = "/etc/ssl/certs/ca-certificates.crt"
+	if _, err := os.Stat(bundle); err != nil {
+		t.Skipf("%s: %v", bundle, err)
+	}
+	beadsDir := filepath.Join(secureTempDir(t), ".beads")
+	writeSidecarJSON(t, beadsDir, "https://beads.example", bundle)
+	if msg := sidecarCARefused(t, beadsDir); msg != "" {
+		t.Errorf("a sidecar naming %s no longer dials: %s", bundle, msg)
 	}
 }

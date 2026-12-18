@@ -1641,7 +1641,7 @@ bd connect
     | non-loopback server over plain http. It is not recorded: the sidecar lives in
     | the workspace, where a repository can ship one, so nothing in it can waive
     | transport security. Every later command against that server needs
-    | BEADS_HTTP_ALLOW_INSECURE from your shell or user config, either scoped to the
+    | BEADS_HTTP_ALLOW_INSECURE from your shell environment, either scoped to the
     | server (BEADS_HTTP_ALLOW_INSECURE=bd.example.com:8080, or a bare host for any
     | port) or =1 for every server. Loopback means localhost, 127.0.0.0/8 and ::1;
     | 0.0.0.0 and [::] are bind addresses, not loopback.

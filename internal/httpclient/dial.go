@@ -243,7 +243,7 @@ func DialWith(target Target, creds CredentialProvider, opts DialOptions) (*Conn,
 
 	default:
 		if resolved.configured() {
-			matched, verifyErr := matchesCachedTransport(opts.HTTPClient.Transport, resolved.path)
+			matched, verifyErr := matchesCachedCA(opts.HTTPClient.Transport, resolved)
 			if !matched {
 				if errors.Is(verifyErr, errCAFileChangedSinceTransportBuilt) {
 					return nil, fmt.Errorf(
@@ -337,7 +337,7 @@ func DialWithCredential(target Target, creds CredentialProvider, opts DialOption
 // the shared baseline (system roots, raised MaxIdleConnsPerHost) otherwise.
 func dialTransport(resolved resolvedCA) (http.RoundTripper, error) {
 	if resolved.configured() {
-		return transportForFile(resolved.path, resolved.label)
+		return transportForResolved(resolved)
 	}
 	return baselineTransport(), nil
 }
@@ -458,9 +458,11 @@ func DialOptionsForFile(caFile string, base DialOptions) (DialOptions, error) {
 // Transport the caller already built via TransportFor(target)), and DialWith
 // resolves and injects, or recognizes and accepts, from this override alone.
 func DialOptionsForTarget(target Target, base DialOptions) DialOptions {
-	resolved := resolvedCA{}
-	if caFile := strings.TrimSpace(target.CAFile); caFile != "" {
-		resolved = resolvedCA{path: caFile, label: "ca_file"}
+	resolved, err := sidecarCAFor(target)
+	if err != nil {
+		// Not in clean form: point the dial at the refused spelling, which
+		// readCAFile then vets (and refuses) on the path it opens.
+		resolved = resolvedCA{path: target.CAFile, label: "ca_file", sidecarDir: target.sidecarDir, target: target.String()}
 	}
 	base.caOverride = &resolved
 	return base

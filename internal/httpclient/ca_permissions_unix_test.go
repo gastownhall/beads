@@ -115,7 +115,7 @@ func TestCheckCAFilePermissionsResolvesRelativeLinkAgainstPhysicalDir(t *testing
 	if got != want {
 		t.Errorf("checkCAFilePermissions resolved %s to %s, want %s", path, got, want)
 	}
-	data, err := readCAFile(path, "ca_file")
+	data, err := readCAFile(path, resolvedCA{label: "ca_file"})
 	if err != nil {
 		t.Fatalf("readCAFile(%s): %v", path, err)
 	}
@@ -157,7 +157,7 @@ func TestReadCAFileRefusesLinkTargetWithInteriorDotDot(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "evil", "sub"), filepath.Join(x, "d")); err != nil {
 		t.Fatalf("symlink x/d: %v", err)
 	}
-	if _, err := readCAFile(filepath.Join(evil, "y"), "ca_file"); err == nil {
+	if _, err := readCAFile(filepath.Join(evil, "y"), resolvedCA{label: "ca_file"}); err == nil {
 		t.Fatal("readCAFile accepted a file in a world-writable directory named directly, so the cases below prove nothing")
 	}
 
@@ -172,7 +172,7 @@ func TestReadCAFileRefusesLinkTargetWithInteriorDotDot(t *testing.T) {
 				t.Fatalf("symlink %s: %v", tc.link, err)
 			}
 			path := filepath.Join(x, tc.path)
-			data, err := readCAFile(path, "ca_file")
+			data, err := readCAFile(path, resolvedCA{label: "ca_file"})
 			if err == nil {
 				t.Fatalf("readCAFile(%s) through %q read %q, want a refusal", path, tc.target, data)
 			}

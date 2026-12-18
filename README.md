@@ -308,12 +308,15 @@ addresses and count as non-loopback, and the http backend never sends a
 loopback request through `HTTP_PROXY`. `--allow-plaintext` lets `bd connect`'s
 own handshake through and is not recorded; every later command sends a
 credential over plain http only with `BEADS_HTTP_ALLOW_INSECURE` set in your
-shell or user config, scoped to the server (`=host:port`, or `=host` for any
+shell environment, scoped to the server (`=host:port`, or `=host` for any
 port) or `=1` for every server. Nothing in `http_target.json` can grant it:
 the sidecar lives in the workspace, so a repository can ship one. For the same
-reason a `ca_file` in the sidecar (`bd connect --ca-file`) must be a file you
-own, outside the workspace and its repository and not under `/proc` or
-`/dev`; configure any other trust root with `BEADS_HTTP_CA_FILE`. Switching a
+reason bd trusts a `ca_file` in the sidecar (`bd connect --ca-file`) only
+when the file it opens is outside the workspace and every git checkout
+enclosing it, is not under `/proc` or `/dev`, and passes the usual CA file
+ownership and permission checks; otherwise the command refuses with the fixes
+(`bd connect <url> --ca-file <file>`, `BEADS_HTTP_CA_FILE` in the shell
+environment, or `bd connect --clear`). Switching a
 workspace that already selects a different backend needs `--force`.
 
 Each read (a GET, or the POST batch get) gives its first attempt 15s, from

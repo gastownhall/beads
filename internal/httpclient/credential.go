@@ -244,7 +244,11 @@ func (p *BearerProvider) warnInsecure() {
 		return
 	}
 	p.warnOnce.Do(func() {
-		fmt.Fprintf(p.warnTo, "Warning: a bearer token is configured for %s, which is plain http and not loopback; the token would cross the network in the clear unless refused. Put bd serve behind TLS, bind it to loopback, or accept the risk knowingly with BEADS_HTTP_ALLOW_INSECURE=<host[:port]> (or =1) in your shell or user config.\n", p.endpoint)
+		if advice := UnspecifiedHostAdvice(p.host); advice != "" {
+			fmt.Fprintf(p.warnTo, "Warning: a bearer token is configured for %s, which is plain http; %s.\n", p.endpoint, advice)
+			return
+		}
+		fmt.Fprintf(p.warnTo, "Warning: a bearer token is configured for %s, which is plain http and not loopback; the token would cross the network in the clear unless refused. Put bd serve behind TLS, bind it to loopback, or accept the risk knowingly with BEADS_HTTP_ALLOW_INSECURE=<host[:port]> (or =1) in your shell environment.\n", p.endpoint)
 	})
 }
 

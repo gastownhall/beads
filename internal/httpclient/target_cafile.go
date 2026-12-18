@@ -1,70 +1,113 @@
 package httpclient
 
 import (
-	"errors"
+	"bufio"
 	"fmt"
-	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// CheckSidecarCAFile vets a ca_file that http_target.json names for the
-// workspace at beadsDir. LoadTarget and SaveTarget call it, and `bd connect
-// --ca-file` calls it before dialing.
+// A ca_file named by a workspace's own http_target.json becomes the target's
+// whole trust root, and that sidecar lives in the workspace, where a
+// repository can ship one. So the dial trusts a sidecar ca_file only when:
 //
-// The sidecar sits inside the workspace, so a repository can ship one. A
-// ca_file becomes the target's whole trust root, so the sidecar may only name
-// a file that is plainly the user's own configuration:
+//   - it is written in clean form: no surrounding whitespace, and nothing
+//     filepath.Clean would change ("..", ".", repeated separators), so the
+//     string that is vetted is the string that is opened;
+//   - the file the dial actually opens (after every symlink) lies outside
+//     the workspace and every git checkout enclosing it, compared by
+//     os.SameFile, and not under /proc or /dev;
+//   - it passes the CA reader's own ownership and permission checks
+//     (checkCAFilePermissions: owned by root or the current user, not
+//     writable by anyone else, nor any directory above it).
 //
-//   - not under /proc or /dev (the process's own cwd, fds and devices, which
-//     resolve into whatever directory bd runs in);
-//   - not inside the workspace or the repository that contains it, after
-//     symlinks are resolved;
-//   - owned by the current user (unix).
-//
-// A trust root that does not meet this, a system-managed one for example, is
-// configured from the environment instead, with BEADS_HTTP_CA_FILE, which a
-// repository cannot set. A file that does not exist is left to the dial,
-// which refuses it with the CA reader's own message.
+// The check runs inside readCAFile, on the path checkCAFilePermissions
+// resolved and the file descriptor it opened, so there is one resolution for
+// the check and the read. A missing file is refused by that read like any
+// other. LoadTarget does not run it: a refused ca_file must not stop the
+// workspace from loading, since `bd connect --ca-file`, `bd connect --clear`
+// and BEADS_HTTP_CA_FILE are how it gets replaced.
+
+// CheckSidecarCAFile vets caFile as a sidecar ca_file for the workspace at
+// beadsDir, reading it the way the dial will. `bd connect --ca-file` calls it
+// before it dials or writes anything.
 func CheckSidecarCAFile(beadsDir, caFile string) error {
-	if caFile == "" {
-		return nil
-	}
 	if err := checkCAFileAbsolute(caFile); err != nil {
 		return err
 	}
-	refuse := func(why string) error {
-		return fmt.Errorf(
-			"ca_file in %s is %q, which %s; a trust root named by the workspace's own sidecar must be a file you own outside the workspace and its repository — move it (and re-run `bd connect --ca-file`), or configure it with %s instead",
-			TargetFileName, caFile, why, CAFileEnv)
+	src := resolvedCA{path: caFile, label: "ca_file", sidecarDir: beadsDir}
+	if why := sidecarCASpellingProblem(caFile); why != "" {
+		return sidecarCARefusal(src, why)
 	}
-	if underSpecialFS(filepath.Clean(caFile)) {
-		return refuse("is under /proc or /dev")
+	_, err := readCAFile(caFile, src)
+	return err
+}
+
+// sidecarCASpellingProblem describes why caFile is not in clean form, or "".
+func sidecarCASpellingProblem(caFile string) string {
+	if caFile == "" {
+		return ""
 	}
-	real, err := filepath.EvalSymlinks(caFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if strings.TrimSpace(caFile) != caFile {
+		return "has surrounding whitespace"
 	}
-	if err != nil {
-		return refuse(fmt.Sprintf("cannot be resolved (%v)", err))
+	if filepath.Clean(caFile) != caFile {
+		return fmt.Sprintf("is not in clean form (it cleans to %q)", filepath.Clean(caFile))
 	}
-	if underSpecialFS(real) {
-		return refuse("resolves under /proc or /dev")
-	}
-	for _, root := range workspaceRoots(beadsDir) {
-		if pathWithin(real, root) {
-			return refuse(fmt.Sprintf("resolves inside %s", root))
+	return ""
+}
+
+// sidecarCARefusal is the refusal for a sidecar ca_file the dial will not
+// trust, with the fixes that work for it.
+func sidecarCARefusal(src resolvedCA, why string) error {
+	target, host := "<url>", "<host>"
+	if src.target != "" {
+		target = src.target
+		if u, err := url.Parse(src.target); err == nil && u.Hostname() != "" {
+			host = u.Host
 		}
 	}
-	info, err := os.Stat(real)
+	return fmt.Errorf(
+		"ca_file %q in %s %s, so bd will not trust it: a CA named by the workspace's own sidecar must be outside the workspace and its repository, and not under /proc or /dev. To fix it, run `bd connect %s --ca-file <a CA file outside the workspace>` (replaces it), set %s=%s=<CA file> in your shell environment (used instead of it), or run `bd connect --clear`",
+		src.path, TargetFileName, why, target, CAFileEnv, host)
+}
+
+// checkSidecarCAContainment is readCAFile's workspace check for a sidecar
+// ca_file. named is the path as configured; real is the path
+// checkCAFilePermissions resolved and readCAFile opened; opened is that open
+// file's own stat.
+func checkSidecarCAContainment(src resolvedCA, named, real string, opened os.FileInfo) error {
+	if underSpecialFS(filepath.Clean(named)) || underSpecialFS(real) {
+		return sidecarCARefusal(src, "is under /proc or /dev")
+	}
+	canonical, err := filepath.EvalSymlinks(real)
 	if err != nil {
-		return refuse(fmt.Sprintf("cannot be inspected (%v)", err))
+		return sidecarCARefusal(src, fmt.Sprintf("cannot be resolved (%v)", err))
 	}
-	if !caFileOwnedByCurrentUser(info) {
-		return refuse("is not owned by the current user")
+	if underSpecialFS(canonical) {
+		return sidecarCARefusal(src, "resolves under /proc or /dev")
 	}
-	return nil
+	info, err := os.Stat(canonical)
+	if err != nil || !os.SameFile(info, opened) {
+		return sidecarCARefusal(src, "changed while it was being checked")
+	}
+	roots := workspaceRoots(src.sidecarDir)
+	for dir := filepath.Dir(canonical); ; {
+		if di, err := os.Stat(dir); err == nil {
+			for _, root := range roots {
+				if os.SameFile(di, root.info) {
+					return sidecarCARefusal(src, fmt.Sprintf("is inside %s", root.path))
+				}
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }
 
 func underSpecialFS(path string) bool {
@@ -76,22 +119,21 @@ func underSpecialFS(path string) bool {
 	return false
 }
 
-// workspaceRoots is the workspace directory beadsDir belongs to and, when it
-// sits in a git checkout, that checkout's top level, each with symlinks
-// resolved where they can be. The user's home directory is never a root: a
-// workspace or a dotfiles checkout at $HOME would otherwise refuse every CA
-// the user keeps under it.
-func workspaceRoots(beadsDir string) []string {
+type workspaceRoot struct {
+	path string
+	info os.FileInfo
+}
+
+// workspaceRoots is the workspace beadsDir belongs to and every git checkout
+// enclosing it, out to the outermost one (a submodule's superproject), plus,
+// for a linked worktree, the main checkout its .git file names. The user's
+// home directory is never an enclosing checkout root (a dotfiles checkout at
+// $HOME would otherwise refuse every CA the user keeps under it), though a
+// workspace at $HOME is still its own workspace.
+func workspaceRoots(beadsDir string) []workspaceRoot {
 	abs, err := filepath.Abs(beadsDir)
 	if err != nil {
 		return nil
-	}
-	home := ""
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		home = h
-		if real, err := filepath.EvalSymlinks(h); err == nil {
-			home = real
-		}
 	}
 	// The workspace is the directory a .beads sits in; a beads directory
 	// under any other name (BEADS_DIR) is its own workspace.
@@ -99,34 +141,73 @@ func workspaceRoots(beadsDir string) []string {
 	if filepath.Base(abs) == ".beads" {
 		workspace = filepath.Dir(abs)
 	}
-	if real, err := filepath.EvalSymlinks(workspace); err == nil {
-		workspace = real
+	var home os.FileInfo
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		home, _ = os.Stat(h)
 	}
-	var roots []string
-	if workspace != home {
-		roots = append(roots, workspace)
-	}
-	for dir := workspace; ; {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			if dir != workspace && dir != home {
-				roots = append(roots, dir)
+	var roots []workspaceRoot
+	add := func(dir string, checkout bool) {
+		info, err := os.Stat(dir)
+		if err != nil || (checkout && home != nil && os.SameFile(info, home)) {
+			return
+		}
+		for _, r := range roots {
+			if os.SameFile(r.info, info) {
+				return
 			}
-			break
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
+		roots = append(roots, workspaceRoot{path: dir, info: info})
+	}
+	add(workspace, false)
+	starts := []string{workspace}
+	for i := 0; i < len(starts) && i < 8; i++ {
+		for dir := starts[i]; ; {
+			gitPath := filepath.Join(dir, ".git")
+			if fi, err := os.Lstat(gitPath); err == nil {
+				add(dir, true)
+				if fi.Mode().IsRegular() {
+					if main := linkedWorktreeMain(dir, gitPath); main != "" {
+						starts = append(starts, main)
+					}
+				}
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
 		}
-		dir = parent
 	}
 	return roots
 }
 
-// pathWithin reports whether path is root or lies beneath it.
-func pathWithin(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
+// linkedWorktreeMain reads a .git file ("gitdir: <path>") and, when it names
+// a linked worktree's gitdir (<main>/.git/worktrees/<name>), returns <main>.
+// A submodule's gitdir (<super>/.git/modules/<name>) needs nothing: its
+// superproject already encloses it.
+func linkedWorktreeMain(dir, gitFile string) string {
+	f, err := os.Open(gitFile) // #nosec G304 -- a .git file in a workspace ancestor, read only to locate the checkout it belongs to
 	if err != nil {
-		return false
+		return ""
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	defer f.Close() //nolint:errcheck // read-only fd
+	line, err := bufio.NewReader(f).ReadString('\n')
+	if err != nil && line == "" {
+		return ""
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(line), "gitdir:")
+	if !ok {
+		return ""
+	}
+	gitdir = strings.TrimSpace(gitdir)
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(dir, gitdir)
+	}
+	gitdir = filepath.Clean(gitdir)
+	sep := string(filepath.Separator)
+	marker := sep + ".git" + sep + "worktrees" + sep
+	if i := strings.LastIndex(gitdir, marker); i > 0 {
+		return gitdir[:i]
+	}
+	return ""
 }
