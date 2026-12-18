@@ -126,7 +126,8 @@ done < <(grep -oE 'pc=[0-9a-f]+\.\.[0-9a-f]+' <<<"$frames" |
 ((cur_start >= 0)) && ranges+=("$cur_start $cur_end")
 
 scan="$(
-    for range in "${ranges[@]}"; do
+    # ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unbound under set -u.
+    for range in ${ranges[@]+"${ranges[@]}"}; do
         objdump -d -M intel --no-show-raw-insn \
             --start-address="$(printf '0x%x' "${range% *}")" \
             --stop-address="$(printf '0x%x' "${range#* }")" "$binary_path"
