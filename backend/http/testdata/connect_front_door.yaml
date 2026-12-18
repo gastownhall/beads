@@ -1175,7 +1175,7 @@ commands:
         expect_stdout: '"CommitHash"'
       - id: history-limit
         class: works
-        note: 'listIssueHistory with limit=1: --limit reaches the server rather than truncating a whole read'
+        note: 'bd history --limit over the wire answers like the embedded twin; that the limit is SENT as listIssueHistory limit= is pinned by TestHistoryLimitReachesTheRole (cmd/bd) and TestIssueHistoryRoleSnapshotsSendsTheLimit (httpclient), not here'
         args: [history, e2e-fdalpha, '--limit', '1', '--json']
         compare: exit
         expect_stdout: '"CommitHash"'

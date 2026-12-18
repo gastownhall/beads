@@ -136,7 +136,11 @@ func (h *httpIssueHistory) Snapshots(ctx context.Context, req issueops.IssueHist
 		return nil, err
 	}
 	q := url.Values{}
-	if req.Limit > 0 {
+	// listIssueHistory refuses a limit over its ceiling, while the role (and
+	// `bd history --limit`) accepts any positive one. Over the ceiling the
+	// limit is omitted and the answer truncated here instead, so a large
+	// --limit reads every entry rather than failing with a 400.
+	if req.Limit > 0 && req.Limit <= maxIssueHistoryWireLimit {
 		q.Set("limit", strconv.Itoa(req.Limit))
 	}
 	var body apigen.IssueHistory
@@ -163,8 +167,15 @@ func (h *httpIssueHistory) Snapshots(ctx context.Context, req issueops.IssueHist
 			Issue:      &issue,
 		})
 	}
+	if req.Limit > 0 && len(out) > req.Limit {
+		out = out[:req.Limit]
+	}
 	return out, nil
 }
+
+// maxIssueHistoryWireLimit is listIssueHistory's `limit` maximum in the
+// document (openapi.v0.yaml, 1..10000).
+const maxIssueHistoryWireLimit = 10000
 
 func validateIssueEventsRequest(req issueops.IssueEventsRequest) error {
 	switch {

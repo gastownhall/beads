@@ -261,5 +261,31 @@ func TestIssueHistoryDeadlineIs503Busy(t *testing.T) {
 				t.Errorf("code = %v, want busy", body["code"])
 			}
 		})
+		t.Run(path+"/client hung up", func(t *testing.T) { issueHistoryHangUpIsClientClosed(t, path) })
+	}
+}
+
+// issueHistoryHangUpIsClientClosed is TestIssueHistoryDeadlineIs503Busy's
+// control: a request whose client went away (context.Canceled) keeps
+// failErr's client-closed accounting. It is not the deadline's 503 busy and
+// books no request_error.
+func issueHistoryHangUpIsClientClosed(t *testing.T, path string) {
+	role := &roleIssueHistory{err: fmt.Errorf("scan: %w", context.Canceled)}
+	ts := newIssueHistoryServer(t, role)
+	resp := ts.get(t, path)
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		t.Fatalf("a client hang-up answered 503 busy: %s", readAll(t, resp))
+	}
+	_ = readAll(t, resp)
+	want := "code=" + string(codeClientClosed)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(ts.stderr.String(), want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(ts.stderr.String(), want) {
+		t.Fatalf("request line does not carry %q:\n%s", want, ts.stderr.String())
+	}
+	if strings.Contains(ts.stderr.String(), "event=request_error") {
+		t.Errorf("a client hang-up booked a request_error:\n%s", ts.stderr.String())
 	}
 }

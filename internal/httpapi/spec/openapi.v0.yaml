@@ -7908,8 +7908,9 @@ components:
       description: >-
         The request could not be served right now and may be retried:
         `db_unavailable` (the database is unreachable) or `busy` (write
-        contention exhausted the transaction retry budget, or the in-flight
-        request limit was saturated). `detail` is a fixed string per code, for
+        contention exhausted the transaction retry budget, the in-flight
+        request limit was saturated, or, on the two issue-history reads, a
+        scan outlived the request deadline). `detail` is a fixed string per code, for
         the same reason as 500.
       x-bd-codes: [busy, db_unavailable]
       headers:

@@ -89,3 +89,28 @@ func TestHistoryLimitReachesTheRole(t *testing.T) {
 		t.Fatalf("no --limit: err %v, role asks %d; want the legacy History read", err, len(b.asked))
 	}
 }
+
+// emptyRoleHistoryBackend answers the role with no snapshots.
+type emptyRoleHistoryBackend struct{ roleHistoryBackend }
+
+func (b *emptyRoleHistoryBackend) IssueHistory() (issueops.IssueHistory, error) { return b, nil }
+
+func (b *emptyRoleHistoryBackend) Snapshots(context.Context, issueops.IssueHistoryRequest) ([]issueops.IssueSnapshot, error) {
+	return []issueops.IssueSnapshot{}, nil
+}
+
+// TestHistoryLimitEmptyPrintsNull: `bd history <id> --limit N --json` on an
+// issue with no snapshots prints `null`, exactly as the read without --limit
+// does, even though the role answers an empty (non-nil) slice.
+func TestHistoryLimitEmptyPrintsNull(t *testing.T) {
+	prev := jsonOutput
+	jsonOutput = true
+	t.Cleanup(func() { jsonOutput = prev })
+	b := &emptyRoleHistoryBackend{}
+	out := captureStdout(t, func() error {
+		return runHistory(context.Background(), b, "bd-none", 3, false)
+	})
+	if strings.TrimSpace(out) != "null" {
+		t.Fatalf("stdout = %q, want null", out)
+	}
+}

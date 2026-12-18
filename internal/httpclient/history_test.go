@@ -526,3 +526,35 @@ func TestIssueHistoryRoleEventsResumesFromThePageItLastReturned(t *testing.T) {
 		t.Errorf("%d requests after the restart, want 1 (the refusals send nothing)", n)
 	}
 }
+
+// TestIssueHistoryRoleSnapshotsOverTheWireCeilingTruncatesLocally: a limit
+// above listIssueHistory's 10000 maximum is not sent (the server would answer
+// 400); the whole history is read and the newest limit entries kept.
+func TestIssueHistoryRoleSnapshotsOverTheWireCeilingTruncatesLocally(t *testing.T) {
+	entry := func(h string) string {
+		return `{"commit_hash":"` + h + `","committer":"alice","commit_date":"2026-12-02T10:00:00Z","issue":{"id":"bd-1","title":"t","status":"open","priority":2,"issue_type":"task"}}`
+	}
+	stub := &historyStub{handle: func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, `{"entries":[`+entry("c3")+`,`+entry("c2")+`,`+entry("c1")+`]}`)
+	}}
+	role := issueHistoryOf(t, stub.store(t, "issues.history"))
+	snaps, err := role.Snapshots(t.Context(), issueops.IssueHistoryRequest{IssueID: "bd-1", Limit: 10001})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) != 3 || snaps[0].CommitHash != "c3" {
+		t.Fatalf("snapshots = %+v, want all three, newest first", snaps)
+	}
+	if d := stub.seen(); len(d) != 1 || d[0].query.Has("limit") {
+		t.Fatalf("dials = %+v, want one with no limit", d)
+	}
+
+	// A server answering more than asked is truncated to the limit too.
+	snaps, err = role.Snapshots(t.Context(), issueops.IssueHistoryRequest{IssueID: "bd-1", Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) != 2 || snaps[1].CommitHash != "c2" {
+		t.Fatalf("limit 2 = %+v, want the newest two", snaps)
+	}
+}
