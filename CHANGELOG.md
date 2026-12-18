@@ -1759,6 +1759,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd connect` workspaces look up many issues by id at once.** The http
+  backend had no `GetIssuesByIDs`, so every command that reads a set of ids
+  refused with `operation "GetIssuesByIDs" not supported by the http backend`
+  or degraded. It is now served by `listIssues` with the repeatable `id`
+  filter (`issues.list.ids`): the ids are deduplicated and sent at most 200 per
+  request, every status, template, gate, infra and wisp row is found as it is
+  locally, and an id that names no row is simply absent. A server that does
+  not advertise `issues.list.ids` is refused before any request, naming the
+  token. `bd import --dry-run` now works over `bd connect` (a real `bd import`
+  still refuses, at `CreateIssuesWithFullOptions`), pretty `bd list` marks
+  gated rows as a local workspace does, and `bd ready --explain` reports its
+  blockers in full instead of with blank titles.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
