@@ -33,7 +33,7 @@ func (g *processGroup) started() {
 		_ = windows.CloseHandle(job)
 		return
 	}
-	defer windows.CloseHandle(proc)
+	defer func() { _ = windows.CloseHandle(proc) }()
 	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
 		_ = windows.CloseHandle(job)
 		return
