@@ -284,6 +284,18 @@ commands:
         env: [BD_AUDIT_ENABLED=1]
         args: [audit, record, '--kind', tool_call, '--tool-name', fd-front-door, '--exit-code', '0']
         compare: exit
+  - command: bd auth login
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs the login step of the credentials-file method for the workspace''s server (a helper''s login action in the foreground, or one client_credentials mint at the token endpoint) and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth logout
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): runs a helper''s logout action, or deletes bd''s own client_credentials cache entries for the section, and sends nothing to the beads server. cmd/bd/auth_login_test.go and http_auth_login_test.go pin it'
+  - command: bd auth status
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): reads the workspace''s http_target.json, the env credential rungs and the credentials file, and sends nothing; --check sends the workspace''s handshake once (GET /v0/beads/context over v0; over bdp the getContext call, or BDP discovery when the service offers no v0 operations), retried at most once after a 401. cmd/bd/auth_test.go pins it against httptest servers'
+  - command: bd auth token
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): prints the bearer the credential ladder resolves for the workspace''s server; refuses a terminal without --force, and without a <url> refuses a non-terminal. cmd/bd/auth_test.go pins its rules'
   - command: bd backup init
     cases:
       - id: backup-init

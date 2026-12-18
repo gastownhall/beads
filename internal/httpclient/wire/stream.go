@@ -162,18 +162,18 @@ func (c *Client) WatchEvents(ctx context.Context, since int64) (*EventStream, er
 
 	hc := c.streamClient()
 
-	stream, err := c.dialStream(ctx, hc, u)
+	stream, sentAuth, err := c.dialStream(ctx, hc, u)
 	if err != nil && c.creds != nil {
 		var prob *ProblemError
 		if errors.As(err, &prob) && prob.Status == http.StatusUnauthorized {
-			retry, rerr := c.creds.Refresh(ctx)
+			retry, rerr := c.refreshAfter401(ctx, prob.Challenge, sentAuth)
 			if rerr != nil {
 				// Fail closed, exactly as Do does: a credential source that errored
 				// is not a license to send the stale one again.
 				return nil, fmt.Errorf("%s: refreshing the credential for bd serve at %s: %w", OpWatchEvents, c.base.Redacted(), rerr)
 			}
 			if retry {
-				stream, err = c.dialStream(ctx, hc, u)
+				stream, _, err = c.dialStream(ctx, hc, u)
 			}
 		}
 	}
@@ -195,21 +195,23 @@ func (c *Client) streamClient() *http.Client {
 }
 
 // dialStream performs one connect and returns either a live stream or the typed
-// error the server answered with before the stream opened.
-func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*EventStream, error) {
+// error the server answered with before the stream opened. On a refusal it
+// also returns the Authorization value the connect carried, for the 401
+// refresh (RefreshInfo.Refused); it is "" otherwise.
+func (c *Client) dialStream(ctx context.Context, hc *http.Client, u *url.URL) (*EventStream, string, error) {
 	return c.dialStreamAs(ctx, hc, u, OpWatchEvents, false)
 }
 
 // dialStreamAs is dialStream for op. A raw stream hands back each event's
 // data as the service sent it; otherwise a BDP changefeed event is unwrapped
 // to the v0 record it carries.
-func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, op string, raw bool) (*EventStream, error) {
+func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, op string, raw bool) (*EventStream, string, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return nil, "", fmt.Errorf("%s: %w", op, err)
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	bdp := c.protocol == ProtocolBDP
@@ -220,7 +222,7 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	// the v0 journal and is stamped as the v0 watch is.
 	if err := c.stampRequest(streamCtx, op, !bdp || !raw, req); err != nil {
 		cancel()
-		return nil, err
+		return nil, "", err
 	}
 
 	started := time.Now()
@@ -229,15 +231,15 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	if err != nil {
 		cancel()
 		if de := dialFailure(op, u.Host, err, time.Since(started)); de != nil && ctx.Err() == nil {
-			return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: de}
+			return nil, "", &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: de}
 		}
-		return nil, &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: err}
+		return nil, "", &ConnectError{Op: op, ServerURL: c.base.Redacted(), Err: err}
 	}
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, redirectRefused(op, c.base.Redacted(), resp)
+		return nil, "", redirectRefused(op, c.base.Redacted(), resp)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -258,10 +260,11 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 		target := Request{Op: OpWatchEvents}
 		target.Op = op
 		prob := mapProblem(c.target(target), status, resp.Header, raw, c.maxRetry)
+		sentAuth := req.Header.Get("Authorization")
 		if resp.StatusCode == http.StatusUnauthorized {
-			prob.CredentialSource = credentialSource(c.creds)
+			c.annotate401(prob, sentAuth)
 		}
-		return nil, prob
+		return nil, sentAuth, prob
 	}
 
 	// A 2xx that is not text/event-stream is not a bd serve stream — a proxy, a
@@ -271,7 +274,7 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 	if !isEventStream(resp.Header.Get("Content-Type")) {
 		_ = resp.Body.Close()
 		cancel()
-		return nil, &NotEventStreamError{Op: op, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
+		return nil, "", &NotEventStreamError{Op: op, ServerURL: c.base.Redacted(), ContentType: resp.Header.Get("Content-Type")}
 	}
 
 	return &EventStream{
@@ -284,7 +287,7 @@ func (c *Client) dialStreamAs(ctx context.Context, hc *http.Client, u *url.URL, 
 		cancel:    cancel,
 		bdp:       bdp,
 		raw:       raw,
-	}, nil
+	}, "", nil
 }
 
 // isEventStream reports whether a Content-Type names an SSE body, ignoring the

@@ -33,6 +33,7 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/httpclient"
+	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 	"github.com/steveyegge/beads/internal/initprocs"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/migration"
@@ -1414,6 +1415,9 @@ var rootCmd = &cobra.Command{
 		// backfilled. A bare assignment leaves those commands reading a nil
 		// per-command context and losing Ctrl-C entirely.
 		setRootContext(setupGracefulShutdown())
+
+		// A credential helper's request names the bd that sent it.
+		credhelper.ClientVersion = Version
 
 		// Initialize OTel. Telemetry is opt-in — initTelemetry is a noop
 		// unless BD_OTEL_ENABLED=true or a legacy BD_OTEL_* selector is set.
@@ -2924,10 +2928,17 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 	go func() {
 		select {
 		case <-sigCh:
+			// A credential helper's process group dies with bd, first, so
+			// a slow batch flush cannot keep it running (spec Limits).
+			credhelper.KillAll()
 			flushBatchCommitOnShutdown()
 			cancel()
-			// On second signal, force exit
+			// On second signal, force exit: kill a login helper still in
+			// its grace and restore the terminal it may have left with
+			// echo off, since os.Exit skips the deferred restore.
 			<-sigCh
+			credhelper.KillAll()
+			credhelper.RestoreTerminals()
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)

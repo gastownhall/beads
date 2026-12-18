@@ -175,6 +175,9 @@ Dolt in server mode. Use HTTPS for remote connections.
 
 Run [`bd connect <url>`](docs/cli-reference/connect.md) in your workspace,
 then `bd ready` to see the server's queue. `bd connect --clear` switches back.
+`bd auth status` shows which credential bd would send the server;
+`bd auth login` and `bd auth logout` run the login and logout of a
+credentials-file method (a credential helper, or OAuth client credentials).
 
 See [HTTP setup, credentials and command limitations](engdocs/cli-compatibility.md#http-compatibility-credentials-timeouts-and-sdk-details).
 
