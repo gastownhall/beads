@@ -133,6 +133,7 @@ go_test(
         "heartbeater_test.go",
         "helpers_test.go",
         "insecure_credential_guard_test.go",
+        "ladder_status_review3_test.go",
         "ladder_status_review_test.go",
         "ladder_status_test.go",
         "lifecycle_create_test.go",

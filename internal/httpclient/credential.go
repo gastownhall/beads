@@ -472,9 +472,12 @@ func newCredentialsFileTokenSource(base *url.URL, challenge *wire.Challenge) cre
 	s := credentialsFileTokenSource{Challenge: challenge}
 	if base != nil {
 		// The resource is the server's base URL alone: no userinfo, query
-		// or fragment.
-		s.Base = withoutUserinfo(base)
-		s.Base.RawQuery, s.Base.ForceQuery, s.Base.Fragment, s.Base.RawFragment = "", false, "", ""
+		// or fragment. A copy: base is the caller's (Target.BaseURL), and
+		// withoutUserinfo returns base itself when it has no userinfo.
+		b := *base
+		b.User = nil
+		b.RawQuery, b.ForceQuery, b.Fragment, b.RawFragment = "", false, "", ""
+		s.Base = &b
 		s.Host, s.Port = base.Hostname(), endpointPort(base)
 	}
 	return s
