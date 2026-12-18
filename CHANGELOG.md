@@ -40,6 +40,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
 
+### Fixed
+
+- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
+  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
+  it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
+  level is lower than required` on older CPUs, or in VMs whose CPU type hides
+  v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
+  Ubuntu 26.04, whose amd64v3 toolchain marks the binary as needing x86-64-v3
+  and compiles the cgo C code (SQLite, zstd) for it. The job is now pinned to
+  `ubuntu-24.04`, the image 1.3.4 was built on, and a new goreleaser post hook,
+  `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
+  built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
+  has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
+  release binaries are unchanged.
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
