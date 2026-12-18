@@ -618,7 +618,13 @@ var labelListAllCmd = &cobra.Command{
 			return runLabelListAllProxiedServer(rootCtx)
 		}
 
-		labelCounts, err := countLabelsAcrossIssues(rootCtx, store)
+		var labelCounts map[string]int
+		var err error
+		if usesHTTPStore() {
+			labelCounts, err = countLabelsAcrossIssuesHTTP(rootCtx)
+		} else {
+			labelCounts, err = countLabelsAcrossIssues(rootCtx, store)
+		}
 		if err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}

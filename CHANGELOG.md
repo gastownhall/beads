@@ -237,6 +237,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd label list-all`, `bd label rename --dry-run` and `bd ship --dry-run`
+  work on a `bd connect` workspace.** The http store now serves
+  `GetIssuesByLabel` as a `listIssues ?label=` walk with `all` and every
+  `include_*` intent, in the local read's order, so the rename preview and
+  `bd ship` read the same carriers a local workspace does. `bd label list-all`
+  counts labels over one `listIssues` walk of the whole workspace with every
+  exclusion lifted, the row set the local `SearchIssues("", {})` reads; the
+  walk's cost is ledger row `L-label-list-all`. All three are reads and need
+  no new server operation. `bd label rename` and `bd label propagate` still
+  refuse over HTTP until the `labels:rename` / `labels:propagate` operations
+  land.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

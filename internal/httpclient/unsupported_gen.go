@@ -327,11 +327,6 @@ func (unsupportedDoltStorage) GetIssuesByIDs(_ context.Context, _ []string) (_ [
 	return
 }
 
-func (unsupportedDoltStorage) GetIssuesByLabel(_ context.Context, _ string) (_ []*types.Issue, err error) {
-	err = errUnsupported("GetIssuesByLabel")
-	return
-}
-
 func (unsupportedDoltStorage) GetLabelsForIssues(_ context.Context, _ []string) (_ map[string][]string, err error) {
 	err = errUnsupported("GetLabelsForIssues")
 	return

@@ -1008,6 +1008,18 @@ func writeSideRows() []Row {
 			PinnedBy: pinnedByS3Conformance,
 		},
 		{
+			// `bd label list-all` over http (L3 read half). The local body counts
+			// labels over SearchIssues("", {}), one query; the wire has no
+			// label-count operation (listLabels is an unscheduled follow-up), so
+			// the client composes the count from a listIssues walk.
+			ID: "L-label-list-all", Kind: KindDegrade,
+			What: "`bd label list-all` over http walks the whole workspace through listIssues (every exclusion lifted, brief rows) and counts labels client-side, where a local workspace answers with one query",
+			Why: "no operation answers 'every distinct label in this workspace'. The walk reads the same row set the local SearchIssues(\"\", {}) does — `all` plus the four include_* intents lift every status, template, gate, infra and wisps-table suppression — so the COUNTS are the local ones; what differs is the cost, one request per page of the whole workspace, and the snapshot (L3: rows committing mid-walk may be missed). " +
+				"IT IS A DEGRADE RATHER THAN A REFUSE because the answer cannot be misread as narrower or wider than asked. Upstream ask: a label-count operation (listLabels, labels.list), which retires this row",
+			SpecRow:  "D9",
+			PinnedBy: "TestLabelListAllOverHTTPWalksTheWholeWorkspace",
+		},
+		{
 			// S3 reconciliation (2026-10): bd-enterprise's
 			// batchCloseIssues composed an atomic claim-after-close onto the
 			// same request; OSS's apigen.BatchCloseRequest and
