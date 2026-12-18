@@ -25,7 +25,17 @@ description: Make minimal, release-accurate updates to the Beads README and exis
    substitute their own or expect a different ID. Skip prose and comments
    that repeat what the example shows. Explain non-obvious choices such as
    dependency order, prerequisites and irreversible effects.
-6. Compare the final diff with the baseline, including removed lines.
+6. Keep maintainer notes out of rendered guides. Preserve CI-required
+   `Last reviewed` and `Freshness source` lines inside a multiline MDX
+   comment (`{/*` and `*/}` on separate lines). Check the rendered page.
+7. When you find a stale instruction or stray note, search the docs for
+   other occurrences. Verify scripts and file paths against the release
+   tag, even in plain text. Remove obsolete steps and recommendations
+   that depend on them. Leave the surrounding guide intact.
+8. Before removing a page or heading, check incoming links, including
+   URLs printed by older releases of `bd`. Keep those destinations working
+   with a short pointer to the current guide when content moves.
+9. Compare the final diff with the baseline, including removed lines.
    Check every changed page, including new ones, for redundant instructions.
    Undo unrelated edits. Check links and rendered pages, run
    `make check-docs` and report anything you could not verify.
