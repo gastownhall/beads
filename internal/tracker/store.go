@@ -31,6 +31,13 @@ type IssueUpdater interface {
 	ApplyIssueUpdate(context.Context, string, map[string]interface{}, []string, string) error
 }
 
+// ParentReplacer is the optional capability that makes a child's parent-child
+// edges exactly {parentID}: it adds the edge when missing and removes any other
+// parent-child edge of the child. Idempotent.
+type ParentReplacer interface {
+	ReplaceParent(ctx context.Context, childID, parentID, actor string) error
+}
+
 // ExternalRefHistoryStore is an optional capability used for precise
 // relink/conflict detection.
 type ExternalRefHistoryStore interface {
@@ -95,6 +102,43 @@ func (s *directStore) ApplyIssueUpdate(ctx context.Context, id string, updates m
 		// a whitespace-only difference churn remove+add on every sync and lets
 		// an empty label reach AddLabel.
 		return syncIssueLabels(ctx, tx, id, labels, actor)
+	})
+}
+
+var _ ParentReplacer = (*directStore)(nil)
+
+// ReplaceParent adds the new parent edge and drops every other parent-child
+// edge in one transaction, so a failed write leaves the prior parent set intact.
+func (s *directStore) ReplaceParent(ctx context.Context, childID, parentID, actor string) error {
+	return s.Storage.RunInTransaction(ctx, "bd: tracker reparent", func(tx storage.Transaction) error {
+		deps, err := tx.GetDependencyRecords(ctx, childID)
+		if err != nil {
+			return err
+		}
+		has := false
+		var stale []string
+		for _, dep := range deps {
+			if dep == nil || dep.Type != types.DepParentChild {
+				continue
+			}
+			if dep.DependsOnID == parentID {
+				has = true
+			} else {
+				stale = append(stale, dep.DependsOnID)
+			}
+		}
+		if !has {
+			d := &types.Dependency{IssueID: childID, DependsOnID: parentID, Type: types.DepParentChild}
+			if err := tx.AddDependency(ctx, d, actor); err != nil {
+				return err
+			}
+		}
+		for _, old := range stale {
+			if err := tx.RemoveDependency(ctx, childID, old, actor); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

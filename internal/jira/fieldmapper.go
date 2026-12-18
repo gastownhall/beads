@@ -182,8 +182,26 @@ func (m *jiraFieldMapper) IssueToBeads(ti *tracker.TrackerIssue) *tracker.IssueC
 		issue.ExternalRef = &ref
 	}
 
+	var deps []tracker.DependencyInfo
+	if supportsParentSync(m.apiVersion) && ji.Fields.Parent != nil && strings.TrimSpace(ji.Fields.Parent.Key) != "" {
+		fromID := extractBrowseURL(ji)
+		if fromID == "" {
+			fromID = ji.Key
+		}
+		deps = append(deps, tracker.DependencyInfo{
+			FromExternalID: fromID,
+			ToExternalID:   strings.TrimSpace(ji.Fields.Parent.Key),
+			Type:           string(types.DepParentChild),
+			Source:         tracker.DependencySourceParent,
+			// Jira's parent field is authoritative on pull: a parent moved in
+			// Jira replaces the bead's parent edge rather than adding a second.
+			ReplaceExisting: true,
+		})
+	}
+
 	return &tracker.IssueConversion{
-		Issue: issue,
+		Issue:        issue,
+		Dependencies: deps,
 	}
 }
 
