@@ -6,9 +6,11 @@ This is the shared Claude/Codex plugin package for Beads. Claude and Codex use s
 
 - `.codex-plugin/plugin.json` describes the Codex plugin.
 - `.claude-plugin/plugin.json` describes the Claude plugin.
-- `skills/beads/` contains the plugin-owned Beads skill.
+- `skills/beads/` contains the plugin-owned Beads skill (`bd prime` is CLI source of truth).
+- `skills/bd-workflow/`, `skills/bd-sync/`, and `skills/bd-contribute/` add decision guidance beside that skill (not a second CLI reference).
 - `.codex-plugin/hooks/hooks.json` contains Codex-only lifecycle hooks for startup and compaction-aware context refresh.
 - The Claude marketplace entry lives at `.claude-plugin/marketplace.json`.
+- The Codex/ChatGPT catalog at `.agents/plugins/marketplace.json` also points at this package.
 
 ## Codex Hooks
 
