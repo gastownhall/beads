@@ -784,7 +784,18 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"dependency editor", func() (err error) { roles.dependencyEditor, err = src.DependencyEditor(); return }},
 		{"metadata cas", func() (err error) { roles.metadataCAS, err = src.MetadataCAS(); return }},
 		{"batch applier", func() (err error) { roles.batchApplier, err = src.BatchApplier(); return }},
-		{"importer", func() (err error) { roles.importer, err = src.Importer(); return }},
+		{"importer", func() (err error) {
+			roles.importer, err = src.Importer()
+			// A backend with no import role (the http client, until `bd
+			// import` over HTTP lands) does not stop the server: everything
+			// else it serves is unaffected, and an import answers the
+			// backend's own refusal.
+			var unsupported *storage.ErrUnsupported
+			if errors.As(err, &unsupported) {
+				roles.importer, err = serveRefusingImporter{err: err}, nil
+			}
+			return
+		}},
 		{"memories", func() (err error) { roles.memories, err = src.Memories(); return }},
 		{"events journal", func() error {
 			// storage.UnwrapStore rather than the ONE peel above, and that is not
@@ -972,4 +983,13 @@ func serveResolvedMode(info domain.ContextInfo, db serveDatabase) string {
 		return info.DoltMode + " (external dolt)"
 	}
 	return info.DoltMode + " (managed dolt)"
+}
+
+// serveRefusingImporter is the import role bd serve binds when its backend has
+// none: every batch answers the backend's typed refusal, and nothing is
+// written.
+type serveRefusingImporter struct{ err error }
+
+func (r serveRefusingImporter) ImportBatch(context.Context, issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	return issueops.ImportBatchResult{}, r.err
 }

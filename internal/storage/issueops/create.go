@@ -1157,6 +1157,11 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 	if IsWisp(issue) {
 		commentTable = "wisp_comments"
 	}
+	// written holds the explicit ids this call inserted, so a second, different
+	// comment of the same row under one id is the clash it is rather than
+	// "already stored on this issue" (the owner probe below cannot tell the
+	// two apart: the first one is now stored on this very issue).
+	var written map[string]bool
 	for j, comment := range issue.Comments {
 		createdAt := comment.CreatedAt
 		if createdAt.IsZero() {
@@ -1219,6 +1224,12 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 			// Not stored anywhere: insert below, preserving the incoming id.
 		case err != nil:
 			return result, fmt.Errorf("failed to check comment id %s for %s: %w", comment.ID, issue.ID, err)
+		case owner == issue.ID && written[comment.ID]:
+			// An earlier comment of this same row wrote the id: the row names
+			// two comments by one id.
+			return result, &commentIDConflictError{issue: issue, index: j, commentID: comment.ID, err: fmt.Errorf(
+				"cannot import comment %s on issue %s: an earlier comment of the same issue carries that id",
+				comment.ID, issue.ID)}
 		case owner == issue.ID:
 			// Already stored on this issue: keep the stored comment (fields
 			// and journal state), whatever the incoming snapshot says.
@@ -1240,6 +1251,10 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 			}
 			return result, fmt.Errorf("failed to insert comment for %s: %w", issue.ID, err)
 		}
+		if written == nil {
+			written = map[string]bool{}
+		}
+		written[comment.ID] = true
 		result.markChanged(commentTable)
 		result.persistedComments = append(result.persistedComments, EventComment{
 			ID: comment.ID, Author: comment.Author, Text: comment.Text, CreatedAt: createdAt, Source: CommentSourceStructured,
