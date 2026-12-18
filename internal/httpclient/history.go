@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"sync"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
@@ -44,7 +46,10 @@ type HistoryUnavailableError struct {
 }
 
 func (e *HistoryUnavailableError) Error() string {
-	return fmt.Sprintf("this workspace's server keeps no commit history; bd history %s --events shows its audit trail", e.ID)
+	// The id is pasted into a command, so it goes through remedy.CommandArg:
+	// an id this client did not mint could carry shell syntax.
+	arg, note := remedy.CommandArg(runtime.GOOS, e.ID, "<id>")
+	return fmt.Sprintf("this workspace's server keeps no commit history; bd history %s --events shows its audit trail%s", arg, note)
 }
 
 func (e *HistoryUnavailableError) Unwrap() error { return e.Err }

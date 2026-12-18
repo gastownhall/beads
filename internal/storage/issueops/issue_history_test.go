@@ -84,7 +84,7 @@ func TestIssueEventsPageInTxQueryShape(t *testing.T) {
 
 	// IsActiveWispInTx probes the wisps table first; answer "no row".
 	mock.ExpectQuery(regexp.QuoteMeta("wisps")).WillReturnRows(sqlmock.NewRows([]string{"x"}))
-	mock.ExpectQuery(regexp.QuoteMeta("FROM events") + `\s+WHERE issue_id = \? AND \(created_at < \? OR \(created_at = \? AND id < \?\)\) ORDER BY created_at DESC, id DESC LIMIT 3`).
+	mock.ExpectQuery(regexp.QuoteMeta("FROM events")+`\s+WHERE issue_id = \? AND \(created_at < \? OR \(created_at = \? AND id < \?\)\) ORDER BY created_at DESC, id DESC LIMIT 3`).
 		WithArgs("bd-1", at, at, "e-9").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "event_type", "actor", "old_value", "new_value", "comment", "created_at"}).
 			AddRow("e-8", "bd-1", "updated", "a", nil, nil, nil, at).

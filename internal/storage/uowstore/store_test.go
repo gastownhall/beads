@@ -308,7 +308,7 @@ func TestEveryRoleAccessorIsServed(t *testing.T) {
 		require.True(t, out[1].IsNil(), "%s: %v", m.Name, out[1].Interface())
 		require.False(t, out[0].IsNil(), "%s returned a nil role", m.Name)
 	}
-	assert.Equal(t, 33, roles)
+	assert.Equal(t, 34, roles)
 }
 
 func TestRunInTransactionInvokesCallbackOnce(t *testing.T) {
