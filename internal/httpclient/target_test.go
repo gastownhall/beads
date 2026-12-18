@@ -519,3 +519,15 @@ func TestLoadTargetDoesNotEchoAnUnparseableURLWithUserinfo(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadTargetRefusesAnOpaqueURLWithoutRepeatingIt(t *testing.T) {
+	const canary = "canary-opaque-userinfo"
+	dir := t.TempDir()
+	if err := os.WriteFile(TargetPath(dir), []byte(`{"url":"https:alice:`+canary+`@bd.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadTarget(dir)
+	if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "names no host") {
+		t.Errorf("err = %v", err)
+	}
+}
