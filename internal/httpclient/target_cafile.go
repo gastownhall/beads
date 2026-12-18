@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -111,6 +112,10 @@ func checkSidecarCAContainment(src resolvedCA, named, real string, opened os.Fil
 }
 
 func underSpecialFS(path string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		// Case-insensitive filesystems: /DEV/fd names /dev/fd.
+		path = strings.ToLower(filepath.ToSlash(path))
+	}
 	for _, root := range []string{"/proc", "/dev"} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -127,9 +132,9 @@ type workspaceRoot struct {
 // workspaceRoots is the workspace beadsDir belongs to and every git checkout
 // enclosing it, out to the outermost one (a submodule's superproject), plus,
 // for a linked worktree, the main checkout its .git file names. The user's
-// home directory is never an enclosing checkout root (a dotfiles checkout at
-// $HOME would otherwise refuse every CA the user keeps under it), though a
-// workspace at $HOME is still its own workspace.
+// home directory and the filesystem root are never enclosing checkout roots
+// (a dotfiles checkout at $HOME, or a checkout at /, would otherwise refuse
+// every CA under them), though a workspace there is still its own workspace.
 func workspaceRoots(beadsDir string) []workspaceRoot {
 	abs, err := filepath.Abs(beadsDir)
 	if err != nil {
@@ -141,15 +146,24 @@ func workspaceRoots(beadsDir string) []workspaceRoot {
 	if filepath.Base(abs) == ".beads" {
 		workspace = filepath.Dir(abs)
 	}
-	var home os.FileInfo
-	if h, err := os.UserHomeDir(); err == nil && h != "" {
-		home, _ = os.Stat(h)
+	var broad []os.FileInfo
+	for _, dir := range broadCheckoutDirs() {
+		if info, err := os.Stat(dir); err == nil {
+			broad = append(broad, info)
+		}
 	}
 	var roots []workspaceRoot
 	add := func(dir string, checkout bool) {
 		info, err := os.Stat(dir)
-		if err != nil || (checkout && home != nil && os.SameFile(info, home)) {
+		if err != nil {
 			return
+		}
+		if checkout {
+			for _, b := range broad {
+				if os.SameFile(info, b) {
+					return
+				}
+			}
 		}
 		for _, r := range roots {
 			if os.SameFile(r.info, info) {
@@ -210,4 +224,20 @@ func linkedWorktreeMain(dir, gitFile string) string {
 		return gitdir[:i]
 	}
 	return ""
+}
+
+// broadCheckoutDirs are directories never treated as an enclosing checkout
+// root: $HOME and the filesystem root. A variable so a test can stand a
+// temporary directory in for them.
+var broadCheckoutDirs = func() []string {
+	dirs := []string{string(filepath.Separator)}
+	if wd, err := os.Getwd(); err == nil {
+		if vol := filepath.VolumeName(wd); vol != "" {
+			dirs = append(dirs, vol+string(filepath.Separator))
+		}
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		dirs = append(dirs, h)
+	}
+	return dirs
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -439,5 +440,93 @@ func TestSidecarCAFileSystemBundleKeepsWorking(t *testing.T) {
 	writeSidecarJSON(t, beadsDir, "https://beads.example", bundle)
 	if msg := sidecarCARefused(t, beadsDir); msg != "" {
 		t.Errorf("a sidecar naming %s no longer dials: %s", bundle, msg)
+	}
+}
+
+// TestSidecarCAFileHomeRules: a git checkout at $HOME (dotfiles) is not an
+// enclosing checkout root, so a CA the user keeps under $HOME stays usable
+// from a workspace below it; a workspace AT $HOME is still its own workspace.
+func TestSidecarCAFileHomeRules(t *testing.T) {
+	clearCAEnvironment(t)
+	home := secureTempDir(t)
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	homeCA := filepath.Join(home, "certs", "ca.pem")
+	writePEMAt(t, homeCA)
+
+	below := filepath.Join(home, "src", "proj", ".beads")
+	writeSidecarJSON(t, below, "https://beads.example", homeCA)
+	if msg := sidecarCARefused(t, below); msg != "" {
+		t.Errorf("a checkout at $HOME refused the user's CA under it: %s", msg)
+	}
+
+	atHome := filepath.Join(home, ".beads")
+	writeSidecarJSON(t, atHome, "https://beads.example", homeCA)
+	if sidecarCARefused(t, atHome) == "" {
+		t.Error("a workspace at $HOME trusts a CA inside it")
+	}
+}
+
+// TestSidecarCAFileBroadCheckoutDirs: the filesystem root is treated like
+// $HOME (a checkout at / must not refuse every sidecar ca_file), and the
+// default list names it.
+func TestSidecarCAFileBroadCheckoutDirs(t *testing.T) {
+	clearCAEnvironment(t)
+	found := false
+	for _, d := range broadCheckoutDirs() {
+		if d == string(filepath.Separator) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("broadCheckoutDirs() = %q, want it to name the filesystem root", broadCheckoutDirs())
+	}
+
+	root := secureTempDir(t)
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prev := broadCheckoutDirs
+	broadCheckoutDirs = func() []string { return []string{root} }
+	t.Cleanup(func() { broadCheckoutDirs = prev })
+	ca := filepath.Join(root, "etc", "ca.pem")
+	writePEMAt(t, ca)
+	beadsDir := filepath.Join(root, "work", "proj", ".beads")
+	writeSidecarJSON(t, beadsDir, "https://beads.example", ca)
+	if msg := sidecarCARefused(t, beadsDir); msg != "" {
+		t.Errorf("a checkout at a broad directory refused a CA under it: %s", msg)
+	}
+}
+
+// TestUnderSpecialFSCase: /proc and /dev match case-insensitively where the
+// filesystem is case-insensitive.
+func TestUnderSpecialFSCase(t *testing.T) {
+	if !underSpecialFS("/dev/fd/0") || !underSpecialFS("/proc/self/cwd") || underSpecialFS("/devices/x") {
+		t.Error("underSpecialFS misclassifies the exact-case prefixes")
+	}
+	insensitive := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	if got := underSpecialFS("/DEV/fd/0"); got != insensitive {
+		t.Errorf("underSpecialFS(/DEV/fd/0) = %t on %s, want %t", got, runtime.GOOS, insensitive)
+	}
+}
+
+// TestDialOptionsForTargetAppliesSidecarSpellingCheck: the embedder door
+// (Open, Handshake, OpenWith) refuses a sidecar ca_file not in clean form,
+// as the CLI does.
+func TestDialOptionsForTargetAppliesSidecarSpellingCheck(t *testing.T) {
+	clearCAEnvironment(t)
+	beadsDir := filepath.Join(secureTempDir(t), ".beads")
+	outside := filepath.Join(secureTempDir(t), "ca.pem")
+	writePEMAt(t, outside)
+	writeSidecarJSON(t, beadsDir, "https://beads.example", outside+" ")
+	target, err := LoadTarget(beadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DialWith(target, nil, DialOptionsForTarget(target, DialOptions{}))
+	if err == nil || !strings.Contains(err.Error(), "will not trust it") {
+		t.Errorf("DialWith(DialOptionsForTarget) with an unclean sidecar ca_file = %v, want the refusal", err)
 	}
 }
