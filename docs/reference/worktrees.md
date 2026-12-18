@@ -49,11 +49,15 @@ Key points:
 
 - `bd` discovers the repository's `.beads` directory from linked worktrees.
   For a linked Git worktree, path-based discovery (`bd -C <worktree>`)
-  selects the repository's shared `.beads` ahead of any `.beads` in a folder
-  above the worktree, unless the worktree's own `.beads` holds a database
-  (other than one without metadata, which yields as described below) or a
-  valid `redirect` file, which wins. A folder above the worktree is used
-  only when the shared `.beads` does not exist or holds no project files.
+  selects the repository's shared `.beads`, or the target of that
+  directory's `redirect` file, ahead of any `.beads` in a folder above the
+  worktree. The worktree's own `.beads` wins instead when it holds a
+  database (other than one without metadata, which yields as described
+  below) or a valid `redirect` file, and also when it holds only project
+  files such as `metadata.json` or the tracked `config.yaml` and the shared
+  `.beads` (or its redirect target) holds no database. A folder above the
+  worktree is used only when the shared `.beads` does not exist or, after
+  its redirect is followed, holds no project files.
   Path-based discovery does not consult `BEADS_DIR`.
 - Issue changes are stored in Dolt, not committed to the current Git branch.
 - Cross-clone sync uses `bd dolt pull` and `bd dolt push`.
