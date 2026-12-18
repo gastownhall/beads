@@ -19,6 +19,7 @@ go_test(
         "//:.github/workflows/bazel.yml",
         "//:.golangci.yml",
         "//:beads.go",
+        "//:docs/cli-docs.pin",
         "//:docs/docs.json",
         "//:repo_doc_files",
         "//:repo_go_test_srcs",

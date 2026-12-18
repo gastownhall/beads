@@ -56,6 +56,8 @@ Dolt-internal lock files. Retry once the holder is gone. Only if every `bd`
 command still fails to open the database with no holder left, continue with
 [Engine won't open](#engine-wont-open).
 
+<span id="engine-wont-open"></span>
+
 ## Engine won't open
 
 `bd doctor --fix` does not rebuild a journal the engine cannot open, and

@@ -209,9 +209,7 @@ Not every root closes this way:
 | Any other epic | Stays open as close-eligible work: close it yourself, or sweep with `bd epic close-eligible` |
 
 A root that `bd close` would refuse on its own stays open too — for example,
-it has an open blocker, it is pinned, or someone else has claimed it (it is
-assigned and `in_progress` or `hooked`; an assignee on a bead in any other
-status is only a label and does not keep the root open). The
+it has an open blocker, it is pinned, or it is assigned to someone else. The
 step still closes, and a warning names the root and the reason:
 
 ```bash
@@ -293,10 +291,11 @@ before_step = "design"
 
 ### Hooks
 
-Step-completion hooks are not currently exposed as runnable formula
-actions. The historical `on_complete.run` example was invalid: `run` is
-not a formula field, and `on_complete` runtime expansion is tracked
-separately until it is wired end to end.
+Beads 1.4.0 does not run a step's `on_complete` actions. To fan out one
+molecule per item with bd, bond them yourself (see
+[Dynamic Bonding](#dynamic-bonding)). To run a command whenever an issue
+closes, molecule steps included, use an `on_close` script hook in
+`.beads/hooks/` (see [Events Journal](/reference/events-journal)).
 
 ### Assigning Molecules
 

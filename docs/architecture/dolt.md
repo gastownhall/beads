@@ -248,7 +248,7 @@ the Dolt-history compaction, `bd compact`, also hard-reset `main` in older
 releases (`bd compact` in v1.3.2 and earlier); builds with the fixes listed in
 the CHANGELOG move `main` with a soft reset, which this breakage does not
 affect. See
-[Maintenance](#maintenance--bd-prune-and-bd-purge).
+[Maintenance](#maintenance-%E2%80%94-bd-prune-and-bd-purge).
 
 ### New Project
 
@@ -257,7 +257,6 @@ affect. See
 bd init
 
 # Server mode (multi-writer, e.g. orchestrator)
-gt dolt start           # Start the Dolt server
 bd init --server        # Initialize with server mode
 ```
 
@@ -266,15 +265,7 @@ bd init --server        # Initialize with server mode
 If upgrading from an older version that used SQLite:
 
 > **Note:** The `bd migrate --to-dolt` command was removed in v0.58.0.
-> For pre-0.50 installations with JSONL data, use the migration script:
->
-> ```bash
-> scripts/migrate-jsonl-to-dolt.sh
-> ```
->
-> See [Troubleshooting](/reference/troubleshooting#circuit-breaker-server-appears-down-failing-fast) if you encounter connection errors after migration.
-
-Migration creates backups automatically. Your original SQLite database is preserved as `beads.backup-pre-dolt-*.db`.
+> See [Cross-era upgrades](/getting-started/upgrading#cross-era-upgrades) to identify the storage format and choose the migration procedure.
 
 ## Modes of Operation
 
@@ -417,6 +408,9 @@ convoy tracks, a closed blocker of a live bead. Live means any status that
 is not done. No flag turns this off (`--ignore-references` covers citations
 in text only); `bd delete` removes such a bead on purpose. When any are
 held back, `--json` reports the count as `live_dependent_skipped`.
+`bd prune` gained this safeguard in 1.4.1. In 1.4.0 it lacks it: there,
+check the preview for closed issues that open work still depends on before
+you use `--force`.
 
 For full Dolt storage reclaim after deleting many rows, follow
 with `bd flatten`.
@@ -659,6 +653,11 @@ S3, GCS, file, or git). On brand-new projects, `bd init` auto-detects
 `git origin` and persists it as `sync.remote`, so the first `bd dolt push`
 publishes Dolt history to `refs/dolt/data` on the same git remote.
 
+In 1.4.0, `bd init` can import existing Dolt history from `git origin`
+without a separate confirmation. In a fresh clone, check `sync.remote`
+and run `bd bootstrap --dry-run` to verify the source before
+[bootstrapping](/getting-started/sync-setup#cloning-to-a-new-computer).
+
 ### Verifying Bootstrap Worked
 
 ```bash
@@ -676,28 +675,26 @@ bd vc status         # Should show the current branch, no uncommitted changes
 failed to create database: dial tcp 127.0.0.1:3307: connect: connection refused
 ```
 
-**Fix:**
-```bash
-gt dolt start        # Orchestrator command
-# Or
-gt dolt status       # Check if running
-```
+Run `bd dolt status`. For a stopped, bd-managed server, use `bd dolt start`.
+For an external server, check the configured host and port or socket and
+confirm the server is listening there.
+
+In **proxied-server mode**, if an external upstream refuses a connection
+or its socket is missing, expect MySQL error 2003 with the prefix
+`beads db proxy:` after about a second. Check the upstream even if the
+local proxy is running. A network timeout or a connection lost after the
+MySQL greeting can take longer.
 
 ### Bootstrap Not Running
 
 **Symptom:** `bd list` shows nothing on fresh clone.
 
-**Check:**
-```bash
-ls .beads/dolt/            # Should NOT exist (pre-bootstrap)
-BD_DEBUG=1 bd list         # See bootstrap output
-```
-
-**Force bootstrap:**
-```bash
-rm -rf .beads/dolt         # Remove broken state
-bd list                    # Re-triggers bootstrap
-```
+Run `bd bootstrap --dry-run` in the fresh clone. Confirm that the remote
+has the expected database before running `bd bootstrap`. If a database
+already exists, bootstrap leaves it in place. Preserve the directory
+and check the [sync setup](/getting-started/sync-setup) and
+[recovery guidance](/recovery/init-safety#re-clone-gotchas) before moving
+any data.
 
 ### Database Corruption
 
@@ -745,7 +742,7 @@ access, switch to server mode. See [Migrating Between Backends](#migrating-betwe
 # Dolt settings
 dolt:
   # Auto-commit Dolt history after writes (default: on for embedded, off for server)
-  auto-commit: on        # on | off
+  auto-commit: on        # on | off | batch
 
   # Storage mode (default: embedded)
   mode: embedded         # embedded | server
@@ -848,9 +845,13 @@ In **embedded mode** (standalone default), each `bd` write command creates a Dol
 bd create "New issue"    # Creates issue + Dolt commit
 ```
 
-In **server mode** (orchestrator), auto-commit defaults to OFF because the server
-manages its own transaction lifecycle. Firing `DOLT_COMMIT` after every write
-under concurrent load causes 'database is read only' errors.
+In **server mode**, auto-commit also defaults to `on`. The storage layer
+creates a Dolt commit inside each write transaction.
+
+On a direct SQL server, `bd config set` and `bd config unset` commit
+their own database settings when auto-commit is on. Before pushing,
+check `bd vc status` for pending changes and record them with
+`bd dolt commit`.
 
 Override for batch operations (embedded) or explicit commits (server):
 
@@ -899,12 +900,13 @@ Safe manual handoff:
 ```bash
 # From the standalone project, without managed-city port overrides:
 unset BEADS_DOLT_PORT BEADS_DOLT_SERVER_PORT
-bd backup
-bd export > /tmp/beads-standalone.jsonl
+bd backup init ../beads-backup  # once, if no backup destination is configured
+bd backup sync
+bd export --all -o ../beads-standalone.jsonl
 bd dolt stop
 
 # Then enter the managed-city environment and import into its Dolt server:
-bd import /tmp/beads-standalone.jsonl
+bd import ../beads-standalone.jsonl
 bd doctor
 ```
 
@@ -1248,15 +1250,12 @@ After successful migration from SQLite, you may have backup files:
 .beads/sqlite.backup-pre-dolt-20260123-192812.db
 ```
 
-These are safe to delete once you've verified Dolt is working:
+Keep the backups until you have verified the migrated issues and tested a restore in a separate directory.
 
 ```bash
 # Verify Dolt works
 bd list
-bd doctor
-
-# Then clean up (after appropriate waiting period)
-rm .beads/*.backup-*.db
+bd doctor --server  # server mode only
 ```
 
 **Recommendation:** Keep backups for at least a week before deleting.

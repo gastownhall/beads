@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-**Docs:** https://beads.gascity.com/
+This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -28,7 +28,7 @@ flowchart LR
 
 ```bash
 # Install beads CLI (system-wide - don't clone this repo into your project)
-curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
+brew install beads
 
 # Initialize in YOUR project
 cd your-project
@@ -73,10 +73,15 @@ This project uses bd (beads) for issue tracking.
 | `bd ready` | List tasks with no open blockers. |
 | `bd create "Title" -p 0` | Create a P0 task. |
 | `bd update <id> --claim` | Atomically claim a task (sets assignee + in_progress). |
-| `bd dep add <child> <parent>` | Link tasks (blocks, related, parent-child). |
-| `bd show <id>` | View task details and audit trail. |
+| `bd dep add <blocked> <blocker>` | Make the first task wait for the second. |
+| `bd show <id>` | View task details. Use `bd history <id> --events` for the audit trail. |
 | `bd prime` | Print agent workflow context and persistent memories. |
-| `bd remember "insight"` | Store project memory that `bd prime` injects later. |
+| `bd remember "a project insight"` | Store project memory that `bd prime` injects later. |
+| `bd recall a-project-insight` | Recall the memory using the key printed by `bd remember`. |
+
+Date flags such as `--due` and `--defer` accept `+6h`, `tomorrow` or `2027-11-07`.
+If you include a time, **include seconds** (`2027-11-07 08:30:00`).
+Without seconds, Beads can save the wrong date. See [date formats and filters](docs/core-concepts/issues.md#creating-issues).
 
 ## 🔗 Hierarchy & Workflow
 
@@ -85,6 +90,14 @@ Beads supports hierarchical IDs for epics:
 * `bd-a3f8` (Epic)
 * `bd-a3f8.1` (Task)
 * `bd-a3f8.1.1` (Sub-task)
+
+In 1.4.0, plain `bd defer` leaves a parent's children visible.
+Deferring a parent to a date (`bd defer --until`) hides its direct children from `bd ready` too.
+`bd ready --include-deferred` lists those children again; the deferred parent
+itself still stays out of the listing. Once a dated deferral's date passes, the
+next `bd ready` returns the parent to open, and its children with it. A read
+that cannot write that change, such as `bd --readonly ready`, keeps the
+children hidden until a writable read has woken the parent.
 
 **Stealth Mode:** Run `bd init --stealth` to use Beads locally without committing files to the main repo. Perfect for personal use on shared projects. See [Git-Free Usage](#-git-free-usage) below.
 
@@ -95,50 +108,29 @@ Beads supports hierarchical IDs for epics:
 
 ## 📦 Installation
 
+Choose one method.
+
 ```bash
 brew install beads           # macOS / Linux (recommended)
 npm install -g @beads/bd     # Node.js users
+curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
 ```
 
-**Other methods:** [install script](docs/getting-started/installation.md#quick-install-script-all-platforms) | [go install](docs/getting-started/installation.md#a-note-on-go-install-capability) | [from source](docs/getting-started/installation.md#build-dependencies-contributors-only) | [Windows](docs/getting-started/installation.md#windows-11) | [Arch AUR](docs/getting-started/installation.md#linux)
+**Other methods:** [go install](docs/getting-started/installation.md#go-install-and-build-dependencies) | [from source](docs/getting-started/installation.md#build-dependencies-contributors-only) | [Windows](docs/getting-started/installation.md#windows-11) | [Arch AUR](docs/getting-started/installation.md#linux)
 
 **Requirements:** macOS, Linux, Windows, or FreeBSD. See [docs/getting-started/installation.md](docs/getting-started/installation.md) for complete installation guide.
 
-**Upgrading?** Replacing the binary is not always the whole story. Short
-version: sync remote-backed databases with your current `bd`, back up with
-`bd export --all`, upgrade the binary, then run `bd info --whats-new`,
-`bd hooks install`, and `bd version`. If the upgrade crosses a schema
-migration on a remote-backed database, exactly one designated clone runs
-`bd migrate schema` and `bd dolt push`; other clones install the new
-binary and run `bd bootstrap`. See the full
+**Upgrading?** Back up the database with your current `bd` before installing
+1.4.0. An issue export cannot restore it. Running `bd migrate schema` grants
+consent to a one-way migration. For a shared remote, only one clone migrates
+and pushes. See the full
 [upgrade guide](https://beads.gascity.com/getting-started/upgrading)
 or [docs/getting-started/installation.md](docs/getting-started/installation.md#updating-bd).
 
 ### Security And Verification
 
 Command and credential-target settings must come from your shell environment or
-user configuration, not `.beads/.env`. `.beads/.env` only admits non-command
-`BEADS_*` and `BD_*` variables plus the two Dolt remote credential variables
-(`DOLT_REMOTE_USER`, `DOLT_REMOTE_PASSWORD`); Beads ignores credential commands,
-mail delegates, editor, pager, Dolt executable/host/credential-file/root-path
-overrides, the rest of the dolt-owned `DOLT_*` namespace (such as
-`DOLT_SSH_COMMAND` and `DOLT_PAGER`), and non-Beads process variables (such as
-`GIT_*`, `SSH_*`, `LD_*`, and `DYLD_*`) in that file and prints a warning for
-each. Any `BEADS_*` or `BD_*` key named as a command or executable (ending in
-`_COMMAND`, `_BIN` or `_BINARY`) is ignored the same way, as are the http
-backend's bearer token `BEADS_HTTP_TOKEN` and plaintext grant
-`BEADS_HTTP_ALLOW_INSECURE`, the token file `bd serve` accepts bearers from
-(`BEADS_SERVE_TOKEN_FILE`), and the files bd writes to: the heap profile and
-MemStats summary (`BEADS_MEM_PROFILE`, `BEADS_MEM_STATS`) and the proxied Dolt
-server's log (`BEADS_PROXIED_SERVER_LOG`). Values in `.beads/.env` are taken
-literally: a value that uses `$VAR` or `${VAR}` is ignored with a warning
-instead of being filled in from your environment, so a committed file cannot
-copy a secret out of your environment into a setting the workspace sends
-elsewhere. Write the value out, or set it in your shell.
-`bd config set mail.delegate "gt mail"` writes to user-global YAML rather than
-the replicated database; the workspace settings API rejects `mail.delegate`.
-Mail delegation also ignores project `.beads/config.yaml`; only shell environment
-variables and user-global YAML can select the delegate.
+user configuration, not `.beads/.env`. See [where secrets live](docs/reference/configuration.md#security-where-secrets-live).
 
 Before trusting any downloaded binary, verify its checksum against the release `checksums.txt`.
 
@@ -168,211 +160,24 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 
 ### Schema Version Guard
 
-`bd` checks the database schema version at open time. If the database has been
-migrated by a newer binary and an older binary tries to open it, `bd` exits
-with an actionable error rather than issuing queries that fail with cryptic SQL
-errors:
+`bd` refuses to open a newer schema: in embedded mode, over a direct Dolt
+connection, in a proxied-server workspace and at `bd serve` startup. Older
+proxied clients (bd 1.3.x) can still write to a migrated database.
 
-````
-schema version mismatch: database is at v45, binary knows up to v42 (3 migrations ahead)
-
-  Your bd binary is stale. Queries for dropped or renamed columns will fail
-  with cryptic SQL errors (e.g. "column X could not be found in any table in scope").
-
-  Rebuild from main:
-    CGO_ENABLED=0 go build -tags gms_pure_go ./cmd/bd
-
-  Or install the latest release:
-    CGO_ENABLED=0 go install -tags gms_pure_go github.com/steveyegge/beads/cmd/bd@latest
-
-  To proceed despite the risk (some read commands may still work):
-    BD_IGNORE_SCHEMA_SKEW=1 bd <command>
-    bd --ignore-schema-skew <command>
-````
-
-**When this fires:** only when the database schema is *ahead* of the binary
-(a newer binary migrated the database; this binary doesn't know those
-migrations). Normal upgrades, where the binary migrates the database forward,
-are unaffected. The check runs whenever a store opens: embedded, server mode,
-a proxied-server workspace, and `bd serve` at startup. A `bd serve` that was
-already running when a newer `bd` migrated the database keeps serving until it
-is restarted, and proxied `--dry-run`/`--inspect` previews don't check, so
-restart long-running servers after migrating with a newer `bd`.
-
-**Escape hatch:** `BD_IGNORE_SCHEMA_SKEW=1` (or `--ignore-schema-skew`) bypasses
-the guard with a warning on stderr. Use this only if you know the forward
-migrations are additive and safe for your specific workload.
+Before migrating, stop all clients and `bd serve`, then back up with your
+current version of `bd`. Upgrade all clients and servers before resuming work.
+See [Upgrading](docs/getting-started/upgrading.md#shared-servers).
 
 ## 🔌 HTTP Backend (experimental)
 
-A workspace can also talk to a remote `bd serve` over HTTP instead of opening
-a local Dolt database — useful for a thin client against a shared server, or
-for embedding beads in another program as a library.
+In Beads 1.4.0, you can work with issues on another machine without running
+Dolt locally. The host runs [`bd serve`](docs/cli-reference/serve.md) with
+Dolt in server mode. Use HTTPS for remote connections.
 
-```bash
-# Point this workspace at a server (verifies the server first; writes nothing on failure)
-bd connect https://bd.example.com --expect-project-id my-project
+Run [`bd connect <url>`](docs/cli-reference/connect.md) in your workspace,
+then `bd ready` to see the server's queue. `bd connect --clear` switches back.
 
-# The everyday commands work the same way: create, show, list, update, close,
-# dependencies (including `bd dep tree`), comments, ready/count queries, and
-# batch apply all round-trip over the wire with the same semantics as a local
-# database. So does `bd ready --claim`, except against an older server or while
-# any issue holds an unsatisfied external ref: then it lists and claims in two
-# steps rather than one transaction (ledger row L14, linked below).
-# `bd unclaim` releases through the server (`issues.release`), which decides
-# who holds the issue, and `bd duplicate` / `bd supersede` add the edge and
-# close the source in one `issues:batchApply`; against a server that does not
-# advertise the token, the command refuses before sending any write.
-bd create "Fix auth bug" -p 1 -t bug
-bd ready --json
-bd close bd-a1b2 "Fixed"
-
-# Loopback needs no TLS
-bd connect http://127.0.0.1:8080
-
-# Forget the server and restore this workspace's previous backend selection
-bd connect --clear
-```
-
-HTTP mode is not a byte-for-byte mirror of local mode, though: some
-operations are knowingly refused (the wire has no way to express them) or
-degrade to a different-but-not-misreadable behavior (for example, a few
-unbounded listing shapes lose single-query snapshot isolation and instead
-walk the server page by page). Every one of these is a deliberate, tested
-row, never a silent gap — see
-[`engdocs/design/http-divergence-ledger.md`](engdocs/design/http-divergence-ledger.md)
-for the full, generated list of what differs and why before depending on an
-HTTP-backed workspace for a workflow you haven't checked against it. One
-refusal to know up front: `bd close --claim-next` needs a server that
-advertises `issues.batchClose.claimNext` and applies the external-dependency
-policy itself (`policy.external_dependencies`), as a current `bd serve` does.
-Against any other server it closes nothing; close without it, then run
-`bd ready --claim`. The token does not fix the claim's order: a current
-`bd serve` claims in `priority` order, as local bd does, while bd-enterprise
-builds without their claim-order fix, the hosted Beads Cloud among them until
-its next upgrade, claim in `hybrid` order.
-
-[Cross-repo dependencies](docs/core-concepts/dependencies.md#cross-repo-dependencies)
-keep their policy over HTTP. The client resolves each `external:` reference
-against its own `external_projects` configuration. `bd dep tree` shows the
-reference as a leaf, and while it is unsatisfied the issue stays out of
-`bd ready` and `bd ready --claim`, and `bd close` refuses it without
-`--force`. A server that advertises enforcing that policy itself is trusted
-to do so instead.
-
-Three CLI-level differences are worth knowing up front:
-
-- IDs resolve exactly: an abbreviated id is not expanded (the wire has no
-  substring search), and a missing id is reported as not found after one
-  lookup.
-- `bd update -s closed` records `closed_by_session` (from `--session`,
-  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
-  advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
-  today, cannot take it: there bd omits the session with a notice on stderr
-  and the close itself happens as usual. `bd close` records the session
-  everywhere. `bd reopen`'s history entry carries the server's own label.
-- Contributor auto-routing (`routing.*` settings) is read from local
-  `config.yaml` / environment only, never from the server's settings: its
-  targets are local paths.
-
-`bd connect` writes two things on success: `.beads/metadata.json` gets
-`"backend": "http"`, and a per-user, never-git-tracked sidecar
-(`.beads/http_target.json`) records the server URL and pinned project id. It
-never writes a credential to disk. A bearer credential, if the server
-requires one, comes from `BEADS_HTTP_TOKEN=host[:port]=<token>`, then
-`BEADS_HTTP_TOKEN_COMMAND=host[:port]=<command>` (a helper that prints a
-token), then the credentials file, then no credential at all. Both variables
-must name the server they are for (a pattern without a port matches that
-host on any port); a bare value is refused, because it would be sent to
-whatever server the workspace's `http_target.json` names. Connecting to a
-non-loopback server over plain `http://` is refused by default (a bearer
-credential would cross the network unencrypted); use `https://`. Loopback
-means `localhost`, `127.0.0.0/8` and `::1`: `0.0.0.0` and `[::]` are bind
-addresses and count as non-loopback, and the http backend never sends a
-loopback request through `HTTP_PROXY`. `--allow-plaintext` lets `bd connect`'s
-own handshake through and is not recorded; every later command sends a
-credential over plain http only with `BEADS_HTTP_ALLOW_INSECURE` set in your
-shell environment, scoped to the server (`=host:port`, or `=host` for any
-port) or `=1` for every server. Nothing in `http_target.json` can grant it:
-the sidecar lives in the workspace, so a repository can ship one. For the same
-reason bd trusts a `ca_file` in the sidecar (`bd connect --ca-file`) only
-when the file it opens is outside the workspace and every git checkout
-enclosing it, is not under `/proc` or `/dev`, and passes the usual CA file
-ownership and permission checks; otherwise the command refuses with the fixes
-(`bd connect <url> --ca-file <file>`, `BEADS_HTTP_CA_FILE` in the shell
-environment, or `bd connect --clear`). Switching a
-workspace that already selects a different backend needs `--force`.
-
-Each read (a GET, or the POST batch get) gives its first attempt 15s, from
-when the request is sent, to get the server's response headers
-(`BEADS_HTTP_RESPONSE_HEADER_TIMEOUT`: a duration such as `30s`, a number of
-seconds, or `off`). A read whose headers do not arrive in time, or whose
-connection is reset, is retried once on another connection, and each retry
-is logged to stderr with its count. The retry has no header timer, but it
-runs on what is left of the 60s bound on the whole request, counted from
-when the first attempt was sent: a slow but healthy read still finishes if
-the retry's headers and body together fit in that remainder (about 45s after
-a header timeout), and one that needs longer now fails at 60s. The header
-timer never cuts off a body that is still streaming; the 60s bound still
-does. The events:watch stream's connect gets neither the header timer nor
-the retry. On Windows a reset connection is retried only when it surfaces as
-an early EOF, because the check matches the Unix reset error (`ECONNRESET`),
-which a Windows reset (`WSAECONNRESET`) is not. A write gets no
-header timer (the server answers a write only after it commits, so a large
-one can be slow and healthy) and is never retried; if the 60s bound expires
-after it was sent but before its headers, it fails with an error naming the
-server's host, because it may or may not have been applied. A batch apply of
-more than 100 items (a large `bd create --graph` plan, say) gets 6 minutes
-instead of 60s, because `bd serve` gives such a request its
-`--large-apply-ceiling` (5 minutes by default) and finishes it even after the
-client has given up. A server whose ceiling is raised past about 5m15s can
-still outlast the client. A dial or TLS timeout stays a plain connection
-error, since the server never saw the request, and a connect that fails says
-so: it names the address that refused the connection (nothing listening) or
-never answered (a filtered port or a down host, after the dialer's 30s), or
-the host name that did not resolve. `off` turns off only the
-header timer: a reset read is still retried, and a write's timeout is still
-reported as above.
-
-Whether the server applies bd's external-dependency policy itself (the
-`policy.external_dependencies` capability) is remembered for 5 minutes per
-server URL and pinned project, in `beads/http-policy/` under the user cache
-directory, so `bd ready` does not fetch the server's context before every
-listing just to learn it. `BEADS_HTTP_POLICY_CACHE_TTL` sets that window (a
-duration such as `1m`, a number of seconds, or `off`); a server restarted
-with a different composition is seen once it passes. Claims and closes never
-use the cached answer: they ask the server, since a stale one could skip the
-client-side refusal of externally blocked work. A workspace connected without
-a project pin is not cached.
-
-`bd search`, `bd show --current` and `bd recompute-blocked` work over HTTP
-too, each in its own way. `bd search` asks the server's listing with its text (`q`, behind the `issues.list.search` capability) and
-refuses before dialing against a server that does not advertise it. `bd list
---no-assignee`, `--title` and `--id` likewise ride the listing's
-`no_assignee`, `title` and repeatable `id`, each behind its own capability
-(`issues.list.noAssignee`, `issues.list.title`, `issues.list.ids`), and the
-rest of `bd list`'s filters (`--updated-*`, `--closed-*`, `--defer-*`,
-`--due-*`, `--priority*`, the text and external-ref matches, `--spec`,
-`--label-pattern`/`--label-regex`, `--exclude-type`, `--no-parent`,
-`--no-labels`, `--empty-description`, `--pinned`/`--no-pinned`,
-`--deferred`, `--overdue`, `--mol-type`, `--wisp-type`) ride it behind one
-capability, `issues.list.filters`. Time bounds are resolved on the client as
-they are locally; `--overdue` compares against the server's clock. The
-default `--parent` tree view does not carry those filters yet and refuses one
-rather than drop it; `--flat` or `--json` applies them to the parent's direct
-children (not its whole subtree).
-`bd show --current` finds the actor's in-progress or hooked issue through the
-server's boolean query. `bd recompute-blocked` is a no-op that exits 0: the
-server maintains `is_blocked` on every write, and repairing a stale flag is
-done in the server's own workspace (`--json` reports
-`{"rows_corrected": 0, "maintained_by": "server"}`).
-
-An embedding program that links beads as a library rather than running
-`cmd/bd` registers this backend itself through the public
-[`backend/http`](backend/http) package (`bdhttp.Register`), and can open a
-workspace with a credential scoped to one caller via
-`beads.OpenBestAvailableWith` — see that package's doc comment for the
-multi-tenant case. This surface is EXPERIMENTAL: pin an exact beads version.
+See [HTTP setup, credentials and command limitations](engdocs/cli-compatibility.md#http-compatibility-credentials-timeouts-and-sdk-details).
 
 ## 🧹 Compacting Claude Rules
 
@@ -393,31 +198,15 @@ and rename each `<name>.md.backup` back to `<name>.md`.
 
 ## 🔁 GitHub Issues Sync
 
-`bd github sync` (and `bd github pull`/`push`) syncs the one repository named
-by `github.owner` and `github.repo`, but a database can hold beads from
-several repositories. In releases after v1.3.2, sync matches, fetches and
-updates only beads whose issue URL points at the configured repository, so
-pulling issue 1313 from a second repository creates a new bead instead of
-overwriting the bead linked to the first repository's issue 1313. A
-`github:<number>` ref has no repository and is always read as the configured
-one. A repository you renamed or transferred keeps syncing whichever of its
-names the config holds: GitHub redirects a former name to the repository, and
-sync asks GitHub which repository each other name your beads link under
-belongs to now (one request per name), so beads linked under the old name and
-under the new one stay matched to their issues, and a pull relinks them to the
-current URL. If the old name now belongs to another repository, beads still
-linked under it count as another repository's: relink them
-(`bd update <id> --external-ref <new-url>`), or the next pull imports their
-issues again as new beads. If GitHub gives no answer to one of these requests
-(any failure but a 404: an outage, a dropped connection, a rate limit, a
-refused token), the command stops with an error that names the repository,
-instead of syncing without knowing which beads are the configured
-repository's: a sync that skipped them would move its cursor past their edits,
-and a later sync could overwrite those edits with no conflict. If the failure
-is temporary, run the command again. If the error names another repository
-your beads link to and GitHub refuses the token for it (a 403), give the token
-read access to it. If the name is a former name of the configured repository,
-relinking those beads to their issues' current URLs also ends the lookup.
+Beads 1.4.0 syncs one GitHub repository at a time. **Sync runs both ways by
+default**, so it can publish local issues to GitHub.
+
+[Configure the repository and token](docs/reference/configuration.md#github),
+then preview changes with `bd github sync --dry-run`. Run `bd github sync`
+to apply them, or `bd github sync --pull-only` to import without publishing.
+
+See [sync options](docs/cli-reference/github.md#bd-github-sync) and
+[how sync handles multiple repositories, renames and transfers](engdocs/cli-compatibility.md#how-sync-handles-multiple-repositories-renames-and-transfers).
 
 ## 🌐 Community Tools
 
@@ -435,18 +224,19 @@ integration (hooks, repo discovery, identity) is optional.
 export BEADS_DIR=/path/to/your/project/.beads
 bd init --quiet --stealth
 
-# All core commands work with zero git calls
+# All core commands work without a Git repository
 bd create "Fix auth bug" -p 1 -t bug
 bd ready --json
 bd update bd-a1b2 --claim
 bd prime
-bd close bd-a1b2 "Fixed"
+bd close bd-a1b2 --reason "Fixed"
 ```
 
-`BEADS_DIR` tells bd where to put the `.beads/` database directory,
-bypassing git repo discovery. `--stealth` sets `no-git-ops: true` in
-config, disabling bd's own git hook installation and git commands. It
-does not stop Dolt network sync; set `dolt.local-only: true` for that.
+`BEADS_DIR` tells bd where to put the `.beads/` database directory.
+`--stealth` skips Git hook installation and sets `no-git-ops: true` so
+`bd prime` omits Git steps from its session-close instructions. bd may
+still call Git to check for a repository or user identity. To stop Dolt
+network sync, set `dolt.local-only: true`.
 
 This is useful for:
 - **Non-git VCS** (Sapling, Jujutsu, Piper) — no `.git/` directory needed

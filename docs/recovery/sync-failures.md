@@ -85,7 +85,7 @@ bd doctor
 | Merge conflicts | See [Merge Conflicts](/recovery/merge-conflicts) |
 | Remote refused a chunk ("Found dangling references") | See [Push fails with "Found dangling references"](#push-fails-with-found-dangling-references) |
 
-## Push fails with "Found dangling references"
+## Push fails with Found dangling references
 
 **Symptom:** `bd dolt push` exits 1 with one of:
 

@@ -3,17 +3,17 @@ title: Recovery Playbooks
 description: Step-by-step recovery for bd init and bd dolt push/pull refusals, including the primary-key fork playbook
 ---
 
-Last reviewed: 2026-10-01
+{/*
+Last reviewed: 2026-11-10
 
 Freshness source: `cmd/bd/init.go`, `cmd/bd/init_safety.go`,
 `cmd/bd/init_safety_test.go`, `cmd/bd/init_safety_help.go`, and
 `cmd/bd/dolt.go`.
+*/}
 
-This document lives next to the ADRs and matches the structure of `bd`'s
-error messages: each named refusal in `bd init` and `bd dolt push`/`pull`
+Each named refusal in `bd init` and `bd dolt push`/`pull`
 has a labeled anchor here with step-by-step recovery instructions. The
-`bd dolt push`/`pull` fork refusal deep-links its anchor directly; since
-[#5310](https://github.com/gastownhall/beads/pull/5310) the `bd init`
+`bd dolt push`/`pull` fork refusal links directly to its section. The `bd init`
 refusals point at `bd help init-safety`, which links this document as a
 whole — match those by exit code and symptom text.
 
@@ -413,8 +413,8 @@ rows rarely apply there.
   repo whose server-side database does not exist yet therefore meets this
   refusal rather than a plain first init. It fails in the safe direction —
   nothing is created silently, and no existing data can be stranded — and
-  `--recreate-missing` above is the supported way through it. This is settled,
-  not pending: `engdocs/adr/0004-missing-database-guard-signal.md` records why
+  `--recreate-missing` above is the supported way through it.
+  [ADR 0004](https://github.com/gastownhall/beads/blob/main/engdocs/adr/0004-missing-database-guard-signal.md) records why
   no purely-local signal can replace `project_id` here (absence of local state
   cannot tell "never initialized here" from "initialized here, storage since
   lost"), and why `--recreate-missing` is the permanent resolution path rather
