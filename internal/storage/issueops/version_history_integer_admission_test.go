@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -182,5 +183,19 @@ func TestCanonicalDurableStateNeverCollapsesDecimalSpellingOfDistinctStates(t *t
 	}
 	if errB != nil {
 		t.Fatalf("the representable state (9007199254740991.0) was refused: %v", errB)
+	}
+}
+
+// A git SHA such as 7432e70 is also JSON exponent syntax. Written through
+// --set-metadata it must land as a string, so versioned history admits it
+// instead of refusing the write as an unrepresentable integer (7.432e+73).
+func TestSetMetadataHexIdentifierIsVersionable(t *testing.T) {
+	meta, err := storage.ApplyMetadataEdits(nil, []string{"merged_sha=7432e70"}, nil)
+	if err != nil {
+		t.Fatalf("ApplyMetadataEdits: %v", err)
+	}
+	issue := issueWithMetadata(string(meta))
+	if err := CheckIssueVersionable(&issue); err != nil {
+		t.Fatalf("CheckIssueVersionable(metadata %s) = %v, want nil", meta, err)
 	}
 }

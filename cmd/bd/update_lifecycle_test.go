@@ -274,6 +274,17 @@ func TestBuildUpdatePatchMapsSupportedFields(t *testing.T) {
 			}}},
 		},
 		{
+			// The map both bd update routes build for --set-metadata
+			// merged_sha=7432e70 --set-metadata score=99: a SHA-shaped hex
+			// value must reach the patch as a string, not a bare number.
+			name:    "set metadata SHA-shaped value stays a string",
+			updates: map[string]any{storageissueops.OpSetMetadata: []string{"merged_sha=7432e70", "score=99"}},
+			want: issueops.IssuePatch{Metadata: issueops.MetadataPatch{Set: map[string]json.RawMessage{
+				"merged_sha": json.RawMessage(`"7432e70"`),
+				"score":      json.RawMessage(`99`),
+			}}},
+		},
+		{
 			name:    "unset metadata",
 			updates: map[string]any{storageissueops.OpUnsetMetadata: []string{"one", "two"}},
 			want:    issueops.IssuePatch{Metadata: issueops.MetadataPatch{Unset: []string{"one", "two"}}},
