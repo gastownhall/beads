@@ -229,7 +229,7 @@ type VersionChange struct {
 var versionChanges = []VersionChange{
 	{
 		Version: "1.4.1-rc.1",
-		Date:    "2026-12-11",
+		Date:    "2026-12-18",
 		Changes: []string{
 			"RC: first candidate for 1.4.1, a patch release on 1.4.0. No schema migration (schema v74, ignored schema v31) and no on-disk format change: upgrading from 1.4.0 or a 1.4.0 release candidate is a binary swap; from 1.3.x the 1.4.0 entries below apply unchanged. Release binaries are built with Go 1.27.5 and golang.org/x/net v0.64.0.",
 			"SECURITY: the Dolt server bd launches (managed and shared server) sets secure_file_priv to a dolt-server-files directory beside its generated config, which bd does not create, so LOAD_FILE, LOAD DATA INFILE and SELECT ... INTO OUTFILE are refused until you create it; a running server picks this up at its next restart ('bd dolt stop', then 'bd dolt start'). A proxied-server config that 'bd init --proxied-server' generates carries the same setting; bd never rewrites an existing proxied config (docs/architecture/dolt.md, Server config file, has the lines to add). See the CHANGELOG for what the setting does not cover.",
