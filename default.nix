@@ -21,12 +21,21 @@ buildGoModule {
   proxyVendor = true;
   vendorHash = "sha256-2ad803dnQM+9/wsbW9fznVb2ScXnlTabnsuJpqRmt6Q=";
 
-  # Match go.mod to the selected Nix Go toolchain. buildGoModule also builds
-  # vendored dependencies in the Nix sandbox, where toolchain downloads are not
-  # available.
+  # Lower go.mod's `go` line when the Nix Go toolchain is older than it.
+  # buildGoModule also builds vendored dependencies in the Nix sandbox, where
+  # toolchain downloads are not available (GOTOOLCHAIN=local below).
+  #
+  # Never raise it: go.mod already builds with any newer Go, and raising it
+  # changes the language version and GODEBUG defaults the code was written
+  # against. Raising also broke the build whenever the Nix Go equalled the
+  # `toolchain` line: go then considers that line redundant, and the
+  # read-only module build fails with "go: updates to go.mod needed".
   postPatch = ''
     goVer="$(go env GOVERSION | sed 's/^go//')"
-    go mod edit -go="$goVer"
+    modVer="$(awk '$1 == "go" { print $2; exit }' go.mod)"
+    if [ "$(printf '%s\n' "$goVer" "$modVer" | sort -V | head -n 1)" != "$modVer" ]; then
+      go mod edit -go="$goVer"
+    fi
   '';
 
   env.GOTOOLCHAIN = "local";
