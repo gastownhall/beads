@@ -505,3 +505,17 @@ func TestSaveTargetOmitsPreviousBackendAndAllowInsecureCredentialWhenUnset(t *te
 		t.Errorf("sidecar carries allow_plaintext with no grant: %s", raw)
 	}
 }
+
+func TestLoadTargetDoesNotEchoAnUnparseableURLWithUserinfo(t *testing.T) {
+	const canary = "canary-target-userinfo"
+	for _, raw := range []string{"https://alice:" + canary + "%zz@bd.example.com", "https://alice:" + canary + "@bd.example.com:99x"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(TargetPath(dir), []byte(`{"url":"`+raw+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadTarget(dir)
+		if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), TargetFileName) {
+			t.Errorf("LoadTarget(%q) err = %v", raw, err)
+		}
+	}
+}
