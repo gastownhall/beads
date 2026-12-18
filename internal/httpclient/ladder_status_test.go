@@ -494,3 +494,14 @@ func TestOriginIsNormalised(t *testing.T) {
 		}
 	}
 }
+
+func TestLadderStatusWarnsAboutASectionBehindAByteOrderMark(t *testing.T) {
+	clearCredentialEnvironment(t)
+	writeSection(t, "\ufeff[api.example.com:443]\npassword = "+statusCanary+"\n")
+	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
+	assertNoCanary(t, st)
+	r := rungOf(t, st, RungCredentialsFile)
+	if r.State != StateNoCredential || r.File == nil || !r.File.AfterBOM || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "byte-order mark") {
+		t.Errorf("rung = %+v file %+v", r, r.File)
+	}
+}
