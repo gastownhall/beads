@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,15 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 
 	bd := buildEmbeddedBD(t)
 	primary, primaryBeads, _ := bdInit(t, bd, "--prefix", "pr")
+	// The subprocesses see physical paths, so compare against physical ones:
+	// t.TempDir is under /var on macOS, a symlink to /private/var.
+	var err error
+	if primary, err = filepath.EvalSymlinks(primary); err != nil {
+		t.Fatal(err)
+	}
+	if primaryBeads, err = filepath.EvalSymlinks(primaryBeads); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(primaryBeads, "config.yaml")
 	local := bdCreate(t, bd, primary, "Local issue")
 
@@ -35,7 +45,10 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 	other := writeHydrationSource(t, parent, "other", "ot")
 	third := writeHydrationSource(t, parent, "third", "th")
 	sub := filepath.Join(primary, "sub", "dir")
-	elsewhere := t.TempDir()
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +57,9 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(bd, args...)
 		cmd.Dir = cwd
-		cmd.Env = append(bdEnv(primary), "BEADS_DIR="+primaryBeads)
+		// exec adds PWD=Dir only to a nil Env, and bd reads PWD to keep a
+		// symlinked cwd's spelling, so set it to the cwd as a shell would.
+		cmd.Env = append(bdEnv(primary), "BEADS_DIR="+primaryBeads, "PWD="+cwd)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -140,6 +155,38 @@ func TestEmbeddedRepoStoredPathLifecycle(t *testing.T) {
 	}
 	if got := ids(); got != local.ID {
 		t.Fatalf("issues after legacy remove = %q, want %q", got, local.ID)
+	}
+
+	// A cwd reached through a symlink stores a path that differs from the
+	// physical one, and remove from the physical spelling still finds it and
+	// deletes the hydrated issues.
+	link := filepath.Join(elsewhere, "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	mustRun(filepath.Join(link, filepath.Base(primary)), "repo", "add", "../third")
+	if got := additional(); len(got) != 1 || got[0] != filepath.Join(link, "third") {
+		t.Fatalf("repos.additional after linked add = %q, want [%q]", got, filepath.Join(link, "third"))
+	}
+	mustRun(elsewhere, "repo", "sync")
+	if got, want := ids(), sortedRepoIssueIDs(local.ID+" th-1"); got != want {
+		t.Fatalf("issues after linked sync = %q, want %q", got, want)
+	}
+	out, err := run(primary, "repo", "remove", "--json", "../third")
+	if err != nil {
+		t.Fatalf("bd repo remove ../third from the physical spelling: %v\n%s", err, out)
+	}
+	var removed struct {
+		IssuesDeleted int `json:"issues_deleted"`
+	}
+	if err := json.Unmarshal([]byte(out), &removed); err != nil || removed.IssuesDeleted == 0 {
+		t.Fatalf("remove output %q (decode error %v), want issues_deleted above 0", out, err)
+	}
+	if got := additional(); len(got) != 0 {
+		t.Fatalf("repos.additional after linked remove = %q, want empty", got)
+	}
+	if got := ids(); got != local.ID {
+		t.Fatalf("issues after linked remove = %q, want %q", got, local.ID)
 	}
 }
 

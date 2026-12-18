@@ -14,6 +14,7 @@ import (
 	"github.com/steveyegge/beads/internal/remotecache"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/utils"
 )
 
 var repoCmd = &cobra.Command{
@@ -129,9 +130,11 @@ var repoRemoveCmd = &cobra.Command{
 	Long: `Remove a repository path from the repos.additional list in config.yaml.
 
 The path is first matched against the configured entries exactly as typed.
-A relative path that matches no entry is then resolved against the current
-directory, the way 'bd repo add' stores it. A ~ entry is removed by its ~
-spelling (if you added "~/foo", remove "~/foo", not "/home/user/foo").
+A path that matches no entry that way removes the entry naming the same
+directory: a relative path is resolved against the current directory, the
+way 'bd repo add' stores it, ~ is expanded and symbolic links are followed.
+An entry an older version stored as a relative path is removed only by the
+spelling it was stored under.
 
 This command also removes any previously-hydrated issues from the database
 that came from the removed repository.`,
@@ -475,11 +478,35 @@ func normalizeRepoPathForStorage(repoPath string) (string, error) {
 	return filepath.Abs(repoPath)
 }
 
+// repoMembershipKey is the form findConfiguredRepo compares repos.additional
+// entries in: a remote URL as written, a local path tilde-expanded, made
+// absolute and symlink-resolved, so two spellings of one directory share a
+// key. It reports false for a relative local path, which names no directory
+// without the working directory of the bd repo add that stored it. It is the
+// same key bd doctor builds (hydrationMembershipKey in cmd/bd/doctor).
+func repoMembershipKey(entry string) (string, bool) {
+	if entry == "" {
+		return "", false
+	}
+	if remotecache.IsRemoteURL(entry) {
+		return entry, true
+	}
+	if !strings.HasPrefix(entry, "~") && !filepath.IsAbs(entry) {
+		return "", false
+	}
+	return utils.CanonicalizePath(expandRepoTilde(entry)), true
+}
+
 // findConfiguredRepo returns the repos.additional entry that a bd repo remove
-// (or bd repo add) argument names: an entry equal to the argument, else one
-// equal to the spelling bd repo add stores for it. Exact matches win so
-// entries written verbatim by older versions, relative ones included, stay
-// removable and are not added a second time.
+// (or bd repo add) argument names. An entry equal to the argument as typed
+// wins, so entries written verbatim by older versions, relative ones
+// included, stay removable by the spelling they were stored under and are not
+// added a second time. Otherwise the entry is the one that names the same
+// directory: the argument's and each entry's canonical key (repoMembershipKey)
+// are compared, so a working directory reached through a symlink, or the
+// spelling a path was added with, does not decide the match. A relative entry
+// has no key and matches by exact spelling only. A remote URL is compared as
+// written and never reaches the filesystem.
 func findConfiguredRepo(additional []string, arg string) (string, error) {
 	// Issues of the primary repository have an empty source_repo, so an empty
 	// argument must never reach DeleteIssuesBySourceRepo.
@@ -491,12 +518,15 @@ func findConfiguredRepo(additional []string, arg string) (string, error) {
 			return existing, nil
 		}
 	}
-	normalized, err := normalizeRepoPathForStorage(arg)
+	// A relative argument is made absolute the way bd repo add does, so an
+	// unresolvable working directory is reported rather than guessed at.
+	target, err := normalizeRepoPathForStorage(arg)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve repository path: %w", err)
 	}
+	targetKey, _ := repoMembershipKey(target)
 	for _, existing := range additional {
-		if existing == normalized {
+		if key, ok := repoMembershipKey(existing); ok && key == targetKey {
 			return existing, nil
 		}
 	}

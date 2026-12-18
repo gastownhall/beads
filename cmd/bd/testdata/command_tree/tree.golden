@@ -7074,9 +7074,11 @@ bd repo remove
     | Remove a repository path from the repos.additional list in config.yaml.
     |
     | The path is first matched against the configured entries exactly as typed.
-    | A relative path that matches no entry is then resolved against the current
-    | directory, the way 'bd repo add' stores it. A ~ entry is removed by its ~
-    | spelling (if you added "~/foo", remove "~/foo", not "/home/user/foo").
+    | A path that matches no entry that way removes the entry naming the same
+    | directory: a relative path is resolved against the current directory, the
+    | way 'bd repo add' stores it, ~ is expanded and symbolic links are followed.
+    | An entry an older version stored as a relative path is removed only by the
+    | spelling it was stored under.
     |
     | This command also removes any previously-hydrated issues from the database
     | that came from the removed repository.
