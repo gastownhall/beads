@@ -16,6 +16,7 @@
 package doltserver
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -1795,6 +1796,19 @@ func resolveCfgDir(doltDir string) (string, error) {
 // default. system_variables has been a config key since Dolt 1.11.1, older
 // than that minimum.
 //
+// Every "$" in the rendered file is written doubled. Dolt expands ${NAME}
+// from its environment and turns "$$" into "$" over the whole text of a
+// config file before it parses the YAML (servercfg.YamlConfigFromFile, since
+// Dolt 1.79.3, which is older than the Dolt bd requires), and bd writes no
+// placeholder of its own, so every "$" in the file belongs to a value.
+// cfgDir and secureFilePriv are paths under the workspace, and a workspace
+// path may hold one: written as it is, "$$" or ${NAME} gives the server
+// another directory for its users and grants and for its SQL file access,
+// without a word, and a ${NAME} whose variable is unset or empty makes the
+// config fail to load, so the server does not start. The escape is applied to the
+// whole file and not to those two values so that the host, and whatever
+// value is added later, is covered as well.
+//
 // Callers MUST only use this when SupportsArchiveLevelConfig(doltBin)
 // reports true — an older external dolt's own YAMLConfig struct may lack
 // this field, and Dolt's YAML loader uses yaml.UnmarshalStrict, so an
@@ -1820,7 +1834,11 @@ func buildDoltServerYAMLConfig(host string, port, remotesAPIPort int, debug bool
 	if remotesAPIPort > 0 {
 		yc.RemotesapiConfig.Port_ = &remotesAPIPort
 	}
-	return yaml.Marshal(yc)
+	body, err := yaml.Marshal(yc)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.ReplaceAll(body, []byte("$"), []byte("$$")), nil
 }
 
 // buildDoltServerArgsWithConfig is the --config counterpart to

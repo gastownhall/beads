@@ -105,6 +105,7 @@ go_test(
         "//internal/storage/doltutil",
         "//internal/testutil",
         "@com_github_dolthub_dolt_go//libraries/doltcore/servercfg",
+        "@com_github_dolthub_dolt_go//libraries/utils/filesys",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//internal/testutil/integration",

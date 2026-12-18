@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -400,6 +401,58 @@ func TestStart_RefusesDoltBelowRequiredMin(t *testing.T) {
 		t.Errorf("launched a sql-server on %v, want none", got)
 	}
 	assertNoStateFiles(t, beadsDir)
+}
+
+// TestStart_SaysWhatAFlagLaunchGoesWithout drives the real Start with a fake
+// dolt whose `dolt version` prints nothing bd can read as a version. Start
+// cannot confirm that such a dolt accepts the generated config, so it
+// launches with command-line flags, and the server then runs without the two
+// things only the config sets (auto-GC's archive level and
+// secure_file_priv). The Info line on stderr is the only place bd says so:
+// TestFlagLaunchInfoNamesWhatTheFlagLaunchLoses pins its text, and this pins
+// that Start prints it, and that it prints it for that launch alone.
+func TestStart_SaysWhatAFlagLaunchGoesWithout(t *testing.T) {
+	const infoStart = "Info: bd could not confirm that the dolt at "
+
+	t.Run("unreadable version", func(t *testing.T) {
+		beadsDir, launches := fakeStartWorkspace(t)
+		t.Setenv(testFakeDoltVersionEnv, "unreadable")
+		doltBin, err := exec.LookPath("dolt")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var state *State
+		stderr := captureStderr(t, func() { state, err = startForTest(t, beadsDir) })
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := launchedPorts(t, launches); len(got) != 1 || got[0] != strconv.Itoa(state.Port) {
+			t.Fatalf("launches = %v, want one on the port Start returned, %d", got, state.Port)
+		}
+		if _, statErr := os.Stat(doltServerConfigPath(beadsDir)); !os.IsNotExist(statErr) {
+			t.Fatalf("Start wrote %s (stat error %v); want a launch with command-line flags", doltServerConfigPath(beadsDir), statErr)
+		}
+		if want := flagLaunchInfo(doltBin); strings.Count(stderr, want) != 1 {
+			t.Errorf("stderr holds the flag-launch Info line %d time(s), want once\nwant line: %sstderr:\n%s", strings.Count(stderr, want), want, stderr)
+		}
+	})
+
+	t.Run("readable version", func(t *testing.T) {
+		beadsDir, _ := fakeStartWorkspace(t)
+
+		var err error
+		stderr := captureStderr(t, func() { _, err = startForTest(t, beadsDir) })
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, statErr := os.Stat(doltServerConfigPath(beadsDir)); statErr != nil {
+			t.Fatalf("Start wrote no generated config: %v", statErr)
+		}
+		if strings.Contains(stderr, infoStart) {
+			t.Errorf("stderr holds the flag-launch Info line for a launch from the generated config:\n%s", stderr)
+		}
+	})
 }
 
 // TestStart_RecoversWhenEphemeralPortIsTaken drives the real Start with a
