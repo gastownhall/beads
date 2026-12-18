@@ -301,6 +301,9 @@ func (*serveIdentityStore) DependencyEditor() (issueops.DependencyEditor, error)
 func (*serveIdentityStore) BatchApplier() (issueops.BatchApplier, error) {
 	return serveIdentityRole{}, nil
 }
+func (*serveIdentityStore) LabelEditor() (issueops.LabelEditor, error) {
+	return serveIdentityRole{}, nil
+}
 func (*serveIdentityStore) Memories() (memoryops.Memories, error) {
 	return serveIdentityRole{}, nil
 }
@@ -314,6 +317,7 @@ func (*serveIdentityStore) MetadataCAS() (issueops.MetadataCAS, error) {
 // being promoted and the build would say so.
 type serveIdentityRole struct {
 	issueops.Lifecycle
+	issueops.LabelEditor
 	issueops.Releaser
 	issueops.LeaseReclaimer
 	issueops.Heartbeater

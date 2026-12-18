@@ -93,6 +93,7 @@ func holderGuardServe(t *testing.T) *url.URL {
 		DependencyEditor:  roles.dependencyEditor,
 		MetadataCAS:       roles.metadataCAS,
 		BatchApplier:      roles.batchApplier,
+		LabelEditor:       roles.labelEditor,
 		Memories:          roles.memories,
 		Workspace:         domain.ContextInfo{ProjectID: "proj-holder-guard", Database: "beads"},
 		SchemaVersion:     JSONSchemaVersion,

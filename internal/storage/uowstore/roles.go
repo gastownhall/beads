@@ -94,6 +94,8 @@ func (s *Store) InitVerifier() (issueops.InitVerifier, error) { return role(s, u
 
 func (s *Store) MetadataCAS() (issueops.MetadataCAS, error) { return role(s, uow.NewMetadataCAS) }
 
+func (s *Store) LabelEditor() (issueops.LabelEditor, error) { return role(s, uow.NewLabelEditor) }
+
 func (s *Store) BatchApplier() (issueops.BatchApplier, error) { return role(s, uow.NewBatchApplier) }
 
 func (s *Store) Releaser() (issueops.Releaser, error) { return role(s, uow.NewReleaser) }

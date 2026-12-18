@@ -425,6 +425,26 @@ func writeShapes() []writeShape {
 			},
 		},
 		{
+			name:   "renameLabel",
+			source: reflect.TypeOf(issueops.RenameLabelRequest{}),
+			body:   reflect.TypeOf(apigen.RenameLabelRequest{}),
+			carried: map[string]carriage{
+				"Actor":    member("actor"),
+				"OldLabel": member("old_label"),
+				"NewLabel": member("new_label"),
+			},
+		},
+		{
+			name:   "propagateLabel",
+			source: reflect.TypeOf(issueops.PropagateLabelRequest{}),
+			body:   reflect.TypeOf(apigen.PropagateLabelRequest{}),
+			carried: map[string]carriage{
+				"Actor":    member("actor"),
+				"ParentID": member("parent_id"),
+				"Label":    member("label"),
+			},
+		},
+		{
 			// S4 extended the sweep carriage: apigen.SweepRequest now
 			// publishes protect_live_dependents and limit too, each carried
 			// by the role field of the same name (behind

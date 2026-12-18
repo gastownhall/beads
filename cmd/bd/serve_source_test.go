@@ -515,6 +515,7 @@ func (s *serveRolesStore) BatchApplier() (issueops.BatchApplier, error) {
 }
 
 func (*serveRolesStore) WorkspaceConfig() (issueops.WorkspaceConfig, error)     { return nil, nil }
+func (*serveRolesStore) LabelEditor() (issueops.LabelEditor, error)             { return nil, nil }
 func (*serveRolesStore) StatsReporter() (issueops.StatsReporter, error)         { return nil, nil }
 func (*serveRolesStore) CycleDetector() (issueops.CycleDetector, error)         { return nil, nil }
 func (*serveRolesStore) EdgeReader() (issueops.EdgeReader, error)               { return nil, nil }

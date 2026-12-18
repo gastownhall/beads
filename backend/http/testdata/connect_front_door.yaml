@@ -1333,10 +1333,8 @@ commands:
   - command: bd label propagate
     cases:
       - id: label-propagate
-        class: refuses
+        class: works
         args: [label, propagate, e2e-tpropagate, 'fd:prop', '--json']
-        exit: 1
-        words: 'operation "RunInTransaction" not supported by the http backend'
   - command: bd label remove
     cases:
       - id: label-remove
@@ -1351,12 +1349,14 @@ commands:
         exit: 1
         words: 'operation "GetIssuesByLabel" not supported by the http backend'
       - id: label-rename
-        class: refuses
-        note: renaming on the oracle would change the shared labels of its later runs
-        args: [label, rename, 'fd:shared', 'fd:common', '--json']
-        exit: 1
-        words: 'operation "RenameLabel" not supported by the http backend'
-        skip_embedded: true
+        class: works
+        fresh: true
+        note: fresh, with its own carriers, so the rename cannot move the shared seed labels later cases read
+        setup:
+          - [create, FD rename one, '--id', e2e-trename1, '--labels', 'fd:old', '--json']
+          - [create, FD rename two, '--id', e2e-trename2, '--labels', 'fd:old,fd:new', '--json']
+        args: [label, rename, 'fd:old', 'fd:new', '--json']
+        verify: [[label, list, e2e-trename2, '--json']]
   - command: bd linear pull
     class: pending-ruling
     reason: 'tracker integration: it needs a configured Linear team and its network API, which no test lane has, so its behavior over bd connect is unexercised'

@@ -19,6 +19,7 @@ go_library(
         "dial_error.go",
         "doc.go",
         "handshake.go",
+        "labels.go",
         "paths.go",
         "problem.go",
         "read_memo.go",

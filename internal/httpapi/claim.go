@@ -367,6 +367,7 @@ var (
 	_ uow.DependencyEditorSource    = timedProvider{}
 	_ uow.MetadataCASSource         = timedProvider{}
 	_ uow.BatchApplierSource        = timedProvider{}
+	_ uow.LabelEditorSource         = timedProvider{}
 	_ uow.MemoriesSource            = timedProvider{}
 	_ uow.EventsJournalCursorSource = timedProvider{}
 
@@ -586,6 +587,13 @@ func (p timedProvider) MetadataCAS() (issueops.MetadataCAS, error) {
 // would report uow_ms=0.000 for exactly the requests whose timing matters most.
 func (p timedProvider) BatchApplier() (issueops.BatchApplier, error) {
 	return uow.NewBatchApplier(p)
+}
+
+// LabelEditor builds the workspace-wide label write role OVER THIS WRAPPER,
+// for the same reason as the roles above. Like BatchApplier it opens one
+// write unit of work per call that may touch every carrier in the workspace.
+func (p timedProvider) LabelEditor() (issueops.LabelEditor, error) {
+	return uow.NewLabelEditor(p)
 }
 
 // Memories builds the persistent-memory role OVER THIS WRAPPER, for the same

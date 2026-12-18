@@ -322,6 +322,20 @@ func (s *stubWire) RemoveDependency(_ context.Context, _ apigen.RemoveDependency
 	return s.removed, nil
 }
 
+func (s *stubWire) RenameLabel(_ context.Context, _ apigen.RenameLabelRequest) (*apigen.RenameLabelResponse, error) {
+	if err := s.record("renameLabel"); err != nil {
+		return nil, err
+	}
+	return &apigen.RenameLabelResponse{Ids: []string{}}, nil
+}
+
+func (s *stubWire) PropagateLabel(_ context.Context, body apigen.PropagateLabelRequest) (*apigen.PropagateLabelResponse, error) {
+	if err := s.record("propagateLabel"); err != nil {
+		return nil, err
+	}
+	return &apigen.PropagateLabelResponse{ParentId: body.ParentId, Label: body.Label, Children: []apigen.PropagatedChild{}}, nil
+}
+
 func (s *stubWire) SweepIssues(_ context.Context, body apigen.SweepRequest) (*apigen.SweepResult, error) {
 	s.lastSweep = body
 	if err := s.record("sweepIssues"); err != nil {

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
 )
 
 // A batchApply request over the server's large-apply threshold is dialed under
@@ -131,5 +133,19 @@ func TestLargeApplyTimeoutIsLongerThanTheDefault(t *testing.T) {
 	}
 	if largeApplyTimeout(LargeApplyItemThreshold) != 0 || largeApplyTimeout(LargeApplyItemThreshold+1) != LargeApplyTimeout {
 		t.Fatal("largeApplyTimeout must switch exactly when the item count EXCEEDS LargeApplyItemThreshold")
+	}
+}
+
+// bd serve runs labels:rename and labels:propagate ALWAYS under the
+// large-apply budget on a detached context (internal/httpapi/labels.go), so
+// the client waits LargeApplyTimeout for both rather than giving up at its
+// ordinary ceiling and reporting a failure for a write the server commits.
+func TestLabelOpsOutliveTheClientCeiling(t *testing.T) {
+	c, _ := newSlowWriteClient(t, "labels.rename", "labels.propagate")
+	if _, err := c.RenameLabel(ctx(t), apigen.RenameLabelRequest{Actor: "w", OldLabel: "a", NewLabel: "b"}); err != nil {
+		t.Errorf("RenameLabel against a server slower than the client's %v ceiling: %v", shortCeiling, err)
+	}
+	if _, err := c.PropagateLabel(ctx(t), apigen.PropagateLabelRequest{Actor: "w", ParentId: "bd-1", Label: "a"}); err != nil {
+		t.Errorf("PropagateLabel against a server slower than the client's %v ceiling: %v", shortCeiling, err)
 	}
 }

@@ -179,7 +179,7 @@ func registerServeFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&serveAllowedHosts, "allowed-host", nil,
 		"Additional Host header value to answer to, e.g. a service DNS name. Repeatable; matched exactly, with no wildcards")
 	cmd.Flags().DurationVar(&serveLargeApplyCeiling, "large-apply-ceiling", httpapi.DefaultLargeApplyCeiling,
-		"Whole-run budget for a POST issues:batchApply request over 100 items (a ceiling, not a target; requests at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large apply a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md")
+		"Whole-run budget for a POST issues:batchApply request over 100 items and for every POST labels:rename and labels:propagate (a ceiling, not a target; batch applies at or under 100 items are unaffected). Must be positive. The orchestrator's stop grace must be at least this long plus 5s, or an external SIGKILL can cut off an in-flight large write a graceful drain would otherwise have waited out; see engdocs/SERVE_RUNBOOK.md")
 	cmd.Flags().StringVar(&serveProtocol, "protocol", string(httpapi.ServeProtocolV0),
 		"Wire protocol to serve: v0, bdp or both. [EXPERIMENTAL] bdp serves BDP 0.2.3 at "+httpapi.BDPMountPath+" (engdocs/design/bdp.md); both serves it beside /v0")
 }
@@ -345,6 +345,7 @@ func runServe() error {
 			DependencyEditor:  roles.dependencyEditor,
 			MetadataCAS:       roles.metadataCAS,
 			BatchApplier:      roles.batchApplier,
+			LabelEditor:       roles.labelEditor,
 			Memories:          roles.memories,
 			// Nil when this backend has no journal seam and the workspace never
 			// asked for one; Listen requires it exactly when the flag below is
@@ -712,6 +713,7 @@ type serveRoleSource interface {
 	DependencyEditor() (issueops.DependencyEditor, error)
 	MetadataCAS() (issueops.MetadataCAS, error)
 	BatchApplier() (issueops.BatchApplier, error)
+	LabelEditor() (issueops.LabelEditor, error)
 	Memories() (memoryops.Memories, error)
 }
 
@@ -782,6 +784,7 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"dependency editor", func() (err error) { roles.dependencyEditor, err = src.DependencyEditor(); return }},
 		{"metadata cas", func() (err error) { roles.metadataCAS, err = src.MetadataCAS(); return }},
 		{"batch applier", func() (err error) { roles.batchApplier, err = src.BatchApplier(); return }},
+		{"label editor", func() (err error) { roles.labelEditor, err = src.LabelEditor(); return }},
 		{"memories", func() (err error) { roles.memories, err = src.Memories(); return }},
 		{"events journal", func() error {
 			// storage.UnwrapStore rather than the ONE peel above, and that is not
@@ -921,6 +924,10 @@ type serveRoles struct {
 	// transaction open while they run. Every other role here costs at most one
 	// per mutation.
 	batchApplier issueops.BatchApplier
+	// labelEditor is the workspace-wide label write. Its hook wrapper fires the
+	// label hooks once per carrier or child, so the ONE peel above is what keeps
+	// a rename of a busy label from spawning a subprocess per issue.
+	labelEditor issueops.LabelEditor
 	// memories is the one role here that is not an issueops role: the memory
 	// plane is user data riding in the config table under its own merge class,
 	// so it has its own leaf package.
