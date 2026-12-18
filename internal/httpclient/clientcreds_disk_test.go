@@ -2,10 +2,10 @@ package httpclient
 
 import (
 	"context"
-	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -440,7 +440,8 @@ func TestClientCredentialsHMACKeyCreationRace(t *testing.T) {
 }
 
 // hmac.key is published by a hard link, so it never exists short: a short or
-// long key is corruption, refused at once without waiting.
+// long key that is not seconds old is corruption, refused at once without
+// waiting.
 func TestClientCredentialsHMACKeyShortOrLongIsRefusedAtOnce(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hmac.key")
@@ -454,6 +455,10 @@ func TestClientCredentialsHMACKeyShortOrLongIsRefusedAtOnce(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		old := time.Now().Add(-time.Hour) // not a key still being written
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
 		start := time.Now()
 		key, problem := ccLoadHMACKey(dir)
 		if key != nil || !strings.Contains(problem, tc.want) {
@@ -462,6 +467,36 @@ func TestClientCredentialsHMACKeyShortOrLongIsRefusedAtOnce(t *testing.T) {
 		if el := time.Since(start); el > 100*time.Millisecond {
 			t.Errorf("%d bytes: took %v, want no wait", len(tc.content), el)
 		}
+	}
+}
+
+// A short hmac.key written seconds ago may be a no-hard-link creator's
+// still being written: it is re-read briefly, and the finished key used.
+func TestClientCredentialsHMACKeyFreshShortKeyIsWaitedOn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hmac.key")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte(strings.Repeat("k", 32))
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = os.WriteFile(path, want, 0o600)
+	}()
+	key, problem := ccLoadHMACKey(dir)
+	if problem != "" || string(key) != string(want) {
+		t.Fatalf("got %d bytes, %q; want the creator's key", len(key), problem)
+	}
+
+	// One that never fills is reported after the brief wait.
+	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := ccHMACKeyRetries
+	ccHMACKeyRetries = 2
+	t.Cleanup(func() { ccHMACKeyRetries = prev })
+	if _, problem := ccLoadHMACKey(dir); !strings.Contains(problem, "shorter than 32 bytes") {
+		t.Fatalf("problem = %q", problem)
 	}
 }
 
@@ -684,13 +719,32 @@ func TestClientCredentialsDisk401WithAFailedDeleteMarksTheTokenStale(t *testing.
 	}
 }
 
-// bd creates auth/.gitignore with "*" alongside auth/.
+// bd writes auth/.gitignore with "*" whenever it is missing: with a new
+// auth/, and in an existing auth/ that lacks one.
 func TestClientCredentialsDiskWritesAGitignore(t *testing.T) {
 	f := newCCFixture(t, nil)
 	mustAuthorize(t, f)
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(f.path), "auth", ".gitignore"))
+	gi := filepath.Join(filepath.Dir(f.path), "auth", ".gitignore")
+	b, err := os.ReadFile(gi)
 	if err != nil || string(b) != "*\n" {
 		t.Fatalf(".gitignore = %q, %v", b, err)
+	}
+	if err := os.Remove(gi); err != nil {
+		t.Fatal(err)
+	}
+	newProcess(t)
+	mustAuthorize(t, f)
+	if b, err := os.ReadFile(gi); err != nil || string(b) != "*\n" {
+		t.Fatalf("a missing .gitignore was not rewritten: %q, %v", b, err)
+	}
+	// One the user edited is left alone.
+	if err := os.WriteFile(gi, []byte("custom\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newProcess(t)
+	mustAuthorize(t, f)
+	if b, _ := os.ReadFile(gi); string(b) != "custom\n" {
+		t.Fatalf("bd rewrote an existing .gitignore: %q", b)
 	}
 }
 

@@ -231,9 +231,14 @@ func (d *ccDiskStore) open() {
 			d.fail(problem)
 			return
 		}
-		if err == nil && p == auth {
-			// Keep tokens out of a repository the private dir sits in.
-			_ = atomicfile.WriteFile(filepath.Join(auth, ".gitignore"), []byte("*\n"), 0o600)
+		if p == auth {
+			// Keep tokens out of a repository the private dir sits in,
+			// whenever the file is missing (an auth/ from an older bd, or
+			// one whose .gitignore was deleted).
+			gi := filepath.Join(auth, ".gitignore")
+			if _, err := os.Lstat(gi); errors.Is(err, os.ErrNotExist) {
+				_ = atomicfile.WriteFile(gi, []byte("*\n"), 0o600)
+			}
 		}
 	}
 	key, problem := ccLoadHMACKey(d.dir)
@@ -604,21 +609,45 @@ func ccWriteKey(f *os.File, key []byte) error {
 }
 
 // ccReadHMACKeyAt reads an existing hmac.key. found is false only when it
-// does not exist; a short or long key is a problem, never waited on.
+// does not exist. A key published by link is never short, so a short key is
+// corruption and refused at once, except one written in the last few seconds:
+// on a filesystem without hard links its creator (ccCreateHMACKeyDirect) may
+// still be writing it, so that one is re-read briefly first.
 func ccReadHMACKeyAt(path string) (key []byte, problem string, found bool) {
-	f, err := ccOpen(path, os.O_RDONLY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", false
+	for attempt := 0; ; attempt++ {
+		f, err := ccOpen(path, os.O_RDONLY, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", false
+		}
+		if err != nil {
+			return nil, "cannot be used: hmac.key " + ccOpenProblem(path, err), true
+		}
+		key, problem, short := ccReadHMACKey(f)
+		fresh := short && ccJustWritten(f)
+		_ = f.Close()
+		switch {
+		case !short:
+			return key, problem, true
+		case !fresh || attempt >= ccHMACKeyRetries:
+			return nil, ccShortKeyProblem(path), true
+		}
+		time.Sleep(ccHMACKeyRetryWait)
 	}
+}
+
+// ccHMACKeyFreshAge is how recently a short hmac.key must have been written
+// to be waited on rather than refused.
+const ccHMACKeyFreshAge = 5 * time.Second
+
+// ccJustWritten reports whether f was modified within ccHMACKeyFreshAge (by
+// the wall clock, either side, so a clock step cannot make it wait long).
+func ccJustWritten(f *os.File) bool {
+	info, err := ccFstat(f)
 	if err != nil {
-		return nil, "cannot be used: hmac.key " + ccOpenProblem(path, err), true
+		return false
 	}
-	defer func() { _ = f.Close() }()
-	key, problem, short := ccReadHMACKey(f)
-	if short {
-		return nil, ccShortKeyProblem(path), true
-	}
-	return key, problem, true
+	age := time.Since(info.ModTime())
+	return age < ccHMACKeyFreshAge && age > -ccHMACKeyFreshAge
 }
 
 func ccShortKeyProblem(path string) string {

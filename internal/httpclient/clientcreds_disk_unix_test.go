@@ -216,6 +216,7 @@ func TestClientCredentialsStatusReportsTheDiskCache(t *testing.T) {
 		t.Errorf("status minted")
 	}
 }
+
 // Where the filesystem has no hard links, hmac.key is created directly.
 func TestClientCredentialsHMACKeyWithoutHardLinks(t *testing.T) {
 	dir := t.TempDir()
@@ -232,7 +233,6 @@ func TestClientCredentialsHMACKeyWithoutHardLinks(t *testing.T) {
 	}
 	assertOnlyHMACKey(t, dir)
 }
-
 
 // A first user whose hmac.key write fails (disk full, quota, a file size
 // limit; here RLIMIT_FSIZE=0) leaves nothing behind: the next process
@@ -339,4 +339,39 @@ func TestClientCredentialsStatusAgreesWithRequests(t *testing.T) {
 			t.Errorf("the other entry went: %v", err)
 		}
 	})
+}
+
+// On a filesystem without hard links, a first user whose direct hmac.key
+// write fails leaves nothing behind. The temporary key's write succeeds; the
+// fake link turns on RLIMIT_FSIZE=0 and reports EPERM, so only the
+// fallback's direct write fails.
+func TestClientCredentialsNoLinkFallbackFailedWriteLeavesNothing(t *testing.T) {
+	if dir := os.Getenv("BD_TEST_NOLINK_CHILD"); dir != "" {
+		ccLink = func(string, string) error {
+			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
+				return err
+			}
+			return &os.LinkError{Op: "link", Err: syscall.EPERM}
+		}
+		_, problem := ccLoadHMACKey(dir)
+		os.Stdout.WriteString("child problem: " + problem + "\n")
+		return
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestClientCredentialsNoLinkFallbackFailedWriteLeavesNothing$", "-test.v")
+	cmd.Env = append(bazeltest.ShardFreeEnv(os.Environ()), "BD_TEST_NOLINK_CHILD="+dir)
+	out, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "child problem: cannot be written") {
+		t.Fatalf("the child's direct write did not fail as set up:\n%s", out)
+	}
+	if des, _ := os.ReadDir(dir); len(des) != 0 {
+		var names []string
+		for _, de := range des {
+			names = append(names, de.Name())
+		}
+		t.Fatalf("the failed fallback write left %v", names)
+	}
+	if key, problem := ccLoadHMACKey(dir); problem != "" || len(key) != 32 {
+		t.Fatalf("a later process: %q", problem)
+	}
 }
