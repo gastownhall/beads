@@ -95,6 +95,13 @@ const idRetentionNoRenameDoorWaiverReason = "IDRetentionFixture.Rename is storag
 	"leg serves no identity change: the unit of work has no rename use case and the http client refuses it as " +
 	"unsupported. The guard is the shared rename body's (issueops.UpdateIssueIDInTx) and runs on every store leg"
 
+// labelEditorNoWireYetWaiverReason parks the LabelEditor contract on the http
+// leg until its wire slice: the role landed first, labels:rename and
+// labels:propagate land in bd serve next, and the client wave that dials them
+// adds the served wiring and deletes these waivers in the same diff.
+const labelEditorNoWireYetWaiverReason = "no wire operation yet: labels:rename / labels:propagate land with the bd serve slice " +
+	"and the http client's LabelEditor refuses as unsupported until its client wave wires the served leg"
+
 // The waivers of the three legs registered here. Each is registered beside its
 // leg rather than written into one literal, so a leg registered elsewhere
 // brings its waivers the same way; see unwiredContractEntrypoints.
@@ -120,6 +127,17 @@ func init() {
 		"RunIDRetentionRefusesARenameOntoARetiredID":                     idRetentionNoRenameDoorWaiverReason,
 	})
 	registerContractLegWaivers("http", map[string]string{
+		"RunLabelEditorRenameMovesTheLabelEverywhereAndCountsMerges": labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorRenameWritesOneLabelRenamedEventPerCarrier":   labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorRenameWithNoCarriersIsANoOp":                  labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorRenameRecordsOneHistoryEntry":                 labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorRenameRefusesAnUnusableRequest":               labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateLabelsEveryChildAndNothingElse":      labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateWritesNothingForALabeledChild":       labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateRecordsOneHistoryEntry":              labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateRefusesAMissingParent":               labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateRefusesAnUnusableRequest":            labelEditorNoWireYetWaiverReason,
+
 		"RunAsOfReadIsCompleteOnlyForTheAnsweringStoresHoldings":              asOfReadNoHTTPWireWaiverReason,
 		"RunAsOfReadRefusesAsGoneOrUnknownNeverSubstitutingAnotherVersion":    asOfReadNoHTTPWireWaiverReason,
 		"RunAsOfReadReportsTheAddressItServed":                                asOfReadNoHTTPWireWaiverReason,

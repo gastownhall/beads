@@ -42,6 +42,7 @@ go_library(
         "hook_issue_claimer.go",
         "hook_issue_operations.go",
         "hook_issue_reader.go",
+        "hook_label_editor.go",
         "hook_lease_reclaimer.go",
         "hook_memories.go",
         "hook_metadata_cas.go",

@@ -2,11 +2,11 @@ package issueops
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/steveyegge/beads/internal/types"
+	publicops "github.com/steveyegge/beads/issueops"
 )
 
 // GetLabelsInTx retrieves all labels for an issue within an existing transaction.
@@ -260,7 +260,10 @@ var renameLabelPlanes = [2]struct {
 // Compared after trimming so incidental leading/trailing whitespace on one
 // side does not mask the same no-op; the comparison itself stays
 // case-sensitive, matching label identity everywhere else in this store.
-var ErrRenameLabelSameName = errors.New("rename label: old and new label are the same")
+//
+// It is an ALIAS of the public leaf's issueops.ErrRenameLabelSameName, the
+// same value, so errors.Is matches under either name.
+var ErrRenameLabelSameName = publicops.ErrRenameLabelSameName
 
 // RenameLabelInTx renames a label across every issue and wisp that carries
 // it. An issue that already carries newLabel is a merge: the stale oldLabel
