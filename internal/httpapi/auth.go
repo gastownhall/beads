@@ -293,6 +293,17 @@ func ValidateAuthPosture(allowNonLoopback, hasAuthenticator, insecureNoAuth bool
 //     ambiguous_credential, but only on a server with more than one member,
 //     so a token-file-only server answers exactly what it answered before the
 //     chain existed.
+//
+// The trust model, for anyone adding a member:
+//
+//   - The server is only as strict as its most permissive member. A member
+//     accepts only a credential it has verified itself.
+//   - Every later member sees every Bearer token the token file does not hold,
+//     mistyped and rotated-out static tokens included. A member must never send
+//     a credential to another host (token introspection, say) unless that host
+//     is the token's intended audience.
+//   - A JWT member should answer not-mine for a Bearer token that is not
+//     JWT-shaped, so a rotated-out static token keeps logging unknown_token.
 
 // ErrNotMine is what an Authenticator returns when the request carries no
 // credential it can vouch for. It is never a refusal on its own: the chain
