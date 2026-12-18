@@ -5,9 +5,11 @@ description: Complete reference for bd configuration across config.yaml and data
 
 Complete configuration reference for beads.
 
+{/*
 Last reviewed: 2026-11-23
 
 Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `internal/configfile/`, and `internal/endpointtrust/`.
+*/}
 
 beads has two complementary configuration systems:
 

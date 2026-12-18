@@ -5,9 +5,11 @@ description: Configure bd setup recipes, hooks, and instruction files for Claude
 
 Configure your IDE or coding agent for optimal beads integration.
 
+{/*
 Last reviewed: 2026-12-18
 
 Freshness source: `cmd/bd/setup*.go` and `internal/recipes/`.
+*/}
 
 ## How `bd setup` Works
 
