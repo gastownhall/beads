@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -160,10 +161,21 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	u, err := url.Parse(f.URL)
 	if err != nil {
+		// url.Error repeats the input, userinfo and all; an "@" may
+		// introduce a credential, so such a url is not repeated at all.
+		if strings.Contains(f.URL, "@") {
+			return Target{}, fmt.Errorf("parsing url in %s: the url does not parse (not shown: it contains \"@\", which may carry a credential)", TargetFileName)
+		}
 		return Target{}, fmt.Errorf("parsing url in %s: %w", TargetFileName, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return Target{}, fmt.Errorf("url in %s has scheme %q; want http or https", TargetFileName, u.Scheme)
+	}
+	if u.Host == "" {
+		// An opaque url ("https:alice:pw@host") parses with no host and no
+		// userinfo; it is not repeated, since what follows the scheme may
+		// be a credential.
+		return Target{}, fmt.Errorf("url in %s names no host (not shown); re-run `bd connect <url>` with scheme://host", TargetFileName)
 	}
 	if err := checkNoUserinfo(u); err != nil {
 		return Target{}, err

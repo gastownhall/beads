@@ -387,6 +387,122 @@ bd audit record
   flag --stdin type=bool default="false" usage="Read a JSON object from stdin (must match audit.Entry schema)"
   flag --tool-name type=string default="" usage="Tool name (tool_call)"
 
+bd auth
+  use: "auth"
+  short: "Inspect the credential bd sends to an HTTP server"
+  group: "setup"
+  hidden: false
+  runnable: false
+  annotations: {bd:skip_store="1"}
+  long:
+    | Inspect the credential bd sends to an HTTP server (bd serve, or a hosted
+    | beads service).
+    |
+    | Every http request takes its bearer from one ladder, highest rung first,
+    | and the first rung that is configured for the server wins:
+    |
+    |   1. BEADS_HTTP_TOKEN=host[:port]=<token>
+    |   2. BEADS_HTTP_TOKEN_COMMAND=host[:port]=<command that prints a token>
+    |   3. the credentials file's [host:port] section (BEADS_CREDENTIALS_FILE,
+    |      else ~/.config/beads/credentials): a password key, or a method key
+    |   4. nothing: no Authorization header is sent
+    |
+    | bd auth status shows which rung would be used, and why the others are not.
+    | bd auth token prints the token itself, for scripts and debugging.
+    |
+    | Both act on the server this workspace is connected to (.beads/http_target.json,
+    | written by bd connect), or on the <url> given.
+
+bd auth status
+  use: "status [<url>]"
+  short: "Show which credential bd would send to a server, without sending it"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Show which credential bd would send to a server, without sending it.
+    |
+    | bd auth status resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and walks the credential ladder: BEADS_HTTP_TOKEN, then
+    | BEADS_HTTP_TOKEN_COMMAND, then the credentials file's [host:port] section. It
+    | reports the rung that would be used, and for every rung whether it is unset,
+    | scoped to another server, configured, or broken. For the credentials file it
+    | names the file, the section spelling that matched, and the method (a
+    | password, or a method key); a password that a method makes this bd ignore,
+    | or an unsupported method, is reported as a warning. What is known about a
+    | cached token is shown too.
+    |
+    | It never prints a token or a secret, never runs BEADS_HTTP_TOKEN_COMMAND or a
+    | method, and sends nothing, unless --check is given. A bearer bound for a
+    | plain-http server that is not loopback, which bd refuses to send without
+    | --allow-plaintext (bd connect) or BEADS_HTTP_ALLOW_INSECURE=1, is reported
+    | as an error.
+    |
+    | --check makes one authenticated request with the credential the ladder
+    | resolves (running the token command or method if that is the rung in use),
+    | retried at most once after a 401 if the ladder then yields a different
+    | credential (a read whose response headers stall is also replayed once, as on
+    | every command), and reports whether the server accepted it or, if it refused
+    | it, which credential was refused and the server's challenge. The request is
+    | the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
+    | getContext call, or BDP discovery (GET of the service url) for a BDP
+    | service that offers no v0 operations. Text the server sends back is shown
+    | with any credential bd sent removed.
+    |
+    | --json prints one object with a stable schema (schema_version 1): url,
+    | origin, target_source, target_file, active, rungs[] (rung, state, shadowed,
+    | variable, host_pattern, file, cache, error, warnings), plaintext_refused,
+    | error, and with --check a check object (request, accepted, status, detail,
+    | challenge). An env rung scoped to another server does not show its pattern.
+    |
+    | Exit status:
+    |   0  the ladder resolves (a credential, or none), and with --check the server
+    |      accepted the request
+    |   1  the server could not be resolved, a configured rung is broken or the
+    |      credential would be refused as plaintext (bd would fail every
+    |      request), or --check could not complete
+    |   2  --check: the server refused the credential (401)
+    |
+    | Examples:
+    |   bd auth status                              # the workspace's server
+    |   bd auth status https://bd.example.com       # any server
+    |   bd auth status --check                      # and ask the server
+    |   bd auth status --json
+  flag --check type=bool default="false" usage="make one authenticated request and report whether the server accepts the credential"
+
+bd auth token
+  use: "token [<url>]"
+  short: "Print the bearer token bd would send to a server"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Print the bearer token bd would send to a server, for scripts and debugging.
+    |
+    | bd auth token walks the same credential ladder every http request does
+    | (see bd auth --help), running BEADS_HTTP_TOKEN_COMMAND or a method if that
+    | is the rung in use, and prints the token on stdout followed by a newline. It
+    | always names the resolved server and the rung on stderr, never the token.
+    | bd never logs the token.
+    |
+    | Safety rules:
+    |   - stdout is a terminal: refused unless --force, which prints it with a
+    |     warning (a token on screen ends up in scrollback and screen shares).
+    |   - no <url>: the server comes from the workspace's .beads/http_target.json,
+    |     which a cloned repository can supply, so a script could be handed the
+    |     token for a server it did not choose. Without <url> the token is printed
+    |     only to a terminal (and so only with --force); scripts name the server.
+    |
+    | --json prints {"origin", "source", "token"} instead.
+    |
+    | Exit status: 0 on success; 1 when the server cannot be resolved, no
+    | credential is configured for it, a rung fails, or a safety rule refuses.
+    |
+    | Examples:
+    |   curl -H "Authorization: Bearer $(bd auth token https://bd.example.com)" ...
+    |   bd auth token --force                       # look at it, on a terminal
+  flag --force type=bool default="false" usage="print the token even when stdout is a terminal"
+
 bd backup
   use: "backup"
   short: "Back up your beads database"

@@ -129,7 +129,7 @@ func (c *Client) call(ctx context.Context, op string, args []CallArgument) (*Cal
 		return nil, err
 	}
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			return nil, fmt.Errorf("call %s: refreshing the credential for the %s at %s: %w", path, bdpServer, c.base.Redacted(), err)
 		}
