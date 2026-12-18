@@ -324,6 +324,7 @@ func TestDoltServer_Start_SecuresAPasswordlessRootBeforeLaunch(t *testing.T) {
 		t.Skipf("dolt not on PATH: %v", err)
 	}
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	writeCfg := func(port int) string {
 		path := filepath.Join(t.TempDir(), "config.yaml")
@@ -659,6 +660,12 @@ func TestDoltServerStartOverridesAnOperatorSecureFilePriv(t *testing.T) {
 	}
 	t.Run("kept with BEADS_DOLT_SECURE_FILE_PRIV=keep", func(t *testing.T) {
 		t.Setenv("BEADS_DOLT_SECURE_FILE_PRIV", "keep")
+		// A home of the test's own: a kept value inside the home directory is
+		// refused, and the system temp directory, where the value lives, is
+		// inside the user's real home on Windows (%LOCALAPPDATA%\Temp).
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		// Outside the workspace: the root here is a temp directory, and the
 		// workspace check covers the directory that holds it.
 		imports, err := os.MkdirTemp("", "imports")
@@ -696,8 +703,13 @@ func body2s(b []byte) string { return string(b) }
 // refused; a value that confines nothing is refused too.
 func TestKeptValueRefusals(t *testing.T) {
 	t.Setenv("BEADS_DOLT_SECURE_FILE_PRIV", "keep")
-	home := t.TempDir()
+	// The home in the form a resolved path takes (on Windows the temp
+	// directory can be spelled with an 8.3 short name), so "a link to home"
+	// resolves to the home itself.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	ws := filepath.Join(t.TempDir(), "repo")
 	require.NoError(t, os.MkdirAll(filepath.Join(ws, ".beads", "dolt"), 0o700))
 	require.NoError(t, os.Mkdir(filepath.Join(ws, ".git"), 0o700))
@@ -736,7 +748,7 @@ func TestKeptValueRefusals(t *testing.T) {
 		require.NoError(t, err)
 	})
 	ok := filepath.Join(t.TempDir(), "imports")
-	_, _, err := launchConfig("/x/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: "+fmt.Sprintf("%q", ok)+"\n"), filepath.Dir(root), dir)
+	_, _, err = launchConfig("/x/config.yaml", []byte("listener:\n  host: 127.0.0.1\n  port: 40001\nsystem_variables:\n  secure_file_priv: "+fmt.Sprintf("%q", ok)+"\n"), filepath.Dir(root), dir)
 	require.NoError(t, err)
 }
 
@@ -1069,6 +1081,7 @@ func internalPing(ctx context.Context, s *DoltServer, password string) error {
 func TestStartSecuresAfterDowngradeRecreatesPrivileges(t *testing.T) {
 	bin := realDoltBin(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -1141,6 +1154,7 @@ func TestStartSecuresAfterDowngradeRecreatesPrivileges(t *testing.T) {
 func TestStartFailsClosedWhenOfflineStepFails(t *testing.T) {
 	bin := realDoltBin(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -1191,6 +1205,7 @@ func startLikeAnOlderBD(t *testing.T, s *DoltServer) {
 func TestStartLeavesNoEmptyLoginWindow(t *testing.T) {
 	bin := realDoltBin(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -1258,6 +1273,7 @@ func TestStartLeavesNoEmptyLoginWindow(t *testing.T) {
 func TestStandInServerStopsAfterItsRootIsSecuredOnline(t *testing.T) {
 	bin := realDoltBin(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -1300,6 +1316,7 @@ func TestStandInServerStopsAfterItsRootIsSecuredOnline(t *testing.T) {
 func TestManualWayBackRestoresAPasswordlessRoot(t *testing.T) {
 	bin := realDoltBin(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -1396,6 +1413,7 @@ func TestStartSecuresStoresWithoutRootAtLocalhost(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", os.Getenv("HOME"))
 			rootDir := t.TempDir()
 			older(t, rootDir, tc.host, tc.then...)
 			for i := 1; i <= 2; i++ {
@@ -1410,6 +1428,7 @@ func TestStartSecuresStoresWithoutRootAtLocalhost(t *testing.T) {
 	}
 	t.Run("no root account", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		t.Setenv("USERPROFILE", os.Getenv("HOME"))
 		rootDir := t.TempDir()
 		older(t, rootDir, "", "CREATE USER 'admin'@'%'", "GRANT ALL ON *.* TO 'admin'@'%' WITH GRANT OPTION", "DROP USER 'root'@'localhost'")
 		s, err := NewDoltServer(bin, rootDir, internalConfig(t, freeTestPort(t)), filepath.Join(t.TempDir(), "server.log"), 0, "")

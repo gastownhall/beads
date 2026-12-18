@@ -605,6 +605,7 @@ func TestIsSharedDoltRoot(t *testing.T) {
 func TestSharedServerPathIgnoresARelativeDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("BEADS_SHARED_SERVER_DIR", ".beads")
 	got, err := SharedServerPath()
 	if err != nil {

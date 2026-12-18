@@ -168,6 +168,7 @@ func TestDoltServerRootRequiresPassword(t *testing.T) {
 func TestDoltServerMigratesPasswordlessRoot(t *testing.T) {
 	bin := requireDolt(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -263,6 +264,7 @@ func TestApplyRootPasswordRefusesAnotherPassword(t *testing.T) {
 func TestDoltServerStartFailsClosedWhenRootHasAnotherPassword(t *testing.T) {
 	bin := requireDolt(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	ctx := context.Background()
 
@@ -317,6 +319,7 @@ func offlineRootAccounts(t *testing.T, bin, rootDir, cfgDir string) map[string]s
 func TestClearRootPasswordTakesOnlyTheStoredPasswordOff(t *testing.T) {
 	bin := requireDolt(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	rootDir := t.TempDir()
 	cfgDir := filepath.Join(t.TempDir(), "doltcfg")
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -364,6 +367,7 @@ func TestClearRootPasswordTakesOnlyTheStoredPasswordOff(t *testing.T) {
 func TestDoltServerOnTheSharedRootGetsNoManagedPassword(t *testing.T) {
 	bin := requireDolt(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	sharedServer := filepath.Join(t.TempDir(), "shared-server")
 	t.Setenv("BEADS_SHARED_SERVER_DIR", sharedServer)
 	sharedRoot := filepath.Join(sharedServer, "dolt")
@@ -462,6 +466,7 @@ func TestDoltServerConfinesFileAccess(t *testing.T) {
 
 	t.Run("shared data (no password)", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		t.Setenv("USERPROFILE", os.Getenv("HOME"))
 		sharedServer := filepath.Join(t.TempDir(), "shared-server")
 		t.Setenv("BEADS_SHARED_SERVER_DIR", sharedServer)
 		sharedRoot := filepath.Join(sharedServer, "dolt")

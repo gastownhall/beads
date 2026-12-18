@@ -23,6 +23,7 @@ func skipOnWindows(t *testing.T) {
 func TestDirIsOutsideTheWorkspace(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	ws := t.TempDir()
 	a, err := Dir(filepath.Join(ws, ".beads", "dolt"))
 	if err != nil {
@@ -47,6 +48,7 @@ func TestDirIsOutsideTheWorkspace(t *testing.T) {
 func TestEnsureDirCreatesThePrivateParent(t *testing.T) {
 	skipOnWindows(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	root := filepath.Join(t.TempDir(), "dolt")
 	dir, err := EnsureDir(root)
 	if err != nil {
@@ -77,6 +79,7 @@ func TestEnsureDirCreatesThePrivateParent(t *testing.T) {
 func TestEnsureDirRestrictsAReadableParent(t *testing.T) {
 	skipOnWindows(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	root := filepath.Join(t.TempDir(), "dolt")
 	dir, err := EnsureDir(root)
 	if err != nil {
@@ -140,6 +143,7 @@ func TestEnsureDirRefusesWhatItCannotTrust(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", os.Getenv("HOME"))
 			root := filepath.Join(t.TempDir(), "dolt")
 			parent, err := ParentDir(root)
 			if err != nil {
@@ -215,6 +219,7 @@ func TestHomeUnusableFallsBackToAPrivateTempDir(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
 	for _, home := range []string{"relhome", "", ro} {
 		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		dir, err := EnsureDir("/ws/.beads/dolt")
 		if os.Geteuid() == 0 && home == ro {
 			continue // root can write a 0555 directory
@@ -284,6 +289,7 @@ func TestEnsureDirChecksAncestors(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "home")
 			mustDo(t, os.Mkdir(home, 0o700))
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			tc.setup(t, home)
 			_, err := EnsureDir(filepath.Join(t.TempDir(), "dolt"))
 			if tc.ok && err != nil {
@@ -313,6 +319,7 @@ func TestCheckOperatorValue(t *testing.T) {
 	skipOnWindows(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	open := filepath.Join(t.TempDir(), "open")
 	mustDo(t, os.Mkdir(open, 0o700))
 	mustDo(t, os.Chmod(open, 0o777)) //nolint:gosec // G302: the open mode is the point
@@ -361,6 +368,7 @@ func TestEnsureDirTightensWhatBdOwns(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	mustDo(t, os.Mkdir(home, 0o700))
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	root := filepath.Join(t.TempDir(), "dolt")
 	parent, err := ParentDir(root)
 	mustDo(t, err)
@@ -398,6 +406,7 @@ func TestEnsureDirCreatesPrivateWhateverTheUmask(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	mustDo(t, os.Mkdir(home, 0o700))
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	old := syscallUmask(0o002)
 	defer syscallUmask(old)
 	dir, err := EnsureDir(filepath.Join(t.TempDir(), "dolt"))
@@ -435,6 +444,7 @@ func TestEnsureDirGroupWritableAncestor(t *testing.T) {
 				}
 			}
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			_, err := EnsureDir(filepath.Join(t.TempDir(), "dolt"))
 			if tc.ok && err != nil {
 				t.Errorf("EnsureDir = %v, want success", err)
@@ -597,6 +607,7 @@ func TestPrivateDirAvoidsAGitWorkTreeAndIgnoresItsContent(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	dir, err := PrivateDir()
 	if err != nil {
 		t.Fatal(err)
@@ -617,6 +628,7 @@ func TestPrivateDirAvoidsAGitWorkTreeAndIgnoresItsContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home2)
+	t.Setenv("USERPROFILE", home2)
 	dir, err = PrivateDir()
 	if err != nil {
 		t.Fatal(err)
