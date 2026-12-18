@@ -120,7 +120,7 @@ func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	}
 
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			return fmt.Errorf("%s: refreshing the credential for the %s at %s: %w", r.Op, bdpServer, c.base.Redacted(), err)
 		}
@@ -134,7 +134,7 @@ func (c *Client) doBDPCall(ctx context.Context, r Request, out any) error {
 	if res.status < 200 || res.status >= 300 {
 		prob := mapProblem(c.target(r), res.status, res.header, res.body, c.maxRetry)
 		if res.status == http.StatusUnauthorized {
-			prob.CredentialSource = credentialSource(c.creds)
+			c.annotate401(prob, res.sentAuth)
 		}
 		return prob
 	}

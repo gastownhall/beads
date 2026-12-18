@@ -15,6 +15,7 @@ go_test(
     srcs = [
         "command_test.go",
         "creds_test.go",
+        "invalidate_test.go",
         "testmain_test.go",
     ],
     embed = [":creds"],

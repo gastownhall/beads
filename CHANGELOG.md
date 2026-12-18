@@ -237,6 +237,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`method = client_credentials` in the credentials file: bd mints its own
+  OAuth access token for a `bd connect` server.** A `[host:port]` section with
+  `method = client_credentials`, `token_endpoint`, `client_id` and
+  `client_secret_file` (an absolute path to an owner-only file) or
+  `client_secret_env` (the name of a variable a project `.beads/.env` can never
+  set) makes bd request a token with the RFC 6749 §4.4 client credentials
+  grant and send it as a Bearer to that server only. `scope`, `audience`,
+  `resource` and `token_endpoint_auth_method` (`client_secret_basic`, the
+  default, or `client_secret_post`) are optional. Tokens are cached for the
+  process and reused until shortly before they expire; a 401 drops the
+  refused token and mints once more, however many requests saw it. An inline
+  `client_secret`, an unknown, repeated or mixed-case key, plain http to a
+  non-loopback token endpoint and a DPoP token type are refused; errors name
+  the file and section, never a value. This replaces the `curl` recipe in
+  `BEADS_HTTP_TOKEN_COMMAND`. Sections without `method`, the environment
+  rungs and the Dolt password lookup are unchanged. The spec is
+  `engdocs/design/oauth-client-credentials.md`; issuer discovery and the
+  shared disk cache come later.
+
+- **A refused credential on a `bd connect` workspace says what was refused and
+  how to fix it.** The http client now parses the `WWW-Authenticate`
+  challenge on every 401 (RFC 9110 §11.6.1, bounded). The final error names
+  the rung the refused credential came from, or says no credential was
+  configured for the server's origin. It adds the server's sanitized `error`
+  and `realm`, and, for the default credential ladder, which settings to
+  check. Credential providers can implement the new optional
+  `RefreshChallenge`, which is told the exact `Authorization` value the
+  server refused.
+
+- **`bd auth status` and `bd auth token` show the credential bd sends to an
+  HTTP server.** `bd auth status [<url>] [--check] [--json]` walks the
+  credential ladder for the workspace's server (or `<url>`) without sending
+  anything or running the token command, and reports the rung that would be
+  used: `BEADS_HTTP_TOKEN`, `BEADS_HTTP_TOKEN_COMMAND`, or the credentials
+  file (which file, which section spelling, and whether it holds a password
+  or a `method`), each rung's state, and what is known about a cached token.
+  An unsupported `method`, or a `password` a method makes bd ignore, is a
+  warning. It never prints a token or a secret. `--check` makes one
+  authenticated handshake and reports accepted, or the refusal with the
+  server's challenge; the exit status is 0, 1 (a broken rung, or the check
+  could not complete) or 2 (refused). `--json` has a versioned schema.
+  `bd auth token [<url>]` prints the token the ladder resolves, for scripts;
+  it refuses a terminal unless `--force`, and without `<url>` (the workspace
+  target, which a cloned repository can supply) it prints only to a
+  terminal. A 401's hint now points at `bd auth status --check`.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
@@ -1740,6 +1786,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **A 401 re-runs `BEADS_HTTP_TOKEN_COMMAND` instead of resending its cached
+  token.** The command's token was cached for the process until near expiry
+  (about 50 s when the helper reports none), so a refused token was never
+  re-minted and the one retry was skipped. Now a 401 drops the cached token
+  if it is still the refused one, runs the command once more, and retries
+  once with the new token. A burst of 401s on one token runs the command
+  once, also across clients in one process. A command that prints the same
+  token again is not retried; one that fails stops the refused token from
+  being sent again. A revoked credential therefore costs one extra command
+  run per refused request.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

@@ -3,7 +3,9 @@ package creds
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -239,6 +241,41 @@ func (s CommandSource) Resolve(ctx context.Context) (Credential, bool, error) {
 	return Credential{Value: tok, Username: user, Kind: s.Kind, Expiry: expiry, Source: s.Name()}, true, nil
 }
 
+// Invalidator is the optional half of a Source that caches what it resolves:
+// InvalidateIf drops the cached credential, but only if it is still the one a
+// server refused. A caller passes the refused value it saw on the wire, never
+// its own current one, so a burst of refusals of one token re-mints once: the
+// first drop re-runs the source, and every later compare sees the new value
+// and is a no-op.
+type Invalidator interface {
+	InvalidateIf(refused string)
+}
+
+// InvalidateIf implements Invalidator for the command's cache entry.
+func (s CommandSource) InvalidateIf(refused string) {
+	if s.Command == "" {
+		return
+	}
+	InvalidateIf(s.Command, refused)
+}
+
+// InvalidateIf deletes command's cache entry if it still holds refused, so the
+// next resolve runs the helper again. A different cached value (already
+// re-minted), an absent entry or an empty refused value is left alone. The
+// compare is constant-time. The cache is shared by every slot keyed by the same
+// command string, so a BEADS_DOLT_CREDENTIAL_COMMAND that holds the same
+// command also re-runs once, which is harmless.
+func InvalidateIf(command, refused string) {
+	if command == "" || refused == "" {
+		return
+	}
+	credCacheMu.Lock()
+	defer credCacheMu.Unlock()
+	if c, ok := credCache[command]; ok && subtle.ConstantTimeCompare([]byte(c.token), []byte(refused)) == 1 {
+		delete(credCache, command)
+	}
+}
+
 const (
 	credCommandTimeout = 30 * time.Second // a helper that hangs must not wedge an open
 	credDefaultTTL     = 60 * time.Second // cache window when the helper reports no expiry
@@ -266,6 +303,8 @@ type cachedCred struct {
 var (
 	credCacheMu sync.Mutex
 	credCache   = map[string]cachedCred{}
+	// credInflight holds the run in progress per command, under credCacheMu.
+	credInflight = map[string]*credCall{}
 
 	// credRunner runs the helper; a package var so tests can stub it without a shell.
 	credRunner = func(ctx context.Context, command string) ([]byte, error) {
@@ -294,35 +333,98 @@ var (
 // resolveCredentialToken returns the token (and any username/expiry) for the given
 // helper command, using a process-level cache keyed by the command so repeated opens
 // don't re-spawn the helper until the token is near expiry. It is concurrency-safe.
+//
+// Resolves that miss together share one run (single flight, per command): a
+// burst of 401s across separate providers re-mints once, not once each. The
+// run belongs to no caller: it runs under the first caller's context values
+// but not its cancellation (context.WithoutCancel), bounded by
+// credCommandTimeout, so a caller that gives up never fails the others. Every
+// caller, the first included, waits on its own context.
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
-	now := time.Now()
-
 	credCacheMu.Lock()
-	if c, ok := credCache[command]; ok && now.Before(c.expires.Add(-credExpirySkew)) {
+	if c, ok := credCache[command]; ok && time.Now().Before(c.expires.Add(-credExpirySkew)) {
 		tok, user, exp := c.token, c.username, c.expires
 		credCacheMu.Unlock()
 		return tok, user, exp, nil
 	}
+	call, joined := credInflight[command]
+	if joined {
+		call.waiters++
+	} else {
+		call = &credCall{done: make(chan struct{}), err: errCredentialRunIncomplete}
+		credInflight[command] = call
+	}
 	credCacheMu.Unlock()
+	if !joined {
+		go call.run(context.WithoutCancel(ctx), command)
+	}
 
+	select {
+	case <-call.done:
+		if call.panicked != nil && !joined {
+			// The run is cleaned up; the caller that started it sees the
+			// panic, as it would have had the run been its own.
+			panic(call.panicked)
+		}
+		return call.cred.token, call.cred.username, call.cred.expires, call.err
+	case <-ctx.Done():
+		return "", "", time.Time{}, fmt.Errorf("credential command: %w", ctx.Err())
+	}
+}
+
+// errCredentialRunIncomplete is a run's result until it completes, so a run
+// that never assigns one (it panicked) is never read as an empty success.
+var errCredentialRunIncomplete = errors.New("credential command did not complete")
+
+// credCall is one in-flight run of a credential command. Its fields are
+// written before done is closed and read only after.
+type credCall struct {
+	done     chan struct{}
+	cred     cachedCred
+	err      error
+	panicked any
+	// waiters counts the resolves that joined the run (under credCacheMu);
+	// tests use it to know a waiter has joined.
+	waiters int
+}
+
+// run runs the helper once and publishes the result. The cache store, the
+// in-flight delete and the close happen in a defer, so a panicking run never
+// wedges the command for every later resolve.
+func (call *credCall) run(ctx context.Context, command string) {
+	defer func() {
+		if r := recover(); r != nil {
+			call.panicked = r
+			call.err = errors.New("credential command runner panicked")
+		}
+		credCacheMu.Lock()
+		if call.err == nil {
+			credCache[command] = call.cred
+		}
+		delete(credInflight, command)
+		credCacheMu.Unlock()
+		close(call.done)
+	}()
+	call.cred, call.err = runCredentialCommand(ctx, command)
+}
+
+// runCredentialCommand runs the helper once and parses its answer.
+func runCredentialCommand(ctx context.Context, command string) (cachedCred, error) {
+	now := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, credCommandTimeout)
 	defer cancel()
 	raw, err := credRunner(runCtx, command)
 	if err != nil {
-		return "", "", time.Time{}, fmt.Errorf("credential command failed: %w", err)
+		return cachedCred{}, fmt.Errorf("credential command failed: %w", err)
 	}
-	token, username, expiry, err = parseCredential(raw)
+	token, username, expiry, err := parseCredential(raw)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return cachedCred{}, err
 	}
 	if expiry.IsZero() {
 		expiry = now.Add(credDefaultTTL)
 	}
-
-	credCacheMu.Lock()
-	credCache[command] = cachedCred{token: token, username: username, expires: expiry}
-	credCacheMu.Unlock()
-	return token, username, expiry, nil
+	return cachedCred{token: token, username: username, expires: expiry}, nil
 }
 
 // parseCredential extracts the token (and any username/expiry) from a helper's
