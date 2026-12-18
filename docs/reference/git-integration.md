@@ -30,13 +30,9 @@ between machines.
 runtime files out of git. Never track the database directory
 (`.beads/embeddeddolt/` or `.beads/dolt/`) in git or via Git LFS.
 
-A `.beads/.gitignore` that an older bd wrote can lack patterns a newer bd
-adds. In server mode, `bd doctor` reports the file as outdated, and
-`bd doctor --fix` appends the missing patterns, keeping your own rules, and
-untracks runtime files that were already committed. Embedded mode (the
-default) and proxied-server mode do not run these checks: there, add the
-missing patterns to `.beads/.gitignore` by hand and run `git rm --cached`
-on any runtime file already committed.
+If an older `.beads/.gitignore` lacks patterns for runtime files, add
+the missing patterns and run `git rm --cached` on any runtime file
+already committed.
 
 ## Git Hooks
 
@@ -72,15 +68,9 @@ bd hooks install --shared   # Install to .beads-hooks/ (versioned, shareable wit
 bd hooks install --chain    # Run existing hooks before bd hooks
 ```
 
-When `bd` is not on the hook's `PATH` (a GUI git client, cron, or a minimal
-shell), the hook section still runs the chained `<hook-name>.old` next to the
-hook, which `bd hooks run` would otherwise have run, and fails the git
-operation only when that chained hook fails. As in `bd hooks run`, a
-`<hook-name>.old` that is itself a beads hook (a managed section, a shim, an
-inline hook, or a hook that calls `bd hooks run`) is skipped, as is one that
-is missing or not an executable file. Hook sections installed before
-this behavior skip the chained hook when `bd` is missing; run
-`bd hooks install` once to refresh them.
+In 1.4.0, if `bd` is missing from the hook's `PATH`, Git skips the
+chained `<hook-name>.old` too. Check the path in your Git client if
+the hook only works in a terminal.
 
 Hook installation is worktree-aware: `bd` resolves the shared git directory,
 so installing from a linked worktree works.
@@ -204,16 +194,8 @@ already-installed canonical hook sections. Automatic generated-policy adoption i
 tracked separately.
 
 When the timeout is reached, beads prints a warning and lets the git
-operation proceed, unless the deadline may have cut short a chained gate. For
-`pre-commit` and `pre-push`, when an executable `<hook-name>.old` that is not
-itself a beads hook sits next to the hook, the chained hook's result is not
-known: `bd` runs that chain and was stopped mid-wait, so the chain may have
-passed before beads' own work hung, been cut short, or never started. The hook
-therefore refuses: it exits with
-the timeout helper's status (124 for coreutils, 142 for Perl) and says the
-chained hook is not known to have passed. Raise `BEADS_HOOK_TIMEOUT`, or use
-`--no-verify` to skip hooks on purpose. The other hooks, and gate hooks with
-no chained hook, keep warning and continuing.
+operation proceed. A chained hook may have been interrupted. Check that
+it passed before relying on the commit or push.
 
 ## Conflict Resolution
 
