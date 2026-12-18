@@ -16,6 +16,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/issueops"
 )
 
 func realDoltTestServerRequired() bool {
@@ -1147,4 +1148,118 @@ func TestConcurrentWorkQueueDrain(t *testing.T) {
 		perWorker[actor]++
 	}
 	t.Logf("drain complete: %d issues across %d workers: %v", len(claimedBy), numWorkers, perWorker)
+}
+
+// =============================================================================
+// Test: Concurrent ready claim of ONE issue through the ReadyClaimer role
+//
+// `bd ready --claim` runs ReadyClaimer.ClaimNext. N callers race for a single
+// ready issue; exactly one may receive it and the rest must see an empty
+// front, whether the callers are distinct actors or share one (GH#5998).
+// =============================================================================
+
+func TestConcurrentReadyClaimNextHasExactlyOneWinner(t *testing.T) {
+	const (
+		numWorkers = 8
+		numRounds  = 4
+	)
+
+	for _, tc := range []struct {
+		name  string
+		actor func(worker int) string
+	}{
+		{"distinct actors", func(worker int) string { return fmt.Sprintf("worker-%d", worker) }},
+		{"one shared actor", func(int) string { return "fleet-worker" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, cleanup := setupConcurrentTestStore(t)
+			defer cleanup()
+			store.db.SetMaxOpenConns(numWorkers)
+
+			ctx, cancel := concurrentTestContext(t)
+			defer cancel()
+
+			claimer, err := store.ReadyClaimer()
+			if err != nil {
+				t.Fatalf("ReadyClaimer(): %v", err)
+			}
+
+			for round := 0; round < numRounds; round++ {
+				id := fmt.Sprintf("test-race-%02d", round)
+				label := fmt.Sprintf("lane-%02d", round)
+				if err := store.CreateIssue(ctx, &types.Issue{
+					ID:        id,
+					Title:     "contended ready work",
+					Status:    types.StatusOpen,
+					Priority:  2,
+					IssueType: types.TypeTask,
+					Labels:    []string{label},
+				}, "seeder"); err != nil {
+					t.Fatalf("round %d: seed %s: %v", round, id, err)
+				}
+
+				start := make(chan struct{})
+				winners := make([]string, numWorkers)
+				errs := make([]error, numWorkers)
+				var wg sync.WaitGroup
+				for w := 0; w < numWorkers; w++ {
+					wg.Add(1)
+					go func(worker int) {
+						defer wg.Done()
+						<-start
+						result, err := claimer.ClaimNext(ctx, issueops.ClaimNextRequest{
+							Actor:  tc.actor(worker),
+							Filter: issueops.ReadyRequest{Labels: []string{label}},
+						})
+						if err != nil {
+							errs[worker] = err
+							return
+						}
+						if result.Claimed != nil {
+							winners[worker] = result.Claimed.ID
+						}
+					}(w)
+				}
+				close(start)
+				wg.Wait()
+
+				won := 0
+				winner := ""
+				for w := 0; w < numWorkers; w++ {
+					if errs[w] != nil {
+						t.Errorf("round %d: worker %d: ClaimNext: %v", round, w, errs[w])
+					}
+					if winners[w] == "" {
+						continue
+					}
+					won++
+					winner = tc.actor(w)
+					if winners[w] != id {
+						t.Errorf("round %d: worker %d claimed %s, want %s", round, w, winners[w], id)
+					}
+				}
+				if won != 1 {
+					t.Fatalf("round %d: %d callers received %s, want exactly 1", round, won, id)
+				}
+
+				got, err := store.GetIssue(ctx, id)
+				if err != nil {
+					t.Fatalf("round %d: GetIssue(%s): %v", round, id, err)
+				}
+				if got.Status != types.StatusInProgress || got.Assignee != winner {
+					t.Errorf("round %d: %s is status=%s assignee=%q, want in_progress held by %q",
+						round, id, got.Status, got.Assignee, winner)
+				}
+				var claimEvents int
+				if err := store.db.QueryRowContext(ctx,
+					"SELECT COUNT(*) FROM events WHERE issue_id = ? AND event_type = ?",
+					id, types.EventClaimed).Scan(&claimEvents); err != nil {
+					t.Fatalf("round %d: count claim events: %v", round, err)
+				}
+				if claimEvents != 1 {
+					t.Errorf("round %d: %s has %d claim events, want 1", round, id, claimEvents)
+				}
+			}
+		})
+	}
 }
