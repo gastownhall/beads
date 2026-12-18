@@ -109,7 +109,7 @@ func runDuplicate(cmd *cobra.Command, args []string) error {
 
 	// Close the duplicate issue through the lifecycle operation so it records
 	// the complete closure state.
-	if err := store.CloseIssue(ctx, duplicateID, "", actor, ""); err != nil {
+	if err := store.CloseIssue(ctx, duplicateID, "duplicate of "+canonicalID, actor, ""); err != nil {
 		return fmt.Errorf("failed to close duplicate: %w", err)
 	}
 
@@ -179,7 +179,7 @@ func runSupersede(cmd *cobra.Command, args []string) error {
 
 	// Close the superseded issue through the lifecycle operation so it records
 	// the complete closure state.
-	if err := store.CloseIssue(ctx, oldID, "", actor, ""); err != nil {
+	if err := store.CloseIssue(ctx, oldID, "superseded by "+newID, actor, ""); err != nil {
 		return fmt.Errorf("failed to close superseded issue: %w", err)
 	}
 
