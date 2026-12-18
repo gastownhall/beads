@@ -49,12 +49,6 @@ database indefinitely.
 On 1.4.0, refresh with `bd export -o .beads/issues.jsonl` or use
 `bd export -o <resolved-path>` if you've configured `export.path`.
 
-<Accordion title="Why does my source build offer a different check?">
-Only on main after 1.4.0, `bd doctor --check=export` is the missing-ID staleness detector.
-It checks ID coverage only. Matching IDs tell you nothing about changes
-to an issue's description or status.
-</Accordion>
-
 ## Hooks
 
 The pre-commit hook refreshes `.beads/issues.jsonl` when `export.auto=true`

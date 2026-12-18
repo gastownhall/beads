@@ -135,8 +135,8 @@ bd blocked
   Blocked by 2 open dependencies: [beads-demo-te5.1 beads-demo-te5.2]
 ```
 
-The two blockers can appear in either order. Use `--type task` to see only the tasks the agents can claim, leaving
-the epic out of the list.
+The two blockers can appear in either order. Filter by `--type task`
+to leave the epic out of the list of ready work.
 
 ```bash
 bd ready --type task
@@ -229,8 +229,8 @@ If blue finished the route, only the rainy-day task still blocks assembly.
   Blocked by 1 open dependencies: [beads-demo-te5.2]
 ```
 
-Ask the second agent to finish. If you're playing both roles, close
-the second task yourself.
+Ask the second agent to finish. If you're playing both roles, use
+the ID assigned to green. In this example green wrote `rain.md`.
 
 ```bash
 bd --actor green close beads-demo-te5.2
@@ -285,3 +285,7 @@ clones exchange Beads history by pushing and pulling through a Dolt
 remote, which can use the same Git repository as your code. They see
 each other's changes after syncing. Follow [Sync Setup](/getting-started/sync-setup)
 to try that workflow.
+
+For a longer-running project, check `bd stats` to see how many issues
+have accumulated. [Review maintenance options](/architecture/dolt#maintenance-%E2%80%94-bd-prune-and-bd-purge)
+before deleting closed issues. This demo needs no cleanup.

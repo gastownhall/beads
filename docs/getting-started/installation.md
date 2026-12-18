@@ -3,8 +3,8 @@ title: Installation
 description: Install the bd CLI, Claude Code plugin, and MCP server on macOS, Linux, Windows, and FreeBSD via Homebrew, npm, or go install
 ---
 
-Install `bd` once, then use it in each project. The CLI includes the
-embedded database. You can add [editor integrations](/getting-started/ide-setup)
+Install `bd` once, then use it in each project. The prebuilt CLI includes
+Dolt, a database that keeps a history of issue changes. You can add [editor integrations](/getting-started/ide-setup)
 or an [MCP server](/integrations/mcp-server) for tools without shell access.
 The MCP server also needs `bd`.
 
@@ -15,19 +15,23 @@ Beads 1.4.0 can refuse even `bd export` on an older database.
 
 ## Quick Install (Recommended)
 
+Choose one method. After installing, [check your version](#verifying-installation).
+
 ### Homebrew (macOS/Linux)
 
 ```bash
 brew install beads
 ```
 
-Homebrew core's `beads` formula is the supported Homebrew package. If you
-previously installed the old tap formula as `bd`, see
-[Migrating from the old Homebrew tap](/getting-started/upgrading#homebrew) to
-switch to the core formula.
+If you installed the old tap formula as `bd`, follow
+[Migrating from the old Homebrew tap](/getting-started/upgrading#homebrew)
+to switch to the Homebrew core formula.
 
-Check `bd version`. For these docs, look for `1.4.0`. Continue with
-[Quick Start](/getting-started/quickstart) or [join an existing project](/getting-started/sync-setup).
+**npm (macOS, Linux or Windows)** is another option if you have Node.js.
+
+```bash
+npm install -g @beads/bd
+```
 
 ### Mise-en-place (macOS/Linux/Windows)
 
@@ -72,8 +76,6 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 | **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.4+, C compiler | Full embedded-Dolt support |
 | **From source** | Contributors only | `make install` | Go 1.27.4+, Git, Make | Full control, can modify code |
 | **AUR (Arch)** | Arch Linux users | `yay -Syu` | yay/paru | Community-maintained |
-
-**TL;DR:** Use Homebrew if available. Use npm if you're in a Node.js environment. Use the script for quick one-off installs or CI.
 
 ## Go Install and Build Dependencies
 
@@ -221,11 +223,9 @@ half natively:
 
 ### Windows 11
 
-Beads ships with native Windows support—no MSYS or MinGW required.
-
-**Prerequisites:**
-- [Go 1.27.4+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
-- Git for Windows
+For the prebuilt Windows release, use PowerShell. Install Git for Windows
+if you plan to sync through Git. Only Go builds need [Go 1.27.4+](https://go.dev/dl/)
+and `%USERPROFILE%\go\bin` on your `PATH`.
 
 **Via PowerShell script**:
 ```pwsh
@@ -239,7 +239,7 @@ The script installs a prebuilt Windows release if available and verifies the dow
 $env:CGO_ENABLED="0"; go install github.com/steveyegge/beads/cmd/bd@latest
 ```
 
-This produces a server-mode-only binary with no C compiler requirement — the fastest path to a working `bd` on Windows.
+This build requires a separate Dolt SQL server. Use `bd init --server`.
 
 **Via go install** (embedded-capable, needs a Windows CGO toolchain):
 ```pwsh
@@ -347,12 +347,17 @@ For Sourcegraph Amp configuration and detailed MCP server documentation, see [MC
 
 ## Verifying Installation
 
-After installing, verify bd is working:
-
 ```bash
 bd version
-bd help
 ```
+
+```text
+bd version 1.4.0 (98652e20e: HEAD@98652e20e06d)
+```
+
+Look for `1.4.0`. The build details in parentheses can vary.
+Run `bd help` to browse commands, [try Beads](/getting-started/quickstart#initialize)
+or [join an existing project](/getting-started/sync-setup#cloning-to-a-new-computer).
 
 ## Troubleshooting
 

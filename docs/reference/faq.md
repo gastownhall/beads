@@ -7,7 +7,10 @@ description: Common questions about beads and how to use it effectively
 
 ### What is beads?
 
-Beads (`bd`) is a lightweight, Dolt-backed issue tracker designed for AI coding agents. It provides dependency-aware task management with built-in sync across machines, so agents and humans can collaborate from the same task graph. See [Core Concepts](/core-concepts/index) for the full model.
+Beads (`bd`) is a self-hosted issue tracker for you and your coding agents.
+It uses dependencies to [show which issues are ready](/core-concepts/index).
+Agents in one workspace share a database. Teammates in separate clones
+see changes after [pushing and pulling](/getting-started/sync-setup).
 
 ### Can I use Beads alongside GitHub Issues or Jira?
 

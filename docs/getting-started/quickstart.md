@@ -13,9 +13,14 @@ Already using Beads? Read [Upgrading](/getting-started/upgrading) before
 replacing your binary. Joining a project with a shared database? Follow
 [Sync setup](/getting-started/sync-setup) instead of initializing a new one.
 
-For a first install, choose one method from [Installation](/getting-started/installation).
-For example, with Homebrew on macOS or Linux, run `brew install beads`.
-With npm, run `npm install -g @beads/bd`. Check your version.
+On macOS or Linux with Homebrew, install Beads once.
+
+```bash
+brew install beads
+```
+
+For npm, Windows or other options, see [Installation](/getting-started/installation).
+Check that your terminal finds `bd`.
 
 ```bash
 bd version
@@ -36,8 +41,8 @@ cd beads-demo
 bd init
 ```
 
-Press **Enter** at each prompt to accept the default, **No**. This is
-your own demo, and you don't need a separate export of your issues.
+Press **Enter** to answer **No** to both questions. You're working in
+your own repository, and you don't need a separate export of your issues.
 
 ```text
 Contributing to someone else's repo? [y/N]:

@@ -8,16 +8,33 @@ parsing an issue's title or description.
 
 ## Count issues by metadata
 
+In an empty demo project, create two issues for the same team in different areas.
+
 ```bash
 bd create "Fix login timeout" -t bug --metadata '{"team":"identity","area":"login"}'
+bd create "Review password resets" --metadata '{"team":"identity","area":"recovery"}'
+```
+
+```text
+✓ Created issue: beads-demo-rg1 — Fix login timeout
+✓ Created issue: beads-demo-r5f — Review password resets
+```
+
+Count the team's issues, then narrow the count to login issues.
+
+```bash
 bd count --metadata-field team=identity
 bd count --metadata-field team=identity --metadata-field area=login
 ```
 
-The first count covers the identity team. The second counts only that
-team's login issues. Each filter must match. Use `bd list` with the same
-filters to see matching issues. Specify `--status open` on both commands
-to compare open issues.
+```text
+2
+1
+```
+
+Both issues match the team. Only the first also matches the area.
+Use `bd list` with the same filters to see the IDs. To compare open
+issues, specify `--status open` on both `bd count` and `bd list`.
 
 ## Example: Agent Execution Metadata
 

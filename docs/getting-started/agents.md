@@ -13,7 +13,7 @@ work on. For editor hooks, see [Agent and IDE setup](/getting-started/ide-setup)
 
 ## Find work
 
-In a [synced clone](/getting-started/sync-setup), pull before choosing work.
+In a [synced clone](/getting-started/sync-setup), run `bd dolt pull` before choosing work.
 Run these commands in the project directory.
 
 ```bash
@@ -82,7 +82,8 @@ In a synced clone, push the handoff with `bd dolt push`.
 
 ## Resume and finish
 
-Start a fresh session in the same project. Check what was in progress.
+Start a fresh session in the same project with the same actor name.
+If you switched clones, run `bd dolt pull` first. Check what was in progress.
 
 ```bash
 bd prime
@@ -97,7 +98,7 @@ NOTES
   Next, check whether the opening paragraph explains who the project is for.
 ```
 
-Check the ID and assignee. If `--current` shows a different issue, use
+Check the ID and assignee. If `--current` shows a different issue or none, use
 the original review ID with `bd show beads-demo-998`. For this exercise,
 imagine you've finished the review. In a real project, verify the work first.
 

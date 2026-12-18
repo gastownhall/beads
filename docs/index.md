@@ -22,22 +22,22 @@ migration.
 ## Where to start
 
 - **Trying Beads?** Bring a terminal and Git. The [Quick Start](/getting-started/quickstart)
-  shows why two open issues can mean just one ready task.
+  shows why only one of two open issues is ready.
 - **Directing agents?** [Take the tour](/getting-started/tour). Assign a
   review, then let two agents choose separate tasks in the same project.
 - **Joining a project?** [Get your team's issues](/getting-started/sync-setup#cloning-to-a-new-computer)
   after cloning the code.
-- **Working with a coding agent?** [Follow one issue across sessions](/getting-started/agents)
+- **Resuming work?** [Follow one issue across sessions](/getting-started/agents)
   or [connect your editor](/getting-started/ide-setup).
 
 ## Why Beads?
 
-- **Which task can start?** A README review needs a draft. `bd ready` shows
+- **Which issue is ready?** A README review needs a draft. `bd ready` shows
   **Draft the README** first. Close it and **Review the README** appears.
 - **Who's working on it?** `bd update <id> --claim` assigns the issue
   and marks it in progress in one step.
 - **Where did we stop?** Append a note to the issue. In a new session,
-  `bd show --current` helps you find that work and read the next step.
+  use the same actor name with `bd show --current` to find your work.
 
 ## Core Concepts
 
@@ -55,7 +55,7 @@ migration.
 ## For AI Agents
 
 Follow [one issue across agent sessions](/getting-started/agents).
-Start with `bd ready --json`. Use an ID from that result with `bd show <id> --json`
+In a synced clone, run `bd dolt pull` first. Check `bd ready --json`. Use an ID from that result with `bd show <id> --json`
 before claiming it. If the claim fails, refresh the list. Another agent may
 have claimed the issue.
 

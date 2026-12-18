@@ -9,7 +9,7 @@ can [resume an issue](/getting-started/agents) without your previous chat.
 Any agent with shell access can run `bd` directly. You can
 [try the tour](/getting-started/tour) before configuring an integration.
 
-Last reviewed: 2026-12-15
+Last reviewed: 2026-12-18
 
 Freshness source: `cmd/bd/setup*.go` and `internal/recipes/`.
 
@@ -24,15 +24,29 @@ because `bd init` can already have configured it.
 bd setup claude --check
 ```
 
-If the check says the integration is missing or stale, install it and
-verify again.
+If the check says `(current)`, skip setup. Even after `bd init`, you
+may see this message in 1.4.0. Paths here are abbreviated.
+
+```text
+⚠ Claude Code integration installed but stale: …/CLAUDE.md
+  Run: bd setup claude (to update)
+```
+
+For a missing or stale integration, refresh the project instructions and
+hooks, then check again.
 
 ```bash
 bd setup claude
 bd setup claude --check
 ```
 
-Restart the editor and ask the agent which issues are ready.
+```text
+✓ Project hooks installed: …/.claude/settings.json
+✓ Claude Code integration installed: …/CLAUDE.md (current)
+```
+
+Restart Claude Code and ask which issues are ready. Compare its answer
+with `bd ready` in the same project.
 To uninstall this integration, use `bd setup claude --remove`.
 
 | Recipe | Files written | Details |

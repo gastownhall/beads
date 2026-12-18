@@ -40,9 +40,6 @@ database name and [server selection](/recovery/legacy-upgrades#check-the-server-
 before checking a familiar issue ID. Keep any changes made in the other
 database until you reconcile them.
 
-Newer source builds can select a sole existing embedded database or
-refuse when several exist. Don't rely on that safeguard in 1.4.0.
-
 ## Precedence
 
 For Viper-managed (YAML) keys, highest to lowest:
@@ -196,15 +193,8 @@ commit stages at least one `.beads/` path, and never when
 `.beads/issues.jsonl` itself is staged for deletion. A commit that stages no
 beads paths does not refresh the export.
 
-On 1.4.0, refresh explicitly with `bd export -o .beads/issues.jsonl`
-or use your configured export path. This release rejects the `export`
-doctor check.
-
-<Accordion title="Why does my source build offer a different check?">
-Only on main after 1.4.0, `bd doctor --check=export` is the missing-ID staleness detector.
-It warns about missing IDs and names `bd export -o <resolved-path>` as the refresh action.
-It checks ID coverage only. Bare `bd doctor` and `bd doctor --check=artifacts` do not perform this coverage check.
-</Accordion>
+Refresh the file with `bd export -o .beads/issues.jsonl` or use the
+path in `export.path`. `bd doctor --check=export` is unavailable in 1.4.0.
 
 The export file is not a database backup: for recovery, use `bd backup`
 with the `init` and `sync` subcommands (see [Dolt History, Backup, and Push](#dolt-history-backup-and-push)).

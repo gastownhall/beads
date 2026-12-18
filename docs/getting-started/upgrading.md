@@ -91,8 +91,24 @@ embedded clone only. If the designated database runs on a server, follow
 
 ```bash
 bd version
-bd migrate schema && bd dolt push
+bd migrate schema
 ```
+
+The migration can finish as the database opens. Even on the first run
+you may see this success message.
+
+```text
+✓ Schema already at v74
+```
+
+If migration failed or was refused, [stop here](/recovery/upgrade).
+After a successful migration, publish the new schema.
+
+```bash
+bd dolt push
+```
+
+Wait for `Push complete.` before switching to the other clones.
 
 On each other embedded clone, run `bd dolt pull` **with the old binary**
 after the migrator pushes. Immediately install 1.4.0. Run no other old
@@ -120,9 +136,8 @@ If an administrator manages your database schema, have them coordinate
 this upgrade. Otherwise schedule one maintenance window per database.
 
 **Plan for issue reads to stop.** A 1.3.1 client could still read issues
-on some 1.2.x servers. In 1.4.0 every issue read needs `arrival_seq`,
-added by migration 0073. Until migration, the new client can't read issues
-even on a 1.3.x server. Keep old clients stopped after migration too.
+on some 1.2.x servers. The 1.4.0 client needs a new column (`arrival_seq`)
+even to read a 1.3.x database. Keep old clients stopped after migration too.
 
 1. Stop all clients, including library users of a proxy's backend. Complete
    any remote sync and [back up on the server](#back-up-first-with-the-binary-you-have-now).
@@ -158,25 +173,21 @@ Use the command that matches your install method. For Go builds of 1.4.0, use Go
 
 | Install method | Platforms | Command |
 |---|---|---|
-| Quick install script | macOS, Linux, FreeBSD | `curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh \| bash` |
-| PowerShell installer | Windows | `irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 \| iex` |
 | Homebrew | macOS, Linux | `brew upgrade beads` |
-| go install (server-mode only) | macOS, Linux, FreeBSD, Windows | `CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest` |
-| go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
+| Quick install script | macOS, Linux, FreeBSD | `curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh \| bash` |
+| PowerShell installer | Windows | `irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 \| iex` |
+| go install (server-mode only) | macOS, Linux, FreeBSD, Windows | `CGO_ENABLED=0 go install github.com/steveyegge/beads/cmd/bd@latest` |
+| go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | From source (Unix shell) | macOS, Linux, FreeBSD | `make install` from a checkout of `v1.4.0` |
 
 ### Homebrew
 
-```bash
-brew upgrade beads
-```
-
 {/* Canonical Homebrew tap-migration snippet. The installation page links
     here; keep the two in sync. */}
-If you still have the old tap formula installed as `bd`, switch to the
-Homebrew core formula:
+For the current formula, run `brew upgrade beads`. If you still have
+the old tap formula installed as `bd`, switch to Homebrew core first.
 
 ```bash
 brew uninstall bd
@@ -187,8 +198,6 @@ brew install beads
 
 ## After Upgrading
 
-A successful `bd migrate schema` can print `Schema already at v74` even
-on the first run. The database can reach v74 while the command opens it.
 In server mode, if `bd doctor` still reports a 1.3.x version marker, run
 bare `bd migrate` once per database to update the marker.
 
@@ -220,25 +229,11 @@ too. The old cursor rollback procedure cannot undo this migration.
 
 Migration 0059 could leave incorrect `is_blocked` values, hiding ready
 issues or exposing blocked ones ([#7037](https://github.com/gastownhall/beads/issues/7037)).
-On 1.4.0 and **v1.3.4 or earlier**, run `bd recompute-blocked --json`
-once per database and in each clone with wisps. It recomputes flags
-from dependencies and commits corrections. The count includes flags
-left stale for any reason.
-
-<Accordion title="Source builds with migration 0075 (after 1.4.0)">
-These builds repair them automatically. The repair commit replicates to
-other clones. An interrupted repair continues without a prompt or `BD_ALLOW_MIGRATE`
-on the next migrating open. In embedded mode that means the next command,
-including a read. The next write handles it on a server because in server mode a read does not migrate.
-If a pass was killed during the recompute and left dirty tables, review
-the changes and run `bd dolt commit` before retrying.
-
-**Wisps are clone-local.** Each clone repairs its own wisps. Run
-`bd recompute-blocked` for any remaining issues blocked by local wisps.
-The automatic repair skips the mutation journal, so consumers must refresh
-their readiness snapshot. The reported total counts flag flips, possibly
-more than one per row. It is not a count of rows 0059 broke.
-</Accordion>
+The `bd recompute-blocked` step [after upgrading](#after-upgrading)
+repairs these flags and commits corrections. Run it once per database
+and in each clone with wisps (temporary issues stored only in that clone).
+On 1.4.0 and v1.3.4 or earlier, use `bd recompute-blocked --json` to
+see the count. It includes flags left stale for any reason.
 
 ## Cross-era upgrades
 

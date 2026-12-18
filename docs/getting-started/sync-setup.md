@@ -29,48 +29,77 @@ for pushes and pulls.
 
 ### 1. Initialize beads
 
+If your Git remote `origin` already
+has Beads history, [bootstrap a fresh clone](#cloning-to-a-new-computer).
+For a new database, `bd init` can install hooks and commit project files.
+
 ```bash
 cd your-project
 bd init
 ```
 
-This creates the `.beads/` directory with a Dolt database. If the git repo has
-an `origin` remote, `bd init` also configures a Dolt remote named `origin`
-pointing at that same git URL. Dolt stores issue data under `refs/dolt/data`,
-separate from normal source branches.
+For your own project, accept the [default answers](/getting-started/quickstart#initialize).
+Beads creates a local database and normally configures `origin` for Dolt.
+Share the setup commit through your usual Git workflow so the second
+clone gets the project configuration.
 
 ### 2. Create some issues
 
+If you already have an issue to check on the second computer, use it.
+Otherwise create one and note its ID.
+
 ```bash
-bd create "Set up CI pipeline" -p 1 -t task
-bd create "Add authentication" -p 2 -t feature
-bd list
+bd create "Draft the README"
+```
+
+```text
+✓ Created issue: repo-67o — Draft the README
+  Priority: P2
+  Status: open
 ```
 
 ### 3. Verify or add a Dolt remote
 
-In a normal git repo with `origin`, this should already be configured:
+Check where Beads will publish your issues.
 
 ```bash
 bd dolt remote list
-# Expected: origin  <your git origin URL>
 ```
 
-If the list is empty, [add a remote](#existing-projects-without-a-dolt-remote)
+For a project hosted on GitHub, the result can look like this.
+
+```text
+origin               git+https://github.com/org/repo.git
+```
+
+Confirm that the URL points to the intended repository. If you see
+`No remotes configured.`, [add a remote](#existing-projects-without-a-dolt-remote)
 before continuing.
 
 ### 4. Push your issues
+
+This publishes the database history to everyone with access to the remote.
 
 ```bash
 bd dolt push
 ```
 
-Verify the push worked:
+```text
+Pushing to Dolt remote...
+Push complete.
+```
+
+Check that Git now has the Beads history.
 
 ```bash
 git ls-remote origin refs/dolt/data
-# Expected: <hash>  refs/dolt/data
 ```
+
+```text
+1d0fd20f3ebd0af2e165e8b843e766563c74d7db  refs/dolt/data
+```
+
+Your hash will differ. Look for `refs/dolt/data` after it.
 
 ## Existing Projects Without a Dolt Remote
 
@@ -86,10 +115,10 @@ Use one URL, either SSH as shown or `git+https://github.com/org/repo.git`.
 ```bash
 bd dolt remote add origin git+ssh://git@github.com/org/repo.git
 bd dolt remote list
-bd dolt push
 ```
 
-Adding `origin` writes `sync.remote` to `.beads/config.yaml`. Make sure
+Adding `origin` writes `sync.remote` to `.beads/config.yaml`. Verify the
+URL before [pushing your issues](#4-push-your-issues). Make sure
 the change reaches teammates through Git. A fresh clone uses `bd bootstrap`.
 An existing copy of the same database uses `bd dolt pull`.
 
@@ -110,9 +139,18 @@ In a fresh Git clone, preview the source before creating a database.
 bd bootstrap --dry-run
 ```
 
-Check that the plan names the expected remote. If it proposes an empty
-database or an unexpected backup, stop and check access to the remote.
-Otherwise, run
+```text
+Bootstrap plan: clone from remote
+  Remote: https://github.com/org/repo.git
+  Database: repo
+```
+
+Check the URL and database name. If you expected shared history and
+the plan proposes a fresh database, JSONL import or backup restore,
+stop and check access to the remote.
+
+Confirm the plan at the `Proceed?` prompt only if it still matches.
+Then check the remote and issue list.
 
 ```bash
 bd bootstrap
@@ -120,8 +158,19 @@ bd dolt remote list
 bd list
 ```
 
-Pick an ID from the list and run `bd history <id>` to check that issue's
-history. Then continue with [Day-to-day sync](#day-to-day-sync).
+```text
+origin               git+https://github.com/org/repo.git
+○ repo-67o P2 Draft the README
+```
+
+Look for the ID from the first computer. Use it to check the issue's history.
+
+```bash
+bd history repo-67o
+```
+
+You should see the original creation entry. Continue with
+[Day-to-day sync](#day-to-day-sync).
 
 ### Manual path (if bootstrap fails)
 
@@ -134,7 +183,6 @@ reported `Database already exists`, check `bd dolt status` and
 
 ```bash
 git ls-remote origin refs/dolt/data
-# Expected: <hash>  refs/dolt/data
 ```
 
 If the command fails or the ref is absent, stop and confirm the remote
@@ -166,9 +214,11 @@ This clones the Dolt data and persists `sync.remote`. You can skip
 **Step 3. Verify**
 
 ```bash
-bd dolt remote list   # should show origin
-bd list               # should show your issues
+bd dolt remote list
+bd list
 ```
+
+Check for `origin` and the issue ID from the first computer.
 
 ## Day-to-day Sync
 
@@ -184,7 +234,7 @@ bd ready
 | First computer | Second computer |
 | --- | --- |
 | Create a bead and copy its ID. Run `bd dolt push`. | Run `bd dolt pull` and find that ID in `bd ready`. |
-| | Claim the issue, complete the work, then run `bd close <id> --reason "Done"` and `bd dolt push`. |
+| | Claim it with `bd update <id> --claim`, complete the work, then run `bd close <id> --reason "Done"` and `bd dolt push`. |
 | Run `bd dolt pull` and `bd show <id>`. Check for `closed`. | |
 
 ### Important rules
