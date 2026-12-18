@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/steveyegge/beads/internal/storage"
 	storageissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	publicops "github.com/steveyegge/beads/issueops"
 )
@@ -36,159 +35,52 @@ type importer struct {
 var _ publicops.Importer = (*importer)(nil)
 
 // ImportBatch writes the whole batch in ONE unit of work and commits it as
-// ONE history entry: the issue rows through the SAME batch-upsert engine the
-// classic stores run (internal/storage/issueops.CreateIssuesInTxWithResult —
-// conditional row upsert, idempotent label/comment/dependency merge, child
-// counters, blocked recompute), the memory records, and the optional
-// issue_prefix reconciliation. A request-level failure rolls all of it back.
+// ONE history entry, through the shared transaction body every Importer
+// accessor runs (internal/storage/issueops.ImportBatchInTx: the batch-upsert
+// engine for the rows, the memory records, and the optional issue_prefix
+// reconciliation). A request-level failure rolls all of it back.
 //
 // The engine's callbacks land in the result instead of being exposed on the
 // request: RunTxResult retries the whole attempt on a serialization failure,
 // and result state declared inside the attempt cannot leak between retries
-// the way a caller's callback accumulator would.
+// the way a caller's callback accumulator would. The ROWS are per attempt for
+// the same reason: each attempt normalizes its own copy
+// (storageissueops.CloneImportBatchRequest), so a retry after a lost commit
+// never carries an id the rolled-back attempt minted, and the landed
+// attempt's rows are handed back to the caller only once RunTxResult has
+// committed it.
 //
-// The request's issue structs are NOT attempt-local: the engine mints
-// Issue.ID, Dependency.IssueID and Comment.ID onto them in place. The fields
-// the caller left empty are snapshotted once, before the retry loop, and
-// cleared at the top of every attempt, so a replay mints again instead of
-// reading the rolled-back attempt's ids as caller-supplied and upserting under
-// them (bd-8qq0ho, GH#8455). The committed attempt's ids stay on the structs:
-// the proxied `bd import` builds ImportedIDs from them.
+// DryRun returns an empty commit message, which RunTxResult reads as "close
+// the unit of work without committing": the attempt's writes are discarded,
+// its captured result is returned, and the caller's rows are left as sent.
 func (o *importer) ImportBatch(ctx context.Context, request publicops.ImportBatchRequest) (publicops.ImportBatchResult, error) {
-	if request.Actor == "" {
-		return publicops.ImportBatchResult{}, fmt.Errorf("import batch: actor must not be empty")
+	if err := storageissueops.ValidateImportBatchRequest(request); err != nil {
+		return publicops.ImportBatchResult{}, err
 	}
-	resetMintedIDs := storageissueops.SnapshotUnsetCreateIDs(request.Issues)
-	return RunTxResult(ctx, o.provider, func(ctx context.Context, uw UnitOfWork) (publicops.ImportBatchResult, string, error) {
-		resetMintedIDs()
-		var result publicops.ImportBatchResult
-
-		// Seed issue_prefix before CreateIssuesInTxWithResult needs it (via
-		// NewBatchContext -> ReadConfigPrefix), for the same reason the sync
-		// below exists: an externally-provisioned database's config table can
-		// be missing the row config.yaml already carries. Seeding only when
-		// the table is empty — never overwriting an existing prefix — keeps
-		// this a pure precondition for the sync 40 lines down, not a second,
-		// conflicting writer.
-		//
-		// PrefixSynced is set HERE and not left to the sync: once the seed has
-		// written the value, the sync's `stored != request.SyncIssuePrefix`
-		// test is false and it reports nothing, so a batch that lands no rows
-		// and no memories would build an empty commit message and RunTxResult
-		// would roll the seeded row back (tx.go, importBatchCommitMessage).
-		// The seed IS the prefix write in that case and has to say so.
-		//
-		// Unlike the sync, a failure here does NOT degrade to "not synced":
-		// this write is the precondition for the very next statement, so
-		// swallowing it would surface as the `issue_prefix config is missing`
-		// error this seed exists to prevent, and would hide a serialization
-		// failure from RunTxResult's retry classifier.
-		if request.SyncIssuePrefix != "" {
-			if stored, _ := uw.ConfigUseCase().GetConfig(ctx, "issue_prefix"); stored == "" {
-				if err := uw.ConfigUseCase().SetConfig(ctx, "issue_prefix", request.SyncIssuePrefix); err != nil {
-					return publicops.ImportBatchResult{}, "", fmt.Errorf("seed issue_prefix: %w", err)
-				}
-				result.PrefixSynced = true
-			}
+	var landed []*publicops.Issue
+	result, err := RunTxResult(ctx, o.provider, func(ctx context.Context, uw UnitOfWork) (publicops.ImportBatchResult, string, error) {
+		runner, err := importStatementRunner(uw)
+		if err != nil {
+			return publicops.ImportBatchResult{}, "", err
 		}
-
-		if len(request.Issues) > 0 {
-			runner, err := importStatementRunner(uw)
-			if err != nil {
-				return publicops.ImportBatchResult{}, "", err
-			}
-			staleRejected := make(map[string]struct{})
-			retired := make(map[string]struct{})
-			skippedSeen := make(map[string]struct{})
-			opts := storage.BatchCreateOptions{
-				SkipPrefixValidation:           request.SkipPrefixValidation,
-				RejectStaleUpserts:             !request.AllowStale,
-				SkipDependencyValidationErrors: true,
-				OnSkippedDependency: func(issueID, dependsOnID, reason string) {
-					key := issueID + "\x00" + dependsOnID + "\x00" + reason
-					if _, ok := skippedSeen[key]; ok {
-						return
-					}
-					skippedSeen[key] = struct{}{}
-					result.SkippedDependencies = append(result.SkippedDependencies, publicops.SkippedDependency{
-						IssueID:     issueID,
-						DependsOnID: dependsOnID,
-						Reason:      reason,
-					})
-				},
-				OnStaleRejected: func(issueID string) {
-					if _, ok := staleRejected[issueID]; ok {
-						return
-					}
-					staleRejected[issueID] = struct{}{}
-					result.StaleRejectedIDs = append(result.StaleRejectedIDs, issueID)
-				},
-				// An import never resurrects a row a retaining sweep retired:
-				// the row is skipped and reported.
-				OnRetiredID: func(issueID string) {
-					if _, ok := retired[issueID]; ok {
-						return
-					}
-					retired[issueID] = struct{}{}
-					result.RetiredIDs = append(result.RetiredIDs, issueID)
-				},
-			}
-			if _, err := storageissueops.CreateIssuesInTxWithResult(ctx, runner, request.Issues, request.Actor, opts); err != nil {
-				return publicops.ImportBatchResult{}, "", err
-			}
-			// A retired id is skipped on every row that carries it, so Created
-			// drops each such row, not each distinct id: a request may carry
-			// an id more than once. The set is the committed attempt's, so a
-			// replayed hook does not count twice.
-			retiredRows := 0
-			for _, issue := range request.Issues {
-				if _, ok := retired[issue.ID]; ok {
-					retiredRows++
-				}
-			}
-			result.Created = len(request.Issues) - len(staleRejected) - retiredRows
+		attempt := storageissueops.CloneImportBatchRequest(request)
+		result, _, err := storageissueops.ImportBatchInTx(ctx, runner, attempt, storageissueops.DoltImportStorageBounds)
+		if err != nil {
+			return publicops.ImportBatchResult{}, "", err
 		}
-
-		for _, memory := range request.Memories {
-			if err := uw.ConfigUseCase().SetConfig(ctx, memory.Key, memory.Value); err != nil {
-				return publicops.ImportBatchResult{}, "", fmt.Errorf("import memory %q: %w", memory.Key, err)
-			}
-			result.MemoriesImported++
+		landed = attempt.Issues
+		if request.DryRun {
+			return result, "", nil
 		}
-
-		// config.yaml is authoritative for issue_prefix on the import flow
-		// (be-llaf); a read or write failure here degrades to "not synced"
-		// rather than failing the batch, matching the classic path.
-		if request.SyncIssuePrefix != "" {
-			stored, _ := uw.ConfigUseCase().GetConfig(ctx, "issue_prefix")
-			if stored != request.SyncIssuePrefix {
-				if err := uw.ConfigUseCase().SetConfig(ctx, "issue_prefix", request.SyncIssuePrefix); err == nil {
-					result.PrefixSynced = true
-				}
-			}
-		}
-
-		return result, importBatchCommitMessage(request, result), nil
+		return result, storageissueops.ImportBatchCommitMessage(request, result), nil
 	})
-}
-
-// importBatchCommitMessage names what LANDED, in the exact shape the classic
-// `bd import` has always committed. A batch that landed no issue rows and no
-// memories but did reconcile the prefix commits under the sync message the
-// classic path used for its separate config commit; a batch that landed
-// nothing at all returns "" and commits nothing.
-func importBatchCommitMessage(request publicops.ImportBatchRequest, result publicops.ImportBatchResult) string {
-	if result.Created > 0 || result.MemoriesImported > 0 {
-		msg := fmt.Sprintf("bd import: %d issues", result.Created)
-		if result.MemoriesImported > 0 {
-			msg += fmt.Sprintf(", %d memories", result.MemoriesImported)
-		}
-		return msg + fmt.Sprintf(" from %s", request.Source)
+	if err != nil {
+		return publicops.ImportBatchResult{}, err
 	}
-	if result.PrefixSynced {
-		return "bd import: sync issue_prefix from config.yaml"
+	if !request.DryRun {
+		storageissueops.AdoptImportedRows(request.Issues, landed)
 	}
-	return ""
+	return result, nil
 }
 
 // importStatementRunner exposes the unit of work's statement runner to the

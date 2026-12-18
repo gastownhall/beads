@@ -935,6 +935,25 @@ var routeTable = []route{
 		handler:     (*Server).handleApplyBatch,
 	},
 	{
+		op:     OpImportIssues,
+		method: http.MethodPost,
+		// A collection-level custom method beside issues:batchApply, and a
+		// SIBLING of it rather than a mode: that operation is a strict
+		// all-or-nothing plan that mints ids, this one is the tolerant upsert
+		// that carries interchange rows with their own ids, timestamps and
+		// provenance and reports what it dropped. One operationId carrying both
+		// contracts would document two of everything.
+		//
+		// Like batchApply it carries NO maxDeadline: a request over
+		// largeApplyItemThreshold rows takes the one-wide large-write slot and
+		// its EXTENDED budget (Server.acquireLargeApply); every other request
+		// keeps the ordinary requestDeadline.
+		pattern:     "/v0/beads/issues:import",
+		capability:  "issues.import",
+		implemented: true,
+		handler:     (*Server).handleImportIssues,
+	},
+	{
 		op:      OpClaimIssue,
 		method:  http.MethodPost,
 		pattern: customMethodPattern,

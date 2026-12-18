@@ -135,8 +135,6 @@ func TestEveryRoleRequestFieldHasAContractCase(t *testing.T) {
 // those: reflectedRoleTypes refuses a facade role missing from both this table
 // and the accessors, and an entry an accessor already covers.
 var rolesNoAccessorHandsOut = map[string]reflect.Type{
-	// A backend implements it for `bd import`; no accessor returns it.
-	"issueops.Importer": reflect.TypeOf((*issueops.Importer)(nil)).Elem(),
 	// A caller type-asserts for it; see facadePackages.
 	"journalops.Journal": reflect.TypeOf((*journalops.Journal)(nil)).Elem(),
 }

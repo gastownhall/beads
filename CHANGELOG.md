@@ -237,6 +237,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd serve` publishes `POST /v0/beads/issues:import` (`importIssues`,
+  capability `issues.import`), the write half of `bd import`.** The operation
+  and its schemas are bd-enterprise's definition copied verbatim, so a client
+  that speaks it works against both servers. One request lands up to 1000
+  interchange rows (16 MiB) as one transaction under `bd import`'s upsert
+  contract: an older row is reported in `stale_rejected_ids` rather than
+  written, an edge that cannot land is dropped and reported in
+  `skipped_dependencies`, `conflict_skip` makes every row insert-if-new while
+  its labels, comments and edges still merge, and `dry_run` applies the batch
+  and rolls it back. A request over 100 rows takes the large-write slot
+  `issues:batchApply` uses. Every refusal (an id-less, blank-titled or
+  `tombstone` row, a value wider than storage, a timestamp more than five
+  minutes in the future, an id the other plane holds, a comment id another
+  comment holds) happens before anything is written and names its row.
+  `storage.DoltStorage` gains the `Importer()` accessor on the Dolt and
+  embedded backends; the http client still refuses it until `bd import` over
+  HTTP lands.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

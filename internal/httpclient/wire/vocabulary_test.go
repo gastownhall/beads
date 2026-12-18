@@ -64,6 +64,7 @@ func TestOperationIdsMatchTheServerRouteTable(t *testing.T) {
 		{OpForgetMemory, httpapi.OpForgetMemory},
 		{OpCreateIssue, httpapi.OpCreateIssue},
 		{OpApplyBatch, httpapi.OpApplyBatch},
+		{OpImportIssues, httpapi.OpImportIssues},
 		{OpCompareAndSetMetadata, httpapi.OpCompareAndSetMetadata},
 		{OpListEvents, httpapi.OpListEvents},
 		{OpWatchEvents, httpapi.OpWatchEvents},

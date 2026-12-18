@@ -38,6 +38,7 @@ go_library(
         "hook_edgereader.go",
         "hook_graph_counter.go",
         "hook_heartbeater.go",
+        "hook_importer.go",
         "hook_init_verifier.go",
         "hook_issue_claimer.go",
         "hook_issue_operations.go",

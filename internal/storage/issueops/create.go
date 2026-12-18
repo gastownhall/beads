@@ -12,6 +12,7 @@ import (
 	gmssql "github.com/dolthub/go-mysql-server/sql"
 	"github.com/go-sql-driver/mysql"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/depid"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/types"
@@ -1156,7 +1157,7 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 	if IsWisp(issue) {
 		commentTable = "wisp_comments"
 	}
-	for _, comment := range issue.Comments {
+	for j, comment := range issue.Comments {
 		createdAt := comment.CreatedAt
 		if createdAt.IsZero() {
 			// No supplied timestamp: this is a live comment, so stamp it the
@@ -1223,9 +1224,9 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 			// and journal state), whatever the incoming snapshot says.
 			continue
 		default:
-			return result, fmt.Errorf(
+			return result, &commentIDConflictError{issue: issue, index: j, commentID: comment.ID, err: fmt.Errorf(
 				"cannot import comment %s on issue %s: it is already stored on issue %s",
-				comment.ID, issue.ID, owner)
+				comment.ID, issue.ID, owner)}
 		}
 		//nolint:gosec // G201: table is determined by ephemeral flag
 		_, err = tx.ExecContext(ctx, fmt.Sprintf(`
@@ -1233,6 +1234,10 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 			VALUES (?, ?, ?, ?, ?)
 		`, commentTable), comment.ID, issue.ID, comment.Author, comment.Text, createdAtText)
 		if err != nil {
+			if dberrors.IsDuplicateKey(err) {
+				// An earlier comment of this same batch wrote the id.
+				return result, &commentIDConflictError{issue: issue, index: j, commentID: comment.ID, err: err}
+			}
 			return result, fmt.Errorf("failed to insert comment for %s: %w", issue.ID, err)
 		}
 		result.markChanged(commentTable)
@@ -1242,6 +1247,34 @@ func PersistComments(ctx context.Context, tx DBTX, issue *types.Issue) (CreateIs
 	}
 	return result, nil
 }
+
+// commentIDConflictError is PersistComments refusing an incoming comment whose
+// explicit id a DIFFERENT comment already holds: one stored on another issue,
+// or one an earlier comment of the same batch wrote. The content probe and the
+// owner probe above the INSERT have already absorbed the re-import of the same
+// comment, so a collision means the caller's data names two comments by one
+// id.
+//
+// Error() keeps the failure's text and Unwrap reaches the cause, so a caller
+// that read the untyped error reads the same one. The row (by pointer, exactly
+// the *types.Issue the engine was handed) and the comment's position are what
+// let the import role attribute the refusal to the request row the engine was
+// writing (ImportBatchInTx).
+//
+// Ported from bd-enterprise (internal/storage/issueops/create.go@b5794e35),
+// contributed by gascity under the MIT license.
+type commentIDConflictError struct {
+	issue     *types.Issue
+	index     int
+	commentID string
+	err       error
+}
+
+func (e *commentIDConflictError) Error() string {
+	return fmt.Sprintf("failed to insert comment for %s: %v", e.issue.ID, e.err)
+}
+
+func (e *commentIDConflictError) Unwrap() error { return e.err }
 
 func PersistDependencies(ctx context.Context, tx DBTX, issues []*types.Issue, actor string) error {
 	_, err := PersistDependenciesWithResult(ctx, tx, issues, actor)

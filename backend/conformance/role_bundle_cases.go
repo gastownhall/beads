@@ -400,16 +400,21 @@ var roleContractCases = []roleContract{
 		RunIDRetentionARetainedTypeReadErrorFailsTheSweep,
 	),
 
-	// The accessor named here is NOT a storage.DoltStorage one, alone among
-	// these rows: Importer is served only by uow.ImporterSource, so a backend
-	// built on the store interface has nothing to fill this field with and
-	// leaves it nil. See importer_contract.go's header.
+	// storage.DoltStorage's Importer() on the store backends, and
+	// uow.ImporterSource on the unit-of-work provider. See
+	// importer_contract.go's header.
 	roleCases("Importer", "Importer()", oncePerRole,
 		func(b RoleContractBundle) func(t *testing.T) *ImporterFixture { return b.Importer },
 		RunImporterRejectsAStaleRowAndNamesIt,
 		RunImporterReportsTheAbsentTargetItDroppedOnce,
 		RunImporterWiresTheCrossPlaneEdgeBetweenItsRows,
 		RunImporterReportsTheCycleEdgeItDropped,
+		RunImporterConflictSkipKeepsTheStoredRowAndMergesItsAux,
+		RunImporterDryRunWritesNothingAndReportsWhatWouldLand,
+		RunImporterAttributesARefusedRowByIndex,
+		RunImporterAttributesACrossPlaneCollisionByIndex,
+		RunImporterAttributesACommentIDClashByIndex,
+		RunImporterHandsBackOnlyTheRowsThatLanded,
 	),
 
 	// Per case, not per role: see RoleContractBundle.IssueOperations.
