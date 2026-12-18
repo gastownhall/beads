@@ -90,15 +90,31 @@ Examples:
 			fullID := result.ResolvedID
 			issueStore := result.Store
 
+			// A remote backend (bd connect) releases through the served
+			// Releaser, and the server commits its own write: no routed
+			// commit and no working-set recovery below.
+			remote := storeIsRemoteBackend(issueStore)
+
 			var unclaimErr error
-			if conditional {
+			switch {
+			case remote:
+				var expected *string
+				if conditional {
+					expected = &ifAssignee
+				}
+				unclaimErr = unclaimRemote(ctx, issueStore, fullID, force, expected)
+			case conditional:
 				unclaimErr = issueStore.UnclaimIssueIfAssignee(ctx, fullID, currentActor(), ifAssignee)
-			} else {
+			default:
 				unclaimErr = issueStore.UnclaimIssue(ctx, fullID, currentActor(), force)
 			}
 			if unclaimErr != nil {
 				fmt.Fprintf(os.Stderr, "Error unclaiming %s: %s\n", fullID, remedy.PrintedMessage(unclaimErr))
 				hasError = true
+				if remote {
+					result.Close()
+					continue
+				}
 				// An unclaim whose routed commit failed left its release in
 				// the target's working set, where this run finds the issue
 				// unassigned. Nothing else commits a routed target, so
@@ -113,17 +129,28 @@ Examples:
 			}
 
 			if reason != "" {
-				if _, err := issueStore.AddIssueComment(ctx, fullID, currentActor(), reason); err != nil {
+				var err error
+				if remote {
+					// The http store serves comments through the Commenter
+					// role (issues.addComment), not AddIssueComment.
+					_, err = addCommentDirect(ctx, issueStore, fullID, currentActor(), reason)
+				} else {
+					_, err = issueStore.AddIssueComment(ctx, fullID, currentActor(), reason)
+				}
+				if err != nil {
 					fmt.Fprintf(os.Stderr, "Warning: failed to add reason comment: %v\n", err)
 				}
 			}
 
-			// A release whose commit failed is not reported as unclaimed.
-			if err := commitRoutedWrite(ctx, result, "unclaim"); err != nil {
-				fmt.Fprintf(os.Stderr, "Error committing unclaim of %s: %v\n", fullID, err)
-				hasError = true
-				result.Close()
-				continue
+			// A release whose commit failed is not reported as unclaimed. A
+			// remote backend's server committed the release itself.
+			if !remote {
+				if err := commitRoutedWrite(ctx, result, "unclaim"); err != nil {
+					fmt.Fprintf(os.Stderr, "Error committing unclaim of %s: %v\n", fullID, err)
+					hasError = true
+					result.Close()
+					continue
+				}
 			}
 
 			if jsonOutput {

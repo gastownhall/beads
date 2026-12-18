@@ -55,6 +55,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
   release binaries are unchanged.
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace.** All three failed there with "not supported by the http
+  backend". `bd unclaim` now releases through the server's `issues.release`,
+  so the server decides who holds the issue: a non-holder is refused with the
+  same "is held by ...; coordinate with the holder" sentence as a local
+  workspace (`--force` still releases), `--if-assignee` refuses a mismatch
+  with the local "assignee mismatch" wording (an issue nobody holds is
+  refused as "not assigned"), and `--reason` records its comment through the
+  server's `issues.addComment`. `bd duplicate` and `bd supersede` send the
+  edge and the close as one `issues:batchApply`, so a refused close (a
+  template source) leaves neither the edge nor the close behind. The close
+  is forced, as the local route's close is unguarded: a claimed, blocked or
+  pinned source closes, whoever runs the command. Against a server that does
+  not advertise `issues.release` or `issues.batchApply` the command refuses
+  before sending any write, naming the missing token; against one without
+  `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
+  the reason was not recorded.
+  ([#8796](https://github.com/gastownhall/beads/issues/8796), backport of
+  [#8797](https://github.com/gastownhall/beads/pull/8797))
+
+- **Agent instructions on a `bd connect` workspace describe the server, not a
+  local Dolt database.** The managed Beads section that `bd setup claude`
+  (and the other `bd setup` targets, including a project Codex section)
+  writes said "issues live in a local Dolt DB" and taught `bd dolt push`,
+  neither of which holds on a workspace connected to a Beads server. In a
+  workspace whose `metadata.json` selects the http backend, the section now
+  says issues live on the connected server and `bd` reads and writes them over
+  HTTP(S), and leaves out `bd dolt push`. A Dolt workspace's section is
+  unchanged byte for byte, so `bd setup --check` does not report it stale.
+  `bd prime`'s `bd unclaim` line now reads "Release your own claim (agent
+  crashed); don't release another agent's work unless asked". `bd prime`
+  lists neither `bd history` nor `bd close --claim-next`, so it needed no
+  http-specific filtering (gastownhall/gascity#10101).
+
 - **`bd connect` records the project's issue prefix in `.beads/config.yaml`.**
   Connect reads the project's `issue_prefix` from the server and writes it as
   `issue-prefix` when the workspace has none, so a tool that reads a

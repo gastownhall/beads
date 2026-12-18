@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/templates/agents"
 )
 
@@ -83,7 +85,26 @@ var detectRenderOptsImpl = func() agents.RenderOpts {
 	return agents.RenderOpts{
 		HasRemote: config.GetString("sync.remote") != "" || config.GetString("sync.git-remote") != "",
 		NoPush:    config.GetBool("no-push"),
+		Connected: workspaceIsConnected(),
 	}
+}
+
+// connectedBackend is the metadata.json backend `bd connect` selects
+// (httpclient.Backend; not imported, to keep the http client out of setup).
+const connectedBackend = "http"
+
+// workspaceIsConnected reports whether the current workspace is connected to
+// a Beads server: its metadata.json selects the http backend, so it has no
+// local Dolt database for the instructions to describe. Detection is
+// read-only (LoadForDiscovery): bd setup must not migrate or rewrite a
+// legacy config.json just to pick its wording.
+func workspaceIsConnected() bool {
+	beadsDir := beads.FindBeadsDir()
+	if beadsDir == "" {
+		return false
+	}
+	cfg, err := configfile.LoadForDiscovery(beadsDir)
+	return err == nil && cfg != nil && cfg.Backend == connectedBackend
 }
 
 func detectRenderOpts() agents.RenderOpts {
