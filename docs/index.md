@@ -68,7 +68,7 @@ The whole model on one page: [How Beads Works](/core-concepts/index).
 
 ## For AI Agents
 
-Beads is optimized for AI coding agents. Use your own issue ID in place of `your-project-5pf`.
+Beads is optimized for AI coding agents:
 
 ```bash
 # Always use --json for programmatic access

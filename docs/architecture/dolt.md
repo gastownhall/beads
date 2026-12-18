@@ -1147,7 +1147,7 @@ bd export --all -o ../beads-standalone.jsonl
 bd dolt stop
 
 # Then enter the managed-city environment and import into its Dolt server:
-bd import ../beads-standalone.jsonl  # use the path to the export above
+bd import ../beads-standalone.jsonl
 bd doctor
 ```
 

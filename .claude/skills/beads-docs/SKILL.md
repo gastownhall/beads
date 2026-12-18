@@ -20,9 +20,12 @@ description: Make minimal, release-accurate updates to the Beads README and exis
    on the README, standalone reference and every page via the site banner.
    Regenerate CLI pages with `./scripts/generate-cli-docs.sh`.
 5. Run changed examples in a disposable project. Keep working commands
-   simple. In a walkthrough, show the command, relevant output and how the
-   next command uses it. Keep prompts visible. Explain any necessary extra
-   flag or prerequisite and warn before irreversible actions.
+   simple. Show the command, prompts and relevant output. Reuse the
+   printed ID or value in the next command. Never tell readers to copy it,
+   substitute their own or expect a different ID. Skip prose and comments
+   that repeat what the example shows. Explain non-obvious choices such as
+   dependency order, prerequisites and irreversible effects.
 6. Compare the final diff with the baseline, including removed lines.
+   Check every changed page, including new ones, for redundant instructions.
    Undo unrelated edits. Check links and rendered pages, run
    `make check-docs` and report anything you could not verify.

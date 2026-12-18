@@ -71,7 +71,7 @@ bd dolt remote list
 ```
 
 If the repo had no `origin` during init, point beads at your Git remote for
-sync. Choose one URL and replace `org/repo` with your repository:
+sync. Choose one URL:
 
 ```bash
 # GitHub (SSH — recommended)
@@ -145,8 +145,16 @@ bd bootstrap
 `bd bootstrap` auto-detects `refs/dolt/data` on origin, clones the Dolt database, and configures the remote. Verify with:
 
 ```bash
-bd list       # should show your issues
-bd history bd-a1b2    # use an ID from bd list
+bd list
+```
+
+```text
+○ your-project-fcd P1 Set up CI pipeline
+○ your-project-d6r P2 Add authentication
+```
+
+```bash
+bd history your-project-fcd
 ```
 
 If `bd bootstrap` succeeds, you're done — skip to [Day-to-day Sync](#day-to-day-sync).
@@ -180,8 +188,7 @@ git remote get-url origin
 https://github.com/org/repo.git
 ```
 
-Use your repository's URL in place of the example. Remove any embedded
-credentials first because Beads saves the URL in project configuration.
+Remove any embedded credentials first because Beads saves the URL in project configuration.
 
 ```bash
 bd init --remote https://github.com/org/repo.git

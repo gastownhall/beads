@@ -70,7 +70,7 @@ machine with the authoritative local Dolt database first. Then run:
 ```bash
 bd dolt remote list
 bd export -o .beads/issues.pre-remote.jsonl   # optional issue audit export
-bd dolt remote add origin git+ssh://git@github.com/org/repo.git  # use your repository URL
+bd dolt remote add origin git+ssh://git@github.com/org/repo.git
 bd dolt push
 ```
 

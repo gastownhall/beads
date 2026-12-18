@@ -37,7 +37,7 @@ $ bd ready --explain --json | jq '.blocked[0] | {id, title, blocked_by}'
 }
 ```
 
-The review waits until the draft is closed. The `jq` command selects three fields from the JSON output. You can also run `bd ready --explain` on its own.
+The review waits until the draft is closed. You can also run `bd ready --explain` on its own.
 
 ## Installation
 
@@ -109,7 +109,7 @@ git config beads.role maintainer
 git config --get beads.role
 ```
 
-**Note:** If `beads.role` is not configured, beads falls back to URL-based detection (deprecated). Check the role with `git config --get beads.role`.
+**Note:** If `beads.role` is not configured, beads falls back to URL-based detection (deprecated).
 
 ## Your first issues
 
@@ -123,11 +123,7 @@ bd create "Draft the README"
   Status: open
 ```
 
-`beads-demo-331` is the draft's ID. **Your IDs will differ.** Copy the
-ID you see and use it wherever this example shows `beads-demo-331`.
 [Hash IDs](/core-concepts/hash-ids) let people create issues independently in different clones.
-
-Now create the review and take note of its ID too.
 
 ```bash
 bd create "Review the README"
@@ -153,8 +149,6 @@ bd create "Auth System" -t epic -p 1
 ```text
 ✓ Created issue: beads-demo-aop — Auth System
 ```
-
-Use the epic ID you received with `--parent`.
 
 ```bash
 bd create "Design login UI" -p 1 --parent beads-demo-aop
@@ -295,7 +289,7 @@ If you keep project issues in Notion, supply `NOTION_TOKEN` through your shell o
 
 `bd config set` never writes the token to the Dolt database, so `bd dolt push` does not send it to a remote. It writes the token to `.beads/config.yaml` instead, and refuses when that file is tracked by git, as it is after `bd init` in a git repository.
 
-Then either create a new Beads database under a parent page or connect to an existing target. Replace `PAGE_ID` with the parent page ID or `NOTION_URL` with the database or data source URL.
+Then either create a new Beads database under a parent page or connect to an existing Notion database or data source:
 
 ```bash
 bd notion init --parent PAGE_ID

@@ -22,7 +22,7 @@ bd ready
 ```
 
 `bd prime` prints project guidance. Here's the ready issue from the
-Quick Start. Output is abbreviated. **Use your own IDs** in each command.
+Quick Start.
 
 ```text
 ○ beads-demo-998 P2 Review the README
@@ -32,8 +32,6 @@ An agent can use `bd ready --brief --json` for a shorter list of fields.
 If the queue is empty, run `bd ready --explain` to see blockers.
 
 ## Inspect and claim
-
-Use the ID from the queue to check the assignment.
 
 ```bash
 bd show beads-demo-998
@@ -76,7 +74,7 @@ bd create "Add a usage example to the README" --deps discovered-from:beads-demo-
 ✓ Created issue: beads-demo-3wj — Add a usage example to the README
 ```
 
-The new issue has its own ID, `beads-demo-3wj`. It can start immediately.
+The new issue can start immediately.
 Add a [blocking dependency](/core-concepts/dependencies) if it must wait.
 In a synced clone, push the handoff with `bd dolt push`.
 
@@ -98,8 +96,8 @@ NOTES
   Next, check whether the opening paragraph explains who the project is for.
 ```
 
-Check the ID and assignee. If `--current` shows a different issue or none, use
-the original review ID with `bd show beads-demo-998`. For this exercise,
+Check the ID and assignee. If `--current` shows a different issue or none,
+run `bd show beads-demo-998`. For this exercise,
 imagine you've finished the review. In a real project, verify the work first.
 
 ```bash
@@ -112,7 +110,7 @@ bd ready
 ○ beads-demo-3wj P2 Add a usage example to the README
 ```
 
-The remaining issue has the ID from the handoff. For automation, add
+For automation, add
 `--json` to `bd ready`, `bd show` and `bd update` to check IDs, status
 and assignees programmatically.
 

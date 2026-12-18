@@ -41,9 +41,6 @@ bd create "Review the README"
 ```
 </Accordion>
 
-In the examples, `beads-demo-998` is the review ID. **Use the IDs your
-commands print** wherever you see the example IDs. Output is abbreviated.
-
 Give the reviewer a real draft.
 Run this only in the demo, where there's no `README.md` yet.
 
@@ -56,15 +53,13 @@ printf '# Five-minute walk\n\nTake a short walk on your next break.\n' > README.
 Start `claude` in the demo directory. Give it this assignment.
 
 > Find the ready issue titled "Review the README" with `bd ready`.
-> Claim it with `bd update <id> --claim` using its actual ID. Read README.md.
+> Claim it with `bd update <id> --claim`. Read README.md.
 > Can a reader tell when to turn back or what to do if it rains?
 > Append your findings to the issue with `bd update <id> --append-notes`.
 > Close the review with a reason and report the ID. Leave the files alone.
 > Stop if the claim fails.
 
 <Accordion title="Review it yourself in the terminal">
-Use the review ID from `bd ready`.
-
 ```bash
 bd update beads-demo-998 --claim
 cat README.md
@@ -90,8 +85,8 @@ bd close beads-demo-998 --reason "Recorded two gaps in the draft"
 ```
 </Accordion>
 
-If you used an agent, exit the chat and run `bd show beads-demo-998`
-with the ID it reported. Check for the two missing details and a closed status.
+If you used an agent, exit the chat and run `bd show beads-demo-998`.
+Check for the two missing details and a closed status.
 
 ## Split the work
 
@@ -105,8 +100,6 @@ bd create "Finish the walking guide" -t epic
 ```text
 ✓ Created issue: beads-demo-te5 — Finish the walking guide
 ```
-
-Pass the epic ID to `--parent` for each task.
 
 ```bash
 bd create "Write the turnaround time in route.md" --parent beads-demo-te5
@@ -184,7 +177,7 @@ printf 'If it rains, walk indoors for five minutes.\n' > rain.md
 ```
 </Accordion>
 
-In the original terminal, use the two claimed IDs to check the assignments.
+In the original terminal, check the assignments.
 
 ```bash
 bd show beads-demo-te5.1 beads-demo-te5.2
@@ -205,8 +198,8 @@ the claims. Separate files let both agents write safely.
 
 Ask just the first agent to finish.
 
-> Close only the issue you claimed. Use the same `--actor` name and the
-> ID you reported. Tell me which file you wrote and stop.
+> Close only the issue you claimed. Use the same `--actor` name.
+> Tell me which file you wrote and stop.
 
 <Accordion title="Close the first task yourself in the terminal">
 Match the names to the assignees from `bd show`. Close the first task now.
@@ -229,14 +222,11 @@ If blue finished the route, only the rainy-day task still blocks assembly.
   Blocked by 1 open dependencies: [beads-demo-te5.2]
 ```
 
-Ask the second agent to finish. If you're playing both roles, use
-the ID assigned to green. In this example green wrote `rain.md`.
+Ask the second agent to finish. In this example green wrote `rain.md`.
 
 ```bash
 bd --actor green close beads-demo-te5.2
 ```
-
-Check which task you can take now.
 
 ```bash
 bd ready --type task
@@ -246,7 +236,7 @@ bd ready --type task
 ○ beads-demo-te5.3 P2 Assemble the README ← Finish the walking guide
 ```
 
-Claim that ID, append the two sentences once and read the result.
+Append the two sentences only once.
 
 ```bash
 bd update beads-demo-te5.3 --claim
