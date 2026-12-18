@@ -42,7 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-<<<<<<< HEAD
+- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
+  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
+  it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
+  level is lower than required` on older CPUs, or in VMs whose CPU type hides
+  v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
+  Ubuntu 26.04, whose amd64v3 toolchain marks the binary as needing x86-64-v3
+  and compiles the cgo C code (SQLite, zstd) for it. The job is now pinned to
+  `ubuntu-24.04`, the image 1.3.4 was built on, and a new goreleaser post hook,
+  `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
+  built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
+  has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
+  release binaries are unchanged.
+
 - **Agent instructions on a `bd connect` workspace describe the server, not a
   local Dolt database.** The managed Beads section that `bd setup claude`
   (and the other `bd setup` targets, including a project Codex section)
@@ -56,20 +68,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crashed); don't release another agent's work unless asked". `bd prime`
   lists neither `bd history` nor `bd close --claim-next`, so it needed no
   http-specific filtering (gastownhall/gascity#10101).
-=======
-- **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
-  ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
-  it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
-  level is lower than required` on older CPUs, or in VMs whose CPU type hides
-  v3 (such as Proxmox's default). The release job ran on `ubuntu-latest`, now
-  Ubuntu 26.04, whose amd64v3 toolchain marks the binary as needing x86-64-v3
-  and compiles the cgo C code (SQLite, zstd) for it. The job is now pinned to
-  `ubuntu-24.04`, the image 1.3.4 was built on, and a new goreleaser post hook,
-  `scripts/verify-amd64-isa.sh`, fails the release unless the binary was
-  built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
-  has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
-  release binaries are unchanged.
->>>>>>> origin/hotfix/1.4.1
 
 ## [1.4.1-rc.1] - 2026-12-18
 
