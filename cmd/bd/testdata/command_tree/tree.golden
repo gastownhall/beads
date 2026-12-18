@@ -389,14 +389,14 @@ bd audit record
 
 bd auth
   use: "auth"
-  short: "Inspect the credential bd sends to an HTTP server"
+  short: "Inspect and manage the credential bd sends to an HTTP server"
   group: "setup"
   hidden: false
   runnable: false
   annotations: {bd:skip_store="1"}
   long:
-    | Inspect the credential bd sends to an HTTP server (bd serve, or a hosted
-    | beads service).
+    | Inspect and manage the credential bd sends to an HTTP server (bd serve, or a
+    | hosted beads service).
     |
     | Every http request takes its bearer from one ladder, highest rung first,
     | and the first rung that is configured for the server wins:
@@ -409,9 +409,109 @@ bd auth
     |
     | bd auth status shows which rung would be used, and why the others are not.
     | bd auth token prints the token itself, for scripts and debugging.
+    | bd auth login and bd auth logout run the credentials-file method's login
+    | and logout (a credential helper's, or a client_credentials mint and cache).
     |
-    | Both act on the server this workspace is connected to (.beads/http_target.json,
+    | All four act on the server this workspace is connected to (.beads/http_target.json,
     | written by bd connect), or on the <url> given.
+
+bd auth login
+  use: "login [<url>]"
+  short: "Log in to a server with the credentials file's method"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log in to a server with the method its credentials-file section selects.
+    |
+    | bd auth login resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) and finds the rung of the credential ladder that would supply its
+    | credential (see bd auth --help). For the credentials file's section:
+    |
+    |   method = helper              runs the helper's login action. The helper
+    |                                runs in bd's foreground process group with
+    |                                your terminal, so it can prompt (a device
+    |                                code, a browser) and receives Ctrl-C itself.
+    |                                bd has no timeout for it; an interrupted bd
+    |                                kills it.
+    |   method = client_credentials  mints one access token, whatever is cached,
+    |                                to prove the client id and secret work now,
+    |                                and keeps it for the next command. It is not
+    |                                interactive.
+    |
+    | A token in BEADS_HTTP_TOKEN or BEADS_HTTP_TOKEN_COMMAND, or a static password
+    | in the section, has nothing to log in to: bd says how the credential is
+    | configured and exits 3. With no section for the server, bd shows one to add
+    | and exits 1.
+    |
+    | bd never prints a token or a secret, and never takes one on its command line.
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the credentials file has no section
+    |      for it (the error shows one to add), the section is broken or names a
+    |      method this bd does not support, or the method failed
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured)
+    |
+    | Examples:
+    |   bd auth login                               # the workspace's server
+    |   bd auth login https://bd.example.com        # any server
+    |   bd auth login --json
+
+bd auth logout
+  use: "logout [<url>]"
+  short: "Log out of a server: end the method's session or drop its cached tokens"
+  hidden: false
+  runnable: true
+  annotations: {bd:skip_store="1"}
+  long:
+    | Log out of a server with the method its credentials-file section selects.
+    |
+    | bd auth logout resolves the server (the workspace's .beads/http_target.json,
+    | or <url>) like bd auth login. For the credentials file's section:
+    |
+    |   method = helper              runs the helper's logout action, in a process
+    |                                group of its own with no terminal, killed
+    |                                after 30s or when bd is interrupted. What it
+    |                                ends is up to the helper.
+    |   method = client_credentials  drops this process's token and deletes every
+    |                                entry of bd's token cache (auth/cc/ beside the
+    |                                credentials file) made with the section's
+    |                                configuration, including entries a secret
+    |                                that has since been rotated left behind. It
+    |                                reads no secret and contacts no server.
+    |
+    | bd deletes only files it owns: never the credentials file, a client secret
+    | file or anything a helper stores. A token in BEADS_HTTP_TOKEN or
+    | BEADS_HTTP_TOKEN_COMMAND, or a static password, cannot be logged out of:
+    | unset or edit it (bd says which, and exits 3).
+    |
+    | --json prints one object with a stable schema (schema_version 1): action,
+    | url, origin, target_source, target_file, rung, variable, file, section,
+    | method, outcome (logged_in, logged_out, nothing_to_do or error), helper,
+    | subject, expires, removed, detail, snippet and error. It never holds a token
+    | or a secret.
+    |
+    | Exit status:
+    |   0  done
+    |   1  the server could not be resolved, the credentials file has no section
+    |      for it (the error shows one to add), the section is broken or names a
+    |      method this bd does not support, or the method failed
+    |   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
+    |      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
+    |      to or out of (the output says how it is configured)
+    |
+    | Examples:
+    |   bd auth logout                              # the workspace's server
+    |   bd auth logout https://bd.example.com       # any server
 
 bd auth status
   use: "status [<url>]"

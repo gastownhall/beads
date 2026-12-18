@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "action": "login",
+  "url": "https://api.example.com",
+  "origin": "https://api.example.com:443",
+  "target_source": "argument",
+  "rung": "none",
+  "file": "@CREDENTIALS_FILE@",
+  "outcome": "error",
+  "snippet": "Add a section for the server to the credentials file, one of:\n\n  [api.example.com:443]\n  method = helper\n  helper = <name>\n\n  (runs bd-credential-<name> from PATH, or helper = /absolute/path)\n\n  [api.example.com:443]\n  method             = client_credentials\n  token_endpoint     = https://auth.example.com/oauth2/token\n  client_id          = <client id>\n  client_secret_file = /absolute/path/to/an/owner-only/file\n\nThen run bd auth login again. A secret never goes in the credentials file.\n",
+  "error": "https://api.example.com:443: the credentials file has no section that supplies a credential for this server"
+}

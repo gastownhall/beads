@@ -5,6 +5,7 @@ go_library(
     name = "httpclient",
     srcs = [
         "accessors.go",
+        "auth_session.go",
         "backend_credential.go",
         "batchapplier.go",
         "batchcloser.go",
@@ -112,6 +113,8 @@ go_test(
     size = "large",
     timeout = "long",
     srcs = [
+        "auth_session_test.go",
+        "auth_session_unix_test.go",
         "backend_credential_test.go",
         "batchapplier_test.go",
         "bdp_call_golden_test.go",

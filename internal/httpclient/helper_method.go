@@ -2,13 +2,8 @@ package httpclient
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"net/url"
 	"sort"
-	"time"
 
-	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
 	"github.com/steveyegge/beads/internal/httpclient/credhelper"
 )
@@ -107,55 +102,4 @@ func (helperMethod) Describe(req SectionRequest) MethodStatus {
 	}
 	ms.Cache = cs
 	return ms
-}
-
-// HelperSession is what a helper's login or logout reported.
-type HelperSession struct {
-	// Helper is the helper's display name.
-	Helper  string
-	Subject string
-	// Expires is when the helper's session ends, when it said.
-	Expires time.Time
-}
-
-// ErrNoHelperSection reports that the credentials file has no
-// `method = helper` section for the server.
-var ErrNoHelperSection = errors.New("no method = helper section in the credentials file for this server")
-
-// RunHelperLogin runs the login action of the helper the credentials file
-// configures for base, in the foreground (bd auth login). It is internal
-// API for that verb; no CLI verb calls it yet.
-func RunHelperLogin(ctx context.Context, base *url.URL) (HelperSession, error) {
-	return runHelperSession(ctx, base, credhelper.Login)
-}
-
-// RunHelperLogout runs the logout action of the helper the credentials file
-// configures for base and drops this process's cached token (bd auth
-// logout). Internal API for that verb.
-func RunHelperLogout(ctx context.Context, base *url.URL) (HelperSession, error) {
-	return runHelperSession(ctx, base, credhelper.Logout)
-}
-
-func runHelperSession(ctx context.Context, base *url.URL, run func(context.Context, credhelper.Config, credhelper.Target) (credhelper.Session, error)) (HelperSession, error) {
-	src := newCredentialsFileTokenSource(base, nil)
-	if src.Host == "" || src.Port <= 0 {
-		return HelperSession{}, ErrNoHelperSection
-	}
-	sec, err := configfile.ReadCredentialsSection(src.Host, src.Port)
-	if err != nil {
-		return HelperSession{}, err
-	}
-	if sec == nil || sec.Keys["method"] != MethodHelper {
-		return HelperSession{}, fmt.Errorf("%s: %w", src.sectionLabel(), ErrNoHelperSection)
-	}
-	req := src.request(sec)
-	cfg, err := helperConfig(req)
-	if err != nil {
-		return HelperSession{}, err
-	}
-	s, err := run(ctx, cfg, helperTarget(req))
-	if err != nil {
-		return HelperSession{}, err
-	}
-	return HelperSession{Helper: cfg.Name(), Subject: s.Subject, Expires: s.Expires}, nil
 }

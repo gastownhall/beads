@@ -959,7 +959,8 @@ func TestErrorMessages(t *testing.T) {
 	path := func(n string) string { p, _ := filepath.Abs(filepath.Join(fixtureDir, "valid", n)); return p }
 	cfg, _ := setup(t, map[string]string{"fixture": path("error-interaction-required.json"), "exit": "1"})
 	_, err := Resolve(context.Background(), cfg, target)
-	if err == nil || !strings.Contains(err.Error(), "not logged in to https://api.example.com:443: run `bd auth login https://api.example.com:443`") {
+	if err == nil || !strings.Contains(err.Error(), "not logged in to https://api.example.com:443: run `bd auth login https://api.example.com:443`") || strings.Contains(err.Error(), "own login") {
+		// bd auth login exists now: the hint names only it.
 		t.Fatalf("got %v", err)
 	}
 	cfg, _ = setup(t, map[string]string{"fixture": path("error-unsupported-action.json"), "exit": "1"})

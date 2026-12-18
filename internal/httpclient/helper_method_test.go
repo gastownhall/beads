@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -249,24 +248,6 @@ func TestHelperMethodPlainRefreshSendsNoRefresh(t *testing.T) {
 	}
 	if n := len(helperCalls(t, dir)); n != 1 {
 		t.Fatalf("ran %d times", n)
-	}
-}
-
-// TestHelperLoginLogoutAPI: the internal API bd auth login/logout call.
-func TestHelperLoginLogoutAPI(t *testing.T) {
-	dir := helperSection(t, "helper.mode = login\n")
-	base := mustParseURL(t, "https://api.example.com")
-	s, err := RunHelperLogout(context.Background(), base)
-	if err != nil || s.Subject != "user@example.com" || s.Helper != "bd-credential-fake" && !strings.HasPrefix(s.Helper, "bd-credential-fake") {
-		t.Fatalf("%+v %v", s, err)
-	}
-	reqs := helperCalls(t, dir)
-	if len(reqs) != 1 || reqs[0]["action"] != "logout" || reqs[0]["interactive"] != false {
-		t.Fatalf("%v", reqs)
-	}
-	clearCredentialEnvironment(t)
-	if _, err := RunHelperLogin(context.Background(), base); !errors.Is(err, ErrNoHelperSection) {
-		t.Fatalf("no section: %v", err)
 	}
 }
 
