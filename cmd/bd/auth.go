@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -48,33 +49,38 @@ func init() {
 // for the user.
 func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string, err error) {
 	if rawURL != "" {
+		// shown is how a rejection names the argument. An "@" may introduce
+		// a credential (userinfo, or the opaque "https:alice:pw@host" that
+		// parses with no userinfo at all), so such an argument is never
+		// repeated, in any part, by any rejection.
+		shown := strconv.Quote(rawURL)
+		if strings.Contains(rawURL, "@") {
+			shown = "(not shown: it contains \"@\", which may carry a credential)"
+		}
 		parsed, perr := url.Parse(rawURL)
 		if perr != nil {
-			// The parse error is not wrapped: url.Error repeats the input,
-			// userinfo and all. An "@" may introduce a credential, so such
-			// an argument is not repeated at all.
+			// The parse error is not wrapped: url.Error repeats the input.
 			if strings.Contains(rawURL, "@") {
-				return httpclient.Target{}, "", errors.New("invalid url (not shown: it contains \"@\", which may carry a credential)")
+				return httpclient.Target{}, "", errors.New("invalid url " + shown)
 			}
 			return httpclient.Target{}, "", fmt.Errorf("invalid url %q", rawURL)
 		}
 		if parsed.User != nil {
-			// The userinfo may be a credential: never repeat it.
-			parsed.User = nil
-			return httpclient.Target{}, "", fmt.Errorf("url %s carries userinfo; a credential does not belong in the url", parsed.Redacted())
+			return httpclient.Target{}, "", fmt.Errorf("url %s carries userinfo; a credential does not belong in the url", shown)
 		}
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
-			return httpclient.Target{}, "", fmt.Errorf("url %q must use http or https", parsed.Redacted())
+			return httpclient.Target{}, "", fmt.Errorf("url %s must use http or https", shown)
 		}
 		if parsed.Host == "" || parsed.Hostname() == "" {
-			return httpclient.Target{}, "", fmt.Errorf("url %q names no host", parsed.Redacted())
+			return httpclient.Target{}, "", fmt.Errorf("url %s names no host (write it as scheme://host)", shown)
 		}
 		target := httpclient.Target{BaseURL: parsed}
-		// The workspace's own server, named by url, keeps the CA the
-		// workspace trusts it with.
+		// The workspace's own server, named by url, is dialed as the
+		// workspace dials it.
 		if dir := authBeadsDir(beadsDir); dir != "" {
 			if ws, err := httpclient.LoadTarget(dir); err == nil && httpclient.Origin(ws.BaseURL) == httpclient.Origin(parsed) {
 				target.CAFile = ws.CAFile
+				authBorrowWorkspaceGrants(&target, ws)
 			}
 		}
 		return target, "the argument", nil
@@ -93,6 +99,16 @@ func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string,
 	return target, httpclient.TargetPath(beadsDir), nil
 }
 
+// authBorrowWorkspaceGrants gives target, an explicit <url> for the
+// workspace's own server, the per-target grants the workspace's sidecar
+// holds for that server, exactly as LoadTarget decided them, so status and
+// --check judge it as every other command does. Today that is the
+// plaintext grant (bd connect --allow-plaintext); it defers to whatever
+// Target loading yields.
+func authBorrowWorkspaceGrants(target *httpclient.Target, ws httpclient.Target) {
+	target.AllowInsecureCredential = ws.AllowInsecureCredential
+}
+
 // authBeadsDir is beadsDir, or the workspace found from the working
 // directory when it is "".
 func authBeadsDir(beadsDir string) string {
@@ -102,16 +118,22 @@ func authBeadsDir(beadsDir string) string {
 	return beads.FindBeadsDir()
 }
 
-// authSanitize renders a server-controlled value for output: control runes
-// dropped, bounded.
-func authSanitize(s string) string {
-	const maxLen = 128
-	s = strings.Map(func(r rune) rune {
+// authStripControl drops control runes (C0, DEL, C1) and invalid UTF-8
+// from a server-controlled value.
+func authStripControl(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError {
 			return -1
 		}
 		return r
 	}, s)
+}
+
+// authSanitize renders a server-controlled value for output: control runes
+// dropped, bounded.
+func authSanitize(s string) string {
+	const maxLen = 128
+	s = authStripControl(s)
 	if len(s) > maxLen {
 		s = strings.ToValidUTF8(s[:maxLen], "") + "..."
 	}

@@ -171,6 +171,12 @@ func LoadTarget(beadsDir string) (Target, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return Target{}, fmt.Errorf("url in %s has scheme %q; want http or https", TargetFileName, u.Scheme)
 	}
+	if u.Host == "" {
+		// An opaque url ("https:alice:pw@host") parses with no host and no
+		// userinfo; it is not repeated, since what follows the scheme may
+		// be a credential.
+		return Target{}, fmt.Errorf("url in %s names no host (not shown); re-run `bd connect <url>` with scheme://host", TargetFileName)
+	}
 	if err := checkNoUserinfo(u); err != nil {
 		return Target{}, err
 	}

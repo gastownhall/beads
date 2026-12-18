@@ -594,6 +594,7 @@ go_test(
         "assignee_normalization_test.go",
         "audit_field_changes_test.go",
         "audit_help_test.go",
+        "auth_review2_test.go",
         "auth_review_test.go",
         "auth_test.go",
         "auto_import_upgrade_embedded_test.go",

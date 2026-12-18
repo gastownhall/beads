@@ -4,6 +4,8 @@ package httpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -167,7 +169,9 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	cred, err := p.resolve(ctx)
+	// A refresh walk: a method learns it runs after a 401 (Refresh), though
+	// not which token was refused.
+	cred, err := p.resolveLadder(ctx, refreshLadder(p.base, wire.RefreshInfo{}))
 	if err != nil {
 		return false, err
 	}
@@ -209,7 +213,7 @@ func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.Refresh
 	// caches (SectionInvalidator).
 	// The server's challenge goes down to a credentials-file method, which
 	// may act on it (a scope, a resource).
-	ladder := ladderFor(p.base, info.Challenge)
+	ladder := refreshLadder(p.base, info)
 	for _, s := range ladder {
 		if inv, ok := s.(creds.Invalidator); ok {
 			inv.InvalidateIf(refused)
@@ -359,6 +363,24 @@ func (p *BearerProvider) resolveLadder(ctx context.Context, ladder []creds.Sourc
 // never as extra rungs, so the order an operator relies on never moves.
 func defaultLadder(base *url.URL) []creds.Source {
 	return ladderFor(base, nil)
+}
+
+// refreshLadder is the ladder walked after a 401: the credentials-file
+// rung's method is told it runs for a refresh, the server's challenge, and
+// the SHA-256 of the bearer the server refused (never the token itself).
+func refreshLadder(base *url.URL, info wire.RefreshInfo) []creds.Source {
+	ladder := ladderFor(base, info.Challenge)
+	for i, s := range ladder {
+		if f, ok := s.(credentialsFileTokenSource); ok {
+			f.Refresh = true
+			if refused, ok := strings.CutPrefix(info.Refused, "Bearer "); ok && refused != "" {
+				sum := sha256.Sum256([]byte(refused))
+				f.RefusedSHA256 = hex.EncodeToString(sum[:])
+			}
+			ladder[i] = f
+		}
+	}
+	return ladder
 }
 
 // ladderFor is defaultLadder with the server's challenge, after a 401, for
@@ -514,12 +536,19 @@ type credentialsFileTokenSource struct {
 	// Challenge its parsed challenge after a 401, for a method.
 	Base      *url.URL
 	Challenge *wire.Challenge
+	// Refresh and RefusedSHA256 are SectionRequest's: set on the walk after
+	// a 401 (refreshLadder).
+	Refresh       bool
+	RefusedSHA256 string
 }
 
 func newCredentialsFileTokenSource(base *url.URL, challenge *wire.Challenge) credentialsFileTokenSource {
 	s := credentialsFileTokenSource{Challenge: challenge}
 	if base != nil {
+		// The resource is the server's base URL alone: no userinfo, query
+		// or fragment.
 		s.Base = withoutUserinfo(base)
+		s.Base.RawQuery, s.Base.ForceQuery, s.Base.Fragment, s.Base.RawFragment = "", false, "", ""
 		s.Host, s.Port = base.Hostname(), endpointPort(base)
 	}
 	return s
@@ -527,7 +556,15 @@ func newCredentialsFileTokenSource(base *url.URL, challenge *wire.Challenge) cre
 
 // request is what a method is handed for sec.
 func (s credentialsFileTokenSource) request(sec *configfile.CredentialsSection) SectionRequest {
-	return SectionRequest{Section: sec, Where: s.sectionLabel(), Origin: Origin(s.Base), Resource: s.Base, Challenge: s.Challenge}
+	return SectionRequest{
+		Section:       sec,
+		Where:         s.sectionLabel(),
+		Origin:        Origin(s.Base),
+		Resource:      s.Base,
+		Challenge:     s.Challenge,
+		Refresh:       s.Refresh,
+		RefusedSHA256: s.RefusedSHA256,
+	}
 }
 
 // credentialsFileSourceName is the provenance slug for the file rung, shared by

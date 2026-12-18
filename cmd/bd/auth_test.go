@@ -613,3 +613,56 @@ func TestAuthStatusClientCredentialsJSONGolden(t *testing.T) {
 		t.Errorf("exit = %d, want 1 naming the mode:\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
+
+func TestAuthStatusURLForTheWorkspaceServerKeepsItsPlaintextGrant(t *testing.T) {
+	authEnv(t, "")
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "")
+	t.Setenv(httpclient.TokenEnv, "bd.example.com="+authCanary)
+	granted := writeTarget(t, `{"url":"http://bd.example.com","allow_plaintext":true}`)
+	if r := runStatus(t, authStatusOptions{URL: "http://BD.example.com/", BeadsDir: granted}); r.code != 0 {
+		t.Errorf("the workspace's own grant was not honoured: exit %d\n%s", r.code, r.stdout)
+	}
+	ungranted := writeTarget(t, `{"url":"http://bd.example.com"}`)
+	if r := runStatus(t, authStatusOptions{URL: "http://bd.example.com", BeadsDir: ungranted}); r.code != 1 {
+		t.Errorf("no grant: exit %d", r.code)
+	}
+	// A grant for another server is not borrowed.
+	if r := runStatus(t, authStatusOptions{URL: "http://other.example.com", BeadsDir: granted}); r.code != 0 && !strings.Contains(r.stdout, "plain http") {
+		t.Errorf("exit %d\n%s", r.code, r.stdout)
+	}
+	tgt, _, _ := authTarget("http://other.example.com", granted)
+	if tgt.AllowInsecureCredential {
+		t.Error("another server borrowed the workspace's plaintext grant")
+	}
+}
+
+func TestAuthScrubFindsACredentialSplitByControlRunes(t *testing.T) {
+	got := authScrub("token \x1b"+authCanary[:5]+"\x07"+authCanary[5:]+" refused", []string{authCanary})
+	if strings.Contains(got, authCanary) || !strings.Contains(got, "[credential removed]") {
+		t.Errorf("scrub = %q", got)
+	}
+}
+
+func TestAuthStatusTextDoesNotRepeatThePermissionWarning(t *testing.T) {
+	path := authEnv(t, "[api.example.com:443]\npassword = "+authCanary+"\n")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runStatus(t, authStatusOptions{URL: "https://api.example.com"})
+	if strings.Contains(r.stdout, "permissive") {
+		t.Errorf("the text repeats the permission warning stderr already shows:\n%s", r.stdout)
+	}
+	js := runStatus(t, authStatusOptions{URL: "https://api.example.com", JSON: true})
+	if !strings.Contains(js.stdout, "permissive") {
+		t.Errorf("--json lacks the permission warning:\n%s", js.stdout)
+	}
+}
+
+func TestAuthStatusNamesASectionHiddenByAByteOrderMark(t *testing.T) {
+	authEnv(t, "\ufeff[api.example.com:443]\npassword = "+authCanary+"\n")
+	r := runStatus(t, authStatusOptions{URL: "https://api.example.com"})
+	r.mustNotLeak(t)
+	if !strings.Contains(r.stdout, "byte-order mark") || strings.Contains(r.stdout, "has no password") {
+		t.Errorf("%s", r.stdout)
+	}
+}

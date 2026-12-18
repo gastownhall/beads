@@ -114,6 +114,9 @@ type FileSectionStatus struct {
 	// a supported method makes this bd ignore it (older bd still reads it).
 	PasswordPresent bool `json:"password_present,omitempty"`
 	PasswordIgnored bool `json:"password_ignored,omitempty"`
+	// AfterBOM marks a section without a method key that is not read
+	// because it follows a UTF-8 byte-order mark (StateNoCredential).
+	AfterBOM bool `json:"after_bom,omitempty"`
 	// Details is the method's own non-secret configuration, in its order.
 	Details []MethodDetail `json:"details,omitempty"`
 }
@@ -160,8 +163,17 @@ type SectionRequest struct {
 	// Resource is the server's base URL, without userinfo.
 	Resource *url.URL
 	// Challenge is the server's parsed challenge when the method runs after
-	// a 401 (BearerProvider.RefreshChallenge); nil otherwise.
+	// a 401 (BearerProvider.RefreshChallenge); nil otherwise, and nil after a
+	// 401 that carried none.
 	Challenge *wire.Challenge
+	// Refresh is true when the method runs after a 401 (Refresh or
+	// RefreshChallenge), so it should not hand back a token it already
+	// knows was refused.
+	Refresh bool
+	// RefusedSHA256 is the lower-case hex SHA-256 of the bearer the server
+	// refused, when the 401 says which (RefreshChallenge); "" otherwise. The
+	// token itself is never handed over.
+	RefusedSHA256 string
 }
 
 // SectionMethod is a built-in credentials-file method, selected by the
@@ -214,13 +226,18 @@ func LadderStatusFor(base *url.URL) LadderStatus {
 	return st
 }
 
-// Origin is base's origin as the ladder keys it: scheme://host:port, the
-// port spelled out. "" for a nil base.
+// Origin is base's origin, normalised: scheme://host:port with the scheme
+// and host lower-cased, an internationalized host in its ASCII (IDNA) form,
+// and the port spelled out. "" for a nil base.
 func Origin(base *url.URL) string {
 	if base == nil {
 		return ""
 	}
-	return base.Scheme + "://" + joinHostPort(base.Hostname(), endpointPort(base))
+	host, _, err := splitCAHostPort(base.Host, base.Scheme)
+	if err != nil || host == "" {
+		host = strings.ToLower(base.Hostname())
+	}
+	return strings.ToLower(base.Scheme) + "://" + joinHostPort(host, endpointPort(base))
 }
 
 func joinHostPort(host string, port int) string {
@@ -317,8 +334,11 @@ func fileRungStatus(base *url.URL) RungStatus {
 	if sec == nil {
 		// A section with keys but no password (and no method) supplies
 		// nothing, but it is there.
-		if name := configfile.CredentialsSectionPresent(src.Host, src.Port); name != "" {
-			f.Section, r.State = name, StateNoCredential
+		if name, afterBOM := configfile.CredentialsSectionPresent(src.Host, src.Port); name != "" {
+			f.Section, f.AfterBOM, r.State = name, afterBOM, StateNoCredential
+			if afterBOM {
+				r.Warnings = append(r.Warnings, fmt.Sprintf("%s: the section is not read: it follows a UTF-8 byte-order mark at the start of the file, which bd does not read past for a section without a method key; save the file without the byte-order mark", src.sectionLabel()))
+			}
 		}
 		return r
 	}
