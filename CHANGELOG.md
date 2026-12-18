@@ -1741,6 +1741,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A service account homed below `/var/lib` can point `BEADS_DIR` inside its
+  own home.** An account such as `/var/lib/<service>` keeps its workspace
+  there, and the SEC-003 boundary check rejected every `BEADS_DIR` under
+  `/var` as an unsafe location, so bd refused that workspace. The check now
+  admits a path that resolves, after symlinks, inside the current account's
+  home when that home is a directory strictly below `/var/lib` and owned by the
+  account's effective uid, including a descendant that does not exist yet. It
+  never admits root, `/var/lib` itself, a sibling service's home, or a home
+  owned by another uid, and a link that leads out of the home is still
+  rejected. The ownership requirement matters because the account lookup falls
+  back to `$HOME`, so the home's location alone proves nothing. This relaxes
+  SEC-003 for that one case; every other location under `/var` stays blocked.
+  `BEADS_DIR` is canonicalized before the check, so an alias elsewhere that
+  resolves into the home is admitted as its physical path. (#8187, fixes
+  #6323)
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
