@@ -145,8 +145,8 @@ var legitimatelyUnsupported = map[string]string{
 	// Leases. ClaimRequest carries only an actor; there is no lease vocabulary
 	// on the wire at all.
 	//
-	// THE TWO UNCLAIMS ARE NO LONGER PART OF THAT SENTENCE, and the split
-	// matters because it is the reason `bd unclaim` still refuses. The wire
+	// The two raw unclaim methods stay unwired: `bd unclaim` on an http
+	// workspace releases through the Releaser role instead. The wire
 	// publishes releaseIssue (#5507) and the RELEASER ROLE dials it
 	// (releaser.go), including the compare-and-set on the holder that is exactly
 	// UnclaimIssueIfAssignee's question — so these are ordinary raw front doors
