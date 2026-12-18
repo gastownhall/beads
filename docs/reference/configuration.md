@@ -632,6 +632,7 @@ If bd cannot tell whether a marker is present — a permission error on the mark
 - `bd config set` routes recognized secret keys to `config.yaml`. Database config is pushed to remotes, so never put credentials in custom settings.
 - Writing a secret to a git-tracked `config.yaml` is refused unless you pass `--force-git-tracked`; environment variables are the safer default.
 - Rotate any token previously stored in the database. Removing a row leaves earlier copies in history.
+- A project `.beads/.env` cannot set credentials or what they are sent to. Besides commands and credential targets, it ignores the credential helper protocol's own variables (any key starting `BEADS_CREDENTIAL_`) and any `BEADS_*` or `BD_*` key ending in `_SECRET` (except the documented `BD_LINEAR_OAUTH_CLIENT_SECRET`), with a warning for each.
 - `bd init` writes a `.beads/.gitignore` that keeps the database directories (`embeddeddolt/`, `dolt/`), runtime files, push state, and the federation credential key out of git.
 
 ## Example `.beads/config.yaml`

@@ -397,7 +397,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 	// file on a ~1s gate, so a client rolled mid-flight 401s once and succeeds
 	// on the retry; a second 401 is a credential this server does not accept.
 	if res.status == http.StatusUnauthorized && c.creds != nil {
-		retry, err := c.creds.Refresh(ctx)
+		retry, err := c.refreshAfter401(ctx, challengeFrom(res.header), res.sentAuth)
 		if err != nil {
 			// Fail closed: a credential source that errored is not a license to
 			// send the stale one again, and it is certainly not a license to
@@ -417,7 +417,7 @@ func (c *Client) Do(ctx context.Context, r Request, out any) error {
 		// D7). The source is a client-side fact the provider knows, not something
 		// the server said, so it is attached here rather than parsed from the body.
 		if res.status == http.StatusUnauthorized {
-			prob.CredentialSource = credentialSource(c.creds)
+			c.annotate401(prob, res.sentAuth)
 		}
 		return prob
 	}
@@ -494,6 +494,12 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
+	// sentAuth is the Authorization value the attempt carried, so a 401 can
+	// tell the provider exactly which credential was refused
+	// (RefreshInfo.Refused). It is kept on a 2xx too, because a BDP reply can
+	// carry a 401 failure outcome on an HTTP 200. It is never rendered, and the
+	// read memo stores answers without it.
+	sentAuth string
 }
 
 // roundTrip issues r, retrying an idempotent request once on another
@@ -683,7 +689,7 @@ func (c *Client) roundTripOnce(ctx context.Context, r Request, u *url.URL, stamp
 	if int64(len(raw)) > c.maxBytes {
 		return nil, &ResponseTooLargeError{Op: r.Op, ServerURL: c.base.Redacted(), Limit: c.maxBytes}
 	}
-	return &response{status: resp.StatusCode, header: resp.Header, body: raw}, nil
+	return &response{status: resp.StatusCode, header: resp.Header, body: raw, sentAuth: req.Header.Get("Authorization")}, nil
 }
 
 // stampRequest applies the headers every request on this surface shares: the

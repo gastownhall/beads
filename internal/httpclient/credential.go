@@ -4,6 +4,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
@@ -169,6 +171,46 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	return changed && fresh != "", nil
 }
 
+// RefreshChallenge is Refresh told which credential the server refused
+// (wire.ChallengeRefresher, preferred by the wire client over Refresh).
+//
+// The token command's process-wide cache would otherwise hand the refused
+// token straight back until its TTL ran out, so a 401 could never re-mint it.
+// When the refused value is a bearer, the command's cache entry is dropped if
+// it still holds that token (creds.InvalidateIf), then the ladder is re-walked
+// as Refresh does. The refused value comes from the wire because Refresh is
+// told nothing, and once one request of a burst has refreshed, p.token is
+// already the new token: comparing against it would re-run the command for
+// every 401 in the burst. For the same reason the retry decision compares the
+// fresh token with the refused one, so every request of the burst retries
+// with the token the first one minted.
+func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	refused, ok := strings.CutPrefix(info.Refused, "Bearer ")
+	if !ok || refused == "" {
+		// Nothing was sent, or not a bearer this provider would have set:
+		// there is no cached token to compare, so this is plain Refresh.
+		return p.Refresh(ctx)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// The rung list is still built inline (resolve), so the command rung is
+	// reached directly here.
+	var inv creds.Invalidator = commandTokenSource{Var: TokenCommandEnv, Base: p.base}
+	inv.InvalidateIf(refused)
+
+	fresh, source, err := p.resolve(ctx)
+	if err != nil {
+		// The refused token is not kept as current: the next request walks
+		// the ladder again rather than resending what the server refused.
+		p.token, p.source, p.resolved = "", "", false
+		return false, err
+	}
+	p.token, p.source, p.resolved = fresh, source, true
+	return fresh != "" && fresh != refused, nil
+}
+
 func (p *BearerProvider) current(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -182,6 +224,11 @@ func (p *BearerProvider) current(ctx context.Context) (string, error) {
 	p.token, p.source, p.resolved = token, source, true
 	return p.token, nil
 }
+
+// UnauthenticatedHint is the next step a final 401 suggests for a credential
+// from this ladder: which of its settings to check. The wire client shows it
+// only for a provider that gives one.
+func (p *BearerProvider) UnauthenticatedHint() string { return wire.UnauthenticatedHint }
 
 // Source names the ladder rung the current credential came from, in the terms an
 // operator configured it (design D7): the env var, the token-command env var, or
@@ -286,7 +333,35 @@ func (s commandTokenSource) Resolve(ctx context.Context) (creds.Credential, bool
 	if err != nil || !ok {
 		return creds.Credential{}, false, err
 	}
-	return creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
+	cred, configured, err := creds.CommandSource{Command: command, Kind: creds.KindIdentity, Label: s.Var}.Resolve(ctx)
+	if err != nil {
+		return cred, configured, err
+	}
+	// A DPoP-bound token is useless as a bearer and bd cannot sign the proofs
+	// it needs, so it is refused here, on the HTTP rung only. The shared
+	// parser stays type-blind, so the Dolt credential command is unaffected.
+	// Bearer in any case, N_A and an absent type are accepted.
+	// The type is compared trimmed; one with a control character is refused
+	// outright, so no spelling of "DPoP" can slip past the comparison.
+	tokenType := strings.TrimSpace(cred.TokenType)
+	if strings.ContainsFunc(tokenType, unicode.IsControl) {
+		return creds.Credential{}, true, errors.New("this credential command returned a token_type with a control character")
+	}
+	if strings.EqualFold(tokenType, "dpop") {
+		return creds.Credential{}, true, errors.New("this credential command returned a DPoP-bound token; bd cannot sign DPoP requests")
+	}
+	return cred, configured, nil
+}
+
+// InvalidateIf drops the command's cached token if it is still refused. A
+// command scoped to another server, or none at all, has nothing cached for
+// this one.
+func (s commandTokenSource) InvalidateIf(refused string) {
+	command, ok, err := scopedEnvValue(s.Var, "command", s.Base)
+	if err != nil || !ok {
+		return
+	}
+	creds.CommandSource{Command: command}.InvalidateIf(refused)
 }
 
 // scopedEnvValue reads one of the env rungs, which take CAFileEnv's host-scoped

@@ -37,6 +37,10 @@ type Credential struct {
 	Kind     Kind      // set by the source slot at construction
 	Expiry   time.Time // zero means static (never expires)
 	Source   string    // provenance slug for logs/doctor; never the secret itself
+	// TokenType is the envelope's token_type as the helper printed it ("" when
+	// absent or for a bare token). The Dolt path ignores it; the HTTP rung
+	// refuses a DPoP-bound token it cannot sign proofs for.
+	TokenType string
 }
 
 // Source is one rung of the resolution ladder.
