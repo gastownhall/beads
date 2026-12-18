@@ -262,6 +262,7 @@ go_test(
     ],
     embed = [":beads"],
     deps = [
+        "//internal/configfile",
         "//internal/hooks",
         "//internal/storage",
         "//internal/storage/backends",
