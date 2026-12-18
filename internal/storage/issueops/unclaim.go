@@ -11,6 +11,24 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 )
 
+// NotOwnerRefusal is the refusal of an unforced, unconditional release by an
+// actor that does not hold the claim on id: storage.ErrNotOwner, naming the
+// holder. Every route that releases a claim (the local transaction below and
+// the http workspace's served release) prints this sentence, so the two cannot
+// drift apart.
+func NotOwnerRefusal(id, holder string) error {
+	return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
+		storage.ErrNotOwner, id, remedy.PrintedValue(holder))
+}
+
+// AssigneeMismatchRefusal is the refusal of a conditional release (bd unclaim
+// --if-assignee) whose expected assignee does not hold id:
+// storage.ErrAssigneeMismatch, naming the current holder and the expectation.
+// Shared by the local and the served route, like NotOwnerRefusal.
+func AssigneeMismatchRefusal(id, holder, expected string) error {
+	return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, holder, expected)
+}
+
 // UnclaimIssueInTx atomically releases a claimed issue: it clears the assignee,
 // resets status to "open", clears started_at, deletes the issue's lease row
 // (see UpsertLeaseInTx) and rewrites row_lock so a concurrent reclaim or close
@@ -59,8 +77,7 @@ func UnclaimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, for
 	// verbatim, so a caller naming its own identity under a different layer's
 	// spelling (ga-5ksp5) is not refused as a stranger.
 	if !force && !actorMatches(oldIssue.Assignee, actor) {
-		return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
-			storage.ErrNotOwner, id, remedy.PrintedValue(oldIssue.Assignee))
+		return NotOwnerRefusal(id, oldIssue.Assignee)
 	}
 
 	now := time.Now().UTC()
@@ -101,8 +118,7 @@ func UnclaimIssueInTx(ctx context.Context, tx DBTX, id string, actor string, for
 			return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 		}
 		if !force && !actorMatches(current.Assignee, actor) {
-			return fmt.Errorf("%w: %s is held by %s; coordinate with the holder — pass --force only if their claim is abandoned (crashed agent, expired lease)",
-				storage.ErrNotOwner, id, remedy.PrintedValue(current.Assignee))
+			return NotOwnerRefusal(id, current.Assignee)
 		}
 		return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 	}
@@ -183,7 +199,7 @@ func UnclaimIssueIfAssigneeInTx(ctx context.Context, tx DBTX, id string, actor s
 	// the same transaction, so this check and the CAS WHERE clause see the
 	// same row state.
 	if !actorMatches(oldIssue.Assignee, expectedAssignee) {
-		return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, oldIssue.Assignee, expectedAssignee)
+		return AssigneeMismatchRefusal(id, oldIssue.Assignee, expectedAssignee)
 	}
 
 	now := time.Now().UTC()
@@ -224,7 +240,7 @@ func UnclaimIssueIfAssigneeInTx(ctx context.Context, tx DBTX, id string, actor s
 			return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 		}
 		if !actorMatches(current.Assignee, expectedAssignee) {
-			return fmt.Errorf("%w: %s is held by %q, expected %q", storage.ErrAssigneeMismatch, id, current.Assignee, expectedAssignee)
+			return AssigneeMismatchRefusal(id, current.Assignee, expectedAssignee)
 		}
 		return fmt.Errorf("failed to unclaim issue %s: no matching row", id)
 	}
