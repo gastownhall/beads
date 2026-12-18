@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,8 @@ type fakeAuth struct {
 	accept    string // the Bearer token it accepts; "" accepts nothing
 	principal Principal
 	refuse    string // when set, every request is refused with this reason
+	code      string // the refusal's RFC 6750 code, with refuse
+	challenge []Challenge
 	header    string // CredentialCarrier: a header it reads, if any
 	reloadErr error  // ReloadReporter: handed out on the next ReloadError
 	calls     atomic.Int32
@@ -35,7 +38,7 @@ type fakeAuth struct {
 func (f *fakeAuth) Authenticate(r *http.Request) (Principal, error) {
 	f.calls.Add(1)
 	if f.refuse != "" {
-		return Principal{}, &AuthRefusal{Reason: f.refuse}
+		return Principal{}, &AuthRefusal{Reason: f.refuse, Code: f.code}
 	}
 	if f.accept != "" && r.Header.Get("Authorization") == "Bearer "+f.accept {
 		return f.principal, nil
@@ -43,8 +46,13 @@ func (f *fakeAuth) Authenticate(r *http.Request) (Principal, error) {
 	return Principal{}, ErrNotMine
 }
 
-func (f *fakeAuth) Challenge() []Challenge { return []Challenge{{Scheme: "Fake"}} }
-func (f *fakeAuth) Label() string          { return f.label }
+func (f *fakeAuth) Challenge() []Challenge {
+	if f.challenge != nil {
+		return f.challenge
+	}
+	return []Challenge{{Scheme: "Fake"}}
+}
+func (f *fakeAuth) Label() string { return f.label }
 
 type fakeCarrierAuth struct{ *fakeAuth }
 
@@ -125,7 +133,7 @@ func TestTokenFileAuthAsAuthenticator(t *testing.T) {
 		t.Errorf("principal = %+v, want static-bearer with no subject and no basis", p)
 	}
 	if got := auth.Challenge(); len(got) != 1 || got[0].String() != "Bearer" {
-		t.Errorf("Challenge() = %v, want the one bare Bearer v0 sends today", got)
+		t.Errorf("Challenge() = %v, want one bare Bearer (the server adds the realm)", got)
 	}
 }
 
@@ -331,8 +339,9 @@ func TestAmbiguityRuleNeedsMoreThanOneMember(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", resp.StatusCode)
 		}
-		if got := resp.Header.Get("WWW-Authenticate"); got != "" {
-			t.Errorf("WWW-Authenticate = %q on a 400", got)
+		// RFC 6750 §3.1: invalid_request, on every member's challenge.
+		if got, want := resp.Header.Values("WWW-Authenticate"), []string{`Bearer realm="beads", error="invalid_request"`, `Fake realm="beads", error="invalid_request"`}; !slices.Equal(got, want) {
+			t.Errorf("WWW-Authenticate = %q on the 400, want %q", got, want)
 		}
 		raw := decodeBody(t, resp)
 		if raw["code"] != string(CodeInvalidArgument) || raw["reason"] != string(ReasonAmbiguousCredential) || raw["param"] != "Authorization" {
@@ -358,6 +367,9 @@ func TestAmbiguityRuleNeedsMoreThanOneMember(t *testing.T) {
 		t.Cleanup(func() { _ = bresp.Body.Close() })
 		if bresp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("BDP status = %d, want 400", bresp.StatusCode)
+		}
+		if got, want := bresp.Header.Values("WWW-Authenticate"), []string{`Bearer realm="beads", error="invalid_request"`, `Fake realm="beads", error="invalid_request"`}; !slices.Equal(got, want) {
+			t.Errorf("BDP WWW-Authenticate = %q on the 400, want %q", got, want)
 		}
 		if body := decodeBody(t, bresp); body["code"] != "malformed-request" || !strings.Contains(body["detail"].(string), "ambiguous_credential") {
 			t.Errorf("BDP problem = %v, want malformed-request naming ambiguous_credential", body)
@@ -426,8 +438,8 @@ func TestAuthenticatorsAloneGuardTheSurface(t *testing.T) {
 		t.Errorf("/healthz = %d, want 200", resp.StatusCode)
 	}
 	resp := ts.do(t, http.MethodGet, "/v0/beads/context", nil)
-	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
-		t.Errorf("no credential = %d %q, want 401 Bearer", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	if got := resp.Header.Values("WWW-Authenticate"); resp.StatusCode != http.StatusUnauthorized || !slices.Equal(got, []string{`Fake realm="beads"`}) {
+		t.Errorf("no credential = %d %q, want 401 with the member's challenge", resp.StatusCode, got)
 	}
 	if resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer(chainCanary)); resp.StatusCode != http.StatusOK {
 		t.Errorf("accepted credential = %d, want 200", resp.StatusCode)
@@ -545,8 +557,8 @@ func TestChainJWTBehindTokenFile(t *testing.T) {
 
 	resetLog(ts)
 	resp := ts.do(t, http.MethodGet, "/v0/beads/context", bearer("garbage"))
-	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("WWW-Authenticate") != "Bearer" {
-		t.Fatalf("garbage: %d %q, want 401 Bearer", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	if got, want := resp.Header.Values("WWW-Authenticate"), []string{`Bearer realm="beads", error="invalid_token"`, `Fake realm="beads"`}; resp.StatusCode != http.StatusUnauthorized || !slices.Equal(got, want) {
+		t.Fatalf("garbage: %d %q, want 401 %q", resp.StatusCode, got, want)
 	}
 	if line := findLogLine(t, ts.stderr.String(), "event=auth_refused"); !strings.Contains(line, "reason=unknown_token") {
 		t.Errorf("garbage token reason is not unknown_token:\n%s", line)

@@ -1741,6 +1741,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Every `bd serve` 401 carries an RFC 6750 Bearer challenge with a realm,
+  BDP included.** v0 401s said only `WWW-Authenticate: Bearer`, and BDP 401s
+  sent no challenge at all, which RFC 9110 requires. Both now send
+  `Bearer realm="beads"` when the request has no Bearer credential, with
+  `error="invalid_request"` added for a `Bearer` header with no token and
+  `error="invalid_token"` for a token the server does not accept. The 400
+  for an ambiguous credential (more than one carrier, only on a server with
+  more than one authenticator) carries `error="invalid_request"`. With more
+  than one authenticator each member's challenge is its own field line.
+  Response bodies are unchanged, and bd's client still maps the 401 to
+  "bd serve refused the credential".
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
