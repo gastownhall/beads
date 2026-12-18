@@ -186,6 +186,7 @@ type roleAccessorStore struct {
 	leaseReclaimer issueops.LeaseReclaimer
 	heartbeater    issueops.Heartbeater
 	blockedLister  issueops.BlockedLister
+	issueHistory   issueops.IssueHistory
 	err            error
 }
 
@@ -222,6 +223,7 @@ func newRoleAccessorStore() *roleAccessorStore {
 		leaseReclaimer: sentinel,
 		heartbeater:    sentinel,
 		blockedLister:  sentinel,
+		issueHistory:   sentinel,
 	}
 }
 
@@ -300,6 +302,9 @@ func (s *roleAccessorStore) Heartbeater() (issueops.Heartbeater, error) {
 }
 func (s *roleAccessorStore) BlockedLister() (issueops.BlockedLister, error) {
 	return s.blockedLister, s.err
+}
+func (s *roleAccessorStore) IssueHistory() (issueops.IssueHistory, error) {
+	return s.issueHistory, s.err
 }
 
 // roleAccessorSentinel implements thirty of the thirty-one roles at
@@ -436,6 +441,12 @@ func (*roleAccessorSentinel) Heartbeat(context.Context, issueops.HeartbeatReques
 func (*roleAccessorSentinel) ListBlocked(context.Context, issueops.BlockedRequest) (issueops.BlockedResult, error) {
 	return issueops.BlockedResult{}, nil
 }
+func (*roleAccessorSentinel) Events(context.Context, issueops.IssueEventsRequest) (issueops.IssueEventsPage, error) {
+	return issueops.IssueEventsPage{}, nil
+}
+func (*roleAccessorSentinel) Snapshots(context.Context, issueops.IssueHistoryRequest) ([]issueops.IssueSnapshot, error) {
+	return nil, nil
+}
 
 // memoryRoleSentinel is the memory role's sentinel, and the one role
 // memoryRoleSentinel is the remaining role's sentinel, and the one role
@@ -468,7 +479,7 @@ func (*memoryRoleSentinel) List(context.Context, memoryops.ListRequest) (memoryo
 // paragraph rather than four near-identical ones (bd-8ri3m). Reads fire no
 // completion hooks, so IssueReader, IssueRelations, Counter, StatsReporter,
 // CycleDetector, EdgeReader, BlockingAnnotator, TreeWalker, GraphCounter,
-// ReadyCounter, BlockedLister, Querier and InitVerifier deliberately return the inner surface
+// ReadyCounter, BlockedLister, IssueHistory, Querier and InitVerifier deliberately return the inner surface
 // unwrapped,
 // each in its own hook_*.go. The ones in that column that are NOT reads are
 // WorkspaceConfig, Memories, VersionReconciler, Bootstrapper, Sweeper,
@@ -520,6 +531,7 @@ func TestHookFiringStoreWrapsTheWriteRolesAndPassesTheReadsThrough(t *testing.T)
 		{"InitVerifier", func() (any, error) { return store.InitVerifier() }, inner.verifier, false},
 		{"Heartbeater", func() (any, error) { return store.Heartbeater() }, inner.heartbeater, true},
 		{"BlockedLister", func() (any, error) { return store.BlockedLister() }, inner.blockedLister, false},
+		{"IssueHistory", func() (any, error) { return store.IssueHistory() }, inner.issueHistory, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()
@@ -581,6 +593,7 @@ func TestHookFiringStoreRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"InitVerifier", func() (any, error) { return store.InitVerifier() }},
 		{"Heartbeater", func() (any, error) { return store.Heartbeater() }},
 		{"BlockedLister", func() (any, error) { return store.BlockedLister() }},
+		{"IssueHistory", func() (any, error) { return store.IssueHistory() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := test.got(); !errors.Is(err, want) {

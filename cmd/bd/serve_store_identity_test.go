@@ -228,6 +228,11 @@ func (*serveIdentityStore) Heartbeater() (issueops.Heartbeater, error) {
 func (*serveIdentityStore) BlockedLister() (issueops.BlockedLister, error) {
 	return serveIdentityRole{}, nil
 }
+
+// IssueHistory is declared at depth 1 for the same reason.
+func (*serveIdentityStore) IssueHistory() (issueops.IssueHistory, error) {
+	return serveIdentityRole{}, nil
+}
 func (*serveIdentityStore) IssueLifecycle() (issueops.Lifecycle, error) {
 	return serveIdentityRole{}, nil
 }
@@ -318,6 +323,7 @@ type serveIdentityRole struct {
 	issueops.LeaseReclaimer
 	issueops.Heartbeater
 	issueops.BlockedLister
+	issueops.IssueHistory
 	issueops.ReadyClaimer
 	issueops.BatchCloser
 	issueops.MetadataCAS

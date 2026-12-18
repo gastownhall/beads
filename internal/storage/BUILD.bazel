@@ -40,6 +40,7 @@ go_library(
         "hook_heartbeater.go",
         "hook_init_verifier.go",
         "hook_issue_claimer.go",
+        "hook_issue_history.go",
         "hook_issue_operations.go",
         "hook_issue_reader.go",
         "hook_lease_reclaimer.go",

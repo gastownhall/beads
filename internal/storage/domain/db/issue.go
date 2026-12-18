@@ -1409,6 +1409,14 @@ func (r *issueSQLRepositoryImpl) IterEvents(ctx context.Context, id string, limi
 	return storage.NewSliceIter(events), nil
 }
 
+func (r *issueSQLRepositoryImpl) IssueEventsPage(ctx context.Context, req publicops.IssueEventsRequest) (publicops.IssueEventsPage, error) {
+	out, err := issueops.IssueEventsPageInTx(ctx, r.runner, req)
+	if err != nil {
+		return publicops.IssueEventsPage{}, fmt.Errorf("db: IssueSQLRepository.IssueEventsPage: %w", err)
+	}
+	return out, nil
+}
+
 func (r *issueSQLRepositoryImpl) GetStaleIssues(ctx context.Context, filter types.StaleFilter) ([]*types.Issue, error) {
 	out, err := issueops.GetStaleIssuesInTx(ctx, r.runner, filter)
 	if err != nil {

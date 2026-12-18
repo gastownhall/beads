@@ -74,6 +74,7 @@ func startOracle(t *testing.T) *oracle {
 		LeaseReclaimer:    stubLeaseReclaimer{},
 		Heartbeater:       stubHeartbeater{},
 		BlockedLister:     stubBlockedLister{},
+		IssueHistory:      stubIssueHistory{},
 		Relations:         stubRelations{},
 		Commenter:         stubCommenter{},
 		BlockingAnnotator: stubBlocking{},
@@ -276,6 +277,7 @@ type (
 	stubLeaseReclaimer   struct{ issueops.LeaseReclaimer }
 	stubHeartbeater      struct{ issueops.Heartbeater }
 	stubBlockedLister    struct{ issueops.BlockedLister }
+	stubIssueHistory     struct{ issueops.IssueHistory }
 	stubRelations        struct{ issueops.Relations }
 	stubCommenter        struct{ issueops.Commenter }
 	stubBlocking         struct{ issueops.BlockingAnnotator }

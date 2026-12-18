@@ -245,6 +245,51 @@ func (l *roleBlockedLister) blockedRequests() []issueops.BlockedRequest {
 	return append([]issueops.BlockedRequest(nil), l.calls...)
 }
 
+// roleIssueHistory is the issue-history role of the store-shaped source, its
+// own fake for roleHeartbeater's reason. It records every request and answers
+// a canned page or snapshot list (or error).
+type roleIssueHistory struct {
+	page      issueops.IssueEventsPage
+	snapshots []issueops.IssueSnapshot
+	err       error
+
+	mu        sync.Mutex
+	events    []issueops.IssueEventsRequest
+	histories []issueops.IssueHistoryRequest
+}
+
+func (h *roleIssueHistory) Events(_ context.Context, req issueops.IssueEventsRequest) (issueops.IssueEventsPage, error) {
+	h.mu.Lock()
+	h.events = append(h.events, req)
+	h.mu.Unlock()
+	if h.err != nil {
+		return issueops.IssueEventsPage{}, h.err
+	}
+	return h.page, nil
+}
+
+func (h *roleIssueHistory) Snapshots(_ context.Context, req issueops.IssueHistoryRequest) ([]issueops.IssueSnapshot, error) {
+	h.mu.Lock()
+	h.histories = append(h.histories, req)
+	h.mu.Unlock()
+	if h.err != nil {
+		return nil, h.err
+	}
+	return h.snapshots, nil
+}
+
+func (h *roleIssueHistory) eventsRequests() []issueops.IssueEventsRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]issueops.IssueEventsRequest(nil), h.events...)
+}
+
+func (h *roleIssueHistory) historyRequests() []issueops.IssueHistoryRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]issueops.IssueHistoryRequest(nil), h.histories...)
+}
+
 // roleRelations is the single-anchor NEIGHBOR role of the store-shaped source,
 // its own fake beside roleEdgeReader for roleGraphCounter's reason: the two sit
 // on adjacent accessors and answer about the same edges, so one fake serving
@@ -1059,6 +1104,9 @@ func rolesConfig(cfg Config) Config {
 	}
 	if cfg.BlockedLister == nil {
 		cfg.BlockedLister = &roleBlockedLister{}
+	}
+	if cfg.IssueHistory == nil {
+		cfg.IssueHistory = &roleIssueHistory{}
 	}
 	if cfg.Relations == nil {
 		cfg.Relations = &roleRelations{}

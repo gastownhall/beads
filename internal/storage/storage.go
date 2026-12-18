@@ -407,6 +407,11 @@ type Storage interface {
 	// overrides it so the listing names unsatisfied external blockers, as its
 	// GetBlockedIssues does.
 	BlockedLister() (issueops.BlockedLister, error)
+	// IssueHistory returns the issue-history surface for this store: the
+	// audit trail and the committed snapshots `bd history` prints. It is a
+	// READ role and its hook decorator passes it through
+	// (hook_issue_history.go).
+	IssueHistory() (issueops.IssueHistory, error)
 
 	// MoleculeStepper returns the advance-a-molecule surface for this store:
 	// find a molecule's next ready step after one closed and, on request,

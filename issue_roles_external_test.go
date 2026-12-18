@@ -786,6 +786,36 @@ func TestBlockedListerExposesTypedUnsupportedError(t *testing.T) {
 	}
 }
 
+// TestIssueHistoryKeepsTelemetryOutermost is the READ answer again: reading an
+// issue's audit trail or snapshots fires no completion hooks, so the hook
+// decorator adds no layer.
+func TestIssueHistoryKeepsTelemetryOutermost(t *testing.T) {
+	t.Setenv("BD_OTEL_STDOUT", "true")
+	instrumented, ok := telemetry.WrapStorage(&dolt.DoltStore{}).(*telemetry.InstrumentedStorage)
+	if !ok {
+		t.Fatal("WrapStorage() did not create InstrumentedStorage")
+	}
+
+	history, err := storage.NewHookFiringStore(instrumented, nil).IssueHistory()
+	if err != nil {
+		t.Fatalf("IssueHistory() error = %v", err)
+	}
+	if got := reflect.TypeOf(history).String(); got != "*telemetry.instrumentedIssueHistory" {
+		t.Fatalf("outer layer = %s, want the telemetry wrapper unwrapped by the hook decorator", got)
+	}
+}
+
+func TestIssueHistoryExposesTypedUnsupportedError(t *testing.T) {
+	history, err := (*dolt.DoltStore)(nil).IssueHistory()
+	if history != nil {
+		t.Fatalf("IssueHistory() surface = %T, want nil", history)
+	}
+	var unsupported *beads.ErrUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("IssueHistory() error = %v, want *beads.ErrUnsupported", err)
+	}
+}
+
 // TestQuerierKeepsTelemetryOutermost is the READ answer again: a query fires no
 // completion hooks, so the hook decorator adds no layer.
 func TestQuerierKeepsTelemetryOutermost(t *testing.T) {

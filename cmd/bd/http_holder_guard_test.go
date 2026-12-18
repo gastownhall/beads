@@ -80,6 +80,7 @@ func holderGuardServe(t *testing.T) *url.URL {
 		LeaseReclaimer:    roles.leaseReclaimer,
 		Heartbeater:       roles.heartbeater,
 		BlockedLister:     roles.blockedLister,
+		IssueHistory:      roles.issueHistory,
 		Relations:         roles.relations,
 		Commenter:         roles.commenter,
 		BlockingAnnotator: roles.blocking,

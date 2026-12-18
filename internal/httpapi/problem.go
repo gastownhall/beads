@@ -245,6 +245,13 @@ const (
 	// which this surface reserves for an operation this BUILD does not
 	// implement, whereas every build implements this one.
 	CodeEventsJournalDisabled Code = "events_journal_disabled"
+	// CodeHistoryUnavailable is a commit-history read against a server whose
+	// storage engine keeps no commit history (issueops.ErrHistoryUnavailable).
+	// A 409 for CodeEventsJournalDisabled's reason: the operation and the issue
+	// both exist, and the refusal is a statement about the server, not a fault
+	// and not a miss. An empty 200 would be indistinguishable from an issue
+	// with no committed snapshots.
+	CodeHistoryUnavailable Code = "history_unavailable"
 	// CodeEventsJournalTruncated is a journal read whose checkpoint has fallen
 	// below the retained window. The value is storage's own constant, so the
 	// code a `bd events tail --json` failure carries and the code this surface
@@ -327,6 +334,7 @@ var codeStatus = map[Code]int{
 	CodePreconditionFailed: http.StatusConflict,
 
 	CodeEventsJournalDisabled:  http.StatusConflict,
+	CodeHistoryUnavailable:     http.StatusConflict,
 	CodeEventsJournalTruncated: http.StatusGone,
 	CodeIdempotencyExpired:     http.StatusGone,
 	CodeEventsWatchSaturated:   http.StatusServiceUnavailable,
@@ -578,7 +586,13 @@ const (
 	// OpListBlockedIssues lists the blocked issues with the blockers bd names
 	// for each, behind issueops.BlockedLister: what `bd blocked` prints.
 	OpListBlockedIssues = "listBlockedIssues"
-	OpQueryIssues       = "queryIssues"
+	// OpListIssueEvents pages ONE issue's audit trail, newest first, behind
+	// issueops.IssueHistory.Events: what `bd history <id> --events` prints.
+	OpListIssueEvents = "listIssueEvents"
+	// OpListIssueHistory reads ONE issue's committed snapshots behind
+	// issueops.IssueHistory.Snapshots: what plain `bd history <id>` prints.
+	OpListIssueHistory = "listIssueHistory"
+	OpQueryIssues      = "queryIssues"
 	// OpCountIssues sizes a set the ISSUE listing describes, behind
 	// issueops.Counter. It is a sibling of countReadyWork rather than a mode of
 	// it: that one sizes the READY predicate, which is dependency-aware and not
@@ -851,6 +865,13 @@ var operationCodes = map[string][]Code{
 	// and no 404: nothing blocked is an empty list. Its 400s are the
 	// transport's (an unknown parameter, a repeated `parent`).
 	OpListBlockedIssues: {CodeInvalidArgument, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	// An audit trail is keyset-paged, so a cursor can be refused. There is no
+	// 404: an id naming nothing has an empty trail, as the table answers the
+	// CLI.
+	OpListIssueEvents: {CodeInvalidArgument, CodeInvalidCursor, CodeUnauthenticated, CodeBusy, CodeDBUnavailable, CodeInternal},
+	// No cursor and no 404 (an id naming nothing has no snapshots), and the
+	// one refusal of its own: an engine that keeps no commit history.
+	OpListIssueHistory: {CodeInvalidArgument, CodeUnauthenticated, CodeHistoryUnavailable, CodeBusy, CodeDBUnavailable, CodeInternal},
 	// A cardinality has no page, so there is no cursor or unlimited-read
 	// refusal. It has no 404 either: a predicate matching nothing is 0.
 	//
@@ -1598,6 +1619,13 @@ func NotFound() Result {
 func EventsJournalDisabled() Result {
 	return newResult(CodeEventsJournalDisabled,
 		"the durable events journal is not enabled on this workspace; set `events-journal true` and restart the server")
+}
+
+// HistoryUnavailable builds the 409 for a commit-history read on a server
+// whose engine keeps none. The detail names the read that still answers.
+func HistoryUnavailable() Result {
+	return newResult(CodeHistoryUnavailable,
+		"this server keeps no commit history; the issue's audit trail is at GET /v0/beads/issues/{id}/events (bd history <id> --events)")
 }
 
 // EventsJournalTruncated builds the 410 for a checkpoint below the retained

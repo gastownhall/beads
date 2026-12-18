@@ -322,6 +322,12 @@ func (p *notifyingProvider) BlockedLister() (publicops.BlockedLister, error) {
 	return NewBlockedLister(p)
 }
 
+// IssueHistory builds the issue-history reads over THIS provider. It is a
+// read: nothing is recorded and no hook fires.
+func (p *notifyingProvider) IssueHistory() (publicops.IssueHistory, error) {
+	return NewIssueHistory(p)
+}
+
 func (p *notifyingProvider) Memories() (memoryops.Memories, error) { return NewMemories(p) }
 
 // EventsJournalCursor builds on THIS provider, like every role above it, so a

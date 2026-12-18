@@ -261,6 +261,9 @@ func serveRoles(store storage.DoltStorage) (httpapi.Config, error) {
 	if cfg.BlockedLister, err = store.BlockedLister(); err != nil {
 		return cfg, err
 	}
+	if cfg.IssueHistory, err = store.IssueHistory(); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 

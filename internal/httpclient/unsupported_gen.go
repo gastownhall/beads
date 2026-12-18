@@ -417,6 +417,11 @@ func (unsupportedDoltStorage) IsBlocked(_ context.Context, _ string) (_ bool, _ 
 	return
 }
 
+func (unsupportedDoltStorage) IssueHistory() (_ issueops.IssueHistory, err error) {
+	err = errUnsupported("IssueHistory")
+	return
+}
+
 func (unsupportedDoltStorage) IterAllDependencyRecords(_ context.Context) (_ storage.Iter[types.Dependency], err error) {
 	err = errUnsupported("IterAllDependencyRecords")
 	return
@@ -717,4 +722,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (141 of 206 methods generated; 65 left to this package's hand-written set).
