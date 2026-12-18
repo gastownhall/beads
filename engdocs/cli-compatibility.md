@@ -212,15 +212,15 @@ credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
 
-`bd auth status` shows which of those rungs would supply the credential for
-the workspace's server (or a `<url>`), without printing it or sending
-anything; `bd auth status --check` also asks the server whether it accepts
-it. `bd auth token <url>` prints the token for scripts.
+On `main`, `bd auth status` shows which of those rungs would supply the
+credential for the workspace's server (or a `<url>`), without printing it or
+sending anything; `bd auth status --check` also asks the server whether it
+accepts it. `bd auth token <url>` prints the token for scripts.
 
-In the credentials file, a `[host:port]` section with only `password =` is a
-static bearer. A section with `method = client_credentials` makes bd mint the
-token itself with the OAuth 2.0 client credentials grant, which replaces a
-`curl` recipe in `BEADS_HTTP_TOKEN_COMMAND`:
+On `main`, a credentials-file `[host:port]` section with only `password =` is
+still a static bearer. A section with `method = client_credentials` makes bd
+mint the token itself with the OAuth 2.0 client credentials grant, which
+replaces a `curl` recipe in `BEADS_HTTP_TOKEN_COMMAND`:
 
 ```ini
 [api.example.com:443]
@@ -238,8 +238,10 @@ the token endpoint (https, or plain http to a loopback address), and a token
 is reused until shortly before it expires. bd processes that use the same
 credentials file share one token through an owner-only cache in `auth/cc/`
 beside it, so many short bd processes mint about once per token lifetime;
-`token_cache = process` keeps tokens in memory only. See
-`engdocs/design/oauth-client-credentials.md`.
+`token_cache = process` keeps tokens in memory only. `bd auth status` shows
+the section's configuration and the cache without reading the secret or
+minting. See `engdocs/design/oauth-client-credentials.md` (proposed in
+#8840).
 
 ### Retries and timeouts
 
