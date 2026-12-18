@@ -45,6 +45,10 @@ go_test(
         "//internal/config",
         "//internal/testutil/bazeltest",
     ] + select({
+        "@rules_go//go/platform:android": [
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:linux": [
             "@com_github_creack_pty//:pty",
             "@org_golang_x_sys//unix",
