@@ -249,6 +249,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd auth login [<url>]` and `bd auth logout [<url>]`.** They act on the
+  workspace's server (or `<url>`) through the credentials-file section's
+  method. For `method = helper`, login runs the helper's `login` action in
+  bd's foreground process group with the terminal, so it can prompt and
+  receives Ctrl-C, and logout runs its `logout` action in a process group of
+  its own; an interrupted bd kills either. For `method = client_credentials`,
+  login mints one token to prove the client id and secret (and keeps it for
+  the next command), and logout deletes the section's entries in bd's token
+  cache, including those a rotated secret left, without reading the secret or
+  calling the token endpoint. A token from `BEADS_HTTP_TOKEN` or
+  `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has nothing to log in to
+  or out of: bd says how it is configured and exits 3. With no section for the
+  server, login exits 1 and shows a section to add. `--json` prints a stable
+  object (schema_version 1). Neither verb prints a token or a secret, and
+  logout deletes only files bd owns. A helper's `interaction_required` error
+  now points at `bd auth login <origin>` alone.
+
 - **`method = helper` in the credentials file runs a
   `bd-credential-<name>` helper.** A `[host:port]` section with
   `method = helper` and `helper = <name>` (looked up on `PATH`; a result

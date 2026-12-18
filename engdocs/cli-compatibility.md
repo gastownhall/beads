@@ -229,6 +229,17 @@ On `main`, `bd auth status` shows which of those rungs would supply the
 credential for the workspace's server (or a `<url>`), without printing it or
 sending anything; `bd auth status --check` also asks the server whether it
 accepts it. `bd auth token <url>` prints the token for scripts.
+`bd auth login [<url>]` runs the section's method's login step: a helper's
+`login` action (interactive, in bd's foreground process group), or one
+`client_credentials` mint to prove the client id and secret. `bd auth logout
+[<url>]` runs a helper's `logout` action (in its own process group, killed if
+bd is interrupted), or deletes bd's cached `client_credentials` tokens for the
+section, including those a rotated secret left. Neither prints a token or a
+secret, and logout deletes only files bd owns. A token from
+`BEADS_HTTP_TOKEN` or `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has
+nothing to log in to or out of: both say how it is configured and exit 3.
+With no section for the server, login exits 1 and shows one to add. Both
+take `--json` (schema_version 1).
 
 On `main`, a credentials-file `[host:port]` section with only `password =` is
 still a static bearer. A section with `method = client_credentials` makes bd
