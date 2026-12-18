@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	bdhttp "github.com/steveyegge/beads/backend/http"
+	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/metrics"
@@ -304,6 +306,18 @@ Examples:
 			return HandleError("server at %s owns project %q, not the pinned %q", redactedURL, snapshot.ProjectId, target.ExpectProjectID)
 		}
 
+		// Record the project's issue prefix in .beads/config.yaml, where
+		// tools that read a workspace's prefix from the file (gc's rig
+		// adoption) look for it (gascity#10101 bd3). A local prefix that
+		// disagrees with the server's is refused here, before anything below
+		// writes the workspace, rather than silently overwritten.
+		serverPrefix, prefixNote := connectServerPrefix(ctx, target, dialOpts)
+		localPrefix := strings.TrimSpace(config.GetStringFromDir(beadsDir, "issue-prefix"))
+		if serverPrefix != "" && localPrefix != "" && localPrefix != serverPrefix {
+			return HandleError("%s sets issue-prefix %q, but project %q at %s uses %q; edit or remove issue-prefix there, then connect again",
+				filepath.Join(beadsDir, "config.yaml"), localPrefix, target.ExpectProjectID, redactedURL, serverPrefix)
+		}
+
 		if err := os.MkdirAll(beadsDir, 0o700); err != nil {
 			return HandleError("creating %s: %v", beadsDir, err)
 		}
@@ -333,6 +347,14 @@ Examples:
 		if err := bdhttp.Attach(beadsDir, target); err != nil {
 			return HandleError("%v", err)
 		}
+		switch {
+		case serverPrefix != "" && localPrefix == "":
+			if err := recordConnectPrefix(beadsDir, serverPrefix); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not record issue-prefix %q in %s: %v\n", serverPrefix, filepath.Join(beadsDir, "config.yaml"), err)
+			}
+		case prefixNote != "":
+			fmt.Fprintln(os.Stderr, prefixNote)
+		}
 
 		if jsonOutput {
 			out := map[string]any{
@@ -344,6 +366,9 @@ Examples:
 				"ca_file":       caFile,
 				"capabilities":  snapshot.Capabilities,
 			}
+			if serverPrefix != "" {
+				out["issue_prefix"] = serverPrefix
+			}
 			if plaintext && httpclient.UnspecifiedHostAdvice(parsed.Hostname()) == "" {
 				out["plaintext_grant_env"] = httpclient.AllowInsecureCredentialEnv + "=" + parsed.Host
 			}
@@ -351,6 +376,9 @@ Examples:
 		}
 		fmt.Printf("Connected %s to %s\n", beadsDir, redactedURL)
 		fmt.Printf("  project:        %s\n", target.ExpectProjectID)
+		if serverPrefix != "" {
+			fmt.Printf("  issue prefix:   %s\n", serverPrefix)
+		}
 		fmt.Printf("  bd serve:       %s (api %s, wire revision %d)\n", snapshot.BdVersion, snapshot.ApiVersion, snapshot.WireRevision)
 		if caFile != "" {
 			fmt.Printf("  ca_file:        %s\n", caFile)
@@ -373,4 +401,36 @@ func init() {
 	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow this connect's handshake over plain http to a non-loopback host; not recorded — later commands need BEADS_HTTP_ALLOW_INSECURE")
 	connectCmd.Flags().BoolVar(&connectClear, "clear", false, "remove this workspace's http activation sidecar and restore its previous backend selection in metadata.json")
 	rootCmd.AddCommand(connectCmd)
+}
+
+// connectServerPrefix reads the connected project's issue_prefix setting, the
+// same config.get every later command's prefix probe makes. It answers ""
+// with a one-line note when the read fails or the server holds no prefix:
+// connect still succeeds, it just has nothing to record.
+func connectServerPrefix(ctx context.Context, target httpclient.Target, opts httpclient.DialOptions) (string, string) {
+	const skipped = "Note: issue-prefix not recorded in .beads/config.yaml"
+	conn, err := httpclient.Dial(target, opts)
+	if err != nil {
+		return "", fmt.Sprintf("%s: %v", skipped, err)
+	}
+	prefix, err := httpclient.New(target, conn, nil).GetConfig(ctx, "issue_prefix")
+	if err != nil {
+		return "", fmt.Sprintf("%s: reading the project's issue_prefix: %v", skipped, err)
+	}
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return "", skipped + ": the project has no issue_prefix"
+	}
+	return prefix, ""
+}
+
+// recordConnectPrefix writes issue-prefix into beadsDir's config.yaml,
+// creating the file from bd init's template when the workspace has none.
+// metadata.json, not config.yaml, selects the backend, so the new file does
+// not make the workspace a local store.
+func recordConnectPrefix(beadsDir, prefix string) error {
+	if err := createConfigYaml(beadsDir, false, ""); err != nil {
+		return err
+	}
+	return config.SetYamlConfigInDir(beadsDir, "issue-prefix", prefix)
 }
