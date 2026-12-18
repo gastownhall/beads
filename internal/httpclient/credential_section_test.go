@@ -60,12 +60,12 @@ func captureSectionWarnings(t *testing.T) *bytes.Buffer {
 
 func TestAnUnknownMethodFailsClosedNamingFileSectionAndMethod(t *testing.T) {
 	clearCredentialEnvironment(t)
-	path := writeSection(t, "[127.0.0.1:8080]\nmethod=oidc\nclient_id=canary-client\n")
+	path := writeSection(t, "[127.0.0.1:8080]\nmethod=x-no-such-method\nclient_id=canary-client\n")
 	got, err := authorizeErr(t, NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080")))
 	if err == nil {
 		t.Fatalf("Authorize sent %q; an unknown method without a password must fail closed", redact(got))
 	}
-	for _, want := range []string{path, "[127.0.0.1:8080]", `"oidc"`, "not supported by this bd"} {
+	for _, want := range []string{path, "[127.0.0.1:8080]", `"x-no-such-method"`, "not supported by this bd"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q: %v", want, err)
 		}
@@ -81,7 +81,7 @@ func TestAnUnknownMethodFailsClosedNamingFileSectionAndMethod(t *testing.T) {
 func TestAnUnknownMethodWithAPasswordUsesItAndWarnsOnce(t *testing.T) {
 	clearCredentialEnvironment(t)
 	warnings := captureSectionWarnings(t)
-	writeSection(t, "[127.0.0.1:8080]\nmethod=oidc\npassword=canary-legacy-pw\n")
+	writeSection(t, "[127.0.0.1:8080]\nmethod=x-no-such-method\npassword=canary-legacy-pw\n")
 	for range 2 {
 		got, err := authorizeErr(t, NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080")))
 		if err != nil || got != "Bearer canary-legacy-pw" {
@@ -98,7 +98,7 @@ func TestAnUnknownMethodWithAPasswordUsesItAndWarnsOnce(t *testing.T) {
 
 func TestASplitMethodSectionFailsClosed(t *testing.T) {
 	clearCredentialEnvironment(t)
-	writeSection(t, "[127.0.0.1:8080]\nmethod=oidc\n[127.0.0.1:8080]\npassword=canary-split-pw\n")
+	writeSection(t, "[127.0.0.1:8080]\nmethod=x-no-such-method\n[127.0.0.1:8080]\npassword=canary-split-pw\n")
 	got, err := authorizeErr(t, NewBearerProvider(mustParseURL(t, "http://127.0.0.1:8080")))
 	if err == nil {
 		t.Fatalf("Authorize sent %q; a split method section must fail closed", redact(got))

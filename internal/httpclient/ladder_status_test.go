@@ -182,24 +182,24 @@ func TestLadderStatusSectionWithoutPasswordIsNoCredential(t *testing.T) {
 
 func TestLadderStatusUnknownMethodIsAnErrorNamingTheMethod(t *testing.T) {
 	clearCredentialEnvironment(t)
-	writeSection(t, "[api.example.com:443]\nmethod = oidc\nclient_id = "+statusCanary+"\n")
+	writeSection(t, "[api.example.com:443]\nmethod = x-no-such-method\nclient_id = "+statusCanary+"\n")
 	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
 	assertNoCanary(t, st)
 	if st.Active != RungCredentialsFile || st.Err == nil {
 		t.Fatalf("active %q err %v", st.Active, st.Err)
 	}
 	r := rungOf(t, st, RungCredentialsFile)
-	if r.State != StateError || r.File == nil || r.File.Method != "oidc" || r.File.MethodSupported {
+	if r.State != StateError || r.File == nil || r.File.Method != "x-no-such-method" || r.File.MethodSupported {
 		t.Errorf("file rung = %+v file %+v", r, r.File)
 	}
-	if !strings.Contains(r.Error, `method "oidc" is not supported by this bd`) {
+	if !strings.Contains(r.Error, `method "x-no-such-method" is not supported by this bd`) {
 		t.Errorf("error = %q", r.Error)
 	}
 }
 
 func TestLadderStatusUnknownMethodWithPasswordUsesThePasswordAndWarns(t *testing.T) {
 	clearCredentialEnvironment(t)
-	writeSection(t, "[api.example.com:443]\nmethod = oidc\npassword = "+statusCanary+"\n")
+	writeSection(t, "[api.example.com:443]\nmethod = x-no-such-method\npassword = "+statusCanary+"\n")
 	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
 	assertNoCanary(t, st)
 	if st.Active != RungCredentialsFile || st.Err != nil {
@@ -209,7 +209,7 @@ func TestLadderStatusUnknownMethodWithPasswordUsesThePasswordAndWarns(t *testing
 	if r.State != StateConfigured || r.File.Mechanism != MechanismPassword || r.File.MethodSupported {
 		t.Errorf("file = %+v", r.File)
 	}
-	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], `method "oidc" is not supported by this bd`) || !strings.Contains(r.Warnings[0], "password") {
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], `method "x-no-such-method" is not supported by this bd`) || !strings.Contains(r.Warnings[0], "password") {
 		t.Errorf("warnings = %q", r.Warnings)
 	}
 }

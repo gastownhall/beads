@@ -47,7 +47,9 @@ quoting or escaping.
 ignored by this bd and kept for older bd, which reads only `password`;
 `bd auth status` warns about it. Any other key is a hard error naming the
 file, the section and the key, never a value. This is the same policy as every
-other credentials-file method.
+other credentials-file method. Key names are case-sensitive and must be lower
+case, `helper.<key>` names included (`helper.account`, not `helper.Account`):
+a key with an upper-case letter is refused, and so is a key set twice.
 
 Rules that follow from that placement:
 
@@ -206,7 +208,7 @@ ships no later than the `method = helper` implementation.
 | `apiVersion` | always | The version bd is speaking. `beads.credential/v1` for this page. |
 | `kind` | always | `CredentialRequest`. |
 | `action` | always | `get`, `login` or `logout`, the same as argv. |
-| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. |
+| `resource` | always | The workspace target: the server URL the workspace is connected to (for `bd auth login <url>` and `bd auth logout <url>`, that `<url>`), with no userinfo, query or fragment. It is the same for every request bd makes in that workspace, not the URL of each call. Its scheme, host and port are those of `origin`. **Project-controlled input:** the path comes from the workspace's `http_target.json`, which a cloned repository can supply; only its origin is bound by the user's credentials-file section. A helper MUST NOT treat the path as trusted (see the `access_denied` advice below). |
 | `origin` | always | The scheme, host and port the credentials-file section matched, normalised: lowercase, IDNA, the port always spelled out. |
 | `interactive` | always | `true` exactly when `action` is `login`. |
 | `refresh` | always | `true` only on the single `get` bd sends after the server refused a token. The helper MUST NOT answer from a cache entry holding that token. |
