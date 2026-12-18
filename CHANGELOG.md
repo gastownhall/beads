@@ -1746,14 +1746,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `issue-prefix` when the workspace has none, so a tool that reads a
   workspace's prefix from that file (Gas City's `gc rig add --adopt`) finds the
   server's. A local `issue-prefix` that disagrees refuses the connect, naming
-  both, before anything is written; it is never overwritten. When the read
+  both, before anything is written; it is never overwritten, and `--force`
+  does not override the refusal (a trailing `-` on either side is ignored, so
+  `bd` and `bd-` match). When the read
   fails or the project has no prefix, connect prints a note and still
   succeeds. `--json` reports it as `issue_prefix`. A config.yaml on a
   connected workspace no longer changes other commands: `bd create --id` does
   not send its `issue-prefix` to the server (which refused every unforced
   explicit id), `bd config validate` does not ask for `federation.remote`, and
   `bd repo add|list|remove|sync` refuse a connected workspace by name
-  (gastownhall/gascity#10101, item bd3).
+  (gastownhall/gascity#10101, item bd3). Upgrade every bd that shares a
+  connected workspace together: an older bd reading the `config.yaml` this
+  writes still sends its `issue-prefix` with `bd create --id` (and so refuses
+  every unforced explicit id) and still runs `bd repo` there.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

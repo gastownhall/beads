@@ -705,6 +705,7 @@ go_test(
         "conflicts_conclude_test.go",
         "conflicts_test.go",
         "connect_pin_message_test.go",
+        "connect_prefix_match_test.go",
         "connect_protocol_flags_test.go",
         "context_binding_integration_test.go",
         "context_binding_test.go",
