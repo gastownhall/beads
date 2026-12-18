@@ -3,7 +3,9 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -124,9 +126,20 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 		const priorityPrefix = "jira.priority_map."
 		priorityMap := make(map[string]string)
 		for key, val := range allConfig {
-			if strings.HasPrefix(key, priorityPrefix) && val != "" {
-				priorityMap[strings.TrimPrefix(key, priorityPrefix)] = val
+			if val == "" {
+				continue
 			}
+			if key == strings.TrimSuffix(priorityPrefix, ".") {
+				return unsupportedPriorityMapKey(key)
+			}
+			if !strings.HasPrefix(key, priorityPrefix) {
+				continue
+			}
+			level := strings.TrimPrefix(key, priorityPrefix)
+			if !isPriorityMapLevel(level) {
+				return unsupportedPriorityMapKey(key)
+			}
+			priorityMap[level] = val
 		}
 		if len(priorityMap) > 0 {
 			t.priorityMap = priorityMap
@@ -172,6 +185,16 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 	}
 
 	return nil
+}
+
+// isPriorityMapLevel reports whether s is a bd priority level ("0"-"4"), the
+// only jira.priority_map.<n> subkeys bd looks up.
+func isPriorityMapLevel(s string) bool {
+	return len(s) == 1 && s[0] >= '0' && s[0] <= '4'
+}
+
+func unsupportedPriorityMapKey(key string) error {
+	return fmt.Errorf("%s is not a supported key: set jira.priority_map.<0-4> to a Jira priority name (bd config set jira.priority_map.2 \"P3 - Major\")", key)
 }
 
 func (t *Tracker) Validate() error {
@@ -255,7 +278,7 @@ func (t *Tracker) CreateIssue(ctx context.Context, issue *types.Issue) (*tracker
 
 	created, err := t.client.CreateIssue(ctx, fields)
 	if err != nil {
-		return nil, err
+		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.PrimaryProjectKey())
 	}
 
 	ti := jiraToTrackerIssue(created, t.priorityMap)
@@ -267,7 +290,7 @@ func (t *Tracker) UpdateIssue(ctx context.Context, externalID string, issue *typ
 	fields := mapper.IssueToTracker(issue)
 
 	if err := t.client.UpdateIssue(ctx, externalID, fields); err != nil {
-		return nil, err
+		return nil, t.priorityRejectionHint(err, fields, issue.Priority, t.projectKeyOf(externalID))
 	}
 
 	// Fetch current state to check whether a status transition is actually needed.
@@ -321,6 +344,39 @@ func (t *Tracker) applyTransition(ctx context.Context, key string, status types.
 
 	debug.Logf("jira: no available transition to %q for %s (%d transitions checked)\n", desiredName, key, len(transitions))
 	return nil
+}
+
+// priorityRejectionHint wraps a Jira 400 that rejects the priority field with
+// the name bd sent and the jira.priority_map.<n> key that controls it, so a
+// project whose scheme lacks the default names (e.g. "P1 - Blocker" ...
+// "P5 - Trivial") tells the user what to configure. Any other error is
+// returned unchanged. The wrap keeps the original error (and *APIError) via %w.
+func (t *Tracker) priorityRejectionHint(err error, fields map[string]interface{}, priority int, projectKey string) error {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.FieldErrors["priority"] == "" {
+		return err
+	}
+	sent := ""
+	if p, ok := fields["priority"].(map[string]string); ok {
+		sent = p["name"]
+	}
+	level := strconv.Itoa(priority)
+	mapKey := "jira.priority_map." + level
+	source := "default name; " + mapKey + " is not set"
+	if _, ok := t.priorityMap[level]; ok {
+		source = "from " + mapKey
+	}
+	return fmt.Errorf("Jira rejected priority %q (bd priority %d, %s) for project %s; if %s's priority scheme lacks that name, set %s to one it offers: %w",
+		sent, priority, source, projectKey, projectKey, mapKey, err)
+}
+
+// projectKeyOf returns the project prefix of a Jira issue key ("QAA-77" →
+// "QAA"), or the primary project key when the key has no "-".
+func (t *Tracker) projectKeyOf(issueKey string) string {
+	if i := strings.LastIndex(issueKey, "-"); i > 0 {
+		return issueKey[:i]
+	}
+	return t.PrimaryProjectKey()
 }
 
 func (t *Tracker) FieldMapper() tracker.FieldMapper {
@@ -447,19 +503,25 @@ func jiraToTrackerIssue(ji *Issue, priorityMap map[string]string) tracker.Tracke
 	return ti
 }
 
+// priorityMapLevel finds the bd level whose jira.priority_map entry matches
+// name (case-insensitive). Levels are checked 0..4 in order, so a name shared
+// by several levels maps back to the lowest-numbered (most severe) one.
+func priorityMapLevel(name string, priorityMap map[string]string) (int, bool) {
+	for v := 0; v <= 4; v++ {
+		if jiraName, ok := priorityMap[strconv.Itoa(v)]; ok && strings.EqualFold(name, jiraName) {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 // jiraPriorityToNumeric converts a Jira priority name to a numeric value (0=highest, 4=lowest).
 // If priorityMap is non-nil, it checks the custom mapping first (inverted: find which beads
 // priority key maps to a Jira name matching the input).
 func jiraPriorityToNumeric(name string, priorityMap map[string]string) int {
 	// Check custom map first (inverted lookup: find beads key whose value matches name).
-	if priorityMap != nil {
-		for beadsKey, jiraName := range priorityMap {
-			if strings.EqualFold(name, jiraName) {
-				if v, err := strconv.Atoi(beadsKey); err == nil && v >= 0 && v <= 4 {
-					return v
-				}
-			}
-		}
+	if v, ok := priorityMapLevel(name, priorityMap); ok {
+		return v
 	}
 	// Hardcoded defaults.
 	switch strings.ToLower(name) {
