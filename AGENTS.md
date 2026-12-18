@@ -8,8 +8,13 @@ using `bd` to track work in your own project, read the user docs instead:
 <!-- Contributor-only file. Do not run `bd setup` or `bd init` against this
 checkout: they would inject the end-user beads integration block here. -->
 
-Nested `AGENTS.md` files hold area-specific rules; the routing table at the
-end lists them. `CLAUDE.md` files are symlinks to their sibling `AGENTS.md`.
+The root `CLAUDE.md` and `GEMINI.md` import this guide. Nested `AGENTS.md`
+files hold area-specific rules listed in the routing table below. Each
+nested `CLAUDE.md` links to its sibling `AGENTS.md`.
+
+Project skills live in `.claude/skills/`. Codex and Gemini share them through
+`.agents/skills`. When using a skill from the shared agent-skills repository,
+read that repository's top-level house-rules.md alongside these project rules.
 
 ## How work flows here
 
