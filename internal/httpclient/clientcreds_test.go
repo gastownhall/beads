@@ -21,6 +21,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/creds"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
@@ -899,7 +900,22 @@ func TestClientCredentialsConfigRefusals(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, f)
 			}
+			// bd auth status reports, from the same validation, what the
+			// ladder will fail on: everything except the secret's content,
+			// which status never reads.
+			st := LadderStatusFor(mustParseURL(t, f.data.srv.URL))
+			noCanary(t, "bd auth status", statusText(t, st))
+			fr := rungOf(t, st, RungCredentialsFile)
 			got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+			contentRule := strings.HasPrefix(tc.name, "secret with") || tc.name == "empty secret" || tc.name == "curl header file"
+			switch {
+			case err == nil || contentRule:
+				if fr.State != StateConfigured || fr.File.Mechanism != methodClientCredentials {
+					t.Errorf("status = %s (%s), want configured client_credentials", fr.State, fr.Error)
+				}
+			case fr.State != StateError || !strings.Contains(err.Error(), fr.Error):
+				t.Errorf("status = %s %q; the ladder fails with %v", fr.State, fr.Error, err)
+			}
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("a valid section was refused: %v", err)
@@ -958,7 +974,7 @@ func TestClientCredentialsFragmentsAreRefused(t *testing.T) {
 			"client_secret_file": "/abs/secret",
 		}
 		keys[tc.key] = tc.value
-		_, err := parseClientCredentials(&configfile.CredentialsSection{Path: "/p/credentials", Name: "api.example.com:443", Keys: keys})
+		_, err := parseClientCredentials(&configfile.CredentialsSection{Path: "/p/credentials", Name: "api.example.com:443", Keys: keys}, "")
 		if err == nil || !strings.Contains(err.Error(), "fragment") || !strings.Contains(err.Error(), tc.key) {
 			t.Errorf("%s with a fragment: err = %v", tc.key, err)
 		}
@@ -1303,24 +1319,35 @@ func TestClientCredentialsRetryAfterBoundaries(t *testing.T) {
 	}
 }
 
-// A 401 drops the refused token by value: neither the credentials file nor
-// the secret is read to do it.
-func TestClientCredentialsInvalidateNeedsNoFileOrSecret(t *testing.T) {
+// A 401 drops the refused token by value: the secret is not read to do it.
+func TestClientCredentialsInvalidateNeedsNoSecret(t *testing.T) {
 	f := newCCFixture(t, nil)
 	if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
 		t.Fatal(err)
 	}
-	path := f.path
-	t.Setenv("BEADS_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "absent"))
-	credentialsFileTokenSource{Host: "127.0.0.1", Port: 1}.InvalidateIf(ccTokenPre + "1")
-	t.Setenv("BEADS_CREDENTIALS_FILE", path)
+	u := mustParseURL(t, f.data.srv.URL)
+	src := newCredentialsFileTokenSource(u, nil)
+	// The secret file is unreadable now; invalidation must not need it.
+	raw, _ := os.ReadFile(f.path)
+	secretPath := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "client_secret_file = "); ok {
+			secretPath = v
+		}
+	}
+	if err := os.Chmod(secretPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	src.InvalidateIf("canary-other") // another value: a no-op
+	src.InvalidateIf(ccTokenPre + "1")
+	if err := os.Chmod(secretPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if got, _ := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
 		t.Errorf("the refused token was not dropped: %s", redact(got))
 	}
-	// Another value is a no-op.
-	credentialsFileTokenSource{}.InvalidateIf("canary-other")
-	if got, _ := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
-		t.Errorf("a non-matching value dropped the cached token")
+	if anyMethodMayHold("canary-not-cached") {
+		t.Error("anyMethodMayHold is true for a value no method caches")
 	}
 }
 
@@ -1368,5 +1395,100 @@ func TestClientCredentialsTokenNeverFormats(t *testing.T) {
 	tok := ccToken{value: ccTokenPre + "fmt", reuseUntil: time.Now()}
 	for _, s := range []string{fmt.Sprint(tok), fmt.Sprintf("%v %+v %#v %s", tok, tok, tok, tok), fmt.Sprint([]ccToken{tok})} {
 		noCanary(t, "a formatted ccToken", s)
+	}
+}
+
+func TestClientCredentialsStatusDescribesTheSection(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"password = canary-cc-secret-7f3a-static",
+		"token_endpoint = {endpoint}?tenant=canary-cc-secret-7f3a",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+		"scope = beads:read",
+		"audience = beads",
+		"resource = https://api.example.com/",
+		"token_endpoint_auth_method = client_secret_post",
+	)
+	st := LadderStatusFor(mustParseURL(t, f.data.srv.URL))
+	text := statusText(t, st)
+	noCanary(t, "bd auth status", text)
+	r := rungOf(t, st, RungCredentialsFile)
+	if st.Active != RungCredentialsFile || r.State != StateConfigured || !r.File.MethodSupported || !r.File.PasswordIgnored {
+		t.Fatalf("status = %+v / %+v", st, r.File)
+	}
+	got := map[string]string{}
+	for _, d := range r.File.Details {
+		got[d.Name] = d.Value
+	}
+	for name, want := range map[string]string{
+		"token_endpoint":             f.as.endpoint(),
+		"token_endpoint_query":       "set (not shown)",
+		"client_id":                  ccClientID,
+		"scope":                      "beads:read",
+		"audience":                   "beads",
+		"resource":                   "https://api.example.com/",
+		"token_endpoint_auth_method": "client_secret_post",
+	} {
+		if got[name] != want {
+			t.Errorf("detail %s = %q, want %q", name, got[name], want)
+		}
+	}
+	if !strings.HasSuffix(got["client_secret_file"], "client.secret") {
+		t.Errorf("client_secret_file detail = %q, want the path", got["client_secret_file"])
+	}
+	if r.Cache == nil || r.Cache.Mode != CacheProcess || !strings.Contains(r.Cache.Detail, "disk cache not built yet") {
+		t.Errorf("cache = %+v", r.Cache)
+	}
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "password") {
+		t.Errorf("warnings = %q, want the ignored password", r.Warnings)
+	}
+	if n := f.as.hits.Load(); n != 0 {
+		t.Errorf("bd auth status called the token endpoint %d times", n)
+	}
+}
+
+// Describe never reads the secret: a secret file that cannot be read for
+// content is still described without the content rules.
+func TestClientCredentialsDescribeDoesNotReadTheSecret(t *testing.T) {
+	f := newCCFixture(t, nil)
+	rewriteSecret(t, f, "canary-cc-secret-7f3a has spaces", 0o600)
+	st := LadderStatusFor(mustParseURL(t, f.data.srv.URL))
+	if r := rungOf(t, st, RungCredentialsFile); r.State != StateConfigured {
+		t.Errorf("status read the secret's content: %s %q", r.State, r.Error)
+	}
+}
+
+// Any registered method's credential is scoped to its origin and re-resolved
+// after its Expiry, not only client_credentials.
+type expiringMethod struct{ n *atomic.Int64 }
+
+func (m expiringMethod) Resolve(context.Context, SectionRequest) (creds.Credential, bool, error) {
+	n := m.n.Add(1)
+	return creds.Credential{Value: fmt.Sprintf("%s%d", ccTokenPre, n), Kind: creds.KindIdentity, Expiry: ccNow().Add(time.Minute)}, true, nil
+}
+
+func (expiringMethod) Describe(SectionRequest) MethodStatus { return MethodStatus{} }
+
+func TestARegisteredMethodsCredentialIsScopedAndExpires(t *testing.T) {
+	clock := fakeClock(t)
+	clearCredentialEnvironment(t)
+	var n atomic.Int64
+	withSectionMethod(t, "expiring", expiringMethod{&n})
+	data := newDataServer(t)
+	writeSection(t, "["+data.sectionFor(t)+"]\nmethod = expiring\n")
+	p := NewBearerProvider(mustParseURL(t, data.srv.URL))
+	if got, err := authorizeTo(t, p, data.srv.URL+"/"); err != nil || got != "Bearer "+ccTokenPre+"1" {
+		t.Fatalf("Authorize: %s, %v", redact(got), err)
+	}
+	if got, err := authorizeTo(t, p, "http://api.example.com/"); err == nil || got != "" {
+		t.Errorf("a method's credential went to another origin")
+	}
+	clock.Store(int64(61 * time.Second))
+	if got, _ := authorizeTo(t, p, data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("an expired method credential was reused: %s", redact(got))
+	}
+	if !strings.Contains(p.Source(), "(method expiring)") {
+		t.Errorf("Source = %q", p.Source())
 	}
 }

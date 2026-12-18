@@ -145,13 +145,13 @@ func TestAuthStatusEachRung(t *testing.T) {
 
 func TestAuthStatusMethodSections(t *testing.T) {
 	t.Run("unknown method fails with exit 1", func(t *testing.T) {
-		authEnv(t, "[api.example.com:443]\nmethod = client_credentials\nclient_id = svc\nclient_secret_file = /x/"+authCanary+"\n")
+		authEnv(t, "[api.example.com:443]\nmethod = oidc\nclient_id = svc\nclient_secret_file = /x/"+authCanary+"\n")
 		r := runStatus(t, authStatusOptions{URL: "https://api.example.com"})
 		r.mustNotLeak(t)
 		if r.code != 1 {
 			t.Errorf("exit = %d, want 1", r.code)
 		}
-		if !strings.Contains(r.stdout+r.stderr, `method "client_credentials" is not supported by this bd`) {
+		if !strings.Contains(r.stdout+r.stderr, `method "oidc" is not supported by this bd`) {
 			t.Errorf("output does not name the unsupported method:\n%s%s", r.stdout, r.stderr)
 		}
 	})
@@ -581,5 +581,35 @@ func TestAuthCheckMapsABareUnauthenticatedErrorTo401(t *testing.T) {
 	res := authCheckResultFor(fmt.Errorf("getContext: %w", wire.ErrUnauthenticated), nil)
 	if res.Accepted || res.Status != 401 {
 		t.Errorf("result = %+v, want a 401 refusal", res)
+	}
+}
+
+// bd auth status on a client_credentials section: the method's non-secret
+// configuration, the process cache, the ignored password; no secret, no
+// mint.
+func TestAuthStatusClientCredentialsJSONGolden(t *testing.T) {
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "client.secret")
+	if err := os.WriteFile(secretFile, []byte(authCanary+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := authEnv(t, "[api.example.com:443]\nmethod = client_credentials\npassword = "+authCanary+"\ntoken_endpoint = https://auth.example.com/oauth2/token\nclient_id = svc-ci-7\nclient_secret_file = "+secretFile+"\nscope = beads:read beads:write\naudience = beads\n")
+	r := runStatus(t, authStatusOptions{URL: "https://api.example.com", JSON: true})
+	r.mustNotLeak(t)
+	if r.code != 0 {
+		t.Fatalf("exit = %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	got := strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@")
+	got = strings.ReplaceAll(got, secretFile, "@SECRET_FILE@")
+	authGolden(t, "status_client_credentials.json.golden", got)
+
+	// A refusal the ladder would fail on is the status's error, exit 1.
+	if err := os.Chmod(secretFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = runStatus(t, authStatusOptions{URL: "https://api.example.com"})
+	r.mustNotLeak(t)
+	if r.code != 1 || !strings.Contains(r.stdout+r.stderr, "group or other") {
+		t.Errorf("exit = %d, want 1 naming the mode:\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }

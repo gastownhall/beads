@@ -39,11 +39,6 @@ import (
 // methodClientCredentials is the section's method value.
 const methodClientCredentials = "client_credentials"
 
-// clientCredentialsSourceName is the provenance slug of a token minted by this
-// method, so BearerProvider can scope it to the section's origin, refresh it
-// before expiry, and name the section on a 401.
-const clientCredentialsSourceName = "credentials-file client_credentials"
-
 // ccAttemptTimeout bounds one token request, as for the command rung. A
 // variable only so a test can shorten it.
 var ccAttemptTimeout = 30 * time.Second
@@ -158,8 +153,13 @@ func keyLabel(k string) string { return methodLabel(k) }
 // parseClientCredentials validates a section whose method is
 // client_credentials. Errors name the file, the section and the rule broken,
 // never a value.
-func parseClientCredentials(sec *configfile.CredentialsSection) (ccConfig, error) {
-	where := ccSectionLabel(sec)
+//
+// where names the file and the section for errors (SectionRequest.Where);
+// "" uses the section's own path and spelling.
+func parseClientCredentials(sec *configfile.CredentialsSection, where string) (ccConfig, error) {
+	if where == "" {
+		where = ccSectionLabel(sec)
+	}
 	fail := func(format string, args ...any) (ccConfig, error) {
 		return ccConfig{}, fmt.Errorf("%s: method client_credentials: %s", where, fmt.Sprintf(format, args...))
 	}
@@ -299,19 +299,15 @@ func (c ccConfig) readSecret() ([]byte, error) {
 		what = "client_secret_file"
 		b, err := readSecretFile(c.secretFile)
 		if err != nil {
-			return nil, fmt.Errorf("%s: method client_credentials: client_secret_file: %w", c.where, err)
+			return nil, c.secretFileErr(err)
 		}
 		raw = b
 	} else {
 		what = "client_secret_env " + c.secretEnv
-		v := getenv(c.secretEnv)
-		if v == "" {
-			return nil, fmt.Errorf("%s: method client_credentials: client_secret_env %s is not set", c.where, c.secretEnv)
+		if err := c.checkSecretEnv(); err != nil {
+			return nil, err
 		}
-		if config.IsDotenvKey(c.secretEnv) {
-			return nil, fmt.Errorf("%s: method client_credentials: client_secret_env %s came from a project .beads/.env; set it in your own environment", c.where, c.secretEnv)
-		}
-		raw = []byte(v)
+		raw = []byte(getenv(c.secretEnv))
 	}
 	secret, problem := secretContent(raw)
 	if problem != "" {
@@ -319,6 +315,38 @@ func (c ccConfig) readSecret() ([]byte, error) {
 		return nil, fmt.Errorf("%s: method client_credentials: %s %s", c.where, what, problem)
 	}
 	return secret, nil
+}
+
+// checkSecretSource applies every rule readSecret applies to the secret's
+// source without reading the secret: the file is opened and its descriptor
+// checked, and the variable must be set and not from .beads/.env. The
+// content rules need the content, so only readSecret applies them.
+func (c ccConfig) checkSecretSource() error {
+	if c.secretFile != "" {
+		f, err := openCheckedSecretFile(c.secretFile)
+		if err != nil {
+			return c.secretFileErr(err)
+		}
+		_ = f.Close()
+		return nil
+	}
+	return c.checkSecretEnv()
+}
+
+func (c ccConfig) secretFileErr(err error) error {
+	return fmt.Errorf("%s: method client_credentials: client_secret_file: %w", c.where, err)
+}
+
+// checkSecretEnv requires the variable to be set and not imported from a
+// project .beads/.env. It never returns the value.
+func (c ccConfig) checkSecretEnv() error {
+	if getenv(c.secretEnv) == "" {
+		return fmt.Errorf("%s: method client_credentials: client_secret_env %s is not set", c.where, c.secretEnv)
+	}
+	if config.IsDotenvKey(c.secretEnv) {
+		return fmt.Errorf("%s: method client_credentials: client_secret_env %s came from a project .beads/.env; set it in your own environment", c.where, c.secretEnv)
+	}
+	return nil
 }
 
 // secretContent trims one trailing LF or CRLF and refuses empty content,
@@ -350,25 +378,11 @@ func secretContent(raw []byte) (secret []byte, problem string) {
 // checked is the file read: a regular file owned by the euid that grants
 // nothing to group or other (checkSecretFile, per platform).
 func readSecretFile(path string) ([]byte, error) {
-	f, err := openSecretFile(path)
+	f, err := openCheckedSecretFile(path)
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) {
-			return nil, fmt.Errorf("cannot open %s: %v", path, pe.Err)
-		}
-		return nil, fmt.Errorf("cannot open %s", path)
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("cannot stat %s", path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	if err := checkSecretFile(path, info); err != nil {
 		return nil, err
 	}
+	defer func() { _ = f.Close() }()
 	const maxSecretFile = 64 << 10
 	buf, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
 	if err != nil {
@@ -380,6 +394,33 @@ func readSecretFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is over %d bytes", path, maxSecretFile)
 	}
 	return buf, nil
+}
+
+// openCheckedSecretFile opens path without blocking and checks the opened
+// descriptor: a regular file that checkSecretFile accepts. Nothing is read.
+func openCheckedSecretFile(path string) (*os.File, error) {
+	f, err := openSecretFile(path)
+	if err != nil {
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("cannot open %s: %v", path, pe.Err)
+		}
+		return nil, fmt.Errorf("cannot open %s", path)
+	}
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		err = fmt.Errorf("cannot stat %s", path)
+	case !info.Mode().IsRegular():
+		err = fmt.Errorf("%s is not a regular file", path)
+	default:
+		err = checkSecretFile(path, info)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // ccReuseFor is how long a token of the given lifetime is reused: its
@@ -513,6 +554,17 @@ func (s *ccProcessStore) save(key ccKey, tok ccToken) {
 	sl.tok, sl.ok = tok, true
 }
 
+func (s *ccProcessStore) holds(refused string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sl := range s.slots {
+		if sl.ok && sl.tok.value == refused {
+			return true
+		}
+	}
+	return refused == ""
+}
+
 func (s *ccProcessStore) invalidateIf(refused string) {
 	if refused == "" {
 		return
@@ -529,8 +581,8 @@ func (s *ccProcessStore) invalidateIf(refused string) {
 // resolveClientCredentials is the credentials-file rung for a
 // client_credentials section: a cached token inside its reuse window, else
 // one mint, single-flight per configuration.
-func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSection) (creds.Credential, bool, error) {
-	cfg, err := parseClientCredentials(sec)
+func resolveClientCredentials(ctx context.Context, req SectionRequest) (creds.Credential, bool, error) {
+	cfg, err := parseClientCredentials(req.Section, req.Where)
 	if err != nil {
 		return creds.Credential{}, true, err
 	}
@@ -542,7 +594,7 @@ func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSe
 	key := cfg.key(secret)
 	store := ccStoreFor(cfg)
 	credential := func(tok ccToken) creds.Credential {
-		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil, Source: clientCredentialsSourceName}
+		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil}
 	}
 	if tok, ok := store.load(key, ccNow()); ok {
 		return credential(tok), true, nil
@@ -563,12 +615,65 @@ func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSe
 	return credential(tok), true, nil
 }
 
-// invalidateClientCredentials drops a cached client_credentials token equal
-// to refused. It reads neither the credentials file nor a secret, so a 401 on
-// another rung's token costs nothing here.
-func invalidateClientCredentials(refused string) {
+// clientCredentialsMethod is method = client_credentials in the
+// credentials-file rung's method registry (sectionMethods).
+type clientCredentialsMethod struct{}
+
+func init() { sectionMethods[methodClientCredentials] = clientCredentialsMethod{} }
+
+// Resolve mints, or reuses, the section's access token.
+func (clientCredentialsMethod) Resolve(ctx context.Context, req SectionRequest) (creds.Credential, bool, error) {
+	return resolveClientCredentials(ctx, req)
+}
+
+// Describe reports the section's configuration for bd auth status from the
+// same validation Resolve runs, so a refusal there is the refusal Resolve
+// would fail on. It checks the secret's source (the file's descriptor, the
+// variable's presence and provenance) but never reads the secret and never
+// mints; the secret's content rules apply only when Resolve reads it.
+func (clientCredentialsMethod) Describe(req SectionRequest) MethodStatus {
+	st := MethodStatus{Cache: &CacheStatus{
+		Mode:   CacheProcess,
+		State:  "unknown",
+		Detail: "process (disk cache not built yet): each bd process mints its own token and reuses it until shortly before it expires",
+	}}
+	cfg, err := parseClientCredentials(req.Section, req.Where)
+	if err != nil {
+		st.Err = err
+		return st
+	}
+	add := func(name, value string) {
+		if value != "" {
+			st.Details = append(st.Details, MethodDetail{Name: name, Value: value})
+		}
+	}
+	add("token_endpoint", endpointLabel(cfg.endpoint))
+	if cfg.endpoint.RawQuery != "" {
+		add("token_endpoint_query", "set (not shown)")
+	}
+	add("client_id", cfg.clientID)
+	add("client_secret_file", cfg.secretFile)
+	add("client_secret_env", cfg.secretEnv)
+	add("scope", cfg.scope)
+	add("audience", cfg.audience)
+	add("resource", cfg.resource)
+	add("token_endpoint_auth_method", cfg.authMethod)
+	if req.Section.Keys["token_cache"] == CacheDisk {
+		st.Cache.Detail = "token_cache = disk is configured, but " + st.Cache.Detail
+	}
+	st.Err = cfg.checkSecretSource()
+	return st
+}
+
+// InvalidateIf drops a cached client_credentials token equal to refused
+// (SectionInvalidator). It compares by value, so it reads no secret.
+func (clientCredentialsMethod) InvalidateIf(_ SectionRequest, refused string) {
 	ccProcess.invalidateIf(refused)
 }
+
+// holds reports whether a token equal to refused is cached, so the file rung
+// can skip reading the credentials file after a 401 on another rung's token.
+func (clientCredentialsMethod) holds(refused string) bool { return ccProcess.holds(refused) }
 
 // mint requests one token: a 429 or 503 is retried once, only when its
 // Retry-After is at most ccMaxRetryAfter; every other failure is final.
