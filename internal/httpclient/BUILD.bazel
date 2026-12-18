@@ -248,6 +248,7 @@ go_test(
     deps = [
         "//:beads",
         "//backend/conformance",
+        "//internal/config",
         "//internal/configfile",
         "//internal/eventsjournal",
         "//internal/hooks",
