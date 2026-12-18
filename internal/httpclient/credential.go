@@ -106,7 +106,7 @@ func NewBearerProvider(base *url.URL) *BearerProvider {
 	p.endpoint = withoutUserinfo(base).String()
 	p.host = base.Hostname()
 	p.port = endpointPort(base)
-	p.insecure = base.Scheme == "http" && !configfile.IsLocalHostString(p.host)
+	p.insecure = base.Scheme == "http" && !IsStrictLoopbackHost(p.host)
 	return p
 }
 
@@ -244,7 +244,7 @@ func (p *BearerProvider) warnInsecure() {
 		return
 	}
 	p.warnOnce.Do(func() {
-		fmt.Fprintf(p.warnTo, "Warning: a bearer token is configured for %s, which is plain http and not loopback; the token would cross the network in the clear unless refused. Put bd serve behind TLS, bind it to loopback, or accept the risk knowingly (bd connect --allow-plaintext, or BEADS_HTTP_ALLOW_INSECURE=1).\n", p.endpoint)
+		fmt.Fprintf(p.warnTo, "Warning: a bearer token is configured for %s, which is plain http and not loopback; the token would cross the network in the clear unless refused. Put bd serve behind TLS, bind it to loopback, or accept the risk knowingly with BEADS_HTTP_ALLOW_INSECURE=<host[:port]> (or =1) in your shell or user config.\n", p.endpoint)
 	})
 }
 

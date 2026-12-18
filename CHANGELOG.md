@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Settings in `.beads/http_target.json` can no longer weaken the http
+  backend's transport security.** The sidecar lives in the workspace, and a
+  repository can ship one. Behavior changes:
+  - `"allow_plaintext"` in the sidecar is ignored, and `bd connect` no longer
+    writes it. `bd connect --allow-plaintext` covers connect's own handshake
+    only; later commands send a credential to a non-loopback `http://` server
+    only when `BEADS_HTTP_ALLOW_INSECURE` is set in the shell or user config.
+    It now also takes a server scope (`host[:port]`) besides `1`. A workspace
+    connected with `--allow-plaintext` before this change needs that variable
+    set (or `https://`) to keep working.
+  - `0.0.0.0` and `[::]` are no longer treated as loopback by the plaintext
+    credential guard, the plaintext warning or `bd connect`'s refusal.
+    Loopback is `localhost`, `127.0.0.0/8` and `::1` (IPv4-mapped forms
+    included), and the http backend never routes a loopback request through
+    `HTTP_PROXY`.
+  - A `ca_file` in the sidecar must be owned by the current user, must not
+    resolve inside the workspace or its repository, and must not be under
+    `/proc` or `/dev`. `bd connect --ca-file` enforces the same. A trust root
+    that cannot meet this is configured with `BEADS_HTTP_CA_FILE`.
+  - Embedders: `Target.AllowInsecureCredential` set in code still grants
+    plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
+    `OpenWith` reads its target from the sidecar and so cannot carry it.
+
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
   an `https://` proxy's HTTP/2 connection could be pooled under the target's
