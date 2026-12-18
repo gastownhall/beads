@@ -281,16 +281,9 @@ bd list --label-pattern 'tech-*'
 bd ready --label-regex '^tech-(debt|legacy)$'
 ```
 
-A supplied flag must carry a pattern. `--label-pattern ""` (or a glob of only
-whitespace) and `--label-regex ""` exit with an error instead of being read as
-"no label filter" ([#6636](https://github.com/gastownhall/beads/issues/6636)).
-A regex of only whitespace is still accepted as written: it matches labels
-that contain a space.
-
-`bd migrate issues --label` follows the same rule: a supplied `--label` with
-no usable label (`""`, `"  "`, `",,"`) exits with an error before anything is
-selected or moved, rather than migrating every issue in `--from`. Usable
-labels are trimmed and deduplicated.
+Check for empty filters in scripts. In 1.4.0, an empty pattern can leave
+the list unfiltered. Preview a move with `bd migrate issues --dry-run`
+before applying it, especially when a script supplies `--label`.
 
 ## Workflow Examples
 

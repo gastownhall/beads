@@ -156,14 +156,11 @@ git push origin my-feature-branch
 If you want to share a planning issue with upstream:
 
 ```bash
-# Option 1: Manually copy issue to upstream repo
 bd show plan-42 --json > /tmp/issue.json
 # (Send to maintainers or create GitHub issue)
-
-# Option 2: Migrate issue (future feature, see bd-mlcz)
-bd migrate plan-42 --to . --dry-run
-bd migrate plan-42 --to .
 ```
+
+For moving issues between repositories, see [`bd migrate issues`](/cli-reference/migrate#bd-migrate-issues).
 
 ## Team Workflow
 

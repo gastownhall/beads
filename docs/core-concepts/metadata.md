@@ -63,10 +63,6 @@ Parent/orchestrator agents must consume these keys before spawning subagents.
 Model and reasoning effort are normally fixed at launch, so reading metadata
 after delegation is too late.
 
-Do not add a first-class helper such as `bd show <id> --execution` or
-`bd plan <id> --json`. Issue gh-3541 resolved to keep execution hints as
-metadata only; the JSON/JQ snippet remains the supported access path.
-
 ## Example: Tracker Round-Trip Metadata
 
 Tracker integrations map external issues into beads fields such as title,

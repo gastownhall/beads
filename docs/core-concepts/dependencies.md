@@ -208,13 +208,10 @@ may still be on a feature branch, waiting for PR review:
 ```
 issue-1: closed in beads     (work done)
 PR #42:  open on GitHub      (code not yet on main)
-issue-2: blocked by issue-1  (should it start?)
+issue-2: ready              (should it start?)
 ```
 
-With file-based storage (JSONL), issue updates land atomically with
-code in the same commit. With Dolt, they don't. Gates solve this by
-making the dependency wait for the external condition — not just the
-beads issue status.
+A gate keeps issue-2 blocked until the PR merges, even after issue-1 closes.
 
 ### Gate Types
 
@@ -223,35 +220,30 @@ beads issue status.
 | `gh:pr` | PR merged | `gh pr view` returns MERGED |
 | `gh:run` | CI passes | `gh run view` returns completed + success |
 | `timer` | Time elapsed | Current time exceeds timeout |
-| `bead` | Cross-rig issue closed | Remote bead status checked |
+| `bead` | Another issue closes | Local IDs only. [Resolve cross-rig gates manually](/workflows/gates#known-limitations-multi-rig-and-proxied-server-topologies). |
 | `human` | Manual approval | `bd gate resolve <id>` |
 
 ### Creating Gates
 
+Choose the condition that should block `issue-2`:
+
 ```bash
 # Wait for PR #42 to merge
-bd create --type=gate --title="Wait for PR #42" \
-  --await-type=gh:pr --await-id=42
+bd gate create --type=gh:pr --blocks issue-2 --await-id=42
 
-# Wait for CI run
-bd create --type=gate --title="Wait for CI" \
-  --await-type=gh:run --await-id=12345
+# Wait for a CI run
+bd gate create --type=gh:run --blocks issue-2 --await-id=12345
 
 # Wait 30 minutes
-bd create --type=gate --title="Cooldown" \
-  --await-type=timer --await-id=30m
-
-# Wait for a cross-rig bead to close
-bd create --type=gate --title="Wait for upstream fix" \
-  --await-type=bead --await-id=other-rig:issue-id
+bd gate create --type=timer --blocks issue-2 --timeout=30m
 
 # Manual approval gate
-bd create --type=gate --title="Deploy approval"
+bd gate create --type=human --blocks issue-2 --title="Deploy approval"
 ```
 
 ### Wiring Gates into Dependencies
 
-A gate is an issue. Wire it into the dependency graph like any other:
+`--blocks` adds the dependency when you create the gate. For an existing gate, use `bd dep add`:
 
 ```bash
 # issue-2 waits for the gate (which waits for PR #42)
@@ -320,9 +312,7 @@ Agent A finishes work, opens PR, creates a gate so Agent B waits for merge:
 # Agent A
 bd update issue-1 --status=in_progress
 # ... write code, open PR #42 ...
-bd create --type=gate --title="Wait for PR #42" \
-  --await-type=gh:pr --await-id=42
-bd dep add issue-2 <gate-id>
+bd gate create --type=gh:pr --blocks issue-2 --await-id=42
 bd close issue-1
 
 # Agent B
@@ -335,9 +325,7 @@ bd ready                         # issue-2 appears
 ### CI Gate Before Deploy
 
 ```bash
-bd create --type=gate --title="CI green on main" \
-  --await-type=gh:run --await-id=<run-id>
-bd dep add deploy-task <gate-id>
+bd gate create --type=gh:run --blocks deploy-task --await-id=12345
 ```
 
 ### Epic with Ordered Phases
