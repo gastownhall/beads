@@ -46,8 +46,8 @@ type cacheEntry struct {
 	has     bool
 	sum     string // SHA-256 of token.Value, hex
 	expires time.Time
-	// gen is the fence: it moves when a refresh starts, when the entry is
-	// invalidated and whenever a run stores a token. A run stores its answer
+	// gen is the fence: it moves when a refresh starts and when the entry is
+	// invalidated. A run stores its answer
 	// only if gen is still what it was when the run started, so a plain get
 	// that was in flight across a refresh (or an invalidation) can never put
 	// the refused token back over a newer one.
@@ -200,7 +200,6 @@ func start(ctx context.Context, e *cacheEntry, run func(context.Context) (Token,
 					e.token, e.has, e.sum = f.tok, true, tokenSum(f.tok.Value)
 					e.expires = cacheUntil(f.tok, now())
 					e.refreshedFrom = refused
-					e.gen++
 				}
 			}
 			cache.mu.Unlock()

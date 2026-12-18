@@ -1047,3 +1047,23 @@ func TestDecodeErrorsNeverEchoAValue(t *testing.T) {
 		noCanary(t, "error", err.Error())
 	}
 }
+
+// TestRefreshThatReturnsTheSameTokenRunsOnce: when the helper hands the
+// refused token back, further 401s on it do not run the helper again.
+func TestRefreshThatReturnsTheSameTokenRunsOnce(t *testing.T) {
+	cfg, dir := setup(t, map[string]string{"token": "canary-same"})
+	if _, err := Resolve(context.Background(), cfg, target); err != nil {
+		t.Fatal(err)
+	}
+	r := target
+	r.Refresh, r.RefusedSHA256 = true, tokenSum("canary-same")
+	for range 3 {
+		tok, err := Resolve(context.Background(), cfg, r)
+		if err != nil || tok.Value != "canary-same" {
+			t.Fatalf("%q %v", tok.Value, err)
+		}
+	}
+	if n := len(calls(t, dir)); n != 2 {
+		t.Fatalf("ran %d times, want 2 (one get, one refresh)", n)
+	}
+}
