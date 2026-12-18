@@ -291,6 +291,11 @@ func checkCAFilePermissionsHop(path string, hops int) (string, os.FileInfo, erro
 	if fi.mode.IsDir() {
 		return "", nil, fmt.Errorf("is a directory, not a PEM file")
 	}
+	if !fi.mode.IsRegular() {
+		// A FIFO, socket or device: opening a FIFO blocks until a writer
+		// appears, and none of them is a CA bundle.
+		return "", nil, fmt.Errorf("is not a regular file (mode %s), so it cannot be a PEM file", fi.mode.Type())
+	}
 	if err := checkOwnerAndMode(path, fi, false); err != nil {
 		return "", nil, err
 	}

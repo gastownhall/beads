@@ -105,6 +105,9 @@ type resolvedCA struct {
 	// (checkSidecarCAContainment). target names the server for the refusal.
 	sidecarDir string
 	target     string
+	// refusal, when set, is returned by DialWith instead of dialing: a
+	// caOverride whose sidecar ca_file failed its spelling check.
+	refusal error
 }
 
 // configured reports whether a CA applies at all; the zero value means
