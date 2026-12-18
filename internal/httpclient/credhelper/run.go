@@ -22,6 +22,11 @@ var (
 	runWaitDelay = 5 * time.Second
 )
 
+// loginInterruptGrace is how long a stopped login helper has, after its
+// SIGINT, to clean up (restore the terminal, cancel a device-code poll)
+// before bd kills it. A variable so a test can change it.
+var loginInterruptGrace = 500 * time.Millisecond
+
 // runResult is what one helper run produced.
 type runResult struct {
 	stdout []byte
@@ -64,8 +69,11 @@ func (w *capWriter) Write(p []byte) (int, error) {
 // login: stdin and stderr are bd's own, there is no timeout, and the helper
 // stays in bd's foreground process group so it can read the terminal and
 // receives the user's Ctrl-C itself. A canceled login, or an interrupted bd,
-// kills the helper; runWaitDelay bounds the wait for anything it left
-// holding stdout.
+// stops the helper: SIGINT first, then SIGKILL after loginInterruptGrace
+// (stopProcess). bd saves the terminal state on stdin before the helper
+// starts and restores it after the helper exits, however it ended, so a
+// helper killed with echo off cannot leave the terminal that way.
+// runWaitDelay bounds the wait for anything it left holding stdout.
 func runHelper(ctx context.Context, exe, action string, env []string) runResult {
 	interactive := action == ActionLogin
 	parent := ctx
@@ -89,6 +97,11 @@ func runHelper(ctx context.Context, exe, action string, env []string) runResult 
 	if interactive {
 		cmd.Stdin = os.Stdin
 		cmd.Stderr = os.Stderr
+		kill = func() error { return stopProcess(cmd, loginInterruptGrace) }
+		cmd.Cancel = kill
+		if restore := saveTerminal(os.Stdin); restore != nil {
+			defer restore()
+		}
 	} else {
 		// A nil Stdin is the null device.
 		stderr = &capWriter{limit: maxStderrKept}

@@ -10,6 +10,7 @@ go_library(
         "proc_windows.go",
         "protocol.go",
         "run.go",
+        "terminal.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/httpclient/credhelper",
     visibility = ["//:__subpackages__"],
@@ -17,6 +18,7 @@ go_library(
         "//internal/config",
         "//internal/configfile",
         "//internal/creds",
+        "@org_golang_x_term//:term",
     ] + select({
         "@rules_go//go/platform:windows": [
             "@org_golang_x_sys//windows",
@@ -29,6 +31,7 @@ go_test(
     name = "credhelper_test",
     srcs = [
         "credhelper_test.go",
+        "login_tty_linux_test.go",
         "proc_other_test.go",
         "proc_unix_test.go",
     ],
@@ -41,7 +44,13 @@ go_test(
     deps = [
         "//internal/config",
         "//internal/testutil/bazeltest",
-    ],
+    ] + select({
+        "@rules_go//go/platform:linux": [
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # --- begin repo_files (managed by tools/bazel/go_srcs.py; run `make bazel-sync`) ---

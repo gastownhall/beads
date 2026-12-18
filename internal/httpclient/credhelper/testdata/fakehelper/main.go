@@ -28,6 +28,11 @@
 //	          a refresh get
 //	fail_calls comma-separated run numbers (counted in dir) that exit 1
 //	token     the Credential's access_token (default canary-tok-<n>)
+//	noecho    when "1", put stdin (a terminal) in raw mode, echo off, before
+//	          anything else, as a passphrase prompt does, and never restore it
+//	          unless sigint is "restore"
+//	sigint    on os.Interrupt: write dir/sigint, then "ignore" (keep
+//	          running) or "restore" (restore the terminal and exit 130)
 package main
 
 import (
@@ -35,10 +40,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/term"
 )
 
 type request struct {
@@ -69,6 +77,13 @@ func main() {
 	n := record(cfg["dir"], raw)
 	if s := cfg["stderr"]; s != "" {
 		fmt.Fprint(os.Stderr, strings.ReplaceAll(s, `\x1b`, "\x1b"))
+	}
+	if cfg["noecho"] == "1" {
+		if st, err := term.MakeRaw(int(os.Stdin.Fd())); err == nil {
+			onInterrupt(cfg, func() { _ = term.Restore(int(os.Stdin.Fd()), st) })
+		}
+	} else if cfg["sigint"] != "" {
+		onInterrupt(cfg, func() {})
 	}
 	if cfg["grandchild"] == "1" {
 		gc := exec.Command(os.Args[0], "grandchild", "60000")
@@ -188,4 +203,22 @@ func record(dir, raw string) int {
 	_ = os.Rename(tmp, filepath.Join(dir, name))
 	matches, _ := filepath.Glob(filepath.Join(dir, "call-*.json"))
 	return len(matches)
+}
+
+// onInterrupt handles os.Interrupt per the sigint key, recording it in
+// dir/sigint.
+func onInterrupt(cfg map[string]string, restore func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	go func() {
+		for range ch {
+			if d := cfg["dir"]; d != "" {
+				_ = os.WriteFile(filepath.Join(d, "sigint"), []byte("1"), 0o600)
+			}
+			if cfg["sigint"] == "restore" {
+				restore()
+				os.Exit(130)
+			}
+		}
+	}()
 }
