@@ -87,6 +87,51 @@ bd init
 BEADS_DIR=/path/to/.beads bd list
 ```
 
+### "embedded Dolt cannot use HOME=... for its global configuration"
+
+In embedded mode, Dolt keeps its global configuration in
+`.dolt/config_global.json` under `DOLT_ROOT_PATH` when that is set, and under
+`HOME` otherwise. When Dolt cannot use that directory, every command on the
+workspace, `bd init` included, stops with this error, which names the
+variable and the path. That happens when `HOME` is missing (Dolt never
+creates it), when `DOLT_ROOT_PATH` is missing and cannot be created, when
+the directory is a regular file or is read-only without a `.dolt` directory
+inside, or when its `.dolt/config_global.json` cannot be read or is not
+valid JSON:
+
+```text
+Error: embedded Dolt cannot use HOME=/nonexistent/home for its global configuration: ...; no database was opened; the store is unchanged; ...
+```
+
+`bd --json` writes the same message as `error`, the remedy as `hint`, and
+`dolt_root_source` (`HOME`, `DOLT_ROOT_PATH`, or `account_home` when `HOME`
+is unset) and `dolt_root` (the path). Nothing in the store is touched, and bd
+does not create the directory for you.
+
+Earlier releases reported the same cause as
+`Error 1049: database not found` on a healthy store, and `bd init` could
+panic. Do not run `bd init` or restore a backup over it: the data is intact.
+
+```bash
+# Point HOME at a writable directory
+HOME=/path/to/writable/home bd list
+
+# Or give Dolt its own writable root and keep HOME as it is
+export DOLT_ROOT_PATH=/path/to/writable/dolt-root
+bd list
+```
+
+When the cause is the file itself, a hand-edited `config_global.json` that
+is not valid JSON (`invalid character ...`, `unexpected end of JSON input`)
+or one this account cannot read, fix the file or its permissions, or remove
+it: Dolt writes a fresh one on the next command. Pointing `HOME` or
+`DOLT_ROOT_PATH` elsewhere also works, but leaves your Dolt settings behind.
+
+Set `DOLT_ROOT_PATH` in the environment (your shell profile, the service
+unit, or the CI job), not in `.beads/.env`: bd ignores `DOLT_ROOT_PATH`
+there, as it does every `DOLT_*` key other than `DOLT_REMOTE_USER` and
+`DOLT_REMOTE_PASSWORD`.
+
 ### Missing metadata.json: bd refuses to open, or picked the wrong database
 
 In 1.4.0, losing `.beads/metadata.json` can make Beads open a new,

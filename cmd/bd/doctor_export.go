@@ -211,6 +211,13 @@ func openExportCheckStore(ctx context.Context, beadsDir string) error {
 	}
 	s, err := newReadOnlyStoreFromConfig(ctx, beadsDir)
 	if err != nil {
+		// GH#8819: an unusable HOME or DOLT_ROOT_PATH is not a missing
+		// database; name it, with its own remedy instead of diagHint's, and
+		// render it as every other open path does (one remedy in text,
+		// dolt_root_source and dolt_root under --json).
+		if renderDoltRootError(err) {
+			return SilentExit()
+		}
 		return HandleError("%v\nHint: %s", openStoreError(backendNameForErrorFraming(beadsDir), err), diagHint())
 	}
 	lockStore()
