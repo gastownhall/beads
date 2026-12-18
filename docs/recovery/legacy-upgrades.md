@@ -39,53 +39,12 @@ version file is missing. A version below 1.0 alongside `.beads/dolt/` or
 a missing version with an unknown server layout also warrants investigation.
 Never use `bd init --force` to bypass a legacy refusal.
 
-First take a native snapshot while every writer is stopped. Restore that
-snapshot to a disposable workspace, export it with the verified historical
-binary, then import the export into a fresh current project. Keep the original
-and snapshot unchanged until the cutover has been reviewed. The SQLite
-sealed-copy helper below does not start or manage a Dolt SQL server.
+Stop all writers and take a native snapshot. Follow the
+[historical Dolt export and import procedure](/getting-started/upgrading#historical-dolt-server-mode-explicit-migration)
+on a disposable copy.
 
 ## Sealed SQLite bridge
 
-Stop every process that can write the old workspace before starting.
-Run this from a source checkout at the exact commit you intend to run; installed
-binaries do not include repository scripts. Record that commit with
-`git rev-parse HEAD` before executing the script. Download the old `bd` asset
-only from the official `gastownhall/beads` release and verify the asset with its
-published SHA-256:
-
-```bash
-sha256sum -c checksums.txt --ignore-missing
-```
-
-On macOS or BSD, use `shasum -a 256` on the downloaded archive and compare
-the result with that archive's entry in `checksums.txt`.
-
-```bash
-scripts/migrate-legacy-to-current.sh \
-  --source /absolute/path/to/old-project \
-  --destination /absolute/path/to/old-project-cutover \
-  --source-version v0.50.3 \
-  --old-bd /absolute/path/to/verified-old-bd \
-  --new-bd /absolute/path/to/current-bd \
-  --prefix beads
-```
-
-For a source older than v0.49.6, also supply an authenticated v0.49.6 binary:
-
-```bash
-scripts/migrate-legacy-to-current.sh \
-  --source /absolute/path/to/old-project \
-  --destination /absolute/path/to/old-project-cutover \
-  --source-version v0.17.0 \
-  --old-bd /absolute/path/to/verified-old-bd \
-  --canonicalizer-bd /absolute/path/to/verified-v0.49.6-bd \
-  --new-bd /absolute/path/to/current-bd \
-  --prefix beads
-```
-
-Verify the historical binary against its official release checksum before
-running the bridge. The script verifies each binary's reported version, rejects
-Dolt and ambiguous layouts, retains a sealed source copy, and compares the
-candidate export with the canonical historical export. Activate the cutover
-manually only after reviewing those retained artifacts.
+Stop all writers and keep the original workspace. Follow the
+[sealed SQLite bridge procedure](/getting-started/upgrading#one-beads/-db-file-sealed-sqlite-bridge)
+to verify the old binary and test the migration in a separate directory.

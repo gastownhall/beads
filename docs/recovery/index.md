@@ -3,7 +3,7 @@ title: Recovery Overview
 description: Diagnose and resolve common Beads issues
 ---
 
-This section provides step-by-step recovery procedures for common Beads issues. Each runbook follows a consistent format: Symptoms, Diagnosis, Solution (5 steps max), and Prevention.
+This section provides step-by-step recovery procedures for common Beads issues.
 
 ## Common Issues
 

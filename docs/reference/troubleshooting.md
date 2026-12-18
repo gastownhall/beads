@@ -813,7 +813,7 @@ If this or `bd flatten` stops with `Error 1105 (HY000): context canceled`,
 see [Storage reclaim fails with "context canceled"](#storage-reclaim-fails-with-context-canceled)
 below.
 
-### Storage reclaim fails with "context canceled"
+### Storage reclaim fails with `context canceled`
 
 In older releases `bd flatten` finishes by hard-resetting `main` onto a
 temporary branch, as does the Dolt-history compaction, `bd compact`, in v1.3.2
