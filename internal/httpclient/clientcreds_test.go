@@ -1,0 +1,970 @@
+package httpclient
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
+)
+
+// Canary values: never real credentials. No error, warning or header bound
+// for the wrong host may contain any of them.
+const (
+	ccSecret   = "canary-cc-secret-7f3a"
+	ccClientID = "canary-client-id"
+	ccTokenPre = "canary-cc-token-"
+)
+
+// tokenAS is an httptest token endpoint. Each successful mint answers
+// ccTokenPre+<n>, n counting from 1.
+type tokenAS struct {
+	srv   *httptest.Server
+	mints atomic.Int64
+	hits  atomic.Int64
+
+	mu   sync.Mutex
+	reqs []*http.Request
+	form []url.Values
+	// respond, when set, answers hit n (from 1) instead of the default.
+	respond func(n int64, w http.ResponseWriter, r *http.Request) bool
+	// expiresIn is the default answer's expires_in ("" leaves it out).
+	expiresIn string
+}
+
+func newTokenAS(t *testing.T) *tokenAS {
+	t.Helper()
+	as := &tokenAS{expiresIn: "3600"}
+	as.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := as.hits.Add(1)
+		_ = r.ParseForm()
+		as.mu.Lock()
+		as.reqs = append(as.reqs, r.Clone(context.Background()))
+		as.form = append(as.form, r.PostForm)
+		as.mu.Unlock()
+		if as.respond != nil && as.respond(n, w, r) {
+			return
+		}
+		m := as.mints.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		exp := ""
+		if as.expiresIn != "" {
+			exp = `,"expires_in":` + as.expiresIn
+		}
+		fmt.Fprintf(w, `{"access_token":"%s%d","token_type":"Bearer"%s}`, ccTokenPre, m, exp)
+	}))
+	t.Cleanup(as.srv.Close)
+	return as
+}
+
+func (as *tokenAS) endpoint() string { return as.srv.URL + "/oauth2/token" }
+
+func (as *tokenAS) lastRequest(t *testing.T) (*http.Request, url.Values) {
+	t.Helper()
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if len(as.reqs) == 0 {
+		t.Fatal("the token endpoint saw no request")
+	}
+	return as.reqs[len(as.reqs)-1], as.form[len(as.form)-1]
+}
+
+// dataServer is the beads server: it records every Authorization header and
+// refuses the tokens in refuse with a Bearer challenge.
+type dataServer struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	seen   []string
+	refuse map[string]bool
+	// hold, when set, holds every refused request until n have arrived.
+	hold *gate
+}
+
+func newDataServer(t *testing.T, refuse ...string) *dataServer {
+	t.Helper()
+	d := &dataServer{refuse: map[string]bool{}}
+	for _, tok := range refuse {
+		d.refuse["Bearer "+tok] = true
+	}
+	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		d.mu.Lock()
+		d.seen = append(d.seen, auth)
+		d.mu.Unlock()
+		if d.refuse[auth] || auth == "" {
+			if g := d.hold; g != nil && auth != "" {
+				if g.arrived.Add(1) == int64(g.n) {
+					close(g.open)
+				}
+				select {
+				case <-g.open:
+				case <-time.After(10 * time.Second):
+				}
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="beads", error="invalid_token"`)
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated","detail":"missing or invalid bearer token","request_id":"r"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"has_more":false,"items":[]}`)
+	}))
+	t.Cleanup(d.srv.Close)
+	return d
+}
+
+func (d *dataServer) sent() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.seen...)
+}
+
+// sectionFor is the credentials-file section name for d's origin.
+func (d *dataServer) sectionFor(t *testing.T) string {
+	u := mustParseURL(t, d.srv.URL)
+	return u.Hostname() + ":" + u.Port()
+}
+
+// writeSecretFile writes content to a fresh file with mode.
+func writeSecretFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "client.secret")
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// ccFixture is one test's token endpoint, beads server and credentials file.
+type ccFixture struct {
+	as      *tokenAS
+	data    *dataServer
+	path    string // the credentials file
+	section string
+}
+
+// newCCFixture writes a client_credentials section for data's origin whose
+// body is lines (each "key = value"); "{endpoint}" and "{secret_file}" are
+// replaced. With no lines, a valid default section is written.
+func newCCFixture(t *testing.T, data *dataServer, lines ...string) *ccFixture {
+	t.Helper()
+	clearCredentialEnvironment(t)
+	resetClientCredentialsCache(t)
+	as := newTokenAS(t)
+	if data == nil {
+		data = newDataServer(t)
+	}
+	secretFile := writeSecretFile(t, ccSecret+"\n", 0o600)
+	if len(lines) == 0 {
+		lines = []string{
+			"method = client_credentials",
+			"token_endpoint = {endpoint}",
+			"client_id = " + ccClientID,
+			"client_secret_file = {secret_file}",
+			"scope = beads:read beads:write",
+		}
+	}
+	section := data.sectionFor(t)
+	body := "[" + section + "]\n" + strings.Join(lines, "\n") + "\n"
+	body = strings.ReplaceAll(body, "{endpoint}", as.endpoint())
+	body = strings.ReplaceAll(body, "{secret_file}", secretFile)
+	path := writeSection(t, body)
+	return &ccFixture{as: as, data: data, path: path, section: section}
+}
+
+func (f *ccFixture) client(t *testing.T) *wire.Client {
+	t.Helper()
+	base := mustParseURL(t, f.data.srv.URL)
+	c, err := wire.New(base, NewBearerProvider(base), wire.Options{HTTPClient: f.data.srv.Client()})
+	if err != nil {
+		t.Fatalf("wire.New: %v", err)
+	}
+	return c
+}
+
+func (f *ccFixture) provider(t *testing.T) *BearerProvider {
+	return NewBearerProvider(mustParseURL(t, f.data.srv.URL))
+}
+
+// authorizeTo runs p.Authorize on a GET to target.
+func authorizeTo(t *testing.T, p *BearerProvider, target string) (string, error) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.Authorize(context.Background(), req)
+	return req.Header.Get("Authorization"), err
+}
+
+// noCanary fails when s carries a canary secret or a minted token.
+func noCanary(t *testing.T, what, s string) {
+	t.Helper()
+	for _, c := range []string{ccSecret, ccTokenPre, "canary-env-secret"} {
+		if strings.Contains(s, c) {
+			t.Errorf("%s leaks a credential (%s...): %s", what, c[:8], redact(s))
+		}
+	}
+}
+
+// fakeClock replaces ccNow for one test.
+func fakeClock(t *testing.T) *atomic.Int64 {
+	t.Helper()
+	var offset atomic.Int64
+	base := time.Now()
+	prev := ccNow
+	ccNow = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { ccNow = prev })
+	return &offset
+}
+
+func TestClientCredentialsBasicWireFormatAndTheTokenReachesTheOrigin(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"token_endpoint = {endpoint}?tenant=a",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+		"scope = beads:read beads:write",
+		"audience = beads",
+		"resource = https://api.example.com/beads/api/v0",
+	)
+	if err := f.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{}); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	req, form := f.as.lastRequest(t)
+	if req.Method != http.MethodPost {
+		t.Errorf("method = %s, want POST", req.Method)
+	}
+	if req.URL.RawQuery != "tenant=a" {
+		t.Errorf("query = %q, want the configured query kept verbatim", req.URL.RawQuery)
+	}
+	if got := req.Header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := req.Header.Get("Accept"); got != "application/json" {
+		t.Errorf("Accept = %q", got)
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(ccClientID)+":"+url.QueryEscape(ccSecret)))
+	if got := req.Header.Get("Authorization"); got != want {
+		t.Errorf("token request Authorization is not RFC 6749 §2.3.1 Basic for the configured id and secret")
+	}
+	wantForm := url.Values{
+		"grant_type": {"client_credentials"},
+		"scope":      {"beads:read beads:write"},
+		"audience":   {"beads"},
+		"resource":   {"https://api.example.com/beads/api/v0"},
+	}
+	if form.Encode() != wantForm.Encode() {
+		t.Errorf("form = %v, want only the configured parameters %v", form, wantForm)
+	}
+	sent := f.data.sent()
+	if len(sent) != 1 || sent[0] != "Bearer "+ccTokenPre+"1" {
+		t.Fatalf("beads server saw %v, want the minted bearer once", redactAll(sent))
+	}
+	for _, h := range sent {
+		if strings.Contains(h, "Basic") || strings.Contains(h, ccSecret) {
+			t.Error("the client secret reached the beads server")
+		}
+	}
+}
+
+func TestClientCredentialsPostWireFormat(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+		"token_endpoint_auth_method = client_secret_post",
+	)
+	if err := f.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{}); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	req, form := f.as.lastRequest(t)
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Error("client_secret_post also sent an Authorization header")
+	}
+	want := url.Values{"grant_type": {"client_credentials"}, "client_id": {ccClientID}, "client_secret": {ccSecret}}
+	if form.Encode() != want.Encode() {
+		t.Errorf("form keys = %v, want grant_type, client_id and client_secret only", keysOf(form))
+	}
+}
+
+func keysOf(v url.Values) []string {
+	var out []string
+	for k := range v {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestClientCredentialsBasicEncodesTheAppendixBVector(t *testing.T) {
+	clearCredentialEnvironment(t)
+	resetClientCredentialsCache(t)
+	as := newTokenAS(t)
+	data := newDataServer(t)
+	// Appendix B's characters other than the space, which a secret may not
+	// hold (content rules); the id keeps the space.
+	secret := "%&+£€" + ccSecret
+	id := "a b:" + ccClientID
+	secretFile := writeSecretFile(t, secret, 0o600)
+	writeSection(t, fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n",
+		data.sectionFor(t), as.endpoint(), id, secretFile))
+	p := NewBearerProvider(mustParseURL(t, data.srv.URL))
+	if _, err := authorizeTo(t, p, data.srv.URL+"/v0/issues"); err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	req, _ := as.lastRequest(t)
+	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(req.Header.Get("Authorization"), "Basic "))
+	if want := "a+b%3A" + ccClientID + ":%25%26%2B%C2%A3%E2%82%AC" + ccSecret; string(raw) != want {
+		t.Errorf("Basic credential is not form-encoded per RFC 6749 Appendix B")
+	}
+}
+
+func TestClientCredentialsTokenGoesOnlyToTheSectionOrigin(t *testing.T) {
+	f := newCCFixture(t, nil)
+	other := newDataServer(t)
+	p := f.provider(t)
+	if got, err := authorizeTo(t, p, f.data.srv.URL+"/v0/issues"); err != nil || got == "" {
+		t.Fatalf("Authorize to the origin: header set=%v err=%v", got != "", err)
+	}
+	for _, target := range []string{
+		other.srv.URL + "/v0/issues",                                  // same host, other port
+		strings.Replace(f.data.srv.URL, "http://", "https://", 1) + "/", // other scheme
+		"http://api.example.com/v0/issues",
+	} {
+		got, err := authorizeTo(t, p, target)
+		if got != "" {
+			t.Errorf("the access token was attached to a request for %s", target)
+		}
+		if err == nil {
+			t.Errorf("Authorize for %s did not refuse", target)
+		} else {
+			noCanary(t, "the origin refusal", err.Error())
+		}
+	}
+	// The token endpoint never sees the access token.
+	f.as.mu.Lock()
+	for _, r := range f.as.reqs {
+		if strings.Contains(r.Header.Get("Authorization"), ccTokenPre) {
+			t.Error("the access token reached the token endpoint")
+		}
+	}
+	f.as.mu.Unlock()
+}
+
+func TestClientCredentials401ReMintsOnceAndRetries(t *testing.T) {
+	data := newDataServer(t, ccTokenPre+"1")
+	f := newCCFixture(t, data)
+	if err := f.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{}); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	sent := data.sent()
+	if len(sent) != 2 || sent[0] != "Bearer "+ccTokenPre+"1" || sent[1] != "Bearer "+ccTokenPre+"2" {
+		t.Fatalf("beads server saw %v, want t1 refused then one retry with t2", redactAll(sent))
+	}
+	if n := f.as.mints.Load(); n != 2 {
+		t.Errorf("minted %d times, want 2", n)
+	}
+}
+
+func TestClientCredentialsSecond401IsFinalAndNamesTheSection(t *testing.T) {
+	data := newDataServer(t, ccTokenPre+"1", ccTokenPre+"2", ccTokenPre+"3")
+	f := newCCFixture(t, data)
+	err := f.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{})
+	if !errors.Is(err, wire.ErrUnauthenticated) {
+		t.Fatalf("err = %v, want the 401 to surface", err)
+	}
+	if got := len(data.sent()); got != 2 {
+		t.Errorf("beads server saw %d requests, want 2 (one retry only)", got)
+	}
+	noCanary(t, "the 401 error", err.Error())
+	if !strings.Contains(err.Error(), f.section) || !strings.Contains(err.Error(), "client_credentials") {
+		t.Errorf("the 401 does not name the client_credentials section: %v", err)
+	}
+}
+
+func TestClientCredentialsEightConcurrent401sMintOnce(t *testing.T) {
+	const burst = 8
+	data := newDataServer(t, ccTokenPre+"1")
+	data.hold = &gate{n: burst, open: make(chan struct{})}
+	f := newCCFixture(t, data)
+	c := f.client(t)
+	// Resolve t1 first so every request of the burst carries it.
+	if _, err := authorizeTo(t, f.provider(t), data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, burst)
+	for i := range burst {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = c.Do(context.Background(), listIssuesRequest(), &struct{}{})
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("request %d: %v", i, err)
+		}
+	}
+	if n := f.as.mints.Load(); n != 2 {
+		t.Errorf("minted %d times, want 2: the first mint and one re-mint for the whole burst", n)
+	}
+}
+
+func TestClientCredentialsProvidersShareOneMintPerSection(t *testing.T) {
+	f := newCCFixture(t, nil)
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := f.as.hits.Load(); n != 1 {
+		t.Errorf("token endpoint hit %d times by 6 providers, want 1 (process cache, single flight)", n)
+	}
+}
+
+func TestClientCredentialsRefreshesBeforeExpiry(t *testing.T) {
+	clock := fakeClock(t)
+	f := newCCFixture(t, nil)
+	f.as.expiresIn = "90"
+	p := f.provider(t)
+	target := f.data.srv.URL + "/"
+	get := func() string {
+		t.Helper()
+		h, err := authorizeTo(t, p, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if got := get(); got != "Bearer "+ccTokenPre+"1" {
+		t.Fatalf("first token = %s", redact(got))
+	}
+	clock.Store(int64(79 * time.Second))
+	if got := get(); got != "Bearer "+ccTokenPre+"1" {
+		t.Errorf("at 79s of a 90s token: %s, want t1 reused", redact(got))
+	}
+	clock.Store(int64(81 * time.Second))
+	if got := get(); got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("at 81s of a 90s token: %s, want a fresh mint", redact(got))
+	}
+}
+
+func TestClientCredentialsReuseIsCappedAt24Hours(t *testing.T) {
+	clock := fakeClock(t)
+	f := newCCFixture(t, nil)
+	f.as.expiresIn = "31536000"
+	p := f.provider(t)
+	if _, err := authorizeTo(t, p, f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Store(int64(24*time.Hour + time.Second))
+	got, err := authorizeTo(t, p, f.data.srv.URL+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("after 24h a one-year token was reused")
+	}
+}
+
+func TestClientCredentialsAbsentExpiresInMeans60Seconds(t *testing.T) {
+	clock := fakeClock(t)
+	f := newCCFixture(t, nil)
+	f.as.expiresIn = ""
+	p := f.provider(t)
+	if _, err := authorizeTo(t, p, f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Store(int64(51 * time.Second)) // 60s lifetime, 10s margin
+	got, _ := authorizeTo(t, p, f.data.srv.URL+"/")
+	if got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("a token without expires_in was reused past 50s")
+	}
+}
+
+func TestClientCredentialsReuseWindow(t *testing.T) {
+	for _, tc := range []struct {
+		lifetime, want time.Duration
+	}{
+		{90 * time.Second, 80 * time.Second},
+		{time.Hour, 59 * time.Minute},
+		{4 * time.Second, 2 * time.Second},
+		{1 * time.Second, 500 * time.Millisecond},
+		{20 * time.Second, 10 * time.Second},
+		{200 * time.Second, 180 * time.Second},
+		{1000 * time.Second, 940 * time.Second},
+		{365 * 24 * time.Hour, 24 * time.Hour},
+		{25 * time.Hour, 24 * time.Hour},
+	} {
+		if got := ccReuseFor(tc.lifetime); got != tc.want {
+			t.Errorf("ccReuseFor(%s) = %s, want %s", tc.lifetime, got, tc.want)
+		}
+	}
+}
+
+func TestClientCredentials429WithShortRetryAfterIsRetriedOnce(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			f := newCCFixture(t, nil)
+			f.as.respond = func(n int64, w http.ResponseWriter, _ *http.Request) bool {
+				if n > 1 {
+					return false
+				}
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(status)
+				return true
+			}
+			if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+				t.Fatalf("Authorize: %v", err)
+			}
+			if n := f.as.hits.Load(); n != 2 {
+				t.Errorf("token endpoint hit %d times, want 2", n)
+			}
+		})
+	}
+}
+
+func TestClientCredentialsRateLimitsAreNotRetriedOtherwise(t *testing.T) {
+	for _, tc := range []struct {
+		name, retryAfter string
+		status, hits     int
+		want             string
+	}{
+		{"long Retry-After", "30", http.StatusTooManyRequests, 1, "retry after 30s"},
+		{"no Retry-After", "", http.StatusTooManyRequests, 1, "rate limited by"},
+		{"second 429", "0", http.StatusTooManyRequests, 2, "rate limited by"},
+		{"500", "0", http.StatusInternalServerError, 1, "HTTP 500"},
+		{"502", "", http.StatusBadGateway, 1, "HTTP 502"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCCFixture(t, nil)
+			f.as.respond = func(_ int64, w http.ResponseWriter, _ *http.Request) bool {
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.status)
+				return true
+			}
+			_, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+			if err == nil {
+				t.Fatal("Authorize succeeded")
+			}
+			if n := f.as.hits.Load(); n != int64(tc.hits) {
+				t.Errorf("token endpoint hit %d times, want %d", n, tc.hits)
+			}
+			for _, want := range []string{tc.want, f.path, f.section} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error lacks %q: %v", want, err)
+				}
+			}
+			noCanary(t, "the rate-limit error", err.Error())
+		})
+	}
+}
+
+func TestClientCredentialsTokenEndpointErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       string
+	}{
+		{"invalid_client", `{"error":"invalid_client"}`, 401, "client authentication failed at"},
+		{"invalid_scope", `{"error":"invalid_scope","error_description":"no such scope"}`, 400, "invalid_scope"},
+		{"dpop token", `{"access_token":"canary-cc-token-x","token_type":"DPoP","expires_in":60}`, 200, "DPoP-bound"},
+		{"mac token", `{"access_token":"canary-cc-token-x","token_type":"mac","expires_in":60}`, 200, "token_type"},
+		{"expires_in zero", `{"access_token":"canary-cc-token-x","token_type":"Bearer","expires_in":0}`, 200, "expires_in"},
+		{"expires_in too large", `{"access_token":"canary-cc-token-x","token_type":"Bearer","expires_in":31536001}`, 200, "expires_in"},
+		{"not json", `canary-cc-token-x`, 200, "invalid token response"},
+		{"echoed secret", `{"error":"invalid_client","error_description":"bad canary-cc-secret-7f3a"}`, 401, "withheld"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCCFixture(t, nil)
+			f.as.respond = func(_ int64, w http.ResponseWriter, _ *http.Request) bool {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+				return true
+			}
+			got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+			if err == nil || got != "" {
+				t.Fatalf("Authorize: header set=%v err=%v; want a refusal", got != "", err)
+			}
+			for _, want := range []string{tc.want, f.path, f.section} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error lacks %q: %v", want, err)
+				}
+			}
+			if tc.name == "invalid_client" && !strings.Contains(err.Error(), ccClientID) {
+				t.Errorf("invalid_client does not name the client_id: %v", err)
+			}
+			noCanary(t, "the token-endpoint error", err.Error())
+			if n := f.as.hits.Load(); n != 1 {
+				t.Errorf("token endpoint hit %d times, want 1 (final)", n)
+			}
+		})
+	}
+}
+
+func TestClientCredentialsRedirectIsRefused(t *testing.T) {
+	f := newCCFixture(t, nil)
+	elsewhere := newTokenAS(t)
+	f.as.respond = func(_ int64, w http.ResponseWriter, r *http.Request) bool {
+		http.Redirect(w, r, elsewhere.endpoint(), http.StatusTemporaryRedirect)
+		return true
+	}
+	_, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("err = %v, want a redirect refusal", err)
+	}
+	if n := elsewhere.hits.Load(); n != 0 {
+		t.Error("the redirect was followed")
+	}
+}
+
+func TestClientCredentialsNarrowerScopeWarnsOnce(t *testing.T) {
+	warn := captureSectionWarnings(t)
+	f := newCCFixture(t, nil)
+	f.as.respond = func(n int64, w http.ResponseWriter, _ *http.Request) bool {
+		fmt.Fprintf(w, `{"access_token":"%s%d","token_type":"bearer","expires_in":1,"scope":"beads:read"}`, ccTokenPre, n)
+		return true
+	}
+	clock := fakeClock(t)
+	p := f.provider(t)
+	for i := range 3 {
+		clock.Store(int64(time.Duration(i) * time.Hour))
+		if _, err := authorizeTo(t, p, f.data.srv.URL+"/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(warn.String(), "beads:write"); n != 1 {
+		t.Errorf("narrower-scope warning appeared %d times, want once naming the missing scope: %q", n, warn.String())
+	}
+	noCanary(t, "the scope warning", warn.String())
+}
+
+func TestClientCredentialsPasswordIsIgnoredWithAWarning(t *testing.T) {
+	warn := captureSectionWarnings(t)
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"password = canary-cc-secret-7f3a-static",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+	)
+	got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err != nil || got != "Bearer "+ccTokenPre+"1" {
+		t.Fatalf("Authorize: %s, %v; want the minted token, not the password", redact(got), err)
+	}
+	if !strings.Contains(warn.String(), "password") || !strings.Contains(warn.String(), f.section) {
+		t.Errorf("no warning about the ignored password: %q", warn.String())
+	}
+	noCanary(t, "the password warning", warn.String())
+}
+
+func TestClientCredentialsEnvironmentRungsStillWin(t *testing.T) {
+	f := newCCFixture(t, nil)
+	t.Setenv(TokenEnv, "127.0.0.1=canary-env-token")
+	got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err != nil || got != "Bearer canary-env-token" {
+		t.Fatalf("Authorize: %s, %v", redact(got), err)
+	}
+	if n := f.as.hits.Load(); n != 0 {
+		t.Errorf("the token endpoint was called %d times although a higher rung matched (R2/R5)", n)
+	}
+}
+
+func TestASectionWithoutMethodNeverCallsATokenEndpoint(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"password = canary-static-bearer",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+		"Scopes = whatever",
+	)
+	got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err != nil || got != "Bearer canary-static-bearer" {
+		t.Fatalf("Authorize: %s, %v; want today's static bearer", redact(got), err)
+	}
+	if n := f.as.hits.Load(); n != 0 {
+		t.Errorf("a section without method called the token endpoint")
+	}
+}
+
+func TestDoltPasswordLookupIgnoresClientCredentials(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"password = canary-dolt-password",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_file = {secret_file}",
+	)
+	u := mustParseURL(t, f.data.srv.URL)
+	port := endpointPort(u)
+	if got := configfile.LookupCredentialsPassword(u.Hostname(), port); got != "canary-dolt-password" {
+		t.Errorf("LookupCredentialsPassword = %q, want the section's password unchanged", redact(got))
+	}
+	f2 := newCCFixture(t, nil)
+	u2 := mustParseURL(t, f2.data.srv.URL)
+	if got := configfile.LookupCredentialsPassword(u2.Hostname(), endpointPort(u2)); got != "" {
+		t.Errorf("LookupCredentialsPassword on a password-less client_credentials section = %q, want empty", redact(got))
+	}
+	if f.as.hits.Load()+f2.as.hits.Load() != 0 {
+		t.Error("the Dolt password lookup called a token endpoint")
+	}
+}
+
+func TestClientCredentialsSecretFileTrimsOneLineEnding(t *testing.T) {
+	for _, content := range []string{ccSecret, ccSecret + "\n", ccSecret + "\r\n"} {
+		f := newCCFixture(t, nil)
+		secretFile := writeSecretFile(t, content, 0o600)
+		writeSection(t, fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n",
+			f.section, f.as.endpoint(), ccClientID, secretFile))
+		if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+			t.Fatalf("content %q: %v", redact(content), err)
+		}
+		req, _ := f.as.lastRequest(t)
+		want := "Basic " + base64.StdEncoding.EncodeToString([]byte(ccClientID+":"+ccSecret))
+		if req.Header.Get("Authorization") != want {
+			t.Errorf("content %q: the secret was not trimmed to the bare value", redact(content))
+		}
+	}
+}
+
+func TestClientCredentialsSecretFromTheEnvironment(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_env = CI_BEADS_CLIENT_SECRET_TEST",
+	)
+	t.Setenv("CI_BEADS_CLIENT_SECRET_TEST", ccSecret+"\n")
+	if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	req, _ := f.as.lastRequest(t)
+	if req.Header.Get("Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte(ccClientID+":"+ccSecret)) {
+		t.Error("the env secret was not sent as the client secret")
+	}
+}
+
+func TestClientCredentialsRotatedSecretMintsAgain(t *testing.T) {
+	f := newCCFixture(t, nil,
+		"method = client_credentials",
+		"token_endpoint = {endpoint}",
+		"client_id = "+ccClientID,
+		"client_secret_env = CI_BEADS_ROTATE_TEST",
+	)
+	t.Setenv("CI_BEADS_ROTATE_TEST", ccSecret+"-a")
+	if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI_BEADS_ROTATE_TEST", ccSecret+"-b")
+	got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err != nil || got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("a rotated secret reused the old token: %s, %v", redact(got), err)
+	}
+}
+
+// TestClientCredentialsConfigRefusals covers every configuration rule. Each
+// refusal names the file and the section, never a value, and never calls the
+// token endpoint.
+func TestClientCredentialsConfigRefusals(t *testing.T) {
+	good := map[string]string{
+		"method":             "client_credentials",
+		"token_endpoint":     "{endpoint}",
+		"client_id":          ccClientID,
+		"client_secret_file": "{secret_file}",
+	}
+	with := func(changes ...string) []string {
+		m := map[string]string{}
+		for k, v := range good {
+			m[k] = v
+		}
+		var extra []string
+		for i := 0; i+1 < len(changes); i += 2 {
+			k, v := changes[i], changes[i+1]
+			switch {
+			case v == "<delete>":
+				delete(m, k)
+			case strings.HasPrefix(k, "+"):
+				extra = append(extra, strings.TrimPrefix(k, "+")+" = "+v)
+			default:
+				m[k] = v
+			}
+		}
+		var lines []string
+		for _, k := range []string{"method", "token_endpoint", "client_id", "client_secret_file", "client_secret_env"} {
+			if v, ok := m[k]; ok {
+				lines = append(lines, k+" = "+v)
+				delete(m, k)
+			}
+		}
+		for k, v := range m {
+			lines = append(lines, k+" = "+v)
+		}
+		return append(lines, extra...)
+	}
+	abs := func(rel string) string { return filepath.Join(t.TempDir(), rel) }
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		setup func(t *testing.T, f *ccFixture)
+		want  string
+	}{
+		{name: "no token_endpoint", lines: with("token_endpoint", "<delete>"), want: "token_endpoint"},
+		{name: "issuer is not in this bd", lines: with("token_endpoint", "<delete>", "issuer", "https://auth.example.com"), want: "issuer"},
+		{name: "http to a non-loopback endpoint", lines: with("token_endpoint", "http://auth.example.com/token"), want: "https"},
+		{name: "relative endpoint", lines: with("token_endpoint", "/oauth2/token"), want: "token_endpoint"},
+		{name: "endpoint with userinfo", lines: with("token_endpoint", "https://canary-cc-secret-7f3a@auth.example.com/token"), want: "userinfo"},
+		{name: "endpoint with a query is valid", lines: with("token_endpoint", "{endpoint}?x=1&y=2"), want: ""},
+		{name: "no client_id", lines: with("client_id", "<delete>"), want: "client_id"},
+		{name: "empty client_id", lines: with("client_id", ""), want: "client_id"},
+		{name: "client_id with a control character", lines: with("client_id", "a\x01b"), want: "control"},
+		{name: "inline client_secret", lines: with("client_secret_file", "<delete>", "client_secret", ccSecret), want: "client_secret_file or client_secret_env"},
+		{name: "no secret source", lines: with("client_secret_file", "<delete>"), want: "client_secret_file or client_secret_env"},
+		{name: "both secret sources", lines: with("client_secret_env", "CI_BEADS_X"), want: "only one"},
+		{name: "relative secret file", lines: with("client_secret_file", "client.secret"), want: "absolute"},
+		{name: "missing secret file", lines: with("client_secret_file", abs("absent")), want: "client_secret_file"},
+		{name: "secret file is a directory", lines: with("client_secret_file", dir), want: "regular file"},
+		{name: "secret file readable by others", setup: func(t *testing.T, f *ccFixture) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no mode bits on Windows")
+			}
+			rewriteSecret(t, f, ccSecret, 0o644)
+		}, want: "group or other"},
+		{name: "empty secret", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, "\n", 0o600) }, want: "empty"},
+		{name: "secret with whitespace", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, "canary-cc-secret-7f3a more", 0o600) }, want: "whitespace"},
+		{name: "secret with two line endings", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, ccSecret+"\n\n", 0o600) }, want: "whitespace"},
+		{name: "curl header file", setup: func(t *testing.T, f *ccFixture) {
+			rewriteSecret(t, f, "Authorization: Bearer canary-cc-secret-7f3a", 0o600)
+		}, want: "curl header file"},
+		{name: "bad env name", lines: with("client_secret_file", "<delete>", "client_secret_env", "1BAD-NAME"), want: "client_secret_env"},
+		{name: "env name a .beads/.env could set", lines: with("client_secret_file", "<delete>", "client_secret_env", "BEADS_CLIENT_TOKEN"), want: ".beads/.env"},
+		{name: "env name a .beads/.env could set, lower case", lines: with("client_secret_file", "<delete>", "client_secret_env", "bd_client_key"), want: ".beads/.env"},
+		{name: "env Dolt remote password", lines: with("client_secret_file", "<delete>", "client_secret_env", "DOLT_REMOTE_PASSWORD"), want: ".beads/.env"},
+		{name: "env unset", lines: with("client_secret_file", "<delete>", "client_secret_env", "CI_BEADS_UNSET_FOR_TEST"), want: "not set"},
+		{name: "env from .beads/.env", lines: with("client_secret_file", "<delete>", "client_secret_env", "CI_BEADS_DOTENV_TEST"), setup: func(t *testing.T, _ *ccFixture) {
+			t.Setenv("CI_BEADS_DOTENV_TEST", "canary-env-secret")
+			config.MarkDotenvValue("CI_BEADS_DOTENV_TEST", "canary-env-secret")
+			t.Cleanup(func() { config.MarkDotenvValue("CI_BEADS_DOTENV_TEST", "\x00unmarked") })
+		}, want: ".beads/.env"},
+		{name: "relative resource", lines: with("+resource", "api/v0"), want: "resource"},
+		{name: "private_key_jwt", lines: with("+token_endpoint_auth_method", "private_key_jwt"), want: "not supported by this bd"},
+		{name: "tls_client_auth", lines: with("+token_endpoint_auth_method", "tls_client_auth"), want: "not supported by this bd"},
+		{name: "unknown auth method", lines: with("+token_endpoint_auth_method", "none"), want: "token_endpoint_auth_method"},
+		{name: "bad token_cache", lines: with("+token_cache", "memory"), want: "token_cache"},
+		{name: "dpop required", lines: with("+dpop", "required"), want: "dpop"},
+		{name: "unknown key", lines: with("+scopes", "beads:read"), want: `"scopes"`},
+		{name: "duplicate key", lines: with("+client_id", "other"), want: "more than once"},
+		{name: "case variant key", lines: with("+Scope", "beads:read"), want: `"Scope"`},
+		{name: "scope with a control character", lines: with("+scope", "a\x7fb"), want: "scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCCFixture(t, nil, tc.lines...)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("a valid section was refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Authorize sent %s; want a refusal mentioning %q", redact(got), tc.want)
+			}
+			if got != "" {
+				t.Error("a refused section set an Authorization header")
+			}
+			for _, want := range []string{tc.want, f.path, "[" + f.section + "]"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error lacks %q: %v", want, err)
+				}
+			}
+			noCanary(t, "the configuration error", err.Error())
+			if n := f.as.hits.Load(); n != 0 {
+				t.Errorf("a refused configuration called the token endpoint %d times", n)
+			}
+		})
+	}
+}
+
+func rewriteSecret(t *testing.T, f *ccFixture, content string, mode os.FileMode) {
+	t.Helper()
+	path := writeSecretFile(t, content, mode)
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "client_secret_file") {
+			line = "client_secret_file = " + path
+		}
+		out = append(out, line)
+	}
+	if err := os.WriteFile(f.path, []byte(strings.Join(out, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A '#' starts a comment in the credentials file, so a fragment can never be
+// read from it; the rule is still enforced on the parsed section.
+func TestClientCredentialsFragmentsAreRefused(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"token_endpoint", "https://auth.example.com/token#canary-cc-secret-7f3a"},
+		{"resource", "https://api.example.com/x#canary-cc-secret-7f3a"},
+	} {
+		keys := map[string]string{
+			"method":             "client_credentials",
+			"token_endpoint":     "https://auth.example.com/token",
+			"client_id":          ccClientID,
+			"client_secret_file": "/abs/secret",
+		}
+		keys[tc.key] = tc.value
+		_, err := parseClientCredentials(&configfile.CredentialsSection{Path: "/p/credentials", Name: "api.example.com:443", Keys: keys})
+		if err == nil || !strings.Contains(err.Error(), "fragment") || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s with a fragment: err = %v", tc.key, err)
+		}
+		if err != nil {
+			noCanary(t, "the fragment error", err.Error())
+		}
+	}
+}
+
+// resetClientCredentialsCache gives the test a fresh process store.
+func resetClientCredentialsCache(t *testing.T) {
+	t.Helper()
+	prev := ccProcess
+	ccProcess = newCCProcessStore()
+	t.Cleanup(func() { ccProcess = prev })
+}

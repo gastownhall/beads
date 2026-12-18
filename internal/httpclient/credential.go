@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
@@ -94,6 +95,10 @@ type BearerProvider struct {
 	// name, the token-command env var, or credentialsFileSourceName — so a 401 can
 	// name which credential the server refused (design D7). Never the token.
 	source string
+	// reuseUntil ends a client_credentials token's reuse window: a request
+	// that starts after it walks the ladder again, which mints. Zero for
+	// every other rung, whose tokens are held as before.
+	reuseUntil time.Time
 }
 
 // NewBearerProvider builds the default provider for base.
@@ -130,16 +135,38 @@ func endpointPort(base *url.URL) int {
 // credential configured is not an error: it is how this client talks to the
 // unauthenticated loopback server upstream ships.
 func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error {
-	token, err := p.current(ctx)
+	token, minted, err := p.current(ctx)
 	if err != nil {
 		return err
 	}
 	if token == "" {
 		return nil
 	}
+	if minted && !p.sameOrigin(req.URL) {
+		// A minted access token goes only to its section's origin (R6).
+		return fmt.Errorf("the access token from %s is for %s only; refusing to send it to another origin", p.Source(), p.endpoint)
+	}
 	p.warnInsecure()
 	req.Header.Set("Authorization", "Bearer "+token)
 	return nil
+}
+
+// sameOrigin reports whether u is p.base's origin: the scheme, and the host
+// and port as the credentials file matches them (IDNA, lower case, default
+// ports).
+func (p *BearerProvider) sameOrigin(u *url.URL) bool {
+	if p.base == nil || u == nil || !strings.EqualFold(u.Scheme, p.base.Scheme) {
+		return false
+	}
+	wantHost, wantPort, err := splitCAHostPort(p.base.Host, p.base.Scheme)
+	if err != nil {
+		return false
+	}
+	host, port, err := splitCAHostPort(u.Host, strings.ToLower(u.Scheme))
+	if err != nil {
+		return false
+	}
+	return host != "" && host == wantHost && port == wantPort
 }
 
 // Refresh re-walks the ladder after a 401 and reports whether the request is
@@ -157,12 +184,13 @@ func (p *BearerProvider) Refresh(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	fresh, source, err := p.resolve(ctx)
+	cred, err := p.resolve(ctx)
 	if err != nil {
 		return false, err
 	}
+	fresh := cred.Value
 	changed := !p.resolved || fresh != p.token
-	p.token, p.source, p.resolved = fresh, source, true
+	p.keep(cred)
 	// A ladder that now resolves to nothing has nothing to retry with either:
 	// an unauthenticated retry against a server that just answered 401 is a
 	// round trip whose answer is already known.
@@ -194,36 +222,53 @@ func (p *BearerProvider) RefreshChallenge(ctx context.Context, info wire.Refresh
 	defer p.mu.Unlock()
 
 	// Every rung that caches what it resolves drops the refused token, if it
-	// still holds it. Today that is the command rung.
+	// still holds it: the command rung, and a client_credentials section.
 	for _, s := range defaultLadder(p.base) {
 		if inv, ok := s.(creds.Invalidator); ok {
 			inv.InvalidateIf(refused)
 		}
 	}
 
-	fresh, source, err := p.resolve(ctx)
+	cred, err := p.resolve(ctx)
 	if err != nil {
 		// The refused token is not kept as current: the next request walks
 		// the ladder again rather than resending what the server refused.
-		p.token, p.source, p.resolved = "", "", false
+		p.token, p.source, p.resolved, p.reuseUntil = "", "", false, time.Time{}
 		return false, err
 	}
-	p.token, p.source, p.resolved = fresh, source, true
-	return fresh != "" && fresh != refused, nil
+	p.keep(cred)
+	return cred.Value != "" && cred.Value != refused, nil
 }
 
-func (p *BearerProvider) current(ctx context.Context) (string, error) {
+// current returns the token to send and whether it was minted by a
+// credentials-file method (client_credentials), which scopes it to the
+// section's origin.
+func (p *BearerProvider) current(ctx context.Context) (token string, minted bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.resolved {
-		return p.token, nil
+	if !p.resolved || (!p.reuseUntil.IsZero() && !ccNow().Before(p.reuseUntil)) {
+		cred, err := p.resolve(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		p.keep(cred)
 	}
-	token, source, err := p.resolve(ctx)
-	if err != nil {
-		return "", err
+	return p.token, p.source == clientCredentialsSourceName, nil
+}
+
+// keep makes cred the current credential. The caller holds mu. Only a
+// client_credentials token carries a reuse window here; the command rung's
+// expiry keeps today's handling (its own cache).
+func (p *BearerProvider) keep(cred creds.Credential) {
+	p.token, p.source, p.resolved = cred.Value, cred.Source, true
+	p.reuseUntil = time.Time{}
+	if cred.Source == clientCredentialsSourceName {
+		p.reuseUntil = cred.Expiry
+		if p.reuseUntil.IsZero() {
+			// Never hold a minted token without a window.
+			p.reuseUntil = ccNow()
+		}
 	}
-	p.token, p.source, p.resolved = token, source, true
-	return p.token, nil
 }
 
 // UnauthenticatedHint is the next step a final 401 suggests for a credential
@@ -248,6 +293,8 @@ func (p *BearerProvider) Source() string {
 		// key. An IPv6 host's section has two spellings, so both are named,
 		// in that order; any other host's has one.
 		return "the credentials file [" + strings.Join(configfile.CredentialsSectionKeys(p.host, p.port), "] or [") + "]"
+	case clientCredentialsSourceName:
+		return "the credentials file [" + strings.Join(configfile.CredentialsSectionKeys(p.host, p.port), "] or [") + "] (method client_credentials)"
 	default:
 		// The env and token-command rungs carry their env var name as the slug,
 		// which is exactly the source to name.
@@ -259,15 +306,15 @@ func (p *BearerProvider) Source() string {
 // requests runs the token command once rather than once each. It returns the
 // resolved token and the provenance slug of the rung that yielded it (empty for
 // both when the ladder is unconfigured).
-func (p *BearerProvider) resolve(ctx context.Context) (token, source string, err error) {
+func (p *BearerProvider) resolve(ctx context.Context) (creds.Credential, error) {
 	cred, ok, err := creds.ResolveLadder(ctx, defaultLadder(p.base)...)
 	if err != nil {
-		return "", "", err
+		return creds.Credential{}, err
 	}
 	if !ok {
-		return "", "", nil
+		return creds.Credential{}, nil
 	}
-	return cred.Value, cred.Source, nil
+	return cred, nil
 }
 
 // defaultLadder is the bearer ladder for base, highest rung first:
@@ -435,22 +482,29 @@ const credentialsFileSourceName = "credentials-file"
 
 func (s credentialsFileTokenSource) Name() string { return credentialsFileSourceName }
 
-func (s credentialsFileTokenSource) Resolve(context.Context) (creds.Credential, bool, error) {
+func (s credentialsFileTokenSource) Resolve(ctx context.Context) (creds.Credential, bool, error) {
 	if s.Host == "" || s.Port <= 0 {
 		return creds.Credential{}, false, nil
 	}
 	// The section reader warns on a group- or world-readable file, which is the
 	// 0600 posture this rung inherits rather than restates. A split method
 	// section is a configured error: fail closed.
-	section, err := configfile.LookupCredentialsSection(s.Host, s.Port)
+	sec, err := configfile.ReadCredentialsSection(s.Host, s.Port)
 	if err != nil {
 		return creds.Credential{}, true, err
 	}
+	if sec == nil {
+		return creds.Credential{}, false, nil
+	}
+	section := sec.Keys
 	token := strings.TrimSpace(section["password"])
 	if method, ok := section["method"]; ok {
-		// No method is built in yet (design R1). An unknown method is a hard
-		// error naming the file, section and method, unless the section also
-		// has a password, which older bd reads: then use it and warn once.
+		if method == methodClientCredentials {
+			return resolveClientCredentials(ctx, sec)
+		}
+		// An unknown method is a hard error naming the file, section and
+		// method, unless the section also has a password, which older bd
+		// reads: then use it and warn once (design R1).
 		where := s.sectionLabel()
 		if token == "" {
 			return creds.Credential{}, true, fmt.Errorf("%s: method %s is not supported by this bd", where, methodLabel(method))
@@ -461,6 +515,19 @@ func (s credentialsFileTokenSource) Resolve(context.Context) (creds.Credential, 
 		return creds.Credential{}, false, nil
 	}
 	return creds.Credential{Value: token, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
+}
+
+// InvalidateIf drops a client_credentials section's cached token if it is
+// still the refused one. Any other section caches nothing.
+func (s credentialsFileTokenSource) InvalidateIf(refused string) {
+	if s.Host == "" || s.Port <= 0 {
+		return
+	}
+	sec, err := configfile.ReadCredentialsSection(s.Host, s.Port)
+	if err != nil || sec == nil || sec.Keys["method"] != methodClientCredentials {
+		return
+	}
+	invalidateClientCredentials(sec, refused)
 }
 
 // sectionLabel names the file and the section spellings, never a value.

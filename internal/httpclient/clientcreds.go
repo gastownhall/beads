@@ -1,0 +1,646 @@
+package httpclient
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/creds"
+	"github.com/steveyegge/beads/internal/httpclient/oauth"
+)
+
+// The built-in OAuth 2.0 client_credentials method (RFC 6749 §4.4) of the
+// credentials-file rung. A [host:port] section with
+// `method = client_credentials` names a token endpoint, a client id and where
+// the client secret lives; bd mints an access token there and sends it as a
+// Bearer to that section's origin only. The normative text is
+// engdocs/design/oauth-client-credentials.md; this file follows it, except
+// that `issuer` discovery (PR-O) and the disk cache (PR-N) are not built yet.
+
+// methodClientCredentials is the section's method value.
+const methodClientCredentials = "client_credentials"
+
+// clientCredentialsSourceName is the provenance slug of a token minted by this
+// method, so BearerProvider can scope it to the section's origin, refresh it
+// before expiry, and name the section on a 401.
+const clientCredentialsSourceName = "credentials-file client_credentials"
+
+const (
+	// ccAttemptTimeout bounds one token request, as for the command rung.
+	ccAttemptTimeout = 30 * time.Second
+	// ccMaxRetryAfter is the longest Retry-After a 429 or 503 is retried
+	// after; a longer one fails at once rather than spend the rate budget.
+	ccMaxRetryAfter = 5 * time.Second
+	// ccDefaultLifetime is assumed when the response has no expires_in.
+	ccDefaultLifetime = 60 * time.Second
+	// ccMaxReuse caps how long any token is reused, whatever it claims.
+	ccMaxReuse = 24 * time.Hour
+)
+
+var (
+	// ccNow is the clock of the reuse window; a test moves it.
+	ccNow = time.Now
+	// ccSleep waits out a short Retry-After; a test may shorten it.
+	ccSleep = func(ctx context.Context, d time.Duration) error {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// ccHTTPClient builds the client for a token endpoint with the data
+	// plane's transport rules: BEADS_HTTP_CA_FILE when its host pattern names
+	// the endpoint, proxies from the environment. RequestToken refuses
+	// redirects on it.
+	ccHTTPClient = func(endpoint *url.URL) (*http.Client, error) {
+		rt, err := TransportFor(Target{BaseURL: endpoint})
+		if err != nil {
+			return nil, err
+		}
+		if rt == nil {
+			rt = baselineTransport()
+		}
+		return &http.Client{Transport: rt}, nil
+	}
+)
+
+// ccKeys is every key a client_credentials section may hold. `password` is
+// tolerated (ignored, read by older bd); `issuer` is reserved for PR-O.
+var ccKeys = []string{
+	"method", "password", "token_endpoint", "client_id", "client_secret_file",
+	"client_secret_env", "scope", "audience", "resource",
+	"token_endpoint_auth_method", "token_cache", "dpop",
+}
+
+// ccEnvName is the syntax of a client_secret_env variable name.
+var ccEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ccConfig is a validated client_credentials section. It holds no secret,
+// only where the secret is.
+type ccConfig struct {
+	where      string // "the credentials file <path> [<section>]"
+	endpoint   *url.URL
+	clientID   string
+	secretFile string
+	secretEnv  string
+	scope      string
+	audience   string
+	resource   string
+	authMethod string
+	// cache is "disk" (the default) or "process". Both use the process
+	// store until the disk cache lands (PR-N); see ccStoreFor.
+	cache       string
+	hasPassword bool
+}
+
+// ccSectionLabel names the file and section, never a value.
+func ccSectionLabel(sec *configfile.CredentialsSection) string {
+	return "the credentials file " + sec.Path + " [" + sec.Name + "]"
+}
+
+// keyLabel renders a key name for an error: a key is configuration, not a
+// secret, but it is bounded and quoted like a method name.
+func keyLabel(k string) string { return methodLabel(k) }
+
+// parseClientCredentials validates a section whose method is
+// client_credentials. Errors name the file, the section and the rule broken,
+// never a value.
+func parseClientCredentials(sec *configfile.CredentialsSection) (ccConfig, error) {
+	where := ccSectionLabel(sec)
+	fail := func(format string, args ...any) (ccConfig, error) {
+		return ccConfig{}, fmt.Errorf("%s: method client_credentials: %s", where, fmt.Sprintf(format, args...))
+	}
+	keys := sec.Keys
+	if len(sec.CaseVariantKeys) > 0 {
+		return fail("key names are lower case; %s is not a key this method reads", quoteKeys(sec.CaseVariantKeys))
+	}
+	if len(sec.DuplicateKeys) > 0 {
+		return fail("%s is set more than once", quoteKeys(sec.DuplicateKeys))
+	}
+	if _, ok := keys["client_secret"]; ok {
+		return fail("an inline client_secret is refused; reference the secret with client_secret_file or client_secret_env (an absolute path to a 0600 file, or the name of an environment variable)")
+	}
+	if _, ok := keys["issuer"]; ok {
+		return fail("issuer discovery is not supported by this bd; set token_endpoint instead")
+	}
+	var unknown []string
+	for k := range keys {
+		if !slices.Contains(ccKeys, k) {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return fail("unknown key %s", quoteKeys(unknown))
+	}
+
+	cfg := ccConfig{where: where, authMethod: oauth.AuthClientSecretBasic, cache: "disk"}
+	_, cfg.hasPassword = keys["password"]
+
+	raw, ok := keys["token_endpoint"]
+	if !ok || raw == "" {
+		return fail("token_endpoint is required")
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || !u.IsAbs() || u.Opaque != "" || u.Hostname() == "":
+		return fail("token_endpoint is not an absolute https URL")
+	case u.User != nil:
+		return fail("token_endpoint must not carry userinfo")
+	case u.Fragment != "" || u.RawFragment != "" || strings.Contains(raw, "#"):
+		return fail("token_endpoint must not carry a fragment")
+	case u.Scheme == "https":
+	case u.Scheme == "http" && configfile.IsLocalHostString(u.Hostname()):
+	case u.Scheme == "http":
+		return fail("token_endpoint must be https (plain http only to a loopback host)")
+	default:
+		return fail("token_endpoint is not an absolute https URL")
+	}
+	cfg.endpoint = u
+
+	cfg.clientID = keys["client_id"]
+	if cfg.clientID == "" {
+		return fail("client_id is required")
+	}
+	if strings.ContainsFunc(cfg.clientID, unicode.IsControl) {
+		return fail("client_id contains a control character")
+	}
+
+	file, hasFile := keys["client_secret_file"]
+	env, hasEnv := keys["client_secret_env"]
+	switch {
+	case hasFile && hasEnv:
+		return fail("set only one of client_secret_file and client_secret_env")
+	case !hasFile && !hasEnv:
+		return fail("the client secret is required: set client_secret_file or client_secret_env")
+	case hasFile:
+		if !filepath.IsAbs(file) {
+			return fail("client_secret_file must be an absolute path")
+		}
+		cfg.secretFile = file
+	default:
+		if !ccEnvName.MatchString(env) {
+			return fail("client_secret_env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)")
+		}
+		if admitted, _ := creds.AllowedProjectEnvKey(env); admitted {
+			return fail("client_secret_env names %s, which a project .beads/.env may set; use a name a .beads/.env can never set, such as CI_BEADS_CLIENT_SECRET", keyLabel(env))
+		}
+		cfg.secretEnv = env
+	}
+
+	for _, k := range []string{"scope", "audience"} {
+		if strings.ContainsFunc(keys[k], unicode.IsControl) {
+			return fail("%s contains a control character", k)
+		}
+	}
+	cfg.scope, cfg.audience = keys["scope"], keys["audience"]
+	if r, ok := keys["resource"]; ok {
+		ru, err := url.Parse(r)
+		switch {
+		case err != nil || !ru.IsAbs():
+			return fail("resource is not an absolute URI")
+		case ru.Fragment != "" || ru.RawFragment != "" || strings.Contains(r, "#"):
+			return fail("resource must not carry a fragment")
+		case strings.ContainsFunc(r, unicode.IsControl):
+			return fail("resource contains a control character")
+		}
+		cfg.resource = r
+	}
+
+	if m, ok := keys["token_endpoint_auth_method"]; ok {
+		switch m {
+		case oauth.AuthClientSecretBasic, oauth.AuthClientSecretPost:
+			cfg.authMethod = m
+		case "private_key_jwt", "tls_client_auth":
+			return fail("token_endpoint_auth_method %s is not supported by this bd", m)
+		default:
+			return fail("token_endpoint_auth_method must be client_secret_basic or client_secret_post")
+		}
+	}
+	if c, ok := keys["token_cache"]; ok {
+		if c != "disk" && c != "process" {
+			return fail("token_cache must be disk or process")
+		}
+		cfg.cache = c
+	}
+	if d, ok := keys["dpop"]; ok && d != "never" {
+		return fail("dpop must be never; this bd does not send DPoP proofs")
+	}
+	return cfg, nil
+}
+
+func quoteKeys(keys []string) string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = keyLabel(k)
+	}
+	return strings.Join(out, ", ")
+}
+
+// readSecret loads the client secret from its configured source and applies
+// the content rules. The caller owns, and zeroes, the returned slice.
+func (c ccConfig) readSecret() ([]byte, error) {
+	var raw []byte
+	var what string
+	if c.secretFile != "" {
+		what = "client_secret_file"
+		b, err := readSecretFile(c.secretFile)
+		if err != nil {
+			return nil, fmt.Errorf("%s: method client_credentials: client_secret_file: %w", c.where, err)
+		}
+		raw = b
+	} else {
+		what = "client_secret_env " + c.secretEnv
+		v := getenv(c.secretEnv)
+		if v == "" {
+			return nil, fmt.Errorf("%s: method client_credentials: client_secret_env %s is not set", c.where, c.secretEnv)
+		}
+		if config.IsDotenvKey(c.secretEnv) {
+			return nil, fmt.Errorf("%s: method client_credentials: client_secret_env %s came from a project .beads/.env; set it in your own environment", c.where, c.secretEnv)
+		}
+		raw = []byte(v)
+	}
+	secret, problem := secretContent(raw)
+	if problem != "" {
+		clear(raw)
+		return nil, fmt.Errorf("%s: method client_credentials: %s %s", c.where, what, problem)
+	}
+	return secret, nil
+}
+
+// secretContent trims one trailing LF or CRLF and refuses empty content,
+// whitespace or control characters, and a curl header file. problem never
+// holds a value.
+func secretContent(raw []byte) (secret []byte, problem string) {
+	switch {
+	case len(raw) >= 2 && raw[len(raw)-2] == '\r' && raw[len(raw)-1] == '\n':
+		raw = raw[:len(raw)-2]
+	case len(raw) >= 1 && raw[len(raw)-1] == '\n':
+		raw = raw[:len(raw)-1]
+	}
+	if len(raw) == 0 {
+		return nil, "is empty"
+	}
+	if len(raw) >= len("authorization:") && strings.EqualFold(string(raw[:len("authorization:")]), "authorization:") {
+		return nil, "holds an Authorization: header; this is a curl header file, put the bare secret in its own file"
+	}
+	if strings.ContainsFunc(string(raw), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return nil, "holds whitespace or a control character; it must hold only the bare secret"
+	}
+	return raw, ""
+}
+
+// readSecretFile opens path and checks the opened file (fstat), so the file
+// checked is the file read: a regular file owned by the euid that grants
+// nothing to group or other (checkSecretFile, per platform).
+func readSecretFile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the path is the user's own credentials-file setting
+	if err != nil {
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("cannot open %s: %v", path, pe.Err)
+		}
+		return nil, fmt.Errorf("cannot open %s", path)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("cannot stat %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if err := checkSecretFile(path, info); err != nil {
+		return nil, err
+	}
+	const maxSecretFile = 64 << 10
+	buf, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
+	if err != nil {
+		clear(buf)
+		return nil, fmt.Errorf("cannot read %s", path)
+	}
+	if len(buf) > maxSecretFile {
+		clear(buf)
+		return nil, fmt.Errorf("%s is over %d bytes", path, maxSecretFile)
+	}
+	return buf, nil
+}
+
+// ccReuseFor is how long a token of the given lifetime is reused: its
+// lifetime minus max(10 s, 10%), the margin capped at 60 s and at half the
+// lifetime, and the whole capped at 24 h.
+func ccReuseFor(lifetime time.Duration) time.Duration {
+	margin := max(10*time.Second, lifetime/10)
+	margin = min(margin, 60*time.Second, lifetime/2)
+	return min(lifetime-margin, ccMaxReuse)
+}
+
+// ccKey identifies one configuration's tokens. The secret appears only as an
+// HMAC, so a rotated secret is a different key; the HMAC key is per process
+// until the disk cache (PR-N) brings a per-private-dir one.
+type ccKey struct {
+	endpoint, clientID, secretMAC, scope, audience, resource string
+}
+
+var ccProcessHMACKey = func() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic("crypto/rand: " + err.Error())
+	}
+	return k
+}()
+
+func (c ccConfig) key(secret []byte) ccKey {
+	m := hmac.New(sha256.New, ccProcessHMACKey)
+	m.Write(secret)
+	return ccKey{
+		endpoint:  c.endpoint.String(),
+		clientID:  c.clientID,
+		secretMAC: hex.EncodeToString(m.Sum(nil)),
+		scope:     c.scope,
+		audience:  c.audience,
+		resource:  c.resource,
+	}
+}
+
+// ccToken is one minted access token and the end of its reuse window.
+type ccToken struct {
+	value      string
+	reuseUntil time.Time
+}
+
+// ccTokenStore is where minted tokens live between requests, and what makes a
+// mint single-flight. The process store below is the only one in this
+// change; the disk cache (PR-N, token_cache = disk) implements the same
+// interface across processes, with lock as its mint lock.
+type ccTokenStore interface {
+	// lock serializes mints for key until unlock is called.
+	lock(ctx context.Context, key ccKey) (unlock func(), err error)
+	// load returns key's token if it is still inside its reuse window.
+	load(key ccKey, now time.Time) (ccToken, bool)
+	save(key ccKey, tok ccToken)
+	// invalidateIf drops key's token only if it is still refused.
+	invalidateIf(key ccKey, refused string)
+}
+
+// ccStoreFor picks the store for a configuration. Until PR-N, token_cache =
+// disk (the default) also uses the process store.
+func ccStoreFor(ccConfig) ccTokenStore { return ccProcess }
+
+var ccProcess = newCCProcessStore()
+
+type ccProcessStore struct {
+	mu    sync.Mutex
+	slots map[ccKey]*ccSlot
+}
+
+type ccSlot struct {
+	sem chan struct{} // a one-slot semaphore: the mint lock
+	tok ccToken
+	ok  bool
+}
+
+func newCCProcessStore() *ccProcessStore { return &ccProcessStore{slots: map[ccKey]*ccSlot{}} }
+
+func (s *ccProcessStore) slot(key ccKey) *ccSlot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl := s.slots[key]
+	if sl == nil {
+		sl = &ccSlot{sem: make(chan struct{}, 1)}
+		s.slots[key] = sl
+	}
+	return sl
+}
+
+func (s *ccProcessStore) lock(ctx context.Context, key ccKey) (func(), error) {
+	sl := s.slot(key)
+	select {
+	case sl.sem <- struct{}{}:
+		return func() { <-sl.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *ccProcessStore) load(key ccKey, now time.Time) (ccToken, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl := s.slots[key]
+	if sl == nil || !sl.ok || !now.Before(sl.tok.reuseUntil) {
+		return ccToken{}, false
+	}
+	return sl.tok, true
+}
+
+func (s *ccProcessStore) save(key ccKey, tok ccToken) {
+	sl := s.slot(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sl.tok, sl.ok = tok, true
+}
+
+func (s *ccProcessStore) invalidateIf(key ccKey, refused string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sl := s.slots[key]; sl != nil && sl.ok && sl.tok.value == refused {
+		sl.tok, sl.ok = ccToken{}, false
+	}
+}
+
+// resolveClientCredentials is the credentials-file rung for a
+// client_credentials section: a cached token inside its reuse window, else
+// one mint, single-flight per configuration.
+func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSection) (creds.Credential, bool, error) {
+	cfg, err := parseClientCredentials(sec)
+	if err != nil {
+		return creds.Credential{}, true, err
+	}
+	if cfg.hasPassword {
+		warnSectionOnce(cfg.where+" password", fmt.Sprintf("Warning: %s: password is ignored with method client_credentials (it is kept for older bd).\n", cfg.where))
+	}
+	secret, err := cfg.readSecret()
+	if err != nil {
+		return creds.Credential{}, true, err
+	}
+	defer clear(secret)
+	key := cfg.key(secret)
+	store := ccStoreFor(cfg)
+	credential := func(tok ccToken) creds.Credential {
+		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil, Source: clientCredentialsSourceName}
+	}
+	if tok, ok := store.load(key, ccNow()); ok {
+		return credential(tok), true, nil
+	}
+	unlock, err := store.lock(ctx, key)
+	if err != nil {
+		return creds.Credential{}, true, fmt.Errorf("%s: method client_credentials: %w", cfg.where, err)
+	}
+	defer unlock()
+	if tok, ok := store.load(key, ccNow()); ok {
+		return credential(tok), true, nil
+	}
+	tok, err := cfg.mint(ctx, secret)
+	if err != nil {
+		return creds.Credential{}, true, err
+	}
+	store.save(key, tok)
+	return credential(tok), true, nil
+}
+
+// invalidateClientCredentials drops the section's cached token if it is still
+// the refused one. A section that no longer parses, or whose secret can no
+// longer be read, has nothing cached under its current key.
+func invalidateClientCredentials(sec *configfile.CredentialsSection, refused string) {
+	cfg, err := parseClientCredentials(sec)
+	if err != nil {
+		return
+	}
+	secret, err := cfg.readSecret()
+	if err != nil {
+		return
+	}
+	defer clear(secret)
+	ccStoreFor(cfg).invalidateIf(cfg.key(secret), refused)
+}
+
+// mint requests one token: a 429 or 503 is retried once, only when its
+// Retry-After is at most ccMaxRetryAfter; every other failure is final.
+func (c ccConfig) mint(ctx context.Context, secret []byte) (ccToken, error) {
+	hc, err := ccHTTPClient(c.endpoint)
+	if err != nil {
+		return ccToken{}, fmt.Errorf("%s: method client_credentials: the token endpoint's transport: %w", c.where, err)
+	}
+	form := url.Values{"grant_type": {"client_credentials"}}
+	for k, v := range map[string]string{"scope": c.scope, "audience": c.audience, "resource": c.resource} {
+		if v != "" {
+			form.Set(k, v)
+		}
+	}
+	req := oauth.TokenRequest{Endpoint: c.endpoint, AuthMethod: c.authMethod, ClientID: c.clientID, Secret: secret, Form: form}
+	var tr oauth.TokenResponse
+	var issued time.Time
+	for attempt := 0; ; attempt++ {
+		issued = ccNow()
+		actx, cancel := context.WithTimeout(ctx, ccAttemptTimeout)
+		tr, err = oauth.RequestToken(actx, hc, req)
+		cancel()
+		if err == nil {
+			break
+		}
+		var oe *oauth.Error
+		if errors.As(err, &oe) && (oe.HTTPStatus == http.StatusTooManyRequests || oe.HTTPStatus == http.StatusServiceUnavailable) {
+			if attempt == 0 && oe.RetryAfterPresent && oe.RetryAfter <= ccMaxRetryAfter {
+				if serr := ccSleep(ctx, oe.RetryAfter); serr != nil {
+					return ccToken{}, fmt.Errorf("%s: method client_credentials: %w", c.where, serr)
+				}
+				continue
+			}
+			msg := "rate limited by " + oe.Endpoint
+			if oe.RetryAfterPresent {
+				msg += "; retry after " + strconv.FormatInt(int64((oe.RetryAfter+time.Second-1)/time.Second), 10) + "s"
+			}
+			return ccToken{}, fmt.Errorf("%s: method client_credentials: %s (HTTP %d)", c.where, msg, oe.HTTPStatus)
+		}
+		return ccToken{}, c.describe(err)
+	}
+
+	switch {
+	case strings.EqualFold(tr.TokenType, "bearer"):
+	case strings.EqualFold(tr.TokenType, "dpop"):
+		return ccToken{}, fmt.Errorf("%s: method client_credentials: token endpoint %s issues DPoP-bound tokens; this bd cannot use them", c.where, endpointLabel(c.endpoint))
+	default:
+		return ccToken{}, fmt.Errorf("%s: method client_credentials: token endpoint %s answered token_type %s; only Bearer is supported", c.where, endpointLabel(c.endpoint), methodLabel(tr.TokenType))
+	}
+	if tr.ExpiresIn < 0 || tr.ExpiresIn > oauth.MaxExpiresIn {
+		return ccToken{}, fmt.Errorf("%s: method client_credentials: token endpoint %s answered an expires_in outside 1..%d", c.where, endpointLabel(c.endpoint), oauth.MaxExpiresIn)
+	}
+	lifetime := ccDefaultLifetime
+	if tr.ExpiresIn > 0 {
+		lifetime = time.Duration(tr.ExpiresIn) * time.Second
+	}
+	c.warnNarrowerScope(tr.Scope)
+	return ccToken{value: tr.AccessToken, reuseUntil: issued.Add(ccReuseFor(lifetime))}, nil
+}
+
+// describe turns a token-endpoint failure into an error naming the file, the
+// section and the endpoint. *oauth.Error text never holds the secret or a
+// token, and stays reachable with errors.As.
+func (c ccConfig) describe(err error) error {
+	var oe *oauth.Error
+	if errors.As(err, &oe) && oe.Kind == oauth.KindOAuth {
+		var b strings.Builder
+		if oe.Code == "invalid_client" {
+			fmt.Fprintf(&b, "client authentication failed at %s for client_id %s", oe.Endpoint, strconv.Quote(c.clientID))
+		} else {
+			code := oe.Code
+			if code == "" {
+				code = "an error"
+			}
+			fmt.Fprintf(&b, "token endpoint %s answered %s for client_id %s", oe.Endpoint, code, strconv.Quote(c.clientID))
+		}
+		fmt.Fprintf(&b, " (HTTP %d)", oe.HTTPStatus)
+		if oe.Description != "" {
+			b.WriteString(": " + oe.Description)
+		}
+		if oe.Withheld {
+			b.WriteString("; the error text echoed a credential and was withheld")
+		}
+		return &ccError{msg: c.where + ": method client_credentials: " + b.String(), err: err}
+	}
+	return fmt.Errorf("%s: method client_credentials: %w", c.where, err)
+}
+
+// ccError is an error with its own text that still unwraps to the cause.
+type ccError struct {
+	msg string
+	err error
+}
+
+func (e *ccError) Error() string { return e.msg }
+func (e *ccError) Unwrap() error { return e.err }
+
+// warnNarrowerScope warns once per process when the granted scope lacks some
+// requested scope. An absent scope means "as requested" (RFC 6749 §5.1).
+func (c ccConfig) warnNarrowerScope(granted string) {
+	if granted == "" || c.scope == "" {
+		return
+	}
+	have := strings.Fields(granted)
+	var missing []string
+	for _, s := range strings.Fields(c.scope) {
+		if !slices.Contains(have, s) {
+			missing = append(missing, s)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	warnSectionOnce(c.where+" scope", fmt.Sprintf("Warning: %s: token endpoint %s granted less than the requested scope; missing: %s\n", c.where, endpointLabel(c.endpoint), strings.Join(missing, " ")))
+}
+
+// endpointLabel is scheme://host/path: never userinfo, query or fragment.
+func endpointLabel(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+}
