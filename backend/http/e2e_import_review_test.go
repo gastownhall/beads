@@ -125,7 +125,7 @@ type importProxyEnv struct {
 }
 
 // connectThroughImportProxy starts a bd serve, fronts it with an importProxy
-// and `bd connect`s a workspace to the proxy.
+// and `bd connect`s a workspace to the proxy over the v0 wire.
 func connectThroughImportProxy(t *testing.T) *importProxyEnv {
 	t.Helper()
 	skipUnlessEmbeddedDolt(t)
@@ -145,7 +145,10 @@ func connectThroughImportProxy(t *testing.T) *importProxyEnv {
 	t.Cleanup(func() { _ = srv.Close() })
 	dir := t.TempDir()
 	env := []string{"BEADS_ACTOR=importer"}
-	if r := runBD(t, bin, dir, env, e2eConnect(ln.Addr().String(), "--expect-project-id", e2eProjectID, "--json")...); r.code != 0 {
+	// Always the v0 wire, in the BDP tier too: the proxy reads and rewrites v0
+	// import bodies and problem documents. Over BDP the same pipeline runs
+	// (the front-door matrix and TestE2E_ImportOverHTTP cover that tier).
+	if r := runBD(t, bin, dir, env, "connect", "http://"+ln.Addr().String(), "--expect-project-id", e2eProjectID, "--json"); r.code != 0 {
 		t.Fatalf("bd connect failed (exit %d): stdout=%s stderr=%s", r.code, r.stdout, r.stderr)
 	}
 	return &importProxyEnv{bin: bin, dir: dir, proxy: p, bd: func(args ...string) bdResult {
