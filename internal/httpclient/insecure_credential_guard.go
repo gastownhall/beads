@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // AllowInsecureCredentialEnv opts an entire process into sending a credential
@@ -124,6 +125,26 @@ func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Reque
 // guard has nothing of its own to add here.
 func (g *insecureCredentialGuard) Refresh(ctx context.Context) (bool, error) {
 	return g.inner.Refresh(ctx)
+}
+
+// RefreshChallenge forwards the 401 details to an inner provider that takes
+// them (wire.ChallengeRefresher), else delegates to its Refresh, so wrapping a
+// provider never hides the refused credential from it.
+func (g *insecureCredentialGuard) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	if cr, ok := g.inner.(wire.ChallengeRefresher); ok {
+		return cr.RefreshChallenge(ctx, info)
+	}
+	return g.inner.Refresh(ctx)
+}
+
+// UnauthenticatedHint forwards the inner provider's hint, if it gives one, so
+// wrapping the default ladder keeps its hint and wrapping anything else adds
+// none.
+func (g *insecureCredentialGuard) UnauthenticatedHint() string {
+	if h, ok := g.inner.(interface{ UnauthenticatedHint() string }); ok {
+		return h.UnauthenticatedHint()
+	}
+	return ""
 }
 
 // Source forwards the inner provider's provenance report, structurally
