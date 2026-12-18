@@ -98,6 +98,14 @@ func runCreateProxiedSingle(_ *cobra.Command, ctx context.Context, in createInpu
 		return nil
 	}
 
+	// Resolve every --deps target before anything is written, as the direct
+	// route does (create.go): a bare hash becomes its full id, and a target
+	// that does not exist is refused here. The role cannot do it: it files any
+	// foreign-prefix target as an FK-free external edge (GH#8693).
+	if deps, err = resolveProxiedDepSpecTargets(ctx, deps); err != nil {
+		return err
+	}
+
 	ops, err := proxiedIssueLifecycle()
 	if err != nil {
 		return HandleError("%v", err)
@@ -168,13 +176,33 @@ func runCreateProxiedSingle(_ *cobra.Command, ctx context.Context, in createInpu
 	return nil
 }
 
+// resolveProxiedDepSpecTargets is the proxied twin of create.go's resolution
+// step: the same resolver over one short read unit of work, closed before the
+// create opens its own transaction. A create without --deps opens nothing.
+func resolveProxiedDepSpecTargets(ctx context.Context, specs []domain.DependencySpec) ([]domain.DependencySpec, error) {
+	if len(specs) == 0 {
+		return specs, nil
+	}
+	uw, err := proxiedOpenReadUOW(ctx) // renders its own error
+	if err != nil {
+		return nil, err
+	}
+	defer uw.Close(ctx)
+	resolved, err := resolveDepSpecTargets(ctx, uowMolReader{uw: uw}, specs)
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err) // the direct route's rendering
+	}
+	return resolved, nil
+}
+
 // inheritProxiedSourceRepo copies a discovered-from parent's source repo onto
 // the new issue, which is what the direct route does before it calls the role
 // (cmd/bd/create.go).
 //
-// A failed lookup is not a verdict. The direct route ignores one and creates
-// with the default source repo; a genuinely absent target is refused by the
-// create itself, with the contract's own error for a dangling edge.
+// The target is already resolved, and a missing one refused, before this runs
+// (resolveProxiedDepSpecTargets), so a failed lookup here is a read failure,
+// not an absent target. It is not a verdict: the direct route ignores one and
+// creates with the default source repo.
 func inheritProxiedSourceRepo(ctx context.Context, issue *types.Issue, deps []domain.DependencySpec) error {
 	// Reuse the already-parsed specs (not the raw --deps strings) so this
 	// can't drift from parseDepSpec's normalization rules.

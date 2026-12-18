@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/steveyegge/beads/internal/config"
-	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/utils"
@@ -103,7 +102,11 @@ func dedupeDepSpecs(specs []domain.DependencySpec) ([]domain.DependencySpec, err
 // token as depends_on_id, producing a dangling edge that `bd dep list` cannot
 // see and that `bd dep remove … 8vezf` then mis-targets after resolving the
 // good fully-qualified row (GH#5005).
-func resolveDepSpecTargets(ctx context.Context, st storage.Storage, specs []domain.DependencySpec) ([]domain.DependencySpec, error) {
+//
+// st is only the resolver's own read surface, so the direct route passes its
+// storage.Storage and the proxied route a unit of work (uowMolReader): both
+// routes resolve, and refuse, through this one loop.
+func resolveDepSpecTargets(ctx context.Context, st utils.PartialIDResolverStore, specs []domain.DependencySpec) ([]domain.DependencySpec, error) {
 	if len(specs) == 0 {
 		return specs, nil
 	}

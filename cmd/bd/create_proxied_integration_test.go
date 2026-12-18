@@ -357,6 +357,108 @@ A new feature
 			t.Errorf("source_repo: got %q, want %q", sourceRepo, "/path/to/repo")
 		}
 	})
+
+	// GH#8693: a missing --deps target is refused like the direct route
+	// refuses it, whatever its prefix. Before the fix the proxied route sent
+	// a foreign-prefix target to the role unresolved, which filed it as an
+	// FK-free external edge and exited 0.
+	t.Run("deps_missing_foreign_prefix_target_refused", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		for _, dep := range []string{"related:zz-gone", "discovered-from:zz-gone"} {
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "create", "x", "--deps", dep)
+			if err == nil {
+				t.Errorf("bd create --deps %s exited 0; want a refusal\nstdout:\n%s", dep, stdout)
+			}
+			const want = `resolving --deps target "zz-gone": no issue found matching "zz-gone"`
+			if !strings.Contains(stderr, want) {
+				t.Errorf("bd create --deps %s stderr = %q, want it to contain %q", dep, stderr, want)
+			}
+		}
+		db := openProxiedDB(t, p)
+		for _, table := range []string{"issues", "dependencies"} {
+			var count int
+			if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil {
+				t.Fatalf("count %s: %v", table, err)
+			}
+			if count != 0 {
+				t.Errorf("refused creates left %d %s rows, want 0", count, table)
+			}
+		}
+	})
+
+	// A bare hash names the workspace's own issue: the edge is stored against
+	// the full id, never as an external edge to the bare token (GH#5005 on
+	// this route), and a discovered-from parent named that way still passes on
+	// its source repo.
+	t.Run("deps_bare_hash_resolves", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		parent := bdProxiedCreate(t, bd, p.dir, "Parent")
+		hash := strings.TrimPrefix(parent.ID, "mf-")
+		if hash == parent.ID {
+			t.Fatalf("parent id %q does not carry the mf- prefix", parent.ID)
+		}
+		db := openProxiedDB(t, p)
+		if _, err := db.ExecContext(context.Background(),
+			"UPDATE issues SET source_repo = ? WHERE id = ?", "/path/to/repo", parent.ID); err != nil {
+			t.Fatalf("set parent source_repo: %v", err)
+		}
+
+		related := bdProxiedCreate(t, bd, p.dir, "Related by hash", "--deps", "related:"+hash)
+		assertProxiedDepExistsWithType(t, db, related.ID, parent.ID, "related")
+		discovered := bdProxiedCreate(t, bd, p.dir, "Discovered by hash", "--deps", "discovered-from:"+hash)
+		assertProxiedDepExistsWithType(t, db, discovered.ID, parent.ID, "discovered-from")
+
+		var bare int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM dependencies WHERE COALESCE(depends_on_issue_id, depends_on_wisp_id, depends_on_external) = ?",
+			hash).Scan(&bare); err != nil {
+			t.Fatalf("count bare-hash edges: %v", err)
+		}
+		if bare != 0 {
+			t.Errorf("%d dependency rows store the bare hash %q, want 0", bare, hash)
+		}
+		var sourceRepo string
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COALESCE(source_repo, '') FROM issues WHERE id = ?", discovered.ID).Scan(&sourceRepo); err != nil {
+			t.Fatalf("query source_repo: %v", err)
+		}
+		if sourceRepo != "/path/to/repo" {
+			t.Errorf("discovered-from:<hash> source_repo = %q, want the parent's /path/to/repo", sourceRepo)
+		}
+	})
+
+	// Only a missing target is refused: a foreign-prefix issue that exists in
+	// this database is accepted with its own id.
+	t.Run("deps_present_foreign_prefix_target_accepted", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		foreign := bdProxiedCreate(t, bd, p.dir, "Foreign", "--id", "zz-real", "--force")
+		if foreign.ID != "zz-real" {
+			t.Fatalf("foreign issue id = %q, want zz-real", foreign.ID)
+		}
+		child := bdProxiedCreate(t, bd, p.dir, "Child", "--deps", "related:zz-real")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExistsWithType(t, db, child.ID, "zz-real", "related")
+		var edges int
+		if err := db.QueryRowContext(context.Background(),
+			"SELECT COUNT(*) FROM dependencies WHERE issue_id = ?", child.ID).Scan(&edges); err != nil {
+			t.Fatalf("count child edges: %v", err)
+		}
+		if edges != 1 {
+			t.Errorf("child has %d dependency rows, want 1", edges)
+		}
+	})
+
+	// An external: reference is not resolved locally; it is stored as given.
+	t.Run("deps_external_ref_passes", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "mf")
+		child := bdProxiedCreate(t, bd, p.dir, "Child", "--deps", "related:external:proj:cap")
+		db := openProxiedDB(t, p)
+		assertProxiedDepExistsWithType(t, db, child.ID, "external:proj:cap", "related")
+	})
 }
 
 // TestProxiedServerCreate2C holds more of TestProxiedServerCreate2's cases, split
