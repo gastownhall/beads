@@ -252,8 +252,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes in the future, an id the other plane holds, a comment id another
   comment holds) happens before anything is written and names its row.
   `storage.DoltStorage` gains the `Importer()` accessor on the Dolt and
-  embedded backends; the http client still refuses it until `bd import` over
-  HTTP lands.
+  embedded backends, and on the http client, which `bd import` uses (below).
+
+- **`bd import` works on a workspace attached with `bd connect`.** It used to
+  refuse (`operation "CreateIssuesWithFullOptions" not supported by the http
+  backend`). The file is checked whole before anything is sent (every row
+  needs its id and every comment its `created_at`, so a re-sent request
+  cannot add a comment twice), then sent to `importIssues` in requests of at
+  most 100 rows and 1 MiB on every server, each one transaction under the
+  local import's chunked contract: committed requests are durable, a failure
+  says how many rows are committed, and a re-run converges. Each request
+  carries an `Idempotency-Key`; a request that times out is split in halves
+  rather than re-sent whole; a 429, 502, 503, 504 or transport failure is
+  retried, bounded. Memory records go through `rememberMemory`, after a
+  one-row `dry_run` probe, so a caller the import is refused to (on Beads
+  Cloud, any key without `beads:issues.import`, which only an admin
+  service-principal key holds) is refused before any memory is written, and
+  the server's 403 is printed as the server wrote it. `--dry-run` classifies
+  as a local import does and also has the server validate every request.
+  Three differences from a local import, recorded in the divergence ledger:
+  the import is chunked rather than one transaction, the server's
+  `issue_prefix` is never seeded or synced from `config.yaml`, and a re-run
+  reports a row that ties the stored one as imported (it is rewritten to the
+  same values) rather than unchanged. The pre-run auto-import, and the git
+  hook's JSONL import, now skip a connected workspace explicitly, so a local
+  `issues.jsonl` is never imported into a shared server as a side effect
+  (ledger row L6, retired).
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
