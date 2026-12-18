@@ -231,13 +231,22 @@ sending anything; `bd auth status --check` also asks the server whether it
 accepts it. `bd auth token <url>` prints the token for scripts.
 `bd auth login [<url>]` runs the section's method's login step: a helper's
 `login` action (interactive, in bd's foreground process group), or one
-`client_credentials` mint to prove the client id and secret. `bd auth logout
+`client_credentials` mint to prove the client id and secret (the token is
+kept for later commands only with the disk token cache; with
+`token_cache = process` it ends with the command). An interrupted login
+sends the helper SIGINT, kills it 0.5s later if it is still running, and
+restores the terminal settings; since the helper shares bd's process group,
+only the helper process is stopped, and a helper must stop anything it
+started itself. `bd auth logout
 [<url>]` runs a helper's `logout` action (in its own process group, killed if
 bd is interrupted), or deletes bd's cached `client_credentials` tokens for the
 section, including those a rotated secret left. Neither prints a token or a
 secret, and logout deletes only files bd owns. A token from
 `BEADS_HTTP_TOKEN` or `BEADS_HTTP_TOKEN_COMMAND`, or a static password, has
-nothing to log in to or out of: both say how it is configured and exit 3.
+nothing to log in to or out of: both say how it is configured and exit 3;
+a section such a variable hides keeps its cached tokens until the variable
+is unset and `bd auth logout` is run again. A logout that cannot trust or
+fully clear bd's token cache warns and exits 1.
 With no section for the server, login exits 1 and shows one to add. Both
 take `--json` (schema_version 1).
 

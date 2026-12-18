@@ -28,7 +28,8 @@ const authSessionExitHelp = `Exit status:
   0  done
   1  the server could not be resolved, the credentials file has no section
      for it (the error shows one to add), the section is broken or names a
-     method this bd does not support, or the method failed
+     method this bd does not support, the method failed, or (logout) bd's
+     token cache could not be fully cleared
   3  nothing to do: the credential in use comes from BEADS_HTTP_TOKEN,
      BEADS_HTTP_TOKEN_COMMAND or a static password, which bd cannot log in
      to or out of (the output says how it is configured)`
@@ -52,12 +53,22 @@ credential (see bd auth --help). For the credentials file's section:
                                runs in bd's foreground process group with
                                your terminal, so it can prompt (a device
                                code, a browser) and receives Ctrl-C itself.
-                               bd has no timeout for it; an interrupted bd
-                               kills it.
+                               bd has no timeout for it. An interrupted bd
+                               sends it SIGINT, kills it 0.5s later if it
+                               is still running, and restores the terminal
+                               settings it had before the helper started.
+                               Because it shares bd's process group, bd
+                               stops only the helper process, not what the
+                               helper started (a browser, a poller): a
+                               helper must stop its own children.
   method = client_credentials  mints one access token, whatever is cached,
-                               to prove the client id and secret work now,
-                               and keeps it for the next command. It is not
-                               interactive.
+                               to prove the client id and secret work now.
+                               The token is kept for the next bd command
+                               only when the disk token cache is in use
+                               (token_cache = disk, the default, and a
+                               cache directory bd can trust); with
+                               token_cache = process it ends with this
+                               command. It is not interactive.
 
 A token in BEADS_HTTP_TOKEN or BEADS_HTTP_TOKEN_COMMAND, or a static password
 in the section, has nothing to log in to: bd says how the credential is
@@ -100,12 +111,18 @@ or <url>) like bd auth login. For the credentials file's section:
                                credentials file) made with the section's
                                configuration, including entries a secret
                                that has since been rotated left behind. It
-                               reads no secret and contacts no server.
+                               reads no secret and contacts no server. If
+                               bd cannot trust the cache directory or an
+                               entry in it, it removes nothing it cannot
+                               check, warns, and exits 1.
 
 bd deletes only files it owns: never the credentials file, a client secret
 file or anything a helper stores. A token in BEADS_HTTP_TOKEN or
 BEADS_HTTP_TOKEN_COMMAND, or a static password, cannot be logged out of:
-unset or edit it (bd says which, and exits 3).
+unset or edit it (bd says which, and exits 3). While such a variable hides
+a credentials-file section, bd auth logout does not touch that section:
+its cached tokens stay until the variable is unset and bd auth logout is
+run again.
 
 ` + authSessionJSONHelp + `
 
@@ -201,7 +218,11 @@ func runAuthSession(ctx context.Context, stdout, stderr io.Writer, opts authSess
 	rep.Origin, rep.Rung, rep.Variable = res.Origin, res.Rung, res.Variable
 	rep.File, rep.Section, rep.Method = res.File, res.Section, res.Method
 	if err != nil {
-		rep.Outcome, rep.Error = authOutcomeError, err.Error()
+		rep.Outcome, rep.Error, rep.Detail = authOutcomeError, err.Error(), res.Reason
+		if errors.Is(err, httpclient.ErrCacheNotCleared) {
+			n := res.Removed
+			rep.Removed = &n
+		}
 		if errors.Is(err, httpclient.ErrNoCredentialSection) {
 			rep.Snippet = authSectionSnippet(res.Spelling)
 		}
@@ -231,6 +252,9 @@ func authSessionFinish(stdout, stderr io.Writer, opts authSessionOptions, rep au
 	}
 	if rep.Error != "" {
 		fmt.Fprintf(stderr, "Error: %s\n", rep.Error)
+		if rep.Detail != "" {
+			fmt.Fprintf(stderr, "Warning: %s.\n", rep.Detail)
+		}
 		if rep.Snippet != "" {
 			fmt.Fprintf(stderr, "\n%s", rep.Snippet)
 		}

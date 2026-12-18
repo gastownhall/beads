@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,9 @@ func TestAuthLoginLogoutEnvRungs(t *testing.T) {
 				if !rep.Shadowed {
 					t.Errorf("%s: the shadowed helper section is not reported: %+v", name, rep)
 				}
+				if name == "logout" && !strings.Contains(rep.Reason, "stay until "+tc.env+" is unset and bd auth logout is run again") {
+					t.Errorf("logout does not say the hidden section's tokens stay: %q", rep.Reason)
+				}
 			}
 			if n := len(helperCalls(t, dir)); n != 0 {
 				t.Errorf("the helper ran %d times under an env rung", n)
@@ -273,5 +277,66 @@ func TestAuthLogoutClientCredentialsWithoutTheSecretFile(t *testing.T) {
 	}
 	if n := len(ccEntries(t, f)); n != 0 {
 		t.Fatalf("entries left = %d", n)
+	}
+}
+
+// Logout on a disk cache it cannot trust is an error that says the entries
+// were left, never a "logged out" with nothing removed; a cache that does
+// not exist yet is not an error.
+func TestAuthLogoutClientCredentialsUntrustedCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no mode bits")
+	}
+	f := newCCFixture(t, nil)
+	base := mustParseURL(t, f.data.srv.URL)
+	if rep, err := AuthLogout(context.Background(), base); err != nil || rep.Outcome != OutcomeLoggedOut || rep.Removed != 0 {
+		t.Fatalf("no cache yet: %+v %v", rep, err)
+	}
+	mustAuthorize(t, f)
+	if err := os.Chmod(ccDiskDir(f), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := AuthLogout(context.Background(), base)
+	if err == nil || !strings.Contains(err.Error(), "group or other") || !strings.Contains(err.Error(), "not removed") || rep.Outcome == OutcomeLoggedOut || !strings.Contains(rep.Reason, "this process") {
+		t.Fatalf("untrusted dir: %+v %v", rep, err)
+	}
+	if err := os.Chmod(ccDiskDir(f), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ccEntries(t, f)); n != 1 {
+		t.Fatalf("entries = %d, want the untrusted cache left alone", n)
+	}
+	// An entry bd cannot trust may be this section's: an error too.
+	entry := filepath.Join(ccDiskDir(f), ccEntries(t, f)[0])
+	if err := os.Chmod(entry, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AuthLogout(context.Background(), base); err == nil || !strings.Contains(err.Error(), "could not be checked") {
+		t.Fatalf("untrusted entry: %v", err)
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("the untrusted entry was removed: %v", err)
+	}
+}
+
+// The login mint runs under the command's context, so an interrupted bd
+// auth login stops a stalled token endpoint at once rather than after the
+// mint's own 30s attempt limit.
+func TestAuthLoginClientCredentialsMintFollowsTheContext(t *testing.T) {
+	f := newCCFixture(t, nil)
+	f.as.respond = func(_ int64, w http.ResponseWriter, r *http.Request) bool {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(20 * time.Second):
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := AuthLogin(ctx, mustParseURL(t, f.data.srv.URL))
+	if err == nil || time.Since(start) > 10*time.Second {
+		t.Fatalf("login with a stalled endpoint: %v after %v", err, time.Since(start))
 	}
 }

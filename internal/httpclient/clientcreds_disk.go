@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -804,24 +805,55 @@ func (d *ccDiskStore) entryNames() []string {
 	return names
 }
 
+// ErrCacheNotCleared reports that a client_credentials logout dropped the
+// process's tokens but could not clear bd's disk token cache.
+var ErrCacheNotCleared = errors.New("bd's token cache was not cleared")
+
 // ccLogoutDisk deletes every trusted disk entry of cfg's section whatever its
 // secret HMAC, each under its lock, and returns how many it deleted. It
-// creates nothing but lock files and never deletes one.
-func ccLogoutDisk(cfg ccConfig, sec *configfile.CredentialsSection) int {
+// creates nothing but lock files and never deletes one. A cache directory
+// that does not exist, or a disk cache this configuration never uses (a
+// relative credentials path, the Windows profile rule), holds nothing of
+// bd's and is not an error. A directory bd cannot trust, an entry it cannot
+// check (it may be this section's) or a failed delete is: the error says
+// what was left, and nothing is changed or deleted that bd does not trust.
+func ccLogoutDisk(cfg ccConfig, sec *configfile.CredentialsSection) (int, error) {
 	dir, problem := ccCacheDir(sec.Path)
-	if problem != "" || ccCheckDir(filepath.Dir(dir)) != "" || ccCheckDir(dir) != "" {
-		return 0
+	if problem != "" {
+		return 0, nil
+	}
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if _, err := os.Lstat(d); errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if problem := ccCheckDir(d); problem != "" {
+			return 0, fmt.Errorf("the client_credentials token cache %s %s; its entries were not removed: %w", dir, problem, ErrCacheNotCleared)
+		}
 	}
 	d := &ccDiskStore{dir: dir}
 	want := cfg.sectionKey()
-	removed := 0
+	removed, unchecked := 0, 0
+	var firstProblem string
+	var removeErr error
 	for _, name := range d.entryNames() {
-		if e, problem, err := d.readEntry(name); problem != "" || err != nil || !e.key().sameSection(want) {
+		e, problem, err := d.readEntry(name)
+		if problem != "" {
+			unchecked++
+			if firstProblem == "" {
+				firstProblem = problem
+			}
+			continue
+		}
+		if err != nil || !e.key().sameSection(want) {
 			continue
 		}
 		f, _ := d.lockFile(context.Background(), ccLockFileName(name), ccDiskLockWait, true)
 		if e, problem, err := d.readEntry(name); problem == "" && err == nil && e.key().sameSection(want) {
-			if ccRemove(d.path(name)) == nil {
+			if err := ccRemove(d.path(name)); err != nil {
+				if removeErr == nil {
+					removeErr = fmt.Errorf("the client_credentials token cache %s: entry %s could not be removed (%s): %w", dir, name, ccErrText(err), ErrCacheNotCleared)
+				}
+			} else {
 				removed++
 			}
 		}
@@ -829,5 +861,11 @@ func ccLogoutDisk(cfg ccConfig, sec *configfile.CredentialsSection) int {
 			ccUnlock(f)
 		}
 	}
-	return removed
+	if removeErr != nil {
+		return removed, removeErr
+	}
+	if unchecked > 0 {
+		return removed, fmt.Errorf("the client_credentials token cache %s: %d entries could not be checked and were not removed (the first %s); removed %d of this section's: %w", dir, unchecked, strings.TrimPrefix(firstProblem, "cannot be used: "), removed, ErrCacheNotCleared)
+	}
+	return removed, nil
 }

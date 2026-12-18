@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,7 +201,7 @@ func TestAuthLoginLogoutEnvRung(t *testing.T) {
 	}
 	authSessionGolden(t, "login_env_token.json.golden", strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@"))
 	r = runSession(t, authSessionOptions{URL: "https://api.example.com"})
-	if r.code != authExitNothingToDo || !strings.Contains(r.stdout, "BEADS_HTTP_TOKEN") || !strings.Contains(r.stdout, "cannot log out of") {
+	if r.code != authExitNothingToDo || !strings.HasPrefix(r.stdout, "bd auth logout: nothing to do: ") || !strings.Contains(r.stdout, "BEADS_HTTP_TOKEN") || !strings.Contains(r.stdout, "cannot log out of") {
 		t.Fatalf("logout exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	t.Setenv(httpclient.TokenEnv, "")
@@ -256,6 +257,12 @@ func TestAuthLoginLogoutHelper(t *testing.T) {
 	got := strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@")
 	got = strings.ReplaceAll(got, bin, "@HELPER@")
 	authSessionGolden(t, "login_helper.json.golden", got)
+	r = runSession(t, authSessionOptions{URL: "https://api.example.com", JSON: true})
+	if r.code != authExitOK {
+		t.Fatalf("logout exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	got = strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@")
+	authSessionGolden(t, "logout_helper.json.golden", strings.ReplaceAll(got, bin, "@HELPER@"))
 	r = runSession(t, authSessionOptions{URL: "https://api.example.com"})
 	if r.code != authExitOK || !strings.Contains(r.stdout, "Logged out of https://api.example.com:443 with helper") || !strings.Contains(r.stdout, "as user@example.com") {
 		t.Fatalf("logout exit %d\n%s%s", r.code, r.stdout, r.stderr)
@@ -273,7 +280,8 @@ func TestAuthLoginLogoutHelper(t *testing.T) {
 		_ = json.Unmarshal(b, &rec)
 		actions = append(actions, fmt.Sprintf("%s:%v", rec.Request.Action, rec.Request.Interactive))
 	}
-	if j := strings.Join(actions, ","); j != "login:true,logout:false" && j != "logout:false,login:true" {
+	sort.Strings(actions)
+	if j := strings.Join(actions, ","); j != "login:true,logout:false,logout:false" {
 		t.Errorf("helper calls %v", actions)
 	}
 	// A failing helper is the verb's error, exit 1.
@@ -325,4 +333,34 @@ func authFakeHelper(t *testing.T) string {
 		t.Fatal(authHelperErr)
 	}
 	return authHelperBin
+}
+
+// Logout on a token cache bd cannot trust is exit 1 with a warning on
+// stderr and in the JSON detail; it never claims to have removed nothing.
+func TestAuthLogoutUntrustedCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no mode bits")
+	}
+	srv, _ := authTokenEndpoint(t)
+	path, _ := authCCSection(t, srv.URL)
+	if r := runSession(t, authSessionOptions{Login: true, URL: "https://api.example.com"}); r.code != authExitOK {
+		t.Fatalf("login: %d %s", r.code, r.stderr)
+	}
+	cacheDir := filepath.Join(filepath.Dir(path), "auth", "cc")
+	if err := os.Chmod(cacheDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cacheDir, 0o700) })
+	r := runSession(t, authSessionOptions{URL: "https://api.example.com"})
+	if r.code != authExitError || !strings.Contains(r.stderr, "Error: ") || !strings.Contains(r.stderr, "Warning: ") || strings.Contains(r.stdout+r.stderr, "Removed 0") || r.stdout != "" {
+		t.Fatalf("text: exit %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	r = runSession(t, authSessionOptions{URL: "https://api.example.com", JSON: true})
+	var rep authSessionReport
+	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if r.code != authExitError || rep.Outcome != "error" || !strings.Contains(rep.Error, "group or other") || !strings.Contains(rep.Detail, "not fully cleared") {
+		t.Fatalf("json: exit %d %+v", r.code, rep)
+	}
 }

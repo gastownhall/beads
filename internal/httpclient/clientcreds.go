@@ -779,7 +779,7 @@ func (clientCredentialsMethod) Logout(req SectionRequest) (removed int, err erro
 		return 0, err
 	}
 	ccProcess.dropSection(cfg.sectionKey())
-	return ccLogoutDisk(cfg, req.Section), nil
+	return ccLogoutDisk(cfg, req.Section)
 }
 
 // holds reports whether a token equal to refused is cached, so the file rung

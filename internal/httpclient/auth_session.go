@@ -131,7 +131,11 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 		}
 		rep.Reason = fmt.Sprintf("the credential for %s comes from %s in %s, which bd cannot %s; change or unset %s", st.Origin, what, rep.Variable, verb, rep.Variable)
 		if rep.Shadowed {
-			rep.Reason += " (it hides the credentials file's section)"
+			if login {
+				rep.Reason += " (it hides the credentials file's section)"
+			} else {
+				rep.Reason += fmt.Sprintf(" (it hides the credentials file's section, whose cached tokens stay until %s is unset and bd auth logout is run again)", rep.Variable)
+			}
 		}
 		return rep, nil
 	}
@@ -189,6 +193,10 @@ func authSession(ctx context.Context, base *url.URL, login bool) (AuthSessionRep
 	case SectionLogout:
 		n, err := m.Logout(req)
 		if err != nil {
+			if errors.Is(err, ErrCacheNotCleared) {
+				rep.Removed = n
+				rep.Reason = fmt.Sprintf("the section's tokens in this process were dropped and %d cache entries removed, but bd's token cache was not fully cleared; fix what the error names and run bd auth logout again", n)
+			}
 			return rep, err
 		}
 		rep.Outcome, rep.Removed = OutcomeLoggedOut, n
