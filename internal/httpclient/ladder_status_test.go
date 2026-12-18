@@ -415,14 +415,19 @@ func TestLadderStatusReportsAnOpenCredentialsFile(t *testing.T) {
 
 func TestLadderStatusWarnsWhenAPatternIsNotAHost(t *testing.T) {
 	clearCredentialEnvironment(t)
-	t.Setenv(TokenCommandEnv, "abcdef=echo x")
+	t.Setenv(TokenCommandEnv, "AbCdef9=echo x")
 	r := rungOf(t, LadderStatusFor(mustParseURL(t, "https://api.example.com")), RungEnvCommand)
-	if r.State != StateOtherServer || len(r.Warnings) != 1 || strings.Contains(r.Warnings[0], "abcdef") {
+	if r.State != StateOtherServer || len(r.Warnings) != 1 || strings.Contains(r.Warnings[0], "AbC") {
 		t.Errorf("rung = %+v", r)
 	}
-	for _, host := range []string{"localhost", "10.0.0.1", "[::1]:8443", "bd.example.com:443"} {
+	for _, host := range []string{"localhost", "intranet-1", "10.0.0.1", "[::1]:8443", "bd.example.com:443"} {
 		if !hostnameLike(host) {
 			t.Errorf("hostnameLike(%q) = false", host)
+		}
+	}
+	for _, tok := range []string{"Zm9vYmFy", "abc_def", "x+y"} {
+		if hostnameLike(tok) {
+			t.Errorf("hostnameLike(%q) = true", tok)
 		}
 	}
 }

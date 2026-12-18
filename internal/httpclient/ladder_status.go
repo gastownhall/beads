@@ -268,15 +268,30 @@ func envRungStatus(rung, name, what string, base *url.URL) RungStatus {
 }
 
 // hostnameLike reports whether a host pattern looks like a host: it has a
-// dot, is an IP literal, or is localhost. Anything else is more likely the
-// front of a bare token that contains "=".
+// dot, is an IP literal, or is one lower-case DNS label (localhost, a short
+// intranet name). Anything else (upper case, "+", "/", "_") is more likely
+// the front of a bare token that contains "=". It is advice for a warning,
+// not a decision.
 func hostnameLike(pattern string) bool {
 	host, _, err := splitCAHostPort(pattern, "")
 	if err != nil {
 		return false
 	}
 	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
-	return strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.EqualFold(host, "localhost")
+	if strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return true
+	}
+	// One label: judged as written (the host above is case-folded).
+	label, _, _ := strings.Cut(strings.TrimSpace(pattern), ":")
+	if label == "" || len(label) > 63 {
+		return false
+	}
+	for _, r := range label {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func fileRungStatus(base *url.URL) RungStatus {
@@ -380,11 +395,9 @@ func planSection(sec *configfile.CredentialsSection, where string) sectionPlan {
 // and neither the workspace's --allow-plaintext grant nor
 // BEADS_HTTP_ALLOW_INSECURE allows it (guardInsecureCredential).
 func PlaintextRefused(target Target) bool {
-	base := target.BaseURL
-	if base == nil || base.Scheme != "http" || configfile.IsLocalHostString(base.Hostname()) {
-		return false
-	}
-	return !target.AllowInsecureCredential && !allowInsecureCredentialFromEnv()
+	// The guard's own decision, so the two cannot drift.
+	_, refused := guardInsecureCredential(target, &BearerProvider{}, target.AllowInsecureCredential, true).(*insecureCredentialGuard)
+	return refused
 }
 
 // Token returns the credential the ladder resolves for this provider's
