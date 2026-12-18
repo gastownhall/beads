@@ -9,6 +9,14 @@
 package bdhttp_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -17,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/httpapi"
 )
@@ -160,8 +169,16 @@ func TestE2E_SidecarCannotWeakenTransportSecurity(t *testing.T) {
 			if r.code == 0 {
 				t.Errorf("bd %s exited 0; want the plaintext refusal (stdout=%s)", strings.Join(tc.args, " "), r.stdout)
 			}
-			if !strings.Contains(r.stderr, "BEADS_HTTP_ALLOW_INSECURE") {
+			switch {
+			case strings.HasPrefix(tc.name, "1"):
+				// A bind address: point at loopback, never at a grant.
+				if strings.Contains(r.stderr, "BEADS_HTTP_ALLOW_INSECURE") || !(strings.Contains(r.stderr, "127.0.0.1") || strings.Contains(r.stderr, "[::1]")) {
+					t.Errorf("bd %s stderr should point at loopback and offer no plaintext grant: %s", strings.Join(tc.args, " "), r.stderr)
+				}
+			case !strings.Contains(r.stderr, "BEADS_HTTP_ALLOW_INSECURE"):
 				t.Errorf("bd %s stderr does not name BEADS_HTTP_ALLOW_INSECURE: %s", strings.Join(tc.args, " "), r.stderr)
+			case strings.Contains(tc.sidecar, "allow_plaintext") && !strings.Contains(r.stderr, "no longer honors"):
+				t.Errorf("bd %s stderr does not say the sidecar's allow_plaintext is no longer honored: %s", strings.Join(tc.args, " "), r.stderr)
 			}
 		})
 	}
@@ -174,8 +191,8 @@ func TestE2E_SidecarCannotWeakenTransportSecurity(t *testing.T) {
 		if leaked := proxy.leaked(); len(leaked) > 0 {
 			t.Fatalf("bd connect sent a credential over plain http: %q", leaked)
 		}
-		if r.code == 0 || !strings.Contains(r.stderr, "not loopback") {
-			t.Errorf("bd connect http://0.0.0.0:39183 = exit %d, stderr=%s; want the not-loopback refusal", r.code, r.stderr)
+		if r.code == 0 || !strings.Contains(r.stderr, "not loopback") || !strings.Contains(r.stderr, "127.0.0.1") || strings.Contains(r.stderr, "BEADS_HTTP_ALLOW_INSECURE") {
+			t.Errorf("bd connect http://0.0.0.0:39183 = exit %d, stderr=%s; want the not-loopback refusal pointing at 127.0.0.1", r.code, r.stderr)
 		}
 	})
 }
@@ -236,5 +253,111 @@ func TestE2E_ConnectAllowPlaintextCoversOnlyConnect(t *testing.T) {
 	other := runBD(t, bin, workspace, append(base, "BEADS_HTTP_ALLOW_INSECURE=other.example"), "list")
 	if leaked := proxy.leaked(); len(leaked) > 0 || other.code == 0 {
 		t.Errorf("BEADS_HTTP_ALLOW_INSECURE scoped to another host granted this one: exit %d, leaked %q", other.code, leaked)
+	}
+}
+
+// writeTestCAPEM writes a fresh self-signed CA certificate to path.
+func writeTestCAPEM(t *testing.T, path string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "bd e2e test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestE2E_SidecarCAFileInsideWorkspaceRecovers: a sidecar whose ca_file is in
+// the workspace (what an older `bd connect --ca-file ./ca.pem` recorded) does
+// not stop the workspace from loading; the commands that dial refuse it and
+// name the fixes, and each fix works: BEADS_HTTP_CA_FILE takes over,
+// `bd connect <url> --ca-file <file outside>` replaces it, and
+// `bd connect --clear` removes it.
+func TestE2E_SidecarCAFileInsideWorkspaceRecovers(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	bin := buildBD(t)
+	addr := startE2EServer(t)
+
+	workspace := t.TempDir()
+	if err := os.Chmod(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	connect := runBD(t, bin, workspace, nil, e2eConnect(addr, "--json")...)
+	if connect.code != 0 {
+		t.Fatalf("bd connect failed (exit %d): %s", connect.code, connect.stderr)
+	}
+	sidecarPath := filepath.Join(workspace, ".beads", "http_target.json")
+	raw, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sidecar map[string]any
+	if err := json.Unmarshal(raw, &sidecar); err != nil {
+		t.Fatal(err)
+	}
+	inWorkspace := filepath.Join(workspace, "ca.pem")
+	writeTestCAPEM(t, inWorkspace)
+	sidecar["ca_file"] = inWorkspace
+	raw, err = json.Marshal(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecarPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := runBD(t, bin, workspace, nil, "list")
+	if refused.code == 0 || !strings.Contains(refused.stderr, "will not trust it") {
+		t.Fatalf("bd list with an in-workspace ca_file = exit %d, stderr=%s; want the ca_file refusal", refused.code, refused.stderr)
+	}
+	for _, fix := range []string{"--ca-file", "BEADS_HTTP_CA_FILE=127.0.0.1", "bd connect --clear"} {
+		if !strings.Contains(refused.stderr, fix) {
+			t.Errorf("the refusal does not offer %q: %s", fix, refused.stderr)
+		}
+	}
+	if status := runBD(t, bin, workspace, nil, "connect"); status.code != 0 {
+		t.Errorf("bd connect (status) failed on the refused ca_file: %s", status.stderr)
+	}
+
+	outsideDir := t.TempDir()
+	if err := os.Chmod(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(outsideDir, "ca.pem")
+	writeTestCAPEM(t, outside)
+	host := addr[:strings.LastIndex(addr, ":")]
+	if r := runBD(t, bin, workspace, []string{"BEADS_HTTP_CA_FILE=" + host + "=" + outside}, "list"); r.code != 0 {
+		t.Errorf("bd list with BEADS_HTTP_CA_FILE set = exit %d: %s", r.code, r.stderr)
+	}
+
+	replace := runBD(t, bin, workspace, nil, e2eConnect(addr, "--ca-file", outside)...)
+	if replace.code != 0 {
+		t.Fatalf("bd connect --ca-file <outside> did not replace the refused ca_file (exit %d): %s", replace.code, replace.stderr)
+	}
+	if r := runBD(t, bin, workspace, nil, "list"); r.code != 0 {
+		t.Errorf("bd list after the replace = exit %d: %s", r.code, r.stderr)
+	}
+	if r := runBD(t, bin, workspace, nil, e2eConnect(addr, "--ca-file", inWorkspace)...); r.code == 0 {
+		t.Errorf("bd connect --ca-file <inside the workspace> succeeded")
+	}
+	if r := runBD(t, bin, workspace, nil, "connect", "--clear"); r.code != 0 {
+		t.Errorf("bd connect --clear = exit %d: %s", r.code, r.stderr)
 	}
 }

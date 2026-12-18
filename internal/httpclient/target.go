@@ -53,9 +53,10 @@ type Target struct {
 	// CAFile names a PEM file that becomes the ENTIRE trusted root pool for
 	// this target — not an addition to the system store — set by
 	// `bd connect --ca-file <path>`. "" leaves this target on the system
-	// roots. Read from the sidecar, it must also pass CheckSidecarCAFile (the
-	// user's own file, outside the workspace and its repository, not under
-	// /proc or /dev). MUST BE ABSOLUTE: `bd connect` resolves the flag's path with
+	// roots. Read from the sidecar, the dial refuses to trust it unless it is
+	// written in clean form and the file it opens lies outside the workspace
+	// and its repository, and not under /proc or /dev (CheckSidecarCAFile).
+	// MUST BE ABSOLUTE: `bd connect` resolves the flag's path with
 	// filepath.Abs before writing it, and SaveTarget and LoadTarget both
 	// refuse a relative one rather than resolving it against whatever
 	// directory bd happens to run in. BEADS_HTTP_CA_FILE (see TransportFor / CAFileEnv), when its
@@ -67,6 +68,16 @@ type Target struct {
 	// but this one, so it must never be installed system-wide or exported via
 	// SSL_CERT_FILE.
 	CAFile string
+	// sidecarDir is the beads directory whose http_target.json this Target
+	// was loaded from, set by LoadTarget when the sidecar names a ca_file.
+	// The dial then vets that ca_file against the workspace (see
+	// checkSidecarCAContainment) on the same resolution it opens. A Target an
+	// embedder builds in code leaves it "", and its CAFile is its own.
+	sidecarDir string
+	// legacyAllowPlaintext records that the sidecar carried the
+	// "allow_plaintext" an older bd wrote, so a refusal can say it is no
+	// longer honored. It grants nothing.
+	legacyAllowPlaintext bool
 }
 
 // String renders the target for error text. A zero Target renders empty, which
@@ -147,17 +158,26 @@ func LoadTarget(beadsDir string) (Target, error) {
 	if err := checkNoUserinfo(u); err != nil {
 		return Target{}, err
 	}
-	if err := CheckSidecarCAFile(beadsDir, f.CAFile); err != nil {
+	if err := checkCAFileAbsolute(f.CAFile); err != nil {
 		return Target{}, err
 	}
 	// f.AllowPlaintext is deliberately not mapped: a file in the workspace
 	// cannot grant a plaintext credential (Target.AllowInsecureCredential).
-	return Target{
-		BaseURL:         u,
-		ExpectProjectID: f.ExpectProjectID,
-		CAFile:          f.CAFile,
-		PreviousBackend: f.PreviousBackend,
-	}, nil
+	// The ca_file is not vetted here: a refused one must not stop the
+	// workspace from loading (bd connect --ca-file, bd connect --clear and
+	// BEADS_HTTP_CA_FILE are how it is replaced). The dial vets it, on the
+	// path it opens, and refuses to trust it (resolveCAFile, readCAFile).
+	t := Target{
+		BaseURL:              u,
+		ExpectProjectID:      f.ExpectProjectID,
+		CAFile:               f.CAFile,
+		PreviousBackend:      f.PreviousBackend,
+		legacyAllowPlaintext: f.AllowPlaintext,
+	}
+	if f.CAFile != "" {
+		t.sidecarDir = beadsDir
+	}
+	return t, nil
 }
 
 // checkNoUserinfo refuses a url carrying userinfo ("user:secret@host").
@@ -175,8 +195,8 @@ func checkNoUserinfo(u *url.URL) error {
 }
 
 // checkCAFileAbsolute refuses a relative ca_file (see Target.CAFile). LoadTarget
-// and SaveTarget reach it through CheckSidecarCAFile, so a sidecar can never be
-// written holding a value every later load would refuse.
+// and SaveTarget share it, so a sidecar can never be written holding a value
+// every later load would refuse.
 func checkCAFileAbsolute(caFile string) error {
 	if caFile != "" && !filepath.IsAbs(caFile) {
 		return fmt.Errorf(
@@ -189,8 +209,9 @@ func checkCAFileAbsolute(caFile string) error {
 // SaveTarget writes the sidecar 0600, beside metadata.json. It exists so tests
 // and the connect command share one encoder; the connect UX itself (gitignore
 // coverage, identity verification, conversion consent) is not here. It refuses
-// a url carrying userinfo and a CAFile CheckSidecarCAFile refuses before
-// writing anything, with LoadTarget's own messages. It never writes
+// a url carrying userinfo and a relative CAFile before writing anything. Whether the CA file may be
+// trusted is the dial's decision (`bd connect --ca-file` asks
+// CheckSidecarCAFile first). It never writes
 // AllowInsecureCredential (see that field). The write is atomic (temp file in the same
 // directory, then rename): a reader racing this write — LoadTarget, or
 // another process entirely — must never observe a truncated or partial
@@ -199,7 +220,7 @@ func SaveTarget(beadsDir string, t Target) error {
 	if err := checkNoUserinfo(t.BaseURL); err != nil {
 		return err
 	}
-	if err := CheckSidecarCAFile(beadsDir, t.CAFile); err != nil {
+	if err := checkCAFileAbsolute(t.CAFile); err != nil {
 		return err
 	}
 	f := targetFile{

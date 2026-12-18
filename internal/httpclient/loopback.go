@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -13,7 +14,9 @@ import (
 
 // IsStrictLoopbackHost reports whether host names this machine's loopback:
 // "localhost" (with or without a trailing dot), 127.0.0.0/8 or ::1, including
-// their IPv4-mapped IPv6 forms. A host carrying an IPv6 zone is not loopback.
+// their IPv4-mapped IPv6 forms. A host carrying an IPv6 zone is not loopback,
+// and neither is an address literal with a trailing dot ("127.0.0.1."): the
+// dialer resolves that spelling as a name, through DNS.
 //
 // It is deliberately narrower than configfile.IsLocalHostString, which also
 // counts the unspecified addresses 0.0.0.0 and [::] as local because they are
@@ -25,12 +28,34 @@ import (
 // or in none. configfile.IsLocalHostString stays as it is for its Dolt
 // callers.
 func IsStrictLoopbackHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(configfile.UnbracketHost(host)), ".")
-	if host == "localhost" {
+	host = strings.ToLower(configfile.UnbracketHost(host))
+	if host == "localhost" || host == "localhost." {
 		return true
 	}
 	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.Zone() == "" && addr.Unmap().IsLoopback()
+}
+
+// isUnspecifiedHost reports whether host is 0.0.0.0 or [::] (or an
+// IPv4-mapped spelling of 0.0.0.0): a bind address, which a refusal should
+// steer toward 127.0.0.1 or [::1] rather than toward a plaintext grant.
+func isUnspecifiedHost(host string) bool {
+	addr, err := netip.ParseAddr(configfile.UnbracketHost(host))
+	return err == nil && addr.Zone() == "" && addr.Unmap().IsUnspecified()
+}
+
+// UnspecifiedHostAdvice is the refusal text for a plain-http target on an
+// unspecified address, or "" when host is not one. 0.0.0.0 and [::] are bind
+// addresses: the fix is to dial loopback, never to grant plaintext.
+func UnspecifiedHostAdvice(host string) string {
+	if !isUnspecifiedHost(host) {
+		return ""
+	}
+	loop := "127.0.0.1"
+	if addr, err := netip.ParseAddr(configfile.UnbracketHost(host)); err == nil && addr.Is6() && !addr.Is4In6() {
+		loop = "[::1]"
+	}
+	return fmt.Sprintf("%s is a bind address, not loopback, and a proxy forwards it like any other host; to reach a bd serve on this machine, connect to %s instead", host, loop)
 }
 
 // proxyFunc is the shape of http.Transport.Proxy.

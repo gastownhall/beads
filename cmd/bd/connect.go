@@ -55,7 +55,7 @@ would be sent to whatever server the workspace's http_target.json names.
 non-loopback server over plain http. It is not recorded: the sidecar lives in
 the workspace, where a repository can ship one, so nothing in it can waive
 transport security. Every later command against that server needs
-BEADS_HTTP_ALLOW_INSECURE from your shell or user config, either scoped to the
+BEADS_HTTP_ALLOW_INSECURE from your shell environment, either scoped to the
 server (BEADS_HTTP_ALLOW_INSECURE=bd.example.com:8080, or a bare host for any
 port) or =1 for every server. Loopback means localhost, 127.0.0.0/8 and ::1;
 0.0.0.0 and [::] are bind addresses, not loopback.
@@ -195,9 +195,12 @@ Examples:
 		// an explicit opt-in rather than a warning nobody reads at connect
 		// time, since connect time is the one moment a human is looking.
 		plaintext := parsed.Scheme == "http" && !httpclient.IsStrictLoopbackHost(parsed.Hostname())
+		if advice := httpclient.UnspecifiedHostAdvice(parsed.Hostname()); plaintext && !connectAllowPlaintext && advice != "" {
+			return HandleError("refusing to connect to %s over plain http: %s", redactedURL, advice)
+		}
 		if plaintext && !connectAllowPlaintext {
 			return HandleError(
-				"refusing to connect to %s over plain http: %s is not loopback, and any bearer credential this workspace sends would cross the network unencrypted; use https://, or pass --allow-plaintext to connect anyway (later commands then need %s=%s in your shell or user config)",
+				"refusing to connect to %s over plain http: %s is not loopback, and any bearer credential this workspace sends would cross the network unencrypted; use https://, or pass --allow-plaintext to connect anyway (later commands then need %s=%s in your shell environment)",
 				redactedURL, parsed.Hostname(), httpclient.AllowInsecureCredentialEnv, parsed.Host)
 		}
 
@@ -341,7 +344,7 @@ Examples:
 				"ca_file":       caFile,
 				"capabilities":  snapshot.Capabilities,
 			}
-			if plaintext {
+			if plaintext && httpclient.UnspecifiedHostAdvice(parsed.Hostname()) == "" {
 				out["plaintext_grant_env"] = httpclient.AllowInsecureCredentialEnv + "=" + parsed.Host
 			}
 			return outputJSON(out)
@@ -353,7 +356,11 @@ Examples:
 			fmt.Printf("  ca_file:        %s\n", caFile)
 		}
 		if plaintext {
-			fmt.Printf("  plain http:     --allow-plaintext covered this connect only; later commands send a credential here only with %s=%s (or =1) set in your shell or user config\n", httpclient.AllowInsecureCredentialEnv, parsed.Host)
+			if advice := httpclient.UnspecifiedHostAdvice(parsed.Hostname()); advice != "" {
+				fmt.Printf("  plain http:     --allow-plaintext covered this connect only; %s\n", advice)
+			} else {
+				fmt.Printf("  plain http:     --allow-plaintext covered this connect only; later commands send a credential here only with %s=%s (or =1) set in your shell environment\n", httpclient.AllowInsecureCredentialEnv, parsed.Host)
+			}
 		}
 		return nil
 	},
