@@ -1234,11 +1234,16 @@ type Dependency struct {
 }
 
 // DependencyCounts holds an issue's outgoing and incoming `blocks` edge
-// counts, as issueops.GetDependencyCountsInTx computes them for ReadyItem
-// (bd ready --explain) and the claim path: `type = 'blocks'` edge rows in each
-// direction, summed across the durable and wisp dependency planes. Edges of
-// every other type are not counted, and neither is status-filtered: these are
-// not "open dependents". They are edge-row sums, not distinct-far-end counts,
+// counts for ReadyItem (bd ready --explain) and the claim path: `type =
+// 'blocks'` edge rows in each direction. Which planes they cover depends on
+// the route. On a direct store issueops.GetDependencyCountsInTx sums the
+// durable and wisp dependency planes. On the proxied-server route
+// DependencyUseCase.CountsByIssueIDs reads the durable plane alone for both
+// directions, so there a wisp that depends on the issue is not counted, and a
+// claimed wisp reports zero for its own blockers. That difference between the
+// routes is a gap, not a contract (GH#8829). Edges of every other type are
+// not counted, and neither count is status-filtered: these are not "open
+// dependents". They are edge-row sums, not distinct-far-end counts,
 // so they can differ from IssueWithCounts' blocks-only work-row counts (which
 // sqlbuild.SearchCountsSQL computes) as well as from a detail view, which
 // counts every edge type (IssueDetails.DependencyCount / DependentCount) and
@@ -1260,15 +1265,19 @@ type IssueWithDependencyMetadata struct {
 type IssueWithCounts struct {
 	*Issue
 	// DependencyCount and DependentCount are the work row's cardinalities:
-	// outgoing and incoming `blocks` edges, whatever the far end's status
-	// (DependencyCounts). Other edge types (parent-child, discovered-from,
+	// outgoing and incoming `blocks` edges, whatever the far end's status.
+	// On a list or ready row sqlbuild.SearchCountsSQL reads the outgoing count
+	// from the row's own dependency plane alone and sums the incoming count
+	// across both planes. A row that bd ready --claim returns carries
+	// DependencyCounts instead. Other edge types (parent-child, discovered-from,
 	// related, ...) are not counted, so DependencyCount can be smaller than
 	// len(Issue.Dependencies), which carries every type, and an epic whose
 	// dependents are all children has DependentCount 0. IssueDetails reuses
 	// both JSON names for every edge type; a caller that needs that number,
 	// or a status-filtered one, reads the detail view or the dependency
-	// listings, never this row (bd-dh3uij, GH#5688). Under SkipCounts both
-	// are zero because nothing was computed.
+	// listings, never this row (bd-dh3uij, GH#5688). On a list read under
+	// SkipCounts both are zero because nothing was computed. SkipCounts is not
+	// carried onto a ready read, whose rows always hold both.
 	DependencyCount int `json:"dependency_count"`
 	// DependentCount: incoming `blocks` edges only, any status; IssueDetails'
 	// dependent_count is every edge type (see DependencyCount above).
@@ -2004,18 +2013,20 @@ type ReadyExplanation struct {
 // ready set's own verdict being the only word available.
 //
 // DependencyCount / DependentCount carry the DependencyCounts the explanation
-// was built from: outgoing and incoming `blocks` edge rows summed across the
-// durable and wisp planes, any status, so they are not "open dependents" and
-// need not equal a list row's same-named fields; the every-type counts live on
-// `bd show` (IssueDetails) (GH#5688).
+// was built from: outgoing and incoming `blocks` edge rows of any status,
+// summed across the durable and wisp planes on a direct store and read from
+// the durable plane alone on the proxied-server route, which is a gap
+// (GH#8829). They are not "open dependents" and need not equal a list row's
+// same-named fields; the every-type counts live on `bd show` (IssueDetails)
+// (GH#5688).
 type ReadyItem struct {
 	*Issue
 	Reason             string   `json:"reason"`
 	ResolvedBlockers   []string `json:"resolved_blockers"`
 	PinnedDependencies []string `json:"pinned_dependencies,omitempty"`
 	OpenDependencies   []string `json:"open_dependencies,omitempty"`
-	DependencyCount    int      `json:"dependency_count"` // DependencyCounts: outgoing `blocks` edge rows summed across planes
-	DependentCount     int      `json:"dependent_count"`  // DependencyCounts: incoming `blocks` edge rows summed across planes
+	DependencyCount    int      `json:"dependency_count"` // DependencyCounts: outgoing `blocks` edge rows; the type says which planes
+	DependentCount     int      `json:"dependent_count"`  // DependencyCounts: incoming `blocks` edge rows; the type says which planes
 	Parent             *string  `json:"parent,omitempty"`
 }
 

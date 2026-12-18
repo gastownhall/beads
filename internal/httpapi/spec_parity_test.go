@@ -2288,6 +2288,12 @@ func TestSpecWorkRowCountsStateTheirEdgeVocabulary(t *testing.T) {
 // instead, with the limits of the answer it gets. Terms, not prose, are
 // pinned, and the reference is whitespace-normalized so a reflow keeps the
 // check.
+//
+// Where a count reads one dependency plane on one route and both on another,
+// the terms alone do not say which is which: a sentence that names the wrong
+// plane holds every one of them. Those sentences are pinned by requireOrdered,
+// which wants the terms in one sentence and in order, so the plane stays tied
+// to the direction and the route it is stated for.
 func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 	const typesFile = "../../internal/types/types.go"
 	fset := token.NewFileSet()
@@ -2326,9 +2332,40 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 		}
 	}
 
+	// requireOrdered passes when one sentence of text holds every term, in the
+	// order given. A sentence ends at a period followed by a space, so a
+	// dotted identifier stays whole.
+	requireOrdered := func(where, text string, terms ...string) {
+		t.Helper()
+		text = strings.Join(strings.Fields(text), " ")
+		for _, sentence := range strings.Split(text, ". ") {
+			rest, found := sentence, true
+			for _, term := range terms {
+				_, after, ok := strings.Cut(rest, term)
+				if !ok {
+					found = false
+					break
+				}
+				rest = after
+			}
+			if found {
+				return
+			}
+		}
+		t.Errorf("%s has no sentence that says, in order, %q:\n%s", where, terms, text)
+	}
+
 	for _, field := range []string{"IssueWithCounts.DependencyCount", "IssueWithCounts.DependentCount"} {
 		requireTerms(typesFile+" "+field, fieldDocs[field], "`blocks`", "every edge type", "IssueDetails", "status")
 	}
+	// A list or ready row reads its outgoing count from the row's own plane
+	// and its incoming count from both (sqlbuild.SearchCountsSQL), and only a
+	// list read can skip the counts (issueops.readyHydrationFor).
+	const rowCounts = typesFile + " IssueWithCounts.DependencyCount"
+	requireOrdered(rowCounts, fieldDocs["IssueWithCounts.DependencyCount"],
+		"SearchCountsSQL", "outgoing count", "own dependency plane alone", "incoming count", "both planes")
+	requireOrdered(rowCounts, fieldDocs["IssueWithCounts.DependencyCount"], "list read", "SkipCounts", "zero")
+	requireOrdered(rowCounts, fieldDocs["IssueWithCounts.DependencyCount"], "SkipCounts", "not carried", "ready")
 	requireTerms(typesFile+" IssueWithCounts.DependencyCount", fieldDocs["IssueWithCounts.DependencyCount"], "Dependencies")
 	for _, field := range []string{"IssueDetails.DependencyCount", "IssueDetails.DependentCount"} {
 		requireTerms(typesFile+" "+field, fieldDocs[field], "every edge type", "distinct", "IssueWithCounts")
@@ -2337,6 +2374,19 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 	for _, field := range []string{"ReadyItem.DependencyCount", "ReadyItem.DependentCount"} {
 		requireTerms(typesFile+" "+field, fieldDocs[field], "`blocks`")
 	}
+	// The explain and claim counts sum both planes on a direct store
+	// (issueops.GetDependencyCountsInTx) and read the durable plane alone
+	// through the proxied server (DependencyUseCase.CountsByIssueIDs).
+	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"],
+		"direct store", "GetDependencyCountsInTx", "sums", "durable and wisp dependency planes")
+	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"],
+		"proxied-server", "CountsByIssueIDs", "durable plane alone", "both directions")
+	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"],
+		"durable and wisp planes", "direct store", "durable plane alone", "proxied-server")
+	// The proxied read is a known difference between the routes, and the
+	// comments must not present it as the contract.
+	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"], "routes", "gap", "GH#8829")
+	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"], "proxied-server", "gap", "GH#8829")
 
 	const refFile = "../../docs/reference/json-schema.md"
 	raw, err := os.ReadFile(refFile)
@@ -2365,10 +2415,18 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 		"`dependency_count`", "`dependent_count`", "`comment_count`")
 	requireTerms(refFile+" bd list --json", list,
 		"outgoing `blocks` edges", "incoming `blocks` edges", "parent-child", "`dependencies` array", "bd show")
+	requireOrdered(refFile+" bd list --json", list,
+		"`dependency_count`", "own plane", "`dependent_count`", "both planes")
 	requireTerms(refFile+" bd ready --json", section("### bd ready --json"), "`blocks` edges")
 	requireTerms(refFile+" bd show --json", section("### bd show --json"),
 		"`dependency_count`", "`dependent_count`", "every edge type", "distinct", "`bd list`")
 	requireTerms(refFile+" bd export --json", section("### bd export --json"), "`blocks` edges")
+	// Export sums both planes on a local store (exportRelations) and copies
+	// the listing's counts through a remote backend (roleExportSource).
+	requireOrdered(refFile+" bd export --json", section("### bd export --json"),
+		"local store", "export sums", "both dependency planes", "each direction")
+	requireOrdered(refFile+" bd export --json", section("### bd export --json"),
+		"remote backend", "copies the counts", "listing", "outgoing count", "own plane", "`bd list --json`")
 	requireTerms(refFile+" Consumer Guidelines", section("## Consumer Guidelines"),
 		"open dependents",
 		"bd show <ids...> --json",
