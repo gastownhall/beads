@@ -496,3 +496,30 @@ func killPid(pid int) {
 		_ = p.Kill()
 	}
 }
+
+// TestARunAbandonedBeforeItsHelperStartedKillsItOnStart: a run abandoned
+// before the runner recorded its helper kills the helper as soon as it is
+// recorded.
+func TestARunAbandonedBeforeItsHelperStartedKillsItOnStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	cmd := exec.Command("sleep", "10")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	rp := &runProcess{}
+	rp.kill()
+	rp.set(cmd.Process)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the helper exited cleanly; want it killed")
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("a helper recorded after the abandonment was not killed")
+	}
+}
