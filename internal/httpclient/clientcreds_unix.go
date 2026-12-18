@@ -8,6 +8,13 @@ import (
 	"syscall"
 )
 
+// openSecretFile opens a client secret file without blocking: a FIFO or a
+// terminal named by mistake fails the regular-file check instead of hanging
+// the command on open or read.
+func openSecretFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: the path is the user's own credentials-file setting
+}
+
 // checkSecretFile refuses a client secret file that is not owned by the user
 // bd runs as, or whose mode grants anything to group or other. info is the
 // opened file's fstat, so the file checked is the file read.

@@ -306,6 +306,27 @@ credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
 
+In the credentials file, a `[host:port]` section with only `password =` is a
+static bearer. A section with `method = client_credentials` makes bd mint the
+token itself with the OAuth 2.0 client credentials grant, which replaces a
+`curl` recipe in `BEADS_HTTP_TOKEN_COMMAND`:
+
+```ini
+[api.example.com:443]
+method             = client_credentials
+token_endpoint     = https://auth.example.com/oauth2/token
+client_id          = svc-ci-7
+client_secret_file = /home/ci/.config/beads/svc-ci-7.secret
+scope              = beads:read beads:write
+```
+
+The secret file must be owner-only (`chmod 600`); `client_secret_env =
+NAME` reads it from a variable a project `.beads/.env` can never set
+instead. The token goes only to that section's server, the secret only to
+the token endpoint (https, or plain http to a loopback address), and a token
+is reused until shortly before it expires. See
+`engdocs/design/oauth-client-credentials.md`.
+
 Each read (a GET, or the POST batch get) gives its first attempt 15s, from
 when the request is sent, to get the server's response headers
 (`BEADS_HTTP_RESPONSE_HEADER_TIMEOUT`: a duration such as `30s`, a number of

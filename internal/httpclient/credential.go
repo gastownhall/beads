@@ -151,6 +151,34 @@ func (p *BearerProvider) Authorize(ctx context.Context, req *http.Request) error
 	return nil
 }
 
+// mintsCredential reports whether this provider's credential for base would
+// be minted by a credentials-file method (client_credentials) rather than
+// read from a rung: the plaintext guard refuses such a provider before it
+// sends a client secret to a token endpoint. It never mints. An env rung that
+// names base, or one that fails to parse, answers false and is left to the
+// normal path.
+func (p *BearerProvider) mintsCredential() bool {
+	p.mu.Lock()
+	resolved, source := p.resolved, p.source
+	p.mu.Unlock()
+	if resolved {
+		return source == clientCredentialsSourceName
+	}
+	if p.base == nil || p.host == "" || p.port <= 0 {
+		return false
+	}
+	for _, rung := range []struct{ name, what string }{{TokenEnv, "token"}, {TokenCommandEnv, "command"}} {
+		if _, ok, err := scopedEnvValue(rung.name, rung.what, p.base); ok || err != nil {
+			return false
+		}
+	}
+	sec, err := configfile.ReadCredentialsSection(p.host, p.port)
+	if err != nil || sec == nil {
+		return false
+	}
+	return sec.Keys["method"] == methodClientCredentials
+}
+
 // sameOrigin reports whether u is p.base's origin: the scheme, and the host
 // and port as the credentials file matches them (IDNA, lower case, default
 // ports).
@@ -517,17 +545,11 @@ func (s credentialsFileTokenSource) Resolve(ctx context.Context) (creds.Credenti
 	return creds.Credential{Value: token, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
 }
 
-// InvalidateIf drops a client_credentials section's cached token if it is
-// still the refused one. Any other section caches nothing.
+// InvalidateIf drops a cached client_credentials token if it is still the
+// refused one. It compares by value and reads neither the credentials file
+// nor a secret, so a 401 on a token from another rung costs nothing here.
 func (s credentialsFileTokenSource) InvalidateIf(refused string) {
-	if s.Host == "" || s.Port <= 0 {
-		return
-	}
-	sec, err := configfile.ReadCredentialsSection(s.Host, s.Port)
-	if err != nil || sec == nil || sec.Keys["method"] != methodClientCredentials {
-		return
-	}
-	invalidateClientCredentials(sec, refused)
+	invalidateClientCredentials(refused)
 }
 
 // sectionLabel names the file and the section spellings, never a value.

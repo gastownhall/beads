@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,9 +44,11 @@ const methodClientCredentials = "client_credentials"
 // before expiry, and name the section on a 401.
 const clientCredentialsSourceName = "credentials-file client_credentials"
 
+// ccAttemptTimeout bounds one token request, as for the command rung. A
+// variable only so a test can shorten it.
+var ccAttemptTimeout = 30 * time.Second
+
 const (
-	// ccAttemptTimeout bounds one token request, as for the command rung.
-	ccAttemptTimeout = 30 * time.Second
 	// ccMaxRetryAfter is the longest Retry-After a 429 or 503 is retried
 	// after; a longer one fails at once rather than spend the rate budget.
 	ccMaxRetryAfter = 5 * time.Second
@@ -71,9 +74,14 @@ var (
 	}
 	// ccHTTPClient builds the client for a token endpoint with the data
 	// plane's transport rules: BEADS_HTTP_CA_FILE when its host pattern names
-	// the endpoint, proxies from the environment. RequestToken refuses
+	// the endpoint, proxies from the environment. A plain-http endpoint (only
+	// ever a loopback host, ccLoopbackHost) never goes through a proxy: the
+	// request carries the client secret in clear text. RequestToken refuses
 	// redirects on it.
 	ccHTTPClient = func(endpoint *url.URL) (*http.Client, error) {
+		if endpoint.Scheme == "http" {
+			return &http.Client{Transport: ccDirectTransport()}, nil
+		}
 		rt, err := TransportFor(Target{BaseURL: endpoint})
 		if err != nil {
 			return nil, err
@@ -84,6 +92,28 @@ var (
 		return &http.Client{Transport: rt}, nil
 	}
 )
+
+// ccDirectTransport is the proxy-free transport for a loopback http token
+// endpoint, built once.
+var ccDirectTransport = sync.OnceValue(func() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck // http.DefaultTransport is always *http.Transport
+	t.Proxy = nil
+	return t
+})
+
+// ccLoopbackHost reports whether a token endpoint's host is this machine's
+// loopback: localhost, 127.0.0.0/8 or ::1 (an IPv4-mapped form included).
+// It is deliberately narrower than configfile.IsLocalHostString, which also
+// counts the unspecified addresses 0.0.0.0 and [::] (a bind address, which
+// net/http's proxy rules do not treat as loopback).
+func ccLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(configfile.UnbracketHost(host)), ".")
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Zone() == "" && addr.Unmap().IsLoopback()
+}
 
 // ccKeys is every key a client_credentials section may hold. `password` is
 // tolerated (ignored, read by older bd); `issuer` is reserved for PR-O.
@@ -110,7 +140,9 @@ type ccConfig struct {
 	authMethod string
 	// cache is "disk" (the default) or "process". Both use the process
 	// store until the disk cache lands (PR-N); see ccStoreFor.
-	cache       string
+	cache string
+	// hasPassword records an ignored password key. Ordinary commands stay
+	// quiet about it; `bd auth status` reports it.
 	hasPassword bool
 }
 
@@ -171,7 +203,7 @@ func parseClientCredentials(sec *configfile.CredentialsSection) (ccConfig, error
 	case u.Fragment != "" || u.RawFragment != "" || strings.Contains(raw, "#"):
 		return fail("token_endpoint must not carry a fragment")
 	case u.Scheme == "https":
-	case u.Scheme == "http" && configfile.IsLocalHostString(u.Hostname()):
+	case u.Scheme == "http" && ccLoopbackHost(u.Hostname()):
 	case u.Scheme == "http":
 		return fail("token_endpoint must be https (plain http only to a loopback host)")
 	default:
@@ -302,6 +334,9 @@ func secretContent(raw []byte) (secret []byte, problem string) {
 	if len(raw) == 0 {
 		return nil, "is empty"
 	}
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		return nil, "starts with a UTF-8 byte-order mark; save it without one"
+	}
 	if len(raw) >= len("authorization:") && strings.EqualFold(string(raw[:len("authorization:")]), "authorization:") {
 		return nil, "holds an Authorization: header; this is a curl header file, put the bare secret in its own file"
 	}
@@ -315,7 +350,7 @@ func secretContent(raw []byte) (secret []byte, problem string) {
 // checked is the file read: a regular file owned by the euid that grants
 // nothing to group or other (checkSecretFile, per platform).
 func readSecretFile(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: the path is the user's own credentials-file setting
+	f, err := openSecretFile(path)
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {
@@ -390,6 +425,21 @@ type ccToken struct {
 	reuseUntil time.Time
 }
 
+// String never prints the token.
+func (t ccToken) String() string {
+	return "ccToken{value: " + secretState(t.value) + ", reuseUntil: " + t.reuseUntil.Format(time.RFC3339) + "}"
+}
+
+// GoString keeps %#v from printing the token.
+func (t ccToken) GoString() string { return t.String() }
+
+func secretState(v string) string {
+	if v == "" {
+		return "<empty>"
+	}
+	return "<redacted>"
+}
+
 // ccTokenStore is where minted tokens live between requests, and what makes a
 // mint single-flight. The process store below is the only one in this
 // change; the disk cache (PR-N, token_cache = disk) implements the same
@@ -400,8 +450,10 @@ type ccTokenStore interface {
 	// load returns key's token if it is still inside its reuse window.
 	load(key ccKey, now time.Time) (ccToken, bool)
 	save(key ccKey, tok ccToken)
-	// invalidateIf drops key's token only if it is still refused.
-	invalidateIf(key ccKey, refused string)
+	// invalidateIf drops any cached token equal to refused, the value a
+	// server just refused. It needs no key, so a 401 never re-reads the
+	// credentials file or the secret.
+	invalidateIf(refused string)
 }
 
 // ccStoreFor picks the store for a configuration. Until PR-N, token_cache =
@@ -461,11 +513,16 @@ func (s *ccProcessStore) save(key ccKey, tok ccToken) {
 	sl.tok, sl.ok = tok, true
 }
 
-func (s *ccProcessStore) invalidateIf(key ccKey, refused string) {
+func (s *ccProcessStore) invalidateIf(refused string) {
+	if refused == "" {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sl := s.slots[key]; sl != nil && sl.ok && sl.tok.value == refused {
-		sl.tok, sl.ok = ccToken{}, false
+	for _, sl := range s.slots {
+		if sl.ok && sl.tok.value == refused {
+			sl.tok, sl.ok = ccToken{}, false
+		}
 	}
 }
 
@@ -476,9 +533,6 @@ func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSe
 	cfg, err := parseClientCredentials(sec)
 	if err != nil {
 		return creds.Credential{}, true, err
-	}
-	if cfg.hasPassword {
-		warnSectionOnce(cfg.where+" password", fmt.Sprintf("Warning: %s: password is ignored with method client_credentials (it is kept for older bd).\n", cfg.where))
 	}
 	secret, err := cfg.readSecret()
 	if err != nil {
@@ -509,20 +563,11 @@ func resolveClientCredentials(ctx context.Context, sec *configfile.CredentialsSe
 	return credential(tok), true, nil
 }
 
-// invalidateClientCredentials drops the section's cached token if it is still
-// the refused one. A section that no longer parses, or whose secret can no
-// longer be read, has nothing cached under its current key.
-func invalidateClientCredentials(sec *configfile.CredentialsSection, refused string) {
-	cfg, err := parseClientCredentials(sec)
-	if err != nil {
-		return
-	}
-	secret, err := cfg.readSecret()
-	if err != nil {
-		return
-	}
-	defer clear(secret)
-	ccStoreFor(cfg).invalidateIf(cfg.key(secret), refused)
+// invalidateClientCredentials drops a cached client_credentials token equal
+// to refused. It reads neither the credentials file nor a secret, so a 401 on
+// another rung's token costs nothing here.
+func invalidateClientCredentials(refused string) {
+	ccProcess.invalidateIf(refused)
 }
 
 // mint requests one token: a 429 or 503 is retried once, only when its

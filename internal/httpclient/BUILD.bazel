@@ -117,6 +117,7 @@ go_test(
         "ca_test.go",
         "ca_wrong_ca_test.go",
         "clientcreds_test.go",
+        "clientcreds_unix_test.go",
         "completeness_test.go",
         "composition_test.go",
         "conn_share_test.go",

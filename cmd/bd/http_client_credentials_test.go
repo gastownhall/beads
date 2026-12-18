@@ -120,14 +120,21 @@ func TestHTTPWorkspaceClientCredentialsEndToEnd(t *testing.T) {
 		}
 	}
 
-	out := c.mustRun(t, bd, "connect", gw.URL, "--json")
-	checkNoSecret("bd connect", out)
+	run := func(args ...string) string {
+		t.Helper()
+		stdout, stderr, err := c.run(t, bd, args...)
+		checkNoSecret("bd "+strings.Join(args, " "), stdout+stderr)
+		if err != nil {
+			t.Fatalf("bd %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr)
+		}
+		return stdout
+	}
+	run("connect", gw.URL, "--json")
 	if mints.Load() == 0 {
 		t.Fatal("bd connect succeeded without minting a token")
 	}
 	id := c.create(t, bd, "minted with client credentials")
-	out = c.mustRun(t, bd, "list", "--json")
-	checkNoSecret("bd list", out)
+	out := run("list", "--json")
 	if !strings.Contains(out, id) {
 		t.Errorf("bd list does not show %s:\n%s", id, out)
 	}

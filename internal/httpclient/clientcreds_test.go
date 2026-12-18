@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
+	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
 
 // Canary values: never real credentials. No error, warning or header bound
@@ -669,7 +671,7 @@ func TestClientCredentialsNarrowerScopeWarnsOnce(t *testing.T) {
 	noCanary(t, "the scope warning", warn.String())
 }
 
-func TestClientCredentialsPasswordIsIgnoredWithAWarning(t *testing.T) {
+func TestClientCredentialsPasswordIsIgnoredQuietly(t *testing.T) {
 	warn := captureSectionWarnings(t)
 	f := newCCFixture(t, nil,
 		"method = client_credentials",
@@ -682,10 +684,11 @@ func TestClientCredentialsPasswordIsIgnoredWithAWarning(t *testing.T) {
 	if err != nil || got != "Bearer "+ccTokenPre+"1" {
 		t.Fatalf("Authorize: %s, %v; want the minted token, not the password", redact(got), err)
 	}
-	if !strings.Contains(warn.String(), "password") || !strings.Contains(warn.String(), f.section) {
-		t.Errorf("no warning about the ignored password: %q", warn.String())
+	// Only `bd auth status` reports an ignored password; ordinary commands
+	// stay quiet.
+	if warn.Len() != 0 {
+		t.Errorf("an ordinary request warned: %q", warn.String())
 	}
-	noCanary(t, "the password warning", warn.String())
 }
 
 func TestClientCredentialsEnvironmentRungsStillWin(t *testing.T) {
@@ -863,6 +866,10 @@ func TestClientCredentialsConfigRefusals(t *testing.T) {
 		{name: "empty secret", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, "\n", 0o600) }, want: "empty"},
 		{name: "secret with whitespace", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, "canary-cc-secret-7f3a more", 0o600) }, want: "whitespace"},
 		{name: "secret with two line endings", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, ccSecret+"\n\n", 0o600) }, want: "whitespace"},
+		{name: "secret with a byte-order mark", setup: func(t *testing.T, f *ccFixture) { rewriteSecret(t, f, "\ufeff"+ccSecret, 0o600) }, want: "byte-order mark"},
+		{name: "http to 0.0.0.0", lines: with("token_endpoint", "http://0.0.0.0:1/token"), want: "https"},
+		{name: "http to [::]", lines: with("token_endpoint", "http://[::]:1/token"), want: "https"},
+		{name: "http to [::ffff:0.0.0.0]", lines: with("token_endpoint", "http://[::ffff:0.0.0.0]:1/token"), want: "https"},
 		{name: "curl header file", setup: func(t *testing.T, f *ccFixture) {
 			rewriteSecret(t, f, "Authorization: Bearer canary-cc-secret-7f3a", 0o600)
 		}, want: "curl header file"},
@@ -967,4 +974,399 @@ func resetClientCredentialsCache(t *testing.T) {
 	prev := ccProcess
 	ccProcess = newCCProcessStore()
 	t.Cleanup(func() { ccProcess = prev })
+}
+
+func TestClientCredentialsLoopbackRuleIsNarrow(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost":         true,
+		"LOCALHOST.":        true,
+		"127.0.0.1":         true,
+		"127.1.2.3":         true,
+		"::1":               true,
+		"[::1]":             true,
+		"::ffff:127.0.0.1":  true,
+		"0.0.0.0":           false,
+		"::":                false,
+		"[::]":              false,
+		"::ffff:0.0.0.0":    false,
+		"fe80::1%lo":        false,
+		"192.0.2.1":         false,
+		"localhost.example": false,
+		"127.0.0.1.nip.io":  false,
+		"":                  false,
+	} {
+		if got := ccLoopbackHost(host); got != want {
+			t.Errorf("ccLoopbackHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestClientCredentialsHTTPTokenEndpointTransportHasNoProxy(t *testing.T) {
+	hc, err := ccHTTPClient(mustParseURL(t, "http://127.0.0.1:1/token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := hc.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Errorf("a plain-http token endpoint's transport may use a proxy (%T)", hc.Transport)
+	}
+}
+
+// ccProxyChildEnv marks the child process of
+// TestClientCredentialsPlainHTTPSecretNeverReachesAProxy.
+const ccProxyChildEnv = "BD_TEST_CC_PROXY_CHILD"
+
+// TestClientCredentialsPlainHTTPSecretNeverReachesAProxy runs its checks in a
+// child process: net/http reads the proxy variables once per process, so
+// HTTP_PROXY must be set before the process starts.
+func TestClientCredentialsPlainHTTPSecretNeverReachesAProxy(t *testing.T) {
+	if os.Getenv(ccProxyChildEnv) == "1" {
+		ccProxyChild(t)
+		return
+	}
+	var mu sync.Mutex
+	var proxied []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxied = append(proxied, r.Method+" "+r.URL.String()+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	var env []string
+	for _, e := range bazeltest.ShardFreeEnv(os.Environ()) {
+		name, _, _ := strings.Cut(e, "=")
+		switch strings.ToUpper(name) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "REQUEST_METHOD":
+			continue
+		}
+		env = append(env, e)
+	}
+	env = append(env, ccProxyChildEnv+"=1", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL, "NO_PROXY=", "no_proxy=")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestClientCredentialsPlainHTTPSecretNeverReachesAProxy$", "-test.v")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	noCanary(t, "the child's output", string(out))
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "cc-proxy-child-ran") {
+		t.Fatalf("the child did not run the checks:\n%s", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range proxied {
+		if strings.Contains(p, "Basic") || strings.Contains(p, ccSecret) || strings.Contains(p, "oauth2") {
+			t.Errorf("a token request went through HTTP_PROXY: %s", redact(p))
+		}
+	}
+}
+
+func ccProxyChild(t *testing.T) {
+	clearCredentialEnvironment(t)
+	as := newTokenAS(t)
+	port := mustParseURL(t, as.srv.URL).Port()
+	data := newDataServer(t)
+	secretFile := writeSecretFile(t, ccSecret+"\n", 0o600)
+	for _, tc := range []struct {
+		host    string
+		refused bool
+	}{
+		{"0.0.0.0", true},
+		{"[::]", true},
+		{"[::ffff:0.0.0.0]", true},
+		{"127.0.0.1", false},
+		{"localhost", false},
+	} {
+		resetClientCredentialsCache(t)
+		endpoint := "http://" + tc.host + ":" + port + "/oauth2/token"
+		writeSection(t, fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n",
+			data.sectionFor(t), endpoint, ccClientID, secretFile))
+		before := as.hits.Load()
+		_, err := authorizeTo(t, NewBearerProvider(mustParseURL(t, data.srv.URL)), data.srv.URL+"/")
+		switch {
+		case tc.refused && (err == nil || !strings.Contains(err.Error(), "https")):
+			t.Errorf("%s: err = %v, want the plain-http endpoint refused", tc.host, err)
+		case !tc.refused && err != nil:
+			t.Errorf("%s: %v", tc.host, err)
+		case !tc.refused && as.hits.Load() != before+1:
+			t.Errorf("%s: the token request did not reach the endpoint directly", tc.host)
+		}
+	}
+	fmt.Println("cc-proxy-child-ran")
+}
+
+// The plaintext guard refuses a client_credentials provider for a plain-http,
+// non-loopback beads server before it mints: the client secret never leaves.
+func TestClientCredentialsPlaintextGuardRefusesBeforeMinting(t *testing.T) {
+	clearCredentialEnvironment(t)
+	resetClientCredentialsCache(t)
+	as := newTokenAS(t)
+	secretFile := writeSecretFile(t, ccSecret, 0o600)
+	writeSection(t, fmt.Sprintf("[192.0.2.10:8080]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n",
+		as.endpoint(), ccClientID, secretFile))
+	base := mustParseURL(t, "http://192.0.2.10:8080")
+	p := NewBearerProvider(base)
+	p.warnTo = io.Discard
+	g := guardInsecureCredential(Target{BaseURL: base}, p, false, true)
+	req, _ := http.NewRequest(http.MethodGet, "http://192.0.2.10:8080/v0/x", nil)
+	err := g.Authorize(context.Background(), req)
+	if err == nil || !strings.Contains(err.Error(), "plain http") {
+		t.Fatalf("err = %v, want the plaintext refusal", err)
+	}
+	if n := as.hits.Load(); n != 0 {
+		t.Errorf("the token endpoint was called %d times for a request the guard refuses", n)
+	}
+	if req.Header.Get("Authorization") != "" {
+		t.Error("the refused request carries a credential")
+	}
+
+	// Allowed knowingly, it mints as usual.
+	allowed := guardInsecureCredential(Target{BaseURL: base}, NewBearerProvider(base), true, true)
+	req2, _ := http.NewRequest(http.MethodGet, "http://192.0.2.10:8080/v0/x", nil)
+	if err := allowed.Authorize(context.Background(), req2); err != nil || as.hits.Load() != 1 {
+		t.Errorf("an allowed plaintext target: err=%v hits=%d", err, as.hits.Load())
+	}
+}
+
+func TestClientCredentialsAttemptDeadline(t *testing.T) {
+	prevTimeout := ccAttemptTimeout
+	t.Cleanup(func() { ccAttemptTimeout = prevTimeout })
+	if prevTimeout != 30*time.Second {
+		t.Errorf("ccAttemptTimeout = %s, want 30s", prevTimeout)
+	}
+	ccAttemptTimeout = 2 * time.Second
+	f := newCCFixture(t, nil)
+	var left atomic.Int64
+	prev := ccHTTPClient
+	ccHTTPClient = func(endpoint *url.URL) (*http.Client, error) {
+		hc, err := prev(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		inner := hc.Transport
+		return &http.Client{Transport: ccRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if d, ok := r.Context().Deadline(); ok {
+				left.Store(int64(time.Until(d)))
+			}
+			return inner.RoundTrip(r)
+		})}, nil
+	}
+	t.Cleanup(func() { ccHTTPClient = prev })
+	if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Duration(left.Load()); d <= time.Second || d > 2*time.Second {
+		t.Errorf("deadline left at send = %s, want just under ccAttemptTimeout", d)
+	}
+
+	// A token endpoint that never answers fails after one attempt's deadline.
+	ccAttemptTimeout = 300 * time.Millisecond
+	f.as.respond = func(_ int64, _ http.ResponseWriter, r *http.Request) bool {
+		<-r.Context().Done()
+		return true
+	}
+	resetClientCredentialsCache(t)
+	start := time.Now()
+	_, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a hanging token endpoint: err = %v, want a deadline error", err)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Errorf("a hanging token endpoint took %s", el)
+	}
+}
+
+type ccRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f ccRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Scope, audience and resource are each part of the cache key.
+func TestClientCredentialsCacheKeySeparatesScopeAudienceResource(t *testing.T) {
+	f := newCCFixture(t, nil)
+	secretFile := writeSecretFile(t, ccSecret, 0o600)
+	write := func(extra string) {
+		writeSection(t, fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n%s\n",
+			f.section, f.as.endpoint(), ccClientID, secretFile, extra))
+	}
+	variants := []string{
+		"",
+		"scope = a",
+		"scope = b",
+		"audience = a",
+		"audience = b",
+		"resource = https://a.example/",
+		"resource = https://b.example/",
+	}
+	for i, v := range variants {
+		write(v)
+		got, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("Bearer %s%d", ccTokenPre, i+1); got != want {
+			t.Errorf("%q reused another configuration's token", v)
+		}
+	}
+	// The first configuration's token is still cached.
+	write("")
+	if got, _ := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"1" {
+		t.Errorf("returning to the first configuration minted again")
+	}
+}
+
+// The reuse window is counted from when the request started, not from when
+// the response arrived.
+func TestClientCredentialsReuseWindowCountsFromTheRequest(t *testing.T) {
+	clock := fakeClock(t)
+	f := newCCFixture(t, nil)
+	f.as.expiresIn = "90"
+	f.as.respond = func(n int64, _ http.ResponseWriter, _ *http.Request) bool {
+		if n == 1 {
+			clock.Store(int64(30 * time.Second)) // a slow first response
+		}
+		return false
+	}
+	p := f.provider(t)
+	if _, err := authorizeTo(t, p, f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Store(int64(79 * time.Second))
+	if got, _ := authorizeTo(t, p, f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"1" {
+		t.Errorf("at 79s: %s, want t1", redact(got))
+	}
+	clock.Store(int64(81 * time.Second))
+	if got, _ := authorizeTo(t, p, f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("at 81s after the request started: %s, want a fresh mint", redact(got))
+	}
+}
+
+func TestClientCredentialsRetryAfterBoundaries(t *testing.T) {
+	var mu sync.Mutex
+	var slept []time.Duration
+	prev := ccSleep
+	ccSleep = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		slept = append(slept, d)
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { ccSleep = prev })
+	for _, tc := range []struct {
+		name   string
+		status int
+		ra     func() string
+		hits   int64
+	}{
+		{"429 5s", 429, func() string { return "5" }, 2},
+		{"503 5s", 503, func() string { return "5" }, 2},
+		{"429 6s", 429, func() string { return "6" }, 1},
+		{"503 6s", 503, func() string { return "6" }, 1},
+		{"429 date in 3s", 429, func() string { return time.Now().Add(3 * time.Second).UTC().Format(http.TimeFormat) }, 2},
+		{"429 date in 20s", 429, func() string { return time.Now().Add(20 * time.Second).UTC().Format(http.TimeFormat) }, 1},
+		{"429 date past", 429, func() string { return time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat) }, 2},
+		{"429 garbage", 429, func() string { return "soon" }, 1},
+		{"429 negative", 429, func() string { return "-1" }, 1},
+		{"504 0s", 504, func() string { return "0" }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			slept = nil
+			mu.Unlock()
+			f := newCCFixture(t, nil)
+			f.as.respond = func(n int64, w http.ResponseWriter, _ *http.Request) bool {
+				if n > 1 {
+					return false
+				}
+				w.Header().Set("Retry-After", tc.ra())
+				w.WriteHeader(tc.status)
+				return true
+			}
+			_, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
+			if got := f.as.hits.Load(); got != tc.hits {
+				t.Errorf("hits = %d, want %d (err %v)", got, tc.hits, err)
+			}
+			if (tc.hits == 2) != (err == nil) {
+				t.Errorf("err = %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, d := range slept {
+				if d > ccMaxRetryAfter {
+					t.Errorf("slept %s, over the %s allowance", d, ccMaxRetryAfter)
+				}
+			}
+			if err != nil {
+				noCanary(t, "the rate-limit error", err.Error())
+			}
+		})
+	}
+}
+
+// A 401 drops the refused token by value: neither the credentials file nor
+// the secret is read to do it.
+func TestClientCredentialsInvalidateNeedsNoFileOrSecret(t *testing.T) {
+	f := newCCFixture(t, nil)
+	if _, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	path := f.path
+	t.Setenv("BEADS_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "absent"))
+	credentialsFileTokenSource{Host: "127.0.0.1", Port: 1}.InvalidateIf(ccTokenPre + "1")
+	t.Setenv("BEADS_CREDENTIALS_FILE", path)
+	if got, _ := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("the refused token was not dropped: %s", redact(got))
+	}
+	// Another value is a no-op.
+	credentialsFileTokenSource{}.InvalidateIf("canary-other")
+	if got, _ := authorizeTo(t, f.provider(t), f.data.srv.URL+"/"); got != "Bearer "+ccTokenPre+"2" {
+		t.Errorf("a non-matching value dropped the cached token")
+	}
+}
+
+// A 401 on a BEADS_HTTP_TOKEN bearer does not read the credentials file (its
+// permission warning would otherwise print).
+func TestAnEnvToken401DoesNotReadTheCredentialsFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated","detail":"no","request_id":"r"}`)
+	}))
+	defer srv.Close()
+	base := mustParseURL(t, srv.URL)
+	clearCredentialEnvironment(t)
+	credFile := filepath.Join(t.TempDir(), "credentials")
+	if err := os.WriteFile(credFile, []byte("[db.example.com:3307]\npassword=dolt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(credFile, 0o644)
+	t.Setenv("BEADS_CREDENTIALS_FILE", credFile)
+	t.Setenv(TokenEnv, base.Hostname()+"=canary-env-token")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stderr
+	os.Stderr = w
+	c, err := wire.New(base, NewBearerProvider(base), wire.Options{HTTPClient: srv.Client()})
+	if err != nil {
+		os.Stderr = prev
+		t.Fatal(err)
+	}
+	_ = c.Do(context.Background(), listIssuesRequest(), &struct{}{})
+	os.Stderr = prev
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	if strings.Contains(string(out), "credentials file") {
+		t.Errorf("the env-token 401 read the credentials file:\n%s", out)
+	}
+}
+
+func TestClientCredentialsTokenNeverFormats(t *testing.T) {
+	tok := ccToken{value: ccTokenPre + "fmt", reuseUntil: time.Now()}
+	for _, s := range []string{fmt.Sprint(tok), fmt.Sprintf("%v %+v %#v %s", tok, tok, tok, tok), fmt.Sprint([]ccToken{tok})} {
+		noCanary(t, "a formatted ccToken", s)
+	}
 }

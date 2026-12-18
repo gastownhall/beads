@@ -104,21 +104,33 @@ type insecureCredentialGuard struct {
 }
 
 func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Request) error {
+	// A provider that would mint its credential first (a client_credentials
+	// section sends the client secret to a token endpoint) is refused before
+	// it mints: the token could never be sent here anyway.
+	if m, ok := g.inner.(interface{ mintsCredential() bool }); ok && m.mintsCredential() {
+		return g.refusal(req)
+	}
 	before := len(req.Header)
 	if err := g.inner.Authorize(ctx, req); err != nil {
 		return err
 	}
 	if len(req.Header) > before {
-		if !g.consultEnv {
-			return fmt.Errorf(
-				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential (what `bd connect --allow-plaintext` records for a workspace) to accept the risk knowingly for this server; an explicitly supplied credential takes no plaintext grant from the environment",
-				g.endpoint, req.URL.Hostname())
-		}
-		return fmt.Errorf(
-			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, run `bd connect --allow-plaintext` to accept the risk knowingly for this server, or set %s=1 to override",
-			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv)
+		return g.refusal(req)
 	}
 	return nil
+}
+
+// refusal is the error for a credential bound for a plain-http,
+// non-loopback target.
+func (g *insecureCredentialGuard) refusal(req *http.Request) error {
+	if !g.consultEnv {
+		return fmt.Errorf(
+			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential (what `bd connect --allow-plaintext` records for a workspace) to accept the risk knowingly for this server; an explicitly supplied credential takes no plaintext grant from the environment",
+			g.endpoint, req.URL.Hostname())
+	}
+	return fmt.Errorf(
+		"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, run `bd connect --allow-plaintext` to accept the risk knowingly for this server, or set %s=1 to override",
+		g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv)
 }
 
 // Refresh delegates unchanged: a refused request never reaches a 401, so this
