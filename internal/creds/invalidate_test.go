@@ -104,7 +104,7 @@ func TestConcurrentResolvesOfOneCommandRunItOnce(t *testing.T) {
 			errs <- err
 		}()
 	}
-	time.Sleep(50 * time.Millisecond) // let every resolve reach the in-flight run
+	waitForWaiters(t, "helper --sf", n-1)
 	close(release)
 	wg.Wait()
 	close(errs)
@@ -179,7 +179,7 @@ func joinAfterLeader(t *testing.T, cmd, label string, leaderCtx context.Context,
 		c, _, err := CommandSource{Command: cmd, Label: label}.Resolve(waiterCtx)
 		waiter <- result{c, err}
 	}()
-	time.Sleep(50 * time.Millisecond) // the waiter joins the run
+	waitForWaiters(t, cmd, 1)
 	if cancelLeader != nil {
 		cancelLeader()
 	}
@@ -285,10 +285,27 @@ func TestAWaiterOfAPanickingRunGetsAnError(t *testing.T) {
 		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
 		got <- result{c, err}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitForWaiters(t, cmd, 1)
 	close(release)
 	r := <-got
 	if r.err == nil {
 		t.Fatalf("a waiter of a panicked run got %q and no error", r.cred.Value)
 	}
+}
+
+// waitForWaiters blocks until n resolves have joined cmd's in-flight run.
+func waitForWaiters(t *testing.T, cmd string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		credCacheMu.Lock()
+		call, ok := credInflight[cmd]
+		joined := ok && call.waiters >= n
+		credCacheMu.Unlock()
+		if joined {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("%d resolves never joined the run of %q", n, cmd)
 }
