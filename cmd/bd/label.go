@@ -697,6 +697,12 @@ var labelPropagateCmd = &cobra.Command{
 // runLabelPropagate is `bd label propagate` on every route: resolve the
 // parent, then ONE issueops.LabelEditor.PropagateLabel call.
 func runLabelPropagate(ctx context.Context, args []string) error {
+	// The parent resolves FIRST, as the direct route always did: a missing
+	// parent is the error a caller sees even when the label is also refused.
+	parentID, err := resolveLabelTarget(ctx, args[0])
+	if err != nil {
+		return HandleErrorRespectJSON("resolving parent %s: %v", args[0], err)
+	}
 	label := strings.TrimSpace(args[1])
 	if label == "" {
 		return HandleErrorRespectJSON("label cannot be empty")
@@ -705,15 +711,17 @@ func runLabelPropagate(ctx context.Context, args []string) error {
 		return HandleErrorRespectJSON("'provides:' labels are reserved for cross-project capabilities. Hint: use %s instead", shipCommand(strings.TrimPrefix(label, issueops.ReservedLabelPrefix)))
 	}
 
-	parentID, err := resolveLabelTarget(ctx, args[0])
-	if err != nil {
-		return HandleErrorRespectJSON("resolving parent %s: %v", args[0], err)
-	}
-
 	// ONE ROLE CALL ON EVERY ROUTE. The children are read inside the
 	// role's own transaction, so the set printed below is the set that
 	// was labeled; a child that already carried the label is reported
 	// as propagated but has nothing written for it.
+	// dolt.auto-commit=batch|off defers the version commit, as it does for
+	// every other role-routed write (main honored it through
+	// transactHonoringAutoCommit).
+	ctx, err = issueOpsContext(ctx)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
 	editor, err := openLabelEditor()
 	if err != nil {
 		return HandleErrorRespectJSON("label propagate: %v", err)

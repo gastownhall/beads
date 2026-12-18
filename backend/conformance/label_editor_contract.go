@@ -25,15 +25,15 @@ import (
 // rather than asking the role what it did, and take history DELTAS around the
 // call.
 //
-// WHAT THIS CONTRACT DELIBERATELY DOES NOT PIN: the one-transaction promise
-// (LabelEditor's "ONE TRANSACTION PER CALL"), including all-or-nothing under a
-// mid-call failure. A single-threaded case cannot falsify it — one
-// transaction and N produce the same rows when nothing fails — and the frozen
-// fixture kit publishes no fault-injection seam to fail the k-th write. What
-// holds it is the SHAPE: each method is one …InTx function every leg hands a
-// transaction it opened itself, so there is no N-call composition to regress
-// into without deleting that function. The probe that would upgrade this is a
-// write-failure seam on the fixture kit.
+// THE ONE-TRANSACTION PROMISE IS PINNED BY FAULT INJECTION, not by a
+// single-threaded happy path (which cannot falsify it). The FaultLeavesNothing
+// cases install a BEFORE INSERT trigger through the fixture's Exec hook that
+// fails the event insert of ONE carrier or child, then assert the failed call
+// left no row behind anywhere it writes (labels, events, the journal, version
+// rows, history and the working set), and repeat for every carrier so one run
+// fails on the last row processed. A backend without an Exec seam SKIPS them,
+// loudly. Concurrent interleavings are not pinned here: a race case would be
+// flaky at three engines.
 //
 // EVERY CASE NAMESPACES ITS IDS AND LABELS with the fixture's IssuePrefix and
 // its own tag, because the legs share one database across a role's cases and
@@ -64,6 +64,15 @@ type LabelEditorFixture struct {
 	// like MetadataCASFixture.CommitPending. A nil hook makes the history
 	// cases SKIP.
 	CommitPending func(context.Context) error
+	// Exec runs one raw statement on the fixture's database, out of band. The
+	// fault-injection cases use it to install and drop a trigger that fails
+	// one insert; a nil hook makes them SKIP.
+	Exec func(context.Context, string) error
+	// SetJournalEnabled turns durable journaling on or off for the workspace
+	// under test, so the journal half of the propagate promise is observable
+	// (a disabled journal records nothing either way). A nil hook makes the
+	// journal case SKIP.
+	SetJournalEnabled func(enabled bool)
 }
 
 // ── seeding and raw reads ───────────────────────────────────────────
@@ -508,5 +517,320 @@ func RunLabelEditorPropagateRefusesAnUnusableRequest(t *testing.T, ctx context.C
 	}
 	if n := labelEditorLabelRows(t, ctx, fixture, child, "provides:thing", false); n != 0 {
 		t.Fatalf("a refused propagate labeled %s", child)
+	}
+}
+
+// RunLabelEditorPropagateJournalsOnlyTheLabeledChild pins the journal half of
+// the propagate promise (owner decision Q12): with journaling on, a child that
+// already carried the label gets no journal record, and a child that gained
+// it gets at least one.
+func RunLabelEditorPropagateJournalsOnlyTheLabeledChild(t *testing.T, ctx context.Context, fixture LabelEditorFixture) {
+	t.Helper()
+	if fixture.SetJournalEnabled == nil {
+		t.Skip("this backend cannot turn the durable journal on")
+	}
+	fixture.SetJournalEnabled(true)
+	defer fixture.SetJournalEnabled(false)
+	label := fixture.IssuePrefix + "-pj-label"
+	parent := fixture.IssuePrefix + "-pj"
+	fresh := parent + ".1"
+	already := parent + ".2"
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: parent})
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: fresh})
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: already, Labels: []string{label}})
+	journal := func(id string) int {
+		t.Helper()
+		var n int
+		if err := fixture.QueryScalar(ctx, "SELECT COUNT(*) FROM bd_events_journal WHERE issue_id = ?", []any{id}, &n); err != nil {
+			t.Fatalf("count journal rows for %s: %v", id, err)
+		}
+		return n
+	}
+	freshBefore, alreadyBefore := journal(fresh), journal(already)
+	if _, err := fixture.LabelEditor.PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: parent, Label: label, Actor: "propagator"}); err != nil {
+		t.Fatalf("PropagateLabel: %v", err)
+	}
+	if d := journal(already) - alreadyBefore; d != 0 {
+		t.Errorf("an already-labeled child got %d journal records, want 0", d)
+	}
+	if d := journal(fresh) - freshBefore; d < 1 {
+		t.Errorf("a newly labeled child got %d journal records, want at least 1", d)
+	}
+}
+
+// RunLabelEditorPropagateFromAWispParent pins that the parent may live on the
+// wisp plane (PropagateLabel: "a ParentID that names no issue on EITHER
+// plane is ErrNotFound"), so a wisp parent's children are labeled.
+func RunLabelEditorPropagateFromAWispParent(t *testing.T, ctx context.Context, fixture LabelEditorFixture) {
+	t.Helper()
+	label := fixture.IssuePrefix + "-pw-label"
+	parent := fixture.IssuePrefix + "-pwparent"
+	child := parent + ".1"
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: parent, Ephemeral: true})
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: child, Ephemeral: true})
+	result, err := fixture.LabelEditor.PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: parent, Label: label, Actor: "propagator"})
+	if err != nil {
+		t.Fatalf("PropagateLabel(wisp parent) = %v, want the wisp parent found", err)
+	}
+	if len(result.Children) != 1 || result.Children[0].ID != child || !result.Children[0].Added {
+		t.Fatalf("PropagateLabel(wisp parent) children = %+v, want %s added", result.Children, child)
+	}
+	if n := labelEditorLabelRows(t, ctx, fixture, child, label, true); n != 1 {
+		t.Fatalf("wisp child carries %q %d times, want once", label, n)
+	}
+}
+
+// RunLabelEditorLabelIdentityIsCaseSensitive pins that label identity is the
+// exact string, as everywhere else in the store: a rename that only changes
+// case is a rename, not ErrRenameLabelSameName, and a child carrying a label
+// that differs only in case does not already carry the propagated one.
+func RunLabelEditorLabelIdentityIsCaseSensitive(t *testing.T, ctx context.Context, fixture LabelEditorFixture) {
+	t.Helper()
+	upper, lower := fixture.IssuePrefix+"-CASE-label", fixture.IssuePrefix+"-case-label"
+	carrier := fixture.IssuePrefix + "-case-carrier"
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: carrier, Labels: []string{upper}})
+	result, err := fixture.LabelEditor.RenameLabel(ctx, publicops.RenameLabelRequest{OldLabel: upper, NewLabel: lower, Actor: "renamer"})
+	if err != nil {
+		t.Fatalf("RenameLabel(%q -> %q) = %v, want a case-only rename to proceed", upper, lower, err)
+	}
+	if result.Renamed != 1 || labelEditorLabelRows(t, ctx, fixture, carrier, lower, false) != 1 ||
+		labelEditorLabelRows(t, ctx, fixture, carrier, upper, false) != 0 {
+		t.Fatalf("case-only rename = %+v, want %s moved from %q to %q", result, carrier, upper, lower)
+	}
+
+	parent := fixture.IssuePrefix + "-casep"
+	child := parent + ".1"
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: parent})
+	labelEditorSeed(t, ctx, fixture, &types.Issue{ID: child, Labels: []string{lower}})
+	propagated, err := fixture.LabelEditor.PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: parent, Label: upper, Actor: "propagator"})
+	if err != nil {
+		t.Fatalf("PropagateLabel: %v", err)
+	}
+	if len(propagated.Children) != 1 || !propagated.Children[0].Added {
+		t.Fatalf("PropagateLabel(%q) over a child carrying %q = %+v, want it Added", upper, lower, propagated.Children)
+	}
+	if n := labelEditorLabelRows(t, ctx, fixture, child, upper, false); n != 1 {
+		t.Fatalf("child carries %q %d times, want once", upper, n)
+	}
+}
+
+// ── fault injection ─────────────────────────────────────────────────
+
+// labelEditorWriteState is everything a failed call must leave unchanged.
+type labelEditorWriteState struct {
+	labels, wispLabels, events, wispEvents int
+	journal, versions                      int
+	journalOK, versionsOK                  bool
+	history, statusRows                    int
+	perID                                  map[string][2]int
+}
+
+func labelEditorSnapshot(t *testing.T, ctx context.Context, f LabelEditorFixture, like string, ids []string, wisps map[string]bool, a, b string) labelEditorWriteState {
+	t.Helper()
+	count := func(q string, args ...any) (int, error) {
+		var n int
+		err := f.QueryScalar(ctx, q, args, &n)
+		return n, err
+	}
+	must := func(q string, args ...any) int {
+		n, err := count(q, args...)
+		if err != nil {
+			t.Fatalf("snapshot query %q: %v", q, err)
+		}
+		return n
+	}
+	s := labelEditorWriteState{perID: map[string][2]int{}}
+	s.labels = must("SELECT COUNT(*) FROM labels WHERE issue_id LIKE ?", like)
+	s.wispLabels = must("SELECT COUNT(*) FROM wisp_labels WHERE issue_id LIKE ?", like)
+	s.events = must("SELECT COUNT(*) FROM events WHERE issue_id LIKE ?", like)
+	s.wispEvents = must("SELECT COUNT(*) FROM wisp_events WHERE issue_id LIKE ?", like)
+	if n, err := count("SELECT COUNT(*) FROM bd_events_journal"); err == nil {
+		s.journal, s.journalOK = n, true
+	}
+	if n, err := count("SELECT COUNT(*) FROM issue_versions"); err == nil {
+		s.versions, s.versionsOK = n, true
+	}
+	if f.CountHistory != nil {
+		h, err := f.CountHistory(ctx)
+		if err != nil {
+			t.Fatalf("CountHistory: %v", err)
+		}
+		s.history = h
+	}
+	if n, err := count("SELECT COUNT(*) FROM dolt_status"); err == nil {
+		s.statusRows = n
+	} else {
+		s.statusRows = -1
+	}
+	for _, id := range ids {
+		table := "labels"
+		if wisps[id] {
+			table = "wisp_labels"
+		}
+		s.perID[id] = [2]int{
+			must("SELECT COUNT(*) FROM "+table+" WHERE issue_id = ? AND label = ?", id, a),
+			must("SELECT COUNT(*) FROM "+table+" WHERE issue_id = ? AND label = ?", id, b),
+		}
+	}
+	return s
+}
+
+func labelEditorAssertUnchanged(t *testing.T, what string, before, after labelEditorWriteState) {
+	t.Helper()
+	diff := func(name string, x, y int) {
+		if x != y {
+			t.Errorf("%s: PARTIAL STATE: %s changed %d -> %d after a failed call", what, name, x, y)
+		}
+	}
+	diff("labels rows", before.labels, after.labels)
+	diff("wisp_labels rows", before.wispLabels, after.wispLabels)
+	diff("events rows", before.events, after.events)
+	diff("wisp_events rows", before.wispEvents, after.wispEvents)
+	if before.journalOK && after.journalOK {
+		diff("bd_events_journal rows", before.journal, after.journal)
+	}
+	if before.versionsOK && after.versionsOK {
+		diff("issue_versions rows", before.versions, after.versions)
+	}
+	diff("history entries", before.history, after.history)
+	diff("dolt_status rows", before.statusRows, after.statusRows)
+	for id, b := range before.perID {
+		if a := after.perID[id]; a != b {
+			t.Errorf("%s: PARTIAL STATE: %s label rows %v -> %v", what, id, b, a)
+		}
+	}
+}
+
+// labelEditorFailInsert installs a trigger that fails the eventType insert
+// for failID into table, and returns its removal.
+func labelEditorFailInsert(t *testing.T, ctx context.Context, f LabelEditorFixture, table string, eventType types.EventType, failID string) func() {
+	t.Helper()
+	name := "label_editor_fault_" + table
+	_ = f.Exec(ctx, "DROP TRIGGER IF EXISTS "+name)
+	stmt := "CREATE TRIGGER " + name + " BEFORE INSERT ON " + table + " FOR EACH ROW BEGIN " +
+		"IF NEW.event_type = '" + string(eventType) + "' AND NEW.issue_id = '" + failID + "' THEN " +
+		"SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'label editor injected failure'; END IF; END"
+	if err := f.Exec(ctx, stmt); err != nil {
+		t.Fatalf("create trigger on %s: %v", table, err)
+	}
+	if f.CommitPending != nil {
+		if err := f.CommitPending(ctx); err != nil {
+			t.Fatalf("CommitPending after trigger: %v", err)
+		}
+	}
+	return func() {
+		if err := f.Exec(ctx, "DROP TRIGGER IF EXISTS "+name); err != nil {
+			t.Errorf("drop trigger %s: %v", name, err)
+		}
+		if f.CommitPending != nil {
+			if err := f.CommitPending(ctx); err != nil {
+				t.Errorf("CommitPending after drop: %v", err)
+			}
+		}
+	}
+}
+
+// RunLabelEditorRenameFaultLeavesNothing pins RenameLabel's all-or-nothing
+// promise: the label_renamed insert of EACH carrier in turn (durable, merged
+// and wisp) is made to fail, and the failed rename must leave no partial
+// state. A control run without the trigger then renames everything.
+func RunLabelEditorRenameFaultLeavesNothing(t *testing.T, ctx context.Context, f LabelEditorFixture) {
+	t.Helper()
+	if f.Exec == nil {
+		t.Skip("this backend publishes no raw-statement seam to inject a failure through")
+	}
+	p := f.IssuePrefix + "-firn"
+	oldLabel, newLabel := p+"-old", p+"-new"
+	durable := []string{p + "-a", p + "-b", p + "-c"}
+	merged := p + "-m"
+	wisp := p + "-w"
+	for _, id := range durable {
+		labelEditorSeed(t, ctx, f, &types.Issue{ID: id, Labels: []string{oldLabel}})
+	}
+	labelEditorSeed(t, ctx, f, &types.Issue{ID: merged, Labels: []string{oldLabel, newLabel}})
+	labelEditorSeed(t, ctx, f, &types.Issue{ID: wisp, Ephemeral: true, Labels: []string{oldLabel}})
+	all := append(append([]string{}, durable...), merged, wisp)
+	wisps := map[string]bool{wisp: true}
+	if f.CommitPending != nil {
+		if err := f.CommitPending(ctx); err != nil {
+			t.Fatalf("CommitPending: %v", err)
+		}
+	}
+	for _, failID := range all {
+		table := "events"
+		if wisps[failID] {
+			table = "wisp_events"
+		}
+		drop := labelEditorFailInsert(t, ctx, f, table, types.EventLabelRenamed, failID)
+		before := labelEditorSnapshot(t, ctx, f, p+"-%", all, wisps, oldLabel, newLabel)
+		res, err := f.LabelEditor.RenameLabel(ctx, publicops.RenameLabelRequest{OldLabel: oldLabel, NewLabel: newLabel, Actor: "fi-renamer"})
+		if err == nil {
+			t.Errorf("rename failing on %s: nil error, result %+v", failID, res)
+		}
+		after := labelEditorSnapshot(t, ctx, f, p+"-%", all, wisps, oldLabel, newLabel)
+		labelEditorAssertUnchanged(t, "rename failing on "+failID, before, after)
+		drop()
+	}
+	res, err := f.LabelEditor.RenameLabel(ctx, publicops.RenameLabelRequest{OldLabel: oldLabel, NewLabel: newLabel, Actor: "fi-renamer"})
+	if err != nil || res.Renamed != len(all) || res.Merged != 1 {
+		t.Fatalf("control rename = %+v, %v; want renamed %d merged 1", res, err, len(all))
+	}
+}
+
+// RunLabelEditorPropagateFaultLeavesNothing pins PropagateLabel's
+// all-or-nothing promise the same way: the label_added insert of EACH child
+// that lacks the label (durable and wisp) is made to fail in turn.
+func RunLabelEditorPropagateFaultLeavesNothing(t *testing.T, ctx context.Context, f LabelEditorFixture) {
+	t.Helper()
+	if f.Exec == nil {
+		t.Skip("this backend publishes no raw-statement seam to inject a failure through")
+	}
+	parent := f.IssuePrefix + "-fipp"
+	label := parent + "-label"
+	children := []string{parent + ".1", parent + ".2", parent + ".3"}
+	already := parent + ".4"
+	wisp := f.IssuePrefix + "-fippw"
+	labelEditorSeed(t, ctx, f, &types.Issue{ID: parent})
+	for _, id := range children {
+		labelEditorSeed(t, ctx, f, &types.Issue{ID: id})
+	}
+	labelEditorSeed(t, ctx, f, &types.Issue{ID: already, Labels: []string{label}})
+	labelEditorSeed(t, ctx, f, &types.Issue{ID: wisp, Ephemeral: true})
+	labelEditorParentEdge(t, ctx, f, wisp, parent)
+	targets := append(append([]string{}, children...), wisp)
+	all := append(append([]string{}, targets...), already, parent)
+	wisps := map[string]bool{wisp: true}
+	if f.CommitPending != nil {
+		if err := f.CommitPending(ctx); err != nil {
+			t.Fatalf("CommitPending: %v", err)
+		}
+	}
+	for _, failID := range targets {
+		table := "events"
+		if wisps[failID] {
+			table = "wisp_events"
+		}
+		drop := labelEditorFailInsert(t, ctx, f, table, types.EventLabelAdded, failID)
+		before := labelEditorSnapshot(t, ctx, f, f.IssuePrefix+"-fipp%", all, wisps, label, label)
+		res, err := f.LabelEditor.PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: parent, Label: label, Actor: "fi-propagator"})
+		if err == nil {
+			t.Errorf("propagate failing on %s: nil error, result %+v", failID, res)
+		}
+		after := labelEditorSnapshot(t, ctx, f, f.IssuePrefix+"-fipp%", all, wisps, label, label)
+		labelEditorAssertUnchanged(t, "propagate failing on "+failID, before, after)
+		drop()
+	}
+	res, err := f.LabelEditor.PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: parent, Label: label, Actor: "fi-propagator"})
+	if err != nil {
+		t.Fatalf("control propagate: %v", err)
+	}
+	added := 0
+	for _, c := range res.Children {
+		if c.Added {
+			added++
+		}
+	}
+	if len(res.Children) != len(targets)+1 || added != len(targets) {
+		t.Fatalf("control propagate = %+v; want %d children, %d added", res, len(targets)+1, len(targets))
 	}
 }

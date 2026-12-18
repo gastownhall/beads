@@ -3,6 +3,7 @@
 package httpclient
 
 import (
+	"context"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
@@ -33,6 +34,12 @@ func newServedLabelEditorFixture(t *testing.T, prefix string) conformance.LabelE
 		QueryScalar:   env.queryScalar,
 		CountHistory:  env.countHistory,
 		CommitPending: env.commitPending,
+		// The fault-injection cases install a trigger on the SERVER's
+		// database through this hook, so a failure inside the served
+		// transaction rolls back the whole request.
+		Exec: func(ctx context.Context, stmt string) error { return env.execRaw(ctx, stmt) },
+		// Journaling is the server's (the reference store's) switch.
+		SetJournalEnabled: func(enabled bool) { env.reference.SetEventsJournalEnabled(enabled) },
 	}
 }
 
@@ -74,4 +81,24 @@ func TestServedLabelEditorPropagateRefusesAMissingParent(t *testing.T) {
 
 func TestServedLabelEditorPropagateRefusesAnUnusableRequest(t *testing.T) {
 	conformance.RunLabelEditorPropagateRefusesAnUnusableRequest(t, t.Context(), newServedLabelEditorFixture(t, "hle09"))
+}
+
+func TestServedLabelEditorPropagateJournalsOnlyTheLabeledChild(t *testing.T) {
+	conformance.RunLabelEditorPropagateJournalsOnlyTheLabeledChild(t, t.Context(), newServedLabelEditorFixture(t, "hle10"))
+}
+
+func TestServedLabelEditorPropagateFromAWispParent(t *testing.T) {
+	conformance.RunLabelEditorPropagateFromAWispParent(t, t.Context(), newServedLabelEditorFixture(t, "hle11"))
+}
+
+func TestServedLabelEditorLabelIdentityIsCaseSensitive(t *testing.T) {
+	conformance.RunLabelEditorLabelIdentityIsCaseSensitive(t, t.Context(), newServedLabelEditorFixture(t, "hle12"))
+}
+
+func TestServedLabelEditorRenameFaultLeavesNothing(t *testing.T) {
+	conformance.RunLabelEditorRenameFaultLeavesNothing(t, t.Context(), newServedLabelEditorFixture(t, "hle13"))
+}
+
+func TestServedLabelEditorPropagateFaultLeavesNothing(t *testing.T) {
+	conformance.RunLabelEditorPropagateFaultLeavesNothing(t, t.Context(), newServedLabelEditorFixture(t, "hle14"))
 }

@@ -494,6 +494,11 @@ var roleContractCases = []roleContract{
 		RunLabelEditorPropagateRecordsOneHistoryEntry,
 		RunLabelEditorPropagateRefusesAMissingParent,
 		RunLabelEditorPropagateRefusesAnUnusableRequest,
+		RunLabelEditorPropagateJournalsOnlyTheLabeledChild,
+		RunLabelEditorPropagateFromAWispParent,
+		RunLabelEditorLabelIdentityIsCaseSensitive,
+		RunLabelEditorRenameFaultLeavesNothing,
+		RunLabelEditorPropagateFaultLeavesNothing,
 	),
 
 	roleCases("LifecycleCloseReopen", "IssueLifecycle()", oncePerRole,

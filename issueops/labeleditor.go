@@ -20,10 +20,10 @@ import (
 // ONE TRANSACTION PER CALL, workspace-wide, on every implementation. A
 // concurrent edit of the same label lands wholly before the call (and is
 // included) or wholly after it (and is not), never in between. A failure or a
-// deadline rolls the whole call back: there is no partial answer. That promise
-// is structural — the body is one …InTx function each implementation hands a
-// transaction it opened itself — and the conformance contract says why it is
-// not black-box pinned.
+// deadline rolls the whole call back: there is no partial answer. The body is
+// one …InTx function each implementation hands a transaction it opened itself,
+// and the conformance contract pins the rollback by injecting a failure into
+// each carrier's or child's write in turn.
 //
 // NAMES ARE LABELS, AND ONLY LABELS. Neither method moves an assignee, a claim
 // or a status, and no claim guards a label edit, so a caller may relabel an

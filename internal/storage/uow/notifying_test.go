@@ -186,7 +186,8 @@ func (u *notifyDepUC) GetIssueDependencyRecords(_ context.Context, ids []string)
 // serves, so a buffered snapshot's labels are the labels the mutation left.
 type notifyLabelUC struct {
 	domain.LabelUseCase
-	issues *notifyIssueUC
+	issues            *notifyIssueUC
+	propagateChildren []string
 }
 
 func (u *notifyLabelUC) AddLabel(_ context.Context, issueID, label, _ string) error {
@@ -196,6 +197,17 @@ func (u *notifyLabelUC) AddLabel(_ context.Context, issueID, label, _ string) er
 	}
 	issue.Labels = append(issue.Labels, label)
 	return nil
+}
+
+// PropagateLabel answers the first seeded child as labeled now and every other
+// as already carrying the label, which is the split the recording layer has
+// to honor.
+func (u *notifyLabelUC) PropagateLabel(_ context.Context, req publicops.PropagateLabelRequest) (publicops.PropagateLabelResult, int, error) {
+	result := publicops.PropagateLabelResult{ParentID: req.ParentID, Label: req.Label}
+	for i, id := range u.propagateChildren {
+		result.Children = append(result.Children, publicops.PropagatedChild{ID: id, Added: i == 0})
+	}
+	return result, 1, nil
 }
 
 func (u *notifyLabelUC) SetLabels(_ context.Context, issueID string, labels []string, _ string) error {
@@ -731,6 +743,24 @@ func TestNotifyingUOWOpToHookEventMapping(t *testing.T) {
 			assertFired(t, f.runner.events(), test.want)
 		})
 	}
+}
+
+// TestNotifyingUOWPropagateAnnouncesOnlyLabeledChildren pins
+// recordingLabelUC.PropagateLabel against hookLabelEditor: one on_update per
+// child the call labeled, and nothing for a child that already carried the
+// label, because nothing was written for it.
+func TestNotifyingUOWPropagateAnnouncesOnlyLabeledChildren(t *testing.T) {
+	f := newNotifyFixture(t, seedIssue("bd-1"), seedIssue("bd-1.1"), seedIssue("bd-1.2"))
+	f.uow.labelUseCase.(*notifyLabelUC).propagateChildren = []string{"bd-1.1", "bd-1.2"}
+	ctx := context.Background()
+	uw := f.newUOW(t)
+	if _, _, err := uw.LabelUseCase().PropagateLabel(ctx, publicops.PropagateLabelRequest{ParentID: "bd-1", Label: "l", Actor: "tester"}); err != nil {
+		t.Fatalf("PropagateLabel: %v", err)
+	}
+	if err := uw.Commit(ctx, "bd: test"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	assertFired(t, f.runner.events(), []firedHook{{hooks.EventUpdate, "bd-1.1"}})
 }
 
 // TestNotifyingUOWIgnoresAPreconditionOnlyUpdate covers the call `bd close

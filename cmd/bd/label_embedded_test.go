@@ -788,6 +788,72 @@ func TestEmbeddedLabelPropagateRename(t *testing.T) {
 		}
 	})
 
+	// A re-run prints every child again, labeled now or already: the role
+	// reports an already-labeled child with Added=false and nothing written,
+	// and the command's output does not depend on that.
+	t.Run("label_propagate_rerun_prints_every_child", func(t *testing.T) {
+		parent := bdCreate(t, bd, dir, "Rerun parent", "--type", "epic")
+		c1 := bdCreate(t, bd, dir, "Rerun child 1", "--type", "task")
+		c2 := bdCreate(t, bd, dir, "Rerun child 2", "--type", "task", "--label", "rerun-label")
+		bdDepAdd(t, bd, dir, c1.ID, parent.ID, "--type", "parent-child")
+		bdDepAdd(t, bd, dir, c2.ID, parent.ID, "--type", "parent-child")
+		for run := 1; run <= 2; run++ {
+			out := bdLabel(t, bd, dir, "propagate", parent.ID, "rerun-label")
+			for _, id := range []string{c1.ID, c2.ID} {
+				if !strings.Contains(out, "Propagated label 'rerun-label' to "+id) {
+					t.Errorf("run %d: output does not report %s:\n%s", run, id, out)
+				}
+			}
+			s := strings.TrimSpace(bdLabelJSONOutput(t, bd, dir, "propagate", parent.ID, "rerun-label", "--json"))
+			var rows []map[string]any
+			if err := json.Unmarshal([]byte(s[strings.Index(s, "["):]), &rows); err != nil {
+				t.Fatalf("run %d: propagate --json: %v\n%s", run, err, s)
+			}
+			if len(rows) != 2 {
+				t.Errorf("run %d: propagate --json reported %d children, want 2: %s", run, len(rows), s)
+			}
+		}
+	})
+
+	// provides: keeps the CLI's own refusal with its `bd ship` hint, rather
+	// than falling through to the role's bare validation error.
+	t.Run("label_propagate_reserved_provides_hints_bd_ship", func(t *testing.T) {
+		parent := bdCreate(t, bd, dir, "Provides parent", "--type", "epic")
+		out := bdLabelFail(t, bd, dir, "propagate", parent.ID, "provides:auth")
+		if !strings.Contains(out, "bd ship") {
+			t.Errorf("propagate provides: refusal lacks the bd ship hint:\n%s", out)
+		}
+	})
+
+	// A missing parent is the error a caller sees even when the label is
+	// also refused: the parent resolves first.
+	t.Run("label_propagate_missing_parent_wins_over_reserved_label", func(t *testing.T) {
+		out := bdLabelFail(t, bd, dir, "propagate", "tl-nosuchparent", "provides:auth")
+		if !strings.Contains(out, "resolving parent") || strings.Contains(out, "bd ship") {
+			t.Errorf("want the parent resolution error, got:\n%s", out)
+		}
+	})
+
+	// The parent argument goes through partial-id resolution before the role,
+	// which takes an exact id.
+	t.Run("label_propagate_resolves_a_partial_parent_id", func(t *testing.T) {
+		parent := bdCreate(t, bd, dir, "Partial parent", "--type", "epic")
+		child := bdCreate(t, bd, dir, "Partial child", "--type", "task")
+		bdDepAdd(t, bd, dir, child.ID, parent.ID, "--type", "parent-child")
+		partial := strings.TrimPrefix(parent.ID, "tl-")
+		if partial == parent.ID {
+			t.Fatalf("parent id %q does not carry the tl- prefix", parent.ID)
+		}
+		out := bdLabel(t, bd, dir, "propagate", partial, "partial-label")
+		if !strings.Contains(out, child.ID) {
+			t.Errorf("propagate via partial id %q did not reach %s:\n%s", partial, child.ID, out)
+		}
+		labels := bdLabelListJSON(t, bd, dir, child.ID)
+		if !slices.Contains(labels, "partial-label") {
+			t.Errorf("child labels = %v, want partial-label", labels)
+		}
+	})
+
 	// ===== Label Rename =====
 
 	t.Run("label_rename_basic", func(t *testing.T) {
