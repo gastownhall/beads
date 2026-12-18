@@ -68,6 +68,18 @@ bd create "Update dependencies" -t chore -l "maintenance,security"
 bd create "Task" -t task --json
 ```
 
+Use `--due` for a deadline or `--defer` to keep an issue out of `bd ready`
+until a given date. Both accept durations (`+6h`, `-1d`), phrases (`tomorrow`,
+`next monday`) and dates (`2027-11-07` means midnight local time).
+
+For a specific time, **include seconds**. Beads 1.4.0 can save the wrong
+date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` for local time or
+`2027-11-07T08:30:00Z` for UTC. You can also specify an offset, as in
+`2027-11-07T08:30:00-05:00`.
+
+In [`bd query`](/cli-reference/query), durations count back from now.
+For example, `bd query "updated>7d"` finds issues updated in the last seven days.
+
 ## Labels and metadata
 
 [Labels](/core-concepts/labels#renaming-labels) group issues by name.

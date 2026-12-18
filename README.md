@@ -10,7 +10,7 @@
 [![npm version](https://img.shields.io/npm/v/@beads/bd)](https://www.npmjs.com/package/@beads/bd)
 [![PyPI](https://img.shields.io/pypi/v/beads-mcp)](https://pypi.org/project/beads-mcp/)
 
-**Docs:** https://beads.gascity.com/ · Latest stable release: [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0)
+This README and the [documentation](https://beads.gascity.com/) cover [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0), the latest stable release.
 
 Beads provides a persistent, structured memory for coding agents. It replaces messy markdown plans with a dependency-aware graph, allowing agents to handle long-horizon tasks without losing context.
 
@@ -79,16 +79,9 @@ This project uses bd (beads) for issue tracking.
 | `bd remember "a project insight"` | Store project memory that `bd prime` injects later. |
 | `bd recall a-project-insight` | Recall the memory using the key printed by `bd remember`. |
 
-On `main`, date flags such as `--defer`, `--due`, `bd defer --until` and `--created-after`
-take compact durations from now (`+6h`, `-1d`), natural language (`tomorrow`,
-`next monday`) or an absolute time: `YYYY-MM-DD`, `YYYY-MM-DD[T| ]HH:MM`,
-`YYYY-MM-DD[T| ]HH:MM:SS[.fff]` (a space or a `T` before the time; optional
-fractional seconds), or RFC3339 with `Z` or an offset (`2025-01-15T10:00:00Z`,
-`2025-01-15T10:00:00-05:00`). Only the RFC3339 form takes a zone; times
-without one are local. `bd query` date filters take the same forms, except
-that a duration is unsigned and counts back from now (`updated>7d` means
-updated in the last 7 days). Any other input that starts with a dashed date
-(`2025-1-15`, `01-15-2025`, `2025-01-15 10:00 PM`) is rejected.
+Date flags such as `--due` and `--defer` accept `+6h`, `tomorrow` or `2027-11-07`.
+If you include a time, **include seconds** (`2027-11-07 08:30:00`).
+Without seconds, Beads can save the wrong date. See [date formats and filters](docs/core-concepts/issues.md#creating-issues).
 
 ## 🔗 Hierarchy & Workflow
 
@@ -137,8 +130,7 @@ or [docs/getting-started/installation.md](docs/getting-started/installation.md#u
 ### Security And Verification
 
 Command and credential-target settings must come from your shell environment or
-user configuration, not `.beads/.env`. See [where secrets live](docs/reference/configuration.md#security-where-secrets-live)
-and [workspace settings on main](engdocs/cli-compatibility.md#workspace-settings-credentials-and-platform-specific-verification).
+user configuration, not `.beads/.env`. See [where secrets live](docs/reference/configuration.md#security-where-secrets-live).
 
 Before trusting any downloaded binary, verify its checksum against the release `checksums.txt`.
 
@@ -168,43 +160,12 @@ in the [Dolt backend guide](docs/architecture/dolt.md).
 
 ### Schema Version Guard
 
-**Beads 1.4.0:** Stop old clients before migration. Older proxied clients can
-still write to a migrated database. The guard described below covers `main`.
+`bd` refuses to open a newer schema in embedded mode or over a direct
+Dolt connection. Older proxied clients can still write to a migrated database.
 
-`bd` checks the database schema version at open time. If the database has been
-migrated by a newer binary and an older binary tries to open it, `bd` exits
-with an actionable error rather than issuing queries that fail with cryptic SQL
-errors:
-
-````
-schema version mismatch: database is at v45, binary knows up to v42 (3 migrations ahead)
-
-  Your bd binary is stale. Queries for dropped or renamed columns will fail
-  with cryptic SQL errors (e.g. "column X could not be found in any table in scope").
-
-  Rebuild from main:
-    CGO_ENABLED=0 go build -tags gms_pure_go ./cmd/bd
-
-  Or install the latest release:
-    CGO_ENABLED=0 go install -tags gms_pure_go github.com/steveyegge/beads/cmd/bd@latest
-
-  To proceed despite the risk (some read commands may still work):
-    BD_IGNORE_SCHEMA_SKEW=1 bd <command>
-    bd --ignore-schema-skew <command>
-````
-
-**When this fires:** only when the database schema is *ahead* of the binary
-(a newer binary migrated the database; this binary doesn't know those
-migrations). Upgrading an older schema requires consent in 1.4.0.
-The check runs whenever a store opens: embedded, server mode,
-a proxied-server workspace, and `bd serve` at startup. A `bd serve` that was
-already running when a newer `bd` migrated the database keeps serving until it
-is restarted, and proxied `--dry-run`/`--inspect` previews don't check, so
-restart long-running servers after migrating with a newer `bd`.
-
-**Escape hatch:** `BD_IGNORE_SCHEMA_SKEW=1` (or `--ignore-schema-skew`) bypasses
-the guard with a warning on stderr. Use this only if you know the forward
-migrations are additive and safe for your specific workload.
+Before migrating, stop all clients and `bd serve`, then back up with your
+current version of `bd`. Upgrade all clients and servers before resuming work.
+See [Upgrading](docs/getting-started/upgrading.md#shared-servers).
 
 ## 🔌 HTTP Backend (experimental)
 
