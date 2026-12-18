@@ -271,37 +271,6 @@ When a teammate clones the repo, `bd bootstrap` auto-detects the existing databa
 
 See [`bd dolt`](/cli-reference/dolt) for CLI details. For remote configuration, see [Dolt architecture](/architecture/dolt); for federation, see [federation](/multi-agent/federation).
 
-## Optional: Notion sync
-
-If you keep project issues in Notion, supply `NOTION_TOKEN` through your shell or secret manager. See [Notion setup](/integrations/notion).
-
-`bd config set` never writes the token to the Dolt database, so `bd dolt push` does not send it to a remote. It writes the token to `.beads/config.yaml` instead, and refuses when that file is tracked by git, as it is after `bd init` in a git repository.
-
-Then either create a new Beads database under a parent page or connect to an existing target:
-
-```bash
-bd notion init --parent PAGE_ID
-# or
-bd notion connect --url NOTION_URL
-```
-
-Directly setting `notion.data_source_id` remains available as an escape hatch for advanced setups.
-
-Check which auth source is active and whether the target schema is ready:
-
-```bash
-bd notion status
-bd notion status --json
-```
-
-Preview or run sync:
-
-```bash
-bd notion sync --dry-run
-```
-
-Check the target first. `bd notion sync` both imports and publishes issues. For one direction, use `bd notion sync --pull` or `bd notion sync --push`.
-
 ## Database location
 
 By default (embedded mode), data is stored in `.beads/embeddeddolt/` within your repository.
@@ -357,6 +326,7 @@ In server mode, [back up](/getting-started/upgrading#back-up-first-with-the-bina
 - Search issues: `bd list --status open`
 - Detect cycles: `bd dep cycles`
 - Gates for PR/CI sync: [`bd gate`](/cli-reference/gate)
+- [Sync with Notion](/integrations/notion)
 - More sync scenarios: [`bd dolt`](/cli-reference/dolt)
 - Full command list: [CLI Reference](/cli-reference/index)
 
