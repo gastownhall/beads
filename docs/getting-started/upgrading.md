@@ -23,21 +23,27 @@ bd version
 bd upgrade review
 bd upgrade review --json  # Machine-readable
 
-# Recent changes, even if there is no previous version on record
+# The full release history (large; every version bd knows about)
 bd info --whats-new
 ```
 
 ## Short Version
 
-1. Check `bd dolt remote list` with your current binary. For [shared or proxied servers](#shared-servers), follow the server procedure instead. For [older storage layouts](#cross-era-upgrades), check the upgrade path first.
-2. With your current `bd`, sync [remote-backed databases](#remote-backed-databases-and-multiple-clones) before installing the new binary. On each clone, run `bd dolt pull`, `bd dolt commit` and `bd dolt push`.
-3. [Back up](#back-up-first-with-the-binary-you-have-now) each database outside `.beads/`.
-4. Upgrade using the command that matches your install method. If you share a remote, only the designated migrator upgrades first.
-5. To migrate, run `bd migrate schema` once per database. Stop on any refusal. With a remote, publish the migrated schema with `bd dolt push`.
+For [shared or proxied servers](#shared-servers) or [older storage layouts](#cross-era-upgrades), follow the linked procedure instead. With a [shared remote](#remote-backed-databases-and-multiple-clones), upgrade the designated migrator first.
 
-Other embedded clones must not migrate independently. After the migrator pushes, each
-other clone runs `bd dolt pull` with its current binary, then immediately installs the new
-one. A clone that already has the new binary should follow [upgrade recovery](/recovery/upgrade#another-clone-already-migrated). [Verify each workspace](#after-upgrading).
+1. With your current `bd`, sync remote-backed databases before installing the
+   new binary:
+   `bd dolt pull`
+   `bd dolt commit`
+   `bd dolt push`
+2. [Back up](#back-up-first-with-the-binary-you-have-now) **with that same current binary** outside `.beads/` on each machine.
+3. Upgrade using the command that matches your install method.
+4. Run `bd migrate schema` once per database. With a remote, only the designated migrator runs it, then publishes with `bd dolt push`.
+5. [Verify the upgrade](#after-upgrading).
+
+Other clones must not migrate independently. After the migrator pushes, each
+other clone runs `bd dolt pull` with its current binary, then installs the new
+one. If a clone already has the new binary, follow [upgrade recovery](/recovery/upgrade#another-clone-already-migrated).
 
 ## Upgrading
 
@@ -149,8 +155,6 @@ The migration can finish while the database opens. Even on the first run, you ma
 
 ### Upgrading to 1.3.0
 
-The following example describes the older 1.3.0 upgrade. In 1.4.0, installing the binary does not migrate the database, and ordinary commands require consent before migration.
-
 A 1.2.2 or 1.1.x database sits at schema v53, and 1.3.0 knows v66. That is more
 than a routine upgrade: 1.2.2 was a recovery release that shipped the 1.1 code
 under a higher version number, so there is a release line's worth of schema
@@ -173,8 +177,8 @@ bd backup sync                         # take the snapshot
 
 #### What the migration looks like
 
-In 1.3.0 on an embedded or local store, the first command you run after installing
-applies the whole set, in place. (A shared `dolt sql-server` is never
+On an embedded or local store, the first command you run after installing
+1.3.0 applies the whole set, in place. (A shared `dolt sql-server` is never
 auto-migrated — see [Shared servers](#shared-servers) below.) The main series
 runs 0054 → 0066 (13 migrations), and then the clone-local series runs through
 the same printer with its own numbering, 0012 → 0026 — so it is about
@@ -241,9 +245,8 @@ explicit consent, precisely so the fleet upgrade can come first.
 
 To go back after a 1.4.0 migration, [restore your pre-upgrade backup](#recovery-after-upgrade).
 
-Once you are on the new binary, `bd upgrade review` prints exactly the changes
-between the version you were running and this one. Several commands changed
-defaults, so read it before your first session.
+If `bd upgrade review` reports no previous version after a 1.3.x upgrade,
+run `bd info --whats-new` after migration.
 
 ### Remote-backed databases and multiple clones
 
@@ -294,7 +297,11 @@ what to plan for.
 
 **Back up before you migrate.** Schema migrations assume the database matches
 the shape the previous migrations left behind; real databases sometimes drift
-(interrupted writes, tooling bugs, very old bootstraps). [Take a full backup](#back-up-first-with-the-binary-you-have-now) outside the workspace. Also export local-only issues before migrating each database.
+(interrupted writes, tooling bugs, very old bootstraps). [Back up outside the workspace](#back-up-first-with-the-binary-you-have-now) and export local-only issues on each clone.
+
+`bd export` captures issues, not Dolt history or config — for a full snapshot
+also copy the `.beads` directory (or `dolt backup` in server mode) while no
+`bd` command is running.
 
 **Single clone (including a solo user with a remote):**
 
@@ -402,6 +409,12 @@ If a clone was instead migrated independently and `bd dolt pull` later fails
 with `cannot merge because table dependencies has different primary keys in its
 common ancestor`, the schema has already forked — follow the recovery playbook:
 [the pk-fork-refused runbook](/recovery/init-safety#pk-fork-refused).
+
+<Note>
+`bd doctor` includes a migration-content-skew check that flags a forked
+schema against the cached remote ref — a useful post-upgrade verification.
+In 1.4.0, full diagnostics require server mode.
+</Note>
 
 ### Pre-upgrade audit events on adopting clones
 
@@ -608,7 +621,8 @@ bd migrate schema              # add --global for the shared global database
 bd doctor
 ```
 
-A 1.3.1 client could still read some 1.2.x servers ([#7285](https://github.com/gastownhall/beads/issues/7285)). Between steps 1 and 2, an upgraded client's writes are refused with the gate's
+A 1.3.1 client could still read some 1.2.x servers ([#7285](https://github.com/gastownhall/beads/issues/7285)).
+Between steps 1 and 2, an upgraded client's writes are refused with the gate's
 guidance. Its reads keep working only while the old schema has every column
 the new `bd` reads. Coming from bd 1.3.x or older to 1.4, every issue read
 fails with `schema version mismatch` until step 2: 1.4 reads `arrival_seq`

@@ -190,7 +190,7 @@ Yes — beads is offline-first. Core issue commands run against a local Dolt dat
 
 ### How do I use beads in CI/CD?
 
-In an initialized workspace, run commands directly — embedded mode is the default, so no server is required:
+Just run commands — embedded mode is the default, so no server is required:
 
 ```bash
 bd list --json
@@ -303,7 +303,13 @@ Because `bd.exe` is a native binary, two integration details catch people out: N
 
 Yes — beads works from normal git worktrees with no special setup. All worktrees in a repository share the same `.beads` workspace; `bd` discovers it from linked worktrees automatically.
 
-If an old beads version left hidden worktrees under `.git/` (from a since-removed sync-branch feature), follow [Worktrees: Legacy Cleanup](/reference/worktrees#legacy-cleanup).
+If an old beads version left hidden worktrees under `.git/` (from a since-removed sync-branch feature), locate them first:
+
+```bash
+git worktree list
+```
+
+See [Worktrees](/reference/worktrees) for details and legacy cleanup.
 
 ## Troubleshooting
 

@@ -3,7 +3,7 @@ title: Quick Start
 description: Initialize beads, create issues with dependencies, find ready work, and sync with your team in a few minutes
 ---
 
-Get up and running with Beads in a few minutes. For your first run, follow the steps through [Work the queue](#work-the-queue). The examples use a README draft and review. You don't need to write a file.
+Get up and running with Beads in a few minutes. For your first run, follow the steps through [Work the queue](#work-the-queue).
 
 ## Why Beads?
 
@@ -22,22 +22,15 @@ Open issues: Draft the README, Review the README
 $ bd ready
 ○ beads-demo-331 P2 Draft the README
 
-$ bd ready --explain --json | jq '.blocked[0] | {id, title, blocked_by}'
+$ bd ready --explain --json | jq '.blocked[0]'
 {
   "id": "beads-demo-998",
   "title": "Review the README",
-  "blocked_by": [
-    {
-      "id": "beads-demo-331",
-      "priority": 2,
-      "status": "open",
-      "title": "Draft the README"
-    }
-  ]
+  "blocked_by": [{"id": "beads-demo-331", "title": "Draft the README", "status": "open"}]
 }
 ```
 
-The review waits until the draft is closed. You can also run `bd ready --explain` on its own.
+The review waits until the draft is closed. JSON output is abbreviated.
 
 ## Installation
 
@@ -59,7 +52,7 @@ cd beads-demo
 bd init
 ```
 
-Press **Enter** for both defaults. You're working in your own repository and don't need a separate issue export.
+Press **Enter** for both defaults in this demo.
 
 ```text
 Contributing to someone else's repo? [y/N]:
@@ -115,31 +108,21 @@ git config --get beads.role
 
 ```bash
 bd create "Draft the README"
-```
-
-```text
-✓ Created issue: beads-demo-331 — Draft the README
-  Priority: P2
-  Status: open
-```
-
-[Hash IDs](/core-concepts/hash-ids) let people create issues independently in different clones.
-
-```bash
 bd create "Review the README"
 ```
 
 ```text
+✓ Created issue: beads-demo-331 — Draft the README
 ✓ Created issue: beads-demo-998 — Review the README
-  Priority: P2
-  Status: open
 ```
 
-List both issues with `bd list`.
+[Hash IDs](/core-concepts/hash-ids) let people create issues independently in different clones.
 
 ## Hierarchical issues (epics)
 
-For large features, use hierarchical IDs to organize work. **Skip to [Add dependencies](#add-dependencies) for the README demo.** Try this example in a separate project so the extra issues don't appear in your ready queue.
+**Optional:** Try this in a separate project to keep the demo queue unchanged, or skip to [Add dependencies](#add-dependencies).
+
+For large features, use hierarchical IDs to organize work:
 
 ```bash
 # Create epic (generates parent hash ID)
@@ -187,7 +170,14 @@ beads-demo-998: Review the README [P2] (open) [BLOCKED]
     └── beads-demo-331: Draft the README [P2] (open) [blocks]
 ```
 
-`bd list` still shows both open issues.
+```bash
+bd list
+```
+
+```text
+○ beads-demo-998 P2 Review the README
+○ beads-demo-331 P2 Draft the README
+```
 
 ## Find ready work
 
@@ -259,16 +249,14 @@ bd stats
 
 ## Team sync
 
-The demo has no remote. In a shared project, [check the destination](/getting-started/sync-setup) before publishing issue history. Dolt stores data under `refs/dolt/data` on the same Git remote, separate from standard Git refs. In repos with `origin`, `bd init` configures that Dolt remote automatically.
+Share issues with your team using Dolt remotes. Dolt stores data under `refs/dolt/data` on the same Git remote, separate from standard Git refs. In repos with `origin`, `bd init` configures that Dolt remote automatically.
+
+The demo has no remote. In a shared project, [check the destination](/getting-started/sync-setup) before publishing issue history.
 
 ```bash
+# Verify the remote, or add one if the repo had no origin during init
 bd dolt remote list
-```
-
-Only if no remote is configured, add your repository URL, for example:
-
-```bash
-bd dolt remote add origin git+ssh://git@github.com/org/repo.git
+# bd dolt remote add origin git+ssh://git@github.com/org/repo.git
 ```
 
 ```bash
@@ -289,7 +277,7 @@ If you keep project issues in Notion, supply `NOTION_TOKEN` through your shell o
 
 `bd config set` never writes the token to the Dolt database, so `bd dolt push` does not send it to a remote. It writes the token to `.beads/config.yaml` instead, and refuses when that file is tracked by git, as it is after `bd init` in a git repository.
 
-Then either create a new Beads database under a parent page or connect to an existing Notion database or data source:
+Then either create a new Beads database under a parent page or connect to an existing target:
 
 ```bash
 bd notion init --parent PAGE_ID
@@ -306,7 +294,13 @@ bd notion status
 bd notion status --json
 ```
 
-Preview with `bd notion sync --dry-run`. Check the target before running `bd notion sync`, which both imports and publishes issues. For one direction, use `bd notion sync --pull` or `bd notion sync --push`.
+Preview or run sync:
+
+```bash
+bd notion sync --dry-run
+```
+
+Check the target first. `bd notion sync` both imports and publishes issues. For one direction, use `bd notion sync --pull` or `bd notion sync --push`.
 
 ## Database location
 

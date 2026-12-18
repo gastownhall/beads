@@ -14,8 +14,6 @@ Run this command to see the built-in setup recipes supported by your installed `
 bd setup --list
 ```
 
-For issue sync with Notion, see [Notion setup](/integrations/notion).
-
 ## Built-in Setup Recipes
 
 | Recipe | Integration | Primary setup surface |

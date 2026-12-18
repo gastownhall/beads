@@ -34,22 +34,24 @@ which -a bd
 # Example output showing conflict:
 # /Users/you/go/bin/bd        <- From go install (older)
 # /opt/homebrew/bin/bd        <- From Homebrew (newer)
+
+# Verify after putting the intended installation first on PATH
+which bd
+bd version
 ```
 
 This happens when a binary from an earlier `go install` sits in `~/go/bin/`
-ahead of a newer package-manager install. Put the intended installation first on `PATH`. Open a fresh shell and
-verify `bd version`. Keep the matching old binary available until you
-have a [pre-upgrade backup](/getting-started/upgrading).
+ahead of a newer package-manager install. Choose one installation method
+(Homebrew recommended) and stick with it.
 
 Git hooks can select a different `bd` than your interactive shell does; see
 [Hooks run a different bd than your shell](#hooks-run-a-different-bd-than-your-shell).
 
 ### `zsh: killed bd` on macOS
 
-Check where the binary came from and verify the archive against the
-release checksums. Reinstall from a trusted [installation source](/getting-started/installation)
-if needed. If a verified binary still fails, report the macOS version,
-CPU architecture and installation method.
+Verify the download against the release checksums. If a fresh
+[installation](/getting-started/installation) still crashes, please
+[file an issue](https://github.com/gastownhall/beads/issues).
 
 ### Permission denied
 
@@ -64,19 +66,26 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### Antivirus flags bd as malware
 
-Keep the file quarantined until you verify the download against the
-checksums on the [release page](https://github.com/gastownhall/beads/releases).
-See [Antivirus guidance](/reference/antivirus).
+Kaspersky, Windows Defender, and others sometimes flag `bd` as a generic
+trojan. Go binaries can trigger false positives from antivirus
+heuristics. Keep the file quarantined and verify its SHA256 checksum against the
+[GitHub release page](https://github.com/gastownhall/beads/releases) before
+adding an exclusion. See [Antivirus False Positives](/reference/antivirus) for
+per-vendor instructions.
 
 ## Database Issues
 
 ### Database not found
 
-Check `bd where` and any `BEADS_DIR` override. To check a known workspace
-without changing your shell settings, run `BEADS_DIR=/path/to/.beads bd list`.
-For a fresh Git clone,
-[preview bootstrap](/getting-started/sync-setup#cloning-to-a-new-computer).
-Only run `bd init` when creating a new database.
+Check `bd where` first. For a fresh Git clone, [preview bootstrap](/getting-started/sync-setup#cloning-to-a-new-computer).
+
+```bash
+# Initialize beads only for a new database
+bd init
+
+# Or point bd at an existing .beads directory
+BEADS_DIR=/path/to/.beads bd list
+```
 
 ### Missing metadata.json: bd refuses to open, or picked the wrong database
 
@@ -87,12 +96,22 @@ from a known-good copy before opening the workspace again.
 
 ### Database locked
 
-Let active operations finish. Check whether an editor, agent or
-background process is still using the database. Shut that client down
-normally, then retry. For a shared server, coordinate any restart with
-its users.
+Let active operations finish and close any clients still using the database.
+Coordinate a shared server restart with its users.
 
-Leave Dolt lock files intact. If the problem persists, see [database recovery](/recovery/database-corruption).
+```bash
+# Find running bd processes
+ps aux | grep bd
+
+# Try again
+bd list
+```
+
+<Warning>
+Do NOT remove files inside `.dolt/` directories (including `noms/LOCK`).
+These are Dolt-internal files — removing them can cause unrecoverable data
+corruption. Dolt manages these files itself.
+</Warning>
 
 For high-concurrency scenarios (multiple agents), server mode
 (`bd init --server`) handles concurrent access natively via `dolt sql-server`.
@@ -111,8 +130,11 @@ Distinguish **logical consistency issues** (ID collisions, wrong prefixes)
 from **physical database corruption** (disk failures, power loss, filesystem
 errors).
 
-For logical issues in server mode, start with `bd doctor`. Review
-its findings before applying any repairs.
+Logical consistency issues are not corruption. In server mode, preview repairs before applying them with `bd doctor --fix`:
+
+```bash
+bd doctor --dry-run
+```
 
 Embedded mode runs only `bd doctor --check=artifacts`, `--check=conventions`
 and `--check=pollution`.
@@ -159,16 +181,20 @@ lock file. `bd` will not run Dolt's data-loss repair mode automatically, and
 [Engine won't open](/recovery/database-corruption#engine-wont-open). Preserve
 the damaged store and its configuration first, then recover into a fresh store
 from a current remote (`bd bootstrap --dry-run`), a Dolt-native backup, or a
-JSONL export. Keep the original until you verify the recovered issues
-and account for changes that never reached the remote.
+JSONL export. Keep the original until you verify the recovered issues.
+
+If the remote may be stale, keep the corrupt directory for forensics and
+inspect it with `dolt fsck` before considering
+`dolt fsck --revive-journal-with-data-loss`. Only use the revive path after
+reviewing Dolt's data-loss warning.
 
 ### `failed to import: issue already exists`
 
-Check `bd version` and verify that the export belongs to this project.
-In 1.4.0, preview the effect with `bd import --dry-run <file>`. Compare
-the conflicting IDs with `bd show <id>`. Keep the existing database
-intact. If you need to inspect a different history, use a separate
-workspace. See [import behavior](/cli-reference/import).
+Check that the export belongs to this project. Preview the [import](/cli-reference/import) before changing any issues:
+
+```bash
+bd import --dry-run issues.jsonl
+```
 
 ### Imported children whose parent is gone
 
@@ -325,8 +351,11 @@ lsof -i :<port>
 cat .beads/metadata.json | grep port
 ```
 
-Confirm the server is listening on the configured port and retry after
-the circuit breaker cools down. Coordinate any restart with other users.
+**Fix:** Confirm the server is listening on the configured port and retry
+after the circuit breaker cools down. Coordinate any restart with other users.
+
+On macOS, `/tmp` is a symlink to `/private/tmp`, which is not always cleared
+on restart — the state file can persist across reboots.
 
 ## Dolt Server Issues
 
@@ -688,8 +717,15 @@ Commit the mode repair after review.
 
 ### "Branch already checked out" or unexpected `.git/beads-worktrees/`
 
-Run `git worktree list` to see which checkout holds the branch.
-Save any uncommitted work and follow [legacy cleanup](/reference/worktrees#legacy-cleanup).
+Older beads versions created hidden git worktrees for a removed sync-branch
+feature; leftovers can lock branches (`fatal: 'main' is already checked out
+at .../beads-worktrees/...`). Locate the worktree and save any changes first:
+
+```bash
+git worktree list
+```
+
+See [Worktrees: Legacy Cleanup](/reference/worktrees#legacy-cleanup).
 
 ## Dependency Issues
 
@@ -737,8 +773,8 @@ bd show <issue-id>
 bd dep tree <issue-id>
 ```
 
-A `blocks` dependency makes one issue wait for another. A `related` link
-doesn't. See [Dependencies](/core-concepts/dependencies).
+Different dependency types have different meanings — `blocks` gates
+ready work. See [Dependencies](/core-concepts/dependencies).
 
 ## Performance Issues
 

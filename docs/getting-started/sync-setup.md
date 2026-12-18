@@ -3,7 +3,7 @@ title: Sync Setup Guide
 description: "Set up Dolt sync so issue data follows you across machines: remotes, bootstrapping a clone, and day-to-day push and pull"
 ---
 
-Set up beads with Dolt sync so your issues follow you across computers. Teammates see changes after pushing and pulling. Two clones can claim the same issue before syncing. Joining a team? Start with [Cloning to a New Computer](#cloning-to-a-new-computer).
+Set up beads with Dolt sync so your issues follow you across computers. Teammates see changes after pushing and pulling. Two clones can claim the same issue before syncing.
 
 ## Prerequisites
 
@@ -14,16 +14,11 @@ Embedded mode includes Dolt. Server mode also needs the Dolt CLI and server.
 | **bd** (beads CLI) | 1.4.0 | See [Installation](/getting-started/installation) |
 | **Dolt** | 2.6.0 or newer (`bd` refuses older); install the pinned version, not "latest" | See [Which Dolt version to install](/architecture/dolt#which-dolt-version-to-install) |
 
-Check the version on each machine before syncing:
+Verify the installed versions:
 
 ```bash
 bd version
-```
-
-In server mode, also run:
-
-```bash
-dolt version   # must match the pinned version (2.6.0 or newer)
+dolt version   # server mode only (2.6.0 or newer)
 ```
 
 Install a specific Dolt version rather than `releases/latest`. On Dolt 2.3.0
@@ -41,7 +36,7 @@ already have.
 
 ### 1. Initialize beads
 
-Use this for a new database. `bd init` can commit project configuration, hooks and agent instructions. Share the setup commit through Git.
+Joining a team? Skip to [Cloning to a New Computer](#cloning-to-a-new-computer). For a new database, share the `bd init` setup commit through Git.
 
 ```bash
 cd your-project
@@ -133,6 +128,7 @@ In a fresh clone, preview the database source first:
 ```bash
 git clone git@github.com:org/repo.git
 cd repo
+
 bd bootstrap --dry-run
 ```
 
@@ -161,24 +157,18 @@ If `bd bootstrap` succeeds, you're done — skip to [Day-to-day Sync](#day-to-da
 
 ### Manual path (if bootstrap fails)
 
-If the automatic lookup fails, use `bd init --remote` in a **fresh,
-uninitialized clone**. Keep any existing workspace intact. If bootstrap
-reported `Database already exists`, check `bd dolt status` and
-`bd dolt remote list` there before deciding how to proceed.
+If automatic lookup fails, use a fresh, uninitialized clone. `bd bootstrap` leaves an existing database untouched.
 
-**Step 1. Confirm the remote has beads data**
+**Step 1: Confirm the remote has beads data**
 
 ```bash
 git ls-remote origin refs/dolt/data
+# Expected: <hash>  refs/dolt/data
 ```
 
-If the command fails or the ref is absent, stop and confirm the remote
-with your team. Initializing against a remote without Beads history can
-create an empty local database.
+If the ref is missing, stop and confirm the remote with your team.
 
-**Step 2. Initialize from the verified remote**
-
-Check the Git URL first.
+**Step 2: Initialize beads**
 
 ```bash
 git remote get-url origin
@@ -194,17 +184,14 @@ Remove any embedded credentials first because Beads saves the URL in project con
 bd init --remote https://github.com/org/repo.git
 ```
 
-This clones the Dolt data and persists `sync.remote`. You can skip
-`bd dolt remote add`.
+This clones the Dolt data and persists `sync.remote`.
 
-**Step 3. Verify**
+**Step 3: Verify**
 
 ```bash
-bd dolt remote list
-bd list
+bd dolt remote list   # should show origin
+bd list               # should show your issues
 ```
-
-Check for `origin` and the issue ID from the first computer.
 
 ## Day-to-day Sync
 

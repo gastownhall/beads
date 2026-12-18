@@ -319,7 +319,7 @@ brew install beads
 cd your-project
 bd init
 
-# 3. Set up an editor integration if needed (choose one)
+# 3. Setup editor integration (choose one)
 bd setup claude   # Claude Code - installs SessionStart hooks
 bd setup copilot  # GitHub Copilot CLI - creates .copilot-plugin/plugin.json + .github/copilot-instructions.md
 bd setup cursor   # Cursor IDE - creates .cursor/rules/beads.mdc
@@ -476,10 +476,15 @@ Upgrade checklist for Beads 1.4.0. Migration is one-way. Stop writers and [check
    `bd dolt pull`
    `bd dolt commit`
    `bd dolt push`
-2. [Back up with the current binary](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) outside `.beads/`. A JSONL export alone cannot restore the database.
-3. Upgrade using the command that matches your install method below. For multiple clones, upgrade only the designated migrator first.
-4. To consent to migration, run `bd migrate schema` once per database. For a remote, publish with `bd dolt push`. Other embedded clones pull with the old binary and immediately install the new one.
-5. [Verify the upgrade](/getting-started/upgrading#after-upgrading).
+2. [Back up before migration](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) outside `.beads/`. A JSONL export alone cannot restore the database.
+3. Upgrade using the command for your install method below. With a remote, only the designated migrator upgrades first.
+4. Run `bd migrate schema` once per database. With a remote, the designated migrator publishes the result with `bd dolt push`.
+5. After upgrading:
+   `bd info --whats-new`
+   `bd hooks install`
+   `bd version`
+
+Other clones pull with the old binary before installing the new one. For the full procedure, see [Upgrading](/getting-started/upgrading).
 
 ### Quick install script (macOS/Linux/FreeBSD)
 

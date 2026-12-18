@@ -12,7 +12,7 @@ Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `int
 beads has two complementary configuration systems:
 
 1. **Tool-level configuration** (YAML, managed by [Viper](https://github.com/spf13/viper)) — startup flags and tool behavior, stored in `config.yaml` files. These are user preferences: output format, auto-commit behavior, CLI ergonomics.
-2. **Project-level configuration** (managed by `bd config`) — status maps, and project-specific settings, stored in the Dolt database. Some keys are routed to `config.yaml` instead (see [YAML-only keys](#yaml-only-keys-startup-settings) below).
+2. **Project-level configuration** (managed by `bd config`) — status maps and project-specific settings stored in the Dolt database. Some keys are routed to `config.yaml` instead (see [YAML-only keys](#yaml-only-keys-startup-settings) below).
 
 The split is deliberate: tool settings can be user-specific or tracked in Git; project config is team-shared and travels with the database when you run `bd dolt push`. That is also why recognized secret keys are routed to YAML — see [Security](#security-where-secrets-live).
 
@@ -49,9 +49,7 @@ For Viper-managed (YAML) keys, highest to lowest:
 3. **`config.yaml`** files (in the order listed above)
 4. **Built-in defaults**
 
-Project settings in Dolt follow the rules of the integration that reads
-them. For instance, GitHub accepts `GITHUB_OWNER` and `GITHUB_REPO`.
-See [integration settings](#integration-configuration).
+Some project settings have environment overrides. For instance, [GitHub](#integration-configuration) accepts `GITHUB_OWNER` and `GITHUB_REPO`.
 
 bd pins the AI, tracker (GitHub, GitLab, Azure DevOps, Jira, Linear) and remote Dolt server endpoint each workspace sends credentials to, in `~/.config/beads/trusted-endpoints.json` (`$XDG_CONFIG_HOME/beads/` when set, `%APPDATA%\beads\` on Windows). That location is resolved from your shell environment only — a committed `.beads/.env` that sets `XDG_CONFIG_HOME`, `APPDATA` or `HOME` cannot relocate the pin store. The vendor default endpoint and bd's local Dolt server pin on first use; a custom endpoint from shared configuration is refused until a private source confirms it, and the confirmation pins it. The comparison covers scheme, host, port and path. If an endpoint from shared configuration (`.beads/config.yaml`, `.beads/config.local.yaml`, `.beads/.env`, `.beads/metadata.json` or the synced database) later differs from the pin, bd refuses to send the credential. The Dolt server pin is enforced wherever `BEADS_DOLT_PASSWORD` would be sent, including the `bd dolt status` and `bd dolt clean-databases` diagnostics and the `bd doctor` checks and repairs. To confirm an intended change, set the endpoint's environment variable in your shell (not in `.beads/.env`) or the key in `~/.config/bd/config.yaml`; to reset, delete the workspace's entry from the pin file. Dolt remote credentials (`DOLT_REMOTE_USER`/`DOLT_REMOTE_PASSWORD` for `sync.remote` and federation peers) are not covered by these pins.
 
@@ -334,10 +332,7 @@ export BEADS_ACTOR="my-github-handle"
 
 ## Project-Level Settings (Database)
 
-These settings generally travel with the database. Secret and startup
-keys follow the [YAML routing rules](#yaml-only-keys-startup-settings).
-Some settings also have environment variables, including
-[versioned issue history](#versioned-issue-history).
+These are written to the Dolt database by `bd config set`. Some have environment overrides. For example, `versioned-history.enabled` also honors `BD_VERSIONED_HISTORY_ENABLED` (see [Versioned Issue History](#versioned-issue-history)).
 
 | Namespace | Purpose |
 |---|---|
@@ -632,11 +627,9 @@ If bd cannot tell whether a marker is present — a permission error on the mark
 
 ## Security: Where Secrets Live
 
-- Use your secret manager to supply tokens through environment variables.
-  `bd config set` routes recognized secret keys to YAML and normally refuses
-  Git-tracked files. A custom setting can still publish sensitive data.
-- If an older version stored a token in the database, rotate the token and
-  remove the setting. Removing a row leaves earlier copies in history.
+- `bd config set` routes recognized secret keys to `config.yaml`. Database config is pushed to remotes, so never put credentials in custom settings.
+- Writing a secret to a git-tracked `config.yaml` is refused unless you pass `--force-git-tracked`; environment variables are the safer default.
+- Rotate any token previously stored in the database. Removing a row leaves earlier copies in history.
 - `bd init` writes a `.beads/.gitignore` that keeps the database directories (`embeddeddolt/`, `dolt/`), runtime files, push state, and the federation credential key out of git.
 
 ## Example `.beads/config.yaml`
