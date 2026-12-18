@@ -688,7 +688,9 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 //
 // It writes only inside a git work tree, where an untracked lock file is what
 // a `git add .` picks up, and leaves an untracked home directory alone, as
-// bd init does (GH#4635).
+// bd init does (GH#4635). A stealth workspace (bd init --stealth) gets the
+// patterns in .git/info/exclude instead, so connect never touches a tracked
+// file there either.
 func ensureConnectProjectGitignore(beadsDir string) error {
 	root := filepath.Dir(beadsDir)
 	if initArtifactGitCommand(root, "rev-parse", "--is-inside-work-tree").Run() != nil {
@@ -696,6 +698,9 @@ func ensureConnectProjectGitignore(beadsDir string) error {
 	}
 	if isUserHomeDir(root) && !isGitWorkTreeRoot(root) {
 		return nil
+	}
+	if isStealthRepo(root) {
+		return addProjectPatternsToGitExclude(root, doctor.ProjectGitignorePatterns, false)
 	}
 	return doctor.EnsureProjectGitignore(root)
 }
