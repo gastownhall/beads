@@ -42,3 +42,36 @@ func TestDetectRenderOptsLeavesADoltWorkspaceUnconnected(t *testing.T) {
 		t.Fatal("detectRenderOpts marked a Dolt workspace as connected")
 	}
 }
+
+// Detection only reads the workspace: a legacy config.json is neither
+// migrated to metadata.json nor rewritten.
+func TestDetectRenderOptsDoesNotMigrateALegacyConfig(t *testing.T) {
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A .db file makes the directory a workspace for discovery without a
+	// metadata.json; config.json is the legacy metadata file.
+	if err := os.WriteFile(filepath.Join(beadsDir, "beads.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(beadsDir, "config.json")
+	body := []byte(`{"database":"beads.db","backend":"http"}`)
+	if err := os.WriteFile(legacy, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEADS_DIR", beadsDir)
+
+	_ = detectRenderOpts()
+
+	if _, err := os.Stat(filepath.Join(beadsDir, "metadata.json")); !os.IsNotExist(err) {
+		t.Fatalf("detection wrote metadata.json (stat err %v)", err)
+	}
+	got, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatalf("detection removed config.json: %v", err)
+	}
+	if string(got) != string(body) {
+		t.Fatalf("detection rewrote config.json: %s", got)
+	}
+}
