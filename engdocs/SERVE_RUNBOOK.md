@@ -135,8 +135,11 @@ truncates before writing cannot lock every client out.
 Tokens are held and compared as SHA-256 digests in constant time, so the
 process holds no raw credential and a heap dump discloses none.
 
-The refusal is `401` with `code: unauthenticated` and `WWW-Authenticate:
-Bearer`. Its `detail` is a fixed string and never echoes what was presented; a
+The refusal is `401` with `code: unauthenticated` and an RFC 6750 challenge:
+`WWW-Authenticate: Bearer realm="beads"` with no credential or another scheme,
+`Bearer realm="beads", error="invalid_request"` for a `Bearer` header with no
+token, and `Bearer realm="beads", error="invalid_token"` for a token the file
+does not hold. BDP mounts send the same header. Its `detail` is a fixed string and never echoes what was presented; a
 missing header, a wrong scheme and an unrecognized token are deliberately one
 code. Each one logs `event=auth_refused` with `reason=missing`,
 `reason=malformed` or `reason=unknown_token`, which is where an operator tells
@@ -468,6 +471,8 @@ Fields, in order:
 | `conns` | Live accepted connections at that moment — watch this climb toward 64. |
 | `remote_addr` | Which client; on loopback the port identifies the local process. |
 | `refused` | Present only when the request was refused for a specific value: the offending value. |
+| `auth_method` | Present only on a request whose credential was accepted: the method that accepted it, `static-bearer` for the token file (`unknown` if an authenticator accepted without naming one). Never a credential. |
+| `auth_subject` | Present only when the accepting authenticator verified an identity. Never set for the token file: a token from it is a shared secret that names nobody. |
 
 The per-process random prefix means ids from two servers, or two runs of one
 server, never collide in a shared log.
@@ -483,7 +488,7 @@ Other events on the same stream:
 | Event | When |
 |---|---|
 | `startup` | Bound address, mode, database source (`db=provider` or `db=roles`), workspace, beads directory, database, host allowlist, capabilities, and `auth` — `none`, or `bearer (<token file path>)`. Check `auth` after a deploy rather than inferring it from a process listing. |
-| `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. |
+| `auth_refused` | A `401`. Carries `request_id`, `op`, `remote_addr` and `reason` (`missing`, `malformed`, `unknown_token`). A burst of `unknown_token` from one peer is a client left on a rotated-out token; `missing` is a client that was never configured with one. A server built with further authenticators (a library caller's `Config.Authenticators`; `bd serve` configures none) can also log `ambiguous_credential` (a `400`: more than one credential carrier), `error` (an authenticator could not decide) and `invalid_reason` (an authenticator gave a reason that is not a short lowercase token). |
 | `auth_reload_error` | The token file could not be re-read. **Not** a refusal — the last-good set stays in force — but the file an operator is rotating is unreadable and nothing else says so. |
 | `limits` | The operating envelope this build compiled in. Log it, then compare against this page. |
 | `request_error` | Accompanies a ≥500, carrying the real error the body withholds. Join on `request_id`. Not emitted when the client hung up (see above). |

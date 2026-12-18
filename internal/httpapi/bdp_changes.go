@@ -249,7 +249,7 @@ func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	if status < 200 || status >= 300 {
-		bdpWriteChangesFault(w, rec, status, cw.body.Bytes())
+		bdpWriteChangesFault(w, rec, status, cw.header, cw.body.Bytes())
 		return
 	}
 	var page struct {
@@ -257,7 +257,7 @@ func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
 		Head    int64             `json:"head"`
 	}
 	if err := json.Unmarshal(cw.body.Bytes(), &page); err != nil {
-		bdpWriteChangesFault(w, rec, http.StatusInternalServerError, cw.body.Bytes())
+		bdpWriteChangesFault(w, rec, http.StatusInternalServerError, nil, cw.body.Bytes())
 		return
 	}
 	out := bdpChangePage{Items: make([]json.RawMessage, 0, len(page.Records))}
@@ -265,7 +265,7 @@ func (s *Server) bdpChanges(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range page.Records {
 		ev, seq, err := bdpChangeEvent(raw)
 		if err != nil {
-			bdpWriteChangesFault(w, rec, http.StatusInternalServerError, raw)
+			bdpWriteChangesFault(w, rec, http.StatusInternalServerError, nil, raw)
 			return
 		}
 		out.Items = append(out.Items, ev)
@@ -338,14 +338,16 @@ func bdpChangeEvent(raw json.RawMessage) (json.RawMessage, int64, error) {
 // bdpWriteChangesFault answers a pull the journal refused as a bare Core
 // Problem carrying the v0 problem in `v0`. A disabled journal is a channel
 // that does not exist here (404 resource-not-found); a checkpoint pruned
-// past is cursor-expired (410); the rest take the call layer's table.
-func bdpWriteChangesFault(w http.ResponseWriter, rec *reqInfo, v0Status int, raw []byte) {
+// past is cursor-expired (410); the rest take the call layer's table. A
+// relayed 401 carries the inner response's challenge (inner, its header).
+func bdpWriteChangesFault(w http.ResponseWriter, rec *reqInfo, v0Status int, inner http.Header, raw []byte) {
 	status, code := bdpFaultCode(v0Status)
 	if v0Status == http.StatusConflict && bdpV0Code(raw) == "events_journal_disabled" {
 		status, code = http.StatusNotFound, "resource-not-found"
 	}
 	rec.code = Code(code)
 	w.Header().Set("Content-Type", "application/problem+json")
+	relayChallenge(w, status, inner)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(bdpChangesProblem(status, code, raw))
 }
@@ -476,7 +478,7 @@ func (c *bdpChangeStream) finish(rec *reqInfo) {
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	bdpWriteChangesFault(c.w, rec, status, c.held.Bytes())
+	bdpWriteChangesFault(c.w, rec, status, c.header, c.held.Bytes())
 }
 
 // bdpTranslateFrame rewrites one SSE frame (ending in a blank line). A frame
@@ -541,8 +543,7 @@ func (s *Server) bdpStreamRoute(op string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := requestInfo(r.Context())
 		rec.op = op
-		if s.auth != nil && !s.credentialAccepted(r, rec) {
-			s.failBDP(w, r, "unauthenticated", "")
+		if s.authenticating() && !s.bdpAuthorize(w, r, rec) {
 			return
 		}
 		h(w, r)
