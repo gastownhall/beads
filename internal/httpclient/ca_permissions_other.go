@@ -59,8 +59,3 @@ func checkCAFilePermissions(path string) (string, os.FileInfo, error) {
 func openCAFileNoFollow(real string) (*os.File, error) {
 	return os.Open(real) //nolint:gosec // G304: operator-provided config path, hygiene-gated above
 }
-
-// caFileOwnedByCurrentUser has no unix ownership to read here; a CA file on
-// this platform is gated by checkCAFilePermissions'
-// BEADS_ALLOW_INSECURE_CA_FILE_PERMISSIONS acknowledgment instead.
-var caFileOwnedByCurrentUser = func(os.FileInfo) bool { return true }

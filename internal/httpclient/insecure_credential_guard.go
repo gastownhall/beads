@@ -19,9 +19,10 @@ import (
 
 // AllowInsecureCredentialEnv opts a process into sending a credential over
 // plain http to a non-loopback bd serve, on the ambient ladder's dials only.
-// "1" or "true" grants it for every target; a host[:port] value grants it for
-// the targets that pattern names (CAFileEnv's host matching: no port is the
-// host on any port). Anything else grants nothing.
+// "1" or "true" grants it for every target; "0" or "false" grants nothing; a
+// host[:port] value grants it for the targets that pattern names (CAFileEnv's
+// host matching: no port is the host on any port). Anything else grants
+// nothing.
 //
 // It is the CLI's only persistent plaintext grant. `bd connect
 // --allow-plaintext` covers connect's own handshake and records nothing: the
@@ -50,6 +51,9 @@ func allowInsecureCredentialFromEnv(target Target) bool {
 	v := strings.TrimSpace(getenv(AllowInsecureCredentialEnv))
 	if v == "1" || strings.EqualFold(v, "true") {
 		return true
+	}
+	if v == "0" || strings.EqualFold(v, "false") {
+		return false
 	}
 	if v == "" || strings.ContainsAny(v, "=, \t") {
 		return false
@@ -96,7 +100,13 @@ func guardInsecureCredential(target Target, creds CredentialProvider, allowed, c
 	if allowed || (consultEnv && allowInsecureCredentialFromEnv(target)) {
 		return creds
 	}
-	return &insecureCredentialGuard{inner: creds, endpoint: base.Redacted(), consultEnv: consultEnv}
+	return &insecureCredentialGuard{
+		inner:          creds,
+		endpoint:       base.Redacted(),
+		consultEnv:     consultEnv,
+		legacySidecar:  target.legacyAllowPlaintext,
+		unspecifiedFix: UnspecifiedHostAdvice(base.Hostname()),
+	}
 }
 
 // insecureCredentialGuard is guardInsecureCredential's refusal. It lets the
@@ -114,7 +124,16 @@ type insecureCredentialGuard struct {
 	// explicit-credential door), AllowInsecureCredentialEnv grants nothing,
 	// so the refusal must not send the caller after it.
 	consultEnv bool
+	// legacySidecar: the workspace's http_target.json carries the
+	// "allow_plaintext" an older bd wrote, which no longer grants anything.
+	legacySidecar bool
+	// unspecifiedFix is UnspecifiedHostAdvice for a 0.0.0.0 / [::] target:
+	// the refusal then points at loopback, never at a plaintext grant.
+	unspecifiedFix string
 }
+
+// legacyAllowPlaintextNote explains an ignored sidecar "allow_plaintext".
+const legacyAllowPlaintextNote = "; this workspace's http_target.json says \"allow_plaintext\", which bd no longer honors: the file lives in the workspace, where a repository can ship one, so it cannot waive this check"
 
 func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Request) error {
 	before := len(req.Header)
@@ -122,14 +141,21 @@ func (g *insecureCredentialGuard) Authorize(ctx context.Context, req *http.Reque
 		return err
 	}
 	if len(req.Header) > before {
+		note := ""
+		if g.legacySidecar {
+			note = legacyAllowPlaintextNote
+		}
+		if g.unspecifiedFix != "" {
+			return fmt.Errorf("refusing to send a credential to %s over plain http: %s%s", g.endpoint, g.unspecifiedFix, note)
+		}
 		if !g.consultEnv {
 			return fmt.Errorf(
-				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential in code to accept the risk knowingly for this server (a workspace's http_target.json cannot carry it); an explicitly supplied credential takes no plaintext grant from the environment",
-				g.endpoint, req.URL.Hostname())
+				"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or set Target.AllowInsecureCredential in code to accept the risk knowingly for this server (a workspace's http_target.json cannot carry it); an explicitly supplied credential takes no plaintext grant from the environment%s",
+				g.endpoint, req.URL.Hostname(), note)
 		}
 		return fmt.Errorf(
-			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or, to accept the risk knowingly, set %s=%s (this server only) or %s=1 in your shell or user config — a setting in the workspace's %s cannot grant it",
-			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv, req.URL.Host, AllowInsecureCredentialEnv, TargetFileName)
+			"refusing to send a credential to %s over plain http: %s is not loopback, and the credential would cross the network unencrypted; use https://, or, to accept the risk knowingly, set %s=%s (this server only) or %s=1 in your shell environment — a setting in the workspace's %s cannot grant it%s",
+			g.endpoint, req.URL.Hostname(), AllowInsecureCredentialEnv, req.URL.Host, AllowInsecureCredentialEnv, TargetFileName, note)
 	}
 	return nil
 }
