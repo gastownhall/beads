@@ -119,28 +119,7 @@ bd create "Task" -p 1
 # → myproject-7f3a8
 ```
 
-## Collision Probability Table
-
-Use `scripts/collision-calculator.go` to explore collision probabilities:
-
-```bash
-go run scripts/collision-calculator.go
-```
-
-Output shows:
-- Collision probabilities for different database sizes and ID lengths
-- Recommended ID lengths for different thresholds
-- Expected number of collisions
-- Adaptive scaling strategy
-
 ## Implementation Details
-
-### Location
-
-- Algorithm: `internal/storage/dolt/adaptive_length.go`
-- ID generation: `internal/storage/dolt/dolt.go` (`generateHashID`)
-- Tests: `internal/storage/dolt/adaptive_length_test.go`
-- E2E tests: `internal/storage/dolt/adaptive_e2e_test.go`
 
 ### Database Schema
 
@@ -179,7 +158,6 @@ When migrating from sequential IDs to hash IDs with `bd migrate --to-hash-ids`:
 1. **Default is good**: The 25% threshold works well for most use cases
 2. **Active archival**: Delete closed issues to keep database small and IDs short
 3. **Consistency**: Set `min_hash_length` if you want all IDs to be same length
-4. **Monitoring**: Run collision calculator periodically to check health
 
 ## Future Enhancements
 
