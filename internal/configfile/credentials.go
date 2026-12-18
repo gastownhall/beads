@@ -344,3 +344,56 @@ func readPasswordFromFile(path string, sectionKeys ...string) string {
 	_, keys := legacySection(blocks, sectionKeys)
 	return keys["password"]
 }
+
+// CredentialsFileKeyValues returns every non-empty value of key, in file
+// order, across every section of the credentials file (a key before the
+// first section header is not in a section and is skipped). Values are
+// trimmed. It is nil when the file is missing or unreadable.
+//
+// A credential helper's environment scrub uses it to find every variable a
+// `client_secret_env` key names anywhere in the file, so a secret configured
+// for one server never reaches a helper run for another.
+func CredentialsFileKeyValues(key string) []string {
+	path := CredentialsFilePath()
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path) //nolint:gosec // path comes from env var or os.UserHomeDir, not user input
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []string
+	inSection := false
+	scanner := bufio.NewScanner(f)
+	first := true
+	for scanner.Scan() {
+		line := scanner.Text()
+		if first {
+			first = false
+			line = strings.TrimPrefix(line, "\ufeff")
+		}
+		line = strings.TrimSpace(line)
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inSection = true
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		k, v, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(k) != key {
+			continue
+		}
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
