@@ -541,8 +541,7 @@ func (s *Server) bdpStreamRoute(op string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := requestInfo(r.Context())
 		rec.op = op
-		if s.auth != nil && !s.credentialAccepted(r, rec) {
-			s.failBDP(w, r, "unauthenticated", "")
+		if s.authenticating() && !s.bdpAuthorize(w, r, rec) {
 			return
 		}
 		h(w, r)

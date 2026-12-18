@@ -161,6 +161,12 @@ type Config struct {
 	// the pre-existing behavior and stays the default on loopback: a zero
 	// Config serves exactly what it served before this field existed.
 	Auth *TokenFileAuth
+	// Authenticators are further members of the authenticator chain, asked in
+	// order after Auth (which, when set, is always first). Empty, with Auth
+	// nil, means no authentication. With more than one member in all, a
+	// request presenting more than one credential carrier is refused 400
+	// ambiguous_credential.
+	Authenticators []Authenticator
 	// InsecureNoAuth is the operator's explicit waiver for serving a
 	// non-loopback bind with no credential. It only ever permits; it never
 	// disables a configured Auth (that combination is refused).
@@ -542,7 +548,10 @@ type Server struct {
 	// of queueing behind it.
 	largeApplyWaiting atomic.Bool
 	// auth is nil on an unauthenticated server, which is the loopback default.
-	auth *TokenFileAuth
+	// It is the first member of the authenticator chain; extraAuth holds the
+	// rest (Config.Authenticators). Both empty means no authentication.
+	auth      *TokenFileAuth
+	extraAuth []Authenticator
 	// semTimeout, semWarn, writeStall, watchPoll, watchBeat and drainTimeout
 	// default to the constants above. They are fields rather than constants
 	// at the point of use so the queueing, stalled-write, streaming and
@@ -653,7 +662,10 @@ func Listen(cfg Config) (*Server, error) {
 	// The same posture and allowlist rules the CLI applies, applied again here
 	// so a second caller of this package cannot assemble a Config that serves
 	// the whole surface to a network with no credential.
-	if err := ValidateAuthPosture(cfg.AllowNonLoopback, cfg.Auth != nil, cfg.InsecureNoAuth); err != nil {
+	if err := validAuthenticators(cfg.Authenticators); err != nil {
+		return nil, err
+	}
+	if err := ValidateAuthPosture(cfg.AllowNonLoopback, cfg.Auth != nil || len(cfg.Authenticators) > 0, cfg.InsecureNoAuth); err != nil {
 		return nil, err
 	}
 	for _, host := range cfg.AllowedHosts {
@@ -717,13 +729,14 @@ func Listen(cfg Config) (*Server, error) {
 		closing:         make(chan struct{}),
 		maxWatchStreams: maxWatchStreams,
 
-		log:      log.New(cfg.Stderr, "bd serve: ", log.LstdFlags|log.LUTC),
-		stdout:   cfg.Stdout,
-		ctxBody:  contextResponse(cfg.Workspace, cfg.SchemaVersion, advertisedCapabilities(cfg)),
-		hosts:    newHostPolicy(ip, cfg.AllowedHosts),
-		auth:     cfg.Auth,
-		idPrefix: prefix,
-		maxConns: maxConns,
+		log:       log.New(cfg.Stderr, "bd serve: ", log.LstdFlags|log.LUTC),
+		stdout:    cfg.Stdout,
+		ctxBody:   contextResponse(cfg.Workspace, cfg.SchemaVersion, advertisedCapabilities(cfg)),
+		hosts:     newHostPolicy(ip, cfg.AllowedHosts),
+		auth:      cfg.Auth,
+		extraAuth: slices.Clone(cfg.Authenticators),
+		idPrefix:  prefix,
+		maxConns:  maxConns,
 	}
 
 	ln, err := net.Listen("tcp", cfg.Addr)
@@ -1832,6 +1845,10 @@ type reqInfo struct {
 	// a refusal: the empty parameter name in `?=1` is a refusal with an empty
 	// value, not the absence of one.
 	refused *string
+	// authMethod and authSubject are the accepted Principal's Method and
+	// Subject, for the request line. Never a credential.
+	authMethod  string
+	authSubject string
 }
 
 // refuse records the value a middleware turned down, for the request line.
@@ -1918,6 +1935,14 @@ func (s *Server) withRequestContext(next http.Handler) http.Handler {
 			}
 			if rec.refused != nil {
 				fields = append(fields, "refused", *rec.refused)
+			}
+			// Who the chain let in. Only on an accepted credential; a shared
+			// secret has a method and no subject.
+			if rec.authMethod != "" {
+				fields = append(fields, "auth_method", rec.authMethod)
+			}
+			if rec.authSubject != "" {
+				fields = append(fields, "auth_subject", rec.authSubject)
 			}
 			s.event("request", fields...)
 
@@ -2045,7 +2070,7 @@ func (s *Server) route(rt route) http.Handler {
 			r = r.WithContext(ctx)
 		}
 
-		if !rt.authExempt && s.auth != nil && !s.authorize(w, r, rec) {
+		if !rt.authExempt && s.authenticating() && !s.authorize(w, r, rec) {
 			return
 		}
 
@@ -2104,68 +2129,67 @@ func (s *Server) route(rt route) http.Handler {
 // the log gets instead is the reason — which of the three client mistakes it
 // was — and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	if s.credentialAccepted(r, rec) {
+	switch res := s.credentialAccepted(r, rec); res.verdict {
+	case authAccepted:
 		return true
+	case authAmbiguous:
+		s.fail(w, r, InvalidArgument(res.header, ReasonAmbiguousCredential, ambiguousCredentialDetail))
+	default:
+		s.fail(w, r, newResult(CodeUnauthenticated, ""))
 	}
-	s.fail(w, r, newResult(CodeUnauthenticated, ""))
 	return false
 }
 
-// credentialAccepted verifies the request's bearer credential and logs a
-// refusal. It writes nothing: v0 (authorize) and BDP (bdpRoute) each answer a
-// refusal in their own vocabulary.
-func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) bool {
-	token, reason := bearerCredential(r.Header.Get("Authorization"))
-	if reason == "" {
-		ok, reloadErr := s.auth.Verify(token)
-		if reloadErr != nil {
-			// A reload that failed leaves the last-good token set in force, so
-			// this is not a refusal on its own — but it means the file the
-			// operator is rotating is unreadable, and nothing else would say so.
-			s.event("auth_reload_error", "request_id", rec.id, "error", reloadErr.Error())
-		}
-		if ok {
-			return true
-		}
-		reason = "unknown_token"
-	}
-
-	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
-		"reason", reason, "remote_addr", r.RemoteAddr)
-	return false
-}
-
-// bearerCredential extracts the token from an Authorization header value. It
-// returns a non-empty reason instead when there is nothing to verify, so the
-// log can separate a misconfigured client from a wrong or stale token.
+// credentialAccepted runs the authenticator chain over the request and logs a
+// refusal. It writes nothing: v0 (authorize) and BDP (bdpAuthorize) each
+// answer a refusal in their own vocabulary. An acceptance records the
+// principal on rec (its Method, and its Subject when it has one), so the
+// request line names what let the request in.
 //
-// The scheme is matched case-insensitively, which RFC 9110 requires.
-func bearerCredential(header string) (token, reason string) {
-	if strings.TrimSpace(header) == "" {
-		return "", "missing"
+// The presented credential appears in no log field: a refusal is logged by its
+// reason, a fixed token the authenticator chose and runChain vetted.
+func (s *Server) credentialAccepted(r *http.Request, rec *reqInfo) authResult {
+	res := runChain(s.authenticators(), r, func(err error) {
+		// A reload that failed leaves the last-good material in force, so
+		// this is not a refusal on its own — but it means the file the
+		// operator is rotating is unreadable, and nothing else would say so.
+		s.event("auth_reload_error", "request_id", rec.id, "error", err.Error())
+	})
+	if res.verdict == authAccepted {
+		rec.authMethod, rec.authSubject = res.principal.Method, res.principal.Subject
+		return res
 	}
-	rest, ok := strings.CutPrefix(header, "Bearer ")
-	if !ok {
-		scheme, tail, split := strings.Cut(header, " ")
-		if !split || !strings.EqualFold(scheme, "Bearer") {
-			return "", "malformed"
-		}
-		rest = tail
-	}
-	if token = strings.TrimSpace(rest); token == "" {
-		return "", "malformed"
-	}
-	return token, ""
+	s.event("auth_refused", "request_id", rec.id, "op", rec.op,
+		"reason", res.reason, "remote_addr", r.RemoteAddr)
+	return res
 }
+
+// authenticators is the chain: the token file first, then the configured
+// extras. It is derived on each call rather than stored so a server built
+// field by field (the package's own tests do) needs only auth set.
+func (s *Server) authenticators() []Authenticator {
+	if s.auth == nil {
+		return s.extraAuth
+	}
+	return append([]Authenticator{s.auth}, s.extraAuth...)
+}
+
+// authenticating reports whether the server checks credentials at all.
+func (s *Server) authenticating() bool { return s.auth != nil || len(s.extraAuth) > 0 }
 
 // authLabel describes the credential posture for the startup line. It names the
 // token FILE, never a token: the path is configuration an operator already
 // knows, and the contents are the secret.
 func (s *Server) authLabel() string {
-	if s.auth == nil {
+	chain := s.authenticators()
+	if len(chain) == 0 {
 		return "none"
 	}
-	return "bearer (" + s.auth.path + ")"
+	labels := make([]string, len(chain))
+	for i, a := range chain {
+		labels[i] = a.Label()
+	}
+	return strings.Join(labels, ", ")
 }
 
 // checkProjectStamp enforces per-request workspace identity. A client that
