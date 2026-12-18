@@ -344,7 +344,7 @@ func (w *workspace) create(args ...string) string {
 // content.
 func (w *workspace) showJSON(id string) map[string]any {
 	w.t.Helper()
-	out := w.run("show", id, "--json")
+	out, _ := runSplit(w.t, w, "show", id, "--json")
 	items := parseJSONOutput(w.t, out)
 	if len(items) == 0 {
 		w.t.Fatalf("bd show %s --json returned no items", id)
