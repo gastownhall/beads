@@ -186,6 +186,7 @@ type roleAccessorStore struct {
 	leaseReclaimer issueops.LeaseReclaimer
 	heartbeater    issueops.Heartbeater
 	blockedLister  issueops.BlockedLister
+	importer       issueops.Importer
 	err            error
 }
 
@@ -222,6 +223,7 @@ func newRoleAccessorStore() *roleAccessorStore {
 		leaseReclaimer: sentinel,
 		heartbeater:    sentinel,
 		blockedLister:  sentinel,
+		importer:       sentinel,
 	}
 }
 
@@ -300,6 +302,9 @@ func (s *roleAccessorStore) Heartbeater() (issueops.Heartbeater, error) {
 }
 func (s *roleAccessorStore) BlockedLister() (issueops.BlockedLister, error) {
 	return s.blockedLister, s.err
+}
+func (s *roleAccessorStore) Importer() (issueops.Importer, error) {
+	return s.importer, s.err
 }
 
 // roleAccessorSentinel implements thirty of the thirty-one roles at
@@ -436,6 +441,9 @@ func (*roleAccessorSentinel) Heartbeat(context.Context, issueops.HeartbeatReques
 func (*roleAccessorSentinel) ListBlocked(context.Context, issueops.BlockedRequest) (issueops.BlockedResult, error) {
 	return issueops.BlockedResult{}, nil
 }
+func (*roleAccessorSentinel) ImportBatch(context.Context, issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	return issueops.ImportBatchResult{}, nil
+}
 
 // memoryRoleSentinel is the memory role's sentinel, and the one role
 // memoryRoleSentinel is the remaining role's sentinel, and the one role
@@ -472,11 +480,12 @@ func (*memoryRoleSentinel) List(context.Context, memoryops.ListRequest) (memoryo
 // unwrapped,
 // each in its own hook_*.go. The ones in that column that are NOT reads are
 // WorkspaceConfig, Memories, VersionReconciler, Bootstrapper, Sweeper,
-// Deleter: a settings write changes the workspace rather than a bead, a
-// remembered insight names no bead and there is no on_remember to fire, a
-// version marker names no bead at all, a bootstrap lands on a workspace whose
-// hooks are not installed yet, a swept row is gone, and the hook vocabulary has
-// no name for a deletion — so this decorator's issue-shaped hook vocabulary has
+// Deleter and Importer: a settings write changes the workspace rather than a
+// bead, a remembered insight names no bead and there is no on_remember to
+// fire, a version marker names no bead at all, a bootstrap lands on a
+// workspace whose hooks are not installed yet, a swept row is gone, the hook
+// vocabulary has no name for a deletion, and an import replays interchange
+// rows that already happened elsewhere (hook_importer.go) — so this decorator's issue-shaped hook vocabulary has
 // nothing to hand a hook script. This test pins every one of them as a decision
 // rather than leaving it indistinguishable from the regression above.
 func TestHookFiringStoreWrapsTheWriteRolesAndPassesTheReadsThrough(t *testing.T) {
@@ -520,6 +529,7 @@ func TestHookFiringStoreWrapsTheWriteRolesAndPassesTheReadsThrough(t *testing.T)
 		{"InitVerifier", func() (any, error) { return store.InitVerifier() }, inner.verifier, false},
 		{"Heartbeater", func() (any, error) { return store.Heartbeater() }, inner.heartbeater, true},
 		{"BlockedLister", func() (any, error) { return store.BlockedLister() }, inner.blockedLister, false},
+		{"Importer", func() (any, error) { return store.Importer() }, inner.importer, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			surface, err := test.got()
@@ -581,6 +591,7 @@ func TestHookFiringStoreRoleAccessorsPropagateInnerErrors(t *testing.T) {
 		{"InitVerifier", func() (any, error) { return store.InitVerifier() }},
 		{"Heartbeater", func() (any, error) { return store.Heartbeater() }},
 		{"BlockedLister", func() (any, error) { return store.BlockedLister() }},
+		{"Importer", func() (any, error) { return store.Importer() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := test.got(); !errors.Is(err, want) {

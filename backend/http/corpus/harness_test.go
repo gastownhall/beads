@@ -189,6 +189,8 @@ func corpusServeConfig(t *testing.T, s storage.DoltStorage) httpapi.Config {
 	must("MetadataCAS")
 	cfg.BatchApplier, err = s.BatchApplier()
 	must("BatchApplier")
+	cfg.Importer, err = s.Importer()
+	must("Importer")
 	cfg.Memories, err = s.Memories()
 	must("Memories")
 	return cfg

@@ -514,6 +514,8 @@ func (s *serveRolesStore) BatchApplier() (issueops.BatchApplier, error) {
 	return s.batchApplier, nil
 }
 
+func (*serveRolesStore) Importer() (issueops.Importer, error) { return &serveStubImporter{}, nil }
+
 func (*serveRolesStore) WorkspaceConfig() (issueops.WorkspaceConfig, error)     { return nil, nil }
 func (*serveRolesStore) StatsReporter() (issueops.StatsReporter, error)         { return nil, nil }
 func (*serveRolesStore) CycleDetector() (issueops.CycleDetector, error)         { return nil, nil }
@@ -733,6 +735,12 @@ type serveStubMetadataCAS struct{}
 
 func (*serveStubMetadataCAS) CompareAndSetKey(context.Context, issueops.CompareAndSetKeyRequest) (issueops.CompareAndSetKeyResult, error) {
 	return issueops.CompareAndSetKeyResult{}, errors.ErrUnsupported
+}
+
+type serveStubImporter struct{}
+
+func (*serveStubImporter) ImportBatch(context.Context, issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	return issueops.ImportBatchResult{}, errors.ErrUnsupported
 }
 
 type serveStubBatchApplier struct{}

@@ -1,0 +1,241 @@
+    ImportIssuesRequest:
+      type: object
+      additionalProperties: false
+      required: [actor, issues]
+      properties:
+        actor:
+          type: string
+          maxLength: 256
+          description: >-
+            Who is importing. Recorded on every event and history entry the
+            request writes; it is NOT stamped over a row's `created_by` or a
+            comment's `author`, which are the row's own provenance.
+        issues:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: >-
+            The rows, in the order the request lands them. Order matters only
+            for a client's own planning (a dependency whose target arrives in a
+            later request is reported in `skipped_dependencies` and wired by a
+            later `conflict_skip` pass); within one request every row lands in
+            the same transaction.
+          items:
+            $ref: '#/components/schemas/ImportRow'
+        allow_stale:
+          type: boolean
+          default: false
+          description: >-
+            Rewrite a stored issue even when the row's `updated_at` is older
+            than the stored one. Without it such a row is left untouched and
+            reported in `stale_rejected_ids`.
+        conflict_skip:
+          type: boolean
+          default: false
+          description: >-
+            Make every row insert-if-new: a stored row is never rewritten (and
+            so is never stale-rejected), while the row's labels, comments and
+            dependencies still merge. A row whose id the OTHER plane holds (a
+            durable row on a wisp's id, or the reverse) is not written, but its
+            dependency edges are still wired from the row that holds the id.
+        dry_run:
+          type: boolean
+          default: false
+          description: >-
+            Apply the whole request inside its transaction and roll it back.
+            The response reports what would have landed; nothing is written and
+            no history entry is made.
+        source:
+          type: string
+          maxLength: 255
+          description: >-
+            Where the rows came from — a file basename or `stdin` — recorded in
+            the history entry's message. Defaults to `http`.
+
+    ImportRow:
+      type: object
+      additionalProperties: false
+      required: [issue]
+      properties:
+        issue:
+          $ref: '#/components/schemas/ImportIssue'
+        wisp_plane:
+          type: boolean
+          description: >-
+            The interchange stream's plane marker. ABSENT routes the row by its
+            own flags (`ephemeral`, `no_history`); `true` pins it to the wisps
+            plane and `false` to the durable plane. It is a member of the ROW
+            rather than of the issue because the issue's own field for it is
+            not part of the issue's JSON encoding.
+
+    ImportIssue:
+      type: object
+      description: >-
+        One interchange record: `types.Issue` exactly as `bd export` writes it.
+        Every property of `Issue` is repeated here with the same semantics
+        (see `Issue`; the list is not composed with `allOf` — see the codegen
+        trap at the top of this file), and the two schemas are pinned to the
+        same Go struct, so the bijection test holds both to it.
+
+
+        `id` is not marked required by the schema, because the struct is
+        shared with the read side, but this operation refuses a row without
+        one, and one with leading or trailing whitespace. `title` is required
+        and must not be blank. Absent members take the defaults `bd import`
+        gives them: `status` is `open` and `issue_type` is `task`, while an
+        absent `priority` is 0 (P0) exactly as it is there, so a converter
+        that knows no priority should send one. Read-side projections a row
+        may carry (`is_blocked`) are accepted and ignored by storage.
+
+
+        A row's `dependencies` are edges FROM that row, as `bd export` writes
+        them: an entry's `issue_id` is absent or equal to the row's `id`.
+      x-go-type: types.Issue
+      x-go-type-import:
+        name: types
+        path: github.com/steveyegge/beads/internal/types
+      required: [title]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        description: {type: string}
+        design: {type: string}
+        acceptance_criteria: {type: string}
+        notes: {type: string}
+        spec_id: {type: string}
+        status: {type: string}
+        priority: {type: integer}
+        issue_type: {type: string}
+        is_blocked: {type: boolean}
+        assignee: {type: string}
+        owner: {type: string}
+        estimated_minutes: {type: integer}
+        created_at: {format: date-time, type: string}
+        created_by: {type: string}
+        updated_at: {format: date-time, type: string}
+        started_at: {format: date-time, type: string}
+        closed_at: {format: date-time, type: string}
+        close_reason: {type: string}
+        closed_by_session: {type: string}
+        lease_expires_at: {format: date-time, type: string}
+        heartbeat_at: {format: date-time, type: string}
+        lease_granted_node: {type: string}
+        due_at: {format: date-time, type: string}
+        defer_until: {format: date-time, type: string}
+        external_ref: {type: string}
+        source_system: {type: string}
+        metadata: {additionalProperties: true, type: object}
+        compaction_level: {type: integer}
+        compacted_at: {format: date-time, type: string}
+        compacted_at_commit: {type: string}
+        original_size: {type: integer}
+        labels:
+          items: {type: string}
+          type: array
+        dependencies:
+          items: {$ref: '#/components/schemas/Dependency'}
+          type: array
+        comments:
+          items: {$ref: '#/components/schemas/Comment'}
+          type: array
+        sender: {type: string}
+        ephemeral: {type: boolean}
+        no_history: {type: boolean}
+        wisp_type: {type: string}
+        storage_class: {type: string}
+        arrival_seq:
+          format: int64
+          type: integer
+          description: >-
+            Accepted and ignored (`issues.arrivalSeq`): storage assigns
+            arrival_seq itself when it journals the create, and never stores a
+            value an import supplies.
+        pinned: {type: boolean}
+        is_template: {type: boolean}
+        bonded_from:
+          items: {$ref: '#/components/schemas/BondRef'}
+          type: array
+        await_type: {type: string}
+        await_id: {type: string}
+        timeout: {format: int64, type: integer}
+        waiters:
+          items: {type: string}
+          type: array
+        source_formula: {type: string}
+        source_location: {type: string}
+        mol_type: {type: string}
+        work_type: {type: string}
+        event_kind: {type: string}
+        actor: {type: string}
+        target: {type: string}
+        payload: {type: string}
+
+    ImportIssuesResponse:
+      type: object
+      required: [applied, ids, stale_rejected_ids, skipped_dependencies, dry_run]
+      properties:
+        applied:
+          type: integer
+          description: >-
+            Rows the request wrote — inserts and rewrites alike — minus
+            stale-rejected rows and rows skipped as retired. Under
+            `conflict_skip` it counts every row the request carried, a retired
+            row included; under `dry_run` it is the count that would have
+            landed. Informational: a client that needs exact per-row outcomes
+            compares `ids` and `stale_rejected_ids`.
+        ids:
+          type: array
+          description: >-
+            The id of every row, in REQUEST ORDER, one entry per row. Never
+            null.
+          items:
+            type: string
+        stale_rejected_ids:
+          type: array
+          description: >-
+            Rows the in-transaction stale guard left untouched because the
+            stored issue is strictly newer. Deduplicated; never null.
+          items:
+            type: string
+        retired_ids:
+          type: array
+          description: >-
+            Rows the request did not write because a retaining sweep
+            (`issues:sweep` with `retain_ids`) retired their id: an import never
+            resurrects a swept bead. Deduplicated, in request order; `applied`
+            does not count them, and an edge into one is reported in
+            `skipped_dependencies`. Under `conflict_skip` they are still never
+            written, but skipped silently: not listed here, and counted in
+            `applied` like every row the request carried. Emitted, possibly
+            empty, by every server
+            that advertises `issues.sweep.retainIds`; absent from an older one.
+          items:
+            type: string
+        skipped_dependencies:
+          type: array
+          description: >-
+            Dependency edges the request dropped rather than failing: the
+            target is missing, invalid, or would form a disallowed edge.
+            Deduplicated; never null.
+          items:
+            $ref: '#/components/schemas/ImportSkippedDependency'
+        dry_run:
+          type: boolean
+          description: Echoes the request's `dry_run`, so a reader of a logged answer cannot mistake a rehearsal for a landed import.
+
+    ImportSkippedDependency:
+      type: object
+      required: [issue_id, depends_on_id, reason]
+      properties:
+        issue_id:
+          type: string
+          description: The edge's source row.
+        depends_on_id:
+          type: string
+          description: The edge's target as the row named it.
+        reason:
+          type: string
+          description: >-
+            Why the edge was dropped, in the server's words. Prose for a human,
+            not a vocabulary: do not dispatch on it.
+
