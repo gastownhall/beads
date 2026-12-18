@@ -693,7 +693,14 @@ func assertDirectMigrationFinal(t *testing.T, beadsDir, root string, reverse boo
 		info, infoErr := configfile.LoadProxiedServerClientInfo(beadsDir)
 		require.NoError(t, infoErr)
 		require.NotNil(t, info)
-		assert.Equal(t, filepath.Clean(root), filepath.Clean(info.ResolvedRootPath(beadsDir)))
+		// The sidecar records the root with symlinks resolved, and t.TempDir()
+		// on macOS sits behind one (/var -> /private/var), so compare the
+		// folders the two paths name and not their spelling.
+		wantRoot, err := filepath.EvalSymlinks(root)
+		require.NoError(t, err)
+		gotRoot, err := filepath.EvalSymlinks(info.ResolvedRootPath(beadsDir))
+		require.NoError(t, err)
+		assert.Equal(t, wantRoot, gotRoot)
 		for _, path := range serverAssetNames() {
 			_, statErr := os.Stat(filepath.Join(beadsDir, path))
 			assert.True(t, os.IsNotExist(statErr), "stale server control %s", path)
