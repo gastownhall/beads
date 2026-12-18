@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1-rc.2] - 2026-12-18
+
+Second release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31), so
+upgrading from 1.4.0 or 1.4.1-rc.1 is a binary swap with one exception: the
+root password bd now sets on the Dolt server of a proxied-server workspace is
+one-way for older bd. bd 1.4.1-rc.1, 1.4.0 and 1.3.x do not know it and fail
+with `Error 1045 (28000): Access denied for user 'root'` on a proxied-server
+workspace with a server root of its own once rc.2 has opened it, so upgrade Gas City to 1.5.2 or later before bd
+1.4.x, and upgrade every bd that uses the workspace first. To go back, follow
+**Going back to an older bd** under **Security**. Coming from 1.3.x, the
+[1.4.0] upgrade notes still apply. rc.2 also moves the `secure_file_priv`
+directory of every Dolt server bd manages to a private directory that bd
+creates and checks at every start, `~/.beads/secure-file-priv/<id>/files`, in
+place of rc.1's `dolt-server-files` beside the config; a proxied server gets
+it through a private launch copy of its config, which itself is not edited.
+A project `.beads/.env` may no longer set `BEADS_SHARED_SERVER_DIR`,
+`BEADS_PROXIED_SERVER_ROOT_PATH` or `BEADS_DOLT_DATA_DIR`. Settings in
+`.beads/http_target.json` can no longer weaken the http backend's transport
+security: its `allow_plaintext` is ignored, so a credential goes to a
+non-loopback `http://` server only when `BEADS_HTTP_ALLOW_INSECURE` is set in
+the shell environment; `0.0.0.0` and `[::]` are no longer loopback; and a
+sidecar `ca_file` inside the workspace or its git checkout is refused. On a
+`bd connect` workspace, `bd unclaim`, `bd duplicate` and `bd supersede` work,
+the agent instructions `bd setup` writes describe the server rather than a
+local Dolt database, `bd connect` records the server's issue prefix in
+`.beads/config.yaml` (upgrade every bd that shares a connected workspace
+together) and keeps the workspace gate lock out of `git status`. The
+`linux_amd64` release binary runs on baseline x86-64 CPUs again, which fixes
+the rc.1 known issue ([#8779](https://github.com/gastownhall/beads/issues/8779)).
+
+**Gas City:** Gas City's gates cannot be given `BEADS_HTTP_ALLOW_INSECURE`,
+and the gc supervisor passes it to bd only when it is listed in
+`GC_SUPERVISOR_ENV`; connect a city's workspaces over `https://`, or to
+`127.0.0.1`, instead. Gas City main compares bd's help tree exactly, so gc
+main needs a bd inventory generated from rc.2 or later.
+
 ### Security
 
 - **Settings in `.beads/http_target.json` can no longer weaken the http
