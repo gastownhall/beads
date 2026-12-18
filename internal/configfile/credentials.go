@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -40,16 +41,81 @@ func DefaultCredentialsPath() string {
 // The file path is determined by:
 //  1. BEADS_CREDENTIALS_FILE env var (if set)
 //  2. Default platform path (see DefaultCredentialsPath)
+//
+// It is a thin wrapper over the section reader that keeps today's rules
+// exactly (LookupCredentialsSection adds the method-section checks, which the
+// Dolt callers of this function never see).
 func LookupCredentialsPassword(host string, port int) string {
-	credFile := os.Getenv("BEADS_CREDENTIALS_FILE")
-	if credFile == "" {
-		credFile = DefaultCredentialsPath()
-	}
+	credFile := CredentialsFilePath()
 	if credFile == "" {
 		return ""
 	}
 
 	return readPasswordFromFile(credFile, CredentialsSectionKeys(host, port)...)
+}
+
+// CredentialsFilePath is the credentials file bd reads: BEADS_CREDENTIALS_FILE
+// when set, else DefaultCredentialsPath. It is "" when neither is available.
+func CredentialsFilePath() string {
+	if credFile := os.Getenv("BEADS_CREDENTIALS_FILE"); credFile != "" {
+		return credFile
+	}
+	return DefaultCredentialsPath()
+}
+
+// LookupCredentialsSection returns every key of the credentials-file section
+// for the server at host and port, values trimmed, first value winning per key.
+// It returns nil and no error when the file is missing or unreadable or has no
+// section for the server, which is "not configured here", as for
+// LookupCredentialsPassword.
+//
+// Which section, when the server has more than one (an IPv6 host's two
+// spellings, CredentialsSectionKeys, or a repeated [x] header):
+//   - With no `method` key in any of them, the rules are today's: the first
+//     spelling that has a `password` key wins, its repeated headers merged.
+//   - Once any of them has a `method` key, that section must be the only
+//     non-empty one for the server. Keys split across spellings or repeated
+//     headers are an error, which names the file and the sections but never a
+//     value. So is a read error (a line over 64 KiB) once a `method` key has
+//     been seen for the server.
+//
+// The parser is today's: only `#` starts a comment, anywhere on a line. A
+// leading UTF-8 byte-order mark is ignored for a method section; a section
+// without `method` keeps today's reading, which does not see past it.
+func LookupCredentialsSection(host string, port int) (map[string]string, error) {
+	sec, err := ReadCredentialsSection(host, port)
+	if sec == nil || err != nil {
+		return nil, err
+	}
+	return sec.Keys, nil
+}
+
+// CredentialsSection is the server's section as ReadCredentialsSection
+// reports it. The extra fields exist so a method can refuse what it must; a
+// section without `method` never sets DuplicateKeys or CaseVariantKeys.
+type CredentialsSection struct {
+	// Path is the file read, and Name the section spelling that matched,
+	// without brackets (e.g. "[::1]:443" or "::1:443").
+	Path, Name string
+	// Keys is every key, first value winning (LookupCredentialsSection).
+	Keys map[string]string
+	// DuplicateKeys lists, sorted, the keys a method section sets more than
+	// once.
+	DuplicateKeys []string
+	// CaseVariantKeys lists, sorted, the keys of a method section that are not
+	// all lower-case (e.g. "Method"): key names are case-sensitive, so such a
+	// key is never the one a method reads.
+	CaseVariantKeys []string
+}
+
+// ReadCredentialsSection is LookupCredentialsSection with the details a
+// method needs to refuse a section (CredentialsSection).
+func ReadCredentialsSection(host string, port int) (*CredentialsSection, error) {
+	credFile := CredentialsFilePath()
+	if credFile == "" {
+		return nil, nil
+	}
+	return readCredentialsSection(credFile, CredentialsSectionKeys(host, port)...)
 }
 
 // CredentialsSectionKeys returns the [host:port] section names that hold the
@@ -83,16 +149,28 @@ func UnbracketHost(host string) string {
 	return host
 }
 
-// readPasswordFromFile parses an INI-style credentials file and returns the
-// password of the first of sectionKeys, in order, whose [host:port] section
-// has a password key. An empty value there is that section's password, as it
-// is with one key: it is returned, not skipped for a later key's. The file is
-// read, and its permissions checked, once however many keys are given.
-// Returns empty string on any error.
-func readPasswordFromFile(path string, sectionKeys ...string) string {
+// credentialsBlock is one [section] header of the credentials file and the
+// keys under it, first value winning per key.
+type credentialsBlock struct {
+	name string
+	keys map[string]string
+	// dups lists keys set more than once, in first-repeat order.
+	dups []string
+	// afterBOM marks the block whose header was the file's first line behind
+	// a UTF-8 byte-order mark. Today's reading never matched it, so only a
+	// method section reads it.
+	afterBOM bool
+}
+
+// readCredentialsBlocks parses an INI-style credentials file and returns, in
+// file order, every block whose header is one of sectionKeys. ok is false when
+// the file cannot be opened; scanErr is the scanner's error (a line over its
+// buffer), after which nothing more was read. The file is read, and its
+// permissions checked, once however many keys are given.
+func readCredentialsBlocks(path string, sectionKeys ...string) (blocks []credentialsBlock, ok bool, scanErr error) {
 	f, err := os.Open(path) //nolint:gosec // path comes from env var or os.UserHomeDir, not user input
 	if err != nil {
-		return ""
+		return nil, false, nil
 	}
 	defer f.Close()
 
@@ -103,14 +181,19 @@ func readPasswordFromFile(path string, sectionKeys ...string) string {
 	for _, key := range sectionKeys {
 		wanted[key] = true
 	}
-	found := make(map[string]string, len(sectionKeys))
 
 	scanner := bufio.NewScanner(f)
-	section := ""
-	inSection := false
+	var cur *credentialsBlock
+	first := true
 
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		raw := scanner.Text()
+		bom := false
+		if first {
+			first = false
+			raw, bom = strings.CutPrefix(raw, "\ufeff")
+		}
+		line := strings.TrimSpace(raw)
 
 		// Strip inline comments
 		if idx := strings.Index(line, "#"); idx >= 0 {
@@ -122,26 +205,115 @@ func readPasswordFromFile(path string, sectionKeys ...string) string {
 
 		// Section header: [host:port]
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = line[1 : len(line)-1]
-			inSection = wanted[section]
+			section := line[1 : len(line)-1]
+			cur = nil
+			if wanted[section] {
+				blocks = append(blocks, credentialsBlock{name: section, keys: map[string]string{}, afterBOM: bom})
+				cur = &blocks[len(blocks)-1]
+			}
 			continue
 		}
 
-		// Key=value within one of our sections; its first password wins.
-		if inSection {
-			key, value, ok := strings.Cut(line, "=")
-			if ok && strings.TrimSpace(key) == "password" {
-				if _, seen := found[section]; !seen {
-					found[section] = strings.TrimSpace(value)
-				}
+		// Key=value within one of our sections; its first value wins.
+		if cur != nil {
+			key, value, found := strings.Cut(line, "=")
+			if !found {
+				continue
+			}
+			key = strings.TrimSpace(key)
+			if _, seen := cur.keys[key]; !seen {
+				cur.keys[key] = strings.TrimSpace(value)
+			} else if !slices.Contains(cur.dups, key) {
+				cur.dups = append(cur.dups, key)
 			}
 		}
 	}
+	return blocks, true, scanner.Err()
+}
 
-	for _, key := range sectionKeys {
-		if pw, ok := found[key]; ok {
-			return pw
+// legacySection applies today's rule to blocks: of sectionKeys, in order, the
+// first spelling with a password key wins, its repeated headers merged with
+// the first value winning per key. keys is nil when no spelling has one. A
+// block behind a byte-order mark is skipped, as today's reading never saw it.
+func legacySection(blocks []credentialsBlock, sectionKeys []string) (name string, keys map[string]string) {
+	for _, want := range sectionKeys {
+		merged := map[string]string{}
+		for _, b := range blocks {
+			if b.name != want || b.afterBOM {
+				continue
+			}
+			for k, v := range b.keys {
+				if _, seen := merged[k]; !seen {
+					merged[k] = v
+				}
+			}
+		}
+		if _, ok := merged["password"]; ok {
+			return want, merged
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// readCredentialsSection is ReadCredentialsSection for one file.
+func readCredentialsSection(path string, sectionKeys ...string) (*CredentialsSection, error) {
+	blocks, ok, scanErr := readCredentialsBlocks(path, sectionKeys...)
+	if !ok {
+		return nil, nil
+	}
+	var nonEmpty []credentialsBlock
+	hasMethod := false
+	for _, b := range blocks {
+		if len(b.keys) == 0 {
+			continue
+		}
+		nonEmpty = append(nonEmpty, b)
+		if _, ok := b.keys["method"]; ok {
+			hasMethod = true
+		}
+	}
+	if !hasMethod {
+		name, keys := legacySection(blocks, sectionKeys)
+		if keys == nil {
+			return nil, nil
+		}
+		return &CredentialsSection{Path: path, Name: name, Keys: keys}, nil
+	}
+	if scanErr != nil {
+		// What was not read could split the section or hold the key that
+		// matters; a method section is not used on a partial read.
+		return nil, fmt.Errorf("the credentials file %s could not be read to the end (%v); a section with a method key is not used from a partial read", path, scanErr)
+	}
+	if len(nonEmpty) > 1 {
+		names := make([]string, len(nonEmpty))
+		for i, b := range nonEmpty {
+			names[i] = "[" + b.name + "]"
+		}
+		return nil, fmt.Errorf("the credentials file %s has its keys for one server split across %d sections (%s); a section with a method key must be the only one for its server", path, len(nonEmpty), strings.Join(names, ", "))
+	}
+	b := nonEmpty[0]
+	sec := &CredentialsSection{Path: path, Name: b.name, Keys: b.keys}
+	sec.DuplicateKeys = slices.Sorted(slices.Values(b.dups))
+	for k := range b.keys {
+		if k != strings.ToLower(k) {
+			sec.CaseVariantKeys = append(sec.CaseVariantKeys, k)
+		}
+	}
+	slices.Sort(sec.CaseVariantKeys)
+	return sec, nil
+}
+
+// readPasswordFromFile parses an INI-style credentials file and returns the
+// password of the first of sectionKeys, in order, whose [host:port] section
+// has a password key. An empty value there is that section's password, as it
+// is with one key: it is returned, not skipped for a later key's. The file is
+// read, and its permissions checked, once however many keys are given.
+// Returns empty string on any error.
+func readPasswordFromFile(path string, sectionKeys ...string) string {
+	blocks, ok, _ := readCredentialsBlocks(path, sectionKeys...)
+	if !ok {
+		return ""
+	}
+	_, keys := legacySection(blocks, sectionKeys)
+	return keys["password"]
 }
