@@ -139,6 +139,15 @@ func TestE2E_LocalAndConnectedReposStayApart(t *testing.T) {
 			mustRun(dir, "close", id, "--reason", "done", "--json")
 		}
 		noLocalStore("after writes from the repo and its subfolder", cloud)
+		// The workspace gate sits BESIDE .beads, in the project root, where
+		// .beads/.gitignore cannot reach it (#6493): connect must leave it
+		// ignored there, as bd init does, or `git status` shows it.
+		if _, err := os.Stat(filepath.Join(cloud, ".beads.gate.lock")); err != nil {
+			t.Errorf("cloud/.beads.gate.lock: %v; the writes above took no workspace gate", err)
+		}
+		if out, err := exec.Command("git", "-C", cloud, "check-ignore", "-q", ".beads.gate.lock").CombinedOutput(); err != nil {
+			t.Errorf("cloud/.beads.gate.lock is not gitignored after bd connect (git check-ignore: %v)\n%s", err, out)
+		}
 		if len(counter.snapshot()) == 0 {
 			t.Error("the connected repo's writes sent the server no request")
 		}

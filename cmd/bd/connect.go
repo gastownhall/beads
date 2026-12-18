@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	bdhttp "github.com/steveyegge/beads/backend/http"
+	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -395,6 +396,14 @@ Examples:
 		if err := ensureBeadsGitignore(beadsDir); err != nil {
 			return HandleError("ensuring %s/.gitignore: %v", beadsDir, err)
 		}
+		// Every later command takes the workspace gate at
+		// <project>/.beads.gate.lock, beside .beads and so out of reach of
+		// .beads/.gitignore (#6493). Ignore it in the project root the way
+		// bd init does. Non-fatal: a stray untracked lock is a nuisance, not
+		// a reason to fail the attach.
+		if err := ensureConnectProjectGitignore(beadsDir); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to update project .gitignore: %v\n", err)
+		}
 		// bdhttp.Attach writes both of this backend's files: the gitignored
 		// identity sidecar (SaveTarget — which server, which project; see
 		// NewFromConfig/NewReadOnlyFromConfig in internal/httpclient/store.go,
@@ -667,4 +676,26 @@ func reportConnectTarget(beadsDir string, protocolGiven bool) error {
 		fmt.Printf("  ca_file:        %s\n", target.CAFile)
 	}
 	return nil
+}
+
+// ensureConnectProjectGitignore adds bd's project-root ignore patterns, the
+// workspace gate's *.gate.lock* among them, to the .gitignore of the
+// directory that holds beadsDir: that is where the workspace gate file lives
+// (internal/workspacegate: <dir>/.beads.gate.lock, beside .beads, never
+// inside it, so a rename of .beads cannot split the lock). It uses the same
+// helper and patterns as bd init and bd doctor --fix, so it also honors a
+// workspace that opted out of gitignore management.
+//
+// It writes only inside a git work tree, where an untracked lock file is what
+// a `git add .` picks up, and leaves an untracked home directory alone, as
+// bd init does (GH#4635).
+func ensureConnectProjectGitignore(beadsDir string) error {
+	root := filepath.Dir(beadsDir)
+	if initArtifactGitCommand(root, "rev-parse", "--is-inside-work-tree").Run() != nil {
+		return nil
+	}
+	if isUserHomeDir(root) && !isGitWorkTreeRoot(root) {
+		return nil
+	}
+	return doctor.EnsureProjectGitignore(root)
 }
