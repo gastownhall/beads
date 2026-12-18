@@ -767,20 +767,26 @@ func challengeValues(chain []Authenticator, res authResult, r *http.Request) []s
 		}
 	}
 	var out []string
+	// coded marks the values that carry an error code. They are sent first,
+	// so a client that reads only the first Bearer challenge (bd's own does)
+	// sees the verdict.
+	coded := map[string]bool{}
 	add := func(c Challenge, withCode bool) {
+		withCode = withCode && code != ""
 		params := []ChallengeParam{{Name: "realm", Value: ServeRealm}}
 		for _, p := range c.Params {
-			if name := httpToken(p.Name); !strings.EqualFold(name, "realm") && !strings.EqualFold(name, "error") {
+			if keepChallengeParam(httpToken(p.Name), withCode) {
 				params = append(params, p)
 			}
 		}
-		if withCode && code != "" {
+		if withCode {
 			params = append(params, ChallengeParam{Name: "error", Value: code})
 		}
 		v := Challenge{Scheme: c.Scheme, Params: params}.String()
 		if !slices.Contains(out, v) {
 			out = append(out, v)
 		}
+		coded[v] = coded[v] || withCode
 	}
 	for i, a := range chain {
 		for _, c := range a.Challenge() {
@@ -795,7 +801,34 @@ func challengeValues(chain []Authenticator, res authResult, r *http.Request) []s
 		// whose members offer none still says Bearer.
 		add(Challenge{Scheme: "Bearer"}, res.verdict == authAmbiguous)
 	}
+	slices.SortStableFunc(out, func(a, b string) int {
+		switch {
+		case coded[a] && !coded[b]:
+			return -1
+		case coded[b] && !coded[a]:
+			return 1
+		}
+		return 0
+	})
 	return out
+}
+
+// keepChallengeParam reports whether a member's auth-param, by its sanitized
+// name, goes on the wire. The server owns realm and error. error_description
+// and error_uri (RFC 6750 §3) only explain an error code, so they are dropped
+// from a challenge that carries none. A name that sanitizes to nothing would
+// render as a bare `="…"`, which no parser accepts.
+func keepChallengeParam(name string, withCode bool) bool {
+	switch {
+	case name == "":
+		return false
+	case !strings.EqualFold(name, "realm") && !strings.EqualFold(name, "error"):
+		if strings.EqualFold(name, "error_description") || strings.EqualFold(name, "error_uri") {
+			return withCode
+		}
+		return true
+	}
+	return false
 }
 
 // presentedScheme is the scheme of the request's Authorization header when it
@@ -826,6 +859,22 @@ func challengeCode(code string) string {
 // defaultChallenge is the challenge on a 401 written by a path that did not
 // run the chain: the token file's Bearer, with the realm.
 var defaultChallenge = Challenge{Scheme: "Bearer", Params: []ChallengeParam{{Name: "realm", Value: ServeRealm}}}.String()
+
+// relayChallenge is for a BDP door that relays an inner v0 answer: when the
+// relayed status is 401 it carries the inner response's challenges (the v0
+// route's own check refused, as when the token file rotates between the
+// mount's check and the route's), or the default challenge when the inner
+// response had none.
+func relayChallenge(w http.ResponseWriter, status int, inner http.Header) {
+	if status != http.StatusUnauthorized {
+		return
+	}
+	vals := inner.Values("WWW-Authenticate")
+	if len(vals) == 0 {
+		vals = []string{defaultChallenge}
+	}
+	setChallenges(w, vals)
+}
 
 // setChallenges puts vals on w as one WWW-Authenticate field line each, which
 // RFC 9110 §11.6.1 allows and spares a client splitting one line on commas.
