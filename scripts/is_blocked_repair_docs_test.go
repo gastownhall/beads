@@ -7,15 +7,8 @@ import (
 	"testing"
 )
 
-// TestIsBlockedRepairIsDocumented pins the upgrade notes for #7037, the
-// is_blocked repair of migrations 0075 and ignored 0032: the upgrading guide's
-// one section on it must tell apart the automatic repair, its continuation on
-// an ordinary open (one that migrates, which a server-mode read does not), the
-// `bd dolt commit` a pass killed during the recompute needs first, the manual
-// remedy on older releases, the clone-local wisp limitation, the journal
-// exemption, and what the printed count means, and the guide must no longer
-// present the manual remedy as the only one or read a nonzero count as proof
-// 0059 hit the database; the changelog must carry a Fixed entry.
+// Keep the manual repair for released clients in the upgrade guide and
+// the automatic repair for source builds in the compatibility notes.
 func TestIsBlockedRepairIsDocumented(t *testing.T) {
 	read := func(rel string) string {
 		t.Helper()
@@ -39,25 +32,33 @@ func TestIsBlockedRepairIsDocumented(t *testing.T) {
 	if strings.Count(upgrading, "#7037") != strings.Count(section, "#7037") {
 		t.Error("upgrading guide covers #7037 outside its one is_blocked repair section")
 	}
-	// Whitespace-normalized, so reflowing a paragraph keeps the check.
-	section = strings.Join(strings.Fields(section), " ")
-	for _, want := range []string{
+	check := func(where, body string, phrases ...string) {
+		t.Helper()
+		flat := strings.Join(strings.Fields(body), " ")
+		for _, want := range phrases {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s does not contain %q", where, want)
+			}
+		}
+	}
+	check("upgrading guide's is_blocked section", section,
+		"#7037", "1.4.0", "v1.3.4 or earlier", "bd recompute-blocked", "each clone with wisps")
+	_, repair, ok := strings.Cut(read("engdocs/cli-compatibility.md"), "\n### Blocked flag repair on main\n")
+	if !ok {
+		t.Fatal("missing blocked flag repair section in engdocs/cli-compatibility.md")
+	}
+	repair, _, _ = strings.Cut(repair, "\n#")
+	check("automatic repair notes", repair,
 		"repair them automatically",              // the consented migration
 		"including a read",                       // continuation on an ordinary open
 		"without a prompt or `BD_ALLOW_MIGRATE`", // ...with no fresh consent
 		"in server mode a read does not migrate", // ...which a server-mode read never runs
 		"killed during the recompute",            // its own uncommitted flags need one bd dolt commit
-		"v1.3.4 or earlier",                      // the older-release remedy
-		"bd recompute-blocked",
-		"Wisps are clone-local", // the local-wisp limitation
-		"mutation journal",      // the journal exemption
+		"Wisps are clone-local",                  // the local-wisp limitation
+		"mutation journal",                       // the journal exemption
 		"refresh their readiness snapshot",
 		"not a count of rows 0059 broke", // fixpoint flips, not attribution
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("upgrading guide's is_blocked section does not contain %q", want)
-		}
-	}
+	)
 
 	normalized := strings.Join(strings.Fields(upgrading), " ")
 	for _, stale := range []string{
