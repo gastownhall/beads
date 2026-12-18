@@ -1,0 +1,9 @@
+# build-plan.txt: the next five builds and the future pool (see docs/BUILD-PLAN.md).
+# "build N | theme | actions"; "future | ... | actions" in priority order (first = next); "tooling | ... | actions": no build.
+build 11 | merge what is built | A1 A2 A3
+build 12 | foundations first | A4 A5
+build 13 | speed | A6 A7
+build 14 | features | A8 A9
+build 15 | features | A10
+future | in priority order | A11 A12 A13 A14 A15 A16 A17 A18 A19
+tooling | standing rules and tracker work (no build) | A20
