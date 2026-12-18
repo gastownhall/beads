@@ -493,10 +493,8 @@ func (s credentialsFileTokenSource) Resolve(ctx context.Context) (creds.Credenti
 			// through to "no credential" (fail closed).
 			return creds.Credential{}, true, fmt.Errorf("%s: method %s supplied no credential", req.Where, methodLabel(plan.method))
 		}
-		if cred.Source == "" {
-			// A 401 names the file's section as the refused source.
-			cred.Source = s.Name()
-		}
+		// An empty cred.Source is filled with this rung's name by
+		// creds.ResolveLadder, so a 401 names the file's section.
 		return cred, true, nil
 	case plan.mechanism != MechanismPassword:
 		return creds.Credential{}, false, nil

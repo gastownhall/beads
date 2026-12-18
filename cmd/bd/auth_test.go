@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -574,4 +575,11 @@ func TestAuthStatusJSONGoldenError(t *testing.T) {
 	r := runStatus(t, authStatusOptions{URL: "https://api.example.com", JSON: true})
 	r.mustNotLeak(t)
 	authGolden(t, "status_error.json.golden", strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@"))
+}
+
+func TestAuthCheckMapsABareUnauthenticatedErrorTo401(t *testing.T) {
+	res := authCheckResultFor(fmt.Errorf("getContext: %w", wire.ErrUnauthenticated), nil)
+	if res.Accepted || res.Status != 401 {
+		t.Errorf("result = %+v, want a 401 refusal", res)
+	}
 }
