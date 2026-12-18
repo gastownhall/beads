@@ -276,6 +276,11 @@ func InvalidateIf(cfg Config, t Target, refused string) {
 	if e == nil || !e.has || e.token.Value != refused {
 		return
 	}
+	if e.refreshedFrom == tokenSum(refused) {
+		// This token is what the one refresh for it handed back: dropping
+		// it would make every later 401 on it run the helper again.
+		return
+	}
 	e.has = false
 	e.gen++
 }

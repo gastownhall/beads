@@ -433,6 +433,7 @@ func TestAbandonedRunIsKilled(t *testing.T) {
 	}
 	pid := onlyPid(t, dir)
 	waitFor(t, func() bool { return !processAlive(pid) })
+	waitFor(t, func() bool { return liveCount() == 0 })
 }
 
 // onlyPid waits for exactly one recorded run and returns its pid.
@@ -567,11 +568,15 @@ func TestKillAllKillsTheGroup(t *testing.T) {
 	}
 	waitFor(t, func() bool { return !processAlive(pid) && !processAlive(gc) })
 
-	// After KillAll, a new run is killed as it registers.
-	cfg2, _ := setup(t, map[string]string{"sleep_ms": "20000"})
-	start := time.Now()
-	if _, err := Resolve(context.Background(), cfg2, target); err == nil || time.Since(start) > 10*time.Second {
-		t.Fatalf("a helper started after KillAll ran: %v", err)
+	waitFor(t, func() bool { return liveCount() == 0 })
+
+	// After KillAll, no helper starts at all.
+	cfg2, dir2 := setup(t, map[string]string{"sleep_ms": "20000"})
+	if _, err := Resolve(context.Background(), cfg2, target); err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("a helper started after KillAll: %v", err)
+	}
+	if n := len(calls(t, dir2)); n != 0 {
+		t.Fatalf("the helper ran %d times after KillAll", n)
 	}
 }
 
@@ -1058,6 +1063,8 @@ func TestRefreshThatReturnsTheSameTokenRunsOnce(t *testing.T) {
 	r := target
 	r.Refresh, r.RefusedSHA256 = true, tokenSum("canary-same")
 	for range 3 {
+		// As the provider does: invalidate, then refresh.
+		InvalidateIf(cfg, target, "canary-same")
 		tok, err := Resolve(context.Background(), cfg, r)
 		if err != nil || tok.Value != "canary-same" {
 			t.Fatalf("%q %v", tok.Value, err)
@@ -1066,4 +1073,14 @@ func TestRefreshThatReturnsTheSameTokenRunsOnce(t *testing.T) {
 	if n := len(calls(t, dir)); n != 2 {
 		t.Fatalf("ran %d times, want 2 (one get, one refresh)", n)
 	}
+	if n := liveCount(); n != 0 {
+		t.Fatalf("%d helpers still registered after every run ended", n)
+	}
+}
+
+// liveCount is how many helpers the KillAll registry holds.
+func liveCount() int {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return len(live.m)
 }

@@ -83,7 +83,7 @@ var errorCodes = map[string]bool{
 // allocation budget (TestServePackagesInitStaysUnderBudget) covers every
 // package a command links.
 var (
-	timestampRE  = sync.OnceValue(func() *regexp.Regexp {
+	timestampRE = sync.OnceValue(func() *regexp.Regexp {
 		return regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 	})
 	apiVersionRE = sync.OnceValue(func() *regexp.Regexp {

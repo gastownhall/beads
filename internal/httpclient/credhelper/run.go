@@ -99,17 +99,17 @@ func runHelper(ctx context.Context, exe, action string, env []string) runResult 
 	}
 	cmd.WaitDelay = runWaitDelay
 	var err error
+	var id uint64
 	if parent.Err() != nil {
 		// Never start a helper for a caller that has already given up.
 		err = parent.Err()
 	} else {
-		err = cmd.Start()
+		id, err = startRegistered(cmd, kill)
 	}
 	if err == nil && cmd.Process != nil {
 		if group != nil {
 			group.started()
 		}
-		id := register(kill)
 		err = cmd.Wait()
 		unregister(id)
 		if group != nil {
@@ -149,22 +149,29 @@ var live = struct {
 	mu   sync.Mutex
 	next uint64
 	m    map[uint64]func() error
-	// killed is set by KillAll: bd is going down, so a helper that starts
-	// after it (a race with the signal) is killed as soon as it registers.
+	// killed is set by KillAll: bd is going down, so no helper starts after
+	// it (startRegistered).
 	killed bool
 }{m: map[uint64]func() error{}}
 
-func register(kill func() error) uint64 {
+// errInterrupted refuses a helper start after KillAll: bd is going down.
+var errInterrupted = errors.New("bd is being interrupted; the helper was not started")
+
+// startRegistered starts cmd and records it in live under one hold of
+// live.mu, the lock KillAll takes, so no helper can start between a KillAll
+// and its registration, and none starts at all once KillAll has run.
+func startRegistered(cmd *exec.Cmd, kill func() error) (uint64, error) {
 	live.mu.Lock()
-	live.next++
-	id := live.next
-	live.m[id] = kill
-	killed := live.killed
-	live.mu.Unlock()
-	if killed {
-		_ = kill()
+	defer live.mu.Unlock()
+	if live.killed {
+		return 0, errInterrupted
 	}
-	return id
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	live.next++
+	live.m[live.next] = kill
+	return live.next, nil
 }
 
 func unregister(id uint64) {
@@ -176,7 +183,8 @@ func unregister(id uint64) {
 // KillAll kills every helper this process is running, the whole process
 // group of a get or logout. bd's signal handler calls it on the first
 // interrupt and again before a second interrupt exits, so no helper (or
-// anything a helper started) outlives an interrupted bd.
+// anything a helper started) outlives an interrupted bd. After it, no new
+// helper starts in this process.
 func KillAll() {
 	live.mu.Lock()
 	live.killed = true
@@ -189,7 +197,6 @@ func KillAll() {
 		_ = k()
 	}
 }
-
 
 // sanitizeStderr strips control characters (newlines become spaces) and
 // format characters from captured stderr.

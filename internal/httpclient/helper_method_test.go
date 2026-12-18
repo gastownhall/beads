@@ -279,3 +279,35 @@ func TestHelperMethodErrorsCarryNoToken(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestHelperMethodHandedBackBurstThroughProvider: a helper whose refresh
+// hands the refused token back runs once for the refresh, however many
+// 401s on that token follow through the provider.
+func TestHelperMethodHandedBackBurstThroughProvider(t *testing.T) {
+	dir := helperSection(t, "helper.token = canary-handed-back\n")
+	p := NewBearerProvider(mustParseURL(t, "https://api.example.com"))
+	first, err := p.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			retry, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer " + first})
+			if err != nil || retry {
+				t.Errorf("retry %v err %v (the same token is not worth a retry)", retry, err)
+			}
+		}()
+	}
+	wg.Wait()
+	for range 3 {
+		if _, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer " + first}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(helperCalls(t, dir)); n != 2 {
+		t.Fatalf("the helper ran %d times, want 2 (one get, one refresh)", n)
+	}
+}
