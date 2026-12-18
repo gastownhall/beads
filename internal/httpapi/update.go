@@ -372,9 +372,8 @@ func (s *Server) issuePatch(w http.ResponseWriter, r *http.Request, id string, m
 		if strings.TrimSpace(title) == "" {
 			return refuse("title", "`title` must not be blank")
 		}
-		if types.CheckFieldLen("title", title) != nil {
-			return refuse("title", fmt.Sprintf("`title` is %d characters; storage holds at most %d",
-				utf8.RuneCountInString(title), types.MaxFieldLen))
+		if err := types.ValidateIssueTitle(title); err != nil {
+			return refuse("title", err.Error())
 		}
 		patch.Title = issueops.Field[string]{Set: true, Value: title}
 	}

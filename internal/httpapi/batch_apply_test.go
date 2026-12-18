@@ -501,8 +501,8 @@ func TestApplyBatchRejectsTheShapesTheDocumentRefuses(t *testing.T) {
 	item := func(payload string) string {
 		return `{"actor":"alice","items":[` + payload + `]}`
 	}
-	oversize := make([]byte, 0, 300)
-	for range 300 {
+	oversize := make([]byte, 0, 501)
+	for range 501 {
 		oversize = append(oversize, 'x')
 	}
 	for _, test := range []struct {

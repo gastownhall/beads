@@ -168,9 +168,8 @@ func batchCreateItem(index int, raw map[string]json.RawMessage) (issueops.BatchC
 	if strings.TrimSpace(wire.Title) == "" {
 		return issueops.BatchCreateItem{}, refuse("title", "`title` is required and must not be blank")
 	}
-	if types.CheckFieldLen("title", wire.Title) != nil {
-		return issueops.BatchCreateItem{}, refuse("title",
-			fmt.Sprintf("`title` is longer than the %d characters storage holds", types.MaxFieldLen))
+	if err := types.ValidateIssueTitle(wire.Title); err != nil {
+		return issueops.BatchCreateItem{}, refuse("title", err.Error())
 	}
 	// The role validates the type against the workspace's configured vocabulary,
 	// which this server cannot read without a transaction; what is checked here
