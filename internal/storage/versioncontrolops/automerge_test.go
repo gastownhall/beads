@@ -1,9 +1,12 @@
 package versioncontrolops
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -600,6 +603,108 @@ func TestResolveIssuesFieldMerge_ZeroAffectedRowsIsNotProofOfDeletion(t *testing
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+}
+
+// TestResolveIssuesFieldMerge_ByteKeyNamesTheIssue pins how the resolver names
+// an issue. The driver scans the conflict key as []byte, so every notice and
+// error must render it as the issue ID, never as a list of byte values, while
+// the SQL still binds the raw key.
+func TestResolveIssuesFieldMerge_ByteKeyNamesTheIssue(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("bd-1")
+	plan := []issuesRowMerge{{
+		ourKey:  key,
+		columns: []string{"title", "updated_at"},
+		values:  []any{"theirs", "2026-07-25 10:00:00"},
+		lww:     []string{"title"},
+	}}
+	const updateSQL = "UPDATE `issues` SET `title` = ?, `updated_at` = ? WHERE `id` = ?"
+	const existsSQL = "SELECT COUNT(*) FROM `issues` WHERE `id` = ?"
+	const deleteSQL = "DELETE FROM dolt_conflicts_issues WHERE our_id = ?"
+	const notice = "Notice: auto-merged issue bd-1; title settled last-write-wins"
+
+	cases := []struct {
+		name    string
+		mock    func(sqlmock.Sqlmock)
+		wantErr string
+	}{
+		{"resolved", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			m.ExpectExec(regexp.QuoteMeta(deleteSQL)).WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 1))
+		}, ""},
+		{"write fails", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnError(errors.New("connection reset"))
+		}, "apply merged values for issue bd-1: connection reset"},
+		{"check fails", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			m.ExpectQuery(regexp.QuoteMeta(existsSQL)).WithArgs(key).WillReturnError(errors.New("connection reset"))
+		}, "confirm issue bd-1 still exists after writing merged values: connection reset"},
+		{"row vanished", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			m.ExpectQuery(regexp.QuoteMeta(existsSQL)).WithArgs(key).
+				WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(0))
+		}, "merged values for issue bd-1 matched no row"},
+		{"clear fails", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			m.ExpectExec(regexp.QuoteMeta(deleteSQL)).WithArgs(key).WillReturnError(errors.New("connection reset"))
+		}, "clear conflict for issue bd-1: connection reset"},
+		{"nothing cleared", func(m sqlmock.Sqlmock) {
+			m.ExpectExec(regexp.QuoteMeta(updateSQL)).WithArgs("theirs", "2026-07-25 10:00:00", key).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			m.ExpectExec(regexp.QuoteMeta(deleteSQL)).WithArgs(key).WillReturnResult(sqlmock.NewResult(0, 0))
+		}, "conflict for issue bd-1 was not cleared"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			tc.mock(mock)
+			var err error
+			stderr := captureStderr(t, func() { err = resolveIssuesFieldMerge(ctx, db, plan) })
+			if !strings.Contains(stderr, notice) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, notice)
+			}
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Errorf("resolveIssuesFieldMerge: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+}
+
+// captureStderr redirects os.Stderr, where the resolver writes its notices,
+// for the duration of fn and returns what was written to it.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	done := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		done <- buf.String()
+	}()
+	func() {
+		defer func() {
+			os.Stderr = saved
+			_ = w.Close()
+		}()
+		fn()
+	}()
+	return <-done
 }
 
 // TestDuplicateConflictKey covers the second half: the resolvers delete by
