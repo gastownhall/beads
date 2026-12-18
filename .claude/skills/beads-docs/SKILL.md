@@ -1,31 +1,40 @@
 ---
 name: beads-docs
 description: >-
-  Project conventions for writing, editing, restructuring, or reviewing the
-  beads user documentation — the Mintlify site under docs/. Use this whenever
-  you touch anything in docs/ (pages, concept docs, reference, integration
-  guides, recovery runbooks, diagrams, docs.json navigation) or write/edit
-  prose about beads, even when the request is just "fix the docs", "write a
-  docs page", "the docs are wrong/confusing", "rename X across the docs", or
-  an edit to a file under docs/. It defines the canonical concept model
-  (bead → dependencies → ready work; formula → proto → molecule/wisp; gates;
-  Dolt sync and federation), required terminology, the prose/emphasis/diagram
-  conventions, the rule that generated docs are edited at their source, and
-  the gates to run before docs work is done.
+  Write, simplify, review or verify the Beads README and user documentation.
+  Use for the root README.md and all changes under docs/, including tutorials,
+  agent guides, recovery procedures, CLI reference, diagrams and Mintlify navigation.
 ---
 
-# Writing beads docs
+# Writing Beads documentation
 
-This is the house style for `docs/` — the beads user documentation, published
-as a Mintlify site. The goal is docs that motivate before they jargon, say the
-same thing the same way everywhere, show concepts as pictures and snippets
-instead of walls of prose, and never drift from the code. Apply it to any page
-you create, edit, or review.
+When goals conflict, prioritize **correctness**, **clarity and transparency**,
+**simplicity of use**, **completeness for the task**, **brevity**, then
+**stylistic consistency**, in that order. A longer example earns its space
+when it helps the reader understand the result and take the next step.
 
-The audience of `docs/` is a **user** of beads — a human or agent installing
-`bd`, tracking work, and syncing it. Contributor-facing material lives in
-`engdocs/` and `AGENTS.md` and follows different rules (it may describe the
-implementation literally). When this skill says "the docs," it means `docs/`.
+Before editing, identify the reader, the task and the specific obstacle.
+Preserve working commands, explanations and diagrams. If a change only
+reflects a style preference, leave the original alone. During review, ask
+what the reader can now do more easily and what useful detail they lost.
+
+## Give each document a job
+
+| Document | What the reader should get |
+| --- | --- |
+| Root README | Understand Beads, install it once and run `bd init` in their project. Keep the feature overview and everyday commands easy to scan. Link to the tutorial. |
+| Homepage | Recognize the problem Beads solves and choose a starting point for a new project, an existing team or an agent. |
+| Quick Start | See one blocked issue become ready in about five minutes. |
+| Tour | Build on that success with a realistic example, one new concept at a time. |
+| Agent guide | Find authorized work, claim it, leave a handoff, resume and recognize when to stop. |
+| How-to guide | Complete one task and verify the result. |
+| Concept page | Understand how a feature works and why it matters. |
+| Reference | Look up exact syntax, defaults, output and exceptions independently. |
+| Recovery guide | Recognize a failure, preserve work and recover safely. |
+| Contributor docs | Find implementation details and development-only behavior in `engdocs/` and `AGENTS.md`. |
+
+Use GitHub Markdown and repository-relative file links in the README.
+Mintlify formatting, navigation and site link rules apply under `docs/`.
 
 ## 1. The canonical model
 
@@ -97,20 +106,34 @@ prose-vs-literal rename discipline is in
   the commands, expected results and reasons to stop.
 - **Explain terms at first use.** Name the prerequisites and where to run
   the commands. Introduce Dolt as a database that keeps a history of
-  changes. Explain which actions write files or change the database
-  before the reader runs them.
-- **Keep the Quick Start short.** Aim for five minutes to see a blocked
-  task become ready. Show plain `bd init`, its prompts and what to answer.
-  Pair each command with the relevant lines of real output. Show the
-  returned ID in the next command and tell readers to use their own.
-  Keep shell variables, `--silent` and `--non-interactive` for automation.
-  Keep output separate so readers can copy just the command. Move extended
-  practice into the tour and link out to setup and recovery procedures.
+  changes. Assume readers are new to Beads.
+- **Earn each extra step.** Start with working defaults. Add a flag,
+  prerequisite or configuration step only when the task needs it. Explain
+  why, label optional steps and link to advanced cases.
+- **Teach through visible results.** In walkthroughs, show the simplest
+  command and the relevant lines of real output in separate blocks.
+  Explain what changed, how to recognize success and which output to reuse.
+  Show normal prompts and expected warnings. For plain `bd init`, explain
+  what each default means for the demo. Reserve shell variables, `--silent`
+  and `--non-interactive` for automation examples.
+- **Make the connection explicit.** If `bd create "Draft the README"` prints
+  `beads-demo-331` and the review gets `beads-demo-998`, show
+  `bd dep beads-demo-331 --blocks beads-demo-998`. Tell readers to use
+  their own IDs. Show the queue before and after closing the draft.
 - **Give agents a concrete assignment.** In the tour, use Claude Code
   for examples that any shell-capable agent can follow. Show the terminal
   equivalent. Start with a specific assignment, then let agents choose.
   Give each session its own actor and file. Distinguish claims in one
   workspace from sharing history across clones by Dolt push and pull.
+- **Describe the released product.** Beads is self-hosted. One person can
+  direct several agents in a workspace. Teammates in separate clones see
+  changes after syncing and can claim the same issue before then. Keep
+  future hosted features out of current instructions.
+- **Protect the reader's work.** Explain side effects before commands that
+  write files, commit changes or modify a database. Prefer inspection and
+  previews first. Distinguish sync, issue export and a restorable backup.
+  Before a one-way migration, show how to back up and recover. Direct
+  agents to stop at consent requests and present the options to the operator.
 
 ## 4. Information architecture
 
@@ -128,25 +151,23 @@ collapsed sub-group.
   model on other pages — link to it.
 - The repository map belongs in the README, not in `docs/`.
 
-## 5. Prose doctrine — cut words, sharpen points
+## 5. Reduce reader effort
 
-Most bloat is information stored in the wrong medium. Move it to a cheaper
-carrier, then delete what isn't pulling weight. Every page must **stand
-alone** — a reader landing cold needs a one-line setup, not a previous page.
+Give direct arrivals enough context to start. A reference example should
+work without variables or setup hidden in another exercise. Keep essential
+caveats beside the action they affect.
 
-**Convert** (move load off prose):
+Choose the format that makes the task easiest to follow.
 - A relationship or sequence → a **diagram** (mermaid renders natively;
   richer diagrams follow the Excalidraw pipeline — see §7).
 - Parallel options/fields/comparisons → a **table**.
-- "you run X, which does Y" narration → an **annotated CLI snippet** (show
-  the command and its output, comment the interesting lines).
+- CLI walkthrough → separate command and output blocks. Put explanations
+  outside copyable commands so interactive shells can run them as shown.
 - Edge cases and deep mechanics → an `<Accordion>`, or a reference page.
   Keep the 80% case on the page.
 
-**Delete** (the load was fake): throat-clearing openers ("In this section
-we'll…"), hedge chains ("generally / typically / in most cases"),
-restatement, narrating an artifact a snippet already shows, and adjectives
-standing in for evidence.
+Cut throat-clearing, repetition and unsupported guarantees. Before removing
+a detail, check that the linked destination covers it for the same release.
 
 When you run a deliberate simplification pass, follow
 [references/simplification.md](references/simplification.md) — the per-page
@@ -211,6 +232,11 @@ followed by a regeneration). Hand-written pages follow the same policy:
 document what the pinned release does, never main-only features. See
 `engdocs/decisions/2026-07-17-docs-release-pin.md`.
 
+When labeling a release as latest, compare the pin with GitHub Releases
+using `gh api repos/gastownhall/beads/releases/latest --jq .tag_name`.
+Check the README, site banner and homepage together. Flag any discrepancy
+before claiming that they match.
+
 ## 9. Verify before you call it done
 
 Run the gates in [references/verification.md](references/verification.md).
@@ -220,14 +246,17 @@ The short list: `bazel test //test/docsync:docsync_test --config=ci`
 `./scripts/check-doc-freshness.sh` (Last reviewed markers), and a live
 preview with `make docs-dev` (or `./mint.sh dev`) at `localhost:3000`.
 
-For onboarding changes, run the published commands with the pinned CLI
-in a disposable repository. Substitute the IDs the CLI prints for the
-example IDs as a reader would. Check the assignments and queue
+For onboarding changes, run the published commands with an embedded-capable
+build of the pinned release in a disposable repository with an isolated
+home. Use an interactive terminal to verify prompts. Replace example IDs
+with the IDs the CLI prints. Check the assignments and queue
 after each transition and reopen the project in a fresh shell. Compare
 the original and revised pages with a reader or agent given only the
 task and docs. Record the first hesitation, undefined terms, commands
 to the first useful result and any intervention. Report installation,
-human trials and scripted checks separately.
+human trials and scripted checks separately. For repeatable CI checks,
+exercise the published examples and assert the promised results. A zero
+exit status alone can miss a reversed dependency.
 
 When you **move or remove a page**: add a redirect to the `redirects` array
 in `docs/docs.json`, rewrite inbound links repo-wide (README, engdocs/,

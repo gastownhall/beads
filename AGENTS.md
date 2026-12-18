@@ -230,7 +230,7 @@ opens `$EDITOR`; use `bd update <id> --title/--description/--design/--acceptance
 |---|---|
 | `cmd/bd/` (commands, output, proxied-server routes) | [cmd/bd/AGENTS.md](cmd/bd/AGENTS.md) |
 | `engdocs/` (contributor and internals docs) | [engdocs/AGENTS.md](engdocs/AGENTS.md) |
-| `docs/` (the published user docs) | `.claude/skills/beads-docs/SKILL.md` |
+| Root `README.md` or `docs/` (the published user docs) | `.claude/skills/beads-docs/SKILL.md` |
 | Any Go test | [engdocs/TESTING.md](engdocs/TESTING.md) |
 | Lint failures or `.golangci.yml` | [engdocs/LINTING.md](engdocs/LINTING.md) |
 | A new storage operation or issueops role | [engdocs/ADDING_AN_ISSUEOPS_ROLE.md](engdocs/ADDING_AN_ISSUEOPS_ROLE.md) |
