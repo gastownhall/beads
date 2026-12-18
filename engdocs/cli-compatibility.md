@@ -30,6 +30,47 @@ next `bd ready` returns the parent to open, and its children with it. A read
 that cannot write that change, such as `bd --readonly ready`, keeps the
 children hidden until a writable read has woken the parent.
 
+## Schema version guard on main
+
+Beads 1.4.0 checks embedded and direct server connections. The checks for
+proxied workspaces and `bd serve` startup landed after the release in
+[#8388](https://github.com/gastownhall/beads/pull/8388).
+
+`bd` checks the database schema version at open time. If the database has been
+migrated by a newer binary and an older binary tries to open it, `bd` exits
+with an actionable error rather than issuing queries that fail with cryptic SQL
+errors:
+
+````
+schema version mismatch: database is at v45, binary knows up to v42 (3 migrations ahead)
+
+  Your bd binary is stale. Queries for dropped or renamed columns will fail
+  with cryptic SQL errors (e.g. "column X could not be found in any table in scope").
+
+  Rebuild from main:
+    CGO_ENABLED=0 go build -tags gms_pure_go ./cmd/bd
+
+  Or install the latest release:
+    CGO_ENABLED=0 go install -tags gms_pure_go github.com/steveyegge/beads/cmd/bd@latest
+
+  To proceed despite the risk (some read commands may still work):
+    BD_IGNORE_SCHEMA_SKEW=1 bd <command>
+    bd --ignore-schema-skew <command>
+````
+
+**When this fires:** only when the database schema is *ahead* of the binary
+(a newer binary migrated the database; this binary doesn't know those
+migrations). Upgrading an older schema requires consent in 1.4.0.
+The check runs whenever a store opens: embedded, server mode,
+a proxied-server workspace, and `bd serve` at startup. A `bd serve` that was
+already running when a newer `bd` migrated the database keeps serving until it
+is restarted, and proxied `--dry-run`/`--inspect` previews don't check, so
+restart long-running servers after migrating with a newer `bd`.
+
+**Escape hatch:** `BD_IGNORE_SCHEMA_SKEW=1` (or `--ignore-schema-skew`) bypasses
+the guard with a warning on stderr. Use this only if you know the forward
+migrations are additive and safe for your specific workload.
+
 ## Workspace settings, credentials and platform-specific verification
 
 Command and credential-target settings must come from your shell environment or

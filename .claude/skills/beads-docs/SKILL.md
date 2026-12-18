@@ -257,8 +257,11 @@ Apply the same release check to the README. Verify behavior with the
 pinned binary or tagged source, including prerequisites and failure modes.
 When labeling a release as latest, compare the pin with GitHub Releases
 using `gh api repos/gastownhall/beads/releases/latest --jq .tag_name`.
-Check the README, site banner and homepage together. Flag any discrepancy
-before claiming that they match.
+The README, homepage and standalone CLI reference must name the release
+they cover. Check that the shared release banner appears on every rendered
+docs page, including CLI pages and review previews. Flag any discrepancy.
+If a fix landed after the release, show the working release syntax and
+any risk to the reader. Keep the fix history in `engdocs/`.
 
 ## 9. Verify before you call it done
 
