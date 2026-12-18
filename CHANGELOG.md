@@ -269,6 +269,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without running it. A section selecting the helper refuses unknown,
   repeated and mixed-case keys.
 
+- **`client_credentials` tokens are shared across bd processes.** A token
+  minted for a `method = client_credentials` section is cached in
+  `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
+  directory, else `~/.config/beads`), so a city's many short bd processes
+  mint about once per token lifetime instead of once each, which keeps a
+  machine key inside its token endpoint's mint budget. On a miss bd takes the
+  entry's lock, re-reads it and mints only if still needed; the wait is
+  bounded at 35 s, after which bd mints anyway. A 401 drops the shared entry
+  only if it still holds the refused token, under the same lock, so a burst
+  of 401s across processes mints once. The directories are `0700`, the
+  entries `0600`, written atomically; the client secret is never written, only
+  its HMAC under a per-directory random key (`auth/cc/hmac.key`, published
+  whole through a hard link, so a failed or interrupted first write never
+  leaves a short key behind), so a rotated secret never reuses an old token.
+  `auth/` gets a `.gitignore` of `*`. bd uses the cache only if `auth/`,
+  `auth/cc/`, `hmac.key` and each entry are owned by you, grant nothing to
+  group or other and are not symbolic links; otherwise, or when the directory
+  cannot be written, it warns once and keeps tokens in the process, never
+  failing the command or changing a mode. Entries that expired more than an
+  hour ago are deleted, each under its own lock, as are temporary files a
+  crash left behind. On Windows the cache is used
+  only inside the user profile. `token_cache = process` opts out.
+  `bd auth status` reports the cache mode, its directory and the freshest
+  matching entry's expiry; it matches entries on the section's configuration,
+  since it never reads the secret.
+
+- **`method = client_credentials` in the credentials file: bd mints its own
+  OAuth access token for a `bd connect` server.** A `[host:port]` section with
+  `method = client_credentials`, `token_endpoint`, `client_id` and
+  `client_secret_file` (an absolute path to an owner-only file) or
+  `client_secret_env` (the name of a variable a project `.beads/.env` can never
+  set) makes bd request a token with the RFC 6749 §4.4 client credentials
+  grant and send it as a Bearer to that server only. `scope`, `audience`,
+  `resource` and `token_endpoint_auth_method` (`client_secret_basic`, the
+  default, or `client_secret_post`) are optional. Tokens are cached for the
+  process and reused until shortly before they expire; a 401 drops the
+  refused token and mints once more, however many requests saw it. An inline
+  `client_secret`, an unknown, repeated or mixed-case key, plain http to a
+  non-loopback token endpoint and a DPoP token type are refused; errors name
+  the file and section, never a value. This replaces the `curl` recipe in
+  `BEADS_HTTP_TOKEN_COMMAND`. Sections without `method`, the environment
+  rungs and the Dolt password lookup are unchanged. The spec is
+  `engdocs/design/oauth-client-credentials.md`; issuer discovery and the
+  shared disk cache come later.
+
 - **A refused credential on a `bd connect` workspace says what was refused and
   how to fix it.** The http client now parses the `WWW-Authenticate`
   challenge on every 401 (RFC 9110 §11.6.1, bounded). The final error names

@@ -60,13 +60,15 @@ var isLocalHostStringCallers = map[string]string{
 // isLoopbackFiles may call IsLoopback(): they check the bind address of a
 // listener bd itself opens, not a Dolt server host.
 var isLoopbackFiles = map[string]string{
-	"internal/httpapi/server.go":    "bd serve bind-address policy",
-	"internal/proxiedopen/paths.go": "listener of the proxy child bd launches itself",
+	"internal/httpapi/server.go":         "bd serve bind-address policy",
+	"internal/proxiedopen/paths.go":      "listener of the proxy child bd launches itself",
+	"internal/httpclient/clientcreds.go": "OAuth token endpoint: plain http only to a loopback address, never 0.0.0.0 or [::] (not a Dolt host)",
 }
 
 // hostListFiles may list loopback literals: they are not Dolt hosts.
 var hostListFiles = map[string]string{
-	"internal/ado/client.go": "Azure DevOps API URL plaintext check",
+	"internal/ado/client.go":             "Azure DevOps API URL plaintext check",
+	"internal/httpclient/clientcreds.go": "OAuth token endpoint plaintext check (not a Dolt host)",
 }
 
 // isLoopbackHostLiteral reports whether e is a string literal naming a

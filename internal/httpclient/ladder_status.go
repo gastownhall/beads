@@ -195,6 +195,15 @@ type SectionInvalidator interface {
 	InvalidateIf(req SectionRequest, refused string)
 }
 
+// SectionLogout is the optional half of a SectionMethod that keeps tokens
+// beyond one process (the client_credentials disk cache): Logout forgets the
+// section's tokens, every one this section's configuration made whatever
+// secret it used, and reports how many stored entries it deleted. It reads
+// no secret and contacts no server.
+type SectionLogout interface {
+	Logout(req SectionRequest) (removed int, err error)
+}
+
 // sectionMethods maps a method name to its implementation.
 var sectionMethods = map[string]SectionMethod{}
 
@@ -425,5 +434,6 @@ func PlaintextRefused(target Target) bool {
 // supplies it, and "" when no rung does (bd auth token). It is the token
 // Authorize would send; the caller must treat it as the secret it is.
 func (p *BearerProvider) Token(ctx context.Context) (string, error) {
-	return p.current(ctx)
+	tok, _, err := p.current(ctx)
+	return tok, err
 }
