@@ -58,7 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not advertise `issues.release` or `issues.batchApply` the command refuses
   before sending any write, naming the missing token; against one without
   `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
-  the reason was not recorded. (#8796)
+  the reason was not recorded.
+  ([#8796](https://github.com/gastownhall/beads/issues/8796), backport of
+  [#8797](https://github.com/gastownhall/beads/pull/8797))
 
 ## [1.4.1-rc.1] - 2026-12-18
 
