@@ -116,10 +116,14 @@ func TestClientCredentialsDiskCacheEightProcessesMintOnce(t *testing.T) {
 		return
 	}
 	f := newCCFixture(t, nil)
+	// Set under the server's lock: the requests come from other processes,
+	// so nothing else orders this write before the handler's read.
+	f.as.mu.Lock()
 	f.as.respond = func(int64, http.ResponseWriter, *http.Request) bool {
 		time.Sleep(300 * time.Millisecond) // a slow endpoint widens the race
 		return false
 	}
+	f.as.mu.Unlock()
 	env := append(bazeltest.ShardFreeEnv(os.Environ()), ccDiskChildEnv+"="+f.data.srv.URL)
 	const n = 8
 	outs := make([]string, n)
