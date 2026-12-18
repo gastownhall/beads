@@ -219,6 +219,11 @@ func TestAllowedProjectEnvKeyRefusesExecutableAndBearerSettings(t *testing.T) {
 		{key: "BEADS_COMMAND_TIMEOUT", ok: true},
 		{key: "BD_TOKEN_BUDGET", ok: true},
 		{key: "BEADS_SECRETS_DIR", ok: true},
+		// An existing documented key, admitted by owner decision; a
+		// client_secret_env may still never name it (it is .env-admissible).
+		{key: "BD_LINEAR_OAUTH_CLIENT_SECRET", ok: true},
+		{key: "bd_linear_oauth_client_secret", ok: true},
+		{key: "BEADS_LINEAR_OAUTH_CLIENT_SECRET", reason: credentialReason},
 		{key: "BEADS_CREDENTIALSX", ok: true},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
@@ -276,6 +281,13 @@ func TestParseCredentialEnvelopeReadsTheTokenType(t *testing.T) {
 		{"N_A", `{"access_token":"canary-a","token_type":"N_A"}`, "N_A"},
 		{"DPoP", `{"access_token":"canary-a","token_type":"DPoP"}`, "DPoP"},
 		{"bare token", "canary-a", ""},
+		// A non-string token_type is not a type at all: it is ignored, and
+		// neither the Dolt nor the HTTP path loses the token over it.
+		{"number", `{"access_token":"canary-a","token_type":7}`, ""},
+		{"bool", `{"access_token":"canary-a","token_type":true}`, ""},
+		{"object", `{"access_token":"canary-a","token_type":{"x":"DPoP"}}`, ""},
+		{"array", `{"access_token":"canary-a","token_type":["DPoP"]}`, ""},
+		{"null", `{"access_token":"canary-a","token_type":null}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, err := parseCredentialEnvelope([]byte(tc.in))
@@ -311,5 +323,45 @@ func TestCommandSourceCarriesTheTokenTypeThroughTheCache(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("helper ran %d times, want 1 (the second resolve is a cache hit)", calls)
+	}
+}
+
+// TestAWaiterSeesTheTokenType: a resolve that joined another's run gets the
+// run's token type, not only its token.
+func TestAWaiterSeesTheTokenType(t *testing.T) {
+	resetCache(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	credRunner = func(context.Context, string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return []byte(`{"access_token":"canary-wt","token_type":"DPoP","expires_in":3600}`), nil
+	}
+	const cmd = "helper --waiter-type"
+	type result struct {
+		cred Credential
+		err  error
+	}
+	first := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
+		first <- result{c, err}
+	}()
+	<-started
+	waiter := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
+		waiter <- result{c, err}
+	}()
+	time.Sleep(50 * time.Millisecond) // the waiter joins the run
+	close(release)
+	for name, ch := range map[string]chan result{"first": first, "waiter": waiter} {
+		r := <-ch
+		if r.err != nil || r.cred.Value != "canary-wt" || r.cred.TokenType != "DPoP" {
+			t.Errorf("%s = %q type %q, %v; want the token with type DPoP", name, r.cred.Value, r.cred.TokenType, r.err)
+		}
 	}
 }

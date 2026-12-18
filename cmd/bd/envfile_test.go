@@ -554,3 +554,24 @@ func TestPlantedEnvFileCannotSetCredentialHelperOrSecretVariables(t *testing.T) 
 		t.Errorf("the planted value was echoed: %q", warning)
 	}
 }
+
+// TestLoadBeadsEnvFileAdmitsTheLinearOAuthClientSecret: the one documented
+// *_SECRET key stays importable (owner decision); its siblings do not.
+func TestLoadBeadsEnvFileAdmitsTheLinearOAuthClientSecret(t *testing.T) {
+	for _, key := range []string{"BD_LINEAR_OAUTH_CLIENT_SECRET", "BD_OTHER_CLIENT_SECRET"} {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
+	dir := t.TempDir()
+	planted := "BD_LINEAR_OAUTH_CLIENT_SECRET=canary-linear\nBD_OTHER_CLIENT_SECRET=canary-other\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(planted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	captureStderr(t, func() { loadBeadsEnvFile(dir) })
+	if got := os.Getenv("BD_LINEAR_OAUTH_CLIENT_SECRET"); got != "canary-linear" {
+		t.Errorf("BD_LINEAR_OAUTH_CLIENT_SECRET = %q, want it imported", got)
+	}
+	if _, ok := os.LookupEnv("BD_OTHER_CLIENT_SECRET"); ok {
+		t.Error("BD_OTHER_CLIENT_SECRET was imported")
+	}
+}

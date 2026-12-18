@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
@@ -340,7 +341,13 @@ func (s commandTokenSource) Resolve(ctx context.Context) (creds.Credential, bool
 	// it needs, so it is refused here, on the HTTP rung only. The shared
 	// parser stays type-blind, so the Dolt credential command is unaffected.
 	// Bearer in any case, N_A and an absent type are accepted.
-	if strings.EqualFold(cred.TokenType, "dpop") {
+	// The type is compared trimmed; one with a control character is refused
+	// outright, so no spelling of "DPoP" can slip past the comparison.
+	tokenType := strings.TrimSpace(cred.TokenType)
+	if strings.ContainsFunc(tokenType, unicode.IsControl) {
+		return creds.Credential{}, true, errors.New("this credential command returned a token_type with a control character")
+	}
+	if strings.EqualFold(tokenType, "dpop") {
 		return creds.Credential{}, true, errors.New("this credential command returned a DPoP-bound token; bd cannot sign DPoP requests")
 	}
 	return cred, configured, nil

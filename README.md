@@ -148,7 +148,10 @@ each. Any `BEADS_*` or `BD_*` key named as a command or executable (ending in
 `_COMMAND`, `_BIN` or `_BINARY`) is ignored the same way, as are the http
 backend's bearer token `BEADS_HTTP_TOKEN` and plaintext grant
 `BEADS_HTTP_ALLOW_INSECURE`, the token file `bd serve` accepts bearers from
-(`BEADS_SERVE_TOKEN_FILE`), and the files bd writes to: the heap profile and
+(`BEADS_SERVE_TOKEN_FILE`), the credential helper protocol's own variables
+(any key starting `BEADS_CREDENTIAL_`), any `BEADS_*` or `BD_*` key ending in
+`_SECRET` (except the documented `BD_LINEAR_OAUTH_CLIENT_SECRET`), and the
+files bd writes to: the heap profile and
 MemStats summary (`BEADS_MEM_PROFILE`, `BEADS_MEM_STATS`) and the proxied Dolt
 server's log (`BEADS_PROXIED_SERVER_LOG`). Values in `.beads/.env` are taken
 literally: a value that uses `$VAR` or `${VAR}` is ignored with a warning

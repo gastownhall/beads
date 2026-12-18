@@ -64,6 +64,11 @@ const CredentialEnvKeyPrefix = "BEADS_CREDENTIAL_"
 // keeps a repository from supplying a value such a name would pick up.
 const SecretEnvKeySuffix = "_SECRET"
 
+// LinearOAuthClientSecretEnvKey is the one *_SECRET key a project .beads/.env
+// may still set (see AllowedProjectEnvKey).
+// #nosec G101 -- the NAME of an environment variable, not a credential.
+const LinearOAuthClientSecretEnvKey = "BD_LINEAR_OAUTH_CLIENT_SECRET"
+
 // CredentialRedirectEnvKeys names environment settings that redirect where a
 // user's credential command or file is sent or read from, or that redirect the
 // trust/config bd loads a server and its credentials from.
@@ -218,7 +223,14 @@ func AllowedProjectEnvKey(key string) (bool, string) {
 	// The credential helper protocol's request transport is bd's own, and a
 	// *_SECRET key is what a credentials-file client_secret_env names: a
 	// repository must not be able to set either.
-	if strings.HasPrefix(upper, CredentialEnvKeyPrefix) || strings.HasSuffix(upper, SecretEnvKeySuffix) {
+	if strings.HasPrefix(upper, CredentialEnvKeyPrefix) {
+		return false, credentialReason
+	}
+	// BD_LINEAR_OAUTH_CLIENT_SECRET is an existing, documented key and stays
+	// admitted (owner decision): refusing it would break that use. Because it
+	// is .env-admissible, a credentials-file client_secret_env must never name
+	// it; that refusal belongs to the method that reads client_secret_env.
+	if strings.HasSuffix(upper, SecretEnvKeySuffix) && upper != LinearOAuthClientSecretEnvKey {
 		return false, credentialReason
 	}
 	return true, ""
@@ -308,12 +320,14 @@ const (
 // {access_token, expires_in} shape, and an optional username for dynamic user/password
 // pairs (e.g. Vault). A helper may instead print a bare token — see parseCredential.
 type execCredential struct {
-	Token               string `json:"token"`        //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
-	AccessToken         string `json:"access_token"` //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
-	Username            string `json:"username"`
-	TokenType           string `json:"token_type"`
-	ExpirationTimestamp string `json:"expirationTimestamp"`
-	ExpiresIn           int64  `json:"expires_in"`
+	Token       string `json:"token"`        //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
+	AccessToken string `json:"access_token"` //nolint:gosec // G117: ExecCredential/OAuth envelope field name (wire format), not an embedded secret
+	Username    string `json:"username"`
+	// TokenType is kept raw: only a JSON string is a type. Any other JSON
+	// value is ignored, so it can never fail the shared parser (Dolt included).
+	TokenType           json.RawMessage `json:"token_type"`
+	ExpirationTimestamp string          `json:"expirationTimestamp"`
+	ExpiresIn           int64           `json:"expires_in"`
 }
 
 type cachedCred struct {
@@ -466,6 +480,15 @@ func runCredentialCommand(ctx context.Context, command string) (cachedCred, erro
 	return cachedCred{token: env.token, username: env.username, tokenType: env.tokenType, expires: env.expiry}, nil
 }
 
+// stringTokenType is token_type when it is a JSON string, else "".
+func stringTokenType(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
 // parseCredential extracts the token (and any username/expiry) from a helper's
 // stdout. A JSON object is read as the ExecCredential/getToken envelope; otherwise
 // the trimmed output is taken as a bare token. A bare value containing whitespace is
@@ -493,7 +516,7 @@ func parseCredentialEnvelope(raw []byte) (credentialEnvelope, error) {
 		if jerr := json.Unmarshal(trimmed, &c); jerr != nil {
 			return credentialEnvelope{}, fmt.Errorf("credential command returned unparseable JSON: %w", jerr)
 		}
-		env := credentialEnvelope{token: c.Token, username: c.Username, tokenType: c.TokenType}
+		env := credentialEnvelope{token: c.Token, username: c.Username, tokenType: stringTokenType(c.TokenType)}
 		if env.token == "" {
 			env.token = c.AccessToken
 		}

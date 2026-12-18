@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **`BEADS_HTTP_TOKEN_COMMAND` refuses a DPoP-bound token, and
+  `.beads/.env` refuses `BEADS_CREDENTIAL_*` and `*_SECRET` keys.** A token
+  command whose JSON says `"token_type": "DPoP"` (any case, surrounding
+  space trimmed; a type with a control character is refused too) now fails
+  with an error naming the command's variable, since bd cannot sign DPoP
+  proofs; `Bearer`, `N_A` and an absent type are accepted, and a non-string
+  `token_type` is ignored. The Dolt credential command is unaffected. A
+  project `.beads/.env` can no longer set a `BEADS_CREDENTIAL_*` variable or
+  a `BEADS_*`/`BD_*` key ending in `_SECRET` (the documented
+  `BD_LINEAR_OAUTH_CLIENT_SECRET` stays admitted), so a cloned repository
+  cannot supply a credential a credentials-file section might name.
+
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
   an `https://` proxy's HTTP/2 connection could be pooled under the target's

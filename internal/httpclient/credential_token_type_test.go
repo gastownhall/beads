@@ -19,15 +19,20 @@ func TestTheTokenCommandRefusesADPoPToken(t *testing.T) {
 	for _, tc := range []struct {
 		name, tokenType string
 		refused         bool
+		wantMsg         string
 	}{
-		{"absent", "", false},
-		{"Bearer", "Bearer", false},
-		{"bearer", "bearer", false},
-		{"BEARER", "BEARER", false},
-		{"N_A", "N_A", false},
-		{"DPoP", "DPoP", true},
-		{"dpop", "dpop", true},
-		{"DPOP", "DPOP", true},
+		{"absent", "", false, ""},
+		{"Bearer", "Bearer", false, ""},
+		{"bearer", "bearer", false, ""},
+		{"BEARER", "BEARER", false, ""},
+		{"N_A", "N_A", false, ""},
+		{"padded-Bearer", " Bearer ", false, ""},
+		{"DPoP", "DPoP", true, "DPoP-bound token"},
+		{"dpop", "dpop", true, "DPoP-bound token"},
+		{"DPOP", "DPOP", true, "DPoP-bound token"},
+		{"padded-DPoP", " DPoP ", true, "DPoP-bound token"},
+		{"nul-DPoP", `DPoP\u0000`, true, "control character"},
+		{"tab-in-type", `Bea\trer`, true, "control character"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearCredentialEnvironment(t)
@@ -49,8 +54,8 @@ func TestTheTokenCommandRefusesADPoPToken(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "DPoP-bound token") {
-				t.Fatalf("Authorize = %v, want the DPoP refusal", err)
+			if err == nil || !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("Authorize = %v, want the refusal %q", err, tc.wantMsg)
 			}
 			if !strings.Contains(err.Error(), TokenCommandEnv) {
 				t.Errorf("the refusal does not name the rung: %v", err)
