@@ -55,7 +55,7 @@ Examples:
 		if len(args) == 1 {
 			opts.URL = args[0]
 		}
-		if code := runAuthToken(cmd.Context(), os.Stdout, os.Stderr, opts); code != authExitOK {
+		if code := runAuthToken(getRootContext(), os.Stdout, os.Stderr, opts); code != authExitOK {
 			return &exitError{Code: code}
 		}
 		return nil

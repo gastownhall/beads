@@ -453,6 +453,7 @@ go_library(
         "//internal/hooks",
         "//internal/httpapi",
         "//internal/httpclient",
+        "//internal/httpclient/credhelper",
         "//internal/httpclient/wire",
         "//internal/initprocs",
         "//internal/jira",
