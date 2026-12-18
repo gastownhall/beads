@@ -140,7 +140,7 @@ wheels = [
 
 [[package]]
 name = "beads-mcp"
-version = "1.4.0"
+version = "1.4.1rc1"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },

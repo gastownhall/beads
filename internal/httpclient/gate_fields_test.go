@@ -396,3 +396,76 @@ func TestABoundRefusalRebuildsTheGateFieldError(t *testing.T) {
 		}
 	})
 }
+
+// closedBySessionPatch is `bd update --status closed` under a session: the
+// status and the session ride one patch, as the direct route writes them.
+func closedBySessionPatch() issueops.IssuePatch {
+	return issueops.IssuePatch{
+		Status:          set[issueops.Status]("closed"),
+		ClosedBySession: set("sess-oss4"),
+	}
+}
+
+// TestUpdateSendsClosedBySessionToAServerThatAdvertisesIt is OSS-4's new
+// client against a new server: the session travels as the patch's
+// `closed_by_session`, verbatim, beside the status, and nothing else about
+// the request changes. ServesClosedBySessionPatch, which `bd update` reads
+// before it builds the patch, answers from the same handshake.
+func TestUpdateSendsClosedBySessionToAServerThatAdvertisesIt(t *testing.T) {
+	w := &stubWire{update: &apigen.UpdateIssueResponse{Revision: "7", Changed: true}}
+	store := gateServer(t, w, wire.CapIssuesUpdateClosedBySession)
+	served, err := store.ServesClosedBySessionPatch(t.Context())
+	if err != nil || !served {
+		t.Fatalf("ServesClosedBySessionPatch = %v, %v; want true against a server advertising %s", served, err, wire.CapIssuesUpdateClosedBySession)
+	}
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lifecycle.Update(t.Context(), issueops.UpdateRequest{
+		Actor: "alice", IssueID: "bd-s1", Patch: closedBySessionPatch(),
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	assertPatchDocument(t, w.lastPatch, map[string]any{"status": "closed", "closed_by_session": "sess-oss4"})
+}
+
+// TestUpdateRefusesClosedBySessionAgainstAServerWithoutTheToken is the new
+// client against an old server (OSS 1.4.0, or a gateway that has not ported
+// the member), which answers an unknown patch member with a 400: the update
+// refuses before the dial, naming the token, rather than sending a member
+// the server would reject or silently dropping it. `bd update` never reaches
+// this — it asks ServesClosedBySessionPatch first and, told false, omits the
+// session with its stderr notice — so this is the role's own guard.
+func TestUpdateRefusesClosedBySessionAgainstAServerWithoutTheToken(t *testing.T) {
+	w := &stubWire{update: &apigen.UpdateIssueResponse{Revision: "7"}}
+	// The neighbouring patch token is not this one.
+	store := gateServer(t, w, wire.CapIssuesUpdateGates)
+	served, err := store.ServesClosedBySessionPatch(t.Context())
+	if err != nil || served {
+		t.Fatalf("ServesClosedBySessionPatch = %v, %v; want false against a server without %s", served, err, wire.CapIssuesUpdateClosedBySession)
+	}
+	lifecycle, err := store.IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lifecycle.Update(t.Context(), issueops.UpdateRequest{Actor: "alice", IssueID: "bd-s1", Patch: closedBySessionPatch()})
+	requireCapabilityRefusal(t, err, wire.CapIssuesUpdateClosedBySession, w)
+	if !strings.Contains(err.Error(), wire.CapIssuesUpdateClosedBySession) {
+		t.Errorf("refusal %q does not name %s", err.Error(), wire.CapIssuesUpdateClosedBySession)
+	}
+
+	// The same close without the session dials the old server as it always
+	// has: the token gates the member, not the status.
+	w = &stubWire{update: &apigen.UpdateIssueResponse{Revision: "7", Changed: true}}
+	lifecycle, err = gateServer(t, w).IssueLifecycle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lifecycle.Update(t.Context(), issueops.UpdateRequest{
+		Actor: "alice", IssueID: "bd-s1", Patch: issueops.IssuePatch{Status: set[issueops.Status]("closed")},
+	}); err != nil {
+		t.Fatalf("a close without a session against an old server: %v", err)
+	}
+	assertPatchDocument(t, w.lastPatch, map[string]any{"status": "closed"})
+}

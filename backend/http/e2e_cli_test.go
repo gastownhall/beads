@@ -228,9 +228,11 @@ func TestE2E_BDOverHTTP(t *testing.T) {
 	if got := firstJSONField(t, claim.stdout, "id"); got != depID {
 		t.Errorf("bd ready --claim claimed %q, want %s (%s is externally blocked): %s", got, depID, extID, claim.stdout)
 	}
-	// --claim-next refuses whole over http, before anything closes, and names
-	// the commands that do the same work. It is asked again once extID is
-	// closed, because a closed holder of an external ref changes nothing.
+	// --claim-next refuses whole against this server, before anything closes,
+	// and names the commands that do the same work: the server does not apply
+	// the external-dependency policy, so its in-transaction claim could take
+	// externally blocked work. It is asked again once extID is closed, because
+	// a closed holder of an external ref changes nothing.
 	refuseClaimNext := func(when string) {
 		t.Helper()
 		r := runBD(t, bin, workspace, nil, "close", depID, "--claim-next")

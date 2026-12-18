@@ -208,6 +208,16 @@ const CapListFilters = "issues.list.filters"
 // server that would answer `unknown_parameter`.
 const CapBlockingIsBlocked = "dependencies.blocking.isBlocked"
 
+// CapBlockingIsBlockedColumn is the behavior capability announcing that
+// listBlockingAnnotations honors `is_blocked_column`
+// (issueops.BlockingRequest.IsBlockedColumn: each is_blocked is the stored
+// column, not the external-dependency policy's flag), spelled exactly as
+// httpapi's CapDependenciesBlockingIsBlockedColumn. The annotator refuses a
+// request asking for the column LOCALLY, naming this token, when the server
+// does not advertise it: an older server answers `unknown_parameter`, and
+// dropping the member would pass the policy flag off as the column.
+const CapBlockingIsBlockedColumn = "dependencies.blocking.isBlockedColumn"
+
 // CapArrivalSeq is the behavior capability announcing `arrival_seq` on every
 // Issue-shaped response (types.Issue.ArrivalSeq), spelled exactly as httpapi's
 // CapIssuesArrivalSeq. It is build-level: whether rows are actually being
@@ -350,6 +360,16 @@ const (
 	CapIssuesUpdateGates = "issues.update.gates"
 )
 
+// CapIssuesUpdateClosedBySession is the behavior capability announcing that
+// updateIssue's patch accepts `closed_by_session` (issueops.IssuePatch.
+// ClosedBySession, OSS-4), spelled exactly as httpapi's constant of the same
+// name. lifecycle.go sends it only to a server advertising it and refuses it
+// before the dial otherwise; `bd update` reads it first
+// (Store.ServesClosedBySessionPatch) and against an older server omits the
+// session with a stderr notice instead. issues:batchApply's patch does not
+// carry it under this token.
+const CapIssuesUpdateClosedBySession = "issues.update.closedBySession"
+
 // CapIssuesCreateDefaultPriority is the behavior capability announcing that
 // the server stores the create default priority for an ABSENT `priority`
 // member on issues.create, issues.batchCreate and issues.batchApply create
@@ -368,6 +388,18 @@ const CapIssuesCreateDefaultPriority = "issues.create.defaultPriority"
 // error — never a silent drop, and never a second, client-side copy of the
 // rule.
 const CapCloseAutoCloseMolecule = "issues.close.autoCloseMolecule"
+
+// CapBatchCloseClaimNext is the behavior capability announcing that
+// batchCloseIssues accepts `claim_next` and answers `claimed_next`: the next
+// claim made inside the batch close's own transaction. Spelled exactly as
+// httpapi's CapBatchCloseClaimNext, and as the hosted and bd-enterprise servers
+// advertise it, with the same members. It names the members, not the claim's
+// order: bd serve claims in `priority` order, and a server that advertises it
+// but predates its claim-order fix claims in `hybrid` order. batchcloser.go
+// sends the member only when this is advertised; against an older server a
+// ClaimNext is refused before it is dialed with the typed capability error,
+// never dropped.
+const CapBatchCloseClaimNext = "issues.batchClose.claimNext"
 
 // CapExternalDependencies is the CONDITIONAL behavior capability announcing
 // that the ready, claim and close operations of this server apply bd's
@@ -508,10 +540,12 @@ var behaviorCapabilities = []string{
 	CapProjectEnforce, CapBatchApplyLarge, CapListSort, CapCountScope,
 	CapSweepWispsPlane, CapSweepLiveDependents, CapSweepLimit, CapSweepRetainIDs, CapSweepRetainedTypes,
 	CapBatchApplyDepAddLineage, CapIssuesUpdateAllowTemplate, CapIssuesCreateDefaultPriority,
-	CapCloseAutoCloseMolecule, CapListSearch,
+	CapCloseAutoCloseMolecule, CapBatchCloseClaimNext, CapListSearch,
 	CapListNoAssignee, CapListTitle, CapListIDs, CapIssuesUpdatePersistence, CapBlockingIsBlocked, CapIssuesUpdateClaim,
 	CapIssuesCreateGates, CapIssuesUpdateGates, CapListFilters,
 	CapArrivalSeq, CapDeleteContainmentCascade,
+	CapIssuesUpdateClosedBySession,
+	CapBlockingIsBlockedColumn,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

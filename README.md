@@ -239,9 +239,14 @@ row, never a silent gap — see
 [`engdocs/design/http-divergence-ledger.md`](engdocs/design/http-divergence-ledger.md)
 for the full, generated list of what differs and why before depending on an
 HTTP-backed workspace for a workflow you haven't checked against it. One
-refusal to know up front: `bd close --claim-next` closes nothing over HTTP,
-because the wire's batch close cannot carry the claim. Close without it, then
-run `bd ready --claim`.
+refusal to know up front: `bd close --claim-next` needs a server that
+advertises `issues.batchClose.claimNext` and applies the external-dependency
+policy itself (`policy.external_dependencies`), as a current `bd serve` does.
+Against any other server it closes nothing; close without it, then run
+`bd ready --claim`. The token does not fix the claim's order: a current
+`bd serve` claims in `priority` order, as local bd does, while bd-enterprise
+builds without their claim-order fix, the hosted Beads Cloud among them until
+its next upgrade, claim in `hybrid` order.
 
 [Cross-repo dependencies](docs/core-concepts/dependencies.md#cross-repo-dependencies)
 keep their policy over HTTP. The client resolves each `external:` reference
@@ -256,10 +261,12 @@ Three CLI-level differences are worth knowing up front:
 - IDs resolve exactly: an abbreviated id is not expanded (the wire has no
   substring search), and a missing id is reported as not found after one
   lookup.
-- `bd update -s closed` does not record `closed_by_session` (from `--session`
-  or `CLAUDE_SESSION_ID`), because the wire's update cannot carry it; the
-  close itself happens as usual. `bd close` does record the session. `bd
-  reopen`'s history entry carries the server's own label.
+- `bd update -s closed` records `closed_by_session` (from `--session`,
+  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
+  advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
+  today, cannot take it: there bd omits the session with a notice on stderr
+  and the close itself happens as usual. `bd close` records the session
+  everywhere. `bd reopen`'s history entry carries the server's own label.
 - Contributor auto-routing (`routing.*` settings) is read from local
   `config.yaml` / environment only, never from the server's settings: its
   targets are local paths.

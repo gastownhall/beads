@@ -266,8 +266,8 @@ func RunMoleculeRefusedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 }
 
 // RunMoleculeGuardedRootKeepsTheStepClose pins the guard clause: the root close
-// is unforced, so a root a direct close would refuse — assigned to someone
-// other than Actor, pinned, or a template — stays open and is reported in the
+// is unforced, so a root a direct close would refuse — claimed by someone
+// other than Actor, pinned, or a template — stays unclosed and is reported in the
 // guard's own sentence, on a single close and on a batch, and the step's close
 // (and a batch's other items) stand.
 func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, fixture MoleculeFixture) {
@@ -280,7 +280,7 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 		// MoleculeAutoCloseRefusal reports.
 		refusal func(root string) error
 	}{
-		{"assigned", func(root *types.Issue) { root.Assignee = "someone-else" }, func(root string) error {
+		{"assigned", func(root *types.Issue) { root.Assignee, root.Status = "someone-else", types.StatusInProgress }, func(root string) error {
 			return &publicops.CloseNotAssigneeError{IssueID: root, Assignee: "someone-else", Actor: moleculeActor}
 		}},
 		{"pinned", func(root *types.Issue) { root.Pinned = true }, func(root string) error {
@@ -348,8 +348,8 @@ func RunMoleculeGuardedRootKeepsTheStepClose(t *testing.T, ctx context.Context, 
 					t.Errorf("%s: %s status = %s, want closed (the refusal must not undo it)", name, id, status)
 				}
 			}
-			if status, _ := s.row(root); status != string(types.StatusOpen) {
-				t.Errorf("%s: guarded root %s status = %s, want open", name, root, status)
+			if status, _ := s.row(root); status != string(rootIssue.Status) {
+				t.Errorf("%s: guarded root %s status = %s, want %s (unclosed)", name, root, status, rootIssue.Status)
 			}
 		}
 	}

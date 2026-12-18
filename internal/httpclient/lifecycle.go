@@ -404,6 +404,11 @@ func (l *httpLifecycle) Update(ctx context.Context, req issueops.UpdateRequest) 
 			return issueops.UpdateResult{}, err
 		}
 	}
+	if req.Patch.ClosedBySession.Set {
+		if err := l.store.requireCapabilityBeforeDial(ctx, wire.OpUpdateIssue, wire.CapIssuesUpdateClosedBySession); err != nil {
+			return issueops.UpdateResult{}, err
+		}
+	}
 	if req.Claim {
 		served, err := l.store.servesCapability(ctx, wire.CapIssuesUpdateClaim)
 		if err != nil {
@@ -557,6 +562,17 @@ func (s *Store) requireCapabilityBeforeDial(ctx context.Context, op, token strin
 func patchCarriesGates(patch issueops.IssuePatch) bool {
 	return patch.AwaitID.Set || patch.Waiters.Set
 }
+
+// ServesClosedBySessionPatch implements storage.ClosedBySessionPatchProber
+// from the handshake: whether this server's updateIssue takes
+// `closed_by_session` (issues.update.closedBySession). `bd update --status
+// closed` asks before it builds the patch, and against a server that does not
+// omits the session and says so on stderr.
+func (s *Store) ServesClosedBySessionPatch(ctx context.Context) (bool, error) {
+	return s.servesCapability(ctx, wire.CapIssuesUpdateClosedBySession)
+}
+
+var _ storage.ClosedBySessionPatchProber = (*Store)(nil)
 
 // gateFieldRefusal rebuilds the role's *issueops.GateFieldError from the 400
 // a gate member past its bound earns. The server answers the role's refusal
@@ -954,6 +970,11 @@ func encodeIssuePatch(patch issueops.IssuePatch) (map[string]any, error) {
 	if patch.IssueType.Set {
 		out["issue_type"] = string(patch.IssueType.Value)
 	}
+	// The closing session (issues.update.closedBySession). Update has
+	// already refused it, before the dial, against a server that does not
+	// advertise the token; this only spells it. A plain string: presence
+	// decides, as for the other text members.
+	setString(out, "closed_by_session", patch.ClosedBySession)
 
 	// The four members upstream #5484 added.
 	//
@@ -1111,8 +1132,6 @@ func refuseExcludedPatchMembers(patch issueops.IssuePatch) error {
 	switch {
 	case patch.Owner.Set:
 		return refuse(encode.OpUpdateIssue, "W-IssuePatch.Owner")
-	case patch.ClosedBySession.Set:
-		return refuse(encode.OpUpdateIssue, "W-IssuePatch.ClosedBySession")
 	case patch.SpecID.Set:
 		return refuse(encode.OpUpdateIssue, "W-IssuePatch.SpecID")
 	}

@@ -57,8 +57,9 @@ func CloseIssueWithoutEventInTx(ctx context.Context, tx DBTX, id string, reason,
 // Before close policy it applies the close guards (enforceCloseGuardsInTx) to a
 // target that is not already closed: a template refuses with
 // *TemplateReadOnlyError whatever force says, and unless force is set a pinned
-// issue refuses with *PinnedError and one assigned to someone other than actor
-// with *CloseNotAssigneeError.
+// issue refuses with *PinnedError and one claimed by someone other than actor
+// (assigned and in_progress or hooked; see CheckClosable) with
+// *CloseNotAssigneeError.
 //
 // When expectedVersion is non-nil it adds an ORTHOGONAL optimistic-concurrency
 // precondition: the row's current RowVersion (row_lock) must still equal

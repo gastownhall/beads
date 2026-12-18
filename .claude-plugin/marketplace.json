@@ -9,7 +9,7 @@
       "name": "beads",
       "source": "./plugins/beads",
       "description": "AI-supervised issue tracker for coding workflows",
-      "version": "1.4.0"
+      "version": "1.4.1-rc.1"
     }
   ]
 }

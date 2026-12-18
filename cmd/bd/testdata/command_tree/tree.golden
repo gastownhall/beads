@@ -623,7 +623,7 @@ bd close
     | the reason "all steps complete", when the root is a poured molecule, a wisp,
     | or an epic labeled "template"; any other epic stays open as close-eligible
     | work. A root that would refuse its own close (an open blocker, a pin, another
-    | assignee) stays open with a warning, and the step's close stands. Under
+    | actor's claim) stays open with a warning, and the step's close stands. Under
     | --json, the step's entry names the closed root (auto_closed_molecule) or the
     | refusal (molecule_auto_close_refusal). --continue claims the next ready step
     | in the molecule for you; add --no-auto to only show it.
@@ -637,7 +637,7 @@ bd close
   flag --reason -r type=string default="" usage="Reason for closing"
   flag --reason-file type=string default="" usage="Read close reason from file (use - for stdin)"
   flag --resolution type=string default="" hidden usage="Alias for --reason (Jira CLI convention)"
-  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --suggest-next type=bool default="false" usage="Show newly unblocked issues after closing"
 
 bd codex-hook
@@ -5824,6 +5824,13 @@ bd prune
     | --ignore-references to override (e.g., when bulk-decommissioning a
     | retired label across the rig).
     |
+    | Also skips closed beads a live bead still depends on through a parent-child,
+    | tracks or blocks edge: a closed epic whose child is still open, a closed bead
+    | a live convoy tracks, a closed blocker of a live bead. Live means any status
+    | that is not done. When any are held back, --json reports the count as
+    | live_dependent_skipped. --ignore-references does not turn this off; to remove
+    | such a bead on purpose use `bd delete`.
+    |
     | To delete closed ephemeral beads (wisps, transient molecules) use
     | `bd purge` instead.
     |
@@ -7276,7 +7283,7 @@ bd update
   flag --persistent type=bool default="false" usage="Mark issue as persistent (promote wisp to regular issue)"
   flag --priority -p type=string default="" usage="Priority (0-4 or P0-P4, 0=highest)"
   flag --remove-label type=stringSlice default="[]" usage="Remove labels (repeatable)"
-  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --set-labels type=stringSlice default="[]" usage="Set labels, replacing all existing (repeatable)"
   flag --set-metadata type=stringArray default="[]" usage="Set metadata key=value (repeatable, e.g., --set-metadata team=platform)"
   flag --spec-id type=string default="" usage="Link to specification document"

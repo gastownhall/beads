@@ -168,6 +168,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	if CapBlockingIsBlocked != httpapi.CapDependenciesBlockingIsBlocked {
 		t.Errorf("CapBlockingIsBlocked = %q, server says %q", CapBlockingIsBlocked, httpapi.CapDependenciesBlockingIsBlocked)
 	}
+	if CapBlockingIsBlockedColumn != httpapi.CapDependenciesBlockingIsBlockedColumn {
+		t.Errorf("CapBlockingIsBlockedColumn = %q, server says %q", CapBlockingIsBlockedColumn, httpapi.CapDependenciesBlockingIsBlockedColumn)
+	}
 	if CapArrivalSeq != httpapi.CapIssuesArrivalSeq {
 		t.Errorf("CapArrivalSeq = %q, server says %q", CapArrivalSeq, httpapi.CapIssuesArrivalSeq)
 	}
@@ -191,6 +194,9 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 	}
 	if CapDeleteContainmentCascade != httpapi.CapIssuesDeleteContainmentCascade {
 		t.Errorf("CapDeleteContainmentCascade = %q, server says %q", CapDeleteContainmentCascade, httpapi.CapIssuesDeleteContainmentCascade)
+	}
+	if CapIssuesUpdateClosedBySession != httpapi.CapIssuesUpdateClosedBySession {
+		t.Errorf("CapIssuesUpdateClosedBySession = %q, server says %q", CapIssuesUpdateClosedBySession, httpapi.CapIssuesUpdateClosedBySession)
 	}
 	if CapSweepLimit != httpapi.CapIssuesSweepLimit {
 		t.Errorf("CapSweepLimit = %q, server says %q", CapSweepLimit, httpapi.CapIssuesSweepLimit)
@@ -237,15 +243,17 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 		httpapi.CapIssuesSweepWispsPlane, httpapi.CapIssuesSweepLiveDependents, httpapi.CapIssuesSweepLimit,
 		httpapi.CapIssuesSweepRetainIDs, httpapi.CapIssuesSweepRetainedTypes,
 		httpapi.CapBatchApplyDepAddLineage, httpapi.CapIssuesUpdateAllowTemplate, httpapi.CapIssuesCreateDefaultPriority,
-		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapIssuesListSearch,
+		httpapi.CapIssuesCloseAutoCloseMolecule, httpapi.CapBatchCloseClaimNext, httpapi.CapIssuesListSearch,
 		httpapi.CapIssuesListNoAssignee, httpapi.CapIssuesListTitle, httpapi.CapListIDs, httpapi.CapIssuesUpdatePersistence, httpapi.CapDependenciesBlockingIsBlocked, httpapi.CapIssuesUpdateClaim,
 		httpapi.CapIssuesCreateGates, httpapi.CapIssuesUpdateGates, httpapi.CapIssuesListFilters,
 		httpapi.CapIssuesArrivalSeq, httpapi.CapIssuesDeleteContainmentCascade,
+		httpapi.CapIssuesUpdateClosedBySession,
+		httpapi.CapDependenciesBlockingIsBlockedColumn,
 	}) {
 		t.Errorf("behaviorCapabilities = %v, want the server's project.enforce, issues.batchApplyLarge, issues.list.sort, "+
 			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, "+
-			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.list.search, "+
-			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq and issues.delete.containmentCascade tokens", behaviorCapabilities)
+			"issues.batchApply.depAddLineage, issues.update.allowTemplate, issues.create.defaultPriority, issues.close.autoCloseMolecule, issues.batchClose.claimNext, issues.list.search, "+
+			"issues.list.noAssignee, issues.list.title, issues.list.ids, issues.update.persistence, dependencies.blocking.isBlocked, issues.update.claim, issues.create.gates, issues.update.gates, issues.list.filters, issues.arrivalSeq, issues.delete.containmentCascade, issues.update.closedBySession and dependencies.blocking.isBlockedColumn tokens", behaviorCapabilities)
 	}
 }
 
