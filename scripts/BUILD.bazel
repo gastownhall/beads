@@ -351,6 +351,7 @@ go_test(
     data = [
         "//:CHANGELOG.md",
         "//:docs/getting-started/upgrading.md",
+        "//:engdocs/cli-compatibility.md",
     ],
     deps = ["//internal/testutil/bazeltest"],
 )

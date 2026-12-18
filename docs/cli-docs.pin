@@ -9,4 +9,4 @@
 #
 # Set to HEAD to track the current checkout's source instead (the pre-pin
 # behavior).
-v1.3.4
+v1.4.0

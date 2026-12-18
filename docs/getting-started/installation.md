@@ -3,7 +3,7 @@ title: Installation
 description: Install the bd CLI, Claude Code plugin, and MCP server on macOS, Linux, Windows, and FreeBSD via Homebrew, npm, or go install
 ---
 
-Complete installation guide for all platforms.
+Complete installation guide for all platforms. Already using Beads? [Back up before upgrading](/getting-started/upgrading).
 
 ## Components Overview
 
@@ -18,9 +18,9 @@ Beads has several components - here's what they are and when you need them:
 **How they relate:**
 - The **bd CLI** is the core - install it first via Homebrew, npm, or script
 - The **Plugin** enhances Claude Code with slash commands but *requires* the CLI installed
-- The **MCP server** is an *alternative* to the CLI for environments without shell access
+- The **MCP server** runs `bd` for clients without shell access
 
-**Important:** Beads is installed system-wide, not cloned into your project. The `.beads/` directory in your project only contains the issue database.
+**Important:** Beads is installed system-wide, not cloned into your project. The `.beads/` directory in your project contains the issue database and project configuration.
 
 **Typical setups:**
 
@@ -28,7 +28,7 @@ Beads has several components - here's what they are and when you need them:
 |-------------|-----------------|
 | Claude Code, Cursor, Windsurf | bd CLI (+ optional Plugin for Claude Code) |
 | GitHub Copilot (VS Code) | bd CLI + MCP server |
-| Claude Desktop (no shell) | MCP server only |
+| Claude Desktop (no shell) | bd CLI + MCP server |
 | Terminal / scripts | bd CLI only |
 | CI/CD pipelines | bd CLI only |
 
@@ -52,6 +52,12 @@ switch to the core formula.
 - Automatic updates via `brew upgrade`
 - No need to install Go
 - Handles PATH setup automatically
+
+### npm (macOS/Linux/Windows)
+
+```bash
+npm install -g @beads/bd
+```
 
 ### Mise-en-place (macOS/Linux/Windows)
 
@@ -88,7 +94,7 @@ The installer will:
 On macOS, the script preserves the downloaded binary signature by default. If you explicitly want ad-hoc local re-signing, opt in:
 
 ```bash
-BEADS_INSTALL_RESIGN_MACOS=1 curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | BEADS_INSTALL_RESIGN_MACOS=1 bash
 ```
 
 ### Comparison of Installation Methods
@@ -100,9 +106,9 @@ BEADS_INSTALL_RESIGN_MACOS=1 curl -fsSL https://raw.githubusercontent.com/gastow
 | **npm** | JS/Node.js projects | `npm update -g @beads/bd` | Node.js | Convenient if npm is your ecosystem |
 | **bun** | JS/Bun.js projects | `bun install -g --trust @beads/bd` | Bun.js | Convenient if bun is your ecosystem |
 | **Install script** | Quick setup, CI/CD | Re-run script | curl, bash | Good for automation and one-liners |
-| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.24+ | **Server-mode only** (no embedded Dolt) |
-| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.24+, C compiler | Full embedded-Dolt support |
-| **From source** | Contributors only | `git pull && go build` | Go, git | Full control, can modify code |
+| **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.27.3+ | **Server-mode only** (no embedded Dolt) |
+| **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.3+, C compiler | Full embedded-Dolt support |
+| **From source** | Contributors only | [Build and install v1.4.0](#from-source) | Go, git | Full control, can modify code |
 | **AUR (Arch)** | Arch Linux users | `yay -Syu` | yay/paru | Community-maintained |
 
 **TL;DR:** Use Homebrew if available. Use npm if you're in a Node.js environment. Use the script for quick one-off installs or CI.
@@ -176,7 +182,7 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 
 **From source**:
 ```bash
-git clone https://github.com/gastownhall/beads
+git clone --branch v1.4.0 https://github.com/gastownhall/beads
 cd beads
 make build
 sudo mv bd /usr/local/bin/
@@ -256,7 +262,7 @@ half natively:
 Beads ships with native Windows support—no MSYS or MinGW required.
 
 **Prerequisites:**
-- [Go 1.24+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
+- For Go builds only, [Go 1.27.3+](https://go.dev/dl/) installed (add `%USERPROFILE%\go\bin` to your `PATH`)
 - Git for Windows
 
 **Via PowerShell script**:
@@ -287,7 +293,7 @@ Go passes GCC-style CGO flags; use a MinGW/MSYS2 toolchain, set `CC`, or set
 
 **From source**:
 ```pwsh
-git clone https://github.com/gastownhall/beads
+git clone --branch v1.4.0 https://github.com/gastownhall/beads
 cd beads
 make build
 Move-Item bd.exe $env:USERPROFILE\AppData\Local\Microsoft\WindowsApps\
@@ -311,7 +317,7 @@ brew install beads
 
 # 2. Initialize in your project
 cd your-project
-bd init --quiet
+bd init
 
 # 3. Setup editor integration (choose one)
 bd setup claude   # Claude Code - installs SessionStart hooks
@@ -371,7 +377,7 @@ This setup is currently project-scoped only. It writes `.copilot-plugin/plugin.j
 
 ### MCP Server (Alternative)
 
-Use MCP only when CLI is unavailable (Claude Desktop, Sourcegraph Amp without shell):
+Install `bd` on the machine running the MCP server. Use MCP when the client has no shell (Claude Desktop, Sourcegraph Amp without shell):
 
 ```bash
 # Using uv (recommended)
@@ -463,27 +469,22 @@ See [Claude Code Plugin](/integrations/claude-code-plugin) for alternative insta
 
 ## Updating bd
 
-Upgrade checklist:
+Upgrade checklist for Beads 1.4.0. Migration is one-way. Stop writers and [check the upgrade instructions](/getting-started/upgrading) first, especially for shared servers.
 
 1. With your current `bd`, sync remote-backed databases before installing the
    new binary:
    `bd dolt pull`
    `bd dolt commit`
    `bd dolt push`
-2. Back up before migration:
-   `bd export --all -o .beads/backup/pre-migrate-$(date +%Y%m%d).jsonl`
-3. Upgrade using the command for your install method below.
-4. After upgrading:
+2. [Back up before migration](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) outside `.beads/`. A JSONL export alone cannot restore the database.
+3. Upgrade using the command for your install method below. With a remote, only the designated migrator upgrades first.
+4. Run `bd migrate schema` once per database. With a remote, the designated migrator publishes the result with `bd dolt push`.
+5. After upgrading:
    `bd info --whats-new`
    `bd hooks install`
    `bd version`
-5. If crossing a schema migration on a remote-backed database, only the
-   designated migrator runs:
-   `bd migrate schema`
-   `bd dolt push`
 
-Other clones should install the new binary and run `bd bootstrap`, not
-independently migrate. For the full procedure, see [Upgrading](/getting-started/upgrading).
+Other clones pull with the old binary before installing the new one. For the full procedure, see [Upgrading](/getting-started/upgrading).
 
 ### Quick install script (macOS/Linux/FreeBSD)
 
@@ -531,7 +532,8 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 
 ```bash
 cd beads
-git pull
+git fetch --tags
+git switch --detach v1.4.0
 make build
 sudo mv bd /usr/local/bin/
 ```

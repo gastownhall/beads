@@ -5,13 +5,13 @@ description: Dependency-aware, Dolt-backed issue tracker built for AI coding age
 
 **Beads** (`bd`) is a Dolt-powered issue tracker designed for AI-supervised coding workflows.
 
-These docs are for the 1.3.4 release of beads — see the [v1.3.4 release notes](https://github.com/gastownhall/beads/releases/tag/v1.3.4). Upgrading from 1.2.2 or earlier crosses a schema migration; read [Upgrading](/getting-started/upgrading) first. After upgrading, run `bd recompute-blocked` once per workspace whose store crossed migration 0059 under bd 1.3.0 or later, which includes any workspace first created by bd 1.2.x or earlier.
+These docs are for the [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0) release. [Back up before upgrading](/getting-started/upgrading). The migration is one-way, and 1.4.0 refuses even issue reads and exports on a 1.3.x database until you consent. After migrating, [repair blocked flags](/getting-started/upgrading#repair-blocked-flags-after-migrating).
 
 ## Why Beads?
 
 Traditional issue trackers (Jira, GitHub Issues) weren't designed for AI agents. Beads was built from the ground up for:
 
-- **AI-native workflows** - Hash-based IDs prevent collisions when multiple agents work concurrently
+- **AI-native workflows** - Hash-based IDs reduce the risk of collisions when multiple agents work concurrently
 - **Dolt-backed storage** - Issues stored in a version-controlled SQL database, enabling collaboration via Dolt-native replication
 - **Dependency-aware execution** - `bd ready` shows only unblocked work
 - **Formula system** - Declarative templates for repeatable workflows
@@ -19,22 +19,38 @@ Traditional issue trackers (Jira, GitHub Issues) weren't designed for AI agents.
 
 ## Quick Start
 
+Choose one [installation method](/getting-started/installation).
+
 ```bash
 # Install via Homebrew (macOS/Linux)
 brew install beads
+```
 
+```bash
 # Or quick install (macOS/Linux/FreeBSD)
 curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash
+```
 
+`bd init` can commit hooks and agent instructions. For an existing team database, [bootstrap the clone](/getting-started/sync-setup#cloning-to-a-new-computer) instead.
+
+```bash
 # Initialize in your project
 cd your-project
-bd init --quiet
+bd init
 
 # Create your first issue
-bd create "Set up database" -p 1 -t task
+bd create "Draft the README"
 
 # See ready work
 bd ready
+```
+
+```text
+✓ Created issue: your-project-5pf — Draft the README
+  Priority: P2
+  Status: open
+
+○ your-project-5pf P2 Draft the README
 ```
 
 ## Core Concepts
@@ -57,17 +73,17 @@ Beads is optimized for AI coding agents:
 ```bash
 # Always use --json for programmatic access
 bd list --json
-bd show bd-42 --json
+bd show your-project-5pf --json
 
 # Track discovered work during implementation
 bd create "Found bug in auth" --description="Details..." \
-  --deps discovered-from:bd-100 --json
+  --deps discovered-from:your-project-5pf --json
 
-# Push changes at end of session
+# Push changes at end of session if you have a shared Dolt remote
 bd dolt push
 ```
 
-See the [Claude Code integration](/integrations/claude-code) for detailed agent instructions.
+If a migration requires consent, stop and ask the operator. See the [agent workflow](/getting-started/agents) and the [Claude Code integration](/integrations/claude-code) for detailed agent instructions.
 
 ## Architecture
 
@@ -80,12 +96,13 @@ Local Dolt history
 Remote Dolt repository (shared across machines)
 ```
 
-The magic is automatic synchronization via Dolt's version-controlled database with built-in replication.
+Teammates in other clones see your changes after you run `bd dolt push` and they run `bd dolt pull`. See [Sync Setup](/getting-started/sync-setup).
 
 ## Next Steps
 
 - [Installation](/getting-started/installation) - Get bd installed
 - [Quick Start](/getting-started/quickstart) - Create your first issues
+- [A Tour of Beads](/getting-started/tour) - Work with two coding agents
 - [How Beads Works](/core-concepts/index) - The concept model on one page
 - [CLI Reference](/cli-reference/index) - All available commands
 - [Workflows](/workflows/index) - Formulas, molecules, and gates
