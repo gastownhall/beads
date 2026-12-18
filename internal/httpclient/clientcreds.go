@@ -39,6 +39,12 @@ import (
 // methodClientCredentials is the section's method value.
 const methodClientCredentials = "client_credentials"
 
+// clientCredentialsSourceName is the provenance slug of a token this method
+// supplies: the file rung's method stamp for client_credentials, so
+// BearerProvider scopes it to the section's origin, re-resolves it after its
+// reuse window and names the section on a 401.
+const clientCredentialsSourceName = methodSourcePrefix + methodClientCredentials
+
 // ccAttemptTimeout bounds one token request, as for the command rung. A
 // variable only so a test can shorten it.
 var ccAttemptTimeout = 30 * time.Second
@@ -594,7 +600,7 @@ func resolveClientCredentials(ctx context.Context, req SectionRequest) (creds.Cr
 	key := cfg.key(secret)
 	store := ccStoreFor(cfg)
 	credential := func(tok ccToken) creds.Credential {
-		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil}
+		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil, Source: clientCredentialsSourceName}
 	}
 	if tok, ok := store.load(key, ccNow()); ok {
 		return credential(tok), true, nil

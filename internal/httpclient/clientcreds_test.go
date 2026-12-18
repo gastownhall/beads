@@ -1492,3 +1492,17 @@ func TestARegisteredMethodsCredentialIsScopedAndExpires(t *testing.T) {
 		t.Errorf("Source = %q", p.Source())
 	}
 }
+
+func TestClientCredentialsSourceSlug(t *testing.T) {
+	f := newCCFixture(t, nil)
+	p := f.provider(t)
+	if _, err := authorizeTo(t, p, f.data.srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	src := p.source
+	p.mu.Unlock()
+	if src != clientCredentialsSourceName || !isMethodSource(src) {
+		t.Errorf("source = %q, want %q", src, clientCredentialsSourceName)
+	}
+}
