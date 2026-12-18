@@ -13,10 +13,13 @@ When goals conflict, prioritize **correctness**, **clarity and transparency**,
 **stylistic consistency**, in that order. A longer example earns its space
 when it helps the reader understand the result and take the next step.
 
-Before editing, identify the reader, the task and the specific obstacle.
-Preserve working commands, explanations and diagrams. If a change only
-reflects a style preference, leave the original alone. During review, ask
-what the reader can now do more easily and what useful detail they lost.
+Before editing, name the reader, the task and the specific obstacle. Make
+the smallest change that fixes it. Preserve working commands, explanations,
+diagrams and the author's voice. Leave style preferences alone.
+
+Treat the agreed version as the baseline. When asked to restore a section,
+restore its actual text first, then apply only the requested exceptions.
+Compare the result with that baseline and keep optional suggestions separate.
 
 ## Give each document a job
 
@@ -35,6 +38,21 @@ what the reader can now do more easily and what useful detail they lost.
 
 Use GitHub Markdown and repository-relative file links in the README.
 Mintlify formatting, navigation and site link rules apply under `docs/`.
+
+### Keep the README easy to scan
+
+- Lead the README's Quick Start with `brew install beads`, then run plain
+  `bd init` in the reader's project. Remind agents to install the CLI
+  without cloning this repository. List Homebrew, npm and curl in that
+  order under Installation.
+- Open a feature section with what the reader can do in the pinned release.
+  Put prerequisites and risks beside the simplest useful command. For
+  example, explain that GitHub sync can publish local
+  issues before showing `bd github sync --dry-run`.
+- Link directly to setup, examples and limitations. Check the destination
+  covers each useful detail you move. Fill gaps there or create a focused
+  page. Keep implementation details and clearly labeled changes on `main`
+  in `engdocs/`.
 
 ## 1. The canonical model
 
@@ -97,9 +115,9 @@ prose-vs-literal rename discipline is in
 
 - **Motivate before you mechanize.** Lead a page with the problem it solves,
   then the solution, then the mechanics. Never open on vocabulary.
-- **Docs are not the project's history.** No `internal/*` package paths, no
-  "this was removed in vX", no "(v0.20.1+)" gating on user pages — beads is a
-  1.x product and pre-1.0 archaeology belongs in `engdocs/` or the CHANGELOG.
+- **Give relevant version context.** Name the release when it changes a
+  reader's decision, especially for experimental features and upgrades.
+  Keep implementation history in `engdocs/` or the changelog.
 - **Start with a reader's decision.** A developer directing two agents
   wants to know which task each can start. Show how closing the draft
   makes the review appear in `bd ready`. Give agents a direct path to
@@ -107,9 +125,11 @@ prose-vs-literal rename discipline is in
 - **Explain terms at first use.** Name the prerequisites and where to run
   the commands. Introduce Dolt as a database that keeps a history of
   changes. Assume readers are new to Beads.
-- **Earn each extra step.** Start with working defaults. Add a flag,
-  prerequisite or configuration step only when the task needs it. Explain
-  why, label optional steps and link to advanced cases.
+- **Earn each extra step.** Use an example that needs only the tools the
+  reader already has for the task. Drafting and reviewing a README teaches
+  dependencies without setting up an API or database. If a default such as
+  `bd init` fails, investigate the failure before teaching a workaround.
+  Explain why any extra flag or prerequisite is necessary.
 - **Teach through visible results.** In walkthroughs, show the simplest
   command and the relevant lines of real output in separate blocks.
   Explain what changed, how to recognize success and which output to reuse.
@@ -120,6 +140,10 @@ prose-vs-literal rename discipline is in
   `beads-demo-331` and the review gets `beads-demo-998`, show
   `bd dep beads-demo-331 --blocks beads-demo-998`. Tell readers to use
   their own IDs. Show the queue before and after closing the draft.
+- **Use comments to explain why.** In a short README example, keep the
+  behavior the example demonstrates visible. Skip reminders about obvious
+  substitutions. Verify the precise claim before promising a guarantee.
+  A command can work without a Git repository and still call Git.
 - **Give agents a concrete assignment.** In the tour, use Claude Code
   for examples that any shell-capable agent can follow. Show the terminal
   equivalent. Start with a specific assignment, then let agents choose.
@@ -169,11 +193,8 @@ Choose the format that makes the task easiest to follow.
 Cut throat-clearing, repetition and unsupported guarantees. Before removing
 a detail, check that the linked destination covers it for the same release.
 
-When you run a deliberate simplification pass, follow
-[references/simplification.md](references/simplification.md) — the per-page
-loop and the two guardrails that keep a trim honest: a **loss-check** (never
-drop a fact that lives nowhere else) and a **fact-check** (trimmed prose must
-not drift from the code).
+For a [simplification pass](references/simplification.md), check for lost
+information and verify claims against the pinned release.
 
 ## 6. Emphasis and formatting
 
@@ -232,6 +253,8 @@ followed by a regeneration). Hand-written pages follow the same policy:
 document what the pinned release does, never main-only features. See
 `engdocs/decisions/2026-07-17-docs-release-pin.md`.
 
+Apply the same release check to the README. Verify behavior with the
+pinned binary or tagged source, including prerequisites and failure modes.
 When labeling a release as latest, compare the pin with GitHub Releases
 using `gh api repos/gastownhall/beads/releases/latest --jq .tag_name`.
 Check the README, site banner and homepage together. Flag any discrepancy
@@ -266,6 +289,11 @@ never a pointer stub; decision 6 covers old routes with redirects).
 
 ## 10. Review and commit discipline
 
+- Check the diff against the agreed baseline for unrelated edits. For a
+  rendered review, offer a clean view and a comparison with additions and
+  deletions clearly marked. Keep section numbers stable across revisions
+  and link directly to changed sections. Keep review numbers out of the
+  published text.
 - **Author → the maintainer reviews → commit on explicit approval.** This
   matters most for diagrams and images, which can't be reviewed in a text
   diff.

@@ -31,10 +31,12 @@ don't measure that work by the word delta.
 
 ## The per-page loop
 
-1. **Measure.** `wc -w <page>`; note the count.
-2. **Find opportunities, by carrier:** dedup-by-link, prose→table,
-   prose→accordion, add/reuse a diagram, delete (throat-clearing, hedges,
-   restatement).
+1. **Identify the obstacle.** Start from the agreed baseline. What will the
+   reader be able to understand or do more easily? If the answer is unclear,
+   leave the passage alone.
+2. **Choose the smallest useful edit.** Keep the action and its consequences
+   together. Preserve the command, visible output and how the next step uses
+   it. Move deeper explanations to a linked section when that helps.
 3. **Apply** the moves in the page's own voice. Never reflow prose you are
    *not* simplifying — it buries the real change in the diff.
 4. **Loss-check** (below).
@@ -62,24 +64,17 @@ Separate removals honestly:
   commands).
 - **Genuine losses** (restore): a real detail dropped with no home elsewhere.
 
-Restore a genuine loss as a **sharpened clause, not restored bulk** — fold
-the missing *why* back into a sentence you kept rather than re-adding the
-paragraph you cut.
+Restore missing information where the reader needs it. Keep a worked
+example intact if readers need it to complete the task. For details moved
+elsewhere, follow the link and verify the destination covers the same
+release. Put differences specific to `main` in `engdocs/` and label them.
 
 ## Fact-check: simplified prose drifts from code
 
 Authoring and trimming both introduce drift — a stale version number, a
 renamed flag surviving in prose, a rewritten sentence overstating the
-implementation. Before pushing, verify every **checkable claim** on the
-touched pages against the current code: CLI commands/subcommands/flags
-(cheapest check: the generated `docs/cli-reference/` pages, which are correct
-by construction), config keys and defaults (`internal/configfile/`,
-`cmd/bd/config.go`), environment variables, file and directory paths
-(embedded mode data lives at `.beads/embeddeddolt/`, server mode at
-`.beads/dolt/`), issue types and dependency types, and numeric defaults.
-
-Verify **adversarially**: try to prove each claim *false* against a
-`file:line`, defaulting to "unverified" rather than "fine". In practice a
-verification pass catches several real errors per rewrite. Generated
-reference pages are exempt — they are correct by regeneration, and
-fact-checking them against their own source is circular.
+implementation. Check syntax in `docs/cli-reference/`. Verify behavior,
+prerequisites, paths, defaults and failure cases against the binary or
+source tag named in `docs/cli-docs.pin`. Run examples in a disposable
+workspace and compare the visible result with the promised outcome.
+Report any behavior you could only check in source or help text.

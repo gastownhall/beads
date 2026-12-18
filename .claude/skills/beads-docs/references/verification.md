@@ -10,7 +10,7 @@ Run these before considering docs work complete. Ordered cheapest-first.
 #    curated root files), orphan detection (only CLI_REFERENCE.md is exempt).
 bazel test //test/docsync:docsync_test --config=ci
 
-# 2. Generated CLI docs freshness: regenerates from the live command tree
+# 2. Generated CLI docs freshness: regenerates from the pinned release
 #    and diffs docs/CLI_REFERENCE.md, docs/cli-reference/, and the CLI
 #    pages array in docs/docs.json (bd emits generic pages to staging;
 #    tools/docsmint produces the committed Mintlify form).
@@ -21,7 +21,7 @@ bazel test //test/docsync:docsync_test --config=ci
 # 3. Doc flags + freshness markers: stale flag/command references and the
 #    `Last reviewed:` / `Freshness source:` markers on reference docs.
 #    (make check-docs runs 1 + 3 together.)
-./scripts/check-doc-flags.sh ./bd
+./scripts/check-doc-flags.sh
 ./scripts/check-doc-freshness.sh
 
 # 4. Live preview while editing.
@@ -34,9 +34,9 @@ make docs-dev              # or: ./mint.sh dev   -> http://localhost:3000
 
 ## Principles the gates don't fully cover
 
-- **Every code fence must be real.** A `bash` fence should show a command the
-  current `bd` accepts (check the generated CLI reference); TOML fences for
-  formulas must parse.
+- **Every code fence must be real.** Use the release in `docs/cli-docs.pin`.
+  Check the generated reference for syntax. Run walkthroughs as printed,
+  reusing each command's output in the next step. TOML formulas must parse.
 - **MDX validity**: no HTML comments (`{/* … */}` instead), no bare
   angle-bracket placeholders outside backticks, balanced Mintlify components.
 - **No body `# H1`** — frontmatter `title` is the H1. (Beware false
