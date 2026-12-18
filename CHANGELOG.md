@@ -7,32 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.1-rc.1] - 2026-12-18
-
-First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
-schema migration (the schema stays at v74, the ignored schema at v31) and
-changes no on-disk format, so upgrading from 1.4.0 or a 1.4.0 release
-candidate is a binary swap; coming from 1.3.x, the [1.4.0] upgrade notes
-apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
-SQL file access of the Dolt servers bd generates a config for (see
-**Security**). Over `bd connect` /
-`bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
-against a policy serve and the session of `bd update --status closed`,
-behind new behavior tokens that an older serve does not advertise (a new
-client then refuses or omits as before), and `bd mol burn` of a wisp
-molecule. It also fixes `bd prune` and `issues:sweep` deleting a closed bead
-that a live bead depends on, `bd mol squash`/`distill` on remote backends,
-holder checks on a `bd connect` workspace, and an interrupted migration step
-that wedged the store; it turns a migration stopped by schema-encoding drift
-into a typed refusal, points links at `gastownhall/beads`, and reports the
-binary's newest migrations in `bd version --json`.
-
-**Behavior change:** a bead assigned only by name (no live claim) now closes
-for anyone, matching Beads Cloud (names are labels); 1.4.0 refused a close by
-a different actor. A live claim still guards the bead (see **Changed**).
-Gas City main compares bd's help tree exactly, so split cities on gc main
-need a gc that knows bd 1.4.1 before they use it; gc v1.5.2 is unaffected.
-
 ### Security
 
 - **Settings in `.beads/http_target.json` can no longer weaken the http
@@ -65,6 +39,34 @@ need a gc that knows bd 1.4.1 before they use it; gc v1.5.2 is unaffected.
   - Embedders: `Target.AllowInsecureCredential` set in code still grants
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
+
+## [1.4.1-rc.1] - 2026-12-18
+
+First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
+schema migration (the schema stays at v74, the ignored schema at v31) and
+changes no on-disk format, so upgrading from 1.4.0 or a 1.4.0 release
+candidate is a binary swap; coming from 1.3.x, the [1.4.0] upgrade notes
+apply unchanged. Release binaries are built with Go 1.27.5. rc.1 confines the
+SQL file access of the Dolt servers bd generates a config for (see
+**Security**). Over `bd connect` /
+`bd serve` it serves `bd close --claim-next`, `bd blocked --flags --raw`
+against a policy serve and the session of `bd update --status closed`,
+behind new behavior tokens that an older serve does not advertise (a new
+client then refuses or omits as before), and `bd mol burn` of a wisp
+molecule. It also fixes `bd prune` and `issues:sweep` deleting a closed bead
+that a live bead depends on, `bd mol squash`/`distill` on remote backends,
+holder checks on a `bd connect` workspace, and an interrupted migration step
+that wedged the store; it turns a migration stopped by schema-encoding drift
+into a typed refusal, points links at `gastownhall/beads`, and reports the
+binary's newest migrations in `bd version --json`.
+
+**Behavior change:** a bead assigned only by name (no live claim) now closes
+for anyone, matching Beads Cloud (names are labels); 1.4.0 refused a close by
+a different actor. A live claim still guards the bead (see **Changed**).
+Gas City main compares bd's help tree exactly, so split cities on gc main
+need a gc that knows bd 1.4.1 before they use it; gc v1.5.2 is unaffected.
+
+### Security
 
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:

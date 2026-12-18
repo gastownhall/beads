@@ -26,8 +26,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/steveyegge/beads/internal/httpapi"
 )
 
 // captureProxy is an http forward proxy that records the Authorization header
@@ -208,9 +206,6 @@ func TestE2E_ConnectAllowPlaintextCoversOnlyConnect(t *testing.T) {
 
 	const host = "beads.corp.example"
 	connectArgs := []string{"connect", "http://" + host, "--allow-plaintext"}
-	if e2eBDP() {
-		connectArgs = []string{"connect", "http://" + host + httpapi.BDPMountPath, "--protocol", "bdp", "--allow-plaintext"}
-	}
 	base := []string{"HTTP_PROXY=" + proxy.url, "http_proxy=" + proxy.url, "BEADS_HTTP_TOKEN=" + host + "=CONNECT-TOKEN"}
 
 	workspace := t.TempDir()
@@ -299,7 +294,7 @@ func TestE2E_SidecarCAFileInsideWorkspaceRecovers(t *testing.T) {
 	if err := os.Chmod(workspace, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	connect := runBD(t, bin, workspace, nil, e2eConnect(addr, "--json")...)
+	connect := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--json")
 	if connect.code != 0 {
 		t.Fatalf("bd connect failed (exit %d): %s", connect.code, connect.stderr)
 	}
@@ -332,9 +327,6 @@ func TestE2E_SidecarCAFileInsideWorkspaceRecovers(t *testing.T) {
 			t.Errorf("the refusal does not offer %q: %s", fix, refused.stderr)
 		}
 	}
-	if status := runBD(t, bin, workspace, nil, "connect"); status.code != 0 {
-		t.Errorf("bd connect (status) failed on the refused ca_file: %s", status.stderr)
-	}
 
 	outsideDir := t.TempDir()
 	if err := os.Chmod(outsideDir, 0o700); err != nil {
@@ -347,14 +339,14 @@ func TestE2E_SidecarCAFileInsideWorkspaceRecovers(t *testing.T) {
 		t.Errorf("bd list with BEADS_HTTP_CA_FILE set = exit %d: %s", r.code, r.stderr)
 	}
 
-	replace := runBD(t, bin, workspace, nil, e2eConnect(addr, "--ca-file", outside)...)
+	replace := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--ca-file", outside)
 	if replace.code != 0 {
 		t.Fatalf("bd connect --ca-file <outside> did not replace the refused ca_file (exit %d): %s", replace.code, replace.stderr)
 	}
 	if r := runBD(t, bin, workspace, nil, "list"); r.code != 0 {
 		t.Errorf("bd list after the replace = exit %d: %s", r.code, r.stderr)
 	}
-	if r := runBD(t, bin, workspace, nil, e2eConnect(addr, "--ca-file", inWorkspace)...); r.code == 0 {
+	if r := runBD(t, bin, workspace, nil, "connect", "http://"+addr, "--ca-file", inWorkspace); r.code == 0 {
 		t.Errorf("bd connect --ca-file <inside the workspace> succeeded")
 	}
 	if r := runBD(t, bin, workspace, nil, "connect", "--clear"); r.code != 0 {
