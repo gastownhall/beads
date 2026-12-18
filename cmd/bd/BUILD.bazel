@@ -1718,6 +1718,7 @@ sh_test(
         ":go_srcs",
         "//:.github/scripts/embedded-cmd-test-shards.txt",
         "//:.github/scripts/embedded-test-shard.sh",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "//internal/storage/embeddeddolt/cmd:cmd_norace",
         "@go_sdk//:bin/gofmt",
     ],
@@ -1734,6 +1735,7 @@ sh_test(
         # through it every time. Races they hit while running still fail
         # the command (exit 66) as before.
         "GORACE": "atexit_sleep_ms=0",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 50,
     tags = ["embedded"],
@@ -1763,6 +1765,7 @@ sh_test(
         ":go_srcs",
         "//:.github/scripts/embedded-cmd-test-shards.txt",
         "//:.github/scripts/embedded-test-shard.sh",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "//internal/storage/embeddeddolt/cmd:cmd_norace",
         "@go_sdk//:bin/gofmt",
     ],
@@ -1772,6 +1775,7 @@ sh_test(
         "BEADS_TEST_EMBEDDED_SCHEMA_TOOL": "$(rlocationpath //internal/storage/embeddeddolt/cmd:cmd_norace)",
         "BEADS_TEST_GOFMT": "$(rlocationpath @go_sdk//:bin/gofmt)",
         "GORACE": "atexit_sleep_ms=0",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 50,
     tags = ["embedded"],
@@ -1813,6 +1817,7 @@ sh_test(
         ":go_srcs",
         "//:.github/scripts/proxied-cmd-test-shards.txt",
         "//:.github/scripts/proxied-test-shard.sh",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "@go_sdk//:bin/gofmt",
     ],
     env = {
@@ -1833,6 +1838,7 @@ sh_test(
         # concurrent `bd init --proxied-server` against one server hung a
         # 192-core worker).
         "GOMAXPROCS": "4",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 34,
     tags = ["dolt-server-proxied"],
@@ -1887,6 +1893,7 @@ sh_test(
         ":go_srcs",
         ":managed_local_shards.txt",
         ":preflight_go_fixture",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "@go_sdk//:bin/gofmt",
     ],
     env = {
@@ -1898,6 +1905,7 @@ sh_test(
         "BEADS_TEST_PROXIED_LOCAL": "1",
         "BEADS_TEST_REQUIRE_DOLT_CONTAINER": "1",
         "BEADS_TEST_SKIP": "dolt",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 3,
     tags = ["dolt-server-proxied"],
@@ -1954,6 +1962,7 @@ sh_test(
         ":compact_gc_fixture",
         ":dolt_server_pinned_shards.txt",
         ":preflight_go_fixture",
+        "//internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake",
         "@go_sdk//:bin/gofmt",
     ],
     env = {
@@ -1978,6 +1987,7 @@ sh_test(
         # defaults to GOMAXPROCS, and every parallel test opens stores
         # against the one shared server.
         "GOMAXPROCS": "4",
+        "CREDHELPER_FAKE_BIN": "$(rlocationpath //internal/httpclient/credhelper/testdata/fakehelper:bd-credential-fake)",
     },
     shard_count = 32,
     tags = ["dolt-server-cmd"],
