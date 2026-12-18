@@ -130,6 +130,7 @@ exports_files(
     [
         ".github/workflows/bazel.yml",
         "beads.go",
+        "docs/cli-docs.pin",
         "docs/docs.json",
     ],
     visibility = ["//test/docsync:__pkg__"],

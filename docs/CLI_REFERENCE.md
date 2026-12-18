@@ -1,6 +1,6 @@
 # bd — Complete Command Reference
 
-Reference for bd Latest. Generated from `bd help --all`.
+Reference for bd v1.4.0. Generated from `bd help --all`.
 
 ## Table of Contents
 
