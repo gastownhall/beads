@@ -144,6 +144,7 @@ type PullStats struct {
 	Updated     int
 	Skipped     int
 	Errors      int
+	Conflicts   int // rows settled by the sync's strategy (skipOverlapRow)
 	Incremental bool
 	SyncedSince string
 }
