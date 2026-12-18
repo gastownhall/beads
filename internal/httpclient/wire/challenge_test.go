@@ -98,6 +98,8 @@ func TestParseChallengesTable(t *testing.T) {
 		{name: "a duplicate param", values: []string{`Bearer realm="a", REALM="b"`}, want: nil},
 		{name: "garbage after a param", values: []string{`Bearer realm="a" junk`}, want: nil},
 		{name: "a value over 1 KiB", values: []string{`Bearer realm="` + strings.Repeat("r", 1025) + `"`}, want: nil},
+		{name: "raw 0x9b bytes that clean to over 1 KiB", values: []string{"Bearer realm=\"" + strings.Repeat("a\x9b", 400) + "\""}, want: nil},
+		{name: "a raw 0x9b byte cleans to U+FFFD", values: []string{"Bearer realm=\"a\x9bb\""}, want: []want{{scheme: "Bearer", realm: "a\uFFFDb", params: map[string]string{"realm": "a\uFFFDb"}}}},
 		{name: "a token68 over 1 KiB", values: []string{`Negotiate ` + strings.Repeat("A", 1025)}, want: nil},
 		{name: "fields over 8 KiB in total", values: []string{`Bearer realm="` + strings.Repeat("r", 1000) + `"`, strings.Repeat(`Basic realm="`+strings.Repeat("s", 1000)+`", `, 8) + "Basic"}, want: nil},
 		{name: "too many params", values: []string{"Bearer " + manyParams(maxChallengeParams+1)}, want: nil},
