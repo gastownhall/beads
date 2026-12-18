@@ -120,3 +120,10 @@ func TestASectionWithoutMethodIsTodaysStaticBearer(t *testing.T) {
 		t.Errorf("a legacy section warned: %s", warnings)
 	}
 }
+
+func TestALongMethodNameIsCutOnARuneBoundary(t *testing.T) {
+	label := methodLabel(strings.Repeat("a", 63) + "\u00e9" + strings.Repeat("b", 10))
+	if strings.Contains(label, `\x`) || !strings.HasSuffix(label, `..."`) {
+		t.Errorf("methodLabel = %s; want a clean cut and the ellipsis", label)
+	}
+}

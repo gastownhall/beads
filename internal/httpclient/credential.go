@@ -473,7 +473,8 @@ func (s credentialsFileTokenSource) sectionLabel() string {
 func methodLabel(method string) string {
 	const maxMethodLabel = 64
 	if len(method) > maxMethodLabel {
-		method = method[:maxMethodLabel] + "..."
+		// Cut on a UTF-8 boundary: drop a rune the cap split in two.
+		method = strings.ToValidUTF8(method[:maxMethodLabel], "") + "..."
 	}
 	return strconv.Quote(method)
 }

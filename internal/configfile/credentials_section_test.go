@@ -102,6 +102,18 @@ func TestLookupCredentialsSectionTable(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "a split where only the later block has the method",
+			host:    "api.example.com",
+			content: "[api.example.com:443]\nclient_id=canary-id\n[api.example.com:443]\nmethod=client_credentials\n",
+			wantErr: true,
+		},
+		{
+			name:    "a method section after a line too long to scan",
+			host:    "api.example.com",
+			content: "[api.example.com:443]\nmethod=oidc\n" + strings.Repeat("a", 70000) + "\n[api.example.com:443]\nclient_secret_file=/canary/path\n",
+			wantErr: true,
+		},
+		{
 			name:    "a method section's keys split across IPv6 spellings",
 			host:    "::1",
 			content: "[[::1]:443]\nmethod=helper\n[::1:443]\npassword=canary-pw\n",
@@ -155,5 +167,53 @@ func TestLookupCredentialsPasswordIgnoresMethodRules(t *testing.T) {
 	writeCredentials(t, "[127.0.0.1:3307]\nmethod=helper\n[127.0.0.1:3307]\npassword=canary-dolt\n")
 	if got := LookupCredentialsPassword("127.0.0.1", 3307); got != "canary-dolt" {
 		t.Errorf("LookupCredentialsPassword = %q, want today's answer", got)
+	}
+}
+
+// TestReadCredentialsSectionReportsWhatE2AndM2Refuse: the detailed reader
+// names the matched spelling and reports duplicate and case-variant keys of
+// a method section, so a method can refuse them.
+func TestReadCredentialsSectionReportsWhatE2AndM2Refuse(t *testing.T) {
+	path := writeCredentials(t, "[[::1]:443]\nmethod=client_credentials\nclient_id=a\nclient_id=b\nClient_Secret_File=/x\ntoken_endpoint=https://a\ntoken_endpoint=https://b\n")
+	sec, err := ReadCredentialsSection("::1", 443)
+	if err != nil || sec == nil {
+		t.Fatalf("ReadCredentialsSection = %+v, %v", sec, err)
+	}
+	if sec.Path != path || sec.Name != "[::1]:443" {
+		t.Errorf("Path, Name = %q, %q; want %q, %q", sec.Path, sec.Name, path, "[::1]:443")
+	}
+	if !reflect.DeepEqual(sec.DuplicateKeys, []string{"client_id", "token_endpoint"}) {
+		t.Errorf("DuplicateKeys = %v", sec.DuplicateKeys)
+	}
+	if !reflect.DeepEqual(sec.CaseVariantKeys, []string{"Client_Secret_File"}) {
+		t.Errorf("CaseVariantKeys = %v", sec.CaseVariantKeys)
+	}
+	if sec.Keys["client_id"] != "a" {
+		t.Errorf("the first value must still win: %v", sec.Keys)
+	}
+
+	writeCredentials(t, "[[::1]:443]\nuser=x\n[::1:443]\npassword=canary\n")
+	sec, err = ReadCredentialsSection("::1", 443)
+	if err != nil || sec == nil || sec.Name != "::1:443" {
+		t.Errorf("legacy match = %+v, %v; want the legacy spelling named", sec, err)
+	}
+}
+
+// TestALeadingBOM: a method section behind a UTF-8 byte-order mark is read
+// as if the mark were not there; a legacy section keeps today's reading,
+// which does not see it.
+func TestALeadingBOM(t *testing.T) {
+	writeCredentials(t, "\ufeff[api.example.com:443]\nmethod=helper\nname=a\n")
+	got, err := LookupCredentialsSection("api.example.com", 443)
+	if err != nil || got["method"] != "helper" {
+		t.Errorf("method section behind a BOM = %v, %v; want it read", got, err)
+	}
+	writeCredentials(t, "\ufeff[api.example.com:443]\npassword=canary-bom\n")
+	got, err = LookupCredentialsSection("api.example.com", 443)
+	if err != nil || got != nil {
+		t.Errorf("legacy section behind a BOM = %v, %v; want today's answer (not found)", got, err)
+	}
+	if pw := LookupCredentialsPassword("api.example.com", 443); pw != "" {
+		t.Errorf("LookupCredentialsPassword = %q; want today's answer", pw)
 	}
 }
