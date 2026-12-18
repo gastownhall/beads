@@ -1762,8 +1762,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*.gate.lock*` to the project `.gitignore`; `bd connect` did not, so on a
   connected workspace the lock showed up in `git status` and was easy to
   commit (#6493). `bd connect` now adds the same project-root patterns as
-  `bd init`, inside a git work tree only, and a failure to write them is a
-  warning, not a failed connect. The lock keeps its path, so bd versions that
+  `bd init`, inside a git work tree only (a `bd init --stealth` workspace
+  gets them in `.git/info/exclude`, never the tracked `.gitignore`), and a
+  failure to write them is a warning, not a failed connect. The lock keeps its path, so bd versions that
   share a workspace still fence each other. An existing connected workspace
   gets the pattern from the next `bd connect` to the same server, or by
   adding `*.gate.lock*` to the project `.gitignore` by hand.
