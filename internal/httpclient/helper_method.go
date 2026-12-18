@@ -56,6 +56,10 @@ func (helperMethod) Resolve(ctx context.Context, req SectionRequest) (creds.Cred
 	return creds.Credential{Value: tok.Value, Kind: creds.KindIdentity}, true, nil
 }
 
+// holds reports whether a helper's cached token is refused
+// (sectionTokenHolder): only then can InvalidateIf drop anything.
+func (helperMethod) holds(refused string) bool { return credhelper.Holds(refused) }
+
 func (helperMethod) InvalidateIf(req SectionRequest, refused string) {
 	cfg, err := helperConfig(req)
 	if err != nil {

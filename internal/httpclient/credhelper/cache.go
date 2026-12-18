@@ -263,6 +263,23 @@ func getToken(ctx context.Context, cfg Config, exe string, t Target) (Token, err
 	return Token{Value: resp.token, Expires: resp.expiry, Subject: resp.subject}, nil
 }
 
+// Holds reports whether any helper's cached token in this process is
+// refused, so a 401 on another rung's token need not read the credentials
+// file (InvalidateIf would drop nothing).
+func Holds(refused string) bool {
+	if refused == "" {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for _, e := range cache.m {
+		if e.has && e.token.Value == refused {
+			return true
+		}
+	}
+	return false
+}
+
 // InvalidateIf drops the cached token for t if it is still refused.
 func InvalidateIf(cfg Config, t Target, refused string) {
 	exe, err := cfg.Executable()

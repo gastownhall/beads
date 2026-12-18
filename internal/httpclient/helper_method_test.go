@@ -292,3 +292,22 @@ func TestHelperMethodHandedBackBurstThroughProvider(t *testing.T) {
 		t.Fatalf("the helper ran %d times, want 2 (one get, one refresh)", n)
 	}
 }
+
+// The helper method says whether it holds a token (sectionTokenHolder), so a
+// 401 on an env rung's token never reads the credentials file because a
+// helper is registered.
+func TestHelperMethodHoldsOnlyItsCachedToken(t *testing.T) {
+	helperSection(t, "helper.token = canary-held-token\n")
+	if (helperMethod{}).holds("canary-held-token") {
+		t.Fatal("holds before any get")
+	}
+	if _, err := NewBearerProvider(mustParseURL(t, "https://api.example.com")).Token(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !(helperMethod{}).holds("canary-held-token") {
+		t.Error("holds is false for the cached token")
+	}
+	if (helperMethod{}).holds("canary-other") || (helperMethod{}).holds("") {
+		t.Error("holds is true for a value no helper caches")
+	}
+}
