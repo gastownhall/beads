@@ -38,6 +38,7 @@ go_library(
         "history_matching.go",
         "id_retention_contract.go",
         "importer_contract.go",
+        "issue_history_contract.go",
         "issue_operations_contract.go",
         "issue_operations_staging.go",
         "journal_arrival_contract.go",

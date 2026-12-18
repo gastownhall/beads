@@ -26,7 +26,7 @@ Beads has three things called events, and they answer different questions.
 | System | What it is | Reach for it when |
 |---|---|---|
 | **Script hooks** | Executable `on_create` / `on_update` / `on_close` scripts in `.beads/hooks/`, run after the mutation and fire-and-forget: asynchronous, output discarded, a failure neither blocks nor retries the write. | A side effect is nice to have — a chat ping, a cache bust — and losing one now and then is acceptable. |
-| **Audit history** | The per-issue trail behind `bd history <id> --events`: who changed what, when, with the old and new value of the field. | A person is asking who closed this bead, and when. |
+| **Audit history** | The per-issue trail behind `bd history <id> --events`: who changed what, when, with the old and new value of the field. Always recorded; over `bd connect` it is read from the server's audit table (`GET /v0/beads/issues/{id}/events`), not from this journal. | A person is asking who closed this bead, and when. |
 | **Events journal** | One workspace-wide, sequence-ordered stream of committed mutations, replayable from a checkpoint. | A machine is keeping its own copy of the graph in step. |
 
 ## Turning it on

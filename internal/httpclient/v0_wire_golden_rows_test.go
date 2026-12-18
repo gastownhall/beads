@@ -39,6 +39,8 @@ var v0WireAnswers = map[string]string{
 	"countIssues":             `{"total":1,"groups":{"open":1}}`,
 	"getStats":                `{"summary":{}}`,
 	"listBlockedIssues":       `{"items":[],"has_more":false}`,
+	"listIssueEvents":         `{"events":[]}`,
+	"listIssueHistory":        `{"entries":[]}`,
 	"listDependencyCycles":    `{"items":[]}`,
 	"getDependencyTree":       `{"items":[]}`,
 	"listDependencies":        `{"items":[],"missing":[]}`,
@@ -170,6 +172,16 @@ func v0WireRows() []v0WireRow {
 		{name: "listBlockedIssues", call: func(c v0WireCall) error {
 			l := v0WireMust(c.store.BlockedLister())
 			_, err := l.ListBlocked(c.ctx, issueops.BlockedRequest{ParentID: "bd-1", Labels: []string{"a"}})
+			return err
+		}},
+		{name: "listIssueEvents", call: func(c v0WireCall) error {
+			h := v0WireMust(c.store.IssueHistory())
+			_, err := h.Events(c.ctx, issueops.IssueEventsRequest{IssueID: "bd-1", Limit: 50})
+			return err
+		}},
+		{name: "listIssueHistory", call: func(c v0WireCall) error {
+			h := v0WireMust(c.store.IssueHistory())
+			_, err := h.Snapshots(c.ctx, issueops.IssueHistoryRequest{IssueID: "bd-1", Limit: 3})
 			return err
 		}},
 		{name: "listDependencyCycles", call: func(c v0WireCall) error {

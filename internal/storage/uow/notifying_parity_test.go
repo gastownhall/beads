@@ -159,6 +159,7 @@ func TestRecordingIssueUseCaseCoversItsSurface(t *testing.T) {
 			"GetWispsByIDs":                reads,
 			"History":                      reads,
 			"IterEvents":                   reads,
+			"IssueEventsPage":              reads,
 			"PreviewDelete":                reads,
 			"ParticipatingIssueIDs":        reads,
 			"PreviewDeleteWisp":            reads,

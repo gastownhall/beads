@@ -2384,6 +2384,55 @@
       "item_type": "object"
     },
     {
+      "schema": "Event",
+      "member": "actor",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "Event",
+      "member": "comment",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "Event",
+      "member": "created_at",
+      "type": "string",
+      "format": "date-time",
+      "required": true
+    },
+    {
+      "schema": "Event",
+      "member": "event_type",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "Event",
+      "member": "id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "Event",
+      "member": "issue_id",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "Event",
+      "member": "new_value",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "Event",
+      "member": "old_value",
+      "type": "string",
+      "required": false
+    },
+    {
       "schema": "EventRecord",
       "member": "actor",
       "type": "string",
@@ -2492,6 +2541,31 @@
       "schema": "HeartbeatIssueResponse",
       "member": "rearmed",
       "type": "boolean",
+      "required": true
+    },
+    {
+      "schema": "HistoryEntry",
+      "member": "commit_date",
+      "type": "string",
+      "format": "date-time",
+      "required": true
+    },
+    {
+      "schema": "HistoryEntry",
+      "member": "commit_hash",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "HistoryEntry",
+      "member": "committer",
+      "type": "string",
+      "required": true
+    },
+    {
+      "schema": "HistoryEntry",
+      "member": "issue",
+      "type": "object",
       "required": true
     },
     {
@@ -3358,6 +3432,26 @@
       "member": "type",
       "type": "string",
       "required": false
+    },
+    {
+      "schema": "IssueEventsPage",
+      "member": "events",
+      "type": "array",
+      "required": true,
+      "item_type": "object"
+    },
+    {
+      "schema": "IssueEventsPage",
+      "member": "next_cursor",
+      "type": "string",
+      "required": false
+    },
+    {
+      "schema": "IssueHistory",
+      "member": "entries",
+      "type": "array",
+      "required": true,
+      "item_type": "object"
     },
     {
       "schema": "IssuePatchBody",
@@ -6409,6 +6503,45 @@
       "explode": true
     },
     {
+      "schema": "param:listIssueEvents",
+      "member": "path:id",
+      "type": "string",
+      "required": true,
+      "style": "simple"
+    },
+    {
+      "schema": "param:listIssueEvents",
+      "member": "query:cursor",
+      "type": "string",
+      "required": false,
+      "style": "form",
+      "explode": true
+    },
+    {
+      "schema": "param:listIssueEvents",
+      "member": "query:limit",
+      "type": "integer",
+      "required": false,
+      "style": "form",
+      "explode": true,
+      "default": "100"
+    },
+    {
+      "schema": "param:listIssueHistory",
+      "member": "path:id",
+      "type": "string",
+      "required": true,
+      "style": "simple"
+    },
+    {
+      "schema": "param:listIssueHistory",
+      "member": "query:limit",
+      "type": "integer",
+      "required": false,
+      "style": "form",
+      "explode": true
+    },
+    {
       "schema": "param:listIssues",
       "member": "query:all",
       "type": "boolean",
@@ -7280,6 +7413,7 @@
     "DependencyEdges.missing[]": "response",
     "DependencyTreePage": "response",
     "EdgeCounts": "response",
+    "Event": "response",
     "EventRecord": "response",
     "EventRecord.comment": "response",
     "EventRecord.dep": "response",
@@ -7288,6 +7422,7 @@
     "Health": "response",
     "HeartbeatIssueRequest": "request",
     "HeartbeatIssueResponse": "response",
+    "HistoryEntry": "response",
     "Issue": "response",
     "Issue.labels[]": "response",
     "Issue.metadata": "response",
@@ -7303,6 +7438,8 @@
     "IssueDetails.labels[]": "response",
     "IssueDetails.metadata": "response",
     "IssueDetails.waiters[]": "response",
+    "IssueEventsPage": "response",
+    "IssueHistory": "response",
     "IssuePatchBody": "request",
     "IssuePatchBody.add_labels[]": "request",
     "IssuePatchBody.labels[]": "request",

@@ -354,6 +354,7 @@ var (
 	_ uow.LeaseReclaimerSource      = timedProvider{}
 	_ uow.HeartbeaterSource         = timedProvider{}
 	_ uow.BlockedListerSource       = timedProvider{}
+	_ uow.IssueHistorySource        = timedProvider{}
 	_ uow.RelationsSource           = timedProvider{}
 	_ uow.CommenterSource           = timedProvider{}
 	_ uow.BlockingAnnotatorSource   = timedProvider{}
@@ -497,6 +498,12 @@ func (p timedProvider) Heartbeater() (issueops.Heartbeater, error) {
 // IssueReader's reason: its unit of work lands in this request's uow_ms.
 func (p timedProvider) BlockedLister() (issueops.BlockedLister, error) {
 	return uow.NewBlockedLister(p)
+}
+
+// IssueHistory builds the issue-history reads OVER THIS WRAPPER, for
+// IssueReader's reason: its unit of work lands in this request's uow_ms.
+func (p timedProvider) IssueHistory() (issueops.IssueHistory, error) {
+	return uow.NewIssueHistory(p)
 }
 
 // MoleculeStepper builds the advance-a-molecule role OVER THIS WRAPPER, so
