@@ -32,7 +32,8 @@ import (
 var legitimatelyUnsupported = map[string]string{
 	// Version control and history. The commit graph belongs to the server's own
 	// storage; a client of an HTTP API has no working set to branch or diff, and
-	// v0 publishes no history surface. Note the commit FAMILY is a no-op rather
+	// v0 publishes no commit-graph surface (History, the per-issue snapshot
+	// read, is served by listIssueHistory; see history.go). Note the commit FAMILY is a no-op rather
 	// than unsupported (D3) and is deliberately absent from this map.
 	"AsOf":             "VC: point-in-time read",
 	"Branch":           "VC: Dolt branch",
@@ -43,7 +44,6 @@ var legitimatelyUnsupported = map[string]string{
 	"Diff":             "VC: Dolt diff",
 	"GetConflicts":     "VC: merge conflicts",
 	"GetCurrentCommit": "VC: commit graph",
-	"History":          "history: issue revision log",
 	"ListBranches":     "VC: Dolt branch",
 	"Log":              "history: commit log",
 	"Merge":            "VC: Dolt merge",
@@ -232,8 +232,10 @@ var legitimatelyUnsupported = map[string]string{
 	// at all — the same shape SetMetadata's entry has to spell out for the two
 	// metadata planes.
 	//
-	// The five methods here are the AUDIT plane: storage.DoltStorage's own
-	// types.Event log, read by time or by issue id. No v0 operation touches it.
+	// The four methods here are the AUDIT plane: storage.DoltStorage's own
+	// types.Event log, read by time or in other raw shapes. The per-issue read
+	// (IterEvents) is served by listIssueEvents (history.go) and is off this
+	// list; no v0 operation serves these four.
 	// The DURABLE MUTATION JOURNAL is a different question with a different
 	// record type, and this client serves it — journalops.Journal is not on
 	// storage.DoltStorage, so it sits on *Store as a type assertion a caller
@@ -243,7 +245,6 @@ var legitimatelyUnsupported = map[string]string{
 	"GetAllEventsSince":  "events (AUDIT plane): no wire surface; see EventsSince",
 	"GetEvents":          "events (AUDIT plane): no wire surface; see EventsSince",
 	"IterAllEventsSince": "events (AUDIT plane): no wire surface, and streaming has no wire shape either; see EventsSince",
-	"IterEvents":         "events (AUDIT plane): no wire surface, and streaming has no wire shape either; see EventsSince",
 
 	// Dependency and blocked-set raw reads. The served dependency surface is
 	// anchored (listDependencies takes >=1 issue_id) and role-shaped; these are

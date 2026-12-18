@@ -397,11 +397,6 @@ func (unsupportedDoltStorage) HasRemote(_ context.Context, _ string) (_ bool, er
 	return
 }
 
-func (unsupportedDoltStorage) History(_ context.Context, _ string) (_ []*storage.HistoryEntry, err error) {
-	err = errUnsupported("History")
-	return
-}
-
 func (unsupportedDoltStorage) ImportIssueComment(_ context.Context, _ string, _ string, _ string, _ time.Time) (_ *types.Comment, err error) {
 	err = errUnsupported("ImportIssueComment")
 	return
@@ -414,11 +409,6 @@ func (unsupportedDoltStorage) InitVerifier() (_ issueops.InitVerifier, err error
 
 func (unsupportedDoltStorage) IsBlocked(_ context.Context, _ string) (_ bool, _ []string, err error) {
 	err = errUnsupported("IsBlocked")
-	return
-}
-
-func (unsupportedDoltStorage) IssueHistory() (_ issueops.IssueHistory, err error) {
-	err = errUnsupported("IssueHistory")
 	return
 }
 
@@ -444,11 +434,6 @@ func (unsupportedDoltStorage) IterDependenciesWithMetadata(_ context.Context, _ 
 
 func (unsupportedDoltStorage) IterDependentsWithMetadata(_ context.Context, _ string) (_ storage.Iter[types.IssueWithDependencyMetadata], err error) {
 	err = errUnsupported("IterDependentsWithMetadata")
-	return
-}
-
-func (unsupportedDoltStorage) IterEvents(_ context.Context, _ string, _ int) (_ storage.Iter[types.Event], err error) {
-	err = errUnsupported("IterEvents")
 	return
 }
 
@@ -722,4 +707,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (141 of 206 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (138 of 206 methods generated; 68 left to this package's hand-written set).

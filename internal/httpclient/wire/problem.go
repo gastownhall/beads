@@ -603,6 +603,10 @@ var codeSentinel = map[string]func(*ProblemError, target) error{
 	// sentinels: set-equality with the document, not with what this client
 	// reaches today.
 	"events_journal_disabled":  func(*ProblemError, target) error { return ErrEventsJournalDisabled },
+	// listIssueHistory's refusal: the server's engine keeps no commit history.
+	// It is the role's own sentinel, so a caller classifies the served refusal
+	// and a local backend's with one errors.Is arm.
+	"history_unavailable": func(*ProblemError, target) error { return issueops.ErrHistoryUnavailable },
 	"events_journal_truncated": func(*ProblemError, target) error { return ErrEventsJournalTruncated },
 	"events_watch_saturated":   func(*ProblemError, target) error { return ErrEventsWatchSaturated },
 
