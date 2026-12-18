@@ -81,11 +81,11 @@ to unset standing consent. It directs the operator to the refusal for
 server-specific consent. The released CLI help itself exposes overrides.
 Development configuration belongs in [CLI compatibility](../cli-compatibility.md).
 
-Two tests still require development details on user pages.
-[Export coverage](../../test/docsync/export_contract_test.go) and
-[blocked flag repair](../../scripts/is_blocked_repair_docs_test.go)
-require wording about features absent in 1.4.0. These notes are
-collapsed and explicitly labeled. Revisit the tests at the next pin.
+The [export coverage](../../test/docsync/export_contract_test.go) and
+[blocked flag repair](../../scripts/is_blocked_repair_docs_test.go) tests
+check the manual procedures in the release docs and the newer behavior in
+[CLI compatibility](../cli-compatibility.md). When a release includes
+those features, move the guidance and its checks together.
 
 ## Getting Started, 2026-12-16
 

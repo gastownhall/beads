@@ -318,6 +318,42 @@ and ignores `no-db: true` and `BD_NO_DB=true`. Use `bd config unset no-db`
 for the workspace setting. Remove any user-level or `config.local.yaml`
 entries by hand.
 
+### Missing metadata on main
+
+When `.beads/metadata.json` is missing, source builds can select the only
+existing embedded database or refuse when several exist. In 1.4.0, opening
+the workspace can create an empty database. Follow the
+[release recovery steps](../docs/reference/configuration.md#missing-metadatajson).
+
+### Export coverage on main
+
+`bd doctor --check=export` is the missing-ID staleness detector. It warns
+about missing IDs and names `bd export -o <resolved-path>` as the refresh
+action. It checks ID coverage only. Matching IDs say nothing about edits
+to descriptions or status. Bare `bd doctor` and `bd doctor --check=artifacts`
+do not perform this coverage check. For 1.4.0, use the
+[manual refresh](../docs/core-concepts/sync-concepts.md#export-lag).
+
+### Blocked flag repair on main
+
+Migration 0059 could leave incorrect blocked flags
+([#7037](https://github.com/gastownhall/beads/issues/7037)). Builds with
+migration 0075 repair them automatically. For 1.4.0, follow the
+[manual repair](../docs/getting-started/upgrading.md#repair-blocked-flags-after-migrating).
+
+The repair commit replicates to other clones. An interrupted repair
+continues without a prompt or `BD_ALLOW_MIGRATE` on the next migrating
+open. In embedded mode that means the next command, including a read.
+The next write handles it on a server because in server mode a read does
+not migrate. If a pass was killed during the recompute and left dirty
+tables, review the changes and run `bd dolt commit` before retrying.
+
+**Wisps are clone-local.** Each clone repairs its own wisps. Run
+`bd recompute-blocked` for any remaining issues blocked by local wisps.
+The automatic repair skips the mutation journal, so consumers must refresh
+their readiness snapshot. The reported total counts flag flips, possibly
+more than one per row. It is not a count of rows 0059 broke.
+
 ### Repositories that manage their own hooks or .gitignore
 
 A repository that runs its own hook manager, or keeps its own `.beads/.gitignore`,
