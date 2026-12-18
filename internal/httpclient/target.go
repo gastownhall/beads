@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -160,6 +161,11 @@ func LoadTarget(beadsDir string) (Target, error) {
 	}
 	u, err := url.Parse(f.URL)
 	if err != nil {
+		// url.Error repeats the input, userinfo and all; an "@" may
+		// introduce a credential, so such a url is not repeated at all.
+		if strings.Contains(f.URL, "@") {
+			return Target{}, fmt.Errorf("parsing url in %s: the url does not parse (not shown: it contains \"@\", which may carry a credential)", TargetFileName)
+		}
 		return Target{}, fmt.Errorf("parsing url in %s: %w", TargetFileName, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {

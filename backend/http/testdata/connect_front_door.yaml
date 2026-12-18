@@ -284,6 +284,12 @@ commands:
         env: [BD_AUDIT_ENABLED=1]
         args: [audit, record, '--kind', tool_call, '--tool-name', fd-front-door, '--exit-code', '0']
         compare: exit
+  - command: bd auth status
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): reads the workspace''s http_target.json, the env credential rungs and the credentials file, and sends nothing; --check sends the workspace''s handshake once (GET /v0/beads/context over v0; over bdp the getContext call, or BDP discovery when the service offers no v0 operations), retried at most once after a 401. cmd/bd/auth_test.go pins it against httptest servers'
+  - command: bd auth token
+    class: local-only
+    reason: 'never opens the issue store (bd:skip_store): prints the bearer the credential ladder resolves for the workspace''s server; refuses a terminal without --force, and without a <url> refuses a non-terminal. cmd/bd/auth_test.go pins its rules'
   - command: bd backup init
     cases:
       - id: backup-init

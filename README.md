@@ -306,6 +306,11 @@ credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
 
+`bd auth status` shows which of those rungs would supply the credential for
+the workspace's server (or a `<url>`), without printing it or sending
+anything; `bd auth status --check` also asks the server whether it accepts
+it. `bd auth token <url>` prints the token for scripts.
+
 In the credentials file, a `[host:port]` section with only `password =` is a
 static bearer. A section with `method = client_credentials` makes bd mint the
 token itself with the OAuth 2.0 client credentials grant, which replaces a
