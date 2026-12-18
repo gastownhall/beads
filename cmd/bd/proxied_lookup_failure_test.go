@@ -296,10 +296,12 @@ var proxiedLookupCommands = []struct {
 	{
 		name: "label propagate",
 		run: func(ctx context.Context) error {
-			return runLabelPropagateProxiedServer(ctx, []string{stubMissingID, "urgent"})
+			return inProxiedRoute(func() error { return runLabelPropagate(ctx, []string{stubMissingID, "urgent"}) })
 		},
-		wantNotFound: `Error: label propagate: resolving parent "bd-missing": not found`,
-		wantHardErr:  `Error: label propagate: resolving parent "bd-missing": connection reset by peer`,
+		// Both routes share one body now, so this is the direct route's
+		// resolution message: the parent is resolved before the role is asked.
+		wantNotFound: `Error: resolving parent bd-missing: not found`,
+		wantHardErr:  `Error: resolving parent bd-missing: connection reset by peer`,
 	},
 	{
 		name: "set state",

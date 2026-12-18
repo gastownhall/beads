@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
-	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/utils"
@@ -33,6 +32,16 @@ func openIssueLifecycle() (issueops.Lifecycle, error) {
 		return proxiedIssueLifecycle()
 	}
 	return store.IssueLifecycle()
+}
+
+// openLabelEditor hands back the workspace-wide label role the same way. It is
+// what `bd label propagate` calls on every route, so the local and served
+// answers come from one role.
+func openLabelEditor() (issueops.LabelEditor, error) {
+	if usesProxiedServer() {
+		return proxiedLabelEditor()
+	}
+	return store.LabelEditor()
 }
 
 // openIssueReader hands back the read role the same way. `bd label list` is a
@@ -681,67 +690,77 @@ var labelPropagateCmd = &cobra.Command{
 			}
 		}()
 
-		if usesProxiedServer() {
-			return runLabelPropagateProxiedServer(rootCtx, args)
-		}
-
-		ctx := rootCtx
-
-		parentID, err := utils.ResolvePartialID(ctx, store, args[0])
-		if err != nil {
-			return HandleErrorRespectJSON("resolving parent %s: %v", args[0], err)
-		}
-		label := strings.TrimSpace(args[1])
-		if label == "" {
-			return HandleErrorRespectJSON("label cannot be empty")
-		}
-
-		if strings.HasPrefix(label, "provides:") {
-			return HandleErrorRespectJSON("'provides:' labels are reserved for cross-project capabilities. Hint: use %s instead", shipCommand(strings.TrimPrefix(label, "provides:")))
-		}
-
-		children, err := store.SearchIssues(ctx, "", types.IssueFilter{ParentID: &parentID})
-		if err != nil {
-			return HandleErrorRespectJSON("searching children of %s: %v", parentID, err)
-		}
-
-		if len(children) == 0 {
-			if jsonOutput {
-				return outputJSON([]map[string]interface{}{})
-			}
-			fmt.Printf("No children found for %s\n", parentID)
-			return nil
-		}
-
-		commitMsg := fmt.Sprintf("bd: propagate label '%s' from %s to %d children", label, parentID, len(children))
-		err = transactHonoringAutoCommit(ctx, store, commitMsg, func(tx storage.Transaction) error {
-			for _, child := range children {
-				if err := tx.AddLabel(ctx, child.ID, label, currentActor()); err != nil {
-					return fmt.Errorf("add label '%s' on %s: %w", label, child.ID, err)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return HandleErrorRespectJSON("label propagate: %v", err)
-		}
-
-		if jsonOutput {
-			results := make([]map[string]interface{}, 0, len(children))
-			for _, child := range children {
-				results = append(results, map[string]interface{}{
-					"status":   "propagated",
-					"issue_id": child.ID,
-					"label":    label,
-				})
-			}
-			return outputJSON(results)
-		}
-		for _, child := range children {
-			fmt.Printf("%s Propagated label '%s' to %s\n", ui.RenderPass("✓"), label, child.ID)
-		}
-		return nil
+		return runLabelPropagate(rootCtx, args)
 	},
+}
+
+// runLabelPropagate is `bd label propagate` on every route: resolve the
+// parent, then ONE issueops.LabelEditor.PropagateLabel call.
+func runLabelPropagate(ctx context.Context, args []string) error {
+	// The parent resolves FIRST, as the direct route always did: a missing
+	// parent is the error a caller sees even when the label is also refused.
+	parentID, err := resolveLabelTarget(ctx, args[0])
+	if err != nil {
+		return HandleErrorRespectJSON("resolving parent %s: %v", args[0], err)
+	}
+	label := strings.TrimSpace(args[1])
+	if label == "" {
+		return HandleErrorRespectJSON("label cannot be empty")
+	}
+	if strings.HasPrefix(label, issueops.ReservedLabelPrefix) {
+		return HandleErrorRespectJSON("'provides:' labels are reserved for cross-project capabilities. Hint: use %s instead", shipCommand(strings.TrimPrefix(label, issueops.ReservedLabelPrefix)))
+	}
+
+	// ONE ROLE CALL ON EVERY ROUTE. The children are read inside the
+	// role's own transaction, so the set printed below is the set that
+	// was labeled; a child that already carried the label is reported
+	// as propagated but has nothing written for it.
+	// dolt.auto-commit=batch|off defers the version commit, as it does for
+	// every other role-routed write (main honored it through
+	// transactHonoringAutoCommit).
+	ctx, err = issueOpsContext(ctx)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	editor, err := openLabelEditor()
+	if err != nil {
+		return HandleErrorRespectJSON("label propagate: %v", err)
+	}
+	result, err := editor.PropagateLabel(ctx, issueops.PropagateLabelRequest{
+		ParentID: parentID,
+		Label:    label,
+		Actor:    currentActor(),
+	})
+	if err != nil {
+		return HandleErrorRespectJSON("label propagate: %v", err)
+	}
+
+	if len(result.Children) == 0 {
+		if jsonOutput {
+			return outputJSON([]map[string]interface{}{})
+		}
+		fmt.Printf("No children found for %s\n", parentID)
+		return nil
+	}
+	if usesProxiedServer() {
+		commandDidWrite.Store(true)
+	}
+
+	if jsonOutput {
+		results := make([]map[string]interface{}, 0, len(result.Children))
+		for _, child := range result.Children {
+			results = append(results, map[string]interface{}{
+				"status":   "propagated",
+				"issue_id": child.ID,
+				"label":    label,
+			})
+		}
+		return outputJSON(results)
+	}
+	for _, child := range result.Children {
+		fmt.Printf("%s Propagated label '%s' to %s\n", ui.RenderPass("✓"), label, child.ID)
+	}
+	return nil
 }
 
 // labelRenamePreviewLimit caps how many issues a `--dry-run` blast-radius

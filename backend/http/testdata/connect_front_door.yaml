@@ -1336,7 +1336,7 @@ commands:
         class: refuses
         args: [label, propagate, e2e-tpropagate, 'fd:prop', '--json']
         exit: 1
-        words: 'operation "RunInTransaction" not supported by the http backend'
+        words: 'operation "LabelEditor" not supported by the http backend'
   - command: bd label remove
     cases:
       - id: label-remove

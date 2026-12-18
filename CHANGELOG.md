@@ -1009,6 +1009,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bd label propagate` reads its children and labels them in one
+  transaction, and writes nothing for a child that already carries the
+  label.** It now runs through a new storage role, `issueops.LabelEditor`
+  (`store.LabelEditor()`), on every route: local, proxied server and,
+  once `bd serve` publishes the operation, HTTP. Two behaviours change.
+  The child set is read inside the write transaction instead of before
+  it, so a child created or reparented concurrently is either labeled
+  and printed or neither. And a child that already had the label no
+  longer gets a `label_added` event, an `update` journal record or an
+  `on_update` hook run: a re-run of the same propagate writes nothing.
+  The printed output is unchanged (every child is still reported as
+  propagated). The same role carries a workspace-wide `RenameLabel`;
+  `bd label rename` itself is unchanged and still uses the store's
+  `RenameLabel`. The role refuses the reserved `provides:` prefix on
+  both labels, so the reservation no longer depends on the CLI alone.
+
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever
   the bead's status, so a bead created with `bd create -a agent-x` (or given

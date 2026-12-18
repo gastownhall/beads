@@ -467,6 +467,11 @@ func (unsupportedDoltStorage) IterWisps(_ context.Context, _ types.WispFilter) (
 	return
 }
 
+func (unsupportedDoltStorage) LabelEditor() (_ issueops.LabelEditor, err error) {
+	err = errUnsupported("LabelEditor")
+	return
+}
+
 func (unsupportedDoltStorage) ListBranches(_ context.Context) (_ []string, err error) {
 	err = errUnsupported("ListBranches")
 	return
@@ -717,4 +722,4 @@ func (unsupportedDoltStorage) VersionReconciler() (_ issueops.VersionReconciler,
 	return
 }
 
-// NOTE: partial shell (140 of 205 methods generated; 65 left to this package's hand-written set).
+// NOTE: partial shell (141 of 206 methods generated; 65 left to this package's hand-written set).

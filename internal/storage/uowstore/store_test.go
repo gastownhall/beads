@@ -291,7 +291,7 @@ func TestStoreImplementsStorage(t *testing.T) {
 	assert.True(t, ok, "DB")
 }
 
-// TestEveryRoleAccessorIsServed pins that none of the 33 role accessors is a
+// TestEveryRoleAccessorIsServed pins that none of the 34 role accessors is a
 // stub: each returns a role and no error over a bare provider.
 func TestEveryRoleAccessorIsServed(t *testing.T) {
 	s, _ := newFakeStore(t)
@@ -308,7 +308,7 @@ func TestEveryRoleAccessorIsServed(t *testing.T) {
 		require.True(t, out[1].IsNil(), "%s: %v", m.Name, out[1].Interface())
 		require.False(t, out[0].IsNil(), "%s returned a nil role", m.Name)
 	}
-	assert.Equal(t, 33, roles)
+	assert.Equal(t, 34, roles)
 }
 
 func TestRunInTransactionInvokesCallbackOnce(t *testing.T) {

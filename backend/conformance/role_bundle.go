@@ -95,6 +95,7 @@ type RoleContractBundle struct {
 	IDRetention          func(t *testing.T) *IDRetentionFixture
 	Importer             func(t *testing.T) *ImporterFixture
 	Journal              func(t *testing.T) *JournalFixture
+	LabelEditor          func(t *testing.T) *LabelEditorFixture
 	LifecycleCloseReopen func(t *testing.T) *LifecycleCloseReopenFixture
 	LifecycleCreate      func(t *testing.T) *LifecycleCreateFixture
 	LifecycleUpdate      func(t *testing.T) *LifecycleUpdateFixture

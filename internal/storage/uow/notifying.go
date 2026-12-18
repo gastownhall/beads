@@ -301,6 +301,7 @@ func (p *notifyingProvider) VersionReconciler() (publicops.VersionReconciler, er
 }
 
 func (p *notifyingProvider) MetadataCAS() (publicops.MetadataCAS, error) { return NewMetadataCAS(p) }
+func (p *notifyingProvider) LabelEditor() (publicops.LabelEditor, error) { return NewLabelEditor(p) }
 
 func (p *notifyingProvider) Releaser() (publicops.Releaser, error) { return NewReleaser(p) }
 
@@ -1404,6 +1405,23 @@ func (u *recordingLabelUC) RenameLabel(ctx context.Context, oldLabel, newLabel, 
 		u.rec.record(opUpdate, u.snap.anyPlane(ctx, id))
 	}
 	return renamed, merged, ids, nil
+}
+
+// PropagateLabel records one update per child the call LABELED, and nothing
+// for a child that already carried the label: the body wrote nothing for it,
+// so there is no change to report (mirroring hookLabelEditor). anyPlane, as
+// RenameLabel above, because the children span both planes.
+func (u *recordingLabelUC) PropagateLabel(ctx context.Context, req publicops.PropagateLabelRequest) (publicops.PropagateLabelResult, int, error) {
+	result, added, err := u.LabelUseCase.PropagateLabel(ctx, req)
+	if err != nil {
+		return result, added, err
+	}
+	for _, child := range result.Children {
+		if child.Added {
+			u.rec.record(opUpdate, u.snap.anyPlane(ctx, child.ID))
+		}
+	}
+	return result, added, nil
 }
 
 func (u *recordingLabelUC) AddLabels(ctx context.Context, issueID string, labels []string, actor string) error {
