@@ -552,14 +552,92 @@ func TestImportIssuesCoreAllowStaleImportsOlderRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("importIssuesCore: %v", err)
 	}
-	if result.Created != 1 {
-		t.Fatalf("Created = %d, want 1", result.Created)
+	if result.Created != 0 || result.Updated != 1 {
+		t.Fatalf("Created = %d, Updated = %d, want 0 and 1 (the row already existed)", result.Created, result.Updated)
 	}
 	if result.Skipped != 0 || len(result.StaleSkippedIDs) != 0 {
 		t.Fatalf("Skipped = %d, StaleSkippedIDs = %#v, want none", result.Skipped, result.StaleSkippedIDs)
 	}
 	if len(store.created) != 1 || store.created[0].ID != "bd-stale" {
 		t.Fatalf("store.created = %#v, want the stale row written", store.created)
+	}
+}
+
+// GH#5199: a real import must partition its rows the way the dry run of the
+// same file does, while ImportedIDs keeps listing every row written.
+func TestImportIssuesCoreCountsMatchDryRun(t *testing.T) {
+	base := time.Date(2026, 5, 27, 12, 0, 0, 0, time.UTC)
+	local := []*types.Issue{
+		{ID: "bd-same", Title: "same", UpdatedAt: base},
+		{ID: "bd-upd", Title: "old title", UpdatedAt: base},
+		{ID: "bd-tie", Title: "t", Notes: "local notes", UpdatedAt: base},
+		{ID: "bd-stale", Title: "t", UpdatedAt: base.Add(time.Hour)},
+	}
+	incoming := func() []*types.Issue {
+		return []*types.Issue{
+			{ID: "bd-same", Title: "same", UpdatedAt: base},
+			{ID: "bd-upd", Title: "new title", UpdatedAt: base.Add(time.Hour)},
+			{ID: "bd-tie", Title: "t", UpdatedAt: base},
+			{ID: "bd-stale", Title: "t", UpdatedAt: base},
+			{ID: "bd-new", Title: "new", UpdatedAt: base},
+			{ID: "bd-dup", Title: "twice", UpdatedAt: base},
+			{ID: "bd-dup", Title: "twice", UpdatedAt: base},
+			{Title: "title only"},
+		}
+	}
+
+	for _, tc := range []struct {
+		name                                 string
+		allowStale                           bool
+		created, updated, unchanged, skipped int
+		importedIDs                          []string
+	}{
+		{
+			name: "guarded", created: 4, updated: 1, unchanged: 2, skipped: 1,
+			importedIDs: []string{"bd-same", "bd-upd", "bd-tie", "bd-new", "bd-dup", "bd-dup", ""},
+		},
+		{
+			// Existence alone classifies: every local row is an update.
+			name: "allow_stale", allowStale: true, created: 4, updated: 4,
+			importedIDs: []string{"bd-same", "bd-upd", "bd-tie", "bd-stale", "bd-new", "bd-dup", "bd-dup", ""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeImportIssueLookupStore{issues: local}
+			preview, err := classifyDryRunImport(context.Background(), store, incoming(), tc.allowStale)
+			if err != nil {
+				t.Fatalf("classifyDryRunImport: %v", err)
+			}
+			result, err := importIssuesCore(context.Background(), "", store, incoming(), ImportOptions{AllowStale: tc.allowStale})
+			if err != nil {
+				t.Fatalf("importIssuesCore: %v", err)
+			}
+			for mode, got := range map[string]*ImportResult{"dry run": preview, "import": result} {
+				if got.Created != tc.created || got.Updated != tc.updated || got.Unchanged != tc.unchanged || got.Skipped != tc.skipped {
+					t.Errorf("%s: created/updated/unchanged/skipped = %d/%d/%d/%d, want %d/%d/%d/%d", mode,
+						got.Created, got.Updated, got.Unchanged, got.Skipped, tc.created, tc.updated, tc.unchanged, tc.skipped)
+				}
+			}
+			if !slices.Equal(result.ImportedIDs, tc.importedIDs) {
+				t.Errorf("ImportedIDs = %q, want %q", result.ImportedIDs, tc.importedIDs)
+			}
+		})
+	}
+}
+
+// A new row the in-txn guard rejects was not created.
+func TestImportIssuesCoreDoesNotCountRejectedNewRows(t *testing.T) {
+	store := &fakeImportIssueLookupStore{rejectAsStale: []string{"bd-raced"}}
+	result, err := importIssuesCore(context.Background(), "", store, []*types.Issue{
+		{ID: "bd-raced", Title: "created concurrently"},
+		{ID: "bd-new", Title: "new"},
+	}, ImportOptions{})
+	if err != nil {
+		t.Fatalf("importIssuesCore: %v", err)
+	}
+	if result.Created != 1 || result.Updated != 0 || result.Unchanged != 0 || result.Skipped != 1 {
+		t.Fatalf("created/updated/unchanged/skipped = %d/%d/%d/%d, want 1/0/0/1",
+			result.Created, result.Updated, result.Unchanged, result.Skipped)
 	}
 }
 
@@ -1029,7 +1107,12 @@ func TestAssembleImportResultDedupesRetiredRowsAndDropsTheirUpdates(t *testing.T
 	issues := []*types.Issue{
 		{ID: "bd-retired"}, {ID: "bd-swept"}, {ID: "bd-retired"}, {ID: "bd-kept"}, {ID: "bd-new"},
 	}
-	plan := importChangePlan{Updates: []ImportChange{{ID: "bd-swept"}, {ID: "bd-kept"}}}
+	plan := importChangePlan{
+		Updates: []ImportChange{{ID: "bd-swept"}, {ID: "bd-kept"}},
+		NewIDs:  []string{"bd-retired", "bd-new"},
+		// Both bd-retired rows count, as the pre-filter counts rows.
+		NewCount: 3,
+	}
 	retired := map[string]struct{}{"bd-retired": {}, "bd-swept": {}}
 	result := assembleImportResult(issues, nil, plan, map[string]struct{}{}, retired, nil)
 
@@ -1039,7 +1122,7 @@ func TestAssembleImportResultDedupesRetiredRowsAndDropsTheirUpdates(t *testing.T
 	if result.Updated != 1 || len(result.UpdatedIssues) != 1 || result.UpdatedIssues[0].ID != "bd-kept" {
 		t.Errorf("Updated = %d, UpdatedIssues = %v; want only bd-kept: a retired row was not rewritten", result.Updated, result.UpdatedIssues)
 	}
-	if !slices.Equal(result.ImportedIDs, []string{"bd-kept", "bd-new"}) || result.Created != 2 {
-		t.Errorf("Created = %d, ImportedIDs = %v; want 2, [bd-kept bd-new]", result.Created, result.ImportedIDs)
+	if !slices.Equal(result.ImportedIDs, []string{"bd-kept", "bd-new"}) || result.Created != 1 || result.Unchanged != 0 {
+		t.Errorf("Created = %d, Unchanged = %d, ImportedIDs = %v; want 1, 0, [bd-kept bd-new]", result.Created, result.Unchanged, result.ImportedIDs)
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -220,6 +222,74 @@ func TestEmbeddedImportUpsertAndPrefixSync(t *testing.T) {
 		}
 		if !strings.Contains(stdout.String(), "Updated Title") {
 			t.Errorf("expected 'Updated Title' after upsert, got: %s", stdout.String())
+		}
+	})
+
+	// GH#5199: the report matches the dry run, and an import that only
+	// updates, creating nothing, still commits its own rows.
+	t.Run("report_matches_dry_run", func(t *testing.T) {
+		dir, beadsDir, _ := bdInit(t, bd, "--prefix", "imcnt")
+
+		type counts struct {
+			Created   int `json:"created"`
+			Updated   int `json:"updated"`
+			Unchanged int `json:"unchanged"`
+		}
+		importCounts := func(args ...string) counts {
+			t.Helper()
+			cmd := exec.Command(bd, append([]string{"import", "--json"}, args...)...)
+			cmd.Dir = dir
+			cmd.Env = bdEnv(dir)
+			stdout, stderr, err := runCommandBuffers(t, cmd)
+			if err != nil {
+				t.Fatalf("bd import --json %v: %v\n%s", args, err, stderr.String())
+			}
+			var got counts
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("parse import report: %v\n%s", err, stdout.String())
+			}
+			return got
+		}
+
+		jsonlPath := filepath.Join(t.TempDir(), "counts.jsonl")
+		// Whole seconds, as bd export writes them: the store rounds a fraction,
+		// which can leave the stored row newer than the same file (stale skip).
+		now := time.Now().UTC().Truncate(time.Second)
+		issue := types.Issue{ID: "imcnt-aaa", Title: "Before", Status: types.StatusOpen, IssueType: types.TypeTask, CreatedAt: now, UpdatedAt: now}
+		writeJSONLFile(t, jsonlPath, []types.Issue{issue})
+		if got := importCounts(jsonlPath); got != (counts{Created: 1}) {
+			t.Fatalf("first import = %+v, want one create", got)
+		}
+		for _, args := range [][]string{{"--dry-run", jsonlPath}, {jsonlPath}} {
+			if got := importCounts(args...); got != (counts{Unchanged: 1}) {
+				t.Errorf("identical re-import %v = %+v, want one unchanged", args, got)
+			}
+		}
+
+		issue.Title, issue.UpdatedAt = "After", now.Add(time.Hour)
+		writeJSONLFile(t, jsonlPath, []types.Issue{issue})
+		for _, args := range [][]string{{"--dry-run", jsonlPath}, {jsonlPath}} {
+			if got := importCounts(args...); got != (counts{Updated: 1}) {
+				t.Errorf("newer row %v = %+v, want one update", args, got)
+			}
+		}
+
+		cfg, err := configfile.Load(beadsDir)
+		if err != nil {
+			t.Fatalf("load config: %v", err)
+		}
+		db, cleanup, err := embeddeddolt.OpenSQL(t.Context(), filepath.Join(beadsDir, "embeddeddolt"), cfg.GetDoltDatabase(), "main")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		defer cleanup()
+		var commits int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM dolt_log WHERE message LIKE 'bd import: 1 issues%'").Scan(&commits); err != nil {
+			t.Fatalf("query dolt_log: %v", err)
+		}
+		// The create and the update; the identical re-import had nothing to commit.
+		if commits != 2 {
+			t.Errorf("import commits = %d, want 2", commits)
 		}
 	})
 
