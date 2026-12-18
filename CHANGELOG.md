@@ -1762,6 +1762,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   being sent again. A revoked credential therefore costs one extra command
   run per refused request.
 
+- **A credential command nobody waits for any more is killed, and a child it
+  leaves holding its output no longer holds the run.** When every caller
+  waiting on a shared run of `BEADS_HTTP_TOKEN_COMMAND` or
+  `BEADS_DOLT_CREDENTIAL_COMMAND` gives up (bd interrupted by a signal, a
+  request deadline), the run is canceled, which kills the helper, and the next
+  resolve starts a fresh one. A helper that exits but leaves a background child
+  holding stdout or stderr is now released 2 s after it exits, keeping what it
+  printed, instead of when the child exits; a hung one ends within the 30 s
+  timeout plus those 2 s. Only the helper process itself is killed, not its
+  process group, so a helper that prompts on the terminal keeps working.
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
