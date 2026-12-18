@@ -1003,3 +1003,26 @@ func TestReadCustomPrimeContentUsesBdUserConfigDir(t *testing.T) {
 		t.Fatalf("readCustomPrimeContent = %q, %v; want the seam PRIME %q", got, ok, want)
 	}
 }
+
+// TestPrimeUnclaimGuidanceScopesToOwnClaim pins the bd unclaim line to the
+// caller's own claim (gascity#10101 bd4): an agent that reads "release stuck
+// issue" may release another agent's live work, which unclaim over http now
+// lets it do when the server allows it.
+func TestPrimeUnclaimGuidanceScopesToOwnClaim(t *testing.T) {
+	defer stubPrimeStoreUnavailable()()
+	defer stubIsEphemeralBranch(false)()
+	defer stubPrimeHasGitRemote(true)()
+
+	var buf bytes.Buffer
+	if err := outputPrimeContext(&buf, false, false); err != nil {
+		t.Fatalf("outputPrimeContext failed: %v", err)
+	}
+	output := buf.String()
+	const want = "`bd unclaim <id>` - Release your own claim (agent crashed); don't release another agent's work unless asked"
+	if !strings.Contains(output, want) {
+		t.Fatalf("prime output lacks the scoped unclaim line %q:\n%s", want, output)
+	}
+	if strings.Contains(output, "Release stuck issue") {
+		t.Fatal("prime output still teaches releasing any stuck issue")
+	}
+}
