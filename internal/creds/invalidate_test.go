@@ -138,3 +138,157 @@ func TestAWaiterHonoursItsOwnContext(t *testing.T) {
 		t.Fatal("a canceled waiter still waited for the run")
 	}
 }
+
+// blockingRunner behaves like exec.CommandContext: a run ends when release
+// closes (printing tok) or when the run's own context ends.
+func blockingRunner(started chan<- struct{}, release <-chan struct{}, tok string) func(context.Context, string) ([]byte, error) {
+	return func(ctx context.Context, _ string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return []byte(tok), nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("signal: killed (%w)", ctx.Err())
+		}
+	}
+}
+
+// joinAfterLeader starts a leader resolve with leaderCtx, waits for the run,
+// then resolves cmd as a waiter with waiterCtx under label, releasing the run
+// after the leader has given up.
+func joinAfterLeader(t *testing.T, cmd, label string, leaderCtx context.Context, cancelLeader func(), waiterCtx context.Context) (Credential, error) {
+	t.Helper()
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	credRunner = blockingRunner(started, release, "canary-sf-joined")
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, _, err := CommandSource{Command: cmd, Label: "BEADS_HTTP_TOKEN_COMMAND"}.Resolve(leaderCtx)
+		leaderDone <- err
+	}()
+	<-started
+	type result struct {
+		cred Credential
+		err  error
+	}
+	waiter := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd, Label: label}.Resolve(waiterCtx)
+		waiter <- result{c, err}
+	}()
+	time.Sleep(50 * time.Millisecond) // the waiter joins the run
+	if cancelLeader != nil {
+		cancelLeader()
+	}
+	if err := <-leaderDone; err == nil {
+		t.Error("the leader's own context ended, yet it did not return its error")
+	}
+	close(release)
+	select {
+	case r := <-waiter:
+		return r.cred, r.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter never returned")
+		return Credential{}, nil
+	}
+}
+
+func TestALeaderCanceledDoesNotFailAHealthyWaiter(t *testing.T) {
+	resetCache(t)
+	leaderCtx, cancel := context.WithCancel(context.Background())
+	c, err := joinAfterLeader(t, "helper --leader-cancel", "", leaderCtx, cancel, context.Background())
+	if err != nil || c.Value != "canary-sf-joined" {
+		t.Fatalf("waiter = %q, %v; want the run's token", c.Value, err)
+	}
+}
+
+func TestALeadersShortDeadlineIsNotTheWaiters(t *testing.T) {
+	resetCache(t)
+	leaderCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	waiterCtx, cancelW := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelW()
+	c, err := joinAfterLeader(t, "helper --leader-deadline", "", leaderCtx, nil, waiterCtx)
+	if err != nil || c.Value != "canary-sf-joined" {
+		t.Fatalf("waiter = %q, %v; want the run's token", c.Value, err)
+	}
+}
+
+func TestAnHTTPCallerCancelingDoesNotFailADoltCaller(t *testing.T) {
+	resetCache(t)
+	leaderCtx, cancel := context.WithCancel(context.Background())
+	c, err := joinAfterLeader(t, "helper --shared", "BEADS_DOLT_CREDENTIAL_COMMAND", leaderCtx, cancel, context.Background())
+	if err != nil || c.Value != "canary-sf-joined" || c.Source != "BEADS_DOLT_CREDENTIAL_COMMAND" {
+		t.Fatalf("Dolt caller = %q from %q, %v; want the run's token", c.Value, c.Source, err)
+	}
+}
+
+// TestAPanickingRunDoesNotWedgeTheCommand: the panic reaches the caller, and
+// the next resolve of the command runs the helper again and succeeds.
+func TestAPanickingRunDoesNotWedgeTheCommand(t *testing.T) {
+	resetCache(t)
+	var mu sync.Mutex
+	calls := 0
+	credRunner = func(context.Context, string) ([]byte, error) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			panic("canary: runner panicked")
+		}
+		return []byte("canary-after-panic"), nil
+	}
+	const cmd = "helper --panic"
+	recovered := func() (r any) {
+		defer func() { r = recover() }()
+		_, _, _ = CommandSource{Command: cmd}.Resolve(context.Background())
+		return nil
+	}()
+	if recovered == nil {
+		t.Fatal("the runner's panic did not reach the caller")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := CommandSource{Command: cmd}.Resolve(ctx)
+	if err != nil || c.Value != "canary-after-panic" {
+		t.Fatalf("resolve after the panic = %q, %v; want a fresh run", c.Value, err)
+	}
+}
+
+// TestAWaiterOfAPanickingRunGetsAnError: a resolve that joined a run that
+// panicked gets an error, never an empty token with a nil error.
+func TestAWaiterOfAPanickingRunGetsAnError(t *testing.T) {
+	resetCache(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	credRunner = func(context.Context, string) ([]byte, error) {
+		close(started)
+		<-release
+		panic("canary: runner panicked")
+	}
+	const cmd = "helper --panic-waiter"
+	go func() {
+		defer func() { _ = recover() }()
+		_, _, _ = CommandSource{Command: cmd}.Resolve(context.Background())
+	}()
+	<-started
+	type result struct {
+		cred Credential
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
+		got <- result{c, err}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	r := <-got
+	if r.err == nil {
+		t.Fatalf("a waiter of a panicked run got %q and no error", r.cred.Value)
+	}
+}

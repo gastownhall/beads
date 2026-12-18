@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -334,9 +335,11 @@ var (
 // don't re-spawn the helper until the token is near expiry. It is concurrency-safe.
 //
 // Resolves that miss together share one run (single flight, per command): a
-// burst of 401s across separate providers re-mints once, not once each. A
-// waiter stops waiting when its own context ends; it shares the run's result,
-// error included.
+// burst of 401s across separate providers re-mints once, not once each. The
+// run belongs to no caller: it runs under the first caller's context values
+// but not its cancellation (context.WithoutCancel), bounded by
+// credCommandTimeout, so a caller that gives up never fails the others. Every
+// caller, the first included, waits on its own context.
 func resolveCredentialToken(ctx context.Context, command string) (token, username string, expiry time.Time, err error) {
 	credCacheMu.Lock()
 	if c, ok := credCache[command]; ok && time.Now().Before(c.expires.Add(-credExpirySkew)) {
@@ -344,36 +347,60 @@ func resolveCredentialToken(ctx context.Context, command string) (token, usernam
 		credCacheMu.Unlock()
 		return tok, user, exp, nil
 	}
-	if call, ok := credInflight[command]; ok {
-		credCacheMu.Unlock()
-		select {
-		case <-call.done:
-			return call.cred.token, call.cred.username, call.cred.expires, call.err
-		case <-ctx.Done():
-			return "", "", time.Time{}, fmt.Errorf("credential command: %w", ctx.Err())
+	call, joined := credInflight[command]
+	if !joined {
+		call = &credCall{done: make(chan struct{}), err: errCredentialRunIncomplete}
+		credInflight[command] = call
+	}
+	credCacheMu.Unlock()
+	if !joined {
+		go call.run(context.WithoutCancel(ctx), command)
+	}
+
+	select {
+	case <-call.done:
+		if call.panicked != nil && !joined {
+			// The run is cleaned up; the caller that started it sees the
+			// panic, as it would have had the run been its own.
+			panic(call.panicked)
 		}
+		return call.cred.token, call.cred.username, call.cred.expires, call.err
+	case <-ctx.Done():
+		return "", "", time.Time{}, fmt.Errorf("credential command: %w", ctx.Err())
 	}
-	call := &credCall{done: make(chan struct{})}
-	credInflight[command] = call
-	credCacheMu.Unlock()
-
-	call.cred, call.err = runCredentialCommand(ctx, command)
-
-	credCacheMu.Lock()
-	if call.err == nil {
-		credCache[command] = call.cred
-	}
-	delete(credInflight, command)
-	credCacheMu.Unlock()
-	close(call.done)
-	return call.cred.token, call.cred.username, call.cred.expires, call.err
 }
 
-// credCall is one in-flight run of a credential command.
+// errCredentialRunIncomplete is a run's result until it completes, so a run
+// that never assigns one (it panicked) is never read as an empty success.
+var errCredentialRunIncomplete = errors.New("credential command did not complete")
+
+// credCall is one in-flight run of a credential command. Its fields are
+// written before done is closed and read only after.
 type credCall struct {
-	done chan struct{}
-	cred cachedCred
-	err  error
+	done     chan struct{}
+	cred     cachedCred
+	err      error
+	panicked any
+}
+
+// run runs the helper once and publishes the result. The cache store, the
+// in-flight delete and the close happen in a defer, so a panicking run never
+// wedges the command for every later resolve.
+func (call *credCall) run(ctx context.Context, command string) {
+	defer func() {
+		if r := recover(); r != nil {
+			call.panicked = r
+			call.err = errors.New("credential command runner panicked")
+		}
+		credCacheMu.Lock()
+		if call.err == nil {
+			credCache[command] = call.cred
+		}
+		delete(credInflight, command)
+		credCacheMu.Unlock()
+		close(call.done)
+	}()
+	call.cred, call.err = runCredentialCommand(ctx, command)
 }
 
 // runCredentialCommand runs the helper once and parses its answer.
