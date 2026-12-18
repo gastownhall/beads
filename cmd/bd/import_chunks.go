@@ -174,8 +174,14 @@ type importRowTooLargeError struct {
 }
 
 func (e *importRowTooLargeError) Error() string {
-	return fmt.Sprintf("import row %s cannot be sent: %s encodes to %d bytes, over the %d-byte request budget (nothing was written; shorten it, or raise %s up to %d bytes if the server admits larger requests)",
-		e.ID, e.What, e.Bytes, e.Limit, importHTTPChunkBytesEnv, importHTTPChunkBytesMax)
+	// Raising the budget is advice only when the row would fit under the
+	// ceiling the override can reach; past it, no request can carry it.
+	if headroom := importHTTPChunkBytesMax - importHTTPChunkBytes(); headroom > 0 && e.Bytes <= e.Limit+headroom {
+		return fmt.Sprintf("import row %s cannot be sent: %s encodes to %d bytes, over the %d-byte request budget (nothing was written; shorten it, or raise %s up to %d bytes if the server admits larger requests)",
+			e.ID, e.What, e.Bytes, e.Limit, importHTTPChunkBytesEnv, importHTTPChunkBytesMax)
+	}
+	return fmt.Sprintf("import row %s cannot be sent: %s encodes to %d bytes, over the %d-byte request budget, and no import request is ever larger than %d bytes (nothing was written; shorten it)",
+		e.ID, e.What, e.Bytes, e.Limit, importHTTPChunkBytesMax)
 }
 
 // importChunkPlan is a whole HTTPS import, cut into requests.

@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 var importCmd = &cobra.Command{
@@ -101,7 +102,9 @@ labels/comments/dependencies deduplicate).
 On a workspace attached with 'bd connect', the import is sent to the
 server in requests of at most 100 rows and 1 MiB, each one transaction,
 under the same contract: committed requests are durable and a re-run
-converges. Every row needs its id and every comment its created_at
+converges. A file argument or '-' is required: the workspace's own
+JSONL is never imported into the server by default. Every row needs its
+id and every comment its created_at
 (checked before anything is sent), memories are written through the
 server's remember operation, the server's issue_prefix is never changed,
 and a row that ties the stored one is rewritten rather than reported
@@ -222,6 +225,12 @@ func runImportInner(args []string) error {
 		// explicit source instead. /dev/null (the stdin subprocesses get by
 		// default) is a character device, so scripted bare `bd import` with
 		// no redirection still works.
+		// A connected workspace never imports its git-tracked export by
+		// default: the server is shared and is the source of truth, so a
+		// bare `bd import` would push that local file into it.
+		if isHTTPWorkspaceStore(store) {
+			return fmt.Errorf("this workspace is connected to a server (bd connect); bd import does not import the workspace's own JSONL into it by default. Name the file to import, or use 'bd import -' to read stdin")
+		}
 		if fi, statErr := os.Stdin.Stat(); statErr == nil && fi.Mode()&os.ModeCharDevice == 0 {
 			return fmt.Errorf("stdin is redirected, but without \"-\" bd import ignores it and imports the default JSONL instead; use 'bd import -' to import what you piped, or name a file explicitly")
 		}
@@ -596,7 +605,7 @@ func renderImportOutcome(result importResultJSON, source string, dedupHits int) 
 	if len(result.UpdatedIssues) > 0 {
 		fmt.Fprintf(os.Stderr, "Updated %d existing issue(s):\n", len(result.UpdatedIssues))
 		for _, change := range result.UpdatedIssues {
-			fmt.Fprintf(os.Stderr, "  %s: %s\n", change.ID, change.Changes)
+			fmt.Fprintf(os.Stderr, "  %s: %s\n", ui.SanitizeForTerminal(change.ID), ui.SanitizeForTerminal(change.Changes)) //nolint:gosec // G705: stderr, sanitized
 		}
 	}
 	if len(result.TieKeptLocalIDs) > 0 {
@@ -604,7 +613,7 @@ func renderImportOutcome(result importResultJSON, source string, dedupHits int) 
 			len(result.TieKeptLocalIDs), strings.Join(result.TieKeptLocalIDs, ", "))
 	}
 	for _, skipped := range result.SkippedDependencies {
-		fmt.Fprintf(os.Stderr, "Skipped dependency: %s\n", skipped)
+		fmt.Fprintf(os.Stderr, "Skipped dependency: %s\n", ui.SanitizeForTerminal(skipped)) //nolint:gosec // G705: stderr, sanitized
 	}
 	return nil
 }

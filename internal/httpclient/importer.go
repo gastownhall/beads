@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpclient/encode"
@@ -252,14 +254,38 @@ func decodeImportResult(req issueops.ImportBatchRequest, resp *apigen.ImportIssu
 			result.RetiredIDs = append([]string(nil), *resp.RetiredIds...)
 		}
 	}
+	// skipped_dependencies is free text the server chose, and bd prints it.
+	// The edge's owner must be a row this request carried (an edge is only
+	// ever skipped on a row being imported); every member is stripped of
+	// control and bidi-override runes, so a hostile answer cannot drive the
+	// terminal it is printed to.
 	for _, dep := range resp.SkippedDependencies {
+		if _, ok := sent[dep.IssueId]; !ok {
+			return issueops.ImportBatchResult{}, fmt.Errorf(
+				"the server reported a skipped dependency of %q, a row this import request did not carry", stripImportAnswerText(dep.IssueId))
+		}
 		result.SkippedDependencies = append(result.SkippedDependencies, issueops.SkippedDependency{
 			IssueID:     dep.IssueId,
-			DependsOnID: dep.DependsOnId,
-			Reason:      dep.Reason,
+			DependsOnID: stripImportAnswerText(dep.DependsOnId),
+			Reason:      stripImportAnswerText(dep.Reason),
 		})
 	}
 	return result, nil
+}
+
+// stripImportAnswerText removes every rune a terminal could act on from
+// server-chosen text: control characters (C0, DEL, C1), the U+2028/U+2029
+// separators, and the bidirectional formatting controls.
+func stripImportAnswerText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029',
+			r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069',
+			r == '\u200e', r == '\u200f', r == '\u061c':
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Importer serves importIssues (POST /v0/beads/issues:import) — the write half

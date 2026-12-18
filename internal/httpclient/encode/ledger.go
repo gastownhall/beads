@@ -958,7 +958,7 @@ func writeSideRows() []Row {
 		{
 			ID: "L-import-no-unchanged-fast-path", Kind: KindDegrade,
 			What:     "a re-run of `bd import` over HTTP reports a row that ties the stored one as imported (counted in `created`: it is rewritten), where a local re-run reports it unchanged",
-			Why:      "the local unchanged-row proof reads each row's dependency records, labels and comments (proveUnchangedImportRows); the http classification lookup offers GetIssuesByIDs only, so a tying row is rewritten to the same values rather than proved unchanged — the documented safe behavior. The stored graph is the same; only the created/unchanged split of a re-run differs. A dry run and a first run classify exactly as the local route does",
+			Why:      "the local unchanged-row proof reads each row's dependency records, labels and comments (proveUnchangedImportRows); the http classification lookup offers GetIssuesByIDs only, so a tying row is rewritten to the same values rather than proved unchanged — the documented safe behavior. The stored graph is the same; only the created/unchanged split of a re-run differs. A first run classifies exactly as the local route does, and so does a dry run: a dry run of a re-run reports a tying row UNCHANGED (its classification compares columns only, on both routes), and the real run that follows then counts that row in created. So over HTTP a re-run's dry-run and real-run counts differ for tying rows, where locally both say unchanged",
 			SpecRow:  "bd-wire.md D4",
 			PinnedBy: "TestHTTPImportLookupHidesTheRelationLoaders",
 		},

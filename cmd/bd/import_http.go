@@ -104,7 +104,12 @@ import (
 // outcome_unknown — is therefore re-cut into halves under fresh keys (<key>.1,
 // <key>.2, ...), recursively, and the smaller budget sticks for the rest of
 // the run, so later chunks are cut to it up front instead of each timing out
-// once. The pieces are upserts, so they converge with an abandoned request
+// once. The shrink is deliberate and has no floor: a request that timed out
+// at N rows says the path cannot take N, and a server that slow is assumed to
+// stay that slow, so a run that had to split down to one row keeps sending
+// one row per request (it converges, slowly) rather than re-probing larger
+// requests that would each time out again first. A later run starts again
+// at the full budget. The pieces are upserts, so they converge with an abandoned request
 // that still lands. Splitting a phase-1 chunk defers the edges from a row in
 // an earlier piece to a row first written in a later one to the deferred-edge
 // pass, exactly as the planner defers edges into a later chunk. A ONE-row
@@ -201,8 +206,12 @@ func runImportRecordsHTTP(ctx context.Context, issues []*types.Issue, memories [
 			return err
 		}
 		for _, m := range memories {
-			if _, err := mem.Remember(ctx, memoryops.RememberRequest{Key: m.Key, Content: m.Value}); err != nil {
-				return fmt.Errorf("failed to import memory %q: %w", m.Key, err)
+			if err := rememberImportMemoryHTTP(ctx, mem, m); err != nil {
+				saved := "no memory was saved"
+				if result.Memories > 0 {
+					saved = fmt.Sprintf("%d of the file's %d memories were saved before it", result.Memories, len(memories))
+				}
+				return fmt.Errorf("failed to import memory %q (no issue was written; %s; re-running the import converges): %w", m.Key, saved, importWireErr(err))
 			}
 			result.Memories++
 		}
@@ -212,7 +221,7 @@ func runImportRecordsHTTP(ctx context.Context, issues []*types.Issue, memories [
 	if len(issues) > 0 {
 		outcome, err := sender.sendPlan(ctx, plan, budget)
 		if err != nil {
-			return fmt.Errorf("import failed: %w", err)
+			return err
 		}
 		applyImportOutcome(&result, assembleImportResult(issues, staleSkippedIDs, changePlan, outcome.staleRejected, outcome.retired, outcome.skippedDependencies))
 	} else {
@@ -221,6 +230,27 @@ func runImportRecordsHTTP(ctx context.Context, issues []*types.Issue, memories [
 	}
 
 	return renderImportOutcome(result, source, dedupHits)
+}
+
+// rememberImportMemoryHTTP writes one memory record through the
+// memories.remember role, with the bounded retry a chunk gets: remembering a
+// key is an upsert, so re-sending it after a 429, a 502-504 or a transport
+// failure converges.
+func rememberImportMemoryHTTP(ctx context.Context, mem memoryops.Memories, m memoryRecord) error {
+	for attempt := 0; ; attempt++ {
+		_, err := mem.Remember(ctx, memoryops.RememberRequest{Key: m.Key, Content: m.Value})
+		if err == nil {
+			return nil
+		}
+		next, wait, why := importRetryDecision(ctx, err, attempt)
+		if next == importRetryStop || attempt >= importHTTPMaxRetries {
+			return err
+		}
+		fmt.Fprintf(importProgress, "bd import: memory %q: %s; retrying in %s\n", m.Key, why, wait) //nolint:gosec // G705: stderr, not a browser context
+		if sleepErr := importHTTPSleep(ctx, wait); sleepErr != nil {
+			return err
+		}
+	}
 }
 
 // admitImportHTTP asks the server, before the file's memories are written,
@@ -282,6 +312,9 @@ func refuseImportRowsHTTP(issues []*types.Issue, memories []memoryRecord, now ti
 	// which stores no blank memory; finding one there would leave the memories
 	// before it written and the import stopped.
 	for _, m := range memories {
+		if strings.TrimSpace(m.Key) == "" {
+			return fmt.Errorf("a memory record has a blank key, which an HTTP workspace does not store (nothing was written)")
+		}
 		if strings.TrimSpace(m.Value) == "" {
 			return fmt.Errorf("memory %q has blank content, which an HTTPS workspace does not store (nothing was written)", m.Key)
 		}
@@ -572,6 +605,7 @@ func (s *importHTTPSender) sendPlan(ctx context.Context, plan importChunkPlan, b
 	noisy := len(plan.Chunks) > 1 || len(plan.Continuations) > 0 || len(plan.Deferred) > 0
 
 	total, committed := len(plan.Rows), 0
+	var landedIDs []string
 	for i, chunk := range plan.Chunks {
 		res, landed, err := s.sendChunk(ctx, "rows", strconv.Itoa(i+1), chunk, false, false)
 		if err != nil {
@@ -581,9 +615,11 @@ func (s *importHTTPSender) sendPlan(ctx context.Context, plan importChunkPlan, b
 			if prob, refused := importOperationRefusal(err); refused {
 				return out, &importRefusedError{written: s.refusedWritten(committed + landed), problem: prob}
 			}
-			return out, fmt.Errorf("import chunk %d/%d failed, %d issues already committed (committed rows are durable; re-run the import to resume — it converges): %w",
-				i+1, len(plan.Chunks), committed+landed, importWireErr(err))
+			landedIDs = append(landedIDs, chunkIDs(chunk[:landed])...)
+			return out, fmt.Errorf("import chunk %d/%d failed, %d issues already committed%s (rows are sent in dependency order and committed rows are durable; re-run the import to resume — it converges)%s: %w",
+				i+1, len(plan.Chunks), committed+landed, describeLandedImportIDs(landedIDs), s.savedMemoriesNote(), importWireErr(err))
 		}
+		landedIDs = append(landedIDs, chunkIDs(chunk)...)
 		for _, id := range res.StaleRejectedIDs {
 			out.staleRejected[id] = struct{}{}
 		}
@@ -680,7 +716,13 @@ func dryRunImportChunksHTTP(ctx context.Context, s *importHTTPSender, issues []*
 // No re-run changes any of them, so the resume advice a chunked import gives
 // for a transient failure would be wrong. A refusal that names a row (the
 // problem's item_index) is about that row, not the operation.
-func importOperationRefusal(err error) (*wire.ProblemError, bool) {
+func importOperationRefusal(err error) (error, bool) {
+	// A server that does not advertise issues.import is refused before the
+	// dial; no re-run changes that either.
+	var capErr *wire.CapabilityError
+	if errors.As(err, &capErr) {
+		return capErr, true
+	}
 	var prob *wire.ProblemError
 	if !errors.As(err, &prob) || prob.ItemIndex != nil {
 		return nil, false
@@ -701,7 +743,9 @@ func importOperationRefusal(err error) (*wire.ProblemError, bool) {
 // answer.
 type importRefusedError struct {
 	written string
-	problem *wire.ProblemError
+	// problem is the *wire.ProblemError the server answered, or the
+	// *wire.CapabilityError of a server that does not advertise the op.
+	problem error
 }
 
 func (e *importRefusedError) Error() string {
@@ -750,6 +794,39 @@ type importWireTextError struct {
 
 func (e *importWireTextError) Error() string { return e.text }
 func (e *importWireTextError) Unwrap() error { return e.err }
+
+// importLandedIDsShown bounds how many committed ids a partial failure names.
+const importLandedIDsShown = 10
+
+func chunkIDs(rows []*types.Issue) []string {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids
+}
+
+// describeLandedImportIDs names the rows a failed import had already
+// committed: all of them when there are few, else the first few and a count.
+// The ids come from the caller's own file, never from the server.
+func describeLandedImportIDs(ids []string) string {
+	switch {
+	case len(ids) == 0:
+		return ""
+	case len(ids) <= importLandedIDsShown:
+		return " (" + strings.Join(ids, ", ") + ")"
+	}
+	return fmt.Sprintf(" (%s and %d more)", strings.Join(ids[:importLandedIDsShown], ", "), len(ids)-importLandedIDsShown)
+}
+
+// savedMemoriesNote says, in a failure after phase 1 began, that the file's
+// memory records were already saved.
+func (s *importHTTPSender) savedMemoriesNote() string {
+	if s.memoriesSaved == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; the file's %d memory records were saved before the first chunk", s.memoriesSaved)
+}
 
 func countImportRows(chunks [][]*types.Issue) int {
 	n := 0

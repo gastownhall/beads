@@ -787,12 +787,20 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"batch applier", func() (err error) { roles.batchApplier, err = src.BatchApplier(); return }},
 		{"importer", func() (err error) {
 			roles.importer, err = src.Importer()
+			// bd serve inside a `bd connect` workspace does NOT relay imports,
+			// although the http client has an import role: relaying would
+			// spend the relay's own credential on an unauthenticated caller,
+			// drop the caller's Idempotency-Key, skip the 100-row cut and
+			// turn the upstream's 403/429/503/504 into a 500. It binds the
+			// refusal instead, so the handshake withholds issues.import and a
+			// client refuses before dialing. A real relay is a follow-up.
+			if err == nil && serveSourceIsHTTPWorkspace(src) {
+				roles.importer = nil
+				err = &storage.ErrUnsupported{Op: "Importer", Backend: "http"}
+			}
 			// A backend with no import role does not stop the server:
 			// everything else it serves is unaffected, and an import answers
-			// the backend's own refusal. The http client has one now (it
-			// relays to its upstream's importIssues, refused before the dial
-			// when the upstream does not advertise issues.import), so bd serve
-			// over an http workspace binds it like every other relayed role.
+			// the backend's own refusal.
 			var unsupported *storage.ErrUnsupported
 			if errors.As(err, &unsupported) {
 				roles.importer, err = serveRefusingImporter{err: err}, nil
@@ -990,6 +998,18 @@ func serveResolvedMode(info domain.ContextInfo, db serveDatabase) string {
 		return info.DoltMode + " (external dolt)"
 	}
 	return info.DoltMode + " (managed dolt)"
+}
+
+// serveSourceIsHTTPWorkspace reports whether bd serve's role source is a `bd
+// connect` workspace's http store (through any decorator chain).
+func serveSourceIsHTTPWorkspace(src serveRoleSource) bool {
+	if ds, ok := src.(storage.DoltStorage); ok {
+		return isHTTPWorkspaceStore(ds)
+	}
+	if u, ok := src.(storage.Unwrapper); ok {
+		return isHTTPWorkspaceStore(u.Unwrap())
+	}
+	return false
 }
 
 // serveRefusingImporter is the import role bd serve binds when its backend has

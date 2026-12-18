@@ -473,9 +473,11 @@ func TestImportJSONLForSyncSkipsAnHTTPWorkspace(t *testing.T) {
 		name       string
 		backend    string
 		wantImport bool
+		noSidecar  bool
 	}{
-		{"a local workspace imports", configfile.BackendDolt, true},
-		{"an http workspace does not", httpclient.Backend, false},
+		{"a local workspace imports", configfile.BackendDolt, true, false},
+		{"an http workspace does not", httpclient.Backend, false, false},
+		{"an http workspace whose connection sidecar is unreadable does not either", httpclient.Backend, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.Remove(calls)
@@ -487,7 +489,7 @@ func TestImportJSONLForSyncSkipsAnHTTPWorkspace(t *testing.T) {
 			if err := (&configfile.Config{Backend: tc.backend}).Save(beadsDir); err != nil {
 				t.Fatalf("save metadata.json: %v", err)
 			}
-			if tc.backend == httpclient.Backend {
+			if tc.backend == httpclient.Backend && !tc.noSidecar {
 				base, err := url.Parse("https://api.example.test")
 				if err != nil {
 					t.Fatal(err)

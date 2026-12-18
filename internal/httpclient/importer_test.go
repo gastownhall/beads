@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,6 +355,8 @@ func TestImportBatchRefusesABrokenAnswer(t *testing.T) {
 		"applied too many": {Applied: 3, Ids: []string{"bd-1", "bd-2"}},
 		"applied negative": {Applied: -1, Ids: []string{"bd-1", "bd-2"}},
 		"stale stranger":   {Applied: 1, Ids: []string{"bd-1", "bd-2"}, StaleRejectedIds: []string{"bd-9"}},
+		"retired stranger": {Applied: 1, Ids: []string{"bd-1", "bd-2"}, RetiredIds: &[]string{"bd-9"}},
+		"skipped stranger": {Applied: 2, Ids: []string{"bd-1", "bd-2"}, SkippedDependencies: []apigen.ImportSkippedDependency{{IssueId: "bd-9\x1b[2J", DependsOnId: "x", Reason: "r"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &stubWire{imported: resp}
@@ -406,5 +409,35 @@ func TestImporterRefusesLocallyWithoutTheImportToken(t *testing.T) {
 		if e.Op != "getContext" {
 			t.Errorf("dialed %s; the refusal must come before any import request", e.Op)
 		}
+	}
+}
+
+// TestImportBatchStripsTheServersSkippedDependencyText: skipped_dependencies
+// is text the server chose and bd prints; control, separator and bidi runes
+// never survive into the result.
+func TestImportBatchStripsTheServersSkippedDependencyText(t *testing.T) {
+	w := &stubWire{imported: &apigen.ImportIssuesResponse{
+		Applied: 2, Ids: []string{"bd-1", "bd-2"}, StaleRejectedIds: []string{},
+		SkippedDependencies: []apigen.ImportSkippedDependency{{
+			IssueId: "bd-1", DependsOnId: "x\x1b]0;owned\x07y", Reason: "gone \x1b[31mRED\x1b[0m\u009b2J\u2028\u202eevil",
+		}},
+	}}
+	res, err := importRole(t, w).ImportBatch(t.Context(), importRequest(importRow("bd-1"), importRow("bd-2")))
+	if err != nil {
+		t.Fatalf("ImportBatch: %v", err)
+	}
+	if len(res.SkippedDependencies) != 1 {
+		t.Fatalf("skipped dependencies = %+v", res.SkippedDependencies)
+	}
+	dep := res.SkippedDependencies[0]
+	for _, s := range []string{dep.IssueID, dep.DependsOnID, dep.Reason} {
+		for _, bad := range []string{"\x1b", "\x07", "\u009b", "\u2028", "\u202e"} {
+			if strings.Contains(s, bad) {
+				t.Errorf("%q still carries %q", s, bad)
+			}
+		}
+	}
+	if dep.IssueID != "bd-1" || dep.DependsOnID != "x]0;ownedy" || !strings.HasPrefix(dep.Reason, "gone [31mRED[0m") {
+		t.Errorf("stripped dependency = %+v", dep)
 	}
 }

@@ -287,7 +287,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same values) rather than unchanged. The pre-run auto-import, and the git
   hook's JSONL import, now skip a connected workspace explicitly, so a local
   `issues.jsonl` is never imported into a shared server as a side effect
-  (ledger row L6, retired).
+  (ledger row L6, retired). A bare `bd import` on a connected workspace
+  refuses: name the file, or use `bd import -`. Server text that `bd import`
+  prints (skipped dependencies, the change summary) is stripped of control
+  sequences. `bd serve` inside a connected workspace does not relay imports.
+
+  **Changed for every `bd import`:** a row's `metadata` now compares as a JSON
+  value, not as bytes, when the import decides whether the row changed. Two
+  renderings of the same document (key order, spacing, escaping) no longer
+  count as an update, so `updated_issues` and the updated/unchanged counts no
+  longer list a row whose metadata only differs in formatting.
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
