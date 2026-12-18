@@ -1749,7 +1749,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error="invalid_token"` for a token the server does not accept. The 400
   for an ambiguous credential (more than one carrier, only on a server with
   more than one authenticator) carries `error="invalid_request"`. With more
-  than one authenticator each member's challenge is its own field line.
+  than one authenticator each member's challenge is its own field line, and
+  the one carrying the error code comes first. A BDP call or pull that relays
+  a 401 from the inner v0 check (a token file rotated between the two checks)
+  carries that check's challenge too.
   Response bodies are unchanged, and bd's client still maps the 401 to
   "bd serve refused the credential".
 

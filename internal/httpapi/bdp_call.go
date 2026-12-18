@@ -710,6 +710,7 @@ func (s *Server) bdpSettle(w http.ResponseWriter, r *http.Request, op *bdpCallOp
 		}}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	relayChallenge(w, httpStatus, cw.header)
 	w.WriteHeader(httpStatus)
 	_ = json.NewEncoder(w).Encode(reply)
 }
