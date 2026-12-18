@@ -13,8 +13,7 @@ a 1.3.x database until you agree to a one-way migration.
 
 ## Why Beads?
 
-An open issue can still be blocked. When several agents pick work at once,
-each needs to know what can start and what has to wait.
+Traditional issue trackers (Jira, GitHub Issues) weren't designed for AI agents. Beads was built from the ground up for:
 
 - **AI-native workflows** - [Hash IDs](/core-concepts/hash-ids) let agents create issues independently with little risk of picking the same ID.
 - **Dolt-backed storage** - Dolt is a database that keeps a history of changes. You can work offline and sync with teammates later.
