@@ -1966,6 +1966,520 @@ func TestLinearSyncOverlapKeepsEchoOfNameMappedStatus(t *testing.T) {
 	}
 }
 
+// TestLinearPullKeepsDesignEditedInLinear pins the #8624 review: a Design
+// section edited in Linear must reach the bead on pull. The pull compared and
+// wrote the description alone, so the edit was reverted by the next sync and
+// reached neither side.
+func TestLinearPullKeepsDesignEditedInLinear(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("LINEAR_API_KEY", "test-api-key")
+	t.Setenv("LINEAR_OAUTH_CLIENT_ID", "")
+	t.Setenv("LINEAR_OAUTH_CLIENT_SECRET", "")
+
+	const ref = "https://linear.app/team/issue/TEAM-2"
+	now := time.Now().UTC()
+	api := &fakeLinearIssueAPI{
+		states: []linear.State{
+			{ID: "state-todo", Name: "Todo", Type: "unstarted"},
+			{ID: "state-progress", Name: "In Progress", Type: "started"},
+		},
+		// Linear holds the body with a Design section, edited after the last sync.
+		issue: linear.Issue{
+			ID:          "uuid-2",
+			Identifier:  "TEAM-2",
+			URL:         ref,
+			Title:       "Design edit",
+			Description: "Body\n\n## Design\nNEW DESIGN",
+			Priority:    3,
+			State:       &linear.State{ID: "state-progress", Name: "In Progress", Type: "started"},
+			CreatedAt:   now.Add(-time.Hour).Format(time.RFC3339),
+			UpdatedAt:   now.Add(-time.Minute).Format(time.RFC3339),
+		},
+	}
+	server := httptest.NewServer(api)
+	defer server.Close()
+	setupEndpointTrustWorkspaceForTest(t)
+	t.Setenv("LINEAR_API_ENDPOINT", server.URL)
+
+	linkedRef := ref
+	store := &linearSyncStore{
+		config: map[string]string{
+			"linear.team_id":               "team-1",
+			"linear.api_endpoint":          server.URL,
+			"linear.state_map.todo":        "open",
+			"linear.state_map.in progress": "in_progress",
+		},
+		metadata: map[string]string{"linear.last_sync": now.Add(-2 * time.Minute).Format(time.RFC3339)},
+		// The bead before the edit: the old design.
+		issue: types.Issue{
+			ID:          "bd-2",
+			Title:       "Design edit",
+			Description: "Body",
+			Design:      "OLD DESIGN",
+			Status:      types.StatusInProgress,
+			Priority:    2,
+			IssueType:   types.TypeTask,
+			ExternalRef: &linkedRef,
+			CreatedAt:   now.Add(-time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		},
+	}
+
+	lt := &linear.Tracker{}
+	lt.SetTeamIDs([]string{"team-1"})
+	if err := lt.Init(ctx, store); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	engine := tracker.NewEngine(lt, store, "test")
+	if _, err := engine.Sync(ctx, tracker.SyncOptions{Pull: true}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if store.issue.Design != "NEW DESIGN" {
+		t.Fatalf("after pull: bead design = %q, want %q (the Design section edited in Linear)", store.issue.Design, "NEW DESIGN")
+	}
+}
+
+// linearDescriptionSync is a `bd linear sync` fixture for GH#8506: one bead
+// linked to one Linear issue whose description carries the bead's acceptance
+// criteria, design and notes as sections.
+type linearDescriptionSync struct {
+	t     *testing.T
+	api   *fakeLinearIssueAPI
+	store *linearSyncStore
+	lt    *linear.Tracker
+}
+
+const linearDescriptionSyncRef = "https://linear.app/team/issue/TEAM-1"
+
+// newLinearDescriptionSync links bead (ID, title, status and priority filled
+// in when unset) to TEAM-1 holding description. The last sync ran two minutes
+// ago; Linear last changed the issue an hour ago and the bead ten minutes
+// ago, so a sync pulls nothing until a test edits either side.
+func newLinearDescriptionSync(t *testing.T, bead types.Issue, description string) *linearDescriptionSync {
+	t.Helper()
+	ctx := context.Background()
+	t.Setenv("LINEAR_API_KEY", "test-api-key")
+	t.Setenv("LINEAR_OAUTH_CLIENT_ID", "")
+	t.Setenv("LINEAR_OAUTH_CLIENT_SECRET", "")
+
+	now := time.Now().UTC()
+	progress := linear.State{ID: "state-progress", Name: "In Progress", Type: "started"}
+	api := &fakeLinearIssueAPI{
+		states: []linear.State{
+			{ID: "state-todo", Name: "Todo", Type: "unstarted"},
+			progress,
+			{ID: "state-done", Name: "Done", Type: "completed"},
+		},
+		issue: linear.Issue{
+			ID:          "uuid-1",
+			Identifier:  "TEAM-1",
+			URL:         linearDescriptionSyncRef,
+			Title:       "Ship it",
+			Description: description,
+			Priority:    3,
+			State:       &progress,
+			CreatedAt:   now.Add(-2 * time.Hour).Format(time.RFC3339),
+			UpdatedAt:   now.Add(-time.Hour).Format(time.RFC3339),
+		},
+	}
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	setupEndpointTrustWorkspaceForTest(t)
+	t.Setenv("LINEAR_API_ENDPOINT", server.URL)
+
+	ref := linearDescriptionSyncRef
+	bead.ExternalRef = &ref
+	if bead.ID == "" {
+		bead.ID = "bd-1"
+	}
+	if bead.Title == "" {
+		bead.Title = "Ship it"
+	}
+	if bead.Status == "" {
+		bead.Status = types.StatusInProgress
+	}
+	if bead.Priority == 0 {
+		bead.Priority = 2
+	}
+	if bead.IssueType == "" {
+		bead.IssueType = types.TypeTask
+	}
+	bead.CreatedAt = now.Add(-2 * time.Hour)
+	bead.UpdatedAt = now.Add(-10 * time.Minute)
+	store := &linearSyncStore{
+		config: map[string]string{
+			"linear.team_id":               "team-1",
+			"linear.api_endpoint":          server.URL,
+			"linear.state_map.todo":        "open",
+			"linear.state_map.in progress": "in_progress",
+			"linear.state_map.done":        "closed",
+		},
+		metadata: map[string]string{"linear.last_sync": now.Add(-2 * time.Minute).Format(time.RFC3339)},
+		issue:    bead,
+	}
+
+	lt := &linear.Tracker{}
+	lt.SetTeamIDs([]string{"team-1"})
+	if err := lt.Init(ctx, store); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := lt.ValidatePushStateMappings(ctx); err != nil {
+		t.Fatalf("ValidatePushStateMappings: %v", err)
+	}
+	return &linearDescriptionSync{t: t, api: api, store: store, lt: lt}
+}
+
+// sync runs one bidirectional `bd linear sync` engine pass.
+func (f *linearDescriptionSync) sync() *tracker.SyncResult {
+	f.t.Helper()
+	ctx := context.Background()
+	engine := tracker.NewEngine(f.lt, f.store, "test")
+	engine.PushHooks = buildLinearPushHooksForStore(ctx, f.store, f.lt, false)
+	result, err := engine.Sync(ctx, tracker.SyncOptions{Pull: true, Push: true})
+	if err != nil {
+		f.t.Fatalf("Sync: %v", err)
+	}
+	return result
+}
+
+// editLinear changes the Linear issue as a Linear user would, stamping
+// updatedAt so the next incremental pull fetches it.
+func (f *linearDescriptionSync) editLinear(edit func(*linear.Issue)) {
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	edit(&f.api.issue)
+	f.api.issue.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+// sentDescriptions returns the descriptions issueUpdate calls carried so far.
+func (f *linearDescriptionSync) sentDescriptions() []string {
+	f.api.mu.Lock()
+	defer f.api.mu.Unlock()
+	return append([]string(nil), f.api.sent...)
+}
+
+// TestLinearSyncNoChangeSendsNoUpdateForStoredSections pins AC-7 end to end:
+// Linear holds an unchanged bead's pushed description the way it stores it
+// (a blank line after each heading, then the create's marker), so a no-change
+// sync must not push it again.
+func TestLinearSyncNoChangeSendsNoUpdateForStoredSections(t *testing.T) {
+	stored := linearDescriptionSyncStored
+	f := newLinearDescriptionSync(t, linearDescriptionSyncBead(), stored)
+
+	result := f.sync()
+	if remote, updates := f.api.snapshot(); updates != 0 || remote.Description != stored {
+		t.Fatalf("no-change sync: PushStats = %+v, issueUpdate calls = %d, Linear description %q; want no update", result.PushStats, updates, remote.Description)
+	}
+}
+
+// linearDescriptionSyncStored is what Linear holds after a create pushed the
+// bead DESC/AC/DESIGN/NOTES: Build's text with a blank line after each
+// heading, then the idempotency marker (GH#8506's state).
+const linearDescriptionSyncStored = "DESC\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\nDESIGN\n\n## Notes\n\nNOTES\n<!-- bd-idempotency: 0123456789ab -->"
+
+func linearDescriptionSyncBead() types.Issue {
+	return types.Issue{Description: "DESC", AcceptanceCriteria: "AC", Design: "DESIGN", Notes: "NOTES"}
+}
+
+// requireBeadText fails unless the bead's four text fields are as given.
+func (f *linearDescriptionSync) requireBeadText(when, description, acceptance, design, notes string) {
+	f.t.Helper()
+	got := f.store.issue
+	if got.Description != description || got.AcceptanceCriteria != acceptance || got.Design != design || got.Notes != notes {
+		f.t.Fatalf("%s: bead description %q, acceptance %q, design %q, notes %q; want %q, %q, %q, %q",
+			when, got.Description, got.AcceptanceCriteria, got.Design, got.Notes, description, acceptance, design, notes)
+	}
+}
+
+// TestLinearSyncPullsNotesEditedInLinear pins AC-4: an edit under ## Notes
+// in Linear reaches the bead's notes and nothing else, and neither that sync
+// nor the next pushes the old notes back.
+func TestLinearSyncPullsNotesEditedInLinear(t *testing.T) {
+	const edited = "NOTES edited in Linear"
+	f := newLinearDescriptionSync(t, linearDescriptionSyncBead(), linearDescriptionSyncStored)
+	f.editLinear(func(li *linear.Issue) {
+		li.Description = strings.Replace(li.Description, "\n\nNOTES\n", "\n\n"+edited+"\n", 1)
+	})
+
+	for _, when := range []string{"sync after the Linear edit", "next sync"} {
+		result := f.sync()
+		f.requireBeadText(when, "DESC", "AC", "DESIGN", edited)
+		for _, sent := range f.sentDescriptions() {
+			if notes := linear.ParseLinearDescription(sent).Notes; notes != edited {
+				t.Fatalf("%s: PushStats = %+v; an issueUpdate sent notes %q, want none but %q:\n%s", when, result.PushStats, notes, edited, sent)
+			}
+		}
+	}
+}
+
+// TestLinearSyncKeepsNotesLinearDoesNotShow pins AC-5: a pull after a Linear
+// change keeps the bead's notes when the Linear description shows them
+// nowhere, and the sync's push restores exactly one ## Notes section; when
+// Linear still shows the text (its heading was deleted), the notes field
+// empties and nothing is pushed.
+func TestLinearSyncKeepsNotesLinearDoesNotShow(t *testing.T) {
+	const notes = "Local notes"
+	withoutNotes := "DESC\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\nDESIGN\n<!-- bd-idempotency: 0123456789ab -->"
+	bead := linearDescriptionSyncBead()
+	bead.Notes = notes
+
+	t.Run("missing from Linear", func(t *testing.T) {
+		f := newLinearDescriptionSync(t, bead, withoutNotes)
+		f.editLinear(func(li *linear.Issue) { li.Title = "Ship it v2" })
+
+		for _, when := range []string{"sync after the Linear change", "next sync"} {
+			result := f.sync()
+			if f.store.issue.Title != "Ship it v2" {
+				t.Fatalf("%s: bead title %q, want the pulled title", when, f.store.issue.Title)
+			}
+			f.requireBeadText(when, "DESC", "AC", "DESIGN", notes)
+			sent := f.sentDescriptions()
+			if len(sent) != 1 {
+				t.Fatalf("%s: PushStats = %+v, %d issueUpdate descriptions %q; want the notes pushed once", when, result.PushStats, len(sent), sent)
+			}
+			if got := strings.Count(sent[0], "## Notes"); got != 1 || linear.ParseLinearDescription(sent[0]).Notes != notes {
+				t.Fatalf("%s: pushed description %q holds %d ## Notes sections, want exactly one holding %q", when, sent[0], got, notes)
+			}
+		}
+	})
+
+	t.Run("still in Linear without its heading", func(t *testing.T) {
+		moved := strings.Replace(withoutNotes, "DESIGN\n", "DESIGN\n\n"+notes+"\n", 1)
+		f := newLinearDescriptionSync(t, bead, moved)
+		f.editLinear(func(li *linear.Issue) { li.Title = "Ship it v2" })
+
+		result := f.sync()
+		f.requireBeadText("sync after the Linear change", "DESC", "AC", "DESIGN\n\n"+notes, "")
+		if _, updates := f.api.snapshot(); updates != 0 {
+			t.Fatalf("PushStats = %+v, issueUpdate calls = %d, want none: Linear already shows the notes", result.PushStats, updates)
+		}
+	})
+}
+
+// TestLinearSyncClearsSectionMovedIntoBody pins AC-5's clear rule for text
+// moved into the description body: Linear deleted the ## Notes heading but
+// kept its text under the description, so a pull after a Linear change keeps
+// that text in the bead's description, empties its notes and pushes nothing.
+func TestLinearSyncClearsSectionMovedIntoBody(t *testing.T) {
+	f := newLinearDescriptionSync(t, types.Issue{Description: "Body", Notes: "N1"}, "Body\n\nN1")
+	f.editLinear(func(li *linear.Issue) { li.Title = "Ship it v2" })
+
+	result := f.sync()
+	if result.PullStats.Updated != 1 || f.store.issue.Title != "Ship it v2" {
+		t.Fatalf("PullStats = %+v, bead title %q; want the Linear change pulled", result.PullStats, f.store.issue.Title)
+	}
+	f.requireBeadText("sync after the Linear change", "Body\n\nN1", "", "", "")
+	if _, updates := f.api.snapshot(); updates != 0 {
+		t.Fatalf("PushStats = %+v, issueUpdate calls = %d, want none: Linear's text stands", result.PushStats, updates)
+	}
+}
+
+// TestLinearSyncRestoresSectionEmptiedInLinear pins the settle's rule for a
+// section whose text is deleted in Linear while its heading stays (the two
+// texts of bee-ghosttrack's review of #8624, and the same for acceptance
+// criteria): the bead keeps all four fields, the sync's push writes the text
+// back under that one heading, and later syncs change nothing.
+func TestLinearSyncRestoresSectionEmptiedInLinear(t *testing.T) {
+	for _, tc := range []struct{ name, emptied string }{
+		{name: "notes", emptied: "DESC\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\nDESIGN\n\n## Notes\n"},
+		{name: "design", emptied: "DESC\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\n## Notes\n\nNOTES"},
+		{name: "acceptance criteria", emptied: "DESC\n\n## Acceptance Criteria\n\n## Design\n\nDESIGN\n\n## Notes\n\nNOTES"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLinearDescriptionSync(t, linearDescriptionSyncBead(), linearDescriptionSyncStored)
+			f.editLinear(func(li *linear.Issue) { li.Description = tc.emptied })
+
+			for run := 1; run <= 3; run++ {
+				result := f.sync()
+				f.requireBeadText(fmt.Sprintf("sync %d", run), "DESC", "AC", "DESIGN", "NOTES")
+				if remote, updates := f.api.snapshot(); updates != 1 {
+					t.Fatalf("sync %d: PushStats = %+v, issueUpdate calls = %d, Linear description %q; want the emptied section pushed back once",
+						run, result.PushStats, updates, remote.Description)
+				}
+			}
+			remote, _ := f.api.snapshot()
+			for _, heading := range []string{"## Acceptance Criteria", "## Design", "## Notes"} {
+				if got := strings.Count(remote.Description, heading); got != 1 {
+					t.Fatalf("Linear description holds %d %q headings, want 1:\n%s", got, heading, remote.Description)
+				}
+			}
+			want := linear.DescriptionParts{Description: "DESC", AcceptanceCriteria: "AC", Design: "DESIGN", Notes: "NOTES"}
+			if got := linear.ParseLinearDescription(remote.Description); got != want {
+				t.Fatalf("Linear description parses as %+v, want %+v:\n%s", got, want, remote.Description)
+			}
+		})
+	}
+}
+
+// TestLinearSyncDropsEmptiedHeadingOfMovedText pins the other side of that
+// rule: when the text under the kept heading now shows elsewhere in Linear,
+// the field empties, as for a deleted heading, and the sync's push drops the
+// empty heading, so the other sections stay in their fields and Linear and
+// the bead agree.
+func TestLinearSyncDropsEmptiedHeadingOfMovedText(t *testing.T) {
+	const moved = "DESC\n\nNOTES\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\nDESIGN\n\n## Notes\n"
+	f := newLinearDescriptionSync(t, linearDescriptionSyncBead(), linearDescriptionSyncStored)
+	f.editLinear(func(li *linear.Issue) { li.Description = moved })
+
+	for run := 1; run <= 2; run++ {
+		result := f.sync()
+		f.requireBeadText(fmt.Sprintf("sync %d", run), "DESC\n\nNOTES", "AC", "DESIGN", "")
+		if remote, updates := f.api.snapshot(); updates != 1 || strings.Contains(remote.Description, "## Notes") {
+			t.Fatalf("sync %d: PushStats = %+v, issueUpdate calls = %d, Linear description %q; want one push that drops the empty ## Notes heading",
+				run, result.PushStats, updates, remote.Description)
+		}
+	}
+}
+
+// TestLinearSyncTitleChangeKeepsDescriptionHeading pins AC-6: a bead whose
+// own description ends in an ## Acceptance Criteria section (its field
+// empty) pulls a Linear title change, with the description unchanged but for
+// Linear's blank line after the heading, without being reshaped.
+func TestLinearSyncTitleChangeKeepsDescriptionHeading(t *testing.T) {
+	const description = "DESC\n\n## Acceptance Criteria\n- [ ] it ships"
+	f := newLinearDescriptionSync(t, types.Issue{Description: description}, "DESC\n\n## Acceptance Criteria\n\n- [ ] it ships")
+	f.editLinear(func(li *linear.Issue) { li.Title = "Ship it v2" })
+
+	result := f.sync()
+	if f.store.issue.Title != "Ship it v2" {
+		t.Fatalf("PullStats = %+v, bead title %q, want the pulled title", result.PullStats, f.store.issue.Title)
+	}
+	f.requireBeadText("sync after the Linear title change", description, "", "", "")
+	if _, updates := f.api.snapshot(); updates != 0 {
+		t.Fatalf("PushStats = %+v, issueUpdate calls = %d, want none", result.PushStats, updates)
+	}
+}
+
+// TestLinearSyncDescriptionSectionsReachAFixedPoint pins AC-3, GH#8506's
+// report: Linear holds the bead's pushed text plus the create's marker, and
+// three syncs (the second after a local status change) leave the bead's
+// description and fields as they were and never push a heading twice.
+func TestLinearSyncDescriptionSectionsReachAFixedPoint(t *testing.T) {
+	f := newLinearDescriptionSync(t, linearDescriptionSyncBead(), linearDescriptionSyncStored)
+	// Linear touched the issue since the last sync, so the first sync pulls it.
+	f.editLinear(func(*linear.Issue) {})
+
+	for run := 1; run <= 3; run++ {
+		if run == 2 {
+			f.store.issue.Status = types.StatusOpen
+			f.store.issue.UpdatedAt = time.Now().UTC()
+		}
+		result := f.sync()
+		f.requireBeadText(fmt.Sprintf("sync %d", run), "DESC", "AC", "DESIGN", "NOTES")
+		for _, sent := range f.sentDescriptions() {
+			for _, heading := range []string{"## Acceptance Criteria", "## Design", "## Notes"} {
+				if got := strings.Count(sent, heading); got != 1 {
+					t.Fatalf("sync %d: PushStats = %+v; an issueUpdate sent %d %q headings, want 1:\n%s", run, result.PushStats, got, heading, sent)
+				}
+			}
+		}
+	}
+	if remote, updates := f.api.snapshot(); updates != 1 || remote.State.Type != "unstarted" {
+		t.Fatalf("issueUpdate calls = %d, Linear state %q; want the status change pushed once", updates, remote.State.Name)
+	}
+}
+
+// TestLinearSyncPushesBlankLineEdit pins that a local edit that only splits a
+// paragraph reaches Linear: the push compares the blank lines between text
+// lines, not only the words (#8624 review).
+func TestLinearSyncPushesBlankLineEdit(t *testing.T) {
+	const before, after = "First paragraph\nsecond paragraph", "First paragraph\n\nsecond paragraph"
+	f := newLinearDescriptionSync(t, types.Issue{Description: before}, before)
+	f.store.issue.Description = after
+	f.store.issue.UpdatedAt = time.Now().UTC()
+
+	result := f.sync()
+	if remote, updates := f.api.snapshot(); updates != 1 || remote.Description != after {
+		t.Fatalf("PushStats = %+v, issueUpdate calls = %d, Linear description %q; want %q pushed once", result.PushStats, updates, remote.Description, after)
+	}
+}
+
+// TestLinearSyncPullsBlankLineEditInCodeFence pins that a Linear edit that
+// only adds a blank line inside a fenced code block reaches the bead: every
+// line inside a closed fence counts as it is (#8624 review).
+func TestLinearSyncPullsBlankLineEditInCodeFence(t *testing.T) {
+	const before = "```python\ns = '''a\nb'''\n```"
+	const after = "```python\ns = '''a\n\nb'''\n```"
+	f := newLinearDescriptionSync(t, types.Issue{Description: before}, before)
+	f.editLinear(func(li *linear.Issue) { li.Description = after })
+
+	result := f.sync()
+	if f.store.issue.Description != after {
+		t.Fatalf("PullStats = %+v, bead description %q; want the Linear edit %q", result.PullStats, f.store.issue.Description, after)
+	}
+	if _, updates := f.api.snapshot(); updates != 0 {
+		t.Fatalf("PushStats = %+v, issueUpdate calls = %d; want none", result.PushStats, updates)
+	}
+}
+
+// TestLinearSyncKeepsQuotedMarkerText pins that a pull strips only bd's own
+// marker line: a bead that quotes the marker in a sentence keeps the quote
+// when it pulls a Linear edit, and the sync pushes nothing (#8624 review).
+func TestLinearSyncKeepsQuotedMarkerText(t *testing.T) {
+	const quoted = "Pull must drop `<!-- bd-idempotency: 0123456789ab -->` lines."
+	const edited = quoted + "\n\nAdded in Linear."
+	f := newLinearDescriptionSync(t, types.Issue{Description: quoted}, quoted)
+	f.editLinear(func(li *linear.Issue) { li.Description = edited })
+
+	result := f.sync()
+	if f.store.issue.Description != edited {
+		t.Fatalf("PullStats = %+v, bead description %q; want %q", result.PullStats, f.store.issue.Description, edited)
+	}
+	if _, updates := f.api.snapshot(); updates != 0 {
+		t.Fatalf("PushStats = %+v, issueUpdate calls = %d; want none", result.PushStats, updates)
+	}
+}
+
+// TestLinearSyncNewerLinearChangeOverwritesLocalNotes pins the conflict rule
+// the CHANGELOG and the README's Description Mapping state for acceptance
+// criteria, design and notes: when both sides changed since the last sync and
+// Linear's change is newer, the pull takes the issue as Linear has it. A
+// local notes edit is then replaced by the section Linear shows, as a local
+// description edit is; notes Linear does not show are kept, and the next
+// sync pushes them.
+func TestLinearSyncNewerLinearChangeOverwritesLocalNotes(t *testing.T) {
+	todo := linear.State{ID: "state-todo", Name: "Todo", Type: "unstarted"}
+
+	t.Run("section Linear shows", func(t *testing.T) {
+		bead := linearDescriptionSyncBead()
+		bead.Notes = "NOTES\nA LINE ADDED LOCALLY"
+		f := newLinearDescriptionSync(t, bead, linearDescriptionSyncStored)
+		f.store.issue.UpdatedAt = time.Now().UTC().Add(-time.Minute)
+		f.editLinear(func(li *linear.Issue) { li.State = &todo })
+
+		result := f.sync()
+		if result.Stats.Conflicts != 1 || f.store.issue.Status != types.StatusOpen {
+			t.Fatalf("Stats = %+v, bead status %q; want one conflict resolved for Linear's state", result.Stats, f.store.issue.Status)
+		}
+		f.requireBeadText("sync after the newer Linear change", "DESC", "AC", "DESIGN", "NOTES")
+		if _, updates := f.api.snapshot(); updates != 0 {
+			t.Fatalf("PushStats = %+v, issueUpdate calls = %d; want none", result.PushStats, updates)
+		}
+	})
+
+	t.Run("section Linear does not show", func(t *testing.T) {
+		const note = "A NOTE ADDED LOCALLY"
+		withoutNotes := "DESC\n\n## Acceptance Criteria\n\nAC\n\n## Design\n\nDESIGN\n<!-- bd-idempotency: 0123456789ab -->"
+		bead := linearDescriptionSyncBead()
+		bead.Notes = note
+		f := newLinearDescriptionSync(t, bead, withoutNotes)
+		f.store.issue.UpdatedAt = time.Now().UTC().Add(-time.Minute)
+		f.editLinear(func(li *linear.Issue) { li.State = &todo })
+
+		for _, when := range []string{"sync after the newer Linear change", "next sync"} {
+			result := f.sync()
+			f.requireBeadText(when, "DESC", "AC", "DESIGN", note)
+			if f.store.issue.Status != types.StatusOpen {
+				t.Fatalf("%s: Stats = %+v, bead status %q; want Linear's state", when, result.Stats, f.store.issue.Status)
+			}
+		}
+		sent := f.sentDescriptions()
+		if len(sent) != 1 || strings.Count(sent[0], "## Notes") != 1 || linear.ParseLinearDescription(sent[0]).Notes != note {
+			t.Fatalf("issueUpdate descriptions %q; want one holding a single ## Notes section with %q", sent, note)
+		}
+	})
+}
+
 // fakeLinearIssueAPI serves the Linear GraphQL calls `bd linear sync` makes
 // for one team holding one issue: workflow states, labels (none), the
 // incremental issues query, which honours its updatedAt.gte filter, the
@@ -1976,6 +2490,8 @@ type fakeLinearIssueAPI struct {
 	states  []linear.State
 	issue   linear.Issue
 	updates int
+	// sent holds the description of every issueUpdate that carried one.
+	sent []string
 }
 
 func (f *fakeLinearIssueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -2018,6 +2534,7 @@ func (f *fakeLinearIssueAPI) update(raw interface{}) {
 	}
 	if description, ok := input["description"].(string); ok {
 		f.issue.Description = description
+		f.sent = append(f.sent, description)
 	}
 	if priority, ok := input["priority"].(float64); ok {
 		f.issue.Priority = int(priority)
@@ -2120,6 +2637,12 @@ func (s *linearSyncStore) ApplyIssueUpdate(_ context.Context, id string, updates
 			next.Title = text
 		case "description":
 			next.Description = text
+		case "acceptance_criteria":
+			next.AcceptanceCriteria = text
+		case "design":
+			next.Design = text
+		case "notes":
+			next.Notes = text
 		case "status":
 			next.Status = types.Status(text)
 		case "assignee":
