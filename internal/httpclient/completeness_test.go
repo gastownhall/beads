@@ -273,7 +273,6 @@ var legitimatelyUnsupported = map[string]string{
 	// Issue reads with no wire mapping.
 	"GetEpicsEligibleForClosure": "raw read: no epic-eligibility operation",
 	"GetIssueByExternalRef":      "raw read: no external-ref lookup operation",
-	"GetIssuesByIDs":             "raw read: multi-id fan-out belongs to the SearchIssues IDs shape",
 	"GetIssuesByLabel":           "raw read: role Reader serves the label filter (ListRequest.Labels). It said \"no label-filtered operation\", and listIssues publishes label, label_any and exclude_label — the encoder sends all three. What is true is that Reader.List does not answer THIS question: this method unions the durable and wisp planes with no status, type or plane suppression at all and its own priority/created order, where the listing answers the durable plane under workapi's default suppressions. Re-routing it would be a second spelling that returns a different set",
 	"GetLabelsForIssues":         "raw read: no multi-id label operation",
 	"GetNewlyUnblockedByClose":   "raw read: no unblocked-by-close operation",
