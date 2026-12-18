@@ -6392,6 +6392,9 @@ bd provenance record
     | the same record is a no-op.
     |
     | An event recorded without --ref requires --at so the id is caller-owned.
+    |
+    | Provenance binds only to durable issues: recording on a wisp (an ephemeral or
+    | no-history issue) fails; make it durable first with bd promote.
   flag --actor type=string default="" usage="opaque actor identifier (optional)"
   flag --at type=string default="" usage="event-time as RFC3339 (required for ref-less kinds)"
   flag --issue type=string default="" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="issue id (required)"

@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -388,5 +391,108 @@ func TestProvenanceNonGitShaRefKindWithRefWorks(t *testing.T) {
 	}
 	if !inserted {
 		t.Fatal("first record should report inserted=true")
+	}
+}
+
+// TestProvenanceRecordRefusesWispAndMissingIssue pins bd-4kuqnx (GH #8815):
+// provenance binds only to durable issues. Recording on a wisp (or on an id
+// that names nothing) used to return inserted=false with a nil error, the
+// "already recorded" answer, while INSERT IGNORE swallowed the FK violation.
+func TestProvenanceRecordRefusesWispAndMissingIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	refKind := "git-sha"
+	event := func(issueID string) types.ProvenanceEvent {
+		return types.ProvenanceEvent{IssueID: issueID, Kind: types.ProvCommit, Source: "probe", Ref: &sha, RefKind: &refKind}
+	}
+	assertNoRows := func(t *testing.T, issueID string) {
+		t.Helper()
+		logged, err := s.GetProvenanceEvents(ctx, issueID, "")
+		if err != nil {
+			t.Fatalf("log: %v", err)
+		}
+		if len(logged) != 0 {
+			t.Fatalf("log for %s has %d events, want 0", issueID, len(logged))
+		}
+		byRef, err := s.GetProvenanceByRef(ctx, sha)
+		if err != nil {
+			t.Fatalf("by-ref: %v", err)
+		}
+		for _, ev := range byRef {
+			if ev.IssueID == issueID {
+				t.Fatalf("by-ref lists an event on %s: %+v", issueID, ev)
+			}
+		}
+	}
+
+	t.Run("wisp", func(t *testing.T) {
+		wisp := &types.Issue{
+			Title:     "a wisp",
+			Status:    types.StatusOpen,
+			Priority:  2,
+			IssueType: types.TypeTask,
+			Ephemeral: true,
+			CreatedAt: time.Now(),
+		}
+		if err := s.CreateIssue(ctx, wisp, "test"); err != nil {
+			t.Fatalf("create wisp: %v", err)
+		}
+		_, inserted, err := s.RecordProvenanceEvent(ctx, event(wisp.ID))
+		if !errors.Is(err, issueops.ErrProvenanceOnWisp) || !errors.Is(err, storage.ErrValidation) {
+			t.Fatalf("record on wisp %s: err = %v, want ErrProvenanceOnWisp and ErrValidation", wisp.ID, err)
+		}
+		if inserted {
+			t.Fatal("inserted = true on a refused wisp")
+		}
+		assertNoRows(t, wisp.ID)
+	})
+	t.Run("missing", func(t *testing.T) {
+		const missing = "test-nosuch"
+		_, inserted, err := s.RecordProvenanceEvent(ctx, event(missing))
+		if !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("record on missing %s: err = %v, want ErrNotFound", missing, err)
+		}
+		if inserted {
+			t.Fatal("inserted = true for a missing issue")
+		}
+		assertNoRows(t, missing)
+	})
+}
+
+// TestProvenanceRecordRefusesOverlongSource pins the other half of bd-4kuqnx:
+// INSERT IGNORE also truncated a value too long for its column and stored it
+// with inserted=true, so the stored source no longer matched the id basis. A
+// plain INSERT refuses it, and nothing is stored.
+func TestProvenanceRecordRefusesOverlongSource(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t, filepath.Join(t.TempDir(), ".beads", "beads.db"))
+	issueID := newProvenanceTestIssue(t, ctx, s)
+
+	sha := "fedcbafedcbafedcbafedcbafedcbafedcbafedc"
+	refKind := "git-sha"
+	ev := types.ProvenanceEvent{
+		IssueID: issueID,
+		Kind:    types.ProvCommit,
+		Source:  strings.Repeat("s", 65), // source is VARCHAR(64)
+		Ref:     &sha,
+		RefKind: &refKind,
+	}
+	_, inserted, err := s.RecordProvenanceEvent(ctx, ev)
+	if err == nil {
+		t.Fatalf("record with a 65-character source: err = nil (inserted=%v), want a refusal", inserted)
+	}
+	if inserted {
+		t.Fatal("inserted = true on a refused write")
+	}
+	logged, err := s.GetProvenanceEvents(ctx, issueID, "")
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	if len(logged) != 0 {
+		t.Fatalf("log has %d events (source %q), want none stored", len(logged), logged[0].Source)
 	}
 }
