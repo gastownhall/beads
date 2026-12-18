@@ -52,6 +52,7 @@ go_library(
         "querier.go",
         "queries.go",
         "readonly.go",
+        "readonly_open_policy.go",
         "ready_claimer.go",
         "ready_counter.go",
         "relations.go",
@@ -244,6 +245,8 @@ go_test(
         "race_detector_off_test.go",
         "race_detector_on_test.go",
         "reader_contract_test.go",
+        "readonly_lock_internal_test.go",
+        "readonly_open_policy_test.go",
         "ready_claimer_contract_test.go",
         "ready_counter_contract_test.go",
         "ready_total_test.go",
@@ -328,7 +331,54 @@ go_test(
         "@com_github_dolthub_driver_v2//:driver",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sync//errgroup",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:android": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:js": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:osx": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:plan9": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:qnx": [
+            "//internal/testutil",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//internal/testutil",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # Runs 40 Bazel shards against every top-level Test* function in
