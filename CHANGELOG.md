@@ -89,6 +89,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists neither `bd history` nor `bd close --claim-next`, so it needed no
   http-specific filtering (gastownhall/gascity#10101).
 
+- **`bd connect` records the project's issue prefix in `.beads/config.yaml`.**
+  Connect reads the project's `issue_prefix` from the server and writes it as
+  `issue-prefix` when the workspace has none, so a tool that reads a
+  workspace's prefix from that file (Gas City's `gc rig add --adopt`) finds the
+  server's. A local `issue-prefix` that disagrees refuses the connect, naming
+  both, before anything is written; it is never overwritten, and `--force`
+  does not override the refusal (a trailing `-` on either side is ignored, so
+  `bd` and `bd-` match). When the read
+  fails or the project has no prefix, connect prints a note and still
+  succeeds. `--json` reports it as `issue_prefix`. A config.yaml on a
+  connected workspace no longer changes other commands: `bd create --id` does
+  not send its `issue-prefix` to the server (which refused every unforced
+  explicit id), `bd config validate` does not ask for `federation.remote`, and
+  `bd repo add|list|remove|sync` refuse a connected workspace by name
+  (gastownhall/gascity#10101, item bd3). Upgrade every bd that shares a
+  connected workspace together: an older bd reading the `config.yaml` this
+  writes still sends its `issue-prefix` with `bd create --id` (and so refuses
+  every unforced explicit id) and still runs `bd repo` there.
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
