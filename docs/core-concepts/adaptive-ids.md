@@ -7,11 +7,8 @@ Beads uses adaptive hash ID lengths that automatically scale based on database s
 
 ## Motivation
 
-- **Small databases** (0-500 issues): Very short, readable IDs like `bd-a3f2` (4 chars)
-- **Medium databases** (500-1500 issues): Slightly longer IDs like `bd-7f3a8` (5 chars)
-- **Large databases** (1500+ issues): Standard IDs like `bd-7f3a86` (6 chars)
-
-Users who actively archive old issues can keep their IDs shorter over time.
+- **Small databases**: Very short, readable IDs like `bd-a3f` (3 chars)
+- **Larger databases**: Longer IDs like `bd-a3f2` or `bd-7f3a8` reduce the risk of collisions
 
 ## How It Works
 
@@ -24,29 +21,30 @@ P(collision) ≈ 1 - e^(-n²/2N)
 ```
 
 Where:
-- `n` = number of issues in database
+- `n` = number of existing top-level issues with the same prefix
 - `N` = total possible IDs (36^length for lowercase alphanumeric)
 
 ### Default Thresholds (25% max collision)
 
-| Database Size | ID Length | Collision Probability |
-|--------------|-----------|----------------------|
-| 0-500        | 4 chars   | ~7% at 500           |
-| 501-1500     | 5 chars   | ~2% at 1500          |
-| 1501+        | 6 chars   | continues scaling    |
+| Existing issues | Starting length | Estimated collision probability |
+|-----------------|-----------------|---------------------------------|
+| 0-163           | 3 chars         | ~10% at 100                     |
+| 164-983         | 4 chars         | ~7% at 500                      |
+| 984-5898        | 5 chars         | ~2% at 1500                     |
+| 5899-35389      | 6 chars         | ~2% at 10000                    |
+
+The probability is for at least one collision among `n` hashes before
+retries. The starting length continues to grow up to 8 characters.
 
 ### Collision Resolution
 
-If a collision occurs (rare), the algorithm automatically tries:
-1. Base length (e.g., 4 chars)
-2. Base + 1 (e.g., 5 chars)
-3. Base + 2 (e.g., 6 chars)
-
-With 10 nonces per length, giving 30 attempts total.
+If a candidate ID is taken, Beads tries up to 10 candidates at each length
+before adding a character. It stops when it finds a free ID or exhausts
+the available lengths.
 
 ## Configuration
 
-Adaptive ID length is automatically enabled when using `id_mode=hash`. You can customize the behavior:
+Adaptive ID length is automatically enabled when using `issue_id_mode=hash`. You can customize the behavior:
 
 ### Max Collision Probability
 
@@ -62,7 +60,7 @@ bd config set max_collision_prob "0.01"
 
 ### Minimum Hash Length
 
-Default: 4 chars
+Default: 3 chars
 
 ```bash
 # Start with 5-char IDs minimum
@@ -77,8 +75,8 @@ bd config set min_hash_length "3"
 Default: 8 chars
 
 ```bash
-# Allow even longer IDs for huge databases
-bd config set max_hash_length "10"
+# Restore the default upper bound
+bd config set max_hash_length "8"
 ```
 
 ## Examples
@@ -87,15 +85,15 @@ bd config set max_hash_length "10"
 
 ```bash
 # Initialize with hash IDs
-bd init --id-mode hash --prefix myproject
+bd init --prefix myproject
 
-# First 500 issues get 4-char IDs
+# The first issue starts with 3 characters
 bd create "Fix bug" -p 1
-# → myproject-a3f2
+# → myproject-0ab
 
-# After 1000 issues, switches to 5-char IDs
+# With 1000 existing issues, starts with 5 characters
 bd create "Add feature" -p 1
-# → myproject-7f3a8c
+# → myproject-7f3a8
 
 # At 10,000 issues, uses 6-char IDs
 bd create "Refactor" -p 1
@@ -114,7 +112,7 @@ bd config set max_collision_prob "0.01"
 # Force minimum 5-char IDs for consistency
 bd config set min_hash_length "5"
 
-# All IDs will be at least 5 chars now
+# New hash IDs will be at least 5 chars now
 bd create "Task" -p 1
 # → myproject-7f3a8
 ```
@@ -127,7 +125,7 @@ Configuration is stored in the `config` table:
 
 ```sql
 INSERT INTO config (key, value) VALUES ('max_collision_prob', '0.25');
-INSERT INTO config (key, value) VALUES ('min_hash_length', '4');
+INSERT INTO config (key, value) VALUES ('min_hash_length', '3');
 INSERT INTO config (key, value) VALUES ('max_hash_length', '8');
 ```
 
@@ -141,23 +139,18 @@ INSERT INTO config (key, value) VALUES ('max_hash_length', '8');
 
 ### Existing Databases
 
-Existing databases with 6-char IDs will:
-1. Continue using 6-char IDs by default
-2. Can opt into adaptive mode by setting config (new IDs will use adaptive length)
-3. Old IDs remain unchanged
+Changing hash length settings affects new issues. Existing IDs stay the same.
 
 ### Sequential to Hash Migration
 
-When migrating from sequential IDs to hash IDs with `bd migrate --to-hash-ids`:
-- Uses adaptive length algorithm for new IDs
-- Preserves existing sequential IDs
-- References are automatically updated
+Switch [ID mode](#alternative-sequential-counter-ids) to `hash` for new
+issues. Existing sequential IDs and references stay valid.
 
 ## Best Practices
 
 1. **Default is good**: The 25% threshold works well for most use cases
 2. **Active archival**: Delete closed issues to keep database small and IDs short
-3. **Consistency**: Set `min_hash_length` if you want all IDs to be same length
+3. **Consistency**: Set `min_hash_length` for a longer minimum
 
 ## Future Enhancements
 
@@ -185,7 +178,7 @@ bd config set issue_id_mode hash
 
 **Tradeoff:**
 
-- **Hash IDs** (this document): Collision-free across parallel branches and agents; IDs are less predictable but always unique.
+- **Hash IDs** (this document): Agents can create issues independently on parallel branches with a low risk of collisions.
 - **Counter IDs**: Human-friendly and sequential; require care in multi-branch workflows where counters can diverge.
 
 See [Configuration](/reference/configuration) for full documentation on `issue_id_mode=counter`, including migration
@@ -193,5 +186,5 @@ guidance and per-prefix counter isolation.
 
 ## Related
 
-- [Migration Guide](https://github.com/gastownhall/beads/blob/main/README.md#migration) - Converting from sequential to hash IDs
+- [Hash-based IDs](/core-concepts/hash-ids) - Creating and referencing issues
 - [Configuration](/reference/configuration) - All configuration options

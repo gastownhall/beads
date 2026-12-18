@@ -118,8 +118,8 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `json` | `--json` | `BD_JSON` | `false` | JSON output for scripting |
 | `db` | `--db` | `BD_DB` | (auto-discover) | Database path |
 | `actor` | `--actor` | `BEADS_ACTOR` | `git config user.name` | Actor name for audit trail (see [Actor identity](#actor-identity-resolution)) |
-| `identity` | `--identity` | `BEADS_IDENTITY` | (git user / hostname) | Sender identity for `bd mail` |
-| `no-push` | `--no-push` | `BD_NO_PUSH` | `false` | Skip pushing to the remote in `bd dolt push` |
+| `identity` | — | `BEADS_IDENTITY` | (git user / hostname) | Sender identity for `bd mail` |
+| `no-push` | — | `BD_NO_PUSH` | `false` | Skip pushing to the remote in `bd dolt push` |
 | `no-git-ops` | — | — | `false` | Disable git ops in `bd prime` close protocol. Does not affect Dolt remote sync or auto-push; set `dolt.local-only` to stop those |
 | `agent.profile` | — | `BD_AGENT_PROFILE` | `conservative` | Policy profile `bd prime` uses for git/commit authority: `conservative`, `minimal`, `team-maintainer`; invalid values fall back to `conservative` |
 | `prime.max-memories` | `--max-memories` | `BD_PRIME_MAX_MEMORIES` | `0` | Max persistent memories injected by `bd prime` (0 = unlimited) |
@@ -147,7 +147,7 @@ Any key whose name contains `api_key`, `api-key`, `secret`, `token`, or `passwor
 | `backup.git-repo` | — | `BD_BACKUP_GIT_REPO` | (none) | Path to a local git repository (`~/` expands); when set, auto-backup syncs to a `backup/` directory inside it. A path without `.git` falls back to `.beads/backup/` with a warning |
 | `backup.size-cap-mb` | — | `BD_BACKUP_SIZE_CAP_MB` | `2048` | Pause auto-backup once the destination directory reaches this size; `0` disables the cap (see [below](#auto-backup)) |
 | `backup.size-warn-interval` | — | `BD_BACKUP_SIZE_WARN_INTERVAL` | `24h` | Minimum time between repeated "auto-backup paused" warnings |
-| `audit.enabled` | — | `BD_AUDIT_ENABLED` | `false` | Enable the optional JSONL interaction sidecar at `.beads/interactions.jsonl`, written by `bd audit record` / `bd audit label`. While disabled, `bd init` does not create the file and `bd audit record` / `bd audit label` refuse to write. While enabled, commands also append best-effort entries: `field_change` rows (extra: `field`, `old_value`, `new_value`, optional `reason`) for `bd update`'s status/assignee/priority changes, a `--claim`'s included, and for `bd close`, whose old value comes from a read just before the write and is advisory under concurrency, not the transactional pre-image; and a post-state-only `claimed` entry (extra: `status`, `assignee`; no prior values) for the claim `bd ready --claim` or `bd close --claim-next` returned, which records a returned claim rather than proof that the command changed the row. Consumers that read only `field_change` must handle `claimed` to see these claims. `bd create`, `bd comment` and many other writes append nothing, so the sidecar is not a replayable history: for ordered replay enable the transactional events journal (`bd config set events-journal true`, read with `bd events tail`). Issue history is always recorded in the database either way — see `bd history <id> --events` |
+| `audit.enabled` | — | `BD_AUDIT_ENABLED` | `false` | Enable the optional JSONL interaction sidecar at `.beads/interactions.jsonl`, written by `bd audit record` / `bd audit label`. While disabled, `bd init` does not create the file and `bd audit record` / `bd audit label` refuse to write. Issue history is always recorded in the database either way — see `bd history <id> --events` |
 | `export.auto` | — | — | `false` | Refresh `.beads/issues.jsonl` after eligible mutating commands; not cross-machine sync (see [passive export timing](#passive-export-timing-and-coverage)) |
 | `export.path` | — | — | `issues.jsonl` | Output filename relative to `.beads/` |
 | `export.interval` | — | — | `60s` | Minimum time between auto-exports — a throttle, not a staleness deadline (see [passive export timing](#passive-export-timing-and-coverage)) |
@@ -343,7 +343,7 @@ These are written to the Dolt database by `bd config set`. Some have environment
 | `github.*` | GitHub integration (owner, repo) |
 | `gitlab.*` | GitLab integration |
 | `ado.*` | Azure DevOps integration (org, project(s), state_map, type_map) |
-| `notion.*` | Notion integration |
+| `notion.*` | [Notion integration](/integrations/notion) |
 | `custom.*` | User-defined / custom integrations |
 | `<tracker>.last_sync` | Updated automatically after each tracker sync; enables incremental sync |
 | `status.custom` | Custom statuses with optional behavior categories (see [below](#custom-statuses-and-types)) |
@@ -358,7 +358,7 @@ These are written to the Dolt database by `bd config set`. Some have environment
 | `versioned-history.enabled` | `true` records a version row for every issue write to this store; off by default. Unlike the rest of this table it also honors an environment variable, which can only turn it on (see [below](#versioned-issue-history)) |
 | `doctor.suppress.*` | Suppress specific `bd doctor` warnings by check slug (warnings only; errors always show). |
 
-Issue prefix (`issue_prefix`) is **not** settable via `bd config set` — use `bd init --prefix`, `bd bootstrap`, or `bd rename-prefix`. To change only the prefix new issues get, run `bd rename-prefix <new-prefix> --mint-only`: existing IDs stay, and the old prefix is added to `allowed_prefixes` so they remain valid. A dependency between an old-prefix and a new-prefix issue does not block, though (see [Prefix Rename](/reference/advanced#prefix-rename)).
+Issue prefix (`issue_prefix`) is **not** settable via `bd config set` — use `bd init --prefix`, `bd bootstrap`, or [`bd rename-prefix`](/reference/advanced#prefix-rename).
 
 ### Custom Statuses and Types
 
@@ -408,7 +408,7 @@ Counter mode behavior:
 - The counter is stored atomically in the database; concurrent creates within a single Dolt session are safe.
 - On first use (including switching an existing repository to counter mode), the counter seeds itself from the highest existing numeric ID for that prefix, so new IDs don't collide with old ones.
 - An explicit `--id` flag on `bd create` bypasses ID generation entirely; the counter is not incremented. Imports and wisps don't move the counter either.
-- When the counter's next number is already held, by an explicit `--id`, an imported issue, a wisp or a deleted ID that is still reserved, counter mode skips to the next free number. It never overwrites that issue or refuses the create. This holds however far the counter lags, for example after a large import: the next ID is the lowest free number above the counter, and a far-ahead ID such as `bd-5000` doesn't make it jump.
+- In 1.4.0, if an explicit ID or import has already used the next number, `bd create` can fail with `issue already exists`.
 - Counter mode applies only to regular issues, not wisps.
 
 Tradeoff — hash vs. counter:
@@ -416,7 +416,7 @@ Tradeoff — hash vs. counter:
 | | Hash IDs | Counter IDs |
 |---|---|---|
 | Human readability | Lower (`bd-a3f2`) | Higher (`bd-1`) |
-| Distributed/concurrent safety | Excellent (collision-free across branches) | Needs care (counters can diverge on parallel branches) |
+| Distributed/concurrent safety | Low risk of collisions across branches | Needs care (counters can diverge on parallel branches) |
 | Predictability | Unpredictable | Sequential |
 | Best for | Multi-agent, multi-branch workflows | Single-writer or project-management UIs |
 
@@ -583,7 +583,7 @@ Selected commonly-used variables:
 | `BEADS_DOLT_SERVER_DATABASE` | Override the database name. Check the [workspace metadata](#missing-metadata-json) first. |
 | `BEADS_DOLT_BIN` | Pin the exact external `dolt` CLI binary managed proxied-server mode spawns, overriding PATH lookup (highest precedence; an explicit path that fails validation is an error, not a silent fallback to PATH). On Windows the executable extension may be omitted — `C:\tools\dolt` finds `C:\tools\dolt.exe` via PATHEXT, though a file at the exact spelled path wins if both exist. The binary must be dolt 2.6.0 or newer; an older one is refused |
 
-Integration secrets follow tracker-specific conventions: `LINEAR_API_KEY`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `AZURE_DEVOPS_PAT`, `ANTHROPIC_API_KEY`. These are preferred over storing the value in `config.yaml` for git-tracked projects.
+Integration secrets follow tracker-specific conventions: `LINEAR_API_KEY`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `AZURE_DEVOPS_PAT`, `NOTION_TOKEN`, `ANTHROPIC_API_KEY`. These are preferred over storing the value in `config.yaml` for git-tracked projects.
 
 `bd config show` will display the source of every effective key, making overrides explicit.
 
