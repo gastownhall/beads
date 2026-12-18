@@ -84,6 +84,7 @@ exports_files(
         "RELEASING.md",
         "docs/getting-started/installation.md",
         "docs/getting-started/upgrading.md",
+        "engdocs/cli-compatibility.md",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -129,6 +130,7 @@ exports_files(
     [
         ".github/workflows/bazel.yml",
         "beads.go",
+        "docs/cli-docs.pin",
         "docs/docs.json",
     ],
     visibility = ["//test/docsync:__pkg__"],
