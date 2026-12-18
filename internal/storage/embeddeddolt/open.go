@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -30,16 +31,42 @@ const (
 // OpenSQL opens an embedded Dolt database at dir. The returned cleanup
 // function closes both the *sql.DB and the underlying connector.
 func OpenSQL(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	bo := backoff.NewExponentialBackOff()
+	bo.MaxElapsedTime = 0 // wait until ctx cancellation
+	bo.MaxInterval = 5 * time.Second
+	return openSQL(ctx, dir, database, branch, bo)
+}
+
+// OpenSQLReadOnly opens an embedded Dolt database at dir for a caller that
+// never writes through it. It sets no lock-retry BackOff: any BackOff makes
+// the driver ask Dolt to fail when .dolt/noms/LOCK is held, so that the open
+// can be retried, and a read-only caller has no need to wait for the lock.
+// Without one, Dolt keeps its own behavior: it waits a short internal timeout
+// for the lock and, if another process still holds it, opens the database
+// read-only without the lock. A read-only open therefore does not queue
+// behind a writer or another reader. When the lock is free it is still taken,
+// as by OpenSQL. On Windows it opens exactly as OpenSQL does (see
+// lockFreeReadOnlyOpen).
+func OpenSQLReadOnly(ctx context.Context, dir, database, branch string) (*sql.DB, func() error, error) {
+	if !lockFreeReadOnlyOpen(readOnlyOpenGOOS) {
+		return OpenSQL(ctx, dir, database, branch)
+	}
+	return openSQL(ctx, dir, database, branch, nil)
+}
+
+// readOnlyOpenGOOS is the platform OpenSQLReadOnly applies
+// lockFreeReadOnlyOpen to. It is runtime.GOOS outside tests. No CI lane runs
+// this package on Windows, so a test sets it to "windows" to run the waiting
+// path on Linux and macOS (SetReadOnlyOpenGOOSForTest).
+var readOnlyOpenGOOS = runtime.GOOS
+
+func openSQL(ctx context.Context, dir, database, branch string, bo backoff.BackOff) (*sql.DB, func() error, error) {
 	dsn := buildDSN(dir, database)
 
 	cfg, err := doltembed.ParseDSN(dsn)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	bo := backoff.NewExponentialBackOff()
-	bo.MaxElapsedTime = 0 // wait until ctx cancellation
-	bo.MaxInterval = 5 * time.Second
 	cfg.BackOff = bo
 
 	connector, err := doltembed.NewConnector(cfg)
