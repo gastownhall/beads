@@ -64,7 +64,26 @@ compatibility fallback and print a warning that this is not durable sync.
 
 ## Repair
 
-Run `bd dolt remote list`. If the list is empty, check for history on
-the intended remote before adding it. Follow [Sync setup](/getting-started/sync-setup#existing-projects-without-a-dolt-remote)
-on the machine with the authoritative database. Use `bd dolt pull` for
-an existing copy of that database and `bd bootstrap` for a fresh clone.
+For projects initialized before automatic git-origin remote wiring, pick the
+machine with the authoritative local Dolt database first. Then run:
+
+```bash
+bd dolt remote list
+bd export -o .beads/issues.pre-remote.jsonl   # optional issue audit export
+bd dolt remote add origin git+ssh://git@github.com/org/repo.git  # use your repository URL
+bd dolt push
+```
+
+Use the Dolt-compatible git URL form when needed. For example,
+`git+ssh://git@github.com/org/repo.git` or
+`git+https://github.com/org/repo.git`. `bd dolt remote add origin ...`
+persists `sync.remote` into `.beads/config.yaml`; commit and push that config
+change so fresh clones can run `bd bootstrap`.
+
+Other machines should then run:
+
+```bash
+bd dolt pull
+# or, in a fresh clone with no local database:
+bd bootstrap
+```

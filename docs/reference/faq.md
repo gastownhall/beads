@@ -7,31 +7,32 @@ description: Common questions about beads and how to use it effectively
 
 ### What is beads?
 
-Beads (`bd`) is a self-hosted issue tracker for you and your coding agents.
-It uses dependencies to [show which issues are ready](/core-concepts/index).
-Agents in one workspace share a database. Teammates in separate clones
-see changes after [pushing and pulling](/getting-started/sync-setup).
+Beads (`bd`) is a lightweight, Dolt-backed issue tracker designed for AI coding agents. It provides dependency-aware task management with built-in sync across machines, so agents and humans can collaborate from the same task graph. See [Core Concepts](/core-concepts/index) for the full model.
 
 ### Why beads instead of GitHub Issues or Jira?
 
-GitHub Issues and Jira give teams a web UI for discussion and planning.
-Beads lets an agent work offline, find unblocked issues with `bd ready`
-and record where it discovered new work with `discovered-from`.
-See [Dependencies](/core-concepts/dependencies) for examples.
+GitHub Issues plus the `gh` CLI can approximate some features, with a few differences for AI agents:
 
-### Can I use Beads alongside GitHub Issues or Jira?
+| Capability | beads | GitHub Issues |
+|---|---|---|
+| Typed dependencies | Core types (`blocks`, `related`, `parent-child`, `discovered-from`) plus workflow and knowledge-graph edges | Only "blocks/blocked by" links; no semantic enforcement, no `discovered-from` for agent work discovery |
+| Ready-work detection | `bd ready` computes transitive blocking offline in milliseconds | No built-in "ready" concept; requires a custom query or workflow |
+| Offline-first task memory | Works offline; issues live in a local, version-controlled database; hash IDs reduce the risk of collisions on merge | Cloud-first; requires network and auth; no branch-scoped task state |
+| Conflicts and duplicates | Duplicate merge with dependency consolidation and reference rewriting | Manual close-as-duplicate; no safe bulk merge, no cross-reference updates |
+| Local SQL database | Full SQL queries against a local Dolt database with native version control | No local database; data must be mirrored externally |
+| Agent-native APIs | `--json` on core commands; dedicated MCP server with workspace detection | `gh` CLI and GitHub MCP Server |
 
-Yes. You can keep public discussion in your existing tracker and use
-Beads to find ready work locally, record discoveries and hand work to
-another agent. [Import selected issues or sync a project](#migration).
-If both systems accept edits, agree on who resolves conflicts.
+When to use each: GitHub Issues and Jira excel for human teams working in a web UI with cross-repo dashboards and integrations. Beads excels for AI agents that need offline, version-controlled task memory with graph semantics and deterministic queries. The two can also coexist — beads syncs bidirectionally with GitHub, Jira, and Linear (see [Migration](#migration)).
 
 ### How is beads different from Taskwarrior?
 
-Taskwarrior is excellent for personal task management. Beads is built for
-coding agents that share work. An agent can claim an issue, leave notes
-and [resume in another session](/getting-started/agents). You can query
-the underlying SQL database and sync its history through a Git remote.
+Taskwarrior is excellent for personal task management, but beads is built for AI agents:
+
+- **Agent semantics**: the `discovered-from` dependency type, `bd ready` for queue management
+- **JSON-first design**: every command has `--json` output
+- **Built-in sync**: version-controlled storage with native push/pull, no separate sync server to run
+- **Cell-level merge**: concurrent changes merge automatically at the field level
+- **SQL database**: full SQL queries against the Dolt database
 
 ### Can I use beads without AI agents?
 
@@ -43,18 +44,7 @@ Nothing specific — it's a metaphor for linked work items, like beads on a stri
 
 ### Is beads production-ready?
 
-Beads is a 1.x product used in production for AI-assisted development.
-For a shared deployment, test your [backup and restore procedure](/recovery/upgrade#restore-a-backup)
-and [coordinate upgrades](/getting-started/upgrading#shared-servers) across clients.
-The [HTTP backend](/cli-reference/serve) is experimental.
-
-### How do I protect my work?
-
-For a local embedded database, configure `bd backup init <path>` once
-outside the workspace and run `bd backup sync` to update the backup.
-Before an upgrade, keep a separate [rollback copy](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
-A sync remote can receive the same migration, and a JSONL export omits
-history and audit events.
+Beads is a 1.x product used in production for AI-assisted development. The core functionality — create, update, dependencies, ready work, Dolt-backed sync — is stable, and releases follow semantic versioning. Data stays portable: `bd export` produces human-readable JSONL, and `bd backup sync` pushes Dolt-native backups. As with any tracker holding work you care about, keep normal backup hygiene (a Dolt remote or a `bd backup` destination).
 
 ### Does bd collect usage metrics?
 
@@ -91,56 +81,50 @@ See [Dolt architecture](/architecture/dolt) for the detailed analysis.
 
 ### Why hash-based IDs instead of sequential?
 
-Different clones can pick the same next number offline. Hash IDs let
-each clone generate an ID independently and reduce the chance of a collision.
-For example, one clone might create `bd-a1b2` for “Add OAuth” while
-another creates `bd-f14c` for “Add Stripe”. Both IDs survive the merge.
-See [Hash IDs](/core-concepts/hash-ids) and [Adaptive IDs](/core-concepts/adaptive-ids).
+Sequential IDs (`#1`, `#2`) collide the moment two agents or two branches create issues concurrently — both mint the same next number, and the merge produces two different issues with one ID. Hash IDs like `bd-a1b2` make collisions unlikely without coordination:
+
+```bash
+# Clone A
+bd create "Add OAuth"   # bd-a1b2
+
+# Clone B
+bd create "Add Stripe"  # bd-f14c — no collision
+```
+
+Sync the issues with `bd dolt push` and `bd dolt pull`. A Git merge alone does not sync issue history.
+
+IDs start at 3 characters and grow automatically (up to 8) as the database grows, keeping the collision probability under a fixed threshold. See [Hash IDs](/core-concepts/hash-ids) and [Adaptive IDs](/core-concepts/adaptive-ids), or the [collision math](https://github.com/gastownhall/beads/blob/main/engdocs/COLLISION_MATH.md) if you want the numbers.
 
 ### What are hierarchical child IDs?
 
-A child ID such as `bd-a3f8.1` identifies its parent epic, `bd-a3f8`.
-Create an epic and look for its ID in the first line of output.
+Hierarchical IDs (`bd-a3f8e9.1`, `bd-a3f8e9.2`) give epics and their subtasks human-readable structure:
 
 ```bash
-bd create "Auth system" -t epic
+bd create "Auth System" -t epic          # bd-a3f8e9
+bd create "Login UI" --parent bd-a3f8e9  # bd-a3f8e9.1
+bd create "Validation" --parent bd-a3f8e9 # bd-a3f8e9.2
 ```
 
-```text
-✓ Created issue: beads-demo-efh — Auth system
-```
-
-Use the ID you received in place of `beads-demo-efh`.
-
-```bash
-bd create "Login UI" --parent beads-demo-efh
-bd create "Validation" --parent beads-demo-efh
-```
-
-Each child's ID starts with its parent's ID.
-
-```text
-✓ Created issue: beads-demo-efh.1 — Login UI
-✓ Created issue: beads-demo-efh.2 — Validation
-```
-
-Use `bd dep add` when one issue has to wait for another.
+The parent hash keeps the namespace unique across epics, the child numbers stay human-friendly, and up to 3 levels of nesting are supported. Use them for work breakdown structures; for cross-cutting relationships, use `bd dep add` instead. See [Hash IDs](/core-concepts/hash-ids).
 
 ### Embedded mode or server mode — which am I running?
 
 The default `bd init` uses **embedded mode**: Dolt runs in-process inside `bd`, data lives at `.beads/embeddeddolt/`, and there is no server, port, or PID file to manage. This is the right mode for solo work, CI/CD, and single-agent setups.
 
-Run `bd dolt status` to see the engine and data location. **Server mode** (`bd init --server`) uses a Dolt SQL server. Its local data directory defaults to `.beads/dolt/`. Switch to it when multiple processes need concurrent write access to the same database — for example several agents on one machine. See [Dolt architecture](/architecture/dolt) for setup and migration between modes.
+**Server mode** (`bd init --server`) connects to a running `dolt sql-server` and stores data at `.beads/dolt/`. Switch to it when multiple processes need concurrent write access to the same database — for example several agents on one machine. See [Dolt architecture](/architecture/dolt) for setup and migration between modes.
 
 ## Usage
 
 ### Should I run bd init myself or have my agent do it?
 
-You or your agent can run `bd init` in a new project. See the
-[setup prompts](/getting-started/quickstart#initialize) and review any
-files and Git commits it creates.
-Joining a team? Run `bd bootstrap --dry-run` in the new clone and
-[verify its source](/getting-started/sync-setup#cloning-to-a-new-computer).
+Either works — use the right flag:
+
+```bash
+bd init                    # Interactive setup
+bd init --non-interactive  # Automation: accept defaults without prompts
+```
+
+For an existing shared project, [bootstrap the fresh clone](/getting-started/sync-setup#cloning-to-a-new-computer). For a new project, `bd init` can commit hooks and agent instructions.
 
 ### How do I sync issues across machines?
 
@@ -153,9 +137,7 @@ bd dolt pull    # Pull changes from the Dolt remote
 
 ### Do I need to run export/import manually?
 
-Use `bd dolt pull` and `bd dolt push` for sync. Use `bd export` for
-viewers and interchange. The [JSONL export](/core-concepts/sync-concepts)
-can lag behind your database.
+No. All writes go directly to the Dolt database and are committed to Dolt history automatically; `bd dolt push` / `bd dolt pull` handle sync. `bd export` exists for portability and interchange — `.beads/issues.jsonl` is a passive export, never the database. For backups, use `bd backup init <path>` / `bd backup sync` / `bd backup restore`. See [Sync Concepts](/core-concepts/sync-concepts) for the full model and the sync patterns to avoid.
 
 ### What if my database feels stale after a colleague pushes changes?
 
@@ -168,9 +150,14 @@ For federation setups, `bd federation sync` syncs with all configured peers. See
 
 ### How do I handle merge conflicts?
 
-Stop syncing and preserve both versions. Check `bd conflicts list` and
-`bd conflicts show` with direct database access. [Resolve the conflicts](/recovery/merge-conflicts)
-before pushing again.
+Dolt merges at the cell level, so most concurrent changes resolve automatically. Importing an issue with the same ID but different fields is an update, not a collision — hash IDs are stable, so same ID means same issue. If `bd dolt pull` does report conflicts:
+
+```bash
+bd conflicts list
+bd conflicts show
+```
+
+See the [merge conflicts runbook](/recovery/merge-conflicts).
 
 ### Can I track issues for multiple projects?
 
@@ -187,22 +174,28 @@ In server mode, each project runs its own Dolt server by default. On machines wi
 
 ### Can multiple agents work on the same repo?
 
-Yes. Use distinct actor identities and [claim work](/getting-started/agents)
-before editing. A shared server lets multiple agents coordinate against
-the same database. Separate clones can claim the same issue offline.
+Yes — that's what beads was designed for. Hash IDs reduce the risk of collisions, and assignment tracks who's working on what:
 
-### Does Beads work offline?
+```bash
+bd ready --assignee agent-name       # Query ready work for an agent
+bd update bd-a1b2 --claim            # Atomically claim an issue (assignee + in_progress)
+bd create "Found issue" --deps discovered-from:bd-a1b2   # Track discovered work
+```
 
-With a local database you can create, query and close issues offline.
-Remote servers and tracker integrations need a connection. In a synced
-clone, pull and reconcile changes when you reconnect before pushing.
+In orchestrated workflows an orchestrator usually assigns work (`bd assign`); agents picking work directly should use the atomic `--claim`. For multiple concurrent processes on one machine, use server mode; for distributed setups, Dolt's cell-level merge and [federation](/multi-agent/federation) let agents work independently and merge like developers do. A claim in one clone becomes visible in another after a push and pull. See [Agent Coordination](/multi-agent/coordination).
 
-### How do I use Beads in CI/CD?
+### Does beads work offline?
 
-Pin the CLI version. For a disposable project use `bd init --non-interactive`.
-For a shared project [bootstrap a fresh clone](/getting-started/sync-setup)
-with access to the remote. Read the queue with `bd ready --json`.
-If migration is required, fail the job and [notify the operator](/getting-started/upgrading).
+Yes — beads is offline-first. Core issue commands run against a local Dolt database. Remote servers and integrations need a network connection. Sync happens via `bd dolt push` / `bd dolt pull` when you're online. That makes it suitable for planes, unstable connections, air-gapped environments, and privacy-sensitive projects.
+
+### How do I use beads in CI/CD?
+
+In an initialized workspace, run commands directly — embedded mode is the default, so no server is required:
+
+```bash
+bd list --json
+bd ready --json
+```
 
 ## Workflows
 
@@ -228,14 +221,23 @@ Both are instantiated workflows made of real beads. **Molecules** (`bd mol pour`
 
 ### Should I use the CLI or MCP?
 
-Use the CLI when your agent can run shell commands. A client without
-shell access can use the [MCP server](/integrations/mcp-server).
-The server itself still needs `bd` installed.
+**Use CLI + hooks** when a shell is available (Claude Code, Cursor, and similar):
+
+- Lower context overhead (on the order of a couple thousand tokens, versus tens of thousands for a full set of MCP tool schemas)
+- Faster execution
+- Universal across editors
+
+**Use MCP** when the CLI is unavailable (for example Claude Desktop). See [MCP Server](/integrations/mcp-server).
 
 ### How do I integrate with my editor?
 
-Run `bd setup --list`, choose the matching recipe and follow
-[Agent and IDE setup](/getting-started/ide-setup).
+```bash
+bd setup claude   # Claude Code
+bd setup cursor   # Cursor
+bd setup aider    # Aider
+```
+
+`bd setup` also supports copilot, gemini, factory, codex, mux, opencode, junie, windsurf, cody, and kilocode. See [IDE Setup](/getting-started/ide-setup) and the [integrations index](/integrations/index).
 
 ### Can beads import from GitHub Issues?
 
@@ -245,10 +247,7 @@ Yes — `bd github sync --pull-only` imports issues in bulk (`bd github pull <re
 
 ### How do I migrate from GitHub Issues, Jira, or Linear?
 
-Set [integration credentials](/reference/configuration#integration-configuration)
-in your environment. Pull with [`bd github sync --pull-only`](/cli-reference/github),
-[`bd jira sync --pull`](/cli-reference/jira) or [`bd linear sync --pull`](/cli-reference/linear).
-For Notion, [connect and preview](/integrations/notion) first.
+Beads has built-in bidirectional sync for all three — `bd github`, `bd jira`, and `bd linear` each provide `sync` for bulk moves, plus `pull`/`push` for specific issues by ID (GitLab, Azure DevOps, and Notion are covered by `bd gitlab`, `bd ado`, and `bd notion`). Configure credentials with `bd config set` per the [CLI reference](/cli-reference/index), then run the sync in the pull direction: `bd github sync --pull-only`, `bd jira sync --pull`, or `bd linear sync --pull`.
 
 For any other tracker: export from it (usually CSV or JSON), convert to beads' JSONL format, and run `bd import <file>`. See [examples](https://github.com/gastownhall/beads/tree/main/examples) for scripting patterns.
 
@@ -260,17 +259,23 @@ For GitHub, Jira, and Linear, use the same integrations in the push direction �
 
 ### How does beads handle scale?
 
-Beads stores issues in a Dolt SQL database. For a large project,
-use `bd count` to count matching issues without printing every row.
-If commands slow down, [check database size and query times](/reference/troubleshooting#slow-queries)
-before deciding whether to split the project.
+Dolt is a SQL database and comfortably handles far more issues than a typical project accumulates. Commands stay fast at the thousands-of-issues scale; for extremely large projects (100k+ issues), consider splitting into multiple databases per component.
 
 ### What if my database gets too large?
 
-Inspect `bd stats` and `bd list --status closed`. Preview maintenance
-with `bd gc --dry-run`. Running [`bd gc`](/cli-reference/gc) can delete
-closed issues and squash history. Review what would change and
-[back up first](#how-do-i-protect-my-work).
+[Back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) before removing issues or history. `bd gc` runs the full lifecycle: deletes old closed issues, squashes old Dolt commits, and runs Dolt garbage collection to reclaim disk space.
+
+```bash
+bd gc --dry-run          # Preview all phases
+bd gc --older-than 30 --dry-run    # Preview a more aggressive decay window
+```
+
+For semantic summarization of old closed issues instead of deletion, see `bd admin compact`. Or split the project:
+
+```bash
+cd ~/project/frontend && bd init --prefix fe
+cd ~/project/backend && bd init --prefix be
+```
 
 ## Use Cases
 
@@ -282,14 +287,11 @@ Sure — beads is just an issue tracker. Writing projects (chapters as issues, o
 
 ### What dependencies does beads have?
 
-Official embedded builds include Dolt. Server mode needs a Dolt CLI and
-server at 2.6.0 or newer for 1.4.0. Git-backed sync also needs Git. See
-[Installation](/getting-started/installation) for platform requirements.
+Beads is a single static binary with no runtime dependencies — the Dolt engine is embedded in-process. No PostgreSQL, no Redis, no Docker, no node_modules. The standalone `dolt` CLI is only needed if you run server mode, and git is only needed to version your project code. See [Installation](/getting-started/installation).
 
-### Can I query the database directly?
+### Can I query or extend the database directly?
 
-Use `bd query` for compound filters, `bd sql` for SQL or
-[JSON output](/reference/json-schema) to integrate with other tools.
+Yes, three ways: `bd query` for the built-in query language (compound filters, boolean operators, date expressions), `bd sql` for raw SQL against the underlying database, and `--json` output on core commands for building integrations.
 
 ### Does beads support Windows?
 
@@ -299,26 +301,39 @@ Because `bd.exe` is a native binary, two integration details catch people out: N
 
 ### Can I use beads with git worktrees?
 
-Yes. Linked worktrees normally share the main workspace. Check `bd where`
-from each worktree. See [Worktrees](/reference/worktrees) if they differ.
+Yes — beads works from normal git worktrees with no special setup. All worktrees in a repository share the same `.beads` workspace; `bd` discovers it from linked worktrees automatically.
+
+If an old beads version left hidden worktrees under `.git/` (from a since-removed sync-branch feature), follow [Worktrees: Legacy Cleanup](/reference/worktrees#legacy-cleanup).
 
 ## Troubleshooting
 
 ### Why is the Dolt server not starting?
 
-Check [server diagnostics](/reference/troubleshooting#server-not-starting).
-Embedded mode has no server to start.
+This applies to server mode only (embedded mode has no server):
+
+```bash
+bd doctor                        # Check health
+cat .beads/dolt-server.log       # Check server logs (server mode)
+bd dolt stop && bd dolt start    # Restart the server
+```
+
+See [Troubleshooting](/reference/troubleshooting).
 
 ### Why aren't my changes syncing?
 
-Check `bd dolt remote list` and `bd dolt status`. A Git push alone
-doesn't publish issue changes. See [Sync failures](/recovery/sync-failures).
+```bash
+bd dolt push     # Push to the Dolt remote
+bd hooks list    # Verify git hooks are installed
+bd doctor --server  # Server mode only
+```
+
+See the [sync failures runbook](/recovery/sync-failures).
 
 ### What's the difference between database corruption and ID collisions?
 
 These are two distinct integrity issues:
 
-**Logical consistency** — same ID assigned to different issues, wrong-prefix bugs, branch divergence. Check the affected IDs and project. In server mode, start with `bd doctor`. Embedded mode runs only `bd doctor --check=artifacts`, `--check=conventions` and `--check=pollution`.
+**Logical consistency** — same ID assigned to different issues, wrong-prefix bugs, branch divergence. Hash-based IDs make collisions unlikely. In server mode, `bd doctor` checks for logical inconsistencies; embedded mode runs only `bd doctor --check=artifacts`, `--check=conventions` and `--check=pollution`.
 
 **Physical corruption** — disk failures, power loss, or multiple processes writing to an embedded database simultaneously. `bd doctor --fix` does not rebuild a damaged store, and deleting the data directory destroys any work your remote or backups lack. Follow [Engine won't open](/recovery/database-corruption#engine-wont-open): preserve the damaged store and its configuration first, then recover into a fresh store from a Dolt remote, a Dolt-native backup, or a JSONL export.
 
@@ -346,5 +361,4 @@ Contributions are welcome. See [CONTRIBUTING.md](https://github.com/gastownhall/
 
 ### Where's the roadmap?
 
-See the [project roadmap](https://github.com/gastownhall/beads/blob/main/ROADMAP.md)
-and [open issues](https://github.com/gastownhall/beads/issues).
+See [ROADMAP.md](https://github.com/gastownhall/beads/blob/main/ROADMAP.md) or check GitHub Issues for feature requests and planned improvements.

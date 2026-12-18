@@ -1,42 +1,47 @@
 ---
 title: Merge Conflicts
-description: Inspect conflicting issue edits after a Dolt pull and decide which changes to keep.
+description: Resolve Dolt merge conflicts
 ---
 
-If a pull reports a schema fork, different primary keys or a migration
-refusal, stop and follow [upgrade recovery](/recovery/upgrade). The steps
-below apply to conflicting rows in an open merge.
+This runbook helps you resolve merge conflicts that occur during Dolt sync operations.
 
-## Inspect the merge
+## Symptoms
 
-Pause writers and [preserve the database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
-In a proxied workspace have the operator work from a workspace with direct
-database access.
+- `bd dolt pull` fails with conflict errors
+- Different issue states between clones
+
+## Diagnosis
+
+For a schema fork or migration refusal, follow [upgrade recovery](/recovery/upgrade). For row conflicts, use a workspace with direct database access.
 
 ```bash
 bd conflicts list
 bd conflicts show
 ```
 
-Review the table, issue ID and fields on each side. If no live conflicts
-are listed, check the original pull error and [sync failures](/recovery/sync-failures)
-before trying another push.
+## Solution
 
-## Resolve one issue at a time
+**Step 1:** Pause writers and [back up the database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
 
-For an issue present on both sides, run `bd conflicts show <id> --all-fields`
-with its full ID. Save any values you'll need from the other side. The
-choice applies to the entire row.
+**Step 2:** Inspect each conflicting issue using its full ID.
+```bash
+bd conflicts show bd-a1b2 --all-fields
+```
 
-- To keep the local row, use `bd conflicts resolve <id> --ours`.
-- To keep the incoming row, use `bd conflicts resolve <id> --theirs`.
+**Step 3:** For an issue present on both sides, save any edits you need from the other side. Choose `bd conflicts resolve bd-a1b2 --ours` for the local row or `bd conflicts resolve bd-a1b2 --theirs` for the incoming row. This replaces the entire row. For deletions or other tables, see [resolution options](/cli-reference/conflicts).
 
-If one side deleted the issue, or another table is involved, review
-[the resolution options](/cli-reference/conflicts) with the other writer.
-A table-wide choice can discard unrelated changes.
+**Step 4:** Verify state
+```bash
+bd conflicts list
+bd show bd-a1b2
+```
 
-## Verify before pushing
+**Step 5:** Reapply any saved edits, then push the resolved state
+```bash
+bd dolt push
+```
 
-By default Beads commits the merge when the last conflict is resolved.
-Check `bd conflicts list` again and inspect each affected issue with
-`bd show <id>`. Reapply any edits you saved, then run `bd dolt push`.
+## Prevention
+
+- Sync before and after work sessions using `bd dolt pull` / `bd dolt push`
+- Avoid concurrent modifications from multiple clones without the Dolt server running

@@ -3,11 +3,7 @@ title: IDE Setup
 description: Configure bd setup recipes, hooks, and instruction files for Claude Code, Cursor, Gemini, Copilot, and other coding agents
 ---
 
-A new agent session needs to know where to find the project's work.
-Beads can add instructions and startup hooks to your editor so the agent
-can [resume an issue](/getting-started/agents) without your previous chat.
-Any agent with shell access can run `bd` directly. You can
-[try the tour](/getting-started/tour) before configuring an integration.
+Configure your IDE or coding agent for optimal beads integration.
 
 Last reviewed: 2026-12-18
 
@@ -15,39 +11,16 @@ Freshness source: `cmd/bd/setup*.go` and `internal/recipes/`.
 
 ## How `bd setup` Works
 
-A recipe tells Beads which files to write for a tool. Start in an
-[initialized project](/getting-started/quickstart) and run `bd setup --list`.
-Choose your tool in the table below. For example, check Claude Code first
-because `bd init` can already have configured it.
+The `bd setup` command uses a **recipe-based architecture**: recipes define where beads workflow instructions are written. Built-in recipes cover popular tools, and you can add custom recipes for any other tool (see Custom Recipes below). Integrations complement each other — you can install several at once.
+
+`bd init` may already have set up your editor. Check first with `bd setup claude --check` or your tool's recipe. Run setup only if it's missing or stale. The commands below are alternatives.
 
 ```bash
-bd setup claude --check
+bd setup --list             # Show all available recipes
+bd setup claude             # Install an integration (claude, cursor, gemini, ...)
+bd setup claude --check     # Verify installation
+bd setup claude --remove    # Uninstall
 ```
-
-If the check says `(current)`, skip setup. Even after `bd init`, you
-may see this message in 1.4.0. Paths here are abbreviated.
-
-```text
-⚠ Claude Code integration installed but stale: …/CLAUDE.md
-  Run: bd setup claude (to update)
-```
-
-For a missing or stale integration, refresh the project instructions and
-hooks, then check again.
-
-```bash
-bd setup claude
-bd setup claude --check
-```
-
-```text
-✓ Project hooks installed: …/.claude/settings.json
-✓ Claude Code integration installed: …/CLAUDE.md (current)
-```
-
-Restart Claude Code and ask which issues are ready. Compare its answer
-with `bd ready` in the same project.
-To uninstall this integration, use `bd setup claude --remove`.
 
 | Recipe | Files written | Details |
 |--------|---------------|---------|
@@ -300,8 +273,11 @@ Create `.vscode/mcp.json` in your project:
 }
 ```
 
-[Initialize a new project](/getting-started/quickstart) or
-[join an existing one](/getting-started/sync-setup), then reload VS Code.
+Initialize beads and reload VS Code:
+
+```bash
+bd init
+```
 
 See [GitHub Copilot Integration](/integrations/github-copilot) for detailed setup.
 
@@ -331,12 +307,34 @@ bd prime --memories-only
 **Why context efficiency matters:**
 - Compute cost scales with tokens
 - Latency increases with context size
-- Keeping startup instructions short leaves more room for project files and issue details
+- Models attend better to smaller, focused contexts
 
 ## MCP Server (Alternative)
 
-For tools without shell access, use the [MCP server](/integrations/mcp-server).
-The server process needs `bd` on its `PATH` and access to the project.
+For MCP-only environments (Claude Desktop, no shell access):
+
+```bash
+# Install MCP server
+pip install beads-mcp
+```
+
+Add to Claude Desktop config:
+```json
+{
+  "mcpServers": {
+    "beads": {
+      "command": "beads-mcp"
+    }
+  }
+}
+```
+
+**Trade-offs:**
+- Works in MCP-only environments
+- Higher context overhead (10-50k tokens for tool schemas)
+- Additional latency from MCP protocol
+
+See [MCP Server](/integrations/mcp-server) for detailed configuration.
 
 ## Custom Recipes
 
@@ -401,14 +399,22 @@ bd info         # Shows warnings if hooks are outdated
 
 ## Verifying Your Setup
 
-From the project directory, check the version, workspace and ready queue.
+Run a complete health check:
 
 ```bash
+# Check version
 bd version
-bd where
-bd ready --json
+
+# Check the Dolt server (server mode only)
+bd doctor --server
+
+# Check git hooks
+bd hooks list
+
+# Check editor integration
+bd setup claude --check   # or cursor, gemini, aider, ...
 ```
 
-Run the matching recipe check, such as `bd setup codex --check`. If the
-agent still lacks context, run `bd prime` in its shell and restart the
-editor. Check `bd hooks list` separately for Git hooks.
+**Troubleshooting:**
+- *Hooks not working?* Restart your AI tool after installation, then re-run `bd setup claude --check` (or your tool's recipe) and check `bd doctor` output for integration status.
+- *Context not appearing?* Make sure `bd prime` works standalone; if it fails, fix the underlying beads issue first.

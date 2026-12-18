@@ -88,14 +88,12 @@ bd dep add issue-2 issue-1 --type caused-by
 bd ready
 ```
 
-For example, if the API depends on the database, only the database issue is ready.
-
-```text
-○ demo-cx5 P1 Set up database
+Output:
+```
+○ bd-a1b2 P1 Set up database
 ```
 
-All of an issue's blocking dependencies must close before it can become ready.
-Use `bd ready --explain` to [see what's blocking it](/getting-started/quickstart#find-ready-work).
+An issue is ready when ALL of its blocking dependencies are closed.
 
 ```bash
 # Filter ready work

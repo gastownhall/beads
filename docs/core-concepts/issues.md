@@ -3,23 +3,20 @@ title: "Issues & Dependencies"
 description: "The issue model: fields, types, priorities, and the dependencies that decide what work is ready"
 ---
 
-Each bead records a piece of work. Use dependencies to tell Beads when
-work can start, labels to group issues and metadata for project-specific
-fields.
+Understanding the issue model in beads.
 
 ## Issue Structure
 
-`bd show <id> --json` returns an array even for one issue.
-Use an ID from `bd list`. This example shows a selection of fields.
+`bd show <id> --json` returns an array even for one issue. Here are some of the fields:
 
 ```bash
-bd show bd-a1b2 --json
+bd show bd-42 --json
 ```
 
 ```json
 [
   {
-    "id": "bd-a1b2",
+    "id": "bd-42",
     "title": "Implement authentication",
     "description": "Add JWT-based auth",
     "issue_type": "feature",
@@ -32,7 +29,7 @@ bd show bd-a1b2 --json
 ]
 ```
 
-See the [JSON reference](/reference/json-schema) for the complete response.
+For long threads, `bd show bd-42 --comments-tail 1` shows just the latest comment in text output. Use `--json --include-comments` for all comments in JSON.
 
 ## Issue Types
 
@@ -72,63 +69,20 @@ bd create "Update dependencies" -t chore -l "maintenance,security"
 bd create "Task" -t task --json
 ```
 
-Use `--due` for a deadline or `--defer` to keep an issue out of `bd ready`
-until a given date. Both accept durations (`+6h`, `-1d`), phrases (`tomorrow`,
-`next monday`) and dates (`2027-11-07` means midnight local time).
-
-For a specific time, **include seconds**. Beads 1.4.0 can save the wrong
-date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` for local time or
-`2027-11-07T08:30:00Z` for UTC. You can also specify an offset, as in
-`2027-11-07T08:30:00-05:00`.
-
-In [`bd query`](/cli-reference/query), durations count back from now.
-For example, `bd query "updated>7d"` finds issues updated in the last seven days.
-
-## Labels and metadata
-
-[Labels](/core-concepts/labels#renaming-labels) group issues by name.
-[Metadata](/core-concepts/metadata#count-issues-by-metadata) lets you
-count issues by fields such as team.
-
-## Reading long discussions
-
-Use `--comments-tail` to read the most recent comments. For example,
-here's the last comment on an issue with two comments.
-
-```bash
-bd show beads-demo-3mu --comments-tail 1
-```
-
-The comments section shows how many older comments were hidden.
-
-```text
-COMMENTS
-  … 1 older comment hidden — bd show beads-demo-3mu for the full record
-  2026-12-17 21:12 reader
-
-      Check token expiry
-```
-
-Omit `--comments-tail` or pass `0` to read them all.
-
-For agents, `bd show beads-demo-3mu --json` returns `comment_count` and sets
-`comments_omitted` to `true` when it leaves out comment bodies.
-`--comments-tail` only affects text. Request `--json --include-comments`
-when you need the full thread.
+For `--due` and `--defer`, include seconds when specifying a time. Beads 1.4.0 can save the wrong date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` (local) or `2027-11-07T08:30:00Z` (UTC).
 
 ## Dependencies
 
 ### Blocking Dependencies
 
-The `blocks` relationship affects the ready queue. Use your issue IDs
-in place of these examples from the [Quick Start](/getting-started/quickstart#add-dependencies).
+The `blocks` relationship affects the ready queue:
 
 ```bash
-# The review depends on the draft
-bd dep add beads-demo-998 beads-demo-331
+# Add dependency: bd-2 depends on bd-1
+bd dep add bd-2 bd-1
 
 # View dependencies
-bd dep tree beads-demo-998
+bd dep tree bd-2
 
 # See blocked issues
 bd blocked
@@ -139,7 +93,7 @@ bd ready
 
 ### Structural Relationships
 
-These links organize work. A blocked parent can also keep its children out of ready work.
+A blocked parent can keep its children out of the ready queue. The other links below do not affect readiness.
 
 ```bash
 # Parent-child (epic subtasks)
@@ -176,7 +130,7 @@ bd create "Design login UI" --parent bd-a3f8e9     # bd-a3f8e9.1
 bd create "Backend validation" --parent bd-a3f8e9  # bd-a3f8e9.2
 
 # View hierarchy
-bd dep tree bd-a3f8e9
+bd children bd-a3f8e9
 ```
 
 ## Updating Issues

@@ -3,20 +3,20 @@ title: Configuration
 description: Complete reference for bd configuration across config.yaml and database-stored settings, with precedence, secrets, auto-commit, backup, and integrations.
 ---
 
-Use `bd config show` to see where a setting comes from. Use `bd config list`
-to inspect settings stored in the database.
+Complete configuration reference for beads.
 
-Last reviewed: 2026-12-15
+Last reviewed: 2026-11-23
 
 Freshness source: `cmd/bd/main.go`, `cmd/bd/config.go`, `internal/config/`, `internal/configfile/`, and `internal/endpointtrust/`.
 
-- **Startup settings** such as output format and auto-commit live in YAML.
-  Project YAML can be tracked by Git.
-- **Shared project settings** such as status maps travel with the database
-  when you run `bd dolt push`.
-- **Credentials** belong in your environment. Beads routes recognized
-  secret keys to YAML. [Check where secrets live](#security-where-secrets-live)
-  before entering a token.
+beads has two complementary configuration systems:
+
+1. **Tool-level configuration** (YAML, managed by [Viper](https://github.com/spf13/viper)) — startup flags and tool behavior, stored in `config.yaml` files. These are user preferences: output format, auto-commit behavior, CLI ergonomics.
+2. **Project-level configuration** (managed by `bd config`) — status maps, and project-specific settings, stored in the Dolt database. Some keys are routed to `config.yaml` instead (see [YAML-only keys](#yaml-only-keys-startup-settings) below).
+
+The split is deliberate: tool settings can be user-specific or tracked in Git; project config is team-shared and travels with the database when you run `bd dolt push`. That is also why recognized secret keys are routed to YAML — see [Security](#security-where-secrets-live).
+
+Dolt is the only storage backend. Embedded mode (the default) stores data at `.beads/embeddeddolt/`; server mode (`bd init --server` or `BEADS_DOLT_SERVER_MODE=1`) uses `.beads/dolt/`. See [Dolt architecture](/architecture/dolt).
 
 ## Configuration Locations
 
@@ -59,27 +59,19 @@ When a config.yaml value or environment variable shadows a database key, `bd con
 
 ## Managing Configuration
 
-Run these examples in a disposable project. `bd config set` routes
-startup settings to YAML and shared project settings to the Dolt database.
-
 ```bash
-bd config set validation.on-create warn
+# Set a value (auto-routes to config.yaml or the database)
+bd config set jira.url "https://company.atlassian.net"
+bd config set validation.on-create warn   # YAML-only key
 
-# Set many values in one go (validates before writing)
+# Set many values in one go (single auto-commit; validates before writing)
 bd config set-many jira.url=https://example.atlassian.net jira.project=PROJ
 
+# Get a value
+bd config get jira.url
 bd config get --json jira.url
-```
+# → {"key":"jira.url","schema_version":1,"value":"https://example.atlassian.net"}
 
-```json
-{
-  "key": "jira.url",
-  "schema_version": 1,
-  "value": "https://example.atlassian.net"
-}
-```
-
-```bash
 # List all database-stored config (with override warnings)
 bd config list
 
@@ -88,15 +80,16 @@ bd config show
 bd config show --source config.yaml
 bd config show --json
 
-# Remove the example settings
+# Validate sync-related configuration (a local-only project may report a missing federation.remote)
+bd config validate
+
+# Remove a value
 bd config unset jira.url
-bd config unset jira.project
-bd config unset validation.on-create
 ```
 
-Use the `custom.*` namespace for user-defined keys. `beads.role` is stored in Git config.
-To check sync settings, run `bd config validate`. In a local-only project,
-it can report a missing `federation.remote`.
+`bd config set` automatically routes the write to the right location: keys in the YAML namespace (see below) are written to the project `config.yaml`; everything else is written to the Dolt database. `beads.role` is stored in git config.
+
+Unrecognized keys produce a warning with a did-you-mean suggestion; use the `custom.*` namespace for user-defined keys.
 
 ## YAML-only Keys (Startup Settings)
 
@@ -269,9 +262,9 @@ Two kinds of write stay outside the deferral, in every mode:
 
 When `backup.enabled` is unset, automatic backups default to **on** in
 embedded mode with a Git remote and **off** otherwise. Check the effective
-value with `bd config get backup.enabled`. The default destination is
-`.beads/backup/`. A later write can update this backup, so keep a
-[separate copy before upgrading](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now).
+value with `bd config get backup.enabled`.
+
+Periodic Dolt-native backup to `.beads/backup/` provides a recovery path independent of the live database. Local Dolt commits (via `dolt.auto-commit`) remain the primary safety net; backup is a secondary layer. Unlike `bd export` or `.beads/issues.jsonl`, this is a full database backup: it preserves tables, branches, commit history, and working-set data.
 
 ```yaml
 backup:
@@ -289,20 +282,15 @@ How it works:
 - State is tracked in `backup_state.json` inside the backup directory. `bd backup status` prints `PAUSED (cap exceeded)` when the destination is over its cap, and its `--json` output reports the same state as `size_cap.exceeded: true` — so an agent/CI caller relying on `--json` or `--quiet` can see that auto-backup has stopped instead of reading a reassuring "Last backup" line while nothing further syncs.
 - The cap applies only to auto-backup; manual `bd backup sync` runs are not capped.
 
-Manual backups have a separate destination. In an embedded workspace,
-choose a new directory outside the project.
+Bare `bd backup` only prints help. Manual commands (see [bd backup](/cli-reference/backup)):
 
 ```bash
-bd backup init ../beads-backup
-bd backup sync
-bd backup status
+bd backup init ../beads-backup  # Register a destination (filesystem or DoltHub URL)
+bd backup sync            # Push to the configured destination
+bd backup restore [path]  # Restore from a backup (--force to overwrite)
+bd backup remove          # Unregister the destination
+bd backup status          # Show configuration and last sync time
 ```
-
-Use `bd backup sync` again to update it. Bare `bd backup` prints help.
-`bd backup restore [path]` restores a backup. `bd backup remove` unregisters
-the destination.
-For a shared or external server, coordinate backup on the server host.
-See [backup commands](/cli-reference/backup) and [restoring a backup](/recovery/upgrade#restore-a-backup).
 
 ### Auto-push
 

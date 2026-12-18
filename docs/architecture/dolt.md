@@ -252,19 +252,23 @@ affect. See
 
 ### New Project
 
-Choose one setup for a new project.
+```bash
+# Embedded mode (single writer, no server — default for standalone)
+bd init
 
-| How you work | Command |
-| --- | --- |
-| Embedded, no server required | `bd init` |
-| Multiple writers on a Dolt server | `bd init --server` |
-| One shared server for projects on this machine | `bd init --prefix myproject --shared-server` |
+# Server mode (multi-writer, e.g. orchestrator)
+bd init --server        # Initialize with server mode
+
+# Shared server mode (one Dolt server for every project on this machine)
+bd init --prefix myproject --shared-server
+```
 
 ### Migrate from SQLite (Legacy)
 
-Preserve the original workspace before making changes. Follow
-[Cross-era upgrades](/getting-started/upgrading#cross-era-upgrades)
-to identify the storage format and choose the migration procedure.
+If upgrading from an older version that used SQLite:
+
+> **Note:** The `bd migrate --to-dolt` command was removed in v0.58.0.
+> See [Cross-era upgrades](/getting-started/upgrading#cross-era-upgrades) to identify the storage format and choose the migration procedure.
 
 ## Modes of Operation
 
@@ -903,7 +907,7 @@ bd vc status         # Should show the current branch, no uncommitted changes
 
 **Symptom:** Connection refused errors when using server mode.
 
-```text
+```
 failed to create database: dial tcp 127.0.0.1:3307: connect: connection refused
 ```
 
@@ -1137,12 +1141,13 @@ Safe manual handoff:
 ```bash
 # From the standalone project, without managed-city port overrides:
 unset BEADS_DOLT_PORT BEADS_DOLT_SERVER_PORT
-bd backup
-bd export > /tmp/beads-standalone.jsonl
+bd backup init ../beads-backup  # once, if no backup destination is configured
+bd backup sync
+bd export --all -o ../beads-standalone.jsonl
 bd dolt stop
 
 # Then enter the managed-city environment and import into its Dolt server:
-bd import /tmp/beads-standalone.jsonl
+bd import ../beads-standalone.jsonl  # use the path to the export above
 bd doctor
 ```
 
@@ -1297,15 +1302,22 @@ dolt blame issues
 
 ## Migration Cleanup
 
-After moving from SQLite, keep the original database and any
-`.beads/*.backup-*.db` files outside the workspace. Compare
-`bd list --all` with your old issue list. Check a familiar issue with
-`bd show <id>` and verify its notes, status and dependencies.
+After successful migration from SQLite, you may have backup files:
 
-Keep the old files until you've tested a restore in a separate directory
-and confirmed your [new backup](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now)
-covers the migrated database. If issues are missing, stop and follow
-[legacy upgrade recovery](/recovery/legacy-upgrades).
+```
+.beads/beads.backup-pre-dolt-20260122-213600.db
+.beads/sqlite.backup-pre-dolt-20260123-192812.db
+```
+
+Keep the backups until you have verified the migrated issues and tested a restore in a separate directory.
+
+```bash
+# Verify Dolt works
+bd list
+bd doctor --server  # server mode only
+```
+
+**Recommendation:** Keep backups for at least a week before deleting.
 
 ## See Also
 

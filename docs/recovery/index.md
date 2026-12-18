@@ -3,8 +3,7 @@ title: Recovery Overview
 description: Diagnose and resolve common Beads issues
 ---
 
-Start with the message you saw. If a migration or sync failed, stop
-writers and preserve the database before attempting repairs.
+This section provides step-by-step recovery procedures for common Beads issues. Each runbook follows a consistent format: Symptoms, Diagnosis, Solution (5 steps max), and Prevention.
 
 ## Common Issues
 
@@ -27,9 +26,22 @@ writers and preserve the database before attempting repairs.
 
 ## Quick Diagnostic
 
-Check `bd version` and `bd where` to identify the binary and workspace.
-If the database opens, use `bd status` and `bd blocked` to inspect the
-queue. For a Dolt server, use `bd doctor --server`.
+Before diving into specific runbooks, try these quick checks:
+
+```bash
+# Check Beads status
+bd status
+
+# In server mode, verify the Dolt server is running
+bd doctor --server
+
+# Check for blocked issues
+bd blocked
+```
+
+<Tip>
+Most issues can be diagnosed with `bd status`. Start there before following specific runbooks.
+</Tip>
 
 ## Getting Help
 

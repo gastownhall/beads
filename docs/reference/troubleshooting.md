@@ -3,10 +3,8 @@ title: Troubleshooting
 description: Fixes for common bd problems across installation, the database and Dolt server, sync, git hooks, dependencies, and platform-specific issues.
 ---
 
-If `bd` reports a migration or schema mismatch, follow
-[Upgrading](/getting-started/upgrading) before trying repairs. If data
-appears missing, stop writes and preserve the workspace. See the
-[recovery guides](/recovery/index) for specific errors.
+Common issues and solutions. For step-by-step runbooks, see the
+[Recovery section](/recovery/index).
 
 ## Installation Issues
 
@@ -55,12 +53,13 @@ CPU architecture and installation method.
 
 ### Permission denied
 
-Check the installed file with `ls -l "$(command -v bd)"`. For a verified
-manual download, ensure you have execute permission on the file and its
-parent directory. If you own the verified file, you can make it executable.
-
 ```bash
 chmod u+x "$(command -v bd)"
+
+# Or install to a user directory instead
+mkdir -p ~/.local/bin
+mv bd ~/.local/bin/
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 ### Antivirus flags bd as malware
@@ -93,9 +92,10 @@ background process is still using the database. Shut that client down
 normally, then retry. For a shared server, coordinate any restart with
 its users.
 
-Leave files inside `.dolt/` intact, including `noms/LOCK`. If the error
-persists after all writers stop, [preserve the store](/recovery/database-corruption#engine-wont-open)
-before attempting recovery.
+Leave Dolt lock files intact. If the problem persists, see [database recovery](/recovery/database-corruption).
+
+For high-concurrency scenarios (multiple agents), server mode
+(`bd init --server`) handles concurrent access natively via `dolt sql-server`.
 
 ### `bd init` refuses to run
 
@@ -196,9 +196,8 @@ writers. For an isolated experiment, use a new project with no remote.
 **Symptom (server mode):** All `bd` commands return empty results even though
 your data exists.
 
-First check `bd list --all` for closed issues. If a known ID is
-missing, [check the server selection](/recovery/legacy-upgrades#check-the-server-selection)
-and confirm the database name.
+**Cause:** `bd` is connecting to a different Dolt server or database than
+expected — an empty "shadow" database on the wrong server.
 
 **Diagnosis:**
 
@@ -213,8 +212,11 @@ bd doctor --server
 bd sql 'SELECT COUNT(*) FROM issues'
 ```
 
-Compare the data directory, server and port with a working client.
-Keep any local data directory until you've verified its contents.
+**Fix:** ensure your Dolt server is running from the correct data directory
+and that `metadata.json` points at the right server and port. If a stale
+`.beads/dolt/` directory exists alongside an external-server configuration,
+it can shadow the real database — confirm your real data lives on the server
+before removing the stale directory.
 
 ### Configured server unreachable (auto-start disabled)
 
@@ -258,11 +260,20 @@ wrong database, and multiple `dolt sql-server` processes are running.
 **Cause:** Each server-mode project starts its own Dolt server by default,
 which can conflict on machines with many projects.
 
-Check `bd dolt status` in each project. Compare the ports and data
-directories before changing settings. For a coordinated move to a shared
-server, [back up each database](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now)
-and review [storage modes](/architecture/dolt). Changing the server setting
-alone won't move your data.
+**Fix:** Enable shared server mode so all projects use a single Dolt server:
+
+```bash
+# Option 1: Machine-wide (add to ~/.bashrc or ~/.zshrc)
+export BEADS_DOLT_SHARED_SERVER=1
+
+# Option 2: Per-project
+bd config set dolt.shared-server true
+```
+
+Changing the setting does not move existing data. [Back up](/getting-started/upgrading#back-up-first-with-the-binary-you-have-now) and plan the move before switching an existing project.
+
+**Verify:** `bd dolt status` from any project should show the same server,
+port 3308, and `~/.beads/shared-server/` as the data directory.
 
 ### Multiple databases detected warning
 
@@ -321,9 +332,17 @@ the circuit breaker cools down. Coordinate any restart with other users.
 
 ### Server not starting
 
-For a local SQL server, check `bd doctor --server` and
-`.beads/dolt-server.log`. For an external server, ask the operator to
-confirm its address and version. Embedded mode runs in-process.
+```bash
+# Check server health
+bd doctor --server
+
+# Check server logs (server mode; embedded mode runs in-process, no server log)
+cat .beads/dolt-server.log
+
+# Restart the server
+bd dolt stop
+bd dolt start
+```
 
 ### Version mismatch
 
@@ -419,10 +438,13 @@ resolves locally rather than through a route. Tracked in
 
 ### Changes not syncing
 
-Check `bd dolt remote list` and `bd dolt status`. A Git push alone leaves
-issue changes local. If the expected remote is configured, follow
-[day-to-day sync](/getting-started/sync-setup#day-to-day-sync).
-Proxied workspaces need direct database access for pushes and pulls.
+```bash
+# Push to the configured Dolt remote
+bd dolt push
+
+# Check hooks
+bd hooks list
+```
 
 ### Recovery from backup
 
@@ -432,9 +454,16 @@ in remote history and can merge it with local work.
 
 ### Merge conflicts
 
-With direct database access use `bd conflicts list` and `bd conflicts show`
-to inspect both sides. [Resolve the conflict](/recovery/merge-conflicts)
-and verify the affected issues before pushing.
+Dolt merges at the cell level. Concurrent changes can conflict when they
+touch the same field of the same issue.
+
+```bash
+# Inspect conflicts before resolving them
+bd conflicts list
+bd conflicts show
+```
+
+See [Merge Conflicts](/recovery/merge-conflicts) for the full runbook.
 
 ### Push logs "conjoin of database failed" over SSH
 
@@ -490,14 +519,23 @@ permanent fix.
 
 ### Hooks not running
 
-Run `bd hooks list` and check `git config --get core.hooksPath`. Hooks
-can live in `.beads/hooks/` or a shared directory. If Beads manages
-the hooks, refresh them with `bd hooks install`.
+```bash
+# Check if installed
+ls -la .git/hooks/
+
+# Reinstall
+bd hooks install
+```
 
 ### Hook errors
 
-Inspect the failing script in the active hooks directory. Check the
-binary it selects and any chained hooks before running it manually.
+```bash
+# Check hook script
+cat .git/hooks/pre-commit
+
+# Run manually
+.git/hooks/pre-commit
+```
 
 ### Hooks run a different bd than your shell
 
@@ -613,9 +651,13 @@ coreutils banner, or the Perl fallback that could not stop `bd`
 
 ### Permission denied on git hooks
 
-Check the active hooks directory with `bd hooks list` and
-`git config --get core.hooksPath`. Confirm the script is trusted, then
-restore execute permission on that script.
+Git hooks need execute permissions:
+
+```bash
+chmod +x .git/hooks/pre-commit
+chmod +x .git/hooks/post-merge
+chmod +x .git/hooks/post-checkout
+```
 
 ### Corrupted symlinked `CLAUDE.md`
 
@@ -653,13 +695,18 @@ Save any uncommitted work and follow [legacy cleanup](/reference/worktrees#legac
 
 ### `bd ready` shows nothing but I have open issues
 
-Run `bd ready --explain` to see what's waiting. To inspect one issue,
-use its ID from `bd blocked`.
+Those issues probably have open blockers:
 
 ```bash
+# See blocked issues
 bd blocked
+
+# Show the dependency tree (default max depth: 50)
 bd dep tree <issue-id>
 bd dep tree <issue-id> --max-depth 10
+
+# Remove a blocking dependency if needed
+bd dep remove <from-id> <to-id>
 ```
 
 Check its status, deferral and parent before changing dependencies.
@@ -697,29 +744,38 @@ doesn't. See [Dependencies](/core-concepts/dependencies).
 
 ### Slow queries
 
-Check the issue count and the size of the active database. For a custom
-data directory, check `bd dolt status` for its location.
-
 ```bash
 # Check database stats
 bd stats
 
-# Check on-disk size for your storage mode
+# Check on-disk size
 du -sh .beads/embeddeddolt   # embedded mode (default)
 du -sh .beads/dolt           # server mode
+
+# Preview compaction candidates
+bd admin compact --auto --dry-run
+
+# Export candidates for review
+bd admin compact --analyze
 ```
 
-Time the specific slow command. Record `bd version`, storage mode, issue
-count and filters when reporting a slowdown. For disk growth, preview
-maintenance with `bd gc --dry-run` and [review the effects](/cli-reference/gc)
-before removing history.
+Consider splitting very large projects into multiple databases:
+
+```bash
+cd ~/project/component1 && bd init --prefix comp1
+cd ~/project/component2 && bd init --prefix comp2
+```
 
 ### High memory usage
 
-Check which process is growing. Embedded mode runs inside `bd`, while a
-SQL server has its own process. Record peak usage and whether it drops
-when the command exits. Garbage collection of database history reclaims
-disk space and can remove data you need for recovery.
+```bash
+# Preview Dolt garbage collection for disk space, not RAM
+bd admin compact --dolt --dry-run
+```
+
+If this or `bd flatten` stops with `Error 1105 (HY000): context canceled`,
+see [Storage reclaim fails with "context canceled"](#storage-reclaim-fails-with-context-canceled)
+below.
 
 ### Storage reclaim fails with "context canceled"
 
@@ -775,9 +831,20 @@ bd label add <issue-id> related-to-feature-X
 
 ### MCP server not working
 
-Check `bd version` and `bd ready --json` in the server's environment
-and project directory. The MCP process needs access to the CLI and
-the correct workspace. See [MCP setup](/integrations/mcp-server).
+```bash
+# Verify the MCP server is installed
+pip list | grep beads-mcp
+
+# Check MCP configuration (Claude Desktop on macOS)
+ls -l ~/Library/Application\ Support/Claude/claude_desktop_config.json
+
+# Test that the CLI itself works
+bd version
+bd ready
+bd doctor
+```
+
+See [MCP Server](/integrations/mcp-server) for setup and configuration.
 
 ### Sandboxed environments (Codex, Claude Code, etc.)
 

@@ -382,33 +382,26 @@ Output:
 
 ### Renaming Labels
 
-Renaming a label changes every issue that carries it, including closed
-issues and [wisps](/workflows/wisps). Preview the count and up to ten
-matches before applying the change.
+`bd label rename` fixes a label everywhere it appears, in one command, instead
+of a per-issue add-then-remove loop:
 
 ```bash
-bd label rename authn auth --dry-run
+# Preview the blast radius first - no writes, just a count and the first issues
+bd label rename Backend backend --dry-run
+
+# Fix a typo or a taxonomy drift across the whole database, including closed issues
+bd label rename Backend backend
 ```
 
-```text
-Would rename label 'authn' to 'auth': 2 issues (1 already have 'auth')
-  beads-demo-2um Fix login timeout
-  beads-demo-vxw Review password resets
+If an issue already carries the new label, the rename doesn't error - it
+drops the stale old label and reports that issue as a merge:
+
+```
+Renamed label 'Backend' to 'backend': 6 issues (2 already had 'backend')
 ```
 
-If the matches look right, run the command without `--dry-run`.
-
-```bash
-bd label rename authn auth
-```
-
-```text
-Renamed label 'authn' to 'auth': 2 issues (1 already had 'auth')
-```
-
-If an issue already has `auth`, Beads removes `authn` and counts the issue
-as a merge. If no issue has `authn`, Beads prints `No issues found with
-label 'authn'` and exits successfully.
+A label nothing carries renames to a clean no-op (`No issues found with label
+'Backend'`, exit 0). Rename sweeps both planes: durable issues and wisps.
 
 ### Bulk Operations
 
