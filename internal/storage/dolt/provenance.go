@@ -3,7 +3,6 @@ package dolt
 import (
 	"context"
 	"database/sql"
-	"fmt"
 
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/types"
@@ -24,8 +23,8 @@ func (s *DoltStore) RecordProvenanceEvent(ctx context.Context, ev types.Provenan
 		return "", false, err
 	}
 	if inserted {
-		if err := s.doltAddAndCommit(ctx, []string{"provenance_events"},
-			fmt.Sprintf("bd: provenance %s %s", ev.Kind, ev.IssueID)); err != nil {
+		if err := s.doltAddAndCommit(ctx, []string{issueops.ProvenanceTable},
+			issueops.ProvenanceCommitMessage(ev)); err != nil {
 			return "", false, err
 		}
 	}
