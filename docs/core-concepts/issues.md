@@ -7,25 +7,29 @@ Understanding the issue model in beads.
 
 ## Issue Structure
 
-Every issue has:
+`bd show <id> --json` returns an array even for one issue. Here are some of the fields:
 
 ```bash
 bd show bd-42 --json
 ```
 
 ```json
-{
-  "id": "bd-42",
-  "title": "Implement authentication",
-  "description": "Add JWT-based auth",
-  "type": "feature",
-  "status": "open",
-  "priority": 1,
-  "labels": ["backend", "security"],
-  "created_at": "2024-01-15T10:30:00Z",
-  "updated_at": "2024-01-15T10:30:00Z"
-}
+[
+  {
+    "id": "bd-42",
+    "title": "Implement authentication",
+    "description": "Add JWT-based auth",
+    "issue_type": "feature",
+    "status": "open",
+    "priority": 1,
+    "labels": ["backend", "security"],
+    "created_at": "2024-01-15T10:30:00Z",
+    "updated_at": "2024-01-15T10:30:00Z"
+  }
+]
 ```
+
+For long threads, `bd show bd-42 --comments-tail 1` shows just the latest comment in text output. Use `--json --include-comments` for all comments in JSON.
 
 ## Issue Types
 
@@ -65,6 +69,8 @@ bd create "Update dependencies" -t chore -l "maintenance,security"
 bd create "Task" -t task --json
 ```
 
+For `--due` and `--defer`, include seconds when specifying a time. Beads 1.4.0 can save the wrong date for `2027-11-07 08:30`. Use `2027-11-07 08:30:00` (local) or `2027-11-07T08:30:00Z` (UTC).
+
 ## Dependencies
 
 ### Blocking Dependencies
@@ -87,7 +93,7 @@ bd ready
 
 ### Structural Relationships
 
-These don't affect the ready queue:
+A blocked parent can keep its children out of the ready queue. The other links below do not affect readiness.
 
 ```bash
 # Parent-child (epic subtasks)
@@ -106,7 +112,7 @@ bd dep relate bd-1 bd-2
 | Type | Description | Ready Queue Impact |
 |------|-------------|-------------------|
 | `blocks` | Hard dependency | Yes - blocked items not ready |
-| `parent-child` | Epic/subtask hierarchy | No |
+| `parent-child` | Epic/subtask hierarchy | Indirectly, through the parent |
 | `discovered-from` | Tracks origin of discovery | No |
 | `related` | Soft relationship | No |
 
@@ -124,7 +130,7 @@ bd create "Design login UI" --parent bd-a3f8e9     # bd-a3f8e9.1
 bd create "Backend validation" --parent bd-a3f8e9  # bd-a3f8e9.2
 
 # View hierarchy
-bd dep tree bd-a3f8e9
+bd children bd-a3f8e9
 ```
 
 ## Updating Issues
@@ -165,15 +171,14 @@ bd list --status in_progress
 
 # By priority
 bd list --priority 1
-bd list --priority 0,1  # Multiple
+bd list --priority-max 1  # P0 and P1
 
 # By type
 bd list --type bug
-bd list --type feature,task
 
 # By label
 bd list --label-any urgent,critical
-bd list --label-all backend,security
+bd list --label backend,security
 
 # Combined filters
 bd list --status open --priority 1 --type bug --json
