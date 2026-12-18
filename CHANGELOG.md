@@ -40,6 +40,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     plaintext on `Open`, `Handshake` and `Connect`; a workspace opened through
     `OpenWith` reads its target from the sidecar and so cannot carry it.
 
+### Fixed
+
+- **Agent instructions on a `bd connect` workspace describe the server, not a
+  local Dolt database.** The managed Beads section that `bd setup claude`
+  (and the other `bd setup` targets, including a project Codex section)
+  writes said "issues live in a local Dolt DB" and taught `bd dolt push`,
+  neither of which holds on a workspace connected to a Beads server. In a
+  workspace whose `metadata.json` selects the http backend, the section now
+  says issues live on the connected server and `bd` reads and writes them over
+  HTTP(S), and leaves out `bd dolt push`. A Dolt workspace's section is
+  unchanged byte for byte, so `bd setup --check` does not report it stale.
+  `bd prime`'s `bd unclaim` line now reads "Release your own claim (agent
+  crashed); don't release another agent's work unless asked". `bd prime`
+  lists neither `bd history` nor `bd close --claim-next`, so it needed no
+  http-specific filtering (gastownhall/gascity#10101).
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
