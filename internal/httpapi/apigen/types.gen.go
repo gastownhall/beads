@@ -1971,10 +1971,10 @@ type Problem struct {
 
 // PropagateLabelRequest defines model for PropagateLabelRequest.
 type PropagateLabelRequest struct {
-	// Actor Who is propagating the label, under `ClaimRequest.actor`'s rules and for the same reasons. It is attributed on every `label_added` event the request records and interpolated into the storage commit message.
+	// Actor Who is propagating the label, under `ClaimRequest.actor`'s rules (trimmed; empty, over 256 BYTES or carrying a control character is a `400`). It is attributed on every `label_added` event, `update` journal record and version the request writes, so only on children that gained the label. It is NOT part of the storage commit message, which names the label, the parent and the count. A deployment that authenticates callers may replace it with the verified subject before the request reaches this server.
 	Actor string `json:"actor"`
 
-	// Label The label to add. Trimmed by the server; empty after trimming, longer than 255 bytes or carrying the `provides:` prefix is a `400`.
+	// Label The label to add. Trimmed by the server; empty after trimming, longer than 255 characters or carrying the `provides:` prefix is a `400`.
 	Label string `json:"label"`
 
 	// ParentId The parent whose children get the label. An EXACT canonical id: there is no fuzzy, prefix or substring resolution on this surface.
@@ -2198,13 +2198,13 @@ type RemovedSetting struct {
 
 // RenameLabelRequest defines model for RenameLabelRequest.
 type RenameLabelRequest struct {
-	// Actor Who is renaming the label, under `ClaimRequest.actor`'s rules and for the same reasons: the server trims it, refuses an empty result, anything longer than 256 BYTES, and any control character including newline. It is attributed on every `label_renamed` event the rename records and interpolated into the storage commit message.
+	// Actor Who is renaming the label. The server trims it and refuses an empty result, anything longer than 256 BYTES, and any control character including newline, under `ClaimRequest.actor`'s rules. It is attributed on every `label_renamed` event, `update` journal record and version the rename writes. It is NOT part of the storage commit message, which names the two labels and the carrier count. A deployment that authenticates callers may replace it with the verified subject before the request reaches this server.
 	Actor string `json:"actor"`
 
 	// NewLabel The label every carrier ends up with, under `old_label`'s rules. Equal to `old_label` after trimming is a `400` with `reason: same_label`.
 	NewLabel string `json:"new_label"`
 
-	// OldLabel The label to move off every carrier. Trimmed by the server; empty after trimming, longer than 255 bytes or carrying the `provides:` prefix is a `400`.
+	// OldLabel The label to move off every carrier. Trimmed by the server; empty after trimming, longer than 255 characters or carrying the `provides:` prefix is a `400`.
 	OldLabel string `json:"old_label"`
 }
 

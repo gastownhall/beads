@@ -6834,9 +6834,18 @@ paths:
         LABEL PLANE only, never a field, an assignee or a claim, so no claim and
         no template guard applies to it. A concurrent label edit lands either
         before the rename (and is renamed) or after it (and keeps its own
-        label), never in between. A non-2xx, a deadline or a dropped connection
-        on the server's side rolls the whole rename back: the answer is all or
-        nothing.
+        label), never in between. A failure, or the server's own run deadline
+        (`bd serve --large-apply-ceiling`), rolls the whole rename back: the
+        outcome is all or nothing.
+
+
+        THE RUN IS DETACHED FROM THE CONNECTION. Once the request holds the
+        large-write slot, a client that disconnects or times out does not
+        cancel it: the server finishes the transaction and commits or rolls
+        back on its own. A client that lost the answer therefore cannot know
+        the outcome from its own error; it re-sends the identical request,
+        which converges (see below). A client should wait at least the
+        server's run ceiling before giving up.
 
 
         A carrier that ALREADY carries `new_label` keeps one copy of it and is
@@ -6902,7 +6911,7 @@ paths:
             an unparseable or oversized body, an unknown body member, a missing
             or non-string member, an `actor` that is empty after trimming,
             longer than 256 bytes or carrying control characters, or a label
-            that is empty after trimming or longer than 255 bytes (`reason:
+            that is empty after trimming or longer than 255 characters (`reason:
             invalid_value`, `param` naming the member). Two further reasons
             carry `param` too: `same_label` (`old_label` and `new_label` are
             equal after trimming; `param` is `new_label`) and `reserved_label`
@@ -6962,7 +6971,9 @@ paths:
         The label plane only, as for `POST /v0/beads/labels:rename`: no field,
         assignee or claim moves, no claim or template guard applies, the
         request always takes the one-wide large-write slot with no item cap,
-        the `provides:` prefix is `reason: reserved_label`, and hooks and the
+        the `provides:` prefix is `reason: reserved_label`, the run is
+        detached from the connection once it holds the slot (a client that
+        disconnects does not cancel it; re-send to converge), and hooks and the
         per-command auto-commit machinery do not run.
       requestBody:
         required: true
@@ -6989,7 +7000,7 @@ paths:
             or non-string member, an `actor` that is empty after trimming,
             longer than 256 bytes or carrying control characters, an empty or
             over-long `parent_id`, or a `label` that is empty after trimming or
-            longer than 255 bytes (`reason: invalid_value`, `param` naming the
+            longer than 255 characters (`reason: invalid_value`, `param` naming the
             member). A `label` carrying the `provides:` prefix is `reason:
             reserved_label` with `param` `label`.
           x-bd-codes: [invalid_argument]
@@ -12651,18 +12662,21 @@ components:
           maxLength: 256
           pattern: '^[^\u0000-\u001F\u007F-\u009F\u2028\u2029]+$'
           description: >-
-            Who is renaming the label, under `ClaimRequest.actor`'s rules and
-            for the same reasons: the server trims it, refuses an empty result,
-            anything longer than 256 BYTES, and any control character including
-            newline. It is attributed on every `label_renamed` event the rename
-            records and interpolated into the storage commit message.
+            Who is renaming the label. The server trims it and refuses an empty
+            result, anything longer than 256 BYTES, and any control character
+            including newline, under `ClaimRequest.actor`'s rules. It is
+            attributed on every `label_renamed` event, `update` journal record
+            and version the rename writes. It is NOT part of the storage commit
+            message, which names the two labels and the carrier count. A
+            deployment that authenticates callers may replace it with the
+            verified subject before the request reaches this server.
         old_label:
           type: string
           minLength: 1
           maxLength: 255
           description: >-
             The label to move off every carrier. Trimmed by the server; empty
-            after trimming, longer than 255 bytes or carrying the `provides:`
+            after trimming, longer than 255 characters or carrying the `provides:`
             prefix is a `400`.
         new_label:
           type: string
@@ -12710,9 +12724,13 @@ components:
           pattern: '^[^\u0000-\u001F\u007F-\u009F\u2028\u2029]+$'
           description: >-
             Who is propagating the label, under `ClaimRequest.actor`'s rules
-            and for the same reasons. It is attributed on every `label_added`
-            event the request records and interpolated into the storage commit
-            message.
+            (trimmed; empty, over 256 BYTES or carrying a control character is
+            a `400`). It is attributed on every `label_added` event, `update`
+            journal record and version the request writes, so only on children
+            that gained the label. It is NOT part of the storage commit
+            message, which names the label, the parent and the count. A
+            deployment that authenticates callers may replace it with the
+            verified subject before the request reaches this server.
         parent_id:
           type: string
           minLength: 1
@@ -12726,7 +12744,7 @@ components:
           maxLength: 255
           description: >-
             The label to add. Trimmed by the server; empty after trimming,
-            longer than 255 bytes or carrying the `provides:` prefix is a
+            longer than 255 characters or carrying the `provides:` prefix is a
             `400`.
 
     PropagateLabelResponse:

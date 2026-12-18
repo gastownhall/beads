@@ -17,7 +17,11 @@ import (
 // It carries no IssueID: the request names a label, not a resource, and the
 // server resolves the carriers.
 func (c *Client) RenameLabel(ctx context.Context, body apigen.RenameLabelRequest) (*apigen.RenameLabelResponse, error) {
-	r := Request{Op: OpRenameLabel, Method: http.MethodPost, Path: PathLabelsRename, Body: body, Actor: body.Actor}
+	// LargeApplyTimeout, always: bd serve runs both label writes in its
+	// one-wide large-write slot under the extended budget on a detached
+	// context, so a client that gave up at DefaultTimeout would report a
+	// failure for a rename the server goes on to commit.
+	r := Request{Op: OpRenameLabel, Method: http.MethodPost, Path: PathLabelsRename, Body: body, Actor: body.Actor, Timeout: LargeApplyTimeout}
 	var out apigen.RenameLabelResponse
 	if err := c.dispatch(ctx, r, &out); err != nil {
 		return nil, err
@@ -30,7 +34,7 @@ func (c *Client) RenameLabel(ctx context.Context, body apigen.RenameLabelRequest
 func (c *Client) PropagateLabel(ctx context.Context, body apigen.PropagateLabelRequest) (*apigen.PropagateLabelResponse, error) {
 	r := Request{
 		Op: OpPropagateLabel, Method: http.MethodPost, Path: PathLabelsPropagate, Body: body,
-		IssueID: body.ParentId, Actor: body.Actor,
+		IssueID: body.ParentId, Actor: body.Actor, Timeout: LargeApplyTimeout,
 	}
 	var out apigen.PropagateLabelResponse
 	if err := c.dispatch(ctx, r, &out); err != nil {

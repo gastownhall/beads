@@ -9,8 +9,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -190,12 +192,15 @@ func TestRenameLabelMapsRoleRefusals(t *testing.T) {
 		err        error
 		wantStatus int
 		wantCode   Code
+		// wantParam is the member a 400 names: always one of the rename's
+		// own members, never propagate's `label`.
+		wantParam string
 	}{
-		{"same name", fmt.Errorf("%w: %w", storage.ErrValidation, issueops.ErrRenameLabelSameName), http.StatusBadRequest, CodeInvalidArgument},
-		{"validation", fmt.Errorf("%w: label too long", storage.ErrValidation), http.StatusBadRequest, CodeInvalidArgument},
-		{"reserved", fmt.Errorf("%w: %w", storage.ErrValidation, issueops.ErrReservedLabel), http.StatusBadRequest, CodeInvalidArgument},
-		{"busy", ErrBusy, http.StatusServiceUnavailable, CodeBusy},
-		{"internal", fmt.Errorf("disk on fire"), http.StatusInternalServerError, CodeInternal},
+		{"same name", fmt.Errorf("%w: %w", storage.ErrValidation, issueops.ErrRenameLabelSameName), http.StatusBadRequest, CodeInvalidArgument, "new_label"},
+		{"validation", fmt.Errorf("%w: label too long", storage.ErrValidation), http.StatusBadRequest, CodeInvalidArgument, "new_label"},
+		{"reserved", fmt.Errorf("%w: %w", storage.ErrValidation, issueops.ErrReservedLabel), http.StatusBadRequest, CodeInvalidArgument, "new_label"},
+		{"busy", ErrBusy, http.StatusServiceUnavailable, CodeBusy, ""},
+		{"internal", fmt.Errorf("disk on fire"), http.StatusInternalServerError, CodeInternal, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			editor := &roleLabelEditor{renameErr: test.err}
@@ -204,8 +209,12 @@ func TestRenameLabelMapsRoleRefusals(t *testing.T) {
 			if resp.StatusCode != test.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, test.wantStatus, readAll(t, resp))
 			}
-			if body := decodeBody(t, resp); body["code"] != string(test.wantCode) {
+			body := decodeBody(t, resp)
+			if body["code"] != string(test.wantCode) {
 				t.Errorf("code = %v, want %s", body["code"], test.wantCode)
+			}
+			if test.wantParam != "" && body["param"] != test.wantParam {
+				t.Errorf("param = %v, want %s", body["param"], test.wantParam)
 			}
 		})
 	}
@@ -338,5 +347,94 @@ func TestLabelOpsAlwaysTakeTheLargeWriteSlot(t *testing.T) {
 				t.Errorf("the role ran %d times; a busy refusal must not reach it", len(got))
 			}
 		})
+	}
+}
+
+// A label is bounded in CHARACTERS, as add_labels and the local label
+// commands bound it (types.CheckFieldLen): a multibyte label the store
+// accepted must be one both operations accept, or a stored label could not
+// be renamed over the wire while local `bd label rename` renames it.
+func TestMultibyteLabelBoundMatchesAddLabels(t *testing.T) {
+	label := strings.Repeat("日", 100) // 100 characters, 300 bytes
+	if err := types.CheckFieldLen("label", label); err != nil {
+		t.Fatalf("add_labels' own bound refuses the label: %v", err)
+	}
+	editor := &roleLabelEditor{}
+	ts := newLabelServer(t, editor)
+	resp := ts.claim(t, renameLabelPath, fmt.Sprintf(`{"actor":"a","old_label":%q,"new_label":"plain"}`, label))
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK {
+		t.Errorf("labels:rename of a %d-character (%d-byte) label = %d %s, want 200",
+			utf8.RuneCountInString(label), len(label), resp.StatusCode, body)
+	}
+	resp = ts.claim(t, propagateLabelPath, fmt.Sprintf(`{"actor":"a","parent_id":"bd-1","label":%q}`, label))
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK {
+		t.Errorf("labels:propagate of a %d-character (%d-byte) label = %d %s, want 200",
+			utf8.RuneCountInString(label), len(label), resp.StatusCode, body)
+	}
+
+	// 256 characters is one over, whatever its byte count.
+	over := strings.Repeat("日", 256)
+	resp = ts.claim(t, renameLabelPath, fmt.Sprintf(`{"actor":"a","old_label":%q,"new_label":"plain"}`, over))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("labels:rename of a 256-character label = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if body := decodeBody(t, resp); body["param"] != "old_label" {
+		t.Errorf("param = %v, want old_label", body["param"])
+	}
+}
+
+// A malformed request is a 400 even while the large-write slot is held: the
+// body is decoded and validated BEFORE the slot is taken, so a caller fixing
+// its payload is never told to retry later.
+func TestLabelOpsRefuseABadRequestBeforeTheSlot(t *testing.T) {
+	for _, test := range []struct{ path, body string }{
+		{renameLabelPath, `{"actor":"a","old_label":"x","new_label":"x"}`},
+		{propagateLabelPath, `{"actor":"a","parent_id":"bd-1","label":"provides:x"}`},
+		{renameLabelPath, `{"actor":"a","old_label":"x","new_label":"y","bogus":1}`},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			editor := &roleLabelEditor{}
+			var held *Server
+			ts := newLabelServer(t, editor, func(s *Server) {
+				s.semTimeout = 50 * time.Millisecond
+				s.largeApplySem <- struct{}{}
+				held = s
+			})
+			t.Cleanup(func() { <-held.largeApplySem })
+			resp := ts.claim(t, test.path, test.body)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 with the slot held: %s", resp.StatusCode, readAll(t, resp))
+			}
+		})
+	}
+}
+
+// parent_id is an EXACT canonical id: it reaches the role untrimmed, as an
+// edge endpoint does, so a padded id addresses nothing rather than a row the
+// caller did not name.
+func TestPropagateLabelDoesNotTrimTheParentID(t *testing.T) {
+	editor := &roleLabelEditor{propagateResult: issueops.PropagateLabelResult{ParentID: " bd-1", Label: "x"}}
+	ts := newLabelServer(t, editor)
+	resp := ts.claim(t, propagateLabelPath, `{"actor":"a","parent_id":" bd-1","label":"x"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if calls := editor.propagateRequests(); len(calls) != 1 || calls[0].ParentID != " bd-1" {
+		t.Errorf("role saw %+v, want ParentID \" bd-1\" exactly as sent", calls)
+	}
+}
+
+func TestPropagateLabelRefusesAQueryParameter(t *testing.T) {
+	editor := &roleLabelEditor{}
+	ts := newLabelServer(t, editor)
+	resp := ts.claim(t, propagateLabelPath+"?recursive=1", `{"actor":"a","parent_id":"bd-1","label":"x"}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if body := decodeBody(t, resp); body["param"] != "recursive" || body["reason"] != string(ReasonUnknownParameter) {
+		t.Errorf("param/reason = %v/%v, want recursive/unknown_parameter", body["param"], body["reason"])
+	}
+	if n := len(editor.propagateRequests()); n != 0 {
+		t.Errorf("the role ran %d times; a refused request must not reach it", n)
 	}
 }
