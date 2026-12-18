@@ -737,6 +737,10 @@ func (s *configStore) MetadataCAS() (issueops.MetadataCAS, error) {
 	return nil, &storage.ErrUnsupported{Op: "MetadataCAS", Backend: "jira-config-stub"}
 }
 
+func (s *configStore) LabelEditor() (issueops.LabelEditor, error) {
+	return nil, &storage.ErrUnsupported{Op: "LabelEditor", Backend: "jira-config-stub"}
+}
+
 func (s *configStore) BatchApplier() (issueops.BatchApplier, error) {
 	return nil, &storage.ErrUnsupported{Op: "BatchApplier", Backend: "jira-config-stub"}
 }

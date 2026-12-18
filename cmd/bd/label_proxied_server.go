@@ -12,6 +12,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/workapi"
+	"github.com/steveyegge/beads/issueops"
 )
 
 // resolveLabelTargetProxied is `bd label`'s exact-id lookup on the
@@ -160,94 +161,21 @@ func runLabelRenameProxiedServer(ctx context.Context, oldLabel, newLabel string)
 	return renamed, merged, err
 }
 
-func runLabelPropagateProxiedServer(ctx context.Context, args []string) error {
-	label := strings.TrimSpace(args[1])
-	if label == "" {
-		return HandleErrorRespectJSON("label cannot be empty")
-	}
-	if strings.HasPrefix(label, "provides:") {
-		return HandleErrorRespectJSON("'provides:' labels are reserved for cross-project capabilities. Hint: use %s instead", shipCommand(strings.TrimPrefix(label, "provides:")))
-	}
+// proxiedLabelEditor hands back the workspace-wide label role on the
+// proxied-server route, through the provider's capability accessor.
+//
+// It replaced the last wisp switch this file kept: propagate used to search
+// the children and fan AddLabel/AddWispLabel out per child inside a unit of
+// work it opened by hand. issueops.LabelEditor.PropagateLabel reads the
+// children and routes each child's plane inside its own transaction, so the
+// route fork is now only which accessor answers.
+func proxiedLabelEditor() (issueops.LabelEditor, error) {
 	if uowProvider == nil {
-		return HandleError("proxied-server UOW provider not initialized")
+		return nil, errors.New("proxied-server UOW provider not initialized")
 	}
-
-	var (
-		children []*types.Issue
-		parentID string
-	)
-	err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		parent, _, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), args[0])
-		if errors.Is(rerr, storage.ErrNotFound) {
-			return "", fmt.Errorf("resolving parent %q: not found", args[0])
-		}
-		if rerr != nil {
-			return "", fmt.Errorf("resolving parent %q: %w", args[0], rerr)
-		}
-		parentID = parent.ID
-
-		page, err := uw.IssueUseCase().SearchIssues(ctx, "", types.IssueFilter{ParentID: &parentID})
-		if err != nil {
-			return "", fmt.Errorf("searching children of %s: %w", parentID, err)
-		}
-		children = page.Items
-		if len(children) == 0 {
-			return "", nil
-		}
-		// THE ONE SURVIVING WISP SWITCH, and it is named rather than hidden.
-		// This is the same four-way shape ga-26w10 deleted from `bd label` and
-		// ga-2ltro.12 deleted from `bd tag`, `bd set-state` and the molecule
-		// port — the branch a front door can get backwards and put a wisp's
-		// label in the durable table. It survives because propagate is a search
-		// plus a fan-out that must land as ONE transaction over N children, and
-		// a per-child Lifecycle.Update is N transactions: the atomicity this
-		// command has today would be the price of the migration. The shape that
-		// keeps both is issueops.BatchApplier.ApplyBatch with one ItemUpdate per
-		// child carrying this same label patch, and it is blocked on a cmd/bd
-		// accessor for that role. That is the follow-up this waiver names
-		// (ga-2ltro.12); it is the last one on this list that WRITES. It also
-		// needs a template stand-down first: UpdateItem has no AllowTemplate, so
-		// an ItemUpdate refuses the template children this loop labels today
-		// (bd-jkp9v3).
-		for _, child := range children {
-			var e error
-			if child.Ephemeral {
-				e = uw.LabelUseCase().AddWispLabel(ctx, child.ID, label, currentActor()) //nolint:forbidigo // atomic N-child fan-out; awaits a BatchApplier accessor
-			} else {
-				e = uw.LabelUseCase().AddLabel(ctx, child.ID, label, currentActor()) //nolint:forbidigo // atomic N-child fan-out; awaits a BatchApplier accessor
-			}
-			if e != nil {
-				return "", fmt.Errorf("add label '%s' on %s: %w", label, child.ID, e)
-			}
-		}
-		return fmt.Sprintf("bd: propagate label '%s' from %s to %d children", label, parentID, len(children)), nil
-	})
-	if err != nil {
-		return HandleErrorRespectJSON("label propagate: %v", err)
+	src, ok := uowProvider.(uow.LabelEditorSource)
+	if !ok {
+		return nil, fmt.Errorf("proxied-server provider %T does not offer the label-editor surface", uowProvider)
 	}
-
-	if len(children) == 0 {
-		if jsonOutput {
-			return outputJSON([]map[string]interface{}{})
-		}
-		fmt.Printf("No children found for %s\n", parentID)
-		return nil
-	}
-	commandDidWrite.Store(true)
-
-	if jsonOutput {
-		results := make([]map[string]interface{}, 0, len(children))
-		for _, child := range children {
-			results = append(results, map[string]interface{}{
-				"status":   "propagated",
-				"issue_id": child.ID,
-				"label":    label,
-			})
-		}
-		return outputJSON(results)
-	}
-	for _, child := range children {
-		fmt.Printf("%s Propagated label '%s' to %s\n", ui.RenderPass("✓"), label, child.ID)
-	}
-	return nil
+	return src.LabelEditor()
 }

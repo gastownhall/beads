@@ -467,6 +467,11 @@ func (unsupportedDoltStorage) IterWisps(_ context.Context, _ types.WispFilter) (
 	return
 }
 
+func (unsupportedDoltStorage) LabelEditor() (_ issueops.LabelEditor, err error) {
+	err = errUnsupported("LabelEditor")
+	return
+}
+
 func (unsupportedDoltStorage) ListBranches(_ context.Context) (_ []string, err error) {
 	err = errUnsupported("ListBranches")
 	return

@@ -195,6 +195,36 @@ func TestMetadataCASLayersHooksOutsideTelemetry(t *testing.T) {
 	}
 }
 
+// TestLabelEditorLayersHooksOutsideTelemetry pins the workspace-wide label
+// writes the same way: every touched issue is an on_update, so the hook
+// wrapper is the outer layer.
+func TestLabelEditorLayersHooksOutsideTelemetry(t *testing.T) {
+	t.Setenv("BD_OTEL_STDOUT", "true")
+	instrumented, ok := telemetry.WrapStorage(&dolt.DoltStore{}).(*telemetry.InstrumentedStorage)
+	if !ok {
+		t.Fatal("WrapStorage() did not create InstrumentedStorage")
+	}
+
+	editor, err := storage.NewHookFiringStore(instrumented, nil).LabelEditor()
+	if err != nil {
+		t.Fatalf("LabelEditor() error = %v", err)
+	}
+	if got := reflect.TypeOf(editor).String(); got != "*storage.hookLabelEditor" {
+		t.Fatalf("outer layer = %s, want the hook wrapper", got)
+	}
+}
+
+func TestLabelEditorExposesTypedUnsupportedError(t *testing.T) {
+	editor, err := (*dolt.DoltStore)(nil).LabelEditor()
+	if editor != nil {
+		t.Fatalf("LabelEditor() surface = %T, want nil", editor)
+	}
+	var unsupported *beads.ErrUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("LabelEditor() error = %v, want *beads.ErrUnsupported", err)
+	}
+}
+
 func TestMetadataCASExposesTypedUnsupportedError(t *testing.T) {
 	cas, err := (*dolt.DoltStore)(nil).MetadataCAS()
 	if cas != nil {

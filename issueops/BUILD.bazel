@@ -27,6 +27,7 @@ go_library(
         "importer.go",
         "initverifier.go",
         "issueops.go",
+        "labeleditor.go",
         "leasereclaimer.go",
         "metadatacas.go",
         "molecule.go",

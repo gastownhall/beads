@@ -122,6 +122,11 @@ func RoleFiresHooks(role any) bool {
 	// retry round.
 	case *hookMetadataCAS:
 		return true
+	// The label editor fires the update hook once per issue a rename or
+	// propagate touched (hook_label_editor.go) — a workspace-wide rename
+	// served unpeeled is one user subprocess per carrier.
+	case *hookLabelEditor:
+		return true
 	// The batch applier is the widest of them all: one call fires on_create,
 	// on_update AND the close hooks, once per landed item plus once per
 	// distinct edge source (hook_batch_applier.go). A hundred-item plan served
