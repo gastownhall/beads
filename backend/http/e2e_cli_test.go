@@ -847,6 +847,8 @@ func e2eServeConfig(t *testing.T, s storage.DoltStorage, projectID, database str
 	fail("MetadataCAS")
 	cfg.BatchApplier, err = s.BatchApplier()
 	fail("BatchApplier")
+	cfg.Importer, err = s.Importer()
+	fail("Importer")
 	cfg.Memories, err = s.Memories()
 	fail("Memories")
 	return cfg

@@ -301,6 +301,9 @@ func (*serveIdentityStore) DependencyEditor() (issueops.DependencyEditor, error)
 func (*serveIdentityStore) BatchApplier() (issueops.BatchApplier, error) {
 	return serveIdentityRole{}, nil
 }
+func (*serveIdentityStore) Importer() (issueops.Importer, error) {
+	return serveIdentityRole{}, nil
+}
 func (*serveIdentityStore) Memories() (memoryops.Memories, error) {
 	return serveIdentityRole{}, nil
 }
@@ -339,6 +342,7 @@ type serveIdentityRole struct {
 	issueops.BatchCreator
 	issueops.DependencyEditor
 	issueops.BatchApplier
+	issueops.Importer
 	memoryops.Memories
 }
 

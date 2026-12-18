@@ -149,6 +149,13 @@ identity and carries no scopes, so it never makes `actor` an authenticated
 principal — `actor` stays caller-asserted provenance for the audit trail, and
 any client the token admits can claim as any name.
 
+That includes **`POST /v0/beads/issues:import`** (`issues.import`). Hosted
+deployments gate it behind an admin-only scope; `bd serve` has no scopes, so
+any token it accepts may import. An import is an upsert of interchange rows:
+a row newer than the stored one rewrites it, past the per-field update fences
+(notes, a live claim's assignee, close policy), and it fires no hooks. Hand
+the token file only to clients you would let rewrite any bead.
+
 Confirm the posture from the startup line rather than from the absence of a
 flag: `event=startup` carries `auth=none` or `auth=bearer (<path>)`.
 
@@ -382,8 +389,8 @@ contexts: the budget covers a claim inside its serialization-retry budget plus
 its commit, because killing such a connection early would leave the client
 unable to tell whether its write landed.
 
-**A large `POST /v0/beads/issues:batchApply` (over 100 items) extends this
-budget rather than being cut off by it.** Such a request can legitimately still
+**A large `POST /v0/beads/issues:batchApply` or `POST /v0/beads/issues:import`
+(over 100 items or rows) extends this budget rather than being cut off by it.** Such a request can legitimately still
 be running at up to `--large-apply-ceiling` (5 minutes by default) when
 shutdown begins, so the drain budget computed at shutdown start extends to that
 request's own remaining deadline, plus 5 seconds to write its response back,

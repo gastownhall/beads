@@ -4175,6 +4175,19 @@ bd import
     | re-running the same import is safe and converges (rows upsert,
     | labels/comments/dependencies deduplicate).
     |
+    | On a workspace attached with 'bd connect', the import is sent to the
+    | server in requests of at most 100 rows and 1 MiB, each one transaction,
+    | under the same contract: committed requests are durable and a re-run
+    | converges. A file argument or '-' is required: the workspace's own
+    | JSONL is never imported into the server by default. Every row needs its
+    | id and every comment its created_at
+    | (checked before anything is sent), memories are written through the
+    | server's remember operation, the server's issue_prefix is never changed,
+    | and a row that ties the stored one is rewritten rather than reported
+    | unchanged. The server must advertise issues.import (on Beads Cloud, an
+    | admin service-principal key holding beads:issues.import). A local
+    | issues.jsonl is never auto-imported into a connected workspace.
+    |
     | EXAMPLES:
     |   bd import                        # Import from configured import.path
     |   bd import backup.jsonl           # Import from a specific file

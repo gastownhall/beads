@@ -41,11 +41,14 @@ go_test(
     # own BUILD.bazel.
     data = [
         "//:engdocs/design/http-divergence-ledger.md",
+        "//cmd/bd:auto_import_http_skip_test.go",
+        "//cmd/bd:import_http_test.go",
         "//cmd/bd:lease_ttl_flag_test.go",
         "//cmd/bd:serve_test.go",
         "//internal/httpapi/spec:openapi.v0.yaml",
         "//internal/httpclient:bulk_roles_test.go",
         "//internal/httpclient:gate_fields_test.go",
+        "//internal/httpclient:importer_test.go",
     ] + glob(["*.go"]),
     embed = [":encode"],
     deps = [

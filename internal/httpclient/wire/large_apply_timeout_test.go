@@ -4,10 +4,13 @@ package wire
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
 )
 
 // A batchApply request over the server's large-apply threshold is dialed under
@@ -132,4 +135,17 @@ func TestLargeApplyTimeoutIsLongerThanTheDefault(t *testing.T) {
 	if largeApplyTimeout(LargeApplyItemThreshold) != 0 || largeApplyTimeout(LargeApplyItemThreshold+1) != LargeApplyTimeout {
 		t.Fatal("largeApplyTimeout must switch exactly when the item count EXCEEDS LargeApplyItemThreshold")
 	}
+}
+
+// importIssues at the large-apply threshold keeps the client's ordinary
+// ceiling: `bd import` cuts every request to 100 rows, so none is dialed under
+// LargeApplyTimeout, and a request that stalls is the one the import splits.
+func TestImportIssuesAtTheLargeApplyThresholdKeepsTheClientCeiling(t *testing.T) {
+	c, _ := newSlowWriteClient(t, "issues.import")
+	rows := make([]apigen.ImportRow, LargeApplyItemThreshold)
+	for i := range rows {
+		rows[i] = apigen.ImportRow{Issue: apigen.ImportIssue{ID: fmt.Sprintf("bd-%d", i), Title: "t"}}
+	}
+	_, err := c.ImportIssues(ctx(t), apigen.ImportIssuesRequest{Actor: "w", Issues: rows})
+	wantClientTimeout(t, "ImportIssues at the threshold", OpImportIssues, err)
 }

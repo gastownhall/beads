@@ -56,6 +56,11 @@ var crossPackagePins = []crossPackagePin{
 	{Test: "TestSweepSendsTheS4MembersOnceTheServerAdvertisesThem", File: "internal/httpclient/bulk_roles_test.go"},
 	{Test: "TestCreateRefusesTheGateMembersAgainstAServerWithoutTheToken", File: "internal/httpclient/gate_fields_test.go"},
 	{Test: "TestUpdateRefusesTheGateMembersAgainstAServerWithoutTheToken", File: "internal/httpclient/gate_fields_test.go"},
+	{Test: "TestImportBatchRefusesEveryMemberTheWireExcludes", File: "internal/httpclient/importer_test.go"},
+	{Test: "TestImportRefusesAnIDLessRowBeforeTheDial", File: "internal/httpclient/importer_test.go"},
+	{Test: "TestMaybeAutoImportJSONLSkipsAnHTTPWorkspace", File: "cmd/bd/auto_import_http_skip_test.go"},
+	{Test: "TestImportHTTPSendPlanReportsTheCommittedPrefix", File: "cmd/bd/import_http_test.go"},
+	{Test: "TestHTTPImportLookupHidesTheRelationLoaders", File: "cmd/bd/import_http_test.go"},
 }
 
 // crossPackagePinDirs are the packages a ledger pin may live in. Adding one is
@@ -365,7 +370,7 @@ func TestLedgerPinRuleFires(t *testing.T) {
 // (all 12 F-, 36 of 39 L, 37 of 43 W-). It only ever goes down: pinning a row
 // with a real test deletes its ID from todoPinnedRowsAtFreeze and lowers this
 // by one.
-const ledgerTODOPinCeiling = 85
+const ledgerTODOPinCeiling = 84
 
 // todoPinnedRowsAtFreeze is WHICH rows were TODO-pinned when the ratchet froze,
 // sorted. Recording the set, not just the count, means pinning one row and
@@ -415,7 +420,6 @@ var todoPinnedRowsAtFreeze = []string{
 	"L3",
 	"L4",
 	"L5",
-	"L6",
 	"L7",
 	"L8",
 	"L9",

@@ -92,6 +92,11 @@ func startQueryRecordingProxy(t *testing.T, upstream string) (string, *queryReco
 // onto the listed parent and a blocks edge onto a listed issue, and a read of
 // the whole workspace would name it as an anchor.
 //
+// The pretty renderings also draw the gated marker, which reads the targets of
+// the listed issues' blocking edges: one id-set lookup (GetIssuesByIDs over
+// listIssues id), pinned to exactly those targets. --format digraph draws no
+// marker and reads none.
+//
 // The ids are not dotted, so the nesting the tree prints can only have come
 // from the parent-child edges this read returned: if the read failed, the tree
 // would fall back to dotted-id nesting and print every issue as a root.
@@ -160,14 +165,20 @@ func TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges(t *testing.T) {
 		// page marks a rendering of the listing's page, held to the --json
 		// budget; the --parent tree is a walk, not a page.
 		page bool
-		want []string
+		// gateTargets are the ids the gated marker's one target read names:
+		// the targets of the blocking edges listed issues own (b blocks a).
+		// The related edge (loner onto a) is not a gate, and hidden, which
+		// blocks on loner, is not listed. A rendering that draws no status
+		// marker (--format digraph) reads none.
+		gateTargets []string
+		want        []string
 	}{
 		{
-			name: "tree", args: []string{"list"}, anchors: listed, page: true,
+			name: "tree", args: []string{"list"}, anchors: listed, page: true, gateTargets: []string{childA},
 			want: []string{"├── ○ " + childA, "└── ○ " + childB},
 		},
 		{
-			name: "deps all", args: []string{"list", "--deps=all"}, anchors: listed, page: true,
+			name: "deps all", args: []string{"list", "--deps=all"}, anchors: listed, page: true, gateTargets: []string{childA},
 			want: []string{"[depends-on]", "[related]"},
 		},
 		{
@@ -175,7 +186,7 @@ func TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges(t *testing.T) {
 			want: []string{"└── ○ " + childA},
 		},
 		{
-			name: "parent tree", args: []string{"list", "--parent", parent}, anchors: []string{parent, childA, childB},
+			name: "parent tree", args: []string{"list", "--parent", parent}, anchors: []string{parent, childA, childB}, gateTargets: []string{childA},
 			want: []string{"├── ○ " + childA, "└── ○ " + childB},
 		},
 		{
@@ -189,11 +200,24 @@ func TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges(t *testing.T) {
 			reqs := rec.snapshot()
 			t.Logf("bd %s: %d requests: %v", strings.Join(tc.args, " "), len(reqs), reqs)
 
-			var edgeReads []recordedRequest
+			var edgeReads, gateReads []recordedRequest
 			for _, r := range reqs {
-				if r.path == "/v0/beads/dependencies" {
+				switch {
+				case r.path == "/v0/beads/dependencies":
 					edgeReads = append(edgeReads, r)
+				case r.path == "/v0/beads/issues" && r.query.Has("id"):
+					gateReads = append(gateReads, r)
 				}
+			}
+			// The gated marker reads its blocking targets in ONE id-set
+			// lookup (GetIssuesByIDs over listIssues id), never one per row.
+			var gateIDs []string
+			for _, r := range gateReads {
+				gateIDs = append(gateIDs, r.query["id"]...)
+			}
+			if len(gateReads) > 1 || !slices.Equal(slices.Sorted(slices.Values(gateIDs)), slices.Sorted(slices.Values(tc.gateTargets))) {
+				t.Errorf("bd %s made gate-target reads %v, want one naming exactly %v",
+					strings.Join(tc.args, " "), gateReads, tc.gateTargets)
 			}
 			if len(edgeReads) != 1 {
 				t.Fatalf("bd %s made %d listDependencies requests, want exactly 1 (the listed issues' edges): %v",
@@ -205,8 +229,8 @@ func TestE2E_ListTextRenderingsReadOnlyTheListedIssuesEdges(t *testing.T) {
 				t.Errorf("bd %s read the edges of %v, want exactly the listed issues %v",
 					strings.Join(tc.args, " "), got, want)
 			}
-			if tc.page && len(reqs) > base+1 {
-				t.Errorf("bd %s made %d requests; bd list --json makes %d, and the text rendering may add only its one edge read",
+			if tc.page && len(reqs) > base+1+len(gateReads) {
+				t.Errorf("bd %s made %d requests; bd list --json makes %d, and the text rendering may add only its one edge read and its one gate-target read",
 					strings.Join(tc.args, " "), len(reqs), base)
 			}
 			for _, w := range tc.want {

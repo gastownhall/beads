@@ -345,6 +345,8 @@ func runServe() error {
 			DependencyEditor:  roles.dependencyEditor,
 			MetadataCAS:       roles.metadataCAS,
 			BatchApplier:      roles.batchApplier,
+			Importer:          roles.importer,
+			ImportUnavailable: roles.importUnavailable,
 			Memories:          roles.memories,
 			// Nil when this backend has no journal seam and the workspace never
 			// asked for one; Listen requires it exactly when the flag below is
@@ -712,6 +714,7 @@ type serveRoleSource interface {
 	DependencyEditor() (issueops.DependencyEditor, error)
 	MetadataCAS() (issueops.MetadataCAS, error)
 	BatchApplier() (issueops.BatchApplier, error)
+	Importer() (issueops.Importer, error)
 	Memories() (memoryops.Memories, error)
 }
 
@@ -782,6 +785,29 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 		{"dependency editor", func() (err error) { roles.dependencyEditor, err = src.DependencyEditor(); return }},
 		{"metadata cas", func() (err error) { roles.metadataCAS, err = src.MetadataCAS(); return }},
 		{"batch applier", func() (err error) { roles.batchApplier, err = src.BatchApplier(); return }},
+		{"importer", func() (err error) {
+			roles.importer, err = src.Importer()
+			// bd serve inside a `bd connect` workspace does NOT relay imports,
+			// although the http client has an import role: relaying would
+			// spend the relay's own credential on an unauthenticated caller,
+			// drop the caller's Idempotency-Key, skip the 100-row cut and
+			// turn the upstream's 403/429/503/504 into a 500. It binds the
+			// refusal instead, so the handshake withholds issues.import and a
+			// client refuses before dialing. A real relay is a follow-up.
+			if err == nil && serveSourceIsHTTPWorkspace(src) {
+				roles.importer = nil
+				err = &storage.ErrUnsupported{Op: "Importer", Backend: "http"}
+			}
+			// A backend with no import role does not stop the server:
+			// everything else it serves is unaffected, and an import answers
+			// the backend's own refusal.
+			var unsupported *storage.ErrUnsupported
+			if errors.As(err, &unsupported) {
+				roles.importer, err = serveRefusingImporter{err: err}, nil
+				roles.importUnavailable = true
+			}
+			return
+		}},
 		{"memories", func() (err error) { roles.memories, err = src.Memories(); return }},
 		{"events journal", func() error {
 			// storage.UnwrapStore rather than the ONE peel above, and that is not
@@ -795,8 +821,8 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 			// A ROLE REACHED BY ASSERTION IS NOT A ROLE OUTSIDE THE RULES.
 			// journalops.Journal is a facade role with a contract tier and a
 			// per-leg lock like every other; what it has no accessor for is
-			// the reason issueops.Importer has none either — the capability is
-			// not on storage.DoltStorage's published surface, so the census
+			// that the capability is not on storage.DoltStorage's published
+			// surface, so the census
 			// that would otherwise miss it reads SOURCE rather than reflecting
 			// over accessors (backend/conformance/role_coverage_scan_test.go).
 			// The assertion below is what a front door does with such a role,
@@ -921,6 +947,14 @@ type serveRoles struct {
 	// transaction open while they run. Every other role here costs at most one
 	// per mutation.
 	batchApplier issueops.BatchApplier
+	// importer is the interchange upsert behind issues:import. Its hook
+	// accessor recurses unwrapped (an import fires no hooks by design), so the
+	// peel costs it nothing, but it is taken off the same peeled store as every
+	// other role so the telemetry layer still spans it.
+	importer issueops.Importer
+	// importUnavailable is set when the backend has no import role and
+	// importer only refuses; the handshake then withholds issues.import.
+	importUnavailable bool
 	// memories is the one role here that is not an issueops role: the memory
 	// plane is user data riding in the config table under its own merge class,
 	// so it has its own leaf package.
@@ -964,4 +998,25 @@ func serveResolvedMode(info domain.ContextInfo, db serveDatabase) string {
 		return info.DoltMode + " (external dolt)"
 	}
 	return info.DoltMode + " (managed dolt)"
+}
+
+// serveSourceIsHTTPWorkspace reports whether bd serve's role source is a `bd
+// connect` workspace's http store (through any decorator chain).
+func serveSourceIsHTTPWorkspace(src serveRoleSource) bool {
+	if ds, ok := src.(storage.DoltStorage); ok {
+		return isHTTPWorkspaceStore(ds)
+	}
+	if u, ok := src.(storage.Unwrapper); ok {
+		return isHTTPWorkspaceStore(u.Unwrap())
+	}
+	return false
+}
+
+// serveRefusingImporter is the import role bd serve binds when its backend has
+// none: every batch answers the backend's typed refusal, and nothing is
+// written.
+type serveRefusingImporter struct{ err error }
+
+func (r serveRefusingImporter) ImportBatch(context.Context, issueops.ImportBatchRequest) (issueops.ImportBatchResult, error) {
+	return issueops.ImportBatchResult{}, r.err
 }

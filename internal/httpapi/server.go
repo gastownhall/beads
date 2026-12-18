@@ -375,6 +375,15 @@ type Config struct {
 	// source — so a single hundred-item request served unpeeled would run a
 	// hundred of the workspace's subprocesses inside one HTTP call.
 	BatchApplier issueops.BatchApplier
+	// Importer is the interchange upsert behind POST /v0/beads/issues:import —
+	// the write half of `bd import`. Required on the same terms as every other
+	// role: a Config missing it would bind and nil-dereference on the first
+	// request that reached that handler.
+	//
+	// An import fires no hooks by design, so the store accessor's hook layer
+	// passes it through unwrapped (storage/hook_importer.go) and RoleFiresHooks
+	// has nothing to find on it.
+	Importer issueops.Importer
 	// Memories is the workspace's persistent memory plane, and the one field
 	// here that is not an issueops role: memories are user data riding in the
 	// config table under their own merge class, not settings, so they have
@@ -434,6 +443,11 @@ type Config struct {
 	// a server that advertises the token without enforcing the policy makes
 	// every client skip it.
 	ExternalDependencyPolicy bool
+	// ImportUnavailable reports that the Importer this server was handed only
+	// refuses: its backend has no import role (bd serve over a `bd connect`
+	// workspace). The handshake then leaves CapIssuesImport out, so a client
+	// that checks capabilities never dials an import that can only fail.
+	ImportUnavailable bool
 	// Workspace is the startup snapshot GET /v0/beads/context answers from.
 	// Only the allowlisted fields are ever serialized — see contextResponse,
 	// which names the whole set and the reasons for the exclusions.
@@ -489,6 +503,7 @@ type Server struct {
 	issueDependencies issueops.DependencyEditor
 	issueMetadataCAS  issueops.MetadataCAS
 	issueBatchApplier issueops.BatchApplier
+	issueImporter     issueops.Importer
 	workspaceMemories memoryops.Memories
 	eventsJournal     storage.EventsJournalCursor
 
@@ -704,6 +719,7 @@ func Listen(cfg Config) (*Server, error) {
 		issueDependencies: cfg.DependencyEditor,
 		issueMetadataCAS:  cfg.MetadataCAS,
 		issueBatchApplier: cfg.BatchApplier,
+		issueImporter:     cfg.Importer,
 		workspaceMemories: cfg.Memories,
 		eventsJournal:     cfg.EventsJournal,
 
@@ -813,12 +829,12 @@ func Listen(cfg Config) (*Server, error) {
 // "all or nothing" would turn an honest condition into a special case inside
 // three functions. It is checked once, on its own, below.
 func sourceRoles(cfg Config) []any {
-	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.Memories, cfg.MetadataCAS}
+	return []any{cfg.Reader, cfg.Claimer, cfg.ReadyClaimer, cfg.Releaser, cfg.Lifecycle, cfg.BatchCloser, cfg.Settings, cfg.Stats, cfg.CycleDetector, cfg.EdgeReader, cfg.GraphCounter, cfg.BatchGetter, cfg.LeaseReclaimer, cfg.Heartbeater, cfg.BlockedLister, cfg.Relations, cfg.Commenter, cfg.BlockingAnnotator, cfg.TreeWalker, cfg.ReadyCounter, cfg.Counter, cfg.Querier, cfg.Sweeper, cfg.Deleter, cfg.BatchCreator, cfg.DependencyEditor, cfg.BatchApplier, cfg.Importer, cfg.Memories, cfg.MetadataCAS}
 }
 
 // roleSourceNames spells sourceRoles for the refusal message, in the same
 // order, so a caller reading the error learns the whole set it must pass.
-const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, Memories and MetadataCAS"
+const roleSourceNames = "Reader, Claimer, ReadyClaimer, Releaser, Lifecycle, BatchCloser, Settings, Stats, CycleDetector, EdgeReader, GraphCounter, BatchGetter, LeaseReclaimer, Heartbeater, BlockedLister, Relations, Commenter, BlockingAnnotator, TreeWalker, ReadyCounter, Counter, Querier, Sweeper, Deleter, BatchCreator, DependencyEditor, BatchApplier, Importer, Memories and MetadataCAS"
 
 func anyRoleSet(cfg Config) bool {
 	return slices.ContainsFunc(sourceRoles(cfg), func(r any) bool { return r != nil })
@@ -1460,6 +1476,22 @@ func (s *Server) batchApplier(r *http.Request) (issueops.BatchApplier, error) {
 	}
 	var src uow.BatchApplierSource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
 	return src.BatchApplier()
+}
+
+// importer returns the interchange upsert for one request, on the same terms
+// as every role above and held by INTERFACE so uow.ImporterSource is
+// load-bearing rather than decorative.
+//
+// It goes out UNWRAPPED: ImportBatchResult is a VALUE carrying slices of ids,
+// so no handler dereferences anything this role returned. The rows the request
+// handed in are the handler's own and stay as sent on every outcome but a
+// landed batch, which only normalizes them.
+func (s *Server) importer(r *http.Request) (issueops.Importer, error) {
+	if s.provider == nil {
+		return s.issueImporter, nil
+	}
+	var src uow.ImporterSource = timedProvider{inner: s.provider, rec: requestInfo(r.Context())}
+	return src.Importer()
 }
 
 // memories returns the persistent-memory surface for one request, on the same

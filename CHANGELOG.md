@@ -237,6 +237,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd serve` publishes `POST /v0/beads/issues:import` (`importIssues`,
+  capability `issues.import`), the write half of `bd import`.** The operation
+  and its schemas are bd-enterprise's definition copied verbatim, so a client
+  that speaks it works against both servers. One request lands up to 1000
+  interchange rows (16 MiB) as one transaction under `bd import`'s upsert
+  contract: an older row is reported in `stale_rejected_ids` rather than
+  written, an edge that cannot land is dropped and reported in
+  `skipped_dependencies`, `conflict_skip` makes every row insert-if-new while
+  its labels, comments and edges still merge, and `dry_run` applies the batch
+  and rolls it back. A request over 100 rows takes the large-write slot
+  `issues:batchApply` uses. Every refusal (an id-less, blank-titled or
+  `tombstone` row, a value wider than storage, a timestamp more than five
+  minutes in the future, an id the other plane holds, a comment id another
+  comment holds) happens before anything is written and names its row.
+  `storage.DoltStorage` gains the `Importer()` accessor on the Dolt and
+  embedded backends, and on the http client, which `bd import` uses (below).
+  A `bd serve` inside a `bd connect` workspace still withholds the
+  `issues.import` token: it does not relay imports to its upstream. `bd serve`
+  has no per-operation scopes: any token `--auth-token-file` accepts may
+  import.
+
+  **Changed for every `bd import`:** a row that names two different comments
+  by the same comment `id` (twice in one issue's `comments`) is now refused,
+  and the import batch it is in fails, with an error naming the comment id
+  and the issue. Before, the second comment was silently dropped. Re-importing
+  the same comment is unchanged.
+
+- **`bd import` works on a workspace attached with `bd connect`.** It used to
+  refuse (`operation "CreateIssuesWithFullOptions" not supported by the http
+  backend`). The file is checked whole before anything is sent (every row
+  needs its id and every comment its `created_at`, so a re-sent request
+  cannot add a comment twice), then sent to `importIssues` in requests of at
+  most 100 rows and 1 MiB on every server, each one transaction under the
+  local import's chunked contract: committed requests are durable, a failure
+  says how many rows are committed, and a re-run converges. Each request
+  carries an `Idempotency-Key`; a request that times out is split in halves
+  rather than re-sent whole; a 429, 502, 503, 504 or transport failure is
+  retried, bounded. Memory records go through `rememberMemory`, after a
+  one-row `dry_run` probe, so a caller the import is refused to (on Beads
+  Cloud, any key without `beads:issues.import`, which only an admin
+  service-principal key holds) is refused before any memory is written, and
+  the server's 403 is printed as the server wrote it. `--dry-run` classifies
+  as a local import does and also has the server validate every request.
+  Three differences from a local import, recorded in the divergence ledger:
+  the import is chunked rather than one transaction, the server's
+  `issue_prefix` is never seeded or synced from `config.yaml`, and a re-run
+  reports a row that ties the stored one as imported (it is rewritten to the
+  same values) rather than unchanged. The pre-run auto-import, and the git
+  hook's JSONL import, now skip a connected workspace explicitly, so a local
+  `issues.jsonl` is never imported into a shared server as a side effect
+  (ledger row L6, retired). A bare `bd import` on a connected workspace
+  refuses: name the file, or use `bd import -`. Server text that `bd import`
+  prints (skipped dependencies, the change summary) is stripped of control
+  sequences. `bd serve` inside a connected workspace does not relay imports.
+
+  **Changed for every `bd import`:** a row's `metadata` now compares as a JSON
+  value, not as bytes, when the import decides whether the row changed. Two
+  renderings of the same document (key order, spacing, escaping) no longer
+  count as an update, so `updated_issues` and the updated/unchanged counts no
+  longer list a row whose metadata only differs in formatting.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
@@ -1740,6 +1801,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **`bd connect` workspaces look up many issues by id at once.** The http
+  backend had no `GetIssuesByIDs`, so every command that reads a set of ids
+  refused with `operation "GetIssuesByIDs" not supported by the http backend`
+  or degraded. It is now served by `listIssues` with the repeatable `id`
+  filter (`issues.list.ids`): the ids are deduplicated and sent at most 200 per
+  request, every status, template, gate, infra and wisp row is found as it is
+  locally, and an id that names no row is simply absent. A server that does
+  not advertise `issues.list.ids` is refused before any request, naming the
+  token. `bd import --dry-run` now works over `bd connect` (a real `bd import`
+  still refuses, at `CreateIssuesWithFullOptions`), pretty `bd list` marks
+  gated rows as a local workspace does, and `bd ready --explain` reports its
+  blockers in full instead of with blank titles.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
