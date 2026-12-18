@@ -1896,10 +1896,10 @@ commands:
     cases:
       - id: repo-add
         class: refuses
-        note: 'bd connect writes no config.yaml, where repos.additional lives; whether multi-repo sync applies over connect is unruled'
+        note: 'multi-repo hydration needs a local database; bd connect now records issue-prefix in config.yaml (gascity#10101 bd3), so the repo commands refuse a connected workspace by name rather than by the missing file'
         args: [repo, add, '.', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo add is not supported on a connected workspace
   - command: bd repo list
     cases:
       - id: repo-list
@@ -1907,7 +1907,7 @@ commands:
         note: see repo-add
         args: [repo, list, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo list is not supported on a connected workspace
   - command: bd repo remove
     cases:
       - id: repo-remove
@@ -1915,7 +1915,7 @@ commands:
         note: 'see repo-add; bd repo remove reads repos.additional before it deletes any issue'
         args: [repo, remove, '{file:other-repo}', '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo remove is not supported on a connected workspace
         embedded_exit: 1
   - command: bd repo sync
     cases:
@@ -1924,7 +1924,7 @@ commands:
         note: see repo-add
         args: [repo, sync, '--json']
         exit: 1
-        words: no \.beads/config\.yaml found
+        words: repo sync is not supported on a connected workspace
   - command: bd restore
     cases:
       - id: restore

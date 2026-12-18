@@ -1768,6 +1768,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets the pattern from the next `bd connect` to the same server, or by
   adding `*.gate.lock*` to the project `.gitignore` by hand.
 
+- **`bd connect` records the project's issue prefix in `.beads/config.yaml`.**
+  Connect reads the project's `issue_prefix` from the server and writes it as
+  `issue-prefix` when the workspace has none, so a tool that reads a
+  workspace's prefix from that file (Gas City's `gc rig add --adopt`) finds the
+  server's. A local `issue-prefix` that disagrees refuses the connect, naming
+  both, before anything is written; it is never overwritten. When the read
+  fails or the project has no prefix, connect prints a note and still
+  succeeds. `--json` reports it as `issue_prefix`. A config.yaml on a
+  connected workspace no longer changes other commands: `bd create --id` does
+  not send its `issue-prefix` to the server (which refused every unforced
+  explicit id), `bd config validate` does not ask for `federation.remote`, and
+  `bd repo add|list|remove|sync` refuse a connected workspace by name
+  (gastownhall/gascity#10101, item bd3).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered
