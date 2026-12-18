@@ -371,6 +371,8 @@ func serveConfig(t *testing.T, s storage.DoltStorage) httpapi.Config {
 	fail("MetadataCAS")
 	cfg.BatchApplier, err = s.BatchApplier()
 	fail("BatchApplier")
+	cfg.LabelEditor, err = s.LabelEditor()
+	fail("LabelEditor")
 	cfg.Memories, err = s.Memories()
 	fail("Memories")
 	cfg.BatchGetter, err = s.BatchGetter()

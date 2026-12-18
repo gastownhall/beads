@@ -106,7 +106,6 @@ var legitimatelyUnsupported = map[string]string{
 	// all, because each is about a database this process does not have.
 	"Bootstrapper":      "issue role: workspace bootstrap is a server-side act",
 	"InitVerifier":      "issue role: init verification is a server-side act",
-	"LabelEditor":       "issue role: no wire operation yet; labels:rename and labels:propagate land with the bd serve slice (L2) and the client wave (L3) moves this to wireBackedAccessors",
 	"VersionReconciler": "issue role: clone-local version markers, meaningless for a client",
 
 	// Raw issue writes. The served writes reach the wire through their roles
@@ -136,7 +135,6 @@ var legitimatelyUnsupported = map[string]string{
 	"RemoveDependency":            "write: raw edge remove (role: DependencyEditor)",
 	"RemoveDependencyWithOptions": "write: raw edge remove (role: DependencyEditor)",
 	"RemoveLabel":                 "write: raw incremental label remove (role: Lifecycle, via IssuePatch.Labels.Remove); AddLabel's reason exactly, on the other half of the same published pair",
-	"RenameLabel":                 "write: no wire operation renames a label across every carrier; v0 publishes no bulk label-rename route, and IssuePatch.Labels is a per-issue add/remove pair with no rename-and-report-merges shape",
 	"ReopenIssue":                 "write: raw reopen (role: Lifecycle)",
 	"UpdateIssue":                 "write: raw update (role: Lifecycle)",
 	"UpdateIssueChecked":          "write: raw checked update (role: Lifecycle)",
@@ -424,6 +422,8 @@ var wireBackedAccessors = []string{
 	"Memories", "IssueLifecycle", "DependencyEditor", "BatchCloser",
 	"MetadataCAS", "BatchApplier", "Counter", "GraphCounter",
 	"Releaser", "Commenter", "IssueRelations", "BatchGetter",
+	// labels:rename and labels:propagate, one request each (label_editor.go).
+	"LabelEditor",
 }
 
 // refusingAccessors is the complement: the ones with no wire operation at all.
@@ -436,10 +436,6 @@ var wireBackedAccessors = []string{
 // process does not have, which no wire operation will ever answer for a client.
 var refusingAccessors = []string{
 	"VersionReconciler", "Bootstrapper", "InitVerifier",
-	// LabelEditor refuses only until its wire slice: the role landed first
-	// (L1) and labels:rename / labels:propagate follow, so it crosses to
-	// wireBackedAccessors with the client wave that dials them.
-	"LabelEditor",
 }
 
 // pendingWireBackedAccessors are the wire-backed rows of D8's matrix whose role

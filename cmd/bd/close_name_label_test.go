@@ -211,6 +211,7 @@ func nameLabelServe(t *testing.T) *url.URL {
 		DependencyEditor:  roles.dependencyEditor,
 		MetadataCAS:       roles.metadataCAS,
 		BatchApplier:      roles.batchApplier,
+		LabelEditor:       roles.labelEditor,
 		Memories:          roles.memories,
 		Workspace:         domain.ContextInfo{ProjectID: "proj-name-label", Database: "beads"},
 		SchemaVersion:     JSONSchemaVersion,

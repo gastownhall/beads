@@ -58,6 +58,8 @@ func TestOperationIdsMatchTheServerRouteTable(t *testing.T) {
 		{OpListDependencyCycles, httpapi.OpListDependencyCycles},
 		{OpAddDependencies, httpapi.OpAddDependencies},
 		{OpRemoveDependency, httpapi.OpRemoveDependency},
+		{OpRenameLabel, httpapi.OpRenameLabel},
+		{OpPropagateLabel, httpapi.OpPropagateLabel},
 		{OpListMemories, httpapi.OpListMemories},
 		{OpRememberMemory, httpapi.OpRememberMemory},
 		{OpGetMemory, httpapi.OpGetMemory},

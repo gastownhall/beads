@@ -94,6 +94,8 @@ var opCapability = map[string]string{
 	OpListDependencyCycles:    "dependencies.cycles",
 	OpAddDependencies:         "dependencies.add",
 	OpRemoveDependency:        "dependencies.remove",
+	OpRenameLabel:             "labels.rename",
+	OpPropagateLabel:          "labels.propagate",
 	OpListMemories:            "memories.list",
 	OpRememberMemory:          "memories.remember",
 	OpGetMemory:               "memories.get",

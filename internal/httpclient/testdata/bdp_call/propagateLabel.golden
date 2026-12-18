@@ -1,0 +1,26 @@
+=== call 1 of 2: getContext
+POST /sys/packages/asbuilt/getContext/-/call
+{
+  "arguments": [],
+  "idempotencyKey": "golden-idempotency-key"
+}
+
+=== call 2 of 2: propagateLabel
+POST /sys/packages/asbuilt/propagateLabel/-/call
+{
+  "arguments": [
+    {
+      "name": "actor",
+      "value": "golden-actor"
+    },
+    {
+      "name": "label",
+      "value": "area:x"
+    },
+    {
+      "name": "parent_id",
+      "value": "bd-1"
+    }
+  ],
+  "idempotencyKey": "golden-idempotency-key"
+}

@@ -237,6 +237,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd serve` publishes `POST /v0/beads/labels:rename` and
+  `POST /v0/beads/labels:propagate`** (operationIds `renameLabel` and
+  `propagateLabel`, capability tokens `labels.rename` and
+  `labels.propagate`). Each runs `issueops.LabelEditor` as one transaction
+  across the whole workspace, both planes, closed issues and templates
+  included, always in the one-wide large-write slot with its extended run
+  budget and no item cap. A rename answers `{renamed, merged, ids}` and
+  records one `label_renamed` event per carrier; no carriers is a 200 with
+  zeros. A propagate answers every child with `added`, records
+  `label_added` only for a child that gained the label, and answers 404
+  for a missing parent. Both refuse the reserved `provides:` prefix with
+  `400` `reason: reserved_label`, and a rename of a label onto itself with
+  `reason: same_label`. Both are callable over BDP as
+  `sys/packages/asbuilt/renameLabel` and `propagateLabel`. The http
+  client's `LabelEditor()` and `RenameLabel` dial them, one request each,
+  and refuse before the dial, naming the token, against a server that does
+  not advertise it: there is no composed fallback.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

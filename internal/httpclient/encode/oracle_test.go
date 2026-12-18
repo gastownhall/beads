@@ -85,6 +85,7 @@ func startOracle(t *testing.T) *oracle {
 		DependencyEditor:  stubDependencyEditor{},
 		MetadataCAS:       stubMetadataCAS{},
 		BatchApplier:      stubBatchApplier{},
+		LabelEditor:       stubLabelEditor{},
 		Memories:          stubMemories{},
 	})
 	if err != nil {
@@ -266,6 +267,7 @@ type (
 	stubReleaser         struct{ issueops.Releaser }
 	stubMetadataCAS      struct{ issueops.MetadataCAS }
 	stubBatchApplier     struct{ issueops.BatchApplier }
+	stubLabelEditor      struct{ issueops.LabelEditor }
 	stubLifecycle        struct{ issueops.Lifecycle }
 	stubSettings         struct{ issueops.WorkspaceConfig }
 	stubStats            struct{ issueops.StatsReporter }
