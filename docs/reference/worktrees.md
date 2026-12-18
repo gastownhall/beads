@@ -179,14 +179,12 @@ Older beads versions had an experimental `sync.branch` workflow that created
 hidden worktrees such as `.git/beads-worktrees/<branch>/`. That workflow has
 been removed.
 
-If a legacy checkout cannot switch branches because a beads-created worktree
-still holds the branch, remove the stale worktree records:
-
-```bash
-rm -rf .git/beads-worktrees
-rm -rf .git/worktrees/beads-*
-git worktree prune
-```
+If a hidden worktree holds a branch, locate it with `git worktree list`.
+Inspect `git -C <path> status` and save any changes, including untracked
+files. Once you confirm the worktree is unused and clean, remove only that
+worktree with `git worktree remove <path>`. If the directory is already
+gone, preview stale records with `git worktree prune --dry-run` before
+pruning. Leave Git's internal directories intact.
 
 If old config still contains a sync branch, clear it:
 
