@@ -135,8 +135,11 @@ truncates before writing cannot lock every client out.
 Tokens are held and compared as SHA-256 digests in constant time, so the
 process holds no raw credential and a heap dump discloses none.
 
-The refusal is `401` with `code: unauthenticated` and `WWW-Authenticate:
-Bearer`. Its `detail` is a fixed string and never echoes what was presented; a
+The refusal is `401` with `code: unauthenticated` and an RFC 6750 challenge:
+`WWW-Authenticate: Bearer realm="beads"` with no credential or another scheme,
+`Bearer realm="beads", error="invalid_request"` for a `Bearer` header with no
+token, and `Bearer realm="beads", error="invalid_token"` for a token the file
+does not hold. BDP mounts send the same header. Its `detail` is a fixed string and never echoes what was presented; a
 missing header, a wrong scheme and an unrecognized token are deliberately one
 code. Each one logs `event=auth_refused` with `reason=missing`,
 `reason=malformed` or `reason=unknown_token`, which is where an operator tells

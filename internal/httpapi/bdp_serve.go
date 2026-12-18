@@ -112,6 +112,11 @@ func (s *Server) failBDP(w http.ResponseWriter, r *http.Request, code, detail st
 	rec := requestInfo(r.Context())
 	rec.code = Code(code)
 	w.Header().Set("Content-Type", "application/problem+json")
+	// RFC 9110 §15.5.2 requires a challenge on every 401. bdpAuthorize sets
+	// the chain's; this covers a 401 from any other path.
+	if c.status == http.StatusUnauthorized && w.Header().Get("WWW-Authenticate") == "" {
+		w.Header().Set("WWW-Authenticate", defaultChallenge)
+	}
 	w.WriteHeader(c.status)
 	_ = json.NewEncoder(w).Encode(bdpProblem{
 		Type:   bdpProblemTypePrefix + code,
@@ -183,9 +188,12 @@ func bdpBase(r *http.Request) string {
 // bdpAuthorize runs the authenticator chain for a BDP mount, answering a
 // refusal as a Core Problem and reporting whether the handler may run.
 func (s *Server) bdpAuthorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	switch res := s.credentialAccepted(r, rec); res.verdict {
-	case authAccepted:
+	res := s.credentialAccepted(r, rec)
+	if res.verdict == authAccepted {
 		return true
+	}
+	setChallenges(w, challengeValues(s.authenticators(), res, r))
+	switch res.verdict {
 	case authAmbiguous:
 		s.failBDP(w, r, "malformed-request", string(ReasonAmbiguousCredential)+" ("+res.header+"): "+ambiguousCredentialDetail)
 	default:

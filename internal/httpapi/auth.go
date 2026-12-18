@@ -330,8 +330,9 @@ type AuthRefusal struct {
 	// invalid_reason otherwise) and must never quote the credential.
 	Reason string
 	// Code is the RFC 6750 §3.1 error code for the challenge, such as
-	// "invalid_request" or "invalid_token", or "" for none. It is not yet
-	// put on the wire.
+	// "invalid_request" or "invalid_token", or "" for none. It goes on this
+	// member's challenges in the 401's WWW-Authenticate, and only if it is a
+	// short lowercase token ([a-z_]{1,64}); anything else is dropped.
 	Code string
 }
 
@@ -502,7 +503,8 @@ func (a *TokenFileAuth) authenticate(r *http.Request) (p Principal, err, reloadE
 	return Principal{Method: MethodStaticBearer}, nil, reloadErr
 }
 
-// Challenge is the bare Bearer scheme v0 answers with today.
+// Challenge is the bare Bearer scheme. The server adds the realm, and the
+// RFC 6750 error code when there is one (challengeValues).
 func (a *TokenFileAuth) Challenge() []Challenge { return []Challenge{{Scheme: "Bearer"}} }
 
 // Label names the token FILE, never a token: the path is configuration an
@@ -556,6 +558,9 @@ type authResult struct {
 	reason string
 	// code is the refusing member's RFC 6750 error code (authRefused only).
 	code string
+	// by is the index in the chain of the member that refused (authRefused
+	// only), so its challenges, and only its, carry code.
+	by int
 	// header names the carrier that made the request ambiguous.
 	header string
 }
@@ -593,7 +598,7 @@ func runChain(chain []Authenticator, r *http.Request, onReload func(error)) auth
 	// token file comes first, the token file's "missing", "malformed" or
 	// "unknown_token", exactly as before the chain.
 	reason := ""
-	for _, a := range chain {
+	for i, a := range chain {
 		p, err := authenticateOne(a, r, onReload)
 		if err == nil {
 			if p.Method == "" {
@@ -604,12 +609,12 @@ func runChain(chain []Authenticator, r *http.Request, onReload func(error)) auth
 		var refusal *AuthRefusal
 		if errors.As(err, &refusal) {
 			if refusal == nil {
-				return authResult{verdict: authRefused, reason: reasonError}
+				return authResult{verdict: authRefused, reason: reasonError, by: i}
 			}
-			return authResult{verdict: authRefused, reason: logReason(refusal.Reason, reasonError), code: refusal.Code}
+			return authResult{verdict: authRefused, reason: logReason(refusal.Reason, reasonError), code: refusal.Code, by: i}
 		}
 		if !errors.Is(err, ErrNotMine) {
-			return authResult{verdict: authRefused, reason: reasonError}
+			return authResult{verdict: authRefused, reason: reasonError, by: i}
 		}
 		var nm notMine
 		if reason == "" && errors.As(err, &nm) && nm.reason != "" {
@@ -705,4 +710,129 @@ func validAuthenticators(chain []Authenticator) error {
 		}
 	}
 	return nil
+}
+
+// ServeRealm is the realm of every challenge bd serve sends (RFC 6750 §3,
+// RFC 9110 §11.5). It is a constant, not configuration: a bd serve process
+// guards one protection space, and the realm only has to be stable so a client
+// can key a cached credential on it. "beads" names the protected resource,
+// not the binary, and is the realm the hosted beads gateway already answers
+// with, so a client sees one realm for the same API whether bd serve or a
+// hosted deployment answers.
+const ServeRealm = "beads"
+
+// RFC 6750 §3.1 error codes the server itself puts on a challenge.
+const (
+	challengeInvalidRequest = "invalid_request"
+	challengeInvalidToken   = "invalid_token"
+)
+
+// challengeValues is the WWW-Authenticate field values for a refusal: every
+// chain member's challenges, in chain order with exact duplicates dropped,
+// each one naming ServeRealm and, where RFC 6750 §3.1 calls for one, an error
+// code. It returns nil for an acceptance.
+//
+//   - Nobody claimed the request and it carries no credential in a scheme any
+//     member challenges with (no Authorization header, or another scheme): no
+//     error code, which is what RFC 6750 §3.1 asks for a request that "lacks
+//     any authentication information".
+//   - Nobody claimed a credential presented in a challenged scheme (a Bearer
+//     token nobody holds): error="invalid_token" on that scheme's challenges.
+//   - A member refused it: that member's AuthRefusal.Code on its challenges.
+//   - More than one credential carrier (the 400): error="invalid_request" on
+//     every challenge.
+//
+// A member's own realm or error param is replaced, so the realm is the same on
+// every challenge and the error code is the server's verdict. Values are
+// rendered by Challenge.String, which drops CR, LF and other control
+// characters and quotes the rest, and a refusal code that is not a short
+// lowercase token is dropped, so a member cannot put caller text or a header
+// break on the wire.
+func challengeValues(chain []Authenticator, res authResult, r *http.Request) []string {
+	code := ""
+	target := func(int, Challenge) bool { return false }
+	switch res.verdict {
+	case authAccepted:
+		return nil
+	case authAmbiguous:
+		code = challengeInvalidRequest
+		target = func(int, Challenge) bool { return true }
+	case authRefused:
+		code = challengeCode(res.code)
+		target = func(i int, _ Challenge) bool { return i == res.by }
+	case authUnclaimed:
+		if scheme, ok := presentedScheme(r); ok {
+			code = challengeInvalidToken
+			target = func(_ int, c Challenge) bool { return strings.EqualFold(httpToken(c.Scheme), scheme) }
+		}
+	}
+	var out []string
+	add := func(c Challenge, withCode bool) {
+		params := []ChallengeParam{{Name: "realm", Value: ServeRealm}}
+		for _, p := range c.Params {
+			if name := httpToken(p.Name); !strings.EqualFold(name, "realm") && !strings.EqualFold(name, "error") {
+				params = append(params, p)
+			}
+		}
+		if withCode && code != "" {
+			params = append(params, ChallengeParam{Name: "error", Value: code})
+		}
+		v := Challenge{Scheme: c.Scheme, Params: params}.String()
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	for i, a := range chain {
+		for _, c := range a.Challenge() {
+			if httpToken(c.Scheme) == "" {
+				continue
+			}
+			add(c, target(i, c))
+		}
+	}
+	if len(out) == 0 {
+		// RFC 9110 §15.5.2: a 401 carries at least one challenge. A chain
+		// whose members offer none still says Bearer.
+		add(Challenge{Scheme: "Bearer"}, res.verdict == authAmbiguous)
+	}
+	return out
+}
+
+// presentedScheme is the scheme of the request's Authorization header when it
+// carries a credential after the scheme, and false otherwise.
+func presentedScheme(r *http.Request) (string, bool) {
+	scheme, cred, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if scheme == "" || strings.TrimSpace(cred) == "" {
+		return "", false
+	}
+	return scheme, true
+}
+
+// challengeCode admits a member's RFC 6750 error code onto the wire only if it
+// is a short lowercase token, the shape of every code RFC 6750 and its
+// extensions define.
+func challengeCode(code string) string {
+	if code == "" || len(code) > 64 {
+		return ""
+	}
+	for i := 0; i < len(code); i++ {
+		if c := code[i]; (c < 'a' || c > 'z') && c != '_' {
+			return ""
+		}
+	}
+	return code
+}
+
+// defaultChallenge is the challenge on a 401 written by a path that did not
+// run the chain: the token file's Bearer, with the realm.
+var defaultChallenge = Challenge{Scheme: "Bearer", Params: []ChallengeParam{{Name: "realm", Value: ServeRealm}}}.String()
+
+// setChallenges puts vals on w as one WWW-Authenticate field line each, which
+// RFC 9110 §11.6.1 allows and spares a client splitting one line on commas.
+func setChallenges(w http.ResponseWriter, vals []string) {
+	h := w.Header()
+	h.Del("WWW-Authenticate")
+	for _, v := range vals {
+		h.Add("WWW-Authenticate", v)
+	}
 }

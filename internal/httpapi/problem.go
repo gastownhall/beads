@@ -1787,11 +1787,12 @@ func Write(w http.ResponseWriter, res Result) {
 	if res.RetryAfterSeconds > 0 {
 		h.Set("Retry-After", strconv.Itoa(res.RetryAfterSeconds))
 	}
-	// RFC 9110 requires the challenge on a 401, and it is set here rather than
-	// at the refusal so a second 401 site could not forget it — the same reason
+	// RFC 9110 requires the challenge on a 401. The authenticator chain sets
+	// its own (realm and RFC 6750 error code) before writing; the default is
+	// set here so a second 401 site could not forget one — the same reason
 	// Retry-After is set from the code above.
-	if res.Problem.Code == string(CodeUnauthenticated) {
-		h.Set("WWW-Authenticate", "Bearer")
+	if res.Problem.Code == string(CodeUnauthenticated) && h.Get("WWW-Authenticate") == "" {
+		h.Set("WWW-Authenticate", defaultChallenge)
 	}
 	w.WriteHeader(res.Problem.Status)
 	_ = json.NewEncoder(w).Encode(res.Problem)

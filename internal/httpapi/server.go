@@ -2129,9 +2129,12 @@ func (s *Server) route(rt route) http.Handler {
 // the log gets instead is the reason — which of the three client mistakes it
 // was — and the request id that ties it to the response.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, rec *reqInfo) bool {
-	switch res := s.credentialAccepted(r, rec); res.verdict {
-	case authAccepted:
+	res := s.credentialAccepted(r, rec)
+	if res.verdict == authAccepted {
 		return true
+	}
+	setChallenges(w, challengeValues(s.authenticators(), res, r))
+	switch res.verdict {
 	case authAmbiguous:
 		s.fail(w, r, InvalidArgument(res.header, ReasonAmbiguousCredential, ambiguousCredentialDetail))
 	default:
