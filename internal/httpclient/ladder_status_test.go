@@ -2,6 +2,8 @@ package httpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -360,7 +362,7 @@ func TestTheMethodIsHandedTheServerAndAfterA401ItsChallenge(t *testing.T) {
 	m := &recordingMethod{}
 	withSectionMethod(t, "rec", m)
 	writeSection(t, "[api.example.com:443]\nmethod = rec\n")
-	p := NewBearerProvider(mustParseURL(t, "https://user:pw@api.example.com/beads"))
+	p := NewBearerProvider(mustParseURL(t, "https://user:pw@api.example.com/beads?x=1#frag"))
 	if _, err := p.Token(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -369,14 +371,41 @@ func TestTheMethodIsHandedTheServerAndAfterA401ItsChallenge(t *testing.T) {
 	if err != nil || !retry {
 		t.Fatalf("RefreshChallenge = %v, %v", retry, err)
 	}
+	// A 401 that carried no challenge: still a refresh, with the refused
+	// token's hash.
+	if _, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Refused: "Bearer tok-2"}); err != nil {
+		t.Fatal(err)
+	}
+	// A refresh told nothing (Refresh): a refresh, no hash.
+	if _, err := p.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.reqs) != 2 {
+	if len(m.reqs) != 4 {
 		t.Fatalf("resolved %d times", len(m.reqs))
 	}
-	first, second := m.reqs[0], m.reqs[1]
+	first, second, third, fourth := m.reqs[0], m.reqs[1], m.reqs[2], m.reqs[3]
 	if first.Origin != "https://api.example.com:443" || first.Resource == nil || first.Resource.User != nil || first.Resource.Path != "/beads" || first.Challenge != nil {
 		t.Errorf("first request = %+v", first)
+	}
+	if first.Resource.RawQuery != "" || first.Resource.Fragment != "" || first.Refresh || first.RefusedSHA256 != "" {
+		t.Errorf("first request = %+v (resource %s)", first, first.Resource)
+	}
+	sha := func(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:]) }
+	if !second.Refresh || second.RefusedSHA256 != sha("tok-1") {
+		t.Errorf("second request = %+v", second)
+	}
+	if !third.Refresh || third.Challenge != nil || third.RefusedSHA256 != sha("tok-2") {
+		t.Errorf("third request (no challenge) = %+v", third)
+	}
+	if !fourth.Refresh || fourth.Challenge != nil || fourth.RefusedSHA256 != "" {
+		t.Errorf("fourth request (Refresh) = %+v", fourth)
+	}
+	for _, r := range m.reqs {
+		if strings.Contains(fmt.Sprintf("%+v", r), "tok-1") || strings.Contains(fmt.Sprintf("%+v", r), "tok-2") {
+			t.Errorf("a request carries a raw refused token: %+v", r)
+		}
 	}
 	if !strings.Contains(first.Where, "[api.example.com:443]") || first.Section == nil {
 		t.Errorf("first request = %+v", first)
@@ -384,8 +413,8 @@ func TestTheMethodIsHandedTheServerAndAfterA401ItsChallenge(t *testing.T) {
 	if second.Challenge != ch {
 		t.Errorf("the challenge did not reach the method: %+v", second.Challenge)
 	}
-	if strings.Join(m.invalidated, ",") != "tok-1" {
-		t.Errorf("InvalidateIf saw %v, want [tok-1]", m.invalidated)
+	if strings.Join(m.invalidated, ",") != "tok-1,tok-2" {
+		t.Errorf("InvalidateIf saw %v, want [tok-1 tok-2]", m.invalidated)
 	}
 }
 
@@ -451,5 +480,17 @@ func TestPlaintextRefused(t *testing.T) {
 	t.Setenv(AllowInsecureCredentialEnv, "1")
 	if PlaintextRefused(Target{BaseURL: mustParseURL(t, "http://bd.example.com")}) {
 		t.Error("BEADS_HTTP_ALLOW_INSECURE=1 still refused")
+	}
+}
+
+func TestOriginIsNormalised(t *testing.T) {
+	for raw, want := range map[string]string{
+		"HTTPS://API.Example.COM/x?y#z": "https://api.example.com:443",
+		"http://Bücher.example:8080":    "http://xn--bcher-kva.example:8080",
+		"http://[::1]:9":                "http://[::1]:9",
+	} {
+		if got := Origin(mustParseURL(t, raw)); got != want {
+			t.Errorf("Origin(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

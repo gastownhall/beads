@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
@@ -58,7 +59,8 @@ as an error.
 --check makes one authenticated request with the credential the ladder
 resolves (running the token command or method if that is the rung in use),
 retried at most once after a 401 if the ladder then yields a different
-credential, and reports whether the server accepted it or, if it refused
+credential (a read whose response headers stall is also replayed once, as on
+every command), and reports whether the server accepted it or, if it refused
 it, which credential was refused and the server's challenge. The request is
 the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
 getContext call, or BDP discovery (GET of the service url) for a BDP
@@ -209,8 +211,11 @@ func (r *recordingProvider) values() []string {
 	return append([]string(nil), r.sent...)
 }
 
-// authScrub removes every sent credential from server-provided text.
+// authScrub removes every sent credential from server-provided text. Control
+// runes are dropped first, so a credential the server splits with them is
+// still found.
 func authScrub(s string, sent []string) string {
+	s = authStripControl(s)
 	for _, v := range sent {
 		if v != "" {
 			s = strings.ReplaceAll(s, v, "[credential removed]")
@@ -333,7 +338,14 @@ func printAuthStatus(w io.Writer, rep authStatusReport) {
 		if r.Cache != nil && (r.Rung == rep.Active || r.Cache.Mode == httpclient.CacheDisk) {
 			fmt.Fprintf(w, "       cache: %s\n", authCacheLine(r.Cache))
 		}
-		warnings = append(warnings, r.Warnings...)
+		for _, warn := range r.Warnings {
+			// Reading the credentials file already printed its permission
+			// warning on stderr; --json carries it, the text does not repeat it.
+			if r.File != nil && warn == configfile.CredentialsFilePermissionWarning(r.File.Path) {
+				continue
+			}
+			warnings = append(warnings, warn)
+		}
 	}
 	for _, warn := range warnings {
 		fmt.Fprintf(w, "Warning: %s\n", warn)
@@ -422,6 +434,8 @@ func authRungLine(r httpclient.RungStatus) string {
 		return "no credentials file path (no home directory and BEADS_CREDENTIALS_FILE unset)"
 	case r.State == httpclient.StateNotFound:
 		return fmt.Sprintf("no [%s] section in %s", strings.Join(f.Spellings, "] or ["), f.Path)
+	case r.State == httpclient.StateNoCredential && f.AfterBOM:
+		return fmt.Sprintf("[%s] in %s is not read: it follows a UTF-8 byte-order mark", f.Section, f.Path)
 	case r.State == httpclient.StateNoCredential:
 		return fmt.Sprintf("[%s] in %s has no password and no method", f.Section, f.Path)
 	}

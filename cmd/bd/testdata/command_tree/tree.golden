@@ -441,7 +441,8 @@ bd auth status
     | --check makes one authenticated request with the credential the ladder
     | resolves (running the token command or method if that is the rung in use),
     | retried at most once after a 401 if the ladder then yields a different
-    | credential, and reports whether the server accepted it or, if it refused
+    | credential (a read whose response headers stall is also replayed once, as on
+    | every command), and reports whether the server accepted it or, if it refused
     | it, which credential was refused and the server's challenge. The request is
     | the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
     | getContext call, or BDP discovery (GET of the service url) for a BDP
