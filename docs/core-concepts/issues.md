@@ -9,23 +9,27 @@ fields.
 
 ## Issue Structure
 
-`bd show <id> --json` returns an array even for one issue. For example,
-filter the response to the fields your script needs with `jq`.
+`bd show <id> --json` returns an array even for one issue.
+Use an ID from `bd list`. This example shows a selection of fields.
 
 ```bash
-bd show bd-a1b2 --json | jq '.[0] | {id, title, issue_type, status, priority}'
+bd show bd-a1b2 --json
 ```
 
-Example with a sample ID (replace `bd-a1b2` with an ID from `bd list`).
-
 ```json
-{
-  "id": "bd-a1b2",
-  "title": "Implement authentication",
-  "issue_type": "feature",
-  "status": "open",
-  "priority": 1
-}
+[
+  {
+    "id": "bd-a1b2",
+    "title": "Implement authentication",
+    "description": "Add JWT-based auth",
+    "issue_type": "feature",
+    "status": "open",
+    "priority": 1,
+    "labels": ["backend", "security"],
+    "created_at": "2024-01-15T10:30:00Z",
+    "updated_at": "2024-01-15T10:30:00Z"
+  }
+]
 ```
 
 See the [JSON reference](/reference/json-schema) for the complete response.
@@ -84,53 +88,18 @@ For example, `bd query "updated>7d"` finds issues updated in the last seven days
 
 [Labels](/core-concepts/labels#renaming-labels) group issues by name.
 [Metadata](/core-concepts/metadata#count-issues-by-metadata) lets you
-count issues by fields such as team. Try this in an empty scratch project.
-
-```bash
-bd create "Fix login timeout" -t bug -l authn --metadata '{"team":"identity"}'
-```
-
-```text
-✓ Created issue: beads-demo-3mu — Fix login timeout
-  Priority: P2
-  Status: open
-```
-
-Count issues for the team you just specified.
-
-```bash
-bd count --metadata-field team=identity
-```
-
-```text
-1
-```
-
-A label rename affects the entire database, including closed issues and
-wisps. Preview the change and check the ID against the issue you created.
-
-```bash
-bd label rename authn auth --dry-run
-```
-
-```text
-Would rename label 'authn' to 'auth': 1 issues
-  beads-demo-3mu Fix login timeout
-```
-
-To apply the rename, run `bd label rename authn auth`.
+count issues by fields such as team.
 
 ## Reading long discussions
 
-Pick an issue with comments from `bd list`. Replace `beads-demo-3mu`
-with its ID to read just the most recent comment.
+Use `--comments-tail` to read the most recent comments. For example,
+here's the last comment on an issue with two comments.
 
 ```bash
 bd show beads-demo-3mu --comments-tail 1
 ```
 
-For example, the comments section of an issue with two comments shows
-how many older comments were hidden.
+The comments section shows how many older comments were hidden.
 
 ```text
 COMMENTS
@@ -151,10 +120,22 @@ when you need the full thread.
 
 ### Blocking Dependencies
 
-`bd dep add <blocked> <blocker>` makes the first bead wait for the second.
-Use `bd dep tree <id>` to see dependencies and `bd ready --explain` to see
-why work is blocked. The [Quick Start](/getting-started/quickstart#add-dependencies)
-shows the effect of closing a blocker.
+The `blocks` relationship affects the ready queue. Use your issue IDs
+in place of these examples from the [Quick Start](/getting-started/quickstart#add-dependencies).
+
+```bash
+# The review depends on the draft
+bd dep add beads-demo-998 beads-demo-331
+
+# View dependencies
+bd dep tree beads-demo-998
+
+# See blocked issues
+bd blocked
+
+# See ready work (not blocked)
+bd ready
+```
 
 ### Structural Relationships
 

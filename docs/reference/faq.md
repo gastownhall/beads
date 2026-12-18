@@ -12,6 +12,13 @@ It uses dependencies to [show which issues are ready](/core-concepts/index).
 Agents in one workspace share a database. Teammates in separate clones
 see changes after [pushing and pulling](/getting-started/sync-setup).
 
+### Why beads instead of GitHub Issues or Jira?
+
+GitHub Issues and Jira give teams a web UI for discussion and planning.
+Beads lets an agent work offline, find unblocked issues with `bd ready`
+and record where it discovered new work with `discovered-from`.
+See [Dependencies](/core-concepts/dependencies) for examples.
+
 ### Can I use Beads alongside GitHub Issues or Jira?
 
 Yes. You can keep public discussion in your existing tracker and use
@@ -19,14 +26,27 @@ Beads to find ready work locally, record discoveries and hand work to
 another agent. [Import selected issues or sync a project](#migration).
 If both systems accept edits, agree on who resolves conflicts.
 
-### Can I use Beads without agents?
+### How is beads different from Taskwarrior?
 
-Yes. Try the [Quick Start](/getting-started/quickstart) from a terminal.
-Use `bd ready` to see what you can work on next.
+Taskwarrior is excellent for personal task management. Beads is built for
+coding agents that share work. An agent can claim an issue, leave notes
+and [resume in another session](/getting-started/agents). You can query
+the underlying SQL database and sync its history through a Git remote.
+
+### Can I use beads without AI agents?
+
+Absolutely. Beads is a good CLI issue tracker for humans too — `bd ready` is useful for anyone managing dependencies. Think of it as "Taskwarrior meets git."
 
 ### What does "beads" stand for?
 
-Each issue is a bead. Dependencies link them like beads on a string.
+Nothing specific — it's a metaphor for linked work items, like beads on a string.
+
+### Is beads production-ready?
+
+Beads is a 1.x product used in production for AI-assisted development.
+For a shared deployment, test your [backup and restore procedure](/recovery/upgrade#restore-a-backup)
+and [coordinate upgrades](/getting-started/upgrading#shared-servers) across clients.
+The [HTTP backend](/cli-reference/serve) is experimental.
 
 ### How do I protect my work?
 
@@ -73,6 +93,8 @@ See [Dolt architecture](/architecture/dolt) for the detailed analysis.
 
 Different clones can pick the same next number offline. Hash IDs let
 each clone generate an ID independently and reduce the chance of a collision.
+For example, one clone might create `bd-a1b2` for “Add OAuth” while
+another creates `bd-f14c` for “Add Stripe”. Both IDs survive the merge.
 See [Hash IDs](/core-concepts/hash-ids) and [Adaptive IDs](/core-concepts/adaptive-ids).
 
 ### What are hierarchical child IDs?
@@ -235,6 +257,13 @@ For any other tracker: export from it (usually CSV or JSON), convert to beads' J
 For GitHub, Jira, and Linear, use the same integrations in the push direction — `bd github sync --push-only`, `bd jira sync --push`, or `bd linear sync --push` for everything, or `bd <tracker> push <ids>` for specific beads. For anything else, `bd export -o issues.jsonl` produces JSONL you can convert with a script and feed to the target system's API.
 
 ## Performance
+
+### How does beads handle scale?
+
+Beads stores issues in a Dolt SQL database. For a large project,
+use `bd count` to count matching issues without printing every row.
+If commands slow down, [check database size and query times](/reference/troubleshooting#slow-queries)
+before deciding whether to split the project.
 
 ### What if my database gets too large?
 

@@ -3,82 +3,108 @@ title: Introduction
 description: Track dependencies, find ready work, and pick up where the last coding session ended.
 ---
 
-When you work with several coding agents, each needs to know what's
-ready, who's already working on it and where the last session stopped.
-Beads (`bd`) is a self-hosted issue tracker that keeps those answers in
-your project. Each issue is a **bead**. Link two beads to record which
-one has to finish first.
+**Beads** (`bd`) is a self-hosted issue tracker for you and your coding agents.
+It keeps track of what's ready, who's working on it and where the last session stopped.
+Each issue is a **bead**.
 
-These docs are for the [Beads 1.4.0 release](https://github.com/gastownhall/beads/releases/tag/v1.4.0).
-The [CLI reference](/cli-reference/index) comes from the same release.
-
-<Warning>
-Upgrading to [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0)?
-[Back up before installing](/getting-started/upgrading). The new CLI refuses
-issue reads and exports from a 1.3.x database until you agree to a one-way
-migration.
-</Warning>
-
-## Where to start
-
-- **Trying Beads?** Bring a terminal and Git. The [Quick Start](/getting-started/quickstart)
-  shows why only one of two open issues is ready.
-- **Directing agents?** [Take the tour](/getting-started/tour). Assign a
-  review, then let two agents choose separate tasks in the same project.
-- **Joining a project?** [Get your team's issues](/getting-started/sync-setup#cloning-to-a-new-computer)
-  after cloning the code.
-- **Resuming work?** [Follow one issue across sessions](/getting-started/agents)
-  or [connect your editor](/getting-started/ide-setup).
+These docs are for the [Beads 1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0) release.
+[Back up before upgrading](/getting-started/upgrading). The new CLI can't read or export
+a 1.3.x database until you agree to a one-way migration.
 
 ## Why Beads?
 
-- **Which issue is ready?** A README review needs a draft. `bd ready` shows
-  **Draft the README** first. Close it and **Review the README** appears.
-- **Who's working on it?** `bd update <id> --claim` assigns the issue
-  and marks it in progress in one step.
-- **Where did we stop?** Append a note to the issue. In a new session,
-  use the same actor name with `bd show --current` to find your work.
+An open issue can still be blocked. When several agents pick work at once,
+each needs to know what can start and what has to wait.
+
+- **AI-native workflows** - [Hash IDs](/core-concepts/hash-ids) let agents create issues independently with little risk of picking the same ID.
+- **Dolt-backed storage** - Dolt is a database that keeps a history of changes. You can work offline and sync with teammates later.
+- **Dependency-aware execution** - If a review depends on a draft, `bd ready` shows the review only after the draft is complete.
+- **Formula system** - Save the steps of a repeatable workflow, such as cutting a release, and reuse them next time.
+- **Multi-agent coordination** - Agents can claim separate issues, route work to another project and wait for approval.
+
+## Quick Start
+
+Install once with Homebrew on macOS or Linux. See [Installation](/getting-started/installation) for npm, the install script and other options.
+
+```bash
+brew install beads
+```
+
+In a new project, `bd init` creates the database and can commit Git hooks and agent instructions.
+Accept the [defaults](/getting-started/quickstart#initialize) for your own local project.
+Joining an existing team? [Get the team's issues](/getting-started/sync-setup#cloning-to-a-new-computer) instead.
+
+```bash
+cd your-project
+bd init
+```
+
+Create your first issue and see what's ready.
+
+```bash
+bd create "Draft the README"
+bd ready
+```
+
+```text
+✓ Created issue: your-project-5pf — Draft the README
+  Priority: P2
+  Status: open
+
+○ your-project-5pf P2 Draft the README
+```
 
 ## Core Concepts
 
-[How Beads Works](/core-concepts/index) explains how issues fit together.
+The whole model on one page: [How Beads Works](/core-concepts/index).
 
 | Concept | Description |
 |---------|-------------|
 | [**Beads (issues)**](/core-concepts/issues) | Work items with priorities, types, labels, and dependencies |
 | [**Dependencies**](/core-concepts/dependencies) | `blocks`, `parent-child`, `discovered-from`, `related` |
-| [**Sync**](/core-concepts/sync-concepts) | Exchange issue history between clones through a Git remote |
-| [**Formulas**](/workflows/formulas) | Save the steps of a recurring task as a template |
-| [**Molecules**](/workflows/molecules) | Turn a template into a set of linked issues for one run |
-| [**Gates**](/workflows/gates) | Wait for approval, a timer or a GitHub event before continuing |
+| [**Sync**](/core-concepts/sync-concepts) | Dolt push/pull over your git remote — no server to run |
+| [**Formulas**](/workflows/formulas) | Declarative workflow templates (TOML or JSON) |
+| [**Molecules**](/workflows/molecules) | Work graphs instantiated from formulas |
+| [**Gates**](/workflows/gates) | Async coordination primitives (human, timer, GitHub) |
 
 ## For AI Agents
 
-Follow [one issue across agent sessions](/getting-started/agents).
-In a synced clone, run `bd dolt pull` first. Check `bd ready --json`. Use an ID from that result with `bd show <id> --json`
-before claiming it. If the claim fails, refresh the list. Another agent may
-have claimed the issue.
+Use `--json` for programmatic access. Use the ID from `bd list` in the
+next commands. Here it's `your-project-5pf`.
 
-If a command reports `migrate_consent.human_decision_required` or
-`remote_migrate_gate.human_decision_required`, stop and show the options
-to the operator. Running a suggested migration command can change the
-database permanently.
+```bash
+bd list --json
+bd show your-project-5pf --json
 
-See [Agent and IDE setup](/getting-started/ide-setup) and
-[JSON output](/reference/json-schema).
+# Track discovered work during implementation
+bd create "Found bug in auth" --description="Details..." \
+  --deps discovered-from:your-project-5pf --json
+```
+
+If the project uses a shared remote, run `bd dolt push` at the end of the session.
+If Beads asks for migration consent, stop and show the options to the operator.
+
+See the [agent workflow](/getting-started/agents) and [Claude Code integration](/integrations/claude-code) for detailed agent instructions.
 
 ## Architecture
 
-Beads uses [Dolt](/architecture/dolt), a database that records changes like Git.
-The default embedded database lives in
-`.beads/embeddeddolt/`. To share issues across machines, configure a
-[Dolt remote](/getting-started/sync-setup) and use `bd dolt push` and
-`bd dolt pull`. A Git commit alone doesn't publish the database.
+```
+Dolt DB (.beads/embeddeddolt/ in embedded mode,
+         .beads/dolt/ in server mode; gitignored)
+    ↕ dolt commit
+Local Dolt history
+    ↕ dolt push/pull
+Remote Dolt repository (shared across machines)
+```
+
+To share issues across machines, configure a [Dolt remote](/getting-started/sync-setup)
+and use `bd dolt push` and `bd dolt pull`. A Git commit alone doesn't publish the database.
 
 ## Next Steps
 
 - [Installation](/getting-started/installation) - Get bd installed
-- [Quick Start](/getting-started/quickstart) - Create your first issues
+- [Quick Start](/getting-started/quickstart) - See how closing the draft makes the review ready
+- [A Tour of Beads](/getting-started/tour) - Give two agents work on the same project
 - [How Beads Works](/core-concepts/index) - The concept model on one page
 - [CLI Reference](/cli-reference/index) - All available commands
 - [Workflows](/workflows/index) - Formulas, molecules, and gates

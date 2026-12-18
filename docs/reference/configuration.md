@@ -59,28 +59,44 @@ When a config.yaml value or environment variable shadows a database key, `bd con
 
 ## Managing Configuration
 
-Try a project setting in a disposable workspace. The `custom.*` namespace
-is for your own keys.
+Run these examples in a disposable project. `bd config set` routes
+startup settings to YAML and shared project settings to the Dolt database.
 
 ```bash
-bd config set custom.team identity
-bd config get custom.team --json
+bd config set validation.on-create warn
+
+# Set many values in one go (validates before writing)
+bd config set-many jira.url=https://example.atlassian.net jira.project=PROJ
+
+bd config get --json jira.url
 ```
 
 ```json
-{"key":"custom.team","schema_version":1,"value":"identity"}
+{
+  "key": "jira.url",
+  "schema_version": 1,
+  "value": "https://example.atlassian.net"
+}
 ```
-
-Inspect the database and YAML settings separately, then remove the example.
 
 ```bash
+# List all database-stored config (with override warnings)
 bd config list
+
+# Show all effective config with provenance (env / config.yaml / default / database)
+bd config show
 bd config show --source config.yaml
-bd config unset custom.team
+bd config show --json
+
+# Remove the example settings
+bd config unset jira.url
+bd config unset jira.project
+bd config unset validation.on-create
 ```
 
-Use `bd config set-many` to validate and write multiple settings together.
-`bd config validate` checks sync settings. `beads.role` lives in Git config.
+Use the `custom.*` namespace for user-defined keys. `beads.role` is stored in Git config.
+To check sync settings, run `bd config validate`. In a local-only project,
+it can report a missing `federation.remote`.
 
 ## YAML-only Keys (Startup Settings)
 
@@ -271,7 +287,7 @@ How it works:
 - If data changed and the throttle interval has passed, `bd` checks the destination directory's on-disk size against `backup.size-cap-mb`. `CALL DOLT_BACKUP('sync', ...)` only ever adds new chunks to the destination — it never prunes ones that became unreachable on the source (history rewrites, superseded data), and Dolt exposes no supported way to GC a backup destination in place. Left uncapped, the destination can only grow until disk fills; this was the root cause of a 2026-06-19 outage where a 1.7GB store produced a 43GB backup directory. Once the cap is reached, auto-backup pauses — nothing is deleted, but no further syncs run until you raise `backup.size-cap-mb` or point `backup.git-repo` at a different git repository, whose `backup/` directory then becomes the destination. `bd backup init` does not end the pause: it configures the separate destination that manual `bd backup sync` pushes to. Set `size-cap-mb: 0` to disable the cap entirely.
 - If the destination is under its cap, a Dolt-native backup is synced to `.beads/backup/` (or to a `backup/` directory inside `backup.git-repo` when configured).
 - State is tracked in `backup_state.json` inside the backup directory. `bd backup status` prints `PAUSED (cap exceeded)` when the destination is over its cap, and its `--json` output reports the same state as `size_cap.exceeded: true` — so an agent/CI caller relying on `--json` or `--quiet` can see that auto-backup has stopped instead of reading a reassuring "Last backup" line while nothing further syncs.
-- The cap applies only to auto-backup; manual `bd backup sync` are not capped.
+- The cap applies only to auto-backup; manual `bd backup sync` runs are not capped.
 
 Manual backups have a separate destination. In an embedded workspace,
 choose a new directory outside the project.
@@ -283,6 +299,8 @@ bd backup status
 ```
 
 Use `bd backup sync` again to update it. Bare `bd backup` prints help.
+`bd backup restore [path]` restores a backup. `bd backup remove` unregisters
+the destination.
 For a shared or external server, coordinate backup on the server host.
 See [backup commands](/cli-reference/backup) and [restoring a backup](/recovery/upgrade#restore-a-backup).
 

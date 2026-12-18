@@ -328,6 +328,11 @@ In hook contexts, `bd prime --hook-json` wraps the output in the SessionStart JS
 bd prime --memories-only
 ```
 
+**Why context efficiency matters:**
+- Compute cost scales with tokens
+- Latency increases with context size
+- Keeping startup instructions short leaves more room for project files and issue details
+
 ## MCP Server (Alternative)
 
 For tools without shell access, use the [MCP server](/integrations/mcp-server).

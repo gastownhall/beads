@@ -36,10 +36,10 @@ which -a bd
 # Example output showing conflict:
 # /Users/you/go/bin/bd        <- From go install (older)
 # /opt/homebrew/bin/bd        <- From Homebrew (newer)
-
 ```
 
-Put the intended installation first on `PATH`. Open a fresh shell and
+This happens when a binary from an earlier `go install` sits in `~/go/bin/`
+ahead of a newer package-manager install. Put the intended installation first on `PATH`. Open a fresh shell and
 verify `bd version`. Keep the matching old binary available until you
 have a [pre-upgrade backup](/getting-started/upgrading).
 
@@ -57,7 +57,11 @@ CPU architecture and installation method.
 
 Check the installed file with `ls -l "$(command -v bd)"`. For a verified
 manual download, ensure you have execute permission on the file and its
-parent directory.
+parent directory. If you own the verified file, you can make it executable.
+
+```bash
+chmod u+x "$(command -v bd)"
+```
 
 ### Antivirus flags bd as malware
 
@@ -69,7 +73,9 @@ See [Antivirus guidance](/reference/antivirus).
 
 ### Database not found
 
-Check `bd where` and any `BEADS_DIR` override. For a fresh Git clone,
+Check `bd where` and any `BEADS_DIR` override. To check a known workspace
+without changing your shell settings, run `BEADS_DIR=/path/to/.beads bd list`.
+For a fresh Git clone,
 [preview bootstrap](/getting-started/sync-setup#cloning-to-a-new-computer).
 Only run `bd init` when creating a new database.
 
@@ -647,7 +653,15 @@ Save any uncommitted work and follow [legacy cleanup](/reference/worktrees#legac
 
 ### `bd ready` shows nothing but I have open issues
 
-Run `bd ready --explain` and inspect a waiting issue with `bd dep tree <id>`.
+Run `bd ready --explain` to see what's waiting. To inspect one issue,
+use its ID from `bd blocked`.
+
+```bash
+bd blocked
+bd dep tree <issue-id>
+bd dep tree <issue-id> --max-depth 10
+```
+
 Check its status, deferral and parent before changing dependencies.
 If the queue looks wrong after an upgrade, [check blocked flags](/getting-started/upgrading#repair-blocked-flags-after-migrating).
 
@@ -676,16 +690,28 @@ bd show <issue-id>
 bd dep tree <issue-id>
 ```
 
-Different dependency types have different meanings — only `blocks` gates
-ready work. See [Dependencies](/core-concepts/dependencies).
+A `blocks` dependency makes one issue wait for another. A `related` link
+doesn't. See [Dependencies](/core-concepts/dependencies).
 
 ## Performance Issues
 
 ### Slow queries
 
-Check `bd stats` and time the specific slow command. Record `bd version`,
-storage mode, issue count and filters when reporting a slowdown. For disk
-growth, preview maintenance with `bd gc --dry-run` and [review the effects](/cli-reference/gc)
+Check the issue count and the size of the active database. For a custom
+data directory, check `bd dolt status` for its location.
+
+```bash
+# Check database stats
+bd stats
+
+# Check on-disk size for your storage mode
+du -sh .beads/embeddeddolt   # embedded mode (default)
+du -sh .beads/dolt           # server mode
+```
+
+Time the specific slow command. Record `bd version`, storage mode, issue
+count and filters when reporting a slowdown. For disk growth, preview
+maintenance with `bd gc --dry-run` and [review the effects](/cli-reference/gc)
 before removing history.
 
 ### High memory usage

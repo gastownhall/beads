@@ -3,9 +3,18 @@ title: Quick Start
 description: Use two example tasks to see what you can start now and what has to wait.
 ---
 
-You can draft a README right away. You can only review it once there's
-a draft. In this exercise you'll track both tasks in Beads. You don't
-need to write a file.
+## Why Beads?
+
+A flat list of open issues gives you two choices.
+
+- Draft the README
+- Review the README
+
+Pick the review first and you're stuck. There's no draft yet.
+
+Beads tracks **dependencies between issues**. Tell Beads that the review
+depends on the draft and `bd ready` shows only the draft. Close it and
+the review becomes ready. You'll try both steps without writing a file.
 
 ## Installation
 
@@ -79,6 +88,7 @@ bd create "Draft the README"
 
 `beads-demo-331` is the draft's ID. **Your IDs will differ.** Copy the
 ID you see and use it wherever this example shows `beads-demo-331`.
+[Hash IDs](/core-concepts/hash-ids) let people create issues independently in different clones.
 
 Now create the review and take note of its ID too.
 
@@ -115,7 +125,20 @@ bd ready
 ○ beads-demo-331 P2 Draft the README
 ```
 
-Only the draft is ready. To see why the review is missing, run `bd ready --explain`.
+Only the draft is ready. To see why the review is missing, ask Beads to explain.
+
+```bash
+bd ready --explain
+```
+
+Look for the review under **Blocked**.
+
+```text
+● Blocked (1 issues):
+
+  beads-demo-998 [P2] Review the README
+    ← blocked by beads-demo-331: Draft the README [open]
+```
 
 ## Finish the draft
 

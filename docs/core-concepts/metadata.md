@@ -3,8 +3,10 @@ title: Issue Metadata
 description: Storing arbitrary JSON on issues as the extension point for integrations and execution hints
 ---
 
-Use `metadata` for project-specific fields that you want to query without
-parsing an issue's title or description.
+Metadata is the preferred extension point for data that is specific to an
+integration, orchestrator, team workflow, or experimental automation.
+Pass a JSON object to `bd create --metadata`. You can query its fields
+without parsing an issue's title or description.
 
 ## Count issues by metadata
 

@@ -215,7 +215,9 @@ Check that the expected issues are ready. Refresh the
 [agent integration](/getting-started/ide-setup) you use, such as `bd setup codex`.
 See the [release checklist](https://github.com/gastownhall/beads/blob/v1.4.0/CHANGELOG.md)
 for settings permissions, credential rotation and persisted protos with gates.
-Use `bd info --whats-new` to browse changes after migrating.
+To see what's changed since the last version you used, run `bd upgrade review`
+or `bd upgrade review --json` for scripts. If there's no previous version
+on record, run `bd info --whats-new` to browse recent changes.
 
 ## Database migrations
 

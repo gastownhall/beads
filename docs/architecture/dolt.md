@@ -901,6 +901,12 @@ bd vc status         # Should show the current branch, no uncommitted changes
 
 ### Server Not Running
 
+**Symptom:** Connection refused errors when using server mode.
+
+```text
+failed to create database: dial tcp 127.0.0.1:3307: connect: connection refused
+```
+
 Run `bd dolt status`. For a stopped, bd-managed server, use `bd dolt start`.
 For an external server, check the configured host and port or socket and
 confirm the server is listening there.

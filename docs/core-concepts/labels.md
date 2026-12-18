@@ -391,9 +391,9 @@ bd label rename authn auth --dry-run
 ```
 
 ```text
-Would rename label 'authn' to 'auth': 2 issues
-  beads-demo-r5f Review password resets
-  beads-demo-rg1 Fix login timeout
+Would rename label 'authn' to 'auth': 2 issues (1 already have 'auth')
+  beads-demo-2um Fix login timeout
+  beads-demo-vxw Review password resets
 ```
 
 If the matches look right, run the command without `--dry-run`.
@@ -403,7 +403,7 @@ bd label rename authn auth
 ```
 
 ```text
-Renamed label 'authn' to 'auth': 2 issues
+Renamed label 'authn' to 'auth': 2 issues (1 already had 'auth')
 ```
 
 If an issue already has `auth`, Beads removes `authn` and counts the issue

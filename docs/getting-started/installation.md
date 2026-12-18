@@ -4,14 +4,25 @@ description: Install the bd CLI, Claude Code plugin, and MCP server on macOS, Li
 ---
 
 Install `bd` once, then use it in each project. The prebuilt CLI includes
-Dolt, a database that keeps a history of issue changes. You can add [editor integrations](/getting-started/ide-setup)
-or an [MCP server](/integrations/mcp-server) for tools without shell access.
-The MCP server also needs `bd`.
+Dolt, a database that keeps a history of issue changes.
 
 <Warning>
 Already have a Beads database? [Back up before updating](/getting-started/upgrading).
 Beads 1.4.0 can refuse even `bd export` on an older database.
 </Warning>
+
+## Components Overview
+
+| Component | What It Is | When You Need It |
+|-----------|------------|------------------|
+| **bd CLI** | Core command-line tool | Always - this is the foundation |
+| **Claude Code Plugin** | Slash commands + enhanced UX | Optional - if you want `/beads:ready`, `/beads:create` commands |
+| **MCP Server (beads-mcp)** | Model Context Protocol interface | For clients without shell access, such as Claude Desktop |
+
+Most users only need the CLI. Both the [Claude Code plugin](/integrations/claude-code-plugin)
+and the [MCP server](/integrations/mcp-server) require `bd`. Install it on
+the machine that runs the integration. Agents can install the CLI without
+cloning the Beads repository.
 
 ## Quick Install (Recommended)
 
@@ -23,11 +34,14 @@ Choose one method. After installing, [check your version](#verifying-installatio
 brew install beads
 ```
 
-If you installed the old tap formula as `bd`, follow
-[Migrating from the old Homebrew tap](/getting-started/upgrading#homebrew)
-to switch to the Homebrew core formula.
+Homebrew core's `beads` formula is the supported Homebrew package. If you
+previously installed the old tap formula as `bd`, see
+[Migrating from the old Homebrew tap](/getting-started/upgrading#homebrew) to
+switch to the core formula.
 
-**npm (macOS, Linux or Windows)** is another option if you have Node.js.
+### npm (macOS/Linux/Windows)
+
+If you have Node.js, you can install the CLI with npm.
 
 ```bash
 npm install -g @beads/bd
@@ -43,6 +57,8 @@ mise use -g github:gastownhall/beads
 ```
 
 The `-g` enables beads globally. To enable project-specific versions, omit it.
+
+Mise's Go backend follows the same caveats as `go install`. Use the release backend above for embedded Dolt.
 
 ### Quick Install Script (macOS/Linux/FreeBSD)
 
@@ -380,14 +396,9 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 
 ### `zsh: killed bd` or crashes on macOS
 
-This is typically caused by CGO/SQLite compatibility issues:
-
-```bash
-# Install an embedded-capable build
-CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest
-```
-
-If you installed via Homebrew, this shouldn't be necessary as the formula already enables CGO. If you're still seeing crashes with the Homebrew version, please [file an issue](https://github.com/gastownhall/beads/issues).
+Check the [macOS troubleshooting steps](/reference/troubleshooting#installation-issues)
+before reinstalling. If a verified binary still crashes, please
+[file an issue](https://github.com/gastownhall/beads/issues).
 
 ### MCP server fails to start (standalone beads-mcp)
 
@@ -434,3 +445,4 @@ To completely remove Beads from a repository, see [Uninstalling](/recovery/unins
 - [Try Beads in a new project](/getting-started/quickstart).
 - [Get the issues for an existing project](/getting-started/sync-setup).
 - [Connect an agent or editor](/getting-started/ide-setup).
+- [Explore examples](https://github.com/gastownhall/beads/tree/v1.4.0/examples).
