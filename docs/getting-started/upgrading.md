@@ -52,7 +52,7 @@ Use the command that matches your install method.
 | go install (embedded-capable) | macOS, Linux, Windows | `CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/cmd/bd@latest` |
 | npm | macOS, Linux, Windows | `npm update -g @beads/bd` |
 | bun | macOS, Linux, Windows | `bun install -g --trust @beads/bd` |
-| From source (Unix shell) | macOS, Linux, FreeBSD | `make install` from the `v1.4.0` checkout |
+| From source (Unix shell) | macOS, Linux, FreeBSD | [Build and install v1.4.0](#from-source) |
 
 ### Quick install script (macOS/Linux/FreeBSD)
 
@@ -100,7 +100,8 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 cd beads
 git fetch --tags
 git switch --detach v1.4.0
-make install
+make build
+sudo mv bd /usr/local/bin/
 ```
 
 ## After Upgrading

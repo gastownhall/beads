@@ -108,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 | **Install script** | Quick setup, CI/CD | Re-run script | curl, bash | Good for automation and one-liners |
 | **go install (nocgo)** | Go developers, simplest install | Re-run command | Go 1.27.3+ | **Server-mode only** (no embedded Dolt) |
 | **go install (cgo)** | Go developers wanting embedded mode | Re-run command | Go 1.27.3+, C compiler | Full embedded-Dolt support |
-| **From source** | Contributors only | `make install` from the `v1.4.0` checkout | Go, git | Full control, can modify code |
+| **From source** | Contributors only | [Build and install v1.4.0](#from-source) | Go, git | Full control, can modify code |
 | **AUR (Arch)** | Arch Linux users | `yay -Syu` | yay/paru | Community-maintained |
 
 **TL;DR:** Use Homebrew if available. Use npm if you're in a Node.js environment. Use the script for quick one-off installs or CI.
@@ -529,7 +529,8 @@ CGO_ENABLED=1 GOFLAGS=-tags=gms_pure_go go install github.com/steveyegge/beads/c
 cd beads
 git fetch --tags
 git switch --detach v1.4.0
-make install
+make build
+sudo mv bd /usr/local/bin/
 ```
 
 Prereleases (e.g. release candidates) are published only as GitHub prereleases
