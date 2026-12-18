@@ -1770,8 +1770,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve starts a fresh one. A helper that exits but leaves a background child
   holding stdout or stderr is now released 2 s after it exits, keeping what it
   printed, instead of when the child exits; a hung one ends within the 30 s
-  timeout plus those 2 s. Only the helper process itself is killed, not its
-  process group, so a helper that prompts on the terminal keeps working.
+  timeout plus those 2 s. On POSIX a stopped helper gets SIGTERM first, so
+  one interrupted mid-prompt can restore the terminal, and is killed 2 s
+  later if it ignores it. Only the helper process itself is signalled, not
+  its process group, so a helper that prompts on the terminal keeps working.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

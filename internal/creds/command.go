@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -330,13 +331,20 @@ var (
 		} else {
 			cmd = exec.CommandContext(ctx, "sh", "-c", command)
 		}
-		// The context's end kills the helper (exec.CommandContext). That is
-		// the helper process only, not a process group: putting the helper
-		// in a group of its own would move it out of the terminal's
-		// foreground group, and a helper that prompts on /dev/tty (gpg's
-		// pinentry, a password manager's unlock) would stop on SIGTTIN.
-		// WaitDelay bounds what a surviving child can still hold: its copy
-		// of stdout or stderr no longer keeps the run alive.
+		// The context's end stops the helper process only, not a process
+		// group: putting the helper in a group of its own would move it out
+		// of the terminal's foreground group, and a helper that reads a
+		// passphrase from /dev/tty itself (a shell helper's `read -s`, a
+		// password manager CLI's unlock prompt) would stop on SIGTTIN.
+		//
+		// On POSIX it is asked to stop with SIGTERM first, so a helper
+		// interrupted mid-prompt can restore the terminal's echo; WaitDelay
+		// later, exec kills it. WaitDelay also bounds what a surviving child
+		// can still hold: its copy of stdout or stderr no longer keeps the
+		// run alive.
+		if runtime.GOOS != "windows" {
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		}
 		cmd.WaitDelay = credCommandWaitDelay
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

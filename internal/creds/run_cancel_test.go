@@ -242,3 +242,153 @@ func TestARunPanicKeepsItsStack(t *testing.T) {
 		t.Errorf("the re-raised panic has no run stack:\n%v", err)
 	}
 }
+
+// TestAStaleRunDoesNotDeleteANewerRun: run A is abandoned, run B starts, then
+// A finishes. A's cleanup must leave B's in-flight entry alone, so a third
+// caller joins B instead of starting a third concurrent helper run.
+func TestAStaleRunDoesNotDeleteANewerRun(t *testing.T) {
+	resetCache(t)
+	const cmd = "helper --stale-delete"
+	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	startedA, startedB := make(chan struct{}), make(chan struct{})
+	var runs atomic.Int32
+	credRunner = func(context.Context, string) ([]byte, error) {
+		switch runs.Add(1) {
+		case 1:
+			close(startedA)
+			<-releaseA // ignores its context: finishes after B started
+			return []byte("canary-A"), nil
+		case 2:
+			close(startedB)
+			<-releaseB
+			return []byte("canary-B"), nil
+		default:
+			return []byte("canary-C"), nil
+		}
+	}
+	ctxA, cancelA := context.WithCancel(context.Background())
+	doneA := make(chan struct{})
+	go func() { defer close(doneA); _, _, _ = CommandSource{Command: cmd}.Resolve(ctxA) }()
+	<-startedA
+	credCacheMu.Lock()
+	callA := credInflight[cmd]
+	credCacheMu.Unlock()
+	cancelA()
+	<-doneA
+
+	resB := make(chan string, 1)
+	go func() {
+		c, _, _ := CommandSource{Command: cmd}.Resolve(context.Background())
+		resB <- c.Value
+	}()
+	<-startedB
+	close(releaseA)
+	<-callA.done // A's cleanup ran while B is in flight
+
+	resC := make(chan string, 1)
+	go func() {
+		c, _, _ := CommandSource{Command: cmd}.Resolve(context.Background())
+		resC <- c.Value
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runs.Load() < 3 {
+		credCacheMu.Lock()
+		joined := credInflight[cmd] != nil && credInflight[cmd].waiters >= 1
+		credCacheMu.Unlock()
+		if joined {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(releaseB)
+	b, c := <-resB, <-resC
+	if n := runs.Load(); n != 2 || b != "canary-B" || c != "canary-B" {
+		t.Fatalf("runs=%d B=%q C=%q; want 2 runs and C joining B", n, b, c)
+	}
+}
+
+// TestALateLeaverKeepsANewerRun: a caller that leaves a run which already
+// completed (its select picked ctx.Done over a closed done) must neither
+// delete nor cancel a newer run of the same command.
+func TestALateLeaverKeepsANewerRun(t *testing.T) {
+	const cmd = "helper --late-leave"
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	done := make(chan struct{})
+	close(done)
+	callA := &credCall{done: done, ctx: ctxA, cancel: cancelA, remaining: 1}
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+	callB := &credCall{done: make(chan struct{}), ctx: ctxB, cancel: cancelB, remaining: 1}
+	credCacheMu.Lock()
+	credInflight[cmd] = callB
+	credCacheMu.Unlock()
+	defer func() { credCacheMu.Lock(); delete(credInflight, cmd); credCacheMu.Unlock() }()
+
+	callA.leave(cmd)
+
+	credCacheMu.Lock()
+	got := credInflight[cmd]
+	credCacheMu.Unlock()
+	if got != callB {
+		t.Fatal("a late leaver of a finished run deleted the newer run's in-flight entry")
+	}
+	if ctxB.Err() != nil {
+		t.Fatal("a late leaver canceled the newer run")
+	}
+}
+
+// TestOnlyAHelpersOwnCleanExitIsSuccess: exec.ErrWaitDelay is the one error
+// read as success. A helper that printed a token and then failed, with or
+// without a child holding stdout, or that was stopped at the timeout, is an
+// error.
+func TestOnlyAHelpersOwnCleanExitIsSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	resetCache(t)
+	origTimeout, origDelay := credCommandTimeout, credCommandWaitDelay
+	credCommandTimeout, credCommandWaitDelay = 2*time.Second, 300*time.Millisecond
+	t.Cleanup(func() { credCommandTimeout, credCommandWaitDelay = origTimeout, origDelay })
+	for _, cmd := range []string{
+		"echo canary-exit-tok; exit 3",
+		"echo canary-exit-tok; sleep 5 & exit 3",
+		"echo canary-exit-tok; sleep 10",
+	} {
+		if c, _, err := (CommandSource{Command: cmd}).Resolve(context.Background()); err == nil {
+			t.Errorf("%q: resolved %q, want an error (the helper failed or was stopped)", cmd, c.Value)
+		}
+	}
+}
+
+// TestAStoppedHelperGetsSIGTERMFirst: on POSIX an abandoned or timed-out
+// helper is asked to stop with SIGTERM, so a helper interrupted mid-prompt
+// can restore the terminal before it goes; one that ignores it is killed
+// WaitDelay later.
+func TestAStoppedHelperGetsSIGTERMFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	resetCache(t)
+	origTimeout, origDelay := credCommandTimeout, credCommandWaitDelay
+	credCommandTimeout, credCommandWaitDelay = 300*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { credCommandTimeout, credCommandWaitDelay = origTimeout, origDelay })
+	dir := t.TempDir()
+
+	marker := filepath.Join(dir, "term")
+	cmd := "trap \"echo term > '" + marker + "'; exit 1\" TERM; sleep 10 & wait $!"
+	if _, _, err := (CommandSource{Command: cmd}).Resolve(context.Background()); err == nil {
+		t.Fatal("a timed-out helper produced no error")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the helper's TERM trap did not run: %v", err)
+	}
+
+	start := time.Now()
+	if _, _, err := (CommandSource{Command: "trap '' TERM; sleep 10 & wait $!; sleep 10"}).Resolve(context.Background()); err == nil {
+		t.Fatal("a helper ignoring SIGTERM produced no error")
+	}
+	if el := time.Since(start); el > credCommandTimeout+credCommandWaitDelay+3*time.Second {
+		t.Errorf("a helper ignoring SIGTERM held the run %v", el)
+	}
+}
