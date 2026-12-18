@@ -1,0 +1,5 @@
+{
+  "apiVersion": "beads.credential/v2",
+  "kind": "CredentialError",
+  "error": "access_denied"
+}
