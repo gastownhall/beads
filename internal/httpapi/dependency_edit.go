@@ -16,7 +16,7 @@ import (
 // The write side of the dependency graph: the wire adapters over
 // issueops.DependencyEditor.
 //
-// They share the claim's posture exactly. The actor is caller-ASSERTED
+// They share the claim's posture exactly. An unbound actor is caller-asserted
 // provenance and not authenticated identity; hooks do not fire and the
 // per-command auto-commit machinery never runs. The only durable effect is the
 // single storage commit the role makes inside its own transaction.

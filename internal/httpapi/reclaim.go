@@ -112,24 +112,11 @@ func (s *Server) reclaimRequest(w http.ResponseWriter, r *http.Request) (issueop
 
 	var request issueops.ReclaimRequest
 
-	raw, ok := members[reclaimActorMember]
+	actor, ok := s.bodyActor(w, r, members)
 	if !ok {
-		s.fail(w, r, InvalidArgument(reclaimActorMember, ReasonInvalidValue,
-			"`"+reclaimActorMember+"` is required"))
 		return issueops.ReclaimRequest{}, false
 	}
-	var actor *string
-	if err := json.Unmarshal(raw, &actor); err != nil || actor == nil {
-		s.fail(w, r, InvalidArgument(reclaimActorMember, ReasonInvalidValue,
-			"`"+reclaimActorMember+"` must be a string"))
-		return issueops.ReclaimRequest{}, false
-	}
-	trimmed, res := validateActor(*actor)
-	if res != nil {
-		s.fail(w, r, *res)
-		return issueops.ReclaimRequest{}, false
-	}
-	request.Actor = trimmed
+	request.Actor = actor
 
 	if raw, ok := members[reclaimOlderThanMember]; ok {
 		var seconds *float64

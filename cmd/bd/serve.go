@@ -94,8 +94,13 @@ AUTHENTICATION
   requires an "Authorization: Bearer <token>" header, GET /v0/beads/context
   included, because it reports the repo root, beads directory and database name.
 
-  The file holds ONE TOKEN PER LINE and every line is accepted. That is the
-  rotation mechanism: write the new token alongside the old, roll the clients
+  Use one token per line. A bare token grants all operations. Optional fields
+  bind the request actor and restrict access to exact v0 operation IDs, e.g.
+    example-token actor=worker ops=getContext,listReadyWork,claimIssue
+  With ops=, unlisted operations return 403. Include getContext for clients
+  that check workspace identity. GET /healthz stays public.
+
+  To rotate, write the new token alongside the old, roll the clients
   over, then delete the old line. The file is re-read while the server runs, so
   both the addition and the removal take effect within about a second and
   neither needs a restart. Write it atomically (a temp file plus rename; a
@@ -131,9 +136,8 @@ WHAT THIS DOES NOT DO
   a successful claim commits inside its own transaction, exactly as a proxied
   CLI claim does today.
 
-  An actor on an HTTP request is caller-asserted provenance for the audit trail,
-  not authenticated identity — the same thing it has always been on the CLI,
-  where any local process can pass any --actor.
+  Unless the token binds an actor, the caller chooses the request actor.
+  A bound actor overrides the request body. Comment authors remain caller-supplied.
 
   It does not run under --readonly, and refuses to start rather than binding.
   Every server it binds publishes the issue-claim operation, and the capability
@@ -173,7 +177,7 @@ func registerServeFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&serveAllowNonLoopback, "allow-non-loopback", false,
 		"Permit a bind beyond loopback. Requires --auth-token-file, since reaching the address would otherwise be the whole authorization")
 	cmd.Flags().StringVar(&serveAuthTokenFile, "auth-token-file", "",
-		"Require an Authorization: Bearer token from this file, one token per line, all accepted. Re-read while running, so rewriting it rotates tokens without a restart (env "+serveTokenFileEnv+")")
+		"Require an Authorization: Bearer token from this file, one token per line with optional actor= and ops= fields. Re-read while running, so rewriting it rotates tokens without a restart (env "+serveTokenFileEnv+")")
 	cmd.Flags().BoolVar(&serveInsecureNoAuth, "insecure-no-auth", false,
 		"Serve a non-loopback bind with NO authentication. Every peer that can reach the address gets full read and claim access")
 	cmd.Flags().StringArrayVar(&serveAllowedHosts, "allowed-host", nil,

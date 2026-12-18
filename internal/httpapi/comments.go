@@ -38,11 +38,8 @@ var addCommentRequestMembers = []string{addCommentAuthorMember, addCommentTextMe
 // to on three legs by its own contract. This file is a decoder, a path bound and
 // a projection.
 //
-// THE AUTHOR IS CALLER-ASSERTED and is not the authenticated principal, on the
-// claim's terms: a configured bearer is shared and surface-wide, so it admits a
-// client to everything and names nobody. What is new here is that the value does
-// not merely attribute the write — it IS part of the row, so a reader of the
-// thread is reading a claim the writer made about itself.
+// The author is part of the stored row and remains caller-supplied even
+// when the token binds the request actor.
 //
 // PLANES: the id resolves across BOTH, so a WISP IS A LEGAL TARGET. The comment
 // lands on the ephemeral thread and reads back from it; only the durable history

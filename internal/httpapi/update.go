@@ -62,7 +62,7 @@ var (
 
 // handleUpdate edits the fields of one issue.
 //
-// It carries the claim's posture verbatim. The actor is caller-ASSERTED
+// It carries the claim's posture verbatim. An unbound actor is caller-asserted
 // provenance for the audit trail and not authenticated identity; hooks do not
 // fire and the per-command auto-commit machinery does not run, exactly as for
 // POST /v0/beads/issues/{id}:claim. The only durable effect is the single
