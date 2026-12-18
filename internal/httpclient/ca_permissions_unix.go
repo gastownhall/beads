@@ -447,3 +447,11 @@ func checkOwnerAndMode(p string, fi caFileStat, isDir bool) error {
 	}
 	return nil
 }
+
+// caFileOwnedByCurrentUser reports whether info (a sidecar ca_file, see
+// CheckSidecarCAFile) is owned by the user bd runs as. A variable so a test
+// can stand in for a file someone else owns.
+var caFileOwnedByCurrentUser = func(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}

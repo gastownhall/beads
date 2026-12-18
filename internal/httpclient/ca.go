@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 
-	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
 )
 
@@ -593,7 +592,7 @@ func transportForFile(path, label string) (http.RoundTripper, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck // http.DefaultTransport is always *http.Transport
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 	transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
-	transport.Proxy = caAwareProxy
+	transport.Proxy = directForLoopback(caAwareProxy)
 
 	transportCacheMu.Lock()
 	defer transportCacheMu.Unlock()
@@ -784,7 +783,7 @@ func parseCAPool(data []byte, path, label string) (*x509.CertPool, error) {
 // unrelated dial or test ordering. httpproxy.FromEnvironment reads the
 // environment fresh on every call.
 func caAwareProxy(req *http.Request) (*url.URL, error) {
-	proxyURL, err := httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	proxyURL, err := envProxy(req)
 	if err != nil {
 		return nil, err
 	}
