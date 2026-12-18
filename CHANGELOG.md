@@ -55,6 +55,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
   release binaries are unchanged.
 
+- **`bd unclaim`, `bd duplicate` and `bd supersede` work on a `bd connect`
+  workspace.** All three failed there with "not supported by the http
+  backend". `bd unclaim` now releases through the server's `issues.release`,
+  so the server decides who holds the issue: a non-holder is refused with the
+  same "is held by ...; coordinate with the holder" sentence as a local
+  workspace (`--force` still releases), `--if-assignee` refuses a mismatch
+  with the local "assignee mismatch" wording (an issue nobody holds is
+  refused as "not assigned"), and `--reason` records its comment through the
+  server's `issues.addComment`. `bd duplicate` and `bd supersede` send the
+  edge and the close as one `issues:batchApply`, so a refused close (a
+  template source) leaves neither the edge nor the close behind. The close
+  is forced, as the local route's close is unguarded: a claimed, blocked or
+  pinned source closes, whoever runs the command. Against a server that does
+  not advertise `issues.release` or `issues.batchApply` the command refuses
+  before sending any write, naming the missing token; against one without
+  `issues.addComment`, `bd unclaim --reason` releases the claim and warns that
+  the reason was not recorded.
+  ([#8796](https://github.com/gastownhall/beads/issues/8796), backport of
+  [#8797](https://github.com/gastownhall/beads/pull/8797))
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no
