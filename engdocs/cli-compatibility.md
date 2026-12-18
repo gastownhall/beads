@@ -180,6 +180,12 @@ advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
 today, cannot take it. There bd omits the session with a notice on stderr
 and the close itself happens as usual. `bd close` records the session everywhere.
 
+On `main`, `bd unclaim` releases through the server (`issues.release`),
+which decides who holds the issue, and `bd duplicate` / `bd supersede` add
+the edge and close the source in one `issues:batchApply`. Against a server
+that does not advertise the token, the command refuses before sending any
+write.
+
 ### Dependencies, routing and history in both versions
 
 [Cross-repo dependencies](../docs/core-concepts/dependencies.md#cross-repo-dependencies)
