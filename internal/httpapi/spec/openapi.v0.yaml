@@ -7857,7 +7857,7 @@ components:
     #
     # Each of the fourteen below is `x-go-type`-pinned to the canonical Go struct,
     # so the generator emits a type ALIAS and no mirror struct exists anywhere.
-    # A fifteenth, the request schema `ImportIssue`, is pinned to `types.Issue`
+    # One more, the request schema `ImportIssue`, is pinned to `types.Issue`
     # too and lives beside the import operation's other schemas.
     # `types.Issue`'s JSON encoding IS this contract; the CLI's `--json`, the
     # JSONL interchange and these bodies all marshal the same struct.

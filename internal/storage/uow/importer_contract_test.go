@@ -53,6 +53,12 @@ func TestImporterContract(t *testing.T) {
 	t.Run("HandsBackOnlyTheRowsThatLanded", func(t *testing.T) {
 		conformance.RunImporterHandsBackOnlyTheRowsThatLanded(t, ctx, fixture)
 	})
+	t.Run("AllowStaleRewritesAnOlderRow", func(t *testing.T) {
+		conformance.RunImporterAllowStaleRewritesAnOlderRow(t, ctx, fixture)
+	})
+	t.Run("DryRunRollsBackEveryTable", func(t *testing.T) {
+		conformance.RunImporterDryRunRollsBackEveryTable(t, ctx, fixture)
+	})
 }
 
 func newUOWImporterFixture(t *testing.T, ctx context.Context, prefix string) conformance.ImporterFixture {

@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/httpapi/apigen"
 	"github.com/steveyegge/beads/internal/httpapi/spec"
 )
 
@@ -52,4 +54,52 @@ func specBlock(raw, start, end string) (string, bool) {
 		return "", false
 	}
 	return raw[from : from+to], true
+}
+
+// TestImportRequestMembersMatchTheHandler pins every level of importIssues'
+// body to the member lists the handler refuses unknown names against: the
+// request, the row, the row's interchange record, and the record's three
+// nested record arrays. The record's list is COMPUTED from types.Issue by the
+// handler, so this is also what holds the document's ImportIssue property list
+// to what the handler admits — the bijection test holds it to the struct.
+//
+// Ported from bd-enterprise (internal/httpapi/spec_parity_test.go@b5794e35),
+// contributed by gascity under the MIT license.
+func TestImportRequestMembersMatchTheHandler(t *testing.T) {
+	doc := loadSpec(t)
+	schemas := mapAt(t, mapAt(t, doc, "components"), "schemas")
+
+	for _, tc := range []struct {
+		schema   string
+		accepted []string
+		goType   reflect.Type
+	}{
+		{"ImportIssuesRequest", importRequestMembers, reflect.TypeOf(apigen.ImportIssuesRequest{})},
+		{"ImportRow", importRowMembers, reflect.TypeOf(apigen.ImportRow{})},
+		{"ImportIssue", importIssueMembers, reflect.TypeOf(apigen.ImportIssue{})},
+		{"Dependency", importDependencyMembers, reflect.TypeOf(apigen.Dependency{})},
+		{"Comment", importCommentMembers, reflect.TypeOf(apigen.Comment{})},
+		{"BondRef", importBondRefMembers, reflect.TypeOf(apigen.BondRef{})},
+	} {
+		t.Run(tc.schema, func(t *testing.T) {
+			accepted := map[string]bool{}
+			for _, name := range tc.accepted {
+				accepted[name] = true
+			}
+			goFields := jsonTagNames(t, tc.goType)
+			if extra := diff(goFields, accepted); len(extra) > 0 {
+				t.Errorf("generated %s declares members the import handler refuses as unknown: %v", tc.schema, extra)
+			}
+			if missing := diff(accepted, goFields); len(missing) > 0 {
+				t.Errorf("the import handler accepts members %s does not declare: %v", tc.schema, missing)
+			}
+			specProps := schemaProperties(t, doc, mapAt(t, schemas, tc.schema))
+			if extra := diff(specProps, accepted); len(extra) > 0 {
+				t.Errorf("the %s schema documents members the import handler refuses: %v", tc.schema, extra)
+			}
+			if missing := diff(accepted, specProps); len(missing) > 0 {
+				t.Errorf("the import handler accepts members the %s schema does not document: %v", tc.schema, missing)
+			}
+		})
+	}
 }

@@ -253,7 +253,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comment holds) happens before anything is written and names its row.
   `storage.DoltStorage` gains the `Importer()` accessor on the Dolt and
   embedded backends; the http client still refuses it until `bd import` over
-  HTTP lands.
+  HTTP lands, and a `bd serve` inside a `bd connect` workspace withholds the
+  `issues.import` token. `bd serve` has no per-operation scopes: any token
+  `--auth-token-file` accepts may import.
+
+  **Changed for every `bd import`:** a row that names two different comments
+  by the same comment `id` (twice in one issue's `comments`) is now refused,
+  and the import batch it is in fails, with an error naming the comment id
+  and the issue. Before, the second comment was silently dropped. Re-importing
+  the same comment is unchanged.
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`

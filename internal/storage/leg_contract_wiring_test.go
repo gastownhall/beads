@@ -149,6 +149,8 @@ func init() {
 		"RunImporterAttributesACrossPlaneCollisionByIndex":        importerNoHTTPDoorWaiverReason,
 		"RunImporterAttributesACommentIDClashByIndex":             importerNoHTTPDoorWaiverReason,
 		"RunImporterHandsBackOnlyTheRowsThatLanded":               importerNoHTTPDoorWaiverReason,
+		"RunImporterAllowStaleRewritesAnOlderRow":                 importerNoHTTPDoorWaiverReason,
+		"RunImporterDryRunRollsBackEveryTable":                    importerNoHTTPDoorWaiverReason,
 
 		"RunACarriedAddressKeepsResolvingAcrossLaterBumps":             retentionEpochNoRoleWaiverReason,
 		"RunADestructiveOperationEnumeratesAffectedAddressesFirst":     retentionEpochNoRoleWaiverReason,

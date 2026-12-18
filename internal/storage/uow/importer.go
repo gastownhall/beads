@@ -1,3 +1,5 @@
+// Contributed by gascity from bd-enterprise (internal/storage/uow/importer.go@b5794e35)
+// to OSS beads under the MIT license.
 package uow
 
 import (

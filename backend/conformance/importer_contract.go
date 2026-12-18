@@ -5,6 +5,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -1082,4 +1083,128 @@ func readImporterUpdatedAt(t *testing.T, ctx context.Context, fixture ImporterFi
 		t.Fatalf("read updated_at of %s: %v", id, err)
 	}
 	return stamp.UTC()
+}
+
+// RunImporterAllowStaleRewritesAnOlderRow pins ImportBatchRequest.AllowStale,
+// the half of the stale guard RunImporterRejectsAStaleRowAndNamesIt leaves
+// out: with it set, a row OLDER than the stored one rewrites it, is counted in
+// Created and is not named in StaleRejectedIDs; the same row without it is
+// rejected and named. Both arms run on one anchor, so a leg that ignored the
+// flag (always rejecting, or always rewriting) fails one of them.
+func RunImporterAllowStaleRewritesAnOlderRow(t *testing.T, ctx context.Context, fixture ImporterFixture) {
+	t.Helper()
+	id := fixture.IssuePrefix + "-impallowstale"
+	newer := time.Date(2024, time.June, 1, 12, 0, 0, 0, time.UTC)
+	older := time.Date(2023, time.June, 1, 12, 0, 0, 0, time.UTC)
+	runImporterBatch(t, ctx, fixture, "allow-stale-seed", importerIssueAt(id, "stored, newer", newer))
+
+	rejected := runImporterBatchWith(t, ctx, fixture, publicops.ImportBatchRequest{
+		Actor: "importer", Issues: []*types.Issue{importerIssueAt(id, "older, guarded", older)},
+		SkipPrefixValidation: true, Source: "allow-stale-off",
+	})
+	if len(rejected.StaleRejectedIDs) != 1 || rejected.StaleRejectedIDs[0] != id || rejected.Created != 0 {
+		t.Errorf("without AllowStale: result %+v, want %s rejected and named, Created 0", rejected, id)
+	}
+	assertImporterScalar(t, ctx, fixture, "title after the guarded older row", id, "stored, newer")
+
+	allowed := runImporterBatchWith(t, ctx, fixture, publicops.ImportBatchRequest{
+		Actor: "importer", Issues: []*types.Issue{importerIssueAt(id, "older, allowed", older)},
+		SkipPrefixValidation: true, AllowStale: true, Source: "allow-stale-on",
+	})
+	if len(allowed.StaleRejectedIDs) != 0 || allowed.Created != 1 {
+		t.Errorf("with AllowStale: result %+v, want no stale rejection and Created 1", allowed)
+	}
+	assertImporterScalar(t, ctx, fixture, "title after the allowed older row", id, "older, allowed")
+}
+
+// RunImporterDryRunRollsBackEveryTable widens the DryRun promise to every
+// table an import can touch. One dry run carrying a new durable row (label,
+// comment, edge), a new wisp (label, comment), a newer rewrite of a stored
+// row, a memory record and a prefix sync must leave every table count, the
+// stored prefix, the rewritten row's title, the working set and the history
+// exactly as they were, and report what would have landed; the same request
+// applied for real must move them, which proves the reads can see a write. A
+// reading a backend does not have (a table its schema lacks) is compared as
+// its error text, which a dry run cannot change either.
+func RunImporterDryRunRollsBackEveryTable(t *testing.T, ctx context.Context, fixture ImporterFixture) {
+	t.Helper()
+	p := fixture.IssuePrefix
+	anchor := p + "-impdryall-anchor"
+	y2022 := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+	y2023 := time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
+	runImporterBatch(t, ctx, fixture, "dry-all-seed", importerIssueAt(anchor, "anchor original", y2022))
+
+	queries := []string{
+		"SELECT COUNT(*) FROM issues", "SELECT COUNT(*) FROM wisps",
+		"SELECT COUNT(*) FROM labels", "SELECT COUNT(*) FROM wisp_labels",
+		"SELECT COUNT(*) FROM comments", "SELECT COUNT(*) FROM wisp_comments",
+		"SELECT COUNT(*) FROM dependencies", "SELECT COUNT(*) FROM wisp_dependencies",
+		"SELECT COUNT(*) FROM events", "SELECT COUNT(*) FROM wisp_events",
+		"SELECT COUNT(*) FROM config",
+		"SELECT COALESCE(MAX(value), '') FROM config WHERE `key` = 'issue_prefix'",
+		"SELECT COUNT(*) FROM dolt_status",
+		"SELECT title FROM issues WHERE id = '" + anchor + "'",
+	}
+	snapshot := func() map[string]string {
+		out := map[string]string{}
+		for _, q := range queries {
+			var s string
+			if err := fixture.QueryScalar(ctx, q, nil, &s); err != nil {
+				out[q] = "ERR " + err.Error()
+				continue
+			}
+			out[q] = s
+		}
+		if fixture.CountHistory != nil {
+			n, err := fixture.CountHistory(ctx)
+			out["history"] = fmt.Sprint(n, err)
+		}
+		return out
+	}
+	request := func(dry bool) publicops.ImportBatchRequest {
+		newRow := importerIssueAt(p+"-impdryall-new", "new durable", y2023)
+		newRow.Labels = []string{"dry-all-l"}
+		newRow.Comments = []*types.Comment{{ID: p + "-dryall-c1", Author: "importer", Text: "durable comment", CreatedAt: y2023}}
+		newRow.Dependencies = []*types.Dependency{{IssueID: newRow.ID, DependsOnID: anchor, Type: types.DepBlocks}}
+		wisp := importerIssueAt(p+"-impdryall-wisp", "new wisp", y2023)
+		wisp.Ephemeral = true
+		wisp.Labels = []string{"dry-all-wl"}
+		wisp.Comments = []*types.Comment{{ID: p + "-dryall-c2", Author: "importer", Text: "wisp comment", CreatedAt: y2023}}
+		rewrite := importerIssueAt(anchor, "anchor rewritten", y2023)
+		rewrite.Labels = []string{"dry-all-al"}
+		return publicops.ImportBatchRequest{
+			Actor: "importer", Issues: []*types.Issue{newRow, wisp, rewrite},
+			Memories:        []publicops.ImportMemory{{Key: "kv.memory." + p + "-dry-all", Value: "x"}},
+			SyncIssuePrefix: p + "dryall", SkipPrefixValidation: true, DryRun: dry, Source: "dry-all",
+		}
+	}
+
+	before := snapshot()
+	dry := request(true)
+	result := runImporterBatchWith(t, ctx, fixture, dry)
+	if result.Created != 3 || result.MemoriesImported != 1 || !result.PrefixSynced {
+		t.Errorf("dry run result = %+v, want Created 3, MemoriesImported 1, PrefixSynced", result)
+	}
+	if dry.Issues[0].ContentHash != "" {
+		t.Errorf("the dry run normalized the caller's row (content hash %q); a dry run leaves rows as sent", dry.Issues[0].ContentHash)
+	}
+	after := snapshot()
+	keys := append(append([]string(nil), queries...), "history")
+	for _, k := range keys {
+		if after[k] != before[k] {
+			t.Errorf("the dry run changed %q: %s -> %s", k, before[k], after[k])
+		}
+	}
+
+	runImporterBatchWith(t, ctx, fixture, request(false))
+	landed := snapshot()
+	moved := 0
+	for _, k := range keys {
+		if landed[k] != before[k] {
+			moved++
+		}
+	}
+	if moved < 8 {
+		t.Errorf("the real run moved only %d of %d readings; these reads cannot see a write, so the dry-run half proves nothing", moved, len(keys))
+	}
 }

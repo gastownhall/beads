@@ -14,10 +14,10 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-// Importer returns the bulk-import surface for this store. It is reached by
-// assertion on uow.ImporterSource rather than through storage.DoltStorage, the
-// journal accessor's precedent: no interface change, so no hook or telemetry
-// decorator has to learn it (imports fire no hooks by design).
+// Importer returns the bulk-import surface for this store: the
+// storage.DoltStorage accessor, which the hook decorator passes through
+// unwrapped (imports fire no hooks by design, hook_importer.go) and the
+// telemetry decorator spans.
 func (s *EmbeddedDoltStore) Importer() (issueops.Importer, error) {
 	if s == nil {
 		return nil, &storage.ErrUnsupported{Op: "Importer", Backend: "nil"}
