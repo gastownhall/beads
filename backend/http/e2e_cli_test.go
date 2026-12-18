@@ -323,6 +323,42 @@ func TestE2E_ConnectRefusesPlainHTTPToNonLoopback(t *testing.T) {
 	}
 }
 
+// TestE2E_ConnectIgnoresTheWorkspaceGateLock: every command on a connected
+// workspace takes the workspace gate at <project>/.beads.gate.lock, beside
+// .beads where .beads/.gitignore cannot reach it (#6493). bd connect in a git
+// repository must leave that file ignored in the project root, as bd init
+// does, or it shows up in git status.
+func TestE2E_ConnectIgnoresTheWorkspaceGateLock(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	bin := buildBD(t)
+	addr := startE2EServer(t)
+
+	root := t.TempDir()
+	workspace := filepath.Join(root, "project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", workspace, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v\n%s", workspace, err, out)
+	}
+	env := []string{"HOME=" + root}
+
+	connect := runBD(t, bin, workspace, env,
+		"connect", "http://"+addr, "--expect-project-id", e2eProjectID, "--json")
+	if connect.code != 0 {
+		t.Fatalf("bd connect failed (exit %d): stdout=%s stderr=%s", connect.code, connect.stdout, connect.stderr)
+	}
+	if list := runBD(t, bin, workspace, env, "list", "--json"); list.code != 0 {
+		t.Fatalf("bd list failed (exit %d): stdout=%s stderr=%s", list.code, list.stdout, list.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".beads.gate.lock")); err != nil {
+		t.Errorf("project/.beads.gate.lock: %v; bd list took no workspace gate", err)
+	}
+	if out, err := exec.Command("git", "-C", workspace, "check-ignore", "-q", ".beads.gate.lock").CombinedOutput(); err != nil {
+		t.Errorf("project/.beads.gate.lock is not gitignored after bd connect (git check-ignore: %v)\n%s", err, out)
+	}
+}
+
 // TestE2E_ConnectRefusesSwitchingBackendWithoutForce kills the mutation that
 // disables connect.go's backend-switch force gate (`&& !connectForce`
 // widened to `&& !connectForce && false`). A workspace that already selects

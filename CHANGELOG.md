@@ -108,6 +108,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes still sends its `issue-prefix` with `bd create --id` (and so refuses
   every unforced explicit id) and still runs `bd repo` there.
 
+- **`bd connect` ignores the workspace gate file in the project root.** Every
+  command on a workspace takes the gate at `<project>/.beads.gate.lock`,
+  beside `.beads` rather than inside it, so a rename of `.beads` cannot split
+  the lock, and `.beads/.gitignore` cannot reach it. `bd init` already adds
+  `*.gate.lock*` to the project `.gitignore`; `bd connect` did not, so on a
+  connected workspace the lock showed up in `git status` and was easy to
+  commit (#6493). `bd connect` now adds the same project-root patterns as
+  `bd init`, inside a git work tree only (a `bd init --stealth` workspace gets
+  them in `.git/info/exclude`, never the tracked `.gitignore`), and a failure
+  to write them is a warning, not a failed connect. The lock keeps its path,
+  so bd versions that share a workspace still fence each other. An existing
+  connected workspace gets the pattern from the next `bd connect` to the same
+  server, or by adding `*.gate.lock*` to the project `.gitignore` by hand.
+
 ## [1.4.1-rc.1] - 2026-12-18
 
 First release candidate for 1.4.1, a patch release on [1.4.0]. It adds no

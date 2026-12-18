@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	bdhttp "github.com/steveyegge/beads/backend/http"
+	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient"
@@ -333,6 +334,14 @@ Examples:
 		if err := ensureBeadsGitignore(beadsDir); err != nil {
 			return HandleError("ensuring %s/.gitignore: %v", beadsDir, err)
 		}
+		// Every later command takes the workspace gate at
+		// <project>/.beads.gate.lock, beside .beads and so out of reach of
+		// .beads/.gitignore (#6493). Ignore it in the project root the way
+		// bd init does. Non-fatal: a stray untracked lock is a nuisance, not
+		// a reason to fail the attach.
+		if err := ensureConnectProjectGitignore(beadsDir); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to update project .gitignore: %v\n", err)
+		}
 		// bdhttp.Attach writes both of this backend's files: the gitignored
 		// identity sidecar (SaveTarget — which server, which project; see
 		// NewFromConfig/NewReadOnlyFromConfig in internal/httpclient/store.go,
@@ -441,4 +450,30 @@ func recordConnectPrefix(beadsDir, prefix string) error {
 // prefix), so the comparison ignores one trailing "-" on either side.
 func connectPrefixesMatch(local, server string) bool {
 	return strings.TrimSuffix(local, "-") == strings.TrimSuffix(server, "-")
+}
+
+// ensureConnectProjectGitignore adds bd's project-root ignore patterns, the
+// workspace gate's *.gate.lock* among them, to the .gitignore of the
+// directory that holds beadsDir: that is where the workspace gate file lives
+// (internal/workspacegate: <dir>/.beads.gate.lock, beside .beads, never
+// inside it, so a rename of .beads cannot split the lock). It uses the same
+// helper and patterns as bd init and bd doctor --fix.
+//
+// It writes only inside a git work tree, where an untracked lock file is what
+// a `git add .` picks up, and leaves an untracked home directory alone, as
+// bd init does (GH#4635). A stealth workspace (bd init --stealth) gets the
+// patterns in .git/info/exclude instead, so connect never touches a tracked
+// file there either.
+func ensureConnectProjectGitignore(beadsDir string) error {
+	root := filepath.Dir(beadsDir)
+	if initArtifactGitCommand(root, "rev-parse", "--is-inside-work-tree").Run() != nil {
+		return nil
+	}
+	if isUserHomeDir(root) && !isGitWorkTreeRoot(root) {
+		return nil
+	}
+	if isStealthRepo(root) {
+		return addProjectPatternsToGitExclude(root, doctor.ProjectGitignorePatterns, false)
+	}
+	return doctor.EnsureProjectGitignore(root)
 }
