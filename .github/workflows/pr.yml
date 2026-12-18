@@ -304,6 +304,15 @@ jobs:
   # loudly (dolt is not installed on the Windows runners), and the
   # unix-socket cases skip on Windows by design.
   #
+  # internal/storage/versioncontrolops spells a Windows drive path as
+  # file:///C:/... for Dolt (GH#6019) and checks a restore source on the
+  # drive path itself. Every other lane that runs this package is Linux or
+  # macOS, where TestDirToFileURLWindowsDrivePathCanonical skips and a temp
+  # dir is no drive path, so those branches compiled and never ran. The third
+  # step runs the file-URL and restore-source tests here, by name and not the
+  # whole package, because others of its tests start a Dolt server. The job's
+  # display name still lists two packages: check names are kept stable.
+  #
   # F7a: fold of two small, independent windows-latest jobs
   # (test-windows-doltversion, test-windows-dbproxy-server) into one. Neither
   # was in ci-gate's needs/CI_GATE_REQUIRED before the fold (promoting either
@@ -356,6 +365,38 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go test -tags gms_pure_go -count=1 -v ./internal/storage/dbproxy/server/
+
+      # go test exits 0 when -run matches no test, and a test that skips
+      # itself also exits 0, so the exit code alone would keep this step
+      # green after a rename or on a host that is not Windows. The step
+      # therefore reads go test's JSON events and requires one PASS for each
+      # test it names (the idiom of "Exercise credential command fixtures on
+      # Windows" below). A skipped subtest is allowed and shows in the log:
+      # TestRestoreSourceURL skips its POSIX-only rows on Windows, and its
+      # two symlink rows where the runner may not create a symlink.
+      # TestPRWindowsSmallBackupURLStepRequiresEachNamedTestToPass pins the
+      # names and the PASS loop.
+      - name: Run backup file-URL and restore-source tests on Windows
+        id: backup-file-url
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $go = (Get-Command go -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          $expected = @(
+            'TestDirToFileURLRejectsSchemes', 'TestDirToFileURLWindowsDrivePathCanonical',
+            'TestPathToFileURL', 'TestPathToFileURLPOSIXUnchanged', 'TestRestoreSourceURL')
+          $selector = '^(' + ($expected -join '|') + ')$'
+          $raw = & $go test -json -tags gms_pure_go -count=1 -run $selector ./internal/storage/versioncontrolops/
+          $testStatus = $LASTEXITCODE
+          $events = @($raw | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
+          $events | Where-Object Output | ForEach-Object { [Console]::Write($_.Output) }
+          if ($testStatus -ne 0) { exit $testStatus }
+          foreach ($test in $expected) {
+            $passes = @($events | Where-Object { $_.Test -eq $test -and $_.Action -eq 'pass' })
+            if ($passes.Count -ne 1) { throw "Expected one PASS for $test" }
+          }
 
   # Destructive worktree removal depends on native Windows path identity.
   # This focused process suite requires NTFS per-directory case sensitivity

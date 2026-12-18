@@ -2743,6 +2743,36 @@ func TestPRWindowsSmallDbproxyServerIsCGODisabled(t *testing.T) {
 	}
 }
 
+// test-windows-small's third step is the only lane that executes the Windows
+// drive-path branches of internal/storage/versioncontrolops (GH#6019). go test
+// exits 0 when -run matches nothing and when a test skips itself, so the step
+// reads the JSON events and requires one PASS for each test it names. This
+// pins those names and that loop: dropping a name from $expected, or deleting
+// the loop, would otherwise leave a step whose only guarantee is the exit
+// code. Widen the list here and in the step together.
+func TestPRWindowsSmallBackupURLStepRequiresEachNamedTestToPass(t *testing.T) {
+	pr := readCIWorkflow(t, "pr.yml")
+	step := pr.job(t, "test-windows-small").step(t, "Run backup file-URL and restore-source tests on Windows")
+	if step.Shell != "pwsh" {
+		t.Errorf("backup file-URL step shell = %q, want pwsh: the step body is PowerShell", step.Shell)
+	}
+	if got := step.Env["CGO_ENABLED"]; got != "0" {
+		t.Errorf("backup file-URL step env CGO_ENABLED = %q, want \"0\", as the job's other Dolt-linked step builds", got)
+	}
+	for _, required := range []string{
+		"./internal/storage/versioncontrolops/", "-json", "-run $selector",
+		"'TestDirToFileURLRejectsSchemes'", "'TestDirToFileURLWindowsDrivePathCanonical'",
+		"'TestPathToFileURL'", "'TestPathToFileURLPOSIXUnchanged'", "'TestRestoreSourceURL'",
+		// The two guards inside the step body: a red run stays red, and a
+		// green one must show each named test passing.
+		"exit $testStatus", "$_.Test -eq $test -and $_.Action -eq 'pass'", "Expected one PASS",
+	} {
+		if !strings.Contains(step.Run, required) {
+			t.Errorf("backup file-URL step omits %q", required)
+		}
+	}
+}
+
 // stepContinueOnError reports whether a step's continue-on-error is truthy
 // (the field unmarshals as `any` because the YAML schema also allows an
 // expression string, which GitHub itself treats as whatever it evaluates to
@@ -2784,6 +2814,7 @@ func TestPRWindowsMakeShellLegsFailTheJob(t *testing.T) {
 		},
 		"test-windows-small": {
 			"Run doltversion package tests on Windows", "Run dbproxy server package tests on Windows",
+			"Run backup file-URL and restore-source tests on Windows",
 		},
 	}
 	for jobName, names := range legSteps {

@@ -410,18 +410,29 @@ func TestRestoreSourceURL(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Windows refuses to create a symlink for an account without Developer
+	// Mode or elevation. There the two symlink rows skip and every other row
+	// still runs: without its link the broken-link row would pass for the
+	// wrong reason. On any other platform a refusal is a broken fixture.
+	var symlinkErr error
+	symlink := func(target, link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatal(err)
+			}
+			symlinkErr = err
+		}
+	}
 	brokenLink := mkdir("broken-manifest-link")
-	if err := os.Symlink(filepath.Join(root, "absent"), filepath.Join(brokenLink, "manifest")); err != nil {
-		t.Fatal(err)
-	}
+	symlink(filepath.Join(root, "absent"), filepath.Join(brokenLink, "manifest"))
 	goodLink := mkdir("manifest-link")
-	if err := os.Symlink(filepath.Join(mkdir("real", "manifest"), "manifest"), filepath.Join(goodLink, "manifest")); err != nil {
-		t.Fatal(err)
-	}
+	symlink(filepath.Join(mkdir("real", "manifest"), "manifest"), filepath.Join(goodLink, "manifest"))
 
 	const noBackup = "holds no Dolt backup"
 	for _, tc := range []struct {
 		name, dir, want string
+		symlink         bool
 	}{
 		{name: "missing", dir: filepath.Join(root, "absent"), want: "backup source does not exist"},
 		{name: "regular_file", dir: file, want: "backup source is not a directory"},
@@ -430,11 +441,14 @@ func TestRestoreSourceURL(t *testing.T) {
 		{name: "lock_and_oldgen_debris", dir: mkdir("debris", "LOCK", "oldgen/"), want: noBackup},
 		{name: "manifest_in_subdir_only", dir: mkdir("nested", "inner/", "inner/manifest"), want: noBackup},
 		{name: "manifest_is_a_directory", dir: mkdir("manifest-dir", "manifest/"), want: noBackup},
-		{name: "broken_manifest_symlink", dir: brokenLink, want: noBackup},
+		{name: "broken_manifest_symlink", dir: brokenLink, want: noBackup, symlink: true},
 		{name: "manifest_file", dir: mkdir("backup", "manifest", "LOCK")},
-		{name: "manifest_symlink_to_file", dir: goodLink},
+		{name: "manifest_symlink_to_file", dir: goodLink, symlink: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.symlink && symlinkErr != nil {
+				t.Skipf("symlink: %v", symlinkErr)
+			}
 			url, err := RestoreSourceURL(tc.dir)
 			if tc.want == "" {
 				if err != nil {
