@@ -306,6 +306,11 @@ credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
 
+`bd auth status` shows which of those rungs would supply the credential for
+the workspace's server (or a `<url>`), without printing it or sending
+anything; `bd auth status --check` also asks the server whether it accepts
+it. `bd auth token <url>` prints the token for scripts.
+
 Each read (a GET, or the POST batch get) gives its first attempt 15s, from
 when the request is sent, to get the server's response headers
 (`BEADS_HTTP_RESPONSE_HEADER_TIMEOUT`: a duration such as `30s`, a number of

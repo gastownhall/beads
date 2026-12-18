@@ -322,7 +322,7 @@ func isToken68Char(c byte) bool {
 // UnauthenticatedHint is the next step a final 401 suggests when the
 // credential comes from bd's default ladder (the provider returns it from
 // UnauthenticatedHint()). It names only configuration, never a value.
-const UnauthenticatedHint = "check BEADS_HTTP_TOKEN, BEADS_HTTP_TOKEN_COMMAND or the server's [host:port] section in the credentials file"
+const UnauthenticatedHint = "run `bd auth status --check` to see which credential bd sends (BEADS_HTTP_TOKEN, BEADS_HTTP_TOKEN_COMMAND or the server's [host:port] section in the credentials file) and whether the server accepts it"
 
 // maxChallengeEcho bounds each server value echoed into an error.
 const maxChallengeEcho = 128

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "url": "https://api.example.com/beads",
+  "target_source": "argument",
+  "origin": "https://api.example.com:443",
+  "active": "credentials_file",
+  "rungs": [
+    {
+      "rung": "env_token",
+      "state": "other_server",
+      "variable": "BEADS_HTTP_TOKEN",
+      "host_pattern": "other.example.com"
+    },
+    {
+      "rung": "env_command",
+      "state": "unset",
+      "variable": "BEADS_HTTP_TOKEN_COMMAND"
+    },
+    {
+      "rung": "credentials_file",
+      "state": "configured",
+      "file": {
+        "path": "@CREDENTIALS_FILE@",
+        "section": "api.example.com:443",
+        "spellings": [
+          "api.example.com:443"
+        ],
+        "method": "helper",
+        "mechanism": "password",
+        "password_present": true
+      },
+      "warnings": [
+        "the credentials file @CREDENTIALS_FILE@ [api.example.com:443]: method \"helper\" is not supported by this bd; using the section's password instead."
+      ]
+    }
+  ]
+}

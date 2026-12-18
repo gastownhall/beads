@@ -435,32 +435,41 @@ const credentialsFileSourceName = "credentials-file"
 
 func (s credentialsFileTokenSource) Name() string { return credentialsFileSourceName }
 
-func (s credentialsFileTokenSource) Resolve(context.Context) (creds.Credential, bool, error) {
+func (s credentialsFileTokenSource) Resolve(ctx context.Context) (creds.Credential, bool, error) {
 	if s.Host == "" || s.Port <= 0 {
 		return creds.Credential{}, false, nil
 	}
 	// The section reader warns on a group- or world-readable file, which is the
 	// 0600 posture this rung inherits rather than restates. A split method
 	// section is a configured error: fail closed.
-	section, err := configfile.LookupCredentialsSection(s.Host, s.Port)
+	sec, err := configfile.ReadCredentialsSection(s.Host, s.Port)
 	if err != nil {
 		return creds.Credential{}, true, err
 	}
-	token := strings.TrimSpace(section["password"])
-	if method, ok := section["method"]; ok {
-		// No method is built in yet (design R1). An unknown method is a hard
-		// error naming the file, section and method, unless the section also
-		// has a password, which older bd reads: then use it and warn once.
-		where := s.sectionLabel()
-		if token == "" {
-			return creds.Credential{}, true, fmt.Errorf("%s: method %s is not supported by this bd", where, methodLabel(method))
-		}
-		warnSectionOnce(where, fmt.Sprintf("Warning: %s: method %s is not supported by this bd; using the section's password instead.\n", where, methodLabel(method)))
-	}
-	if token == "" {
+	if sec == nil {
 		return creds.Credential{}, false, nil
 	}
-	return creds.Credential{Value: token, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
+	plan := planSection(sec, s.sectionLabel())
+	switch {
+	case plan.err != nil:
+		return creds.Credential{}, true, plan.err
+	case plan.impl != nil:
+		// A supported method runs; a password beside it is ignored here,
+		// and bd auth status says so (design R1).
+		cred, ok, err := plan.impl.Resolve(ctx, sec)
+		if ok && err == nil && cred.Source == "" {
+			// A 401 names the file's section as the refused source.
+			cred.Source = s.Name()
+		}
+		return cred, ok, err
+	case plan.mechanism != MechanismPassword:
+		return creds.Credential{}, false, nil
+	}
+	if plan.method != "" {
+		// An unsupported method with a password, which older bd reads.
+		warnSectionOnce(s.sectionLabel(), "Warning: "+plan.warning+"\n")
+	}
+	return creds.Credential{Value: plan.password, Kind: creds.KindIdentity, Source: s.Name()}, true, nil
 }
 
 // sectionLabel names the file and the section spellings, never a value.
