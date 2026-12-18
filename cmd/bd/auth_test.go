@@ -443,15 +443,27 @@ func TestAuthStatusCheckOverBDPWithoutV0UsesDiscovery(t *testing.T) {
 	authEnv(t, "")
 	t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authCanary)
 	beadsDir := writeTarget(t, `{"url":"`+srv.URL+`","protocol":"bdp","v0_not_offered":true}`)
-	r := runStatus(t, authStatusOptions{BeadsDir: beadsDir, Check: true})
-	r.mustNotLeak(t)
-	if r.code != 0 || !strings.Contains(r.stdout, "accepted (BDP discovery") {
-		t.Fatalf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	// The workspace's target, and the same server named by <url>: both dial
+	// as the workspace does.
+	for _, opts := range []authStatusOptions{{BeadsDir: beadsDir, Check: true}, {URL: srv.URL, BeadsDir: beadsDir, Check: true}} {
+		mu.Lock()
+		seen = nil
+		mu.Unlock()
+		r := runStatus(t, opts)
+		r.mustNotLeak(t)
+		if r.code != 0 || !strings.Contains(r.stdout, "accepted (BDP discovery") {
+			t.Fatalf("url %q: exit %d\n%s\n%s", opts.URL, r.code, r.stdout, r.stderr)
+		}
+		mu.Lock()
+		if len(seen) != 1 || seen[0] != "GET / Bearer "+authCanary {
+			t.Errorf("url %q: check sent %d requests: %q", opts.URL, len(seen), seen)
+		}
+		mu.Unlock()
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 1 || seen[0] != "GET / Bearer "+authCanary {
-		t.Errorf("check sent %d requests: %q", len(seen), seen)
+	// Another server named by <url> does not borrow the workspace's wire.
+	other, _, _ := authTarget("https://other.example.com", beadsDir)
+	if other.Protocol != "" || other.V0NotOffered {
+		t.Errorf("another server borrowed the workspace's protocol: %+v", other)
 	}
 }
 

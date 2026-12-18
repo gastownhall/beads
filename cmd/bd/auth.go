@@ -80,6 +80,9 @@ func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string,
 		if dir := authBeadsDir(beadsDir); dir != "" {
 			if ws, err := httpclient.LoadTarget(dir); err == nil && httpclient.Origin(ws.BaseURL) == httpclient.Origin(parsed) {
 				target.CAFile = ws.CAFile
+				// The wire too, so --check <url> sends what the workspace's
+				// commands send (a BDP call, or BDP discovery).
+				target.Protocol, target.V0NotOffered = ws.Protocol, ws.V0NotOffered
 				authBorrowWorkspaceGrants(&target, ws)
 			}
 		}
