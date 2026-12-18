@@ -29,12 +29,19 @@ func TestCheckClosable(t *testing.T) {
 		{"pinned column", &types.Issue{Pinned: true}, "alice", false, publicops.ErrPinned},
 		{"pinned status", &types.Issue{Status: types.StatusPinned}, "alice", false, publicops.ErrPinned},
 		{"forced pin", &types.Issue{Pinned: true}, "alice", true, nil},
-		{"pin outranks holder", &types.Issue{Pinned: true, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		{"pin outranks holder", &types.Issue{Pinned: true, Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		// The guards that do not depend on the assignee keep their order and
+		// outcome over the live-claim line: the pin by status refuses ahead of
+		// the fence, and force waives pin and claim together.
+		{"pin by status over a name label", &types.Issue{Status: types.StatusPinned, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
+		{"forced pin over a live claim", &types.Issue{Pinned: true, Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
 		{"held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
 		{"hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", false, publicops.ErrNotOwner},
 		{"forced held", &types.Issue{Status: types.StatusInProgress, Assignee: "bob"}, "alice", true, nil},
+		{"forced hooked", &types.Issue{Status: types.StatusHooked, Assignee: "bob"}, "alice", true, nil},
 		{"own", &types.Issue{Status: types.StatusInProgress, Assignee: "alice"}, "alice", false, nil},
 		{"own hooked", &types.Issue{Status: types.StatusHooked, Assignee: "alice"}, "alice", false, nil},
+		{"own respelled", &types.Issue{Status: types.StatusInProgress, Assignee: "gastown.closer"}, "gastown_closer", false, nil},
 		{"in_progress unassigned", &types.Issue{Status: types.StatusInProgress}, "alice", false, nil},
 		{"unassigned", &types.Issue{}, "alice", false, nil},
 		// OPS-1413, names are labels: an assignee on a bead nobody holds a
@@ -43,6 +50,7 @@ func TestCheckClosable(t *testing.T) {
 		{"name-only blocked", &types.Issue{Status: types.StatusBlocked, Assignee: "bob"}, "alice", false, nil},
 		{"name-only deferred", &types.Issue{Status: types.StatusDeferred, Assignee: "bob"}, "alice", false, nil},
 		{"name-only no status", &types.Issue{Assignee: "bob"}, "alice", false, nil},
+		{"name-only custom", &types.Issue{Status: types.Status("review"), Assignee: "bob"}, "alice", false, nil},
 		{"pin outranks name-only", &types.Issue{Pinned: true, Status: types.StatusOpen, Assignee: "bob"}, "alice", false, publicops.ErrPinned},
 		// bd-740y4x: the slash and exact double-hyphen spellings of one
 		// rig-qualified holder of a live claim (in_progress; OPS-1413 left the
