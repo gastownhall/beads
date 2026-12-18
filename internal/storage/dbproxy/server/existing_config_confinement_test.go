@@ -195,6 +195,7 @@ func withoutLineContaining(t *testing.T, body, s string) string {
 func TestProxiedServerConfinesAConfigGeneratedBeforeSecureFilePriv(t *testing.T) {
 	bin := requireDolt(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	ws := newProxiedWorkspace(t)
 	operator, err := proxiedopen.RenderLegacyConfig(freePort(t))
 	require.NoError(t, err)

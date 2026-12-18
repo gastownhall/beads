@@ -277,6 +277,7 @@ func TestNewDoltServerUOWProvider_LeavesTheSharedRootWithoutPassword(t *testing.
 	t.Cleanup(func() { proxy.ResolveExecutable = prev })
 
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	sharedServer := filepath.Join(t.TempDir(), "shared-server")
 	t.Setenv("BEADS_SHARED_SERVER_DIR", sharedServer)
 	storeRootDir := filepath.Join(sharedServer, "dolt")
@@ -341,6 +342,7 @@ func TestNewDoltServerUOWProvider_SetsRootPasswordBehindAnAdoptedProxy(t *testin
 	t.Cleanup(func() { proxy.ResolveExecutable = prev })
 
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 
 	port, err := proxy.PickFreePort()
 	require.NoError(t, err)

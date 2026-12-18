@@ -54,6 +54,7 @@ func TestFileAccessConfinementCheck(t *testing.T) {
 func TestFileAccessConfinementCheckWarnsAboutAWideValue(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
