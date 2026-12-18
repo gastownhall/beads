@@ -356,7 +356,7 @@ func TestAWaiterSeesTheTokenType(t *testing.T) {
 		c, _, err := CommandSource{Command: cmd}.Resolve(context.Background())
 		waiter <- result{c, err}
 	}()
-	time.Sleep(50 * time.Millisecond) // the waiter joins the run
+	waitForWaiters(t, cmd, 1)
 	close(release)
 	for name, ch := range map[string]chan result{"first": first, "waiter": waiter} {
 		r := <-ch
