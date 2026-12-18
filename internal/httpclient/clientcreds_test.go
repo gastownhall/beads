@@ -1183,6 +1183,9 @@ func TestClientCredentialsAttemptDeadline(t *testing.T) {
 		return true
 	}
 	resetClientCredentialsCache(t)
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(f.path), "auth")); err != nil { // a cold disk cache too
+		t.Fatal(err)
+	}
 	start := time.Now()
 	_, err := authorizeTo(t, f.provider(t), f.data.srv.URL+"/")
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -1201,9 +1204,14 @@ func (f ccRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { re
 func TestClientCredentialsCacheKeySeparatesScopeAudienceResource(t *testing.T) {
 	f := newCCFixture(t, nil)
 	secretFile := writeSecretFile(t, ccSecret, 0o600)
+	// One credentials file, rewritten: its directory is the private dir the
+	// disk cache (and its HMAC key) lives in.
 	write := func(extra string) {
-		writeSection(t, fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n%s\n",
-			f.section, f.as.endpoint(), ccClientID, secretFile, extra))
+		body := fmt.Sprintf("[%s]\nmethod = client_credentials\ntoken_endpoint = %s\nclient_id = %s\nclient_secret_file = %s\n%s\n",
+			f.section, f.as.endpoint(), ccClientID, secretFile, extra)
+		if err := os.WriteFile(f.path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	variants := []string{
 		"",
@@ -1438,7 +1446,7 @@ func TestClientCredentialsStatusDescribesTheSection(t *testing.T) {
 	if !strings.HasSuffix(got["client_secret_file"], "client.secret") {
 		t.Errorf("client_secret_file detail = %q, want the path", got["client_secret_file"])
 	}
-	if r.Cache == nil || r.Cache.Mode != CacheProcess || !strings.Contains(r.Cache.Detail, "disk cache not built yet") {
+	if r.Cache == nil || r.Cache.Mode != CacheDisk || r.Cache.State != "miss" || !strings.Contains(r.Cache.Detail, "created on first use") {
 		t.Errorf("cache = %+v", r.Cache)
 	}
 	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "password") {

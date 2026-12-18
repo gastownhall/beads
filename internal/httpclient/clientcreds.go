@@ -34,7 +34,8 @@ import (
 // the client secret lives; bd mints an access token there and sends it as a
 // Bearer to that section's origin only. The normative text is
 // engdocs/design/oauth-client-credentials.md; this file follows it, except
-// that `issuer` discovery (PR-O) and the disk cache (PR-N) are not built yet.
+// that `issuer` discovery (PR-O) is not built yet. The disk cache that shares
+// tokens across bd processes is clientcreds_disk.go.
 
 // methodClientCredentials is the section's method value.
 const methodClientCredentials = "client_credentials"
@@ -139,8 +140,7 @@ type ccConfig struct {
 	audience   string
 	resource   string
 	authMethod string
-	// cache is "disk" (the default) or "process". Both use the process
-	// store until the disk cache lands (PR-N); see ccStoreFor.
+	// cache is "disk" (the default) or "process"; see ccStoreFor.
 	cache string
 	// hasPassword records an ignored password key. Ordinary commands stay
 	// quiet about it; `bd auth status` reports it.
@@ -439,10 +439,18 @@ func ccReuseFor(lifetime time.Duration) time.Duration {
 }
 
 // ccKey identifies one configuration's tokens. The secret appears only as an
-// HMAC, so a rotated secret is a different key; the HMAC key is per process
-// until the disk cache (PR-N) brings a per-private-dir one.
+// HMAC, so a rotated secret is a different key. The HMAC key is the store's:
+// the disk store's is per private dir (auth/cc/hmac.key), so every bd process
+// computes the same key; the process store's is per process.
 type ccKey struct {
-	endpoint, clientID, secretMAC, scope, audience, resource string
+	issuer, endpoint, clientID, secretMAC, scope, audience, resource string
+}
+
+// sameSection reports whether k and o are the same section's configuration,
+// whatever secret each was made with (bd auth logout).
+func (k ccKey) sameSection(o ccKey) bool {
+	k.secretMAC, o.secretMAC = "", ""
+	return k == o
 }
 
 var ccProcessHMACKey = func() []byte {
@@ -453,23 +461,34 @@ var ccProcessHMACKey = func() []byte {
 	return k
 }()
 
-func (c ccConfig) key(secret []byte) ccKey {
-	m := hmac.New(sha256.New, ccProcessHMACKey)
+func (c ccConfig) key(secret, hmacKey []byte) ccKey {
+	k := c.sectionKey()
+	m := hmac.New(sha256.New, hmacKey)
 	m.Write(secret)
+	k.secretMAC = hex.EncodeToString(m.Sum(nil))
+	return k
+}
+
+// sectionKey is c's key without a secret HMAC: what bd auth status and
+// bd auth logout match disk entries on, since neither reads the secret.
+func (c ccConfig) sectionKey() ccKey {
 	return ccKey{
-		endpoint:  c.endpoint.String(),
-		clientID:  c.clientID,
-		secretMAC: hex.EncodeToString(m.Sum(nil)),
-		scope:     c.scope,
-		audience:  c.audience,
-		resource:  c.resource,
+		endpoint: c.endpoint.String(),
+		clientID: c.clientID,
+		scope:    c.scope,
+		audience: c.audience,
+		resource: c.resource,
 	}
 }
 
 // ccToken is one minted access token and the end of its reuse window.
+// issued and lifetime are what the disk cache records (issued_at,
+// expires_in); reuseUntil is always issued + ccReuseFor(lifetime).
 type ccToken struct {
 	value      string
 	reuseUntil time.Time
+	issued     time.Time
+	lifetime   time.Duration
 }
 
 // String never prints the token.
@@ -488,30 +507,34 @@ func secretState(v string) string {
 }
 
 // ccTokenStore is where minted tokens live between requests, and what makes a
-// mint single-flight. The process store below is the only one in this
-// change; the disk cache (PR-N, token_cache = disk) implements the same
-// interface across processes, with lock as its mint lock.
+// mint single-flight: the process store below, or the disk store
+// (clientcreds_disk.go, token_cache = disk), which shares tokens across bd
+// processes and uses the process store as its first level. A 401's
+// compare-and-invalidate needs no key, so it is not a store method but
+// ccInvalidateIf, which reaches both.
 type ccTokenStore interface {
+	// hmacKey keys the secret's HMAC in this store's ccKey.
+	hmacKey() []byte
 	// lock serializes mints for key until unlock is called.
 	lock(ctx context.Context, key ccKey) (unlock func(), err error)
 	// load returns key's token if it is still inside its reuse window.
 	load(key ccKey, now time.Time) (ccToken, bool)
 	save(key ccKey, tok ccToken)
-	// invalidateIf drops any cached token equal to refused, the value a
-	// server just refused. It needs no key, so a 401 never re-reads the
-	// credentials file or the secret.
-	invalidateIf(refused string)
 }
-
-// ccStoreFor picks the store for a configuration. Until PR-N, token_cache =
-// disk (the default) also uses the process store.
-func ccStoreFor(ccConfig) ccTokenStore { return ccProcess }
 
 var ccProcess = newCCProcessStore()
 
+// ccProcessStore is one process's tokens. It also holds the process's disk
+// stores (one per private dir) and which disk entry each token came from,
+// so a test that replaces it starts a fresh "process".
 type ccProcessStore struct {
 	mu    sync.Mutex
 	slots map[ccKey]*ccSlot
+	// disks is the disk store per private dir, opened on first use.
+	disks map[string]*ccDiskStore
+	// fromDisk maps a disk entry to the token this process last read from
+	// or wrote to it, for the 401 compare-and-invalidate.
+	fromDisk map[ccDiskRef]string
 }
 
 type ccSlot struct {
@@ -520,7 +543,11 @@ type ccSlot struct {
 	ok  bool
 }
 
-func newCCProcessStore() *ccProcessStore { return &ccProcessStore{slots: map[ccKey]*ccSlot{}} }
+func newCCProcessStore() *ccProcessStore {
+	return &ccProcessStore{slots: map[ccKey]*ccSlot{}, disks: map[string]*ccDiskStore{}, fromDisk: map[ccDiskRef]string{}}
+}
+
+func (s *ccProcessStore) hmacKey() []byte { return ccProcessHMACKey }
 
 func (s *ccProcessStore) slot(key ccKey) *ccSlot {
 	s.mu.Lock()
@@ -584,6 +611,55 @@ func (s *ccProcessStore) invalidateIf(refused string) {
 	}
 }
 
+// dropSection forgets every token of key's section, whatever its secret
+// HMAC (bd auth logout).
+func (s *ccProcessStore) dropSection(key ccKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, sl := range s.slots {
+		if k.sameSection(key) {
+			sl.tok, sl.ok = ccToken{}, false
+		}
+	}
+}
+
+// noteDisk records that tok is the token in the disk entry ref.
+func (s *ccProcessStore) noteDisk(ref ccDiskRef, tok string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fromDisk[ref] = tok
+}
+
+// takeDiskRefs removes and returns every disk entry this process last saw
+// holding refused.
+func (s *ccProcessStore) takeDiskRefs(refused string) []ccDiskRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var refs []ccDiskRef
+	for ref, tok := range s.fromDisk {
+		if tok == refused {
+			refs = append(refs, ref)
+			delete(s.fromDisk, ref)
+		}
+	}
+	return refs
+}
+
+// ccInvalidateIf drops refused, a token a server just refused, from this
+// process's cache and, under each entry's lock, from every disk entry that
+// still holds it. It needs no key, so a 401 never re-reads the credentials
+// file or the secret.
+func ccInvalidateIf(refused string) {
+	if refused == "" {
+		return
+	}
+	refs := ccProcess.takeDiskRefs(refused)
+	ccProcess.invalidateIf(refused)
+	for _, ref := range refs {
+		ref.store.invalidateEntry(ref.name, refused)
+	}
+}
+
 // resolveClientCredentials is the credentials-file rung for a
 // client_credentials section: a cached token inside its reuse window, else
 // one mint, single-flight per configuration.
@@ -597,8 +673,8 @@ func resolveClientCredentials(ctx context.Context, req SectionRequest) (creds.Cr
 		return creds.Credential{}, true, err
 	}
 	defer clear(secret)
-	key := cfg.key(secret)
-	store := ccStoreFor(cfg)
+	store := ccStoreFor(cfg, req.Section)
+	key := cfg.key(secret, store.hmacKey())
 	credential := func(tok ccToken) creds.Credential {
 		return creds.Credential{Value: tok.value, Kind: creds.KindIdentity, Expiry: tok.reuseUntil, Source: clientCredentialsSourceName}
 	}
@@ -638,16 +714,13 @@ func (clientCredentialsMethod) Resolve(ctx context.Context, req SectionRequest) 
 // variable's presence and provenance) but never reads the secret and never
 // mints; the secret's content rules apply only when Resolve reads it.
 func (clientCredentialsMethod) Describe(req SectionRequest) MethodStatus {
-	st := MethodStatus{Cache: &CacheStatus{
-		Mode:   CacheProcess,
-		State:  "unknown",
-		Detail: "process (disk cache not built yet): each bd process mints its own token and reuses it until shortly before it expires",
-	}}
+	st := MethodStatus{}
 	cfg, err := parseClientCredentials(req.Section, req.Where)
 	if err != nil {
 		st.Err = err
 		return st
 	}
+	st.Cache = ccDescribeCache(cfg, req.Section)
 	add := func(name, value string) {
 		if value != "" {
 			st.Details = append(st.Details, MethodDetail{Name: name, Value: value})
@@ -664,9 +737,7 @@ func (clientCredentialsMethod) Describe(req SectionRequest) MethodStatus {
 	add("audience", cfg.audience)
 	add("resource", cfg.resource)
 	add("token_endpoint_auth_method", cfg.authMethod)
-	if req.Section.Keys["token_cache"] == CacheDisk {
-		st.Cache.Detail = "token_cache = disk is configured, but " + st.Cache.Detail
-	}
+	add("token_cache", cfg.cache)
 	// The source is checked here; the content only when it is used, since
 	// status never reads the secret.
 	add("client_secret_content", "checked on use")
@@ -675,9 +746,24 @@ func (clientCredentialsMethod) Describe(req SectionRequest) MethodStatus {
 }
 
 // InvalidateIf drops a cached client_credentials token equal to refused
-// (SectionInvalidator). It compares by value, so it reads no secret.
+// (SectionInvalidator), in this process and on disk. It compares by value,
+// so it reads no secret.
 func (clientCredentialsMethod) InvalidateIf(_ SectionRequest, refused string) {
-	ccProcess.invalidateIf(refused)
+	ccInvalidateIf(refused)
+}
+
+// Logout forgets the section's tokens (SectionLogout): this process's, and
+// every disk entry whose issuer, token endpoint, client id, scope, audience
+// and resource match, whatever its secret HMAC, so entries minted with a
+// secret that has since been rotated go too. It reads no secret and calls no
+// token endpoint. removed counts the disk entries deleted.
+func (clientCredentialsMethod) Logout(req SectionRequest) (removed int, err error) {
+	cfg, err := parseClientCredentials(req.Section, req.Where)
+	if err != nil {
+		return 0, err
+	}
+	ccProcess.dropSection(cfg.sectionKey())
+	return ccLogoutDisk(cfg, req.Section), nil
 }
 
 // holds reports whether a token equal to refused is cached, so the file rung
@@ -740,7 +826,7 @@ func (c ccConfig) mint(ctx context.Context, secret []byte) (ccToken, error) {
 		lifetime = time.Duration(tr.ExpiresIn) * time.Second
 	}
 	c.warnNarrowerScope(tr.Scope)
-	return ccToken{value: tr.AccessToken, reuseUntil: issued.Add(ccReuseFor(lifetime))}, nil
+	return ccToken{value: tr.AccessToken, reuseUntil: issued.Add(ccReuseFor(lifetime)), issued: issued, lifetime: lifetime}, nil
 }
 
 // describe turns a token-endpoint failure into an error naming the file, the

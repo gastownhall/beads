@@ -597,8 +597,8 @@ func TestAuthCheckMapsABareUnauthenticatedErrorTo401(t *testing.T) {
 }
 
 // bd auth status on a client_credentials section: the method's non-secret
-// configuration, the process cache, the ignored password; no secret, no
-// mint.
+// configuration, the disk cache (not created by status), the ignored
+// password; no secret, no mint.
 func TestAuthStatusClientCredentialsJSONGolden(t *testing.T) {
 	dir := t.TempDir()
 	secretFile := filepath.Join(dir, "client.secret")
@@ -613,7 +613,11 @@ func TestAuthStatusClientCredentialsJSONGolden(t *testing.T) {
 	}
 	got := strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@")
 	got = strings.ReplaceAll(got, secretFile, "@SECRET_FILE@")
+	got = strings.ReplaceAll(got, filepath.Dir(path), "@CREDENTIALS_DIR@")
 	authGolden(t, "status_client_credentials.json.golden", got)
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), "auth")); !os.IsNotExist(err) {
+		t.Errorf("bd auth status created the disk cache: %v", err)
+	}
 
 	// A refusal the ladder would fail on is the status's error, exit 1.
 	if err := os.Chmod(secretFile, 0o644); err != nil {

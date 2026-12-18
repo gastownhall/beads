@@ -329,7 +329,10 @@ The secret file must be owner-only (`chmod 600`); `client_secret_env =
 NAME` reads it from a variable a project `.beads/.env` can never set
 instead. The token goes only to that section's server, the secret only to
 the token endpoint (https, or plain http to a loopback address), and a token
-is reused until shortly before it expires. See
+is reused until shortly before it expires. bd processes that use the same
+credentials file share one token through an owner-only cache in `auth/cc/`
+beside it, so many short bd processes mint about once per token lifetime;
+`token_cache = process` keeps tokens in memory only. See
 `engdocs/design/oauth-client-credentials.md`.
 
 Each read (a GET, or the POST batch get) gives its first attempt 15s, from

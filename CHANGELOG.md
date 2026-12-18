@@ -237,6 +237,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`client_credentials` tokens are shared across bd processes.** A token
+  minted for a `method = client_credentials` section is cached in
+  `auth/cc/` beside the credentials file in use (`BEADS_CREDENTIALS_FILE`'s
+  directory, else `~/.config/beads`), so a city's many short bd processes
+  mint about once per token lifetime instead of once each, which keeps a
+  machine key inside its token endpoint's mint budget. On a miss bd takes the
+  entry's lock, re-reads it and mints only if still needed; the wait is
+  bounded at 35 s, after which bd mints anyway. A 401 drops the shared entry
+  only if it still holds the refused token, under the same lock, so a burst
+  of 401s across processes mints once. The directories are `0700`, the
+  entries `0600`, written atomically; the client secret is never written, only
+  its HMAC under a per-directory random key (`auth/cc/hmac.key`), so a rotated
+  secret never reuses an old token. bd uses the cache only if `auth/`,
+  `auth/cc/`, `hmac.key` and each entry are owned by you, grant nothing to
+  group or other and are not symbolic links; otherwise, or when the directory
+  cannot be written, it warns once and keeps tokens in the process, never
+  failing the command or changing a mode. Entries that expired more than an
+  hour ago are deleted, each under its own lock. On Windows the cache is used
+  only inside the user profile. `token_cache = process` opts out.
+  `bd auth status` reports the cache mode, its directory and the freshest
+  matching entry's expiry; it matches entries on the section's configuration,
+  since it never reads the secret.
+
 - **`method = client_credentials` in the credentials file: bd mints its own
   OAuth access token for a `bd connect` server.** A `[host:port]` section with
   `method = client_credentials`, `token_endpoint`, `client_id` and
