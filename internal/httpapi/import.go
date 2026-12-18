@@ -272,7 +272,7 @@ func importRow(index int, encoded json.RawMessage, now time.Time) (*types.Issue,
 	issueParam := rowParam + ".issue"
 	id := ""
 	refuse := func(param, detail string) (*types.Issue, *Result) {
-		res := InvalidArgument(param, ReasonInvalidValue, detail).WithBatchItem(index, importItemKind, "", id)
+		res := InvalidArgument(param, ReasonInvalidValue, detail).WithBatchItem(index, importItemKind, "", importEchoID(id))
 		return nil, &res
 	}
 	unknown := func(prefix, offender string, allowed []string) (*types.Issue, *Result) {
@@ -281,10 +281,10 @@ func importRow(index int, encoded json.RawMessage, now time.Time) (*types.Issue,
 			// types.Issue's encoding; spelling all of it in a detail would
 			// bury the offender, which `param` already names.
 			res := InvalidArgument(prefix+"."+offender, ReasonUnknownParameter,
-				"this member is not part of the interchange record (ImportIssue)").WithBatchItem(index, importItemKind, "", id)
+				"this member is not part of the interchange record (ImportIssue)").WithBatchItem(index, importItemKind, "", importEchoID(id))
 			return nil, &res
 		}
-		res := applyUnknownMember(prefix+".", offender, allowed).WithBatchItem(index, importItemKind, "", id)
+		res := applyUnknownMember(prefix+".", offender, allowed).WithBatchItem(index, importItemKind, "", importEchoID(id))
 		return nil, &res
 	}
 
@@ -356,7 +356,7 @@ func importRow(index int, encoded json.RawMessage, now time.Time) (*types.Issue,
 
 	wispPlane, res := applyBoolMember(row, rowParam+".", "wisp_plane")
 	if res != nil {
-		withItem := res.WithBatchItem(index, importItemKind, "", id)
+		withItem := res.WithBatchItem(index, importItemKind, "", importEchoID(id))
 		return nil, &withItem
 	}
 	issue.WispPlaneOverride = nil
@@ -368,6 +368,17 @@ func importRow(index int, encoded json.RawMessage, now time.Time) (*types.Issue,
 		return refuse(param, detail)
 	}
 	return issue, nil
+}
+
+// importEchoID is the row id a refusal may echo in `item_issue_id`: the id as
+// sent, unless it carries a U+0000, which no stored value can hold and which a
+// client must not have reflected back into its logs or terminal. Such a row is
+// still named by `item_index`.
+func importEchoID(id string) string {
+	if strings.ContainsRune(id, 0) {
+		return ""
+	}
+	return id
 }
 
 // importJSONKind names the JSON kind a Go type decodes from, for a type
@@ -447,7 +458,7 @@ func (s *Server) failImport(w http.ResponseWriter, r *http.Request, err error) {
 			detail = "an id this row carries is already held by a different record (the row's `id` by a row on the other plane — issues and wisps share one id space — or a comment's `id` by a different comment); nothing was written"
 		}
 		res := InvalidArgument(fmt.Sprintf("issues[%d].issue", rowErr.Index), ReasonInvalidValue, detail).
-			WithBatchItem(rowErr.Index, importItemKind, "", rowErr.IssueID)
+			WithBatchItem(rowErr.Index, importItemKind, "", importEchoID(rowErr.IssueID))
 		s.fail(w, r, res)
 	case errors.Is(err, storage.ErrValidation):
 		s.refusedApplyBatch(r, err)

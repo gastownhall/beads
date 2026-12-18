@@ -68,6 +68,7 @@ go_test(
         "heartbeater_test.go",
         "import_row_refusal_nul_test.go",
         "import_row_refusal_test.go",
+        "importer_external_test.go",
         "issueops_external_test.go",
         "molecule_internal_test.go",
         "molecule_test.go",

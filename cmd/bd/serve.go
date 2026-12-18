@@ -346,6 +346,7 @@ func runServe() error {
 			MetadataCAS:       roles.metadataCAS,
 			BatchApplier:      roles.batchApplier,
 			Importer:          roles.importer,
+			ImportUnavailable: roles.importUnavailable,
 			Memories:          roles.memories,
 			// Nil when this backend has no journal seam and the workspace never
 			// asked for one; Listen requires it exactly when the flag below is
@@ -795,6 +796,7 @@ func serveIssueRoles(src serveRoleSource, journalEnabled bool) (serveRoles, erro
 			var unsupported *storage.ErrUnsupported
 			if errors.As(err, &unsupported) {
 				roles.importer, err = serveRefusingImporter{err: err}, nil
+				roles.importUnavailable = true
 			}
 			return
 		}},
@@ -942,6 +944,9 @@ type serveRoles struct {
 	// peel costs it nothing, but it is taken off the same peeled store as every
 	// other role so the telemetry layer still spans it.
 	importer issueops.Importer
+	// importUnavailable is set when the backend has no import role and
+	// importer only refuses; the handshake then withholds issues.import.
+	importUnavailable bool
 	// memories is the one role here that is not an issueops role: the memory
 	// plane is user data riding in the config table under its own merge class,
 	// so it has its own leaf package.

@@ -31,6 +31,9 @@ func TestServeIssueRolesBindsAnImporterTheBackendCannotServe(t *testing.T) {
 	if roles.importer == nil {
 		t.Fatal("no importer bound; httpapi.Listen requires one")
 	}
+	if !roles.importUnavailable {
+		t.Fatal("importUnavailable is false; the handshake would advertise issues.import for a role that only refuses")
+	}
 	_, err = roles.importer.ImportBatch(context.Background(), issueops.ImportBatchRequest{Actor: "a"})
 	var unsupported *storage.ErrUnsupported
 	if !errors.As(err, &unsupported) || unsupported.Op != "Importer" {

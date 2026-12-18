@@ -415,6 +415,8 @@ var roleContractCases = []roleContract{
 		RunImporterAttributesACrossPlaneCollisionByIndex,
 		RunImporterAttributesACommentIDClashByIndex,
 		RunImporterHandsBackOnlyTheRowsThatLanded,
+		RunImporterAllowStaleRewritesAnOlderRow,
+		RunImporterDryRunRollsBackEveryTable,
 	),
 
 	// Per case, not per role: see RoleContractBundle.IssueOperations.

@@ -67,6 +67,28 @@ func TestServedImporterDryRunWritesNothingAndReportsWhatWouldLand(t *testing.T) 
 	conformance.RunImporterDryRunWritesNothingAndReportsWhatWouldLand(t, t.Context(), newServedImporterFixture(t, "himp5"))
 }
 
+// TestServedImporterAllowStaleRewritesAnOlderRow runs whole: allow_stale
+// travels on the wire, and the server's guard rejects or rewrites the older
+// row accordingly.
+func TestServedImporterAllowStaleRewritesAnOlderRow(t *testing.T) {
+	conformance.RunImporterAllowStaleRewritesAnOlderRow(t, t.Context(), newServedImporterFixture(t, "himp11"))
+}
+
+// TestServedImporterDryRunRollsBackEveryTable parks on the memory member: the
+// case's one request carries memory records and a prefix sync beside its rows,
+// and issues:import carries issue rows only, so this client refuses the batch
+// before the dial (W-ImportBatchRequest.Memories, .SyncIssuePrefix). That a
+// dry run of rows writes nothing over the wire is pinned by
+// TestServedImporterDryRunWritesNothingAndReportsWhatWouldLand and
+// TestServedImportIssuesDryRunsLandsAndConverges.
+func TestServedImporterDryRunRollsBackEveryTable(t *testing.T) {
+	skipKnownDivergence(t, "W-ImportBatchRequest.Memories", importerParkBead,
+		"the case's request carries memory records and a prefix sync beside its rows; issues:import carries issue rows only, "+
+			"so this client refuses the batch before the dial. Row dry runs are pinned over the wire by "+
+			"TestServedImporterDryRunWritesNothingAndReportsWhatWouldLand.")
+	conformance.RunImporterDryRunRollsBackEveryTable(t, t.Context(), newServedImporterFixture(t, "himp12"))
+}
+
 // TestServedImporterAttributesARefusedRowByIndex parks on the prefix arm: the
 // case's last request leaves SkipPrefixValidation false and carries an id-less
 // row, and the operation has neither the prefix rule nor id minting. Every

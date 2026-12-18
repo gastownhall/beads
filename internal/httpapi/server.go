@@ -443,6 +443,11 @@ type Config struct {
 	// a server that advertises the token without enforcing the policy makes
 	// every client skip it.
 	ExternalDependencyPolicy bool
+	// ImportUnavailable reports that the Importer this server was handed only
+	// refuses: its backend has no import role (bd serve over a `bd connect`
+	// workspace). The handshake then leaves CapIssuesImport out, so a client
+	// that checks capabilities never dials an import that can only fail.
+	ImportUnavailable bool
 	// Workspace is the startup snapshot GET /v0/beads/context answers from.
 	// Only the allowlisted fields are ever serialized — see contextResponse,
 	// which names the whole set and the reasons for the exclusions.

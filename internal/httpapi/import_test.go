@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -537,4 +538,109 @@ func decodeJSONText(t *testing.T, raw string) map[string]any {
 		t.Fatalf("decode %q: %v", raw, err)
 	}
 	return m
+}
+
+// TestImportIsAdvertisedOnlyWhenTheServerCanImport: issues.import is a
+// build-level token, but a serve whose backend has no import role (bd serve
+// inside a `bd connect` workspace) says so in its Config, and its handshake
+// then leaves the token out, so a capability-checking client refuses the
+// import locally instead of dialing an operation that can only fail.
+func TestImportIsAdvertisedOnlyWhenTheServerCanImport(t *testing.T) {
+	if !slices.Contains(advertisedCapabilities(Config{}), CapIssuesImport) {
+		t.Fatalf("a server with an import role does not advertise %s", CapIssuesImport)
+	}
+	got := advertisedCapabilities(Config{ImportUnavailable: true})
+	if slices.Contains(got, CapIssuesImport) {
+		t.Fatalf("a server with no import role advertises %s: %v", CapIssuesImport, got)
+	}
+	if len(got) != len(Capabilities())-1 {
+		t.Fatalf("withholding %s changed more than that one token: %v", CapIssuesImport, got)
+	}
+}
+
+// TestImportCapsAreTheDocumentedOnes pins the two caps the operation
+// documents — 1000 rows and a 16 MiB body — at their edges: exactly 1000 rows
+// reach the role, 1001 are refused naming `issues`, and a body one byte past
+// 16 MiB is refused as oversized. Neither refusal reaches the role.
+func TestImportCapsAreTheDocumentedOnes(t *testing.T) {
+	if maxImportRows != 1000 {
+		t.Fatalf("maxImportRows = %d, the document says 1000", maxImportRows)
+	}
+	if maxImportBodyBytes != 16<<20 {
+		t.Fatalf("maxImportBodyBytes = %d, the document says 16 MiB", maxImportBodyBytes)
+	}
+
+	rows := make([]string, maxImportRows+1)
+	for i := range rows {
+		rows[i] = importRowJSON(fmt.Sprintf("bd-%d", i), "")
+	}
+	importer := &roleImporter{}
+	ts := newImportServer(t, importer)
+	resp := ts.claim(t, importPath, importBody(rows[:maxImportRows]...))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%d rows: status = %d, want 200: %s", maxImportRows, resp.StatusCode, readAll(t, resp))
+	}
+	if got := len(importer.requests()[0].Issues); got != maxImportRows {
+		t.Fatalf("the role saw %d rows, want %d", got, maxImportRows)
+	}
+
+	for _, test := range []struct {
+		name, body, param string
+	}{
+		{"one row over the cap", importBody(rows...), "issues"},
+		{"one byte over the body cap", importBody(importRowJSON("bd-1", `"description":"`+strings.Repeat("d", maxImportBodyBytes)+`"`)), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			importer := &roleImporter{}
+			ts := newImportServer(t, importer)
+			resp := ts.claim(t, importPath, test.body)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %.300s", resp.StatusCode, readAll(t, resp))
+			}
+			body := decodeBody(t, resp)
+			if test.param == "" {
+				if _, present := body["param"]; present {
+					t.Errorf("param = %v, want absent for an oversized body", body["param"])
+				}
+				if detail, _ := body["detail"].(string); !strings.Contains(detail, "larger than") {
+					t.Errorf("detail = %q, want the oversized-body refusal", detail)
+				}
+			} else if body["param"] != test.param {
+				t.Errorf("param = %v, want %q", body["param"], test.param)
+			}
+			if n := len(importer.requests()); n != 0 {
+				t.Errorf("the role was called %d times, want 0", n)
+			}
+		})
+	}
+}
+
+// TestImportNeverEchoesANULFromARowID: a row whose id carries U+0000 is
+// refused naming the row by index, and the id is NOT reflected back in
+// `item_issue_id` — the same holds for a refusal the role raises on such a row.
+func TestImportNeverEchoesANULFromARowID(t *testing.T) {
+	importer := &roleImporter{}
+	ts := newImportServer(t, importer)
+	resp := ts.claim(t, importPath, importBody(importRowJSON("bd-1", ""), importRowJSON(`bd-\u0000x`, "")))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	body := decodeBody(t, resp)
+	if body["item_index"] != float64(1) {
+		t.Errorf("item_index = %v, want 1", body["item_index"])
+	}
+	if id, present := body["item_issue_id"]; present {
+		t.Errorf("item_issue_id = %q, want absent: the id carries a NUL", id)
+	}
+	if n := len(importer.requests()); n != 0 {
+		t.Errorf("the role was called %d times, want 0", n)
+	}
+
+	roleRefused := &roleImporter{err: &issueops.ImportRowError{Index: 0, IssueID: "bd-\x00", Err: issueops.ErrValidation}}
+	ts = newImportServer(t, roleRefused)
+	resp = ts.claim(t, importPath, importBody(importRowJSON("bd-1", "")))
+	body = decodeBody(t, resp)
+	if id, present := body["item_issue_id"]; present {
+		t.Errorf("role refusal: item_issue_id = %q, want absent", id)
+	}
 }
