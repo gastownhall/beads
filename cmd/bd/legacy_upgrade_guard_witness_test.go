@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/remedy"
 )
 
 // captureLegacyUpgradeWarnings redirects guard warnings for the duration of a
@@ -48,6 +53,15 @@ func TestClassifyVersionWitness(t *testing.T) {
 		{name: "whitespace only", version: "   ", want: witnessEraUnknown},
 		{name: "genuine garbage", version: "not-a-version", want: witnessEraUnknown},
 		{name: "truncated binary noise", version: "\x00\x01\x02", want: witnessEraUnknown},
+		// A Homebrew --HEAD stamp is not a release and names no era: a pre-1.0
+		// --HEAD build could have written it too, so it stays unknown (GH#5603).
+		{name: "brew head stamp", version: "HEAD-f925f3f", want: witnessEraUnknown},
+		{name: "bare brew head stamp", version: "HEAD", want: witnessEraUnknown},
+		{name: "brew head stamp with revision", version: "HEAD-f925f3f_1", want: witnessEraUnknown},
+		{name: "brew head stamp with newline", version: "HEAD-f925f3f\n", want: witnessEraUnknown},
+		{name: "brew head lookalike dirty", version: "HEAD-f925f3f-dirty", want: witnessEraUnknown},
+		{name: "brew head lookalike non-hex", version: "HEAD-zzzzzzz", want: witnessEraUnknown},
+		{name: "brew head lookalike lowercase", version: "head", want: witnessEraUnknown},
 	}
 
 	for _, tt := range tests {
@@ -267,8 +281,9 @@ func TestLegacyUpgradeGuardWarnsInsteadOfRefusingUnreadableWitness(t *testing.T)
 // TestLegacyUpgradeGuardWarningIsSelfHealing models the PersistentPreRunE
 // order — guard, then trackBdVersion — to show the warning is one-shot: the
 // admitted command rewrites the witness with this binary's own version, so the
-// next command reads it cleanly. Only a stamp bd rewrites identically every
-// run (a Homebrew --HEAD build, GH#5603) can warn repeatedly.
+// next command reads it cleanly. A Homebrew --HEAD stamp, which bd rewrites
+// identically every run, is admitted in server mode without the warning
+// (GH#5603).
 func TestLegacyUpgradeGuardWarningIsSelfHealing(t *testing.T) {
 	pinLegacyUpgradeGuardEnv(t)
 	warnings := captureLegacyUpgradeWarnings(t)
@@ -297,19 +312,127 @@ func TestLegacyUpgradeGuardWarningIsSelfHealing(t *testing.T) {
 
 // TestLegacyUpgradeGuardAdmitsBrewHeadStamp covers the reporter's scenario in
 // GH#5603: Homebrew stamps HEAD-<shortsha> into main.Version for --HEAD
-// installs, bd writes it verbatim, and the workspace must still open. The
-// unknown era admits it. Silencing the repeated warning for that stable stamp
-// needs the shape recognizer in GH#5625 (anisoptera), which this does not
-// duplicate.
+// installs, bd writes it verbatim, and the workspace must open without the
+// unreadable-witness warning. bd rewrites the same stamp on every run, so a
+// warning here would repeat on every command.
 func TestLegacyUpgradeGuardAdmitsBrewHeadStamp(t *testing.T) {
 	pinLegacyUpgradeGuardEnv(t)
 	for _, stamp := range []string{"HEAD-f925f3f", "HEAD", "HEAD-f925f3f_1"} {
 		t.Run(stamp, func(t *testing.T) {
-			captureLegacyUpgradeWarnings(t)
+			warnings := captureLegacyUpgradeWarnings(t)
 			beadsDir := writeSelectedServerWorkspace(t, stamp)
 
 			if err := guardLegacyUpgradeWorkspace(beadsDir); err != nil {
 				t.Fatalf("guardLegacyUpgradeWorkspace() = %v, want nil", err)
+			}
+			if warnings.Len() != 0 {
+				t.Fatalf("guard warned about a brew --HEAD stamp: %q", warnings.String())
+			}
+		})
+	}
+}
+
+// brewHeadGuardOutcome runs the guard over a workspace write lays down with
+// witness and returns its error and warning text with the temp dir masked. It
+// fails the test if the guard changed the witness file.
+func brewHeadGuardOutcome(t *testing.T, write func(*testing.T, string) string, witness string) (errText, warning string) {
+	t.Helper()
+	warnings := captureLegacyUpgradeWarnings(t)
+	beadsDir := write(t, witness)
+	path := filepath.Join(beadsDir, localVersionFile)
+	hashBefore := witnessFileHash(t, path)
+	err := guardLegacyUpgradeWorkspace(beadsDir)
+	if hashAfter := witnessFileHash(t, path); hashAfter != hashBefore {
+		t.Fatalf("guard rewrote the %q witness: hash %s, want %s", witness, hashAfter, hashBefore)
+	}
+	// Each run has its own temp dir; compare outcomes with it masked.
+	if err != nil {
+		if !isLegacyUpgradeRefusal(err) {
+			t.Fatalf("guard(%q) = %v, want nil or a legacy upgrade refusal", witness, err)
+		}
+		errText = strings.ReplaceAll(err.Error(), beadsDir, "<beads>")
+	}
+	return errText, strings.ReplaceAll(warnings.String(), beadsDir, "<beads>")
+}
+
+// TestLegacyUpgradeGuardBrewHeadStampMatchesReleaseWitness pins the server
+// half of GH#5603: in server mode the guard's outcome for a brew --HEAD stamp
+// (error and warning bytes) equals its outcome for a 1.x release witness, and
+// the guard leaves the witness file's hash unchanged.
+func TestLegacyUpgradeGuardBrewHeadStampMatchesReleaseWitness(t *testing.T) {
+	pinLegacyUpgradeGuardEnv(t)
+	releaseErr, releaseWarning := brewHeadGuardOutcome(t, writeSelectedServerWorkspace, "1.1.0")
+	if releaseErr != "" || releaseWarning != "" {
+		t.Fatalf("release witness outcome = (%q, %q), want admitted without a warning", releaseErr, releaseWarning)
+	}
+	for _, stamp := range []string{"HEAD-f925f3f", "HEAD"} {
+		t.Run(stamp, func(t *testing.T) {
+			if errText, warning := brewHeadGuardOutcome(t, writeSelectedServerWorkspace, stamp); errText != "" || warning != "" {
+				t.Fatalf("brew --HEAD outcome = (%q, %q), want the release witness outcome (admitted, no warning)", errText, warning)
+			}
+		})
+	}
+}
+
+// TestLegacyUpgradeGuardRefusesBrewHeadStampInEmbeddedLegacyRoot keeps the
+// embedded refusal: a pre-1.0 Homebrew --HEAD build could have left a
+// HEAD-<sha> witness beside an embedded .beads/dolt root, so the stamp is no
+// evidence of a current workspace there. The guard refuses it with the same
+// refusal it gives any other unreadable witness, warns nothing, and leaves the
+// witness file unchanged.
+func TestLegacyUpgradeGuardRefusesBrewHeadStampInEmbeddedLegacyRoot(t *testing.T) {
+	pinLegacyUpgradeGuardEnv(t)
+	embedded := func(t *testing.T, witness string) string {
+		return writeDoltRootWorkspace(t, `{"backend":"dolt"}`, "", witness)
+	}
+	unreadableErr, unreadableWarning := brewHeadGuardOutcome(t, embedded, "not-a-version")
+	if unreadableErr == "" || unreadableWarning != "" {
+		t.Fatalf("unreadable witness outcome = (%q, %q), want a refusal without a warning", unreadableErr, unreadableWarning)
+	}
+	for _, stamp := range []string{"HEAD-f925f3f", "HEAD"} {
+		t.Run(stamp, func(t *testing.T) {
+			errText, warning := brewHeadGuardOutcome(t, embedded, stamp)
+			if errText == "" {
+				t.Fatalf("guard admitted an embedded legacy Dolt root with witness %q, want the export/import refusal", stamp)
+			}
+			if errText != unreadableErr || warning != unreadableWarning {
+				t.Fatalf("brew --HEAD outcome = (%q, %q), want the unreadable witness outcome (%q, %q)",
+					errText, warning, unreadableErr, unreadableWarning)
+			}
+		})
+	}
+}
+
+// witnessFileHash returns the sha256 of the version witness at path.
+func witnessFileHash(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// TestLegacyUpgradeGuardBrewHeadLookalikeStillWarns keeps the recognizer
+// bounded: a stamp brew never emits is still an unreadable witness, and the
+// server-mode warning for it stays byte-for-byte unchanged from main.
+func TestLegacyUpgradeGuardBrewHeadLookalikeStillWarns(t *testing.T) {
+	pinLegacyUpgradeGuardEnv(t)
+	for _, stamp := range []string{"HEAD-f925f3f-dirty", "HEAD-zzzzzzz", "head", "not-a-version"} {
+		t.Run(stamp, func(t *testing.T) {
+			warnings := captureLegacyUpgradeWarnings(t)
+			beadsDir := writeSelectedServerWorkspace(t, stamp)
+
+			if err := guardLegacyUpgradeWorkspace(beadsDir); err != nil {
+				t.Fatalf("guardLegacyUpgradeWorkspace() = %v, want nil", err)
+			}
+			// Spelled out, not rebuilt from the warning helper, so any change to
+			// the unaffected path's output fails here.
+			want := "Warning: unreadable version witness " + strconv.Quote(stamp) + " in " +
+				remedy.PrintedValue(filepath.Join(beadsDir, localVersionFile)) +
+				"; assuming a current workspace. Run 'bd doctor' to reset version tracking.\n"
+			if got := warnings.String(); got != want {
+				t.Fatalf("guard warning changed:\n got %q\nwant %q", got, want)
 			}
 		})
 	}
