@@ -75,7 +75,9 @@ func main() {
 		gc.Stdout = os.Stdout
 		gc.Stderr = os.Stderr
 		if err := gc.Start(); err == nil && cfg["dir"] != "" {
-			_ = os.WriteFile(filepath.Join(cfg["dir"], "grandchild.pid"), []byte(strconv.Itoa(gc.Process.Pid)), 0o600)
+			tmp := filepath.Join(cfg["dir"], "tmp-grandchild.pid")
+			_ = os.WriteFile(tmp, []byte(strconv.Itoa(gc.Process.Pid)), 0o600)
+			_ = os.Rename(tmp, filepath.Join(cfg["dir"], "grandchild.pid"))
 		}
 	}
 	sleep := cfg["sleep_ms"]
@@ -180,7 +182,10 @@ func record(dir, raw string) int {
 	}
 	b, _ := json.Marshal(rec)
 	name := fmt.Sprintf("call-%d-%d.json", time.Now().UnixNano(), os.Getpid())
-	_ = os.WriteFile(filepath.Join(dir, name), b, 0o600)
+	// Written aside and renamed, so a test never reads a half-written record.
+	tmp := filepath.Join(dir, "tmp-"+name)
+	_ = os.WriteFile(tmp, b, 0o600)
+	_ = os.Rename(tmp, filepath.Join(dir, name))
 	matches, _ := filepath.Glob(filepath.Join(dir, "call-*.json"))
 	return len(matches)
 }
