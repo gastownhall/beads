@@ -1,6 +1,7 @@
-# CLI compatibility on main
+# CLI compatibility
 
-Use these notes when testing a source build or integrating Beads as a library.
+These notes cover `main` unless a release is named. The HTTP and GitHub sync
+sections distinguish Beads 1.4.0 from changes on `main`.
 For a released binary, start with the [release notes](https://github.com/gastownhall/beads/releases)
 and the [CLI reference](https://beads.gascity.com/cli-reference/index).
 
@@ -61,11 +62,69 @@ See [docs/reference/antivirus.md](../docs/reference/antivirus.md) for Windows AV
 
 ## HTTP compatibility, credentials, timeouts and SDK details
 
-Check the [HTTP divergence ledger](design/http-divergence-ledger.md) for
-operations the protocol refuses or handles differently. For example, an
-unbounded listing may span multiple requests and lose snapshot isolation.
+### Connect to a server in Beads 1.4.0
 
-`bd close --claim-next` needs a server that
+Run [`bd serve`](../docs/cli-reference/serve.md) in a workspace that uses
+Dolt in server mode (`bd init --server` for a new workspace). Keep the client
+and server on the same version. For a local trial, start the server on a
+fixed port and leave it running.
+
+```console
+$ bd serve --addr 127.0.0.1:8080
+bd serve: listening on http://127.0.0.1:8080
+```
+
+In a second terminal, change to a different project directory and connect
+to the address the server printed. Use the full ID from `bd create` when
+you close the issue. Your ID will differ.
+
+```console
+$ bd connect http://127.0.0.1:8080
+Connected /path/to/client/.beads to http://127.0.0.1:8080
+  project:        6a5e9056-3098-42f9-b8a3-5fb0dcf8aa3c
+  bd serve:       1.4.0 (api v0, wire revision 2)
+$ bd create "Fix auth bug" -p 1 -t bug
+✓ Created issue: server-8m0 — Fix auth bug
+  Priority: P1
+  Status: open
+$ bd ready
+○ server-8m0 P1 [bug] Fix auth bug
+...
+$ bd close server-8m0 --reason "Fixed"
+✓ Closed server-8m0 — Fix auth bug: Fixed
+```
+
+Run `bd connect --clear` in the client directory to restore its previous
+backend. The issues stay on the server.
+
+For remote access, put a TLS proxy in front of `bd serve` and enable
+authentication. The server listens on loopback by default and has no built-in
+TLS. To verify the project as well as the server, use
+`bd connect https://bd.example.com --expect-project-id my-project` with the
+expected project ID. A failed handshake leaves the workspace unchanged.
+
+### Command differences in Beads 1.4.0
+
+Create, show, list, update, close, dependencies (including `bd dep tree`),
+comments, ready and count queries, and batch apply all work over HTTP.
+Use `bd ready --json` for machine-readable results.
+
+- Use full issue IDs. The server does one exact lookup and cannot expand
+  abbreviated IDs.
+- `bd close --claim-next` closes nothing over HTTP. Run `bd close <id>`,
+  then `bd ready --claim`. The claim normally runs in one transaction.
+  With an older server or any unsatisfied external reference, the client
+  lists and claims in two steps.
+- `bd update -s closed` closes the issue but omits `closed_by_session`.
+  Use `bd close` to record the session from `--session` or `CLAUDE_SESSION_ID`.
+- An unbounded listing may span multiple requests and lose snapshot isolation.
+  See the [1.4.0 HTTP divergence ledger](https://github.com/gastownhall/beads/blob/v1.4.0/engdocs/design/http-divergence-ledger.md)
+  for the full list of differences, including claim behavior in row L14.
+
+### Changes on main
+
+See the [current HTTP divergence ledger](design/http-divergence-ledger.md).
+On `main`, `bd close --claim-next` needs a server that
 advertises `issues.batchClose.claimNext` and applies the external-dependency
 policy itself (`policy.external_dependencies`), as a current `bd serve` does.
 Against any other server it closes nothing; close without it, then run
@@ -73,6 +132,14 @@ Against any other server it closes nothing; close without it, then run
 `bd serve` claims in `priority` order, as local bd does, while bd-enterprise
 builds without their claim-order fix, the hosted Beads Cloud among them until
 its next upgrade, claim in `hybrid` order.
+
+On `main`, `bd update -s closed` records `closed_by_session` (from `--session`,
+`CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
+advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
+today, cannot take it. There bd omits the session with a notice on stderr
+and the close itself happens as usual. `bd close` records the session everywhere.
+
+### Dependencies, routing and history in both versions
 
 [Cross-repo dependencies](../docs/core-concepts/dependencies.md#cross-repo-dependencies)
 keep their policy over HTTP. The client resolves each `external:` reference
@@ -82,20 +149,10 @@ reference as a leaf, and while it is unsatisfied the issue stays out of
 `--force`. A server that advertises enforcing that policy itself is trusted
 to do so instead.
 
-Three CLI-level differences are worth knowing up front:
-
-- IDs resolve exactly: an abbreviated id is not expanded (the wire has no
-  substring search), and a missing id is reported as not found after one
-  lookup.
-- `bd update -s closed` records `closed_by_session` (from `--session`,
-  `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`) against a server that
-  advertises `issues.update.closedBySession`. Older servers, and Beads Cloud
-  today, cannot take it: there bd omits the session with a notice on stderr
-  and the close itself happens as usual. `bd close` records the session
-  everywhere. `bd reopen`'s history entry carries the server's own label.
-- Contributor auto-routing (`routing.*` settings) is read from local
-  `config.yaml` / environment only, never from the server's settings: its
-  targets are local paths.
+Both versions require exact IDs. The history entry for `bd reopen` carries
+the server's own label. Contributor auto-routing (`routing.*` settings)
+reads only local `config.yaml` and environment variables because its
+targets are local paths.
 
 ### Connecting a workspace
 
@@ -181,8 +238,9 @@ children (not its whole subtree).
 `bd show --current` finds the actor's in-progress or hooked issue through the
 server's boolean query. `bd recompute-blocked` is a no-op that exits 0: the
 server maintains `is_blocked` on every write, and repairing a stale flag is
-done in the server's own workspace (`--json` reports
-`{"rows_corrected": 0, "rows_abstained": 0, "maintained_by": "server"}`).
+done in the server's own workspace. In 1.4.0, `--json` reports
+`{"rows_corrected": 0, "maintained_by": "server"}`. On `main`, it also
+reports `"rows_abstained": 0`.
 
 ### Embedding the HTTP backend
 
@@ -195,9 +253,11 @@ multi-tenant case. This surface is EXPERIMENTAL: pin an exact beads version.
 
 ## How sync handles multiple repositories, renames and transfers
 
+### Repository matching in Beads 1.4.0
+
 `bd github sync` (and `bd github pull`/`push`) syncs the one repository named
 by `github.owner` and `github.repo`, but a database can hold beads from
-several repositories. In releases after v1.3.2, sync matches, fetches and
+several repositories. Since v1.3.3, sync matches, fetches and
 updates only beads whose issue URL points at the configured repository, so
 pulling issue 1313 from a second repository creates a new bead instead of
 overwriting the bead linked to the first repository's issue 1313. A
@@ -225,7 +285,9 @@ your beads link to and GitHub refuses the token for it (a 403), give the token
 read access to it. If the name is a former name of the configured repository,
 relinking those beads to their issues' current URLs also ends the lookup.
 
-An issue transferred to another repository counts as that repository's: pull,
+### Individual issue transfers on main
+
+On `main`, an issue transferred to another repository counts as that repository's. Pull,
 push and conflict detection leave it and its bead alone, with a warning, as a
 push does for any bead linked outside the configured repository. Telling it
 from an issue of a renamed repository takes the repository's current name,
