@@ -69,6 +69,41 @@ var rootDocFiles = []string{
 	"ROADMAP.md",
 }
 
+// The site shares one banner. The README and standalone reference also
+// need version labels when opened directly on GitHub.
+func TestDocsReleaseLabels(t *testing.T) {
+	var pin string
+	for _, line := range strings.Split(readRepoDoc(t, "docs", "cli-docs.pin"), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			pin = line
+			break
+		}
+	}
+	if pin == "HEAD" {
+		t.Skip("docs are following the checkout")
+	}
+	if pin == "" {
+		t.Fatal("missing docs release pin")
+	}
+	var site struct {
+		Banner struct {
+			Content     string
+			Dismissible *bool
+		}
+	}
+	if err := json.Unmarshal([]byte(readRepoDoc(t, "docs", "docs.json")), &site); err != nil {
+		t.Fatal(err)
+	}
+	if site.Banner.Dismissible == nil || *site.Banner.Dismissible {
+		t.Error("keep the release banner visible on every page")
+	}
+	label := "[Beads " + strings.TrimPrefix(pin, "v") + "](https://github.com/gastownhall/beads/releases/tag/" + pin + ")"
+	requirePhrases(t, "site banner", site.Banner.Content, label)
+	requirePhrases(t, "homepage", readRepoDoc(t, "docs", "index.md"), label)
+	requirePhrases(t, "README", readRepoDoc(t, "README.md"), label)
+	requirePhrases(t, "standalone reference", readRepoDoc(t, "docs", "CLI_REFERENCE.md"), "Reference for bd "+pin+".")
+}
+
 func collectMintPages(v any, out *[]string) {
 	switch x := v.(type) {
 	case map[string]any:
