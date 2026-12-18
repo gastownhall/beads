@@ -3413,6 +3413,8 @@ bd gate
     |   timer   - Expires after timeout (Phase 2)
     |   gh:run  - Waits for GitHub workflow (Phase 3)
     |   gh:pr   - Waits for PR merge (Phase 3)
+    |   gl:pipeline - Waits for GitLab pipeline success
+    |   gl:mr   - Waits for GitLab merge request merge
     |   bead    - Waits for another bead to close (Phase 4)
     |
     | For bead gates, await_id may be a bead ID in this rig's database (e.g.,
@@ -3453,17 +3455,24 @@ bd gate check
     |   gh       - Check all GitHub gates (gh:run and gh:pr)
     |   gh:run   - Check GitHub Actions workflow runs
     |   gh:pr    - Check pull request merge status
+    |   gl       - Check all GitLab gates
+    |   gl:pipeline - Check GitLab pipeline status
+    |   gl:mr    - Check GitLab merge request state
     |   timer    - Check timer gates (auto-expire based on timeout)
     |   bead     - Check bead gates
     |   all      - Check all gate types
     |
-    | GitHub gates use the 'gh' CLI to query status:
+    | Forge gates use the gh and glab CLIs to query status:
     |   - gh:run checks 'gh run view <id> --json status,conclusion'
     |   - gh:pr checks 'gh pr view <id> --json state,title'
+    |   - gl:pipeline checks the GitLab pipeline API by pipeline ID via glab
+    |   - gl:mr checks the GitLab merge request API by project-local IID via glab
     |
     | A gate is resolved when:
     |   - gh:run: status=completed AND conclusion=success
     |   - gh:pr: state=MERGED
+    |   - gl:pipeline: status=success
+    |   - gl:mr: state=merged
     |   - timer: current time > created_at + timeout
     |   - bead: target bead status=closed, or a bead an earlier check saw in
     |     this rig no longer exists
@@ -3471,6 +3480,8 @@ bd gate check
     | A gate is escalated when:
     |   - gh:run: status=completed AND conclusion in (failure, canceled)
     |   - gh:pr: state=CLOSED
+    |   - gl:pipeline: status in (failed, canceled)
+    |   - gl:mr: state=closed (unmerged)
     |
     | Examples:
     |   bd gate check              # Check all gates
@@ -3483,7 +3494,7 @@ bd gate check
   flag --dry-run type=bool default="false" usage="Show what would happen without making changes"
   flag --escalate -e type=bool default="false" usage="Escalate failed/expired gates"
   flag --limit -l type=int default="100" usage="Limit results (default 100)"
-  flag --type -t type=string default="" usage="Gate type to check (gh, gh:run, gh:pr, timer, bead, all)"
+  flag --type -t type=string default="" usage="Gate type to check (gh, gh:run, gh:pr, gl, gl:pipeline, gl:mr, timer, bead, all)"
 
 bd gate create
   use: "create"
@@ -3501,8 +3512,10 @@ bd gate create
     |   timer   - Auto-resolves after --timeout duration
     |   gh:run  - Waits for GitHub Actions workflow
     |   gh:pr   - Waits for PR merge
+    |   gl:pipeline - Waits for GitLab pipeline success
+    |   gl:mr   - Waits for GitLab merge request merge
     |
-    | gh:run and gh:pr gates are checked in the current Git repository unless
+    | GitHub and GitLab gates are checked in the current Git repository unless
     | --repo names another, or the blocked issue carries a metadata.repo value.
     |
     | Examples:
@@ -3515,14 +3528,14 @@ bd gate create
   flag --await-id type=string default="" usage="Condition identifier (run ID, PR number, etc.)"
   flag --blocks type=string default="" annotations={cobra_annotation_bash_completion_one_required_flag=["true"]} usage="Issue ID to block (required)"
   flag --reason -r type=string default="" usage="Reason for the gate"
-  flag --repo type=string default="" usage="GitHub repository the gh:run/gh:pr condition is checked in (OWNER/REPO or HOST/OWNER/REPO); default: the blocked issue's metadata.repo, else the current repository"
+  flag --repo type=string default="" usage="Repository for GitHub/GitLab gates (GitLab: nested NAMESPACE/PROJECT or https://HOST/NAMESPACE/PROJECT); default: the blocked issue's metadata.repo, else the current repository"
   flag --timeout type=string default="" usage="Timeout duration (e.g., 2h, 30m)"
   flag --title type=string default="" usage="Custom gate title (default: \"Gate: <type>\")"
-  flag --type -t type=string default="human" usage="Gate type (human, timer, gh:run, gh:pr)"
+  flag --type -t type=string default="human" usage="Gate type (human, timer, gh:run, gh:pr, gl:pipeline, gl:mr)"
 
 bd gate discover
   use: "discover"
-  short: "Discover await_id for gh:run gates"
+  short: "Discover await_id for gh:run and gl:pipeline gates"
   hidden: false
   runnable: true
   long:
@@ -3536,6 +3549,13 @@ bd gate discover
     |
     | Once matched, the gate's await_id is updated with the GitHub run ID, enabling
     | subsequent polling to check the run's status.
+    |
+    | GitLab gl:pipeline gates with an empty await_id are matched to the newest
+    | pipeline for the current HEAD commit that ran on the branch, or on a merge
+    | request head ref (refs/merge-requests/<iid>/head) for a merge request event,
+    | using glab. Only the newest 20 pipelines for the commit are inspected.
+    | Pipeline discovery requires the current Git branch and commit; --branch can
+    | select the branch to query.
     |
     | A gate whose metadata.repo targets another repository is only matched
     | against runs queried from that repository, never against the current
