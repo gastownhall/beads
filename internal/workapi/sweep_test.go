@@ -431,6 +431,162 @@ func TestSweepLiveDependentsCountOnlyProtectingEdgesFromLiveSources(t *testing.T
 	}
 }
 
+// sweepClosureGraph is a stored-edge graph for SweepLiveDependentClosure: the
+// two readers a sweep path hands it, over fixed edges and a fixed live set,
+// recording every id each reader was asked for.
+type sweepClosureGraph struct {
+	edges          []*types.Dependency
+	live           map[string]bool
+	incomingAsked  []string
+	liveAsked      []string
+	incomingRounds int
+}
+
+func (g *sweepClosureGraph) readIncoming(targetIDs []string) (map[string][]*types.Dependency, error) {
+	g.incomingRounds++
+	g.incomingAsked = append(g.incomingAsked, targetIDs...)
+	asked := make(map[string]bool, len(targetIDs))
+	for _, id := range targetIDs {
+		asked[id] = true
+	}
+	incoming := make(map[string][]*types.Dependency)
+	for _, dep := range g.edges {
+		if asked[dep.DependsOnID] {
+			incoming[dep.DependsOnID] = append(incoming[dep.DependsOnID], dep)
+		}
+	}
+	return incoming, nil
+}
+
+func (g *sweepClosureGraph) readLive(sourceIDs []string) (map[string]bool, error) {
+	g.liveAsked = append(g.liveAsked, sourceIDs...)
+	live := make(map[string]bool)
+	for _, id := range sourceIDs {
+		if g.live[id] {
+			live[id] = true
+		}
+	}
+	return live, nil
+}
+
+func sweepClosureRepeats(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	var repeats []string
+	for _, id := range ids {
+		if seen[id] {
+			repeats = append(repeats, id)
+		}
+		seen[id] = true
+	}
+	return repeats
+}
+
+func TestSweepLiveDependentClosureWalksThroughRowsThatAreNotCandidates(t *testing.T) {
+	dep := func(source, target string, edge types.DependencyType) *types.Dependency {
+		return &types.Dependency{IssueID: source, DependsOnID: target, Type: edge}
+	}
+	graph := &sweepClosureGraph{
+		edges: []*types.Dependency{
+			// A closed root, four closed rows the sweep did not select, an open
+			// leaf. The chain is longer than any other here, so a walk that gives
+			// up after a fixed number of levels loses the root.
+			dep("middle", "root", types.DepParentChild),
+			dep("deep", "middle", types.DepParentChild),
+			dep("deeper", "deep", types.DepParentChild),
+			dep("deepest", "deeper", types.DepParentChild),
+			dep("leaf", "deepest", types.DepParentChild),
+			// The same chain with no live row at its end.
+			dep("done-middle", "done-root", types.DepParentChild),
+			dep("done-leaf", "done-middle", types.DepParentChild),
+			// A chain of mixed protecting edges: a closed convoy tracks the
+			// candidate, and a live bead is blocked by the convoy.
+			dep("convoy", "tracked", types.DepTracks),
+			dep("waiter", "convoy", types.DepBlocks),
+			// A candidate under a candidate, with a live leaf.
+			dep("sub", "top", types.DepParentChild),
+			dep("sub-leaf", "sub", types.DepParentChild),
+			// Closed rows that depend on each other and on a candidate.
+			dep("loop-a", "looped", types.DepParentChild),
+			dep("loop-b", "loop-a", types.DepParentChild),
+			dep("loop-a", "loop-b", types.DepParentChild),
+			// A live row that depends on a candidate and on the closed row
+			// under it: its status is read once, not once a level.
+			dep("twice-middle", "twice", types.DepParentChild),
+			dep("twice-leaf", "twice", types.DepBlocks),
+			dep("twice-leaf", "twice-middle", types.DepParentChild),
+			// A link that is not structure: the reader is closed and has a
+			// live child, and neither fact protects what it merely relates to.
+			dep("reader", "linked", types.DepRelated),
+			dep("reader-child", "reader", types.DepParentChild),
+		},
+		live: map[string]bool{"leaf": true, "waiter": true, "sub-leaf": true, "twice-leaf": true, "reader-child": true},
+	}
+	candidates := []string{"root", "done-root", "tracked", "top", "sub", "twice", "looped", "linked", "lone"}
+
+	protected, err := SweepLiveDependentClosure(candidates, graph.readIncoming, graph.readLive)
+	if err != nil {
+		t.Fatalf("SweepLiveDependentClosure: %v", err)
+	}
+	for _, id := range []string{"root", "tracked", "top", "sub", "twice"} {
+		if !protected[id] {
+			t.Errorf("%s not protected; a live row depends on it through a chain of protecting edges", id)
+		}
+	}
+	for _, id := range []string{"done-root", "looped", "linked", "lone"} {
+		if protected[id] {
+			t.Errorf("%s protected; no chain of protecting edges leads from a live row to it", id)
+		}
+	}
+
+	if repeats := sweepClosureRepeats(graph.incomingAsked); len(repeats) != 0 {
+		t.Errorf("edges were read more than once for %v; a cycle of closed rows must end the walk", repeats)
+	}
+	if repeats := sweepClosureRepeats(graph.liveAsked); len(repeats) != 0 {
+		t.Errorf("status was read more than once for %v", repeats)
+	}
+	asked := strings.Join(graph.incomingAsked, ",")
+	for _, id := range []string{"leaf", "waiter", "sub-leaf", "twice-leaf", "reader", "reader-child"} {
+		if strings.Contains(","+asked+",", ","+id+",") {
+			t.Errorf("edges were read for %s; a live row ends its chain, and a row reached only by a link is not on one", id)
+		}
+	}
+	// One read for the candidates and one for each of the four levels of
+	// closed rows under them (middle, deep, deeper, deepest).
+	if graph.incomingRounds != 5 {
+		t.Errorf("edges were read in %d rounds, want 5 (the candidates and four levels of closed rows)", graph.incomingRounds)
+	}
+}
+
+func TestSweepLiveDependentClosureReadsNoStatusWhenNothingDependsOnACandidate(t *testing.T) {
+	graph := &sweepClosureGraph{}
+	protected, err := SweepLiveDependentClosure([]string{"lone"}, graph.readIncoming, graph.readLive)
+	if err != nil || len(protected) != 0 {
+		t.Fatalf("SweepLiveDependentClosure = %v, %v; want nothing protected and no error", protected, err)
+	}
+	if graph.incomingRounds != 1 || len(graph.liveAsked) != 0 {
+		t.Errorf("read edges %d times and status for %v; want one edge read and no status read",
+			graph.incomingRounds, graph.liveAsked)
+	}
+}
+
+func TestSweepLiveDependentClosureReturnsAReadError(t *testing.T) {
+	graph := &sweepClosureGraph{
+		edges: []*types.Dependency{{IssueID: "middle", DependsOnID: "root", Type: types.DepParentChild}},
+	}
+	edgeErr := errors.New("edge read failed")
+	protected, err := SweepLiveDependentClosure([]string{"root"},
+		func([]string) (map[string][]*types.Dependency, error) { return nil, edgeErr }, graph.readLive)
+	if !errors.Is(err, edgeErr) || protected != nil {
+		t.Errorf("edge read error: got %v, %v; want the error and no protected set", protected, err)
+	}
+	statusErr := errors.New("status read failed")
+	protected, err = SweepLiveDependentClosure([]string{"root"}, graph.readIncoming,
+		func([]string) (map[string]bool, error) { return nil, statusErr })
+	if !errors.Is(err, statusErr) || protected != nil {
+		t.Errorf("status read error: got %v, %v; want the error and no protected set", protected, err)
+	}
+}
+
 func TestSweepLiveDependentTargetsPropagatesThroughProtectedCandidates(t *testing.T) {
 	dep := func(source, target string) *types.Dependency {
 		return &types.Dependency{IssueID: source, DependsOnID: target, Type: types.DepParentChild}

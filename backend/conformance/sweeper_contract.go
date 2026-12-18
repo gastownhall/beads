@@ -790,6 +790,99 @@ func RunSweeperProtectsTransitiveLiveDependents(t *testing.T, ctx context.Contex
 	sweeperAssertWispRows(t, ctx, fixture, 3, root, middle, leaf)
 }
 
+// RunSweeperProtectsLiveDependentsThroughRowsNotSwept pins that a closed row
+// the sweep did not select does not end the chain: a closed root is kept while
+// an open row sits under a closed middle row whose closed_at is after the
+// cutoff. Deleting the root would leave that middle row without its parent
+// while the work under it is still open.
+//
+// It is the shape a retention sweep meets: the epic closed long ago, a
+// sub-epic closed last week, and one bead under the sub-epic is still open.
+// The second chain is two such rows deep. The third leaves the wisps plane
+// below its root: the closed middle row and the open leaf are durable, so the
+// edge that reaches the leaf is in the durable dependency table and is read on
+// the second level of the walk, not the first. The control chain has no live
+// row under it, and its root is swept, so the walk protects nothing by depth
+// alone.
+func RunSweeperProtectsLiveDependentsThroughRowsNotSwept(t *testing.T, ctx context.Context, fixture SweeperFixture) {
+	t.Helper()
+	if fixture.AddDependencies == nil {
+		t.Skip("fixture has no AddDependencies hook; cannot wire the hierarchy this case needs")
+	}
+	closedLong := func(name string) string {
+		return sweeperSeed(t, ctx, fixture, sweeperIssue(fixture, "chain", name, true), nil)
+	}
+	closedLately := func(name string) string {
+		return sweeperSeed(t, ctx, fixture, sweeperIssue(fixture, "chain", name, true), func(issue *types.Issue) {
+			lately := sweeperCutoff.Add(24 * time.Hour)
+			issue.ClosedAt = &lately
+		})
+	}
+	open := func(name string) string {
+		return sweeperSeedOpen(t, ctx, fixture, sweeperIssue(fixture, "chain", name, true))
+	}
+
+	root := closedLong("root")
+	middle := closedLately("middle")
+	leaf := open("leaf")
+	deepRoot := closedLong("deep-root")
+	deepUpper := closedLately("deep-upper")
+	deepLower := closedLately("deep-lower")
+	deepLeaf := open("deep-leaf")
+	crossRoot := closedLong("cross-root")
+	crossMiddle := sweeperSeed(t, ctx, fixture, sweeperIssue(fixture, "chain", "cross-middle", false), nil)
+	crossLeafIssue := sweeperIssue(fixture, "chain", "cross-leaf", false)
+	crossLeafIssue.Status = types.StatusOpen
+	crossLeafIssue.ClosedAt = nil
+	crossLeaf := sweeperSeed(t, ctx, fixture, crossLeafIssue, nil)
+	doneRoot := closedLong("done-root")
+	doneMiddle := closedLately("done-middle")
+	doneLeaf := closedLately("done-leaf")
+
+	if err := fixture.AddDependencies(ctx, publicops.AddDependenciesRequest{
+		Actor: "sweeper-seed",
+		Edges: []publicops.DependencyEdge{
+			{IssueID: middle, DependsOnID: root, Type: publicops.DepParentChild},
+			{IssueID: leaf, DependsOnID: middle, Type: publicops.DepParentChild},
+			{IssueID: deepUpper, DependsOnID: deepRoot, Type: publicops.DepParentChild},
+			{IssueID: deepLower, DependsOnID: deepUpper, Type: publicops.DepParentChild},
+			{IssueID: deepLeaf, DependsOnID: deepLower, Type: publicops.DepParentChild},
+			{IssueID: crossMiddle, DependsOnID: crossRoot, Type: publicops.DepParentChild},
+			{IssueID: crossLeaf, DependsOnID: crossMiddle, Type: publicops.DepParentChild},
+			{IssueID: doneMiddle, DependsOnID: doneRoot, Type: publicops.DepParentChild},
+			{IssueID: doneLeaf, DependsOnID: doneMiddle, Type: publicops.DepParentChild},
+		},
+	}); err != nil {
+		t.Fatalf("wiring the chains: %v", err)
+	}
+
+	request := publicops.SweepRequest{
+		Tier:         publicops.SweepWispsPlane,
+		IDPattern:    sweeperPattern(fixture, "chain"),
+		ClosedBefore: &sweeperCutoff,
+	}
+	unprotected := sweeperSweep(t, ctx, fixture, sweeperAsDryRun(request))
+	if unprotected.Swept != 4 || unprotected.Skipped.LiveDependent != 0 {
+		t.Fatalf("unprotected dry run: Swept = %d, LiveDependent = %d; want 4 and 0 — "+
+			"only the four roots are candidates, and the protection must be asked for",
+			unprotected.Swept, unprotected.Skipped.LiveDependent)
+	}
+
+	request.ProtectLiveDependents = true
+	preview := sweeperSweep(t, ctx, fixture, sweeperAsDryRun(request))
+	if preview.Swept != 1 || preview.Skipped.LiveDependent != 3 {
+		t.Fatalf("dry run: Swept = %d, LiveDependent = %d; want 1 and 3", preview.Swept, preview.Skipped.LiveDependent)
+	}
+	result := sweeperSweep(t, ctx, fixture, request)
+	if result.Swept != 1 || result.Skipped.LiveDependent != 3 {
+		t.Fatalf("sweep: Swept = %d, LiveDependent = %d; want 1 (the root with no live row under it) and 3",
+			result.Swept, result.Skipped.LiveDependent)
+	}
+	sweeperAssertWispRows(t, ctx, fixture, 8, root, middle, leaf, deepRoot, deepUpper, deepLower, deepLeaf, crossRoot)
+	sweeperAssertWispRows(t, ctx, fixture, 0, doneRoot)
+	sweeperAssertWispRows(t, ctx, fixture, 2, doneMiddle, doneLeaf)
+}
+
 // RunSweeperProtectsLiveDependentsAcrossPlanes pins that the live-dependent
 // protection reads BOTH dependency tables: a closed wisp that a live DURABLE
 // (issues-table) bead depends on through parent-child, tracks or blocks is
