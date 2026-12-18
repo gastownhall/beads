@@ -1173,11 +1173,17 @@ commands:
         args: [history, e2e-fdalpha, '--json']
         compare: exit
         expect_stdout: '"CommitHash"'
+      - id: history-limit
+        class: works
+        note: 'listIssueHistory with limit=1: --limit reaches the server rather than truncating a whole read'
+        args: [history, e2e-fdalpha, '--limit', '1', '--json']
+        compare: exit
+        expect_stdout: '"CommitHash"'
       - id: history-events
         class: works
-        note: 'listIssueEvents; event ids are content digests that include the write instant, so ids and same-second order are each side''s own and the exit and the shape are compared'
+        note: 'listIssueEvents; event ids are content digests that include the write instant, so they are each side''s own and are ignored; every other member of every event is compared'
         args: [history, e2e-fdalpha, '--events', '--json']
-        compare: exit
+        ignore_fields: [id]
         expect_stdout: '"event_type": "created"'
       - id: history-events-missing
         class: works

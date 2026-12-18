@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -238,5 +239,27 @@ func TestListIssueEventsRoleErrorIsClassified(t *testing.T) {
 	resp := ts.get(t, "/v0/beads/issues/bd-1/events")
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+}
+
+// TestIssueHistoryDeadlineIs503Busy pins the document's promise for both reads:
+// a read that outlives the request deadline answers 503 `busy` with a
+// Retry-After, never a 500 and never a partial body.
+func TestIssueHistoryDeadlineIs503Busy(t *testing.T) {
+	for _, path := range []string{"/v0/beads/issues/bd-1/events", "/v0/beads/issues/bd-1/history"} {
+		t.Run(path, func(t *testing.T) {
+			role := &roleIssueHistory{err: fmt.Errorf("scan dolt_history_issues: %w", context.DeadlineExceeded)}
+			ts := newIssueHistoryServer(t, role)
+			resp := ts.get(t, path)
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", resp.StatusCode, readAll(t, resp))
+			}
+			if ra := resp.Header.Get("Retry-After"); ra == "" {
+				t.Errorf("no Retry-After on the 503")
+			}
+			if body := decodeBody(t, resp); body["code"] != string(CodeBusy) {
+				t.Errorf("code = %v, want busy", body["code"])
+			}
+		})
 	}
 }

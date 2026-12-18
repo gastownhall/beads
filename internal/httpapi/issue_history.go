@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -55,7 +56,7 @@ func (s *Server) handleListIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := role.Events(r.Context(), req)
 	if err != nil {
-		s.failReadErr(w, r, err)
+		s.failIssueHistoryErr(w, r, err)
 		return
 	}
 	out := apigen.IssueEventsPage{Events: wireIssueEvents(page.Events)}
@@ -101,10 +102,28 @@ func (s *Server) handleListIssueHistory(w http.ResponseWriter, r *http.Request) 
 			s.fail(w, r, HistoryUnavailable())
 			return
 		}
-		s.failReadErr(w, r, err)
+		s.failIssueHistoryErr(w, r, err)
 		return
 	}
 	writeJSON(w, apigen.IssueHistory{Entries: wireIssueHistory(snapshots)})
+}
+
+// failIssueHistoryErr answers a failed history read. A read that outlived the
+// request deadline is the documented 503 `busy` with a Retry-After, never the
+// generic 500 failErr gives an expired deadline elsewhere: a commit-history
+// scan on a mature repository can legitimately take tens of seconds (design
+// R7), and that is load, not a fault. No partial answer is ever written. A
+// client that hung up keeps failErr's accounting. Everything else goes through
+// the one mapping in problem.go.
+func (s *Server) failIssueHistoryErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		res := newResult(CodeBusy, "")
+		res.RetryAfterSeconds = retryAfterContention
+		s.fail(w, r, res)
+		s.event("request_error", "request_id", requestInfo(r.Context()).id, "error", err.Error())
+		return
+	}
+	s.failReadErr(w, r, err)
 }
 
 // historyAnchor reads the path id. An id no row could hold (empty, over the

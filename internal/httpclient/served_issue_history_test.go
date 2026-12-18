@@ -3,6 +3,7 @@
 package httpclient
 
 import (
+	"context"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
@@ -26,5 +27,10 @@ func TestServedIssueHistoryContract(t *testing.T) {
 		CreateIssue:  e.createIssue,
 		CreateWisp:   e.createWisp,
 		Exec:         e.exec,
+		// Out of band: one allow-empty commit on the reference store, through
+		// the same per-call handle Exec uses.
+		Commit: func(ctx context.Context, message string) error {
+			return e.exec(ctx, []conformance.SQLStatement{{Query: "CALL DOLT_COMMIT('-A', '--allow-empty', '-m', ?)", Args: []any{message}}})
+		},
 	})
 }

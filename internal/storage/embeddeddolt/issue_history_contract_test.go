@@ -45,5 +45,15 @@ func TestIssueHistoryContract(t *testing.T) {
 			}
 			return nil
 		},
+		// Out of band: one allow-empty commit on its own handle, as Exec.
+		Commit: func(ctx context.Context, message string) error {
+			db, cleanup, err := embeddeddolt.OpenSQL(ctx, te.dataDir, te.database, "main")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cleanup() }()
+			_, err = db.ExecContext(ctx, "CALL DOLT_COMMIT('-A', '--allow-empty', '-m', ?)", message)
+			return err
+		},
 	})
 }

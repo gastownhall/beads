@@ -3799,7 +3799,8 @@ paths:
         THE READ CAN BE SLOW. A commit-history scan on a mature repository can
         take seconds to tens of seconds; the server runs it under its
         long-timeout read. A scan that outlives the request deadline is
-        answered 503 and never with a partial history.
+        answered 503 `busy` with a `Retry-After`, and never with a partial
+        history.
 
 
         THERE IS NO CURSOR. `limit` truncates to the newest entries, exactly as

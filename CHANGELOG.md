@@ -253,6 +253,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `409 history_unavailable`. The client then says "this workspace's server
     keeps no commit history; bd history <id> --events shows its audit
     trail". `--json` keeps the local PascalCase keys.
+    `bd history --limit N` sends the limit to the server rather than reading
+    every snapshot and truncating. A scan that outlives the request deadline
+    answers `503 busy` with `Retry-After`, never a partial history.
   - Against an older `bd serve` that does not advertise these tokens, the
     client refuses before sending any request and names the capability.
   - The audit trail is read from the table, not from the events journal, so

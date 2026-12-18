@@ -50,3 +50,42 @@ func TestHistoryUnavailableMessagePointsAtEvents(t *testing.T) {
 		t.Fatalf("stderr = %q, want it to contain %q", stderr, want)
 	}
 }
+
+// roleHistoryBackend publishes the IssueHistory role beside the legacy reads,
+// as every storage.DoltStorage does, and records what the role was asked.
+type roleHistoryBackend struct {
+	historyErrBackend
+	asked []issueops.IssueHistoryRequest
+}
+
+func (b *roleHistoryBackend) IssueHistory() (issueops.IssueHistory, error) { return b, nil }
+
+func (b *roleHistoryBackend) Events(context.Context, issueops.IssueEventsRequest) (issueops.IssueEventsPage, error) {
+	return issueops.IssueEventsPage{}, nil
+}
+
+func (b *roleHistoryBackend) Snapshots(_ context.Context, req issueops.IssueHistoryRequest) ([]issueops.IssueSnapshot, error) {
+	b.asked = append(b.asked, req)
+	return []issueops.IssueSnapshot{{CommitHash: "c9", Committer: "a", Issue: &types.Issue{ID: req.IssueID}}}, nil
+}
+
+// TestHistoryLimitReachesTheRole pins that `bd history --limit N` asks the
+// backend for N snapshots (so a connected workspace sends `limit` to the
+// server) rather than reading the whole history and truncating, and that no
+// --limit keeps the legacy whole read.
+func TestHistoryLimitReachesTheRole(t *testing.T) {
+	b := &roleHistoryBackend{historyErrBackend: historyErrBackend{err: errors.New("legacy History must not be called with --limit")}}
+	got, err := readHistory(context.Background(), b, "bd-3", 2)
+	if err != nil {
+		t.Fatalf("readHistory(limit 2): %v", err)
+	}
+	if len(b.asked) != 1 || b.asked[0] != (issueops.IssueHistoryRequest{IssueID: "bd-3", Limit: 2}) {
+		t.Fatalf("role asked %+v, want one {bd-3 2}", b.asked)
+	}
+	if len(got) != 1 || got[0].CommitHash != "c9" || got[0].Issue.ID != "bd-3" {
+		t.Fatalf("entries = %+v", got)
+	}
+	if _, err := readHistory(context.Background(), b, "bd-3", 0); err == nil || len(b.asked) != 1 {
+		t.Fatalf("no --limit: err %v, role asks %d; want the legacy History read", err, len(b.asked))
+	}
+}

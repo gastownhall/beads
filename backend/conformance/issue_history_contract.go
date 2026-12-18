@@ -43,6 +43,11 @@ type IssueHistoryFixture struct {
 	// write stamps "now"). A nil Exec means this leg cannot seed audit rows,
 	// and the cases that need it skip loudly.
 	Exec func(ctx context.Context, statements []SQLStatement) error
+	// Commit records one version-control commit of the working set, OUT OF
+	// BAND, so the snapshot case has at least one snapshot to read on a leg
+	// that keeps commit history. A nil Commit means this leg cannot make one,
+	// and the snapshot case skips loudly rather than pass on an empty answer.
+	Commit func(ctx context.Context, message string) error
 }
 
 // RunIssueHistory runs every issue-history case as a subtest of t.
@@ -261,11 +266,17 @@ func runIssueHistoryValidation(t *testing.T, ctx context.Context, f IssueHistory
 }
 
 // runIssueHistorySnapshots pins "committed versions, newest commit first" and
-// the Limit truncation to the newest. A leg whose create does not commit may
-// answer no snapshot; what it answers must still be this issue, in order.
+// the Limit truncation to the newest. It commits out of band first, so the
+// answer is never vacuously empty on a leg that keeps commit history.
 func runIssueHistorySnapshots(t *testing.T, ctx context.Context, f IssueHistoryFixture) {
 	id := ihID(f, "snap")
 	ihSeed(t, ctx, f, id, false)
+	if f.Commit == nil {
+		t.Skip("fixture cannot make a commit: Commit is nil, so no snapshot can be guaranteed to exist")
+	}
+	if err := f.Commit(ctx, "issue history contract: "+id); err != nil {
+		t.Fatalf("commit %s: %v", id, err)
+	}
 	snaps, err := f.IssueHistory.Snapshots(ctx, publicops.IssueHistoryRequest{IssueID: id, Limit: 0})
 	if errors.Is(err, publicops.ErrHistoryUnavailable) {
 		t.Skip("this leg keeps no commit history")
@@ -273,8 +284,8 @@ func runIssueHistorySnapshots(t *testing.T, ctx context.Context, f IssueHistoryF
 	if err != nil {
 		t.Fatalf("Snapshots(%s): %v", id, err)
 	}
-	if snaps == nil {
-		t.Fatalf("Snapshots(%s) is nil; want a non-nil slice", id)
+	if len(snaps) == 0 {
+		t.Fatalf("Snapshots(%s) is empty after a commit that holds the issue; want at least one snapshot", id)
 	}
 	for i, s := range snaps {
 		if s.Issue == nil || s.Issue.ID != id || s.CommitHash == "" {
@@ -284,7 +295,7 @@ func runIssueHistorySnapshots(t *testing.T, ctx context.Context, f IssueHistoryF
 			t.Fatalf("snapshot %d is newer than snapshot %d; want newest first", i, i-1)
 		}
 	}
-	if len(snaps) > 0 {
+	{
 		one, err := f.IssueHistory.Snapshots(ctx, publicops.IssueHistoryRequest{IssueID: id, Limit: 1})
 		if err != nil || len(one) != 1 || one[0].CommitHash != snaps[0].CommitHash {
 			t.Fatalf("Snapshots(Limit 1) = %+v, %v; want the newest %s", one, err, snaps[0].CommitHash)

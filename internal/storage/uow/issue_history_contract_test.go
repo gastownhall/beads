@@ -2,6 +2,7 @@ package uow
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 
@@ -22,6 +23,10 @@ func TestIssueHistoryContract(t *testing.T) {
 		t.Fatalf("IssueHistory(): %v", err)
 	}
 	kit := newUOWRoleFixtureKit(provider, "hist")
+	maintenance, ok := provider.(MaintenanceProvider)
+	if !ok {
+		t.Fatalf("provider %T offers no MaintenanceProvider, so the snapshot case cannot commit", provider)
+	}
 	conformance.RunIssueHistory(t, ctx, conformance.IssueHistoryFixture{
 		IssuePrefix:  kit.IssuePrefix,
 		IssueHistory: history,
@@ -37,6 +42,13 @@ func TestIssueHistoryContract(t *testing.T) {
 					}
 				}
 				return "seed audit rows", nil
+			})
+		},
+		// Out of band: one allow-empty commit outside any unit of work.
+		Commit: func(ctx context.Context, message string) error {
+			return maintenance.RunNonTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+				_, err := conn.ExecContext(ctx, "CALL DOLT_COMMIT('-A', '--allow-empty', '-m', ?)", message)
+				return err
 			})
 		},
 	})

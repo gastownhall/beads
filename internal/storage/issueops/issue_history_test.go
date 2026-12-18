@@ -104,3 +104,24 @@ func TestIssueEventsPageInTxQueryShape(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestGetEventsInTxBreaksTiesByIDDescending pins the local audit read's order
+// (owner Q8): created_at DESC, then id DESC, the order the served trail pages
+// in, so a local `bd history --events` and a served one list one sequence.
+func TestGetEventsInTxBreaksTiesByIDDescending(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(regexp.QuoteMeta("wisps")).WillReturnRows(sqlmock.NewRows([]string{"x"}))
+	mock.ExpectQuery(regexp.QuoteMeta("FROM events") + `\s+WHERE issue_id = \?\s+ORDER BY created_at DESC, id DESC\s*$`).
+		WithArgs("bd-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "event_type", "actor", "old_value", "new_value", "comment", "created_at"}))
+	if _, err := GetEventsInTx(context.Background(), db, "bd-1", 0); err != nil {
+		t.Fatalf("GetEventsInTx: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
