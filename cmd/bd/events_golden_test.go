@@ -182,6 +182,14 @@ func renderGoldenLines(t *testing.T) []byte {
 			mustJSON(t, &issueops.EventDep{Kind: string(types.DepBlocks), Target: "bd-100"}), ""),
 		goldenRecord(12, ts, string(issueops.EventDelete), "bd-100", "deleter-1", "", "", ""), // null issue on delete; requested delete
 		goldenRecord(13, ts, string(issueops.EventDelete), "bd-wisp-1", "", "", "", ""),       // actorless system delete surface
+		// The one record whose writer named a model and a session. Every
+		// record above pins the other half: a writer that named neither
+		// omits both members.
+		eventsjournal.NewRecord(storage.EventsJournalRow{
+			Seq: 14, TS: ts, Op: string(issueops.EventUpdate), IssueID: minimal.ID, Actor: "worker-1",
+			ModelID: "vendor-model-9", SessionID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+			IssueJSON: mustJSON(t, minimal),
+		}),
 	}
 
 	var buf bytes.Buffer

@@ -189,6 +189,7 @@ go_test(
         "journal_autoprune_test.go",
         "journal_concurrency_test.go",
         "journal_contract_test.go",
+        "journal_provenance_test.go",
         "journal_retention_test.go",
         "journal_shape_adaptive_test.go",
         "journal_truncation_test.go",

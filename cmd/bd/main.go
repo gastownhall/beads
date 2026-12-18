@@ -45,6 +45,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/dolt"
 	dbidentifier "github.com/steveyegge/beads/internal/storage/domain/db"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
+	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/telemetry"
@@ -1413,7 +1414,12 @@ var rootCmd = &cobra.Command{
 		// migrate among them -- never reach syncCommandContext to have it
 		// backfilled. A bare assignment leaves those commands reading a nil
 		// per-command context and losing Ctrl-C entirely.
-		setRootContext(setupGracefulShutdown())
+		//
+		// The context also carries the model and the session this invocation
+		// runs under, so every events journal row a command writes through
+		// a context that descends from this one records them.
+		shutdownCtx, shutdownCancel := setupGracefulShutdown()
+		setRootContext(issueops.WithJournalProvenance(shutdownCtx, journalProvenanceFor(cmd)), shutdownCancel)
 
 		// Initialize OTel. Telemetry is opt-in — initTelemetry is a noop
 		// unless BD_OTEL_ENABLED=true or a legacy BD_OTEL_* selector is set.

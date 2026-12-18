@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	gmssql "github.com/dolthub/go-mysql-server/sql"
 	mysql "github.com/go-sql-driver/mysql"
@@ -171,6 +172,73 @@ var journalTransactions sync.Map // map[DBTX]bool; entries live for one transact
 // non-transactional case rather than trusting callers.
 func WithEventsJournal(ctx context.Context, enabled bool) context.Context {
 	return context.WithValue(ctx, journalContextKey{}, enabled)
+}
+
+// JournalProvenance names the model and the session behind a mutation. The
+// journal stores them beside actor, in the model_id and session_id columns.
+//
+// An actor is an address: it names a seat or a person, and it stays the same
+// while the model that serves it changes and while it runs many sessions. These
+// two strings answer the questions actor cannot: which model wrote a row, and
+// which session wrote it.
+//
+// ModelID is the model identifier as its vendor spells it (for example
+// "claude-opus-4-1"), never a tier or a nickname. SessionID is the harness
+// session the command ran in. Either may be empty, and an empty string says
+// only that the writer named none: it is not a statement that no model or no
+// session was involved.
+type JournalProvenance struct {
+	ModelID   string
+	SessionID string
+}
+
+// MaxJournalProvenanceLen is the width of the model_id and session_id columns
+// (VARCHAR(255), the width of actor).
+const MaxJournalProvenanceLen = 255
+
+type journalProvenanceKey struct{}
+
+// WithJournalProvenance returns ctx carrying the model and the session that
+// every journal row written under it records.
+//
+// These two travel in the context while actor is an explicit parameter, and the
+// difference is deliberate. An actor is decided per request, so a call site
+// must not compile until it has decided one. The model and the session are
+// facts about the process or the request that is running, the same for every
+// mutation it makes, and no storage call site has a different answer to give:
+// threading them as parameters would change every mutation signature in the
+// storage API to pass one unchanged pair through. A caller sets them once, on
+// the context its operations descend from. A mutation run under a context that
+// does not descend from it records "" for both, which is what every row
+// written before the columns existed reads as.
+//
+// The values are cleaned here, once, so that a label can never fail the write
+// it describes: the journal row commits in the mutation's own transaction, and
+// a value wider than its column, or one that is not valid UTF-8, would be
+// refused by the server and roll the user's write back with it. Surrounding
+// space is dropped, invalid UTF-8 is removed, and a longer value is cut to
+// MaxJournalProvenanceLen characters.
+func WithJournalProvenance(ctx context.Context, provenance JournalProvenance) context.Context {
+	return context.WithValue(ctx, journalProvenanceKey{}, JournalProvenance{
+		ModelID:   cleanJournalProvenance(provenance.ModelID),
+		SessionID: cleanJournalProvenance(provenance.SessionID),
+	})
+}
+
+// journalProvenanceFrom returns the provenance ctx carries, or the zero value
+// when nothing set one.
+func journalProvenanceFrom(ctx context.Context) JournalProvenance {
+	provenance, _ := ctx.Value(journalProvenanceKey{}).(JournalProvenance)
+	return provenance
+}
+
+// cleanJournalProvenance makes value safe to store in a VARCHAR(255) column.
+func cleanJournalProvenance(value string) string {
+	value = strings.TrimSpace(strings.ToValidUTF8(value, ""))
+	if utf8.RuneCountInString(value) <= MaxJournalProvenanceLen {
+		return value
+	}
+	return string([]rune(value)[:MaxJournalProvenanceLen])
 }
 
 // ScopeEventsJournalTransaction associates activation with one concrete
@@ -482,11 +550,15 @@ func getJournalIssueInTx(ctx context.Context, tx DBTX, issueID string) (*types.I
 // nil issue is stored as SQL NULL (deletes); a nil dep is stored as SQL NULL
 // (non-dependency ops). ts is the insert time, stamped inside the committing
 // transaction. actor is stored as-is — "" for the genuinely unattributable
-// paths — in the NOT NULL DEFAULT ” actor column.
+// paths — in the NOT NULL DEFAULT ” actor column. The model and the session
+// are read here from ctx (WithJournalProvenance), so every row this seam
+// writes carries them whichever mutation path reached it, and they are "" when
+// ctx carries none.
 //
 // The column list is shape-adaptive (journal_shape.go, PR A1): seq, ts, op
-// and issue_id are always named, and each optional column — actor,
-// issue_json, dep_json, comment_json — is named only when journalShapeFor(tx)
+// and issue_id are always named, and each optional column — actor, model_id,
+// session_id, issue_json, dep_json, comment_json — is named only when
+// journalShapeFor(tx)
 // says this store's table actually has it. On a canonical table that is every
 // column, in the same order this INSERT has always used; on an old-lineage
 // table missing one, the write still lands and that one payload is simply not
@@ -519,6 +591,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 	}
 
 	shape := journalShapeFor(tx)
+	provenance := journalProvenanceFrom(ctx)
 	// record writes the journal row at seq. prior is the stamp an earlier
 	// attempt in this transaction already wrote (0 for none), which the retry
 	// below moves rather than leaving behind.
@@ -537,7 +610,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 			}
 			issueJSON = string(b)
 		}
-		query, args := journalInsert(shape, seq, op, issueID, actor, issueJSON, depJSON, commentJSON)
+		query, args := journalInsert(shape, seq, op, issueID, actor, provenance, issueJSON, depJSON, commentJSON)
 		_, err := tx.ExecContext(ctx, query, args...)
 		return err
 	}
@@ -578,7 +651,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 // journalInsert builds insertEventRow's INSERT and its arguments for one
 // journal row: seq, ts, op and issue_id always, then each optional column
 // shape says the table has, in the order the INSERT has always named them.
-func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, issueJSON, depJSON, commentJSON any) (string, []any) {
+func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, provenance JournalProvenance, issueJSON, depJSON, commentJSON any) (string, []any) {
 	type optionalJournalValue struct {
 		column string
 		value  any
@@ -586,6 +659,12 @@ func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor st
 	var optionalValues []optionalJournalValue
 	if shape.HasActor {
 		optionalValues = append(optionalValues, optionalJournalValue{"actor", actor})
+	}
+	if shape.HasModelID {
+		optionalValues = append(optionalValues, optionalJournalValue{"model_id", provenance.ModelID})
+	}
+	if shape.HasSessionID {
+		optionalValues = append(optionalValues, optionalJournalValue{"session_id", provenance.SessionID})
 	}
 	if shape.HasIssueJSON {
 		optionalValues = append(optionalValues, optionalJournalValue{"issue_json", issueJSON})

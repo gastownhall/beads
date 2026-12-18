@@ -95,7 +95,7 @@ var eventsTailCmd = &cobra.Command{
 
 Each line is a JSON record:
   {"seq":N,"ts":"...","op":"create|update|close|delete|dep_add|dep_remove|comment",
-   "issue_id":"...","actor":"...","issue":{...|null},"dep":{"kind":..,"target":..,"metadata":..},"comment":{...}}
+   "issue_id":"...","actor":"...","model_id":"...","session_id":"...","issue":{...|null},"dep":{"kind":..,"target":..,"metadata":..},"comment":{...}}
 
 Record contract (stable for external consumers):
   seq       int64   counter-assigned inside the mutation's transaction; gapless,
@@ -117,6 +117,14 @@ Record contract (stable for external consumers):
                     delete) and the rows it causes, a post-commit blocked
                     recheck settling writes by different actors, and rows
                     older than the column. Never user attribution when empty.
+  model_id  string  the model that performed the mutation, as the writing
+                    process declared it in BEADS_MODEL: the model identifier
+                    as its vendor spells it. Empty (omitted) when the writer
+                    named none, and on rows older than the column.
+  session_id string the harness session the mutating command ran in: the
+                    --session flag of close and update, else
+                    CLAUDE_SESSION_ID, else CLAUDE_CODE_SESSION_ID. Empty
+                    (omitted) under model_id's conditions.
   issue     object  full issue state AFTER the mutation; null on delete
   dep       object  {"kind","target","metadata"} for dep_add / dep_remove; omitted otherwise
   comment   object  {"id","author","text","created_at","source"} for comment; omitted otherwise

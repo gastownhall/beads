@@ -199,10 +199,13 @@ func eventsJournalError(err error) error {
 // issue exactly as the mutation left it.
 func journalRow(record apigen.EventRecord) journalops.Row {
 	row := journalops.Row{
-		Seq:     record.Seq,
-		TS:      record.TS,
-		Op:      record.Op,
-		IssueID: record.IssueID,
+		Seq:       record.Seq,
+		TS:        record.TS,
+		Op:        record.Op,
+		IssueID:   record.IssueID,
+		Actor:     record.Actor,
+		ModelID:   record.ModelID,
+		SessionID: record.SessionID,
 	}
 	if payload := string(record.Issue); payload != "" && payload != "null" {
 		row.IssueJSON = payload

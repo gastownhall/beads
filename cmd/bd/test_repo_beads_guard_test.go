@@ -123,6 +123,9 @@ func testMainInner(m *testing.M) int {
 	for _, name := range sessionEnvVars {
 		_ = os.Unsetenv(name)
 	}
+	// The same holds for the model a harness names: the events journal
+	// records it on every row an in-process command writes.
+	_ = os.Unsetenv(modelEnvVar)
 	origWD, _ := os.Getwd()
 	// Computed once and reused below for the pin, the ceiling-var boundary,
 	// and the guard's own watch setup, so all three agree on exactly which
