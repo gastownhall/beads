@@ -23,16 +23,6 @@ const conformancePackage = "github.com/steveyegge/beads/backend/conformance"
 // no build, so what it names is not wiring.
 var neverSatisfiedTags = map[string]bool{"ignore": true, "never": true}
 
-// importerNoHTTPDoorWaiverReason records why the Importer contract stops short
-// of the http leg: bd serve publishes importIssues, but the http client hands
-// out no Importer yet (its Importer() is the generated unsupported stub). The
-// contract runs on the dolt, embeddeddolt and uow legs, which all run the one
-// shared body, storageissueops.ImportBatchInTx. The waiver stops the moment
-// the client grows its importer.
-const importerNoHTTPDoorWaiverReason = "the http client hands out no Importer yet (generated unsupported " +
-	"stub) although bd serve publishes importIssues; the contract runs on dolt, embeddeddolt and uow, " +
-	"which share storageissueops.ImportBatchInTx"
-
 // asOfReadNoHTTPWireWaiverReason covers the five R7.1 as-of read contracts
 // (backend/conformance/versioned_read_contract.go). Unlike the
 // participation-generation cases, which run on this leg because their subject
@@ -138,17 +128,6 @@ func init() {
 		"RunBootstrapperRefusesAnIdentifiedSubstrate":                    bootstrapperPermanentlyUnservableWaiverReason,
 		"RunBootstrapperRefusesAnInvalidRequestWithoutWriting":           bootstrapperPermanentlyUnservableWaiverReason,
 		"RunBootstrapperStoresThePrefixWithoutItsTrailingHyphen":         bootstrapperPermanentlyUnservableWaiverReason,
-
-		"RunImporterRejectsAStaleRowAndNamesIt":                   importerNoHTTPDoorWaiverReason,
-		"RunImporterReportsTheAbsentTargetItDroppedOnce":          importerNoHTTPDoorWaiverReason,
-		"RunImporterWiresTheCrossPlaneEdgeBetweenItsRows":         importerNoHTTPDoorWaiverReason,
-		"RunImporterReportsTheCycleEdgeItDropped":                 importerNoHTTPDoorWaiverReason,
-		"RunImporterConflictSkipKeepsTheStoredRowAndMergesItsAux": importerNoHTTPDoorWaiverReason,
-		"RunImporterDryRunWritesNothingAndReportsWhatWouldLand":   importerNoHTTPDoorWaiverReason,
-		"RunImporterAttributesARefusedRowByIndex":                 importerNoHTTPDoorWaiverReason,
-		"RunImporterAttributesACrossPlaneCollisionByIndex":        importerNoHTTPDoorWaiverReason,
-		"RunImporterAttributesACommentIDClashByIndex":             importerNoHTTPDoorWaiverReason,
-		"RunImporterHandsBackOnlyTheRowsThatLanded":               importerNoHTTPDoorWaiverReason,
 
 		"RunACarriedAddressKeepsResolvingAcrossLaterBumps":             retentionEpochNoRoleWaiverReason,
 		"RunADestructiveOperationEnumeratesAffectedAddressesFirst":     retentionEpochNoRoleWaiverReason,

@@ -206,32 +206,32 @@ func importRefusal(req issueops.ImportBatchRequest, err error) error {
 // deferred edges by that id, so an id from nowhere is not one to act on.
 func decodeImportResult(req issueops.ImportBatchRequest, resp *apigen.ImportIssuesResponse) (issueops.ImportBatchResult, error) {
 	if resp == nil {
-		return issueops.ImportBatchResult{}, fmt.Errorf("bd serve returned no import result")
+		return issueops.ImportBatchResult{}, fmt.Errorf("the server returned no import result")
 	}
 	if len(resp.Ids) != len(req.Issues) {
 		return issueops.ImportBatchResult{}, fmt.Errorf(
-			"bd serve returned %d import ids for %d rows", len(resp.Ids), len(req.Issues))
+			"the server returned %d import ids for %d rows", len(resp.Ids), len(req.Issues))
 	}
 	sent := make(map[string]struct{}, len(req.Issues))
 	for i, id := range resp.Ids {
 		if id != req.Issues[i].ID {
 			return issueops.ImportBatchResult{}, fmt.Errorf(
-				"bd serve returned import id %q at index %d for row %q; the ids are positional", id, i, req.Issues[i].ID)
+				"the server returned import id %q at index %d for row %q; the ids are positional", id, i, req.Issues[i].ID)
 		}
 		sent[id] = struct{}{}
 	}
 	if resp.DryRun != req.DryRun {
 		return issueops.ImportBatchResult{}, fmt.Errorf(
-			"bd serve answered dry_run=%t to an import that asked for dry_run=%t", resp.DryRun, req.DryRun)
+			"the server answered dry_run=%t to an import that asked for dry_run=%t", resp.DryRun, req.DryRun)
 	}
 	if resp.Applied < 0 || resp.Applied > len(req.Issues) {
 		return issueops.ImportBatchResult{}, fmt.Errorf(
-			"bd serve reported %d import rows applied for a request of %d rows", resp.Applied, len(req.Issues))
+			"the server reported %d import rows applied for a request of %d rows", resp.Applied, len(req.Issues))
 	}
 	for _, id := range resp.StaleRejectedIds {
 		if _, ok := sent[id]; !ok {
 			return issueops.ImportBatchResult{}, fmt.Errorf(
-				"bd serve reported %q stale-rejected, a row this import request did not carry", id)
+				"the server reported %q stale-rejected, a row this import request did not carry", id)
 		}
 	}
 	result := issueops.ImportBatchResult{Created: resp.Applied}
@@ -245,7 +245,7 @@ func decodeImportResult(req issueops.ImportBatchRequest, resp *apigen.ImportIssu
 		for _, id := range *resp.RetiredIds {
 			if _, ok := sent[id]; !ok {
 				return issueops.ImportBatchResult{}, fmt.Errorf(
-					"bd serve reported %q retired, a row this import request did not carry", id)
+					"the server reported %q retired, a row this import request did not carry", id)
 			}
 		}
 		if len(*resp.RetiredIds) > 0 {
