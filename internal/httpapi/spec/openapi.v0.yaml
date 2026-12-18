@@ -63,7 +63,7 @@ info:
       outside its own parameter table with `400` / `code: invalid_argument` /
       `reason: "unknown_parameter"` and `param` naming the offending key.
       Operations that declare no QUERY parameter at all reject every query key
-      the same way. Today that is twenty-seven of the forty-three operations
+      the same way. Today that is twenty-nine of the forty-eight operations
       here — `GET /healthz`, `GET /v0/beads/context`,
       `GET /v0/beads/dependencies/cycles`, `POST /v0/beads/issues`,
       `PATCH /v0/beads/issues/{id}`,
@@ -81,7 +81,8 @@ info:
       `POST /v0/beads/issues:batchClose`, `GET /v0/beads/config`,
       `GET /v0/beads/config/{key}`, `PUT /v0/beads/config/{key}`,
       `DELETE /v0/beads/config/{key}`, `POST /v0/beads/dependencies:add`,
-      `POST /v0/beads/dependencies:remove`, `POST /v0/beads/memories`,
+      `POST /v0/beads/dependencies:remove`, `POST /v0/beads/labels:rename`,
+      `POST /v0/beads/labels:propagate`, `POST /v0/beads/memories`,
       `GET /v0/beads/memories/{key}` and `DELETE /v0/beads/memories/{key}`.
       A path parameter is not a query parameter: several of those carry
       `{id}` or `{key}` and still take no query key. The authority is each
@@ -6805,6 +6806,213 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /v0/beads/labels:rename:
+    post:
+      operationId: renameLabel
+      summary: Rename one label on every issue that carries it, as one act
+      description: >-
+        Moves every issue and wisp that carries `old_label` onto `new_label`, in
+        ONE transaction across the whole workspace, or changes nothing. It is the
+        served form of `bd label rename`, and it answers exactly what that
+        command reports locally.
+
+
+        A collection-level custom method in the `labels` collection: it acts on
+        the set of carriers the label DESCRIBES, not on one addressable issue.
+        The operationId and the capability token read alike (`renameLabel`,
+        `labels.rename`), as every new operation here should.
+
+
+        ## One transaction, the whole workspace
+
+
+        Both planes are covered: the durable issues and the wisps. A carrier is
+        moved whatever its status, CLOSED ISSUES AND TEMPLATES INCLUDED. That is
+        the local command's behaviour and it differs on purpose from
+        `PATCH /v0/beads/issues/{id}` and `POST /v0/beads/issues:batchApply`,
+        which refuse a template without `allow_template`: a rename edits the
+        LABEL PLANE only, never a field, an assignee or a claim, so no claim and
+        no template guard applies to it. A concurrent label edit lands either
+        before the rename (and is renamed) or after it (and keeps its own
+        label), never in between. A non-2xx, a deadline or a dropped connection
+        on the server's side rolls the whole rename back: the answer is all or
+        nothing.
+
+
+        A carrier that ALREADY carries `new_label` keeps one copy of it and is
+        counted in `merged`. Each carrier, merged ones included, records one
+        `label_renamed` event (`old_value` the old label, `new_value` the new
+        one, attributed to `actor`) on its own plane's event stream.
+
+
+        NO CARRIERS IS A SUCCESS, not a refusal: a `200` with `renamed: 0`,
+        `merged: 0` and an empty `ids`, and nothing is written. That is also
+        what a second, identical request answers after the first succeeded, so
+        a caller who lost the first answer re-sends and converges; its report
+        then shows zeros for the work the first request did.
+
+
+        ## Always the large-write slot, no item cap
+
+
+        The work is the workspace's own carriers, so there is no item cap and
+        the request body is tiny (the server's ordinary body cap applies). Every
+        request takes the server's ONE-WIDE large-write slot and its extended
+        run budget (`bd serve --large-apply-ceiling`), whatever the carrier
+        count, so a workspace-wide write never races another large write. A
+        server whose slot is held answers `503` `busy` with `Retry-After`.
+
+
+        ## What is reserved
+
+
+        A label carrying the `provides:` prefix, on either side, is refused
+        with `reason: reserved_label`: those labels are written only by
+        `bd ship`, and the server enforces that itself so a raw caller cannot
+        get around it. Two labels that are equal after trimming are
+        `reason: same_label`.
+
+
+        Hooks do not fire and the per-command auto-commit machinery does not
+        run, exactly as for `POST /v0/beads/issues/{id}:claim`. The only
+        durable effect is the single storage commit the role makes in its own
+        transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameLabelRequest'
+      security:
+        - bearerToken: []
+      responses:
+        '200':
+          description: >-
+            The rename ran, all of it. `renamed` counts the carriers moved,
+            `merged` the subset that already carried `new_label`, and `ids`
+            names every carrier touched, on both planes. Zeros mean there was
+            nothing to rename.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RenameLabelResponse'
+        '400':
+          description: >-
+            Invalid request, and nothing is written: an unknown query parameter,
+            an unparseable or oversized body, an unknown body member, a missing
+            or non-string member, an `actor` that is empty after trimming,
+            longer than 256 bytes or carrying control characters, or a label
+            that is empty after trimming or longer than 255 bytes (`reason:
+            invalid_value`, `param` naming the member). Two further reasons
+            carry `param` too: `same_label` (`old_label` and `new_label` are
+            equal after trimming; `param` is `new_label`) and `reserved_label`
+            (either label carries the `provides:` prefix, which only `bd ship`
+            writes; `param` names the member).
+          x-bd-codes: [invalid_argument]
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v0/beads/labels:propagate:
+    post:
+      operationId: propagateLabel
+      summary: Add a label to every child of one parent, as one act
+      description: >-
+        Adds `label` to every CHILD of `parent_id` that does not already carry
+        it, in ONE transaction, or changes nothing. It is the served form of
+        `bd label propagate`.
+
+
+        ## Which children
+
+
+        The children are read INSIDE the transaction that writes them, so the
+        set this request labels and the set it reports are one snapshot. They
+        are the rows the shared parent filter answers for `parent_id`: every
+        issue or wisp with a `parent-child` edge to the parent, plus every row
+        whose id starts with `<parent_id>.` at any depth and that has no
+        `parent-child` edge at all. Every status is included, closed issues and
+        templates too, on both planes. Edges are not walked further: a
+        grandchild reached only through edges is not a child. The parent itself
+        is not labelled and need not carry the label.
+
+
+        ## Idempotent, and audited only where it wrote
+
+
+        A child that already carries the label is reported with `added: false`
+        and NOTHING is written for it: no label row, no event, no history
+        entry. A child that gained the label records one `label_added` event
+        attributed to `actor`. A second identical request therefore writes
+        nothing and answers every child `added: false`, except children created
+        in between, which it labels.
+
+
+        A parent with no children is a `200` with an empty `children`. A parent
+        that does not exist is a `404`.
+
+
+        The label plane only, as for `POST /v0/beads/labels:rename`: no field,
+        assignee or claim moves, no claim or template guard applies, the
+        request always takes the one-wide large-write slot with no item cap,
+        the `provides:` prefix is `reason: reserved_label`, and hooks and the
+        per-command auto-commit machinery do not run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PropagateLabelRequest'
+      security:
+        - bearerToken: []
+      responses:
+        '200':
+          description: >-
+            The propagation ran, all of it. `children` lists every child in
+            the snapshot, each with `added` saying whether this request wrote
+            the label onto it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PropagateLabelResponse'
+        '400':
+          description: >-
+            Invalid request, and nothing is written: an unknown query parameter,
+            an unparseable or oversized body, an unknown body member, a missing
+            or non-string member, an `actor` that is empty after trimming,
+            longer than 256 bytes or carrying control characters, an empty or
+            over-long `parent_id`, or a `label` that is empty after trimming or
+            longer than 255 bytes (`reason: invalid_value`, `param` naming the
+            member). A `label` carrying the `provides:` prefix is `reason:
+            reserved_label` with `param` `label`.
+          x-bd-codes: [invalid_argument]
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: >-
+            `parent_id` names no issue or wisp this database holds. Nothing is
+            written.
+          x-bd-codes: [not_found]
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /v0/beads/memories:
     get:
       operationId: listMemories
@@ -9269,7 +9477,8 @@ components:
             `dependencies.add`, `dependencies.remove`,
             `memories.list`, `memories.get`, `memories.remember`,
             `memories.forget`, `events.list`, `events.watch`,
-            `issues.casMetadata`, `issues.advanceMolecule`; the behavior
+            `issues.casMetadata`, `issues.advanceMolecule`,
+            `labels.rename`, `labels.propagate`; the behavior
             tokens are `project.enforce`,
             which announces that a `Bd-Project-Id` stamp for the wrong workspace
             is refused here rather than silently ignored,
@@ -12431,6 +12640,127 @@ components:
             not a refusal: it says this pair carried no such edge, which is the
             same graph a second removal leaves. Nothing was written for it.
 
+    RenameLabelRequest:
+      type: object
+      additionalProperties: false
+      required: [actor, old_label, new_label]
+      properties:
+        actor:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[^\u0000-\u001F\u007F-\u009F\u2028\u2029]+$'
+          description: >-
+            Who is renaming the label, under `ClaimRequest.actor`'s rules and
+            for the same reasons: the server trims it, refuses an empty result,
+            anything longer than 256 BYTES, and any control character including
+            newline. It is attributed on every `label_renamed` event the rename
+            records and interpolated into the storage commit message.
+        old_label:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The label to move off every carrier. Trimmed by the server; empty
+            after trimming, longer than 255 bytes or carrying the `provides:`
+            prefix is a `400`.
+        new_label:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The label every carrier ends up with, under `old_label`'s rules.
+            Equal to `old_label` after trimming is a `400` with `reason:
+            same_label`.
+
+    RenameLabelResponse:
+      type: object
+      required: [renamed, merged, ids]
+      properties:
+        renamed:
+          type: integer
+          minimum: 0
+          description: >-
+            How many carriers of `old_label` were moved, both planes counted.
+            Zero is a success: nothing carried the label.
+        merged:
+          type: integer
+          minimum: 0
+          description: >-
+            How many of those carriers already carried `new_label`, so the
+            rename left them one copy rather than adding a second. Always at
+            most `renamed`.
+        ids:
+          type: array
+          items:
+            type: string
+          description: >-
+            Every issue and wisp id the rename touched, merged carriers
+            included. Its length equals `renamed`.
+
+    PropagateLabelRequest:
+      type: object
+      additionalProperties: false
+      required: [actor, parent_id, label]
+      properties:
+        actor:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[^\u0000-\u001F\u007F-\u009F\u2028\u2029]+$'
+          description: >-
+            Who is propagating the label, under `ClaimRequest.actor`'s rules
+            and for the same reasons. It is attributed on every `label_added`
+            event the request records and interpolated into the storage commit
+            message.
+        parent_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The parent whose children get the label. An EXACT canonical id:
+            there is no fuzzy, prefix or substring resolution on this surface.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The label to add. Trimmed by the server; empty after trimming,
+            longer than 255 bytes or carrying the `provides:` prefix is a
+            `400`.
+
+    PropagateLabelResponse:
+      type: object
+      required: [parent_id, label, children]
+      properties:
+        parent_id:
+          type: string
+          description: The parent the request named.
+        label:
+          type: string
+          description: The label as stored, after trimming.
+        children:
+          type: array
+          description: >-
+            Every child in the transaction's snapshot, labelled or not. Empty
+            when the parent has no children.
+          items:
+            $ref: '#/components/schemas/PropagatedChild'
+
+    PropagatedChild:
+      type: object
+      required: [id, added]
+      properties:
+        id:
+          type: string
+          description: The child's id.
+        added:
+          type: boolean
+          description: >-
+            True when this request wrote the label onto the child, which then
+            records one `label_added` event. FALSE IS A SUCCESS: the child
+            already carried the label, and nothing was written for it.
+
     ClaimRequest:
       type: object
       additionalProperties: false
@@ -14295,7 +14625,11 @@ components:
             and the one that carries `min_wire_revision`; see the
             document-level rule and `ContextResponse.wire_revision`). Either
             way the recovery is to send something different, never to retry
-            the same request. With `lease_not_held`: `ephemeral` (the id
+            the same request. `same_label` and `reserved_label` refine
+            `invalid_value` on `POST /v0/beads/labels:rename` and
+            `POST /v0/beads/labels:propagate`: the two labels are equal after
+            trimming, or a label carries the `provides:` prefix that only
+            `bd ship` writes. With `lease_not_held`: `ephemeral` (the id
             names a wisp, which is never leased; its `issue_status` may be
             `in_progress`). The set may grow; default-branch on unknown
             values.
