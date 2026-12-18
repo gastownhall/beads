@@ -38,10 +38,13 @@ func TestInitServerFlagAdmitsEmptyDoltRootWithoutConfig(t *testing.T) {
 }
 
 // TestInitServerFlagRetryAfterFailedFirstAttempt replays the reported sequence: a
-// first `bd init --server` that cannot reach a server fails after creating the
-// local Dolt root, leaving an empty .beads/dolt and no witness, and the same
+// first `bd init --server` that cannot reach a server fails, and the same
 // command run again once the server is up must succeed instead of being refused
-// as a legacy workspace over the root the first attempt made itself.
+// as a legacy workspace. The failed attempt creates the local Dolt root before
+// its store open and, since GH#8836, takes that empty .beads/dolt back, so it
+// leaves neither a root nor a witness. The empty root an older bd's failed
+// attempt left behind is TestInitServerFlagAdmitsEmptyDoltRootWithoutConfig's
+// case.
 func TestInitServerFlagRetryAfterFailedFirstAttempt(t *testing.T) {
 	skipIfNoDolt(t)
 	env := externalServerTestEnv(t)
@@ -68,12 +71,12 @@ func TestInitServerFlagRetryAfterFailedFirstAttempt(t *testing.T) {
 	if err == nil {
 		t.Fatalf("precondition: bd init --server against an unreachable server succeeded:\n%s", out)
 	}
-	// The retry only has something to fix if the failed attempt left exactly
-	// this. Any other leftover is a finding about init, not a reason to loosen
-	// what follows.
-	entries, readErr := os.ReadDir(filepath.Join(beadsDir, "dolt"))
-	if readErr != nil || len(entries) != 0 {
-		t.Fatalf("precondition: the failed first attempt should leave an empty .beads/dolt, found %d entries (err %v)", len(entries), readErr)
+	// The failed attempt must leave nothing of its own behind: the empty
+	// .beads/dolt it created is taken back (GH#8836) and no witness is written.
+	// Any leftover is a finding about init, not a reason to loosen what follows.
+	if _, statErr := os.Lstat(filepath.Join(beadsDir, "dolt")); !os.IsNotExist(statErr) {
+		entries, _ := os.ReadDir(filepath.Join(beadsDir, "dolt"))
+		t.Fatalf("precondition: the failed first attempt should take back the .beads/dolt it created (GH#8836), found it with %d entries (stat err %v)", len(entries), statErr)
 	}
 	if _, statErr := os.Stat(filepath.Join(beadsDir, localVersionFile)); !os.IsNotExist(statErr) {
 		t.Fatalf("precondition: the failed first attempt should leave no %s (stat err %v)", localVersionFile, statErr)
@@ -81,7 +84,7 @@ func TestInitServerFlagRetryAfterFailedFirstAttempt(t *testing.T) {
 
 	out, err = runExternalServerBD(t, repoDir, env, externalServerInitArgs(database)...)
 	if err != nil {
-		t.Fatalf("retrying bd init --server over the empty .beads/dolt the first attempt left failed: %v\n%s", err, out)
+		t.Fatalf("retrying bd init --server after the failed first attempt failed: %v\n%s", err, out)
 	}
 	assertCurrentVersionWitness(t, beadsDir)
 }

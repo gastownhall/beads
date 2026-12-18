@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
@@ -1240,4 +1242,284 @@ func TestInitGuard_ReinitLocal_NoProjectID_RecreateMissingAllows(t *testing.T) {
 	if err := guardMissingServerDatabaseAt(beadsDir, "myproject"); err != nil {
 		t.Fatalf("--recreate-missing must still permit --reinit-local for a pre-project_id workspace; got:\n%v", err)
 	}
+}
+
+// initServerModeUnreachableWorkspace writes the GH#8836 fixture: a fresh
+// clone whose committed metadata.json declares server mode at 127.0.0.1:1
+// (dolt_database myproject) with no project_id and no local dolt/ directory.
+// It returns the workspace's .beads directory. Port 1 refuses connections at
+// once — the deterministic-unreachable technique
+// TestInitGuard_UnreachableServerRefuses uses — so no Dolt binary is needed.
+func initServerModeUnreachableWorkspace(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	beadsDir := filepath.Join(ws, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"database":"dolt","backend":"dolt","dolt_mode":"server","dolt_server_host":"127.0.0.1","dolt_server_port":1,"dolt_database":"myproject"}`
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return beadsDir
+}
+
+// initServerModeUnreachableEnv isolates an in-process `bd init` against the
+// unreachable server: it chdirs into the workspace's project, exports
+// BEADS_DIR and the port-1 endpoint, keeps bd from starting a server of its
+// own, and snapshots the globals plus cobra flags an init RunE mutates.
+// resetInitFlagsForServerInit lives in a cgo-tagged file, so this file
+// resets through resetCommandFlags directly.
+func initServerModeUnreachableEnv(t *testing.T, beadsDir string) {
+	t.Helper()
+	saveAndRestoreGlobals(t)
+	saveStorageMode(t)
+	// saveStorageMode exports BEADS_DOLT_SHARED_SERVER=0, but
+	// initModeExplicitlyRequested treats any non-empty value as an explicit
+	// mode choice, which would stop init from inheriting server mode from
+	// metadata.json — the same trap initGuardE2EEnv documents for the child
+	// environment. An empty value keeps shared mode off the same way.
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+	oldAllow := initAllowRecreateMissing
+	t.Cleanup(func() { initAllowRecreateMissing = oldAllow })
+	beads.ResetCaches()
+	git.ResetCaches()
+	t.Cleanup(func() {
+		beads.ResetCaches()
+		git.ResetCaches()
+	})
+	t.Chdir(filepath.Dir(beadsDir))
+	t.Setenv("BEADS_DIR", beadsDir)
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "1")
+	t.Setenv("BEADS_DOLT_AUTO_START", "0")
+	t.Cleanup(func() { resetCommandFlags(rootCmd) })
+}
+
+// TestInitServerModeFailedOpenLeavesNoDataDir pins GH#8836 AC-1: a
+// server-mode `bd init` that fails before its store opens (the external
+// server is unreachable) must not leave the empty .beads/dolt marker
+// directory behind. bd creates that directory before the store open, and a
+// retry's guard reads it as local evidence of an earlier initialization —
+// refusing a workspace where no database exists and the server was never
+// reached.
+func TestInitServerModeFailedOpenLeavesNoDataDir(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive"})
+	var runErr error
+	stderr := captureStderr(t, func() { runErr = rootCmd.Execute() })
+	if runErr == nil {
+		t.Fatalf("init against an unreachable server must fail, got success:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "failed to open Dolt store") {
+		t.Fatalf("init must fail at the store open, got error %v and output:\n%s", runErr, stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(beadsDir, "dolt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed server-mode init must not leave the empty data-dir marker behind (GH#8836), stat err = %v", err)
+	}
+	// The guard's own answer for the workspace afterwards: nothing was
+	// initialized, so a plain init must be permitted again, not refused as
+	// already initialized.
+	if err := checkExistingBeadsDataAt(beadsDir, "demo"); err != nil {
+		t.Errorf("checkExistingBeadsDataAt after a failed init must permit a retry, got refusal:\n%v", err)
+	}
+}
+
+// TestInitServerModeFailedOpenRetrySameError pins GH#8836 AC-2: after that
+// failed first init, a retry with the server still unreachable fails the
+// same way — the store-open error naming the unreachable endpoint — and
+// never claims an existing database, an already-initialized workspace, or
+// offers --reinit-local.
+func TestInitServerModeFailedOpenRetrySameError(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	args := []string{"init", "--prefix", "demo", "--non-interactive"}
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs(args)
+	var first error
+	firstStderr := captureStderr(t, func() { first = rootCmd.Execute() })
+	if first == nil || !strings.Contains(firstStderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the first init must fail at the store open, got %v:\n%s", first, firstStderr)
+	}
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs(args)
+	var second error
+	secondStderr := captureStderr(t, func() { second = rootCmd.Execute() })
+	if second == nil {
+		t.Fatalf("the retry must still fail: the server is still unreachable, got success:\n%s", secondStderr)
+	}
+	if !strings.Contains(secondStderr, "failed to open Dolt store") || !strings.Contains(secondStderr, "unreachable at 127.0.0.1:1") {
+		t.Errorf("the retry must fail the same way the first run did, got error %v and output:\n%s", second, secondStderr)
+	}
+	for _, bad := range []string{"Found existing Dolt database", "already initialized", "--reinit-local"} {
+		if strings.Contains(secondStderr, bad) || strings.Contains(second.Error(), bad) {
+			t.Errorf("the retry after a failed init must not claim prior initialization (%q); no database exists and the server was never reached.\nfirst run:\n%s\nsecond run:\n%s", bad, firstStderr, secondStderr)
+		}
+	}
+}
+
+// TestInitServerModeFailedOpenInitIfMissingFails pins GH#8836 AC-3: after
+// that failed first init, `bd init --init-if-missing` with the server still
+// unreachable fails instead of reporting "Skipping init: workspace already
+// initialized." — nothing was initialized, so there is nothing to skip over.
+func TestInitServerModeFailedOpenInitIfMissingFails(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive"})
+	var first error
+	firstStderr := captureStderr(t, func() { first = rootCmd.Execute() })
+	if first == nil || !strings.Contains(firstStderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the first init must fail at the store open, got %v:\n%s", first, firstStderr)
+	}
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--init-if-missing", "--non-interactive"})
+	var second error
+	secondStderr := captureStderr(t, func() { second = rootCmd.Execute() })
+	if second == nil {
+		t.Fatalf("--init-if-missing must fail when nothing could be initialized, got success:\n%s", secondStderr)
+	}
+	if strings.Contains(secondStderr, "Skipping init: workspace already initialized.") {
+		t.Errorf("--init-if-missing must not report a skip after a failed init (GH#8836):\n%s", secondStderr)
+	}
+}
+
+// TestInitServerModeFailedOpenKeepsPreexistingDataDir pins GH#8836 AC-4: a
+// .beads/dolt directory that existed before the run — even empty — survives
+// a server-mode init that passes the guard (--recreate-missing) and then
+// fails at the store open. The failure cleanup only ever takes back a
+// directory the failing run created itself; a pre-existing one is evidence
+// this fix must not destroy (it is the same shape a successful
+// external-server init leaves). Passes before the fix too: it pins the
+// ownership check against a cleanup that forgets it.
+func TestInitServerModeFailedOpenKeepsPreexistingDataDir(t *testing.T) {
+	beadsDir := initServerModeUnreachableWorkspace(t)
+	doltDir := filepath.Join(beadsDir, "dolt")
+	if err := os.MkdirAll(doltDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initServerModeUnreachableEnv(t, beadsDir)
+
+	resetCommandFlags(rootCmd)
+	rootCmd.SetArgs([]string{"init", "--prefix", "demo", "--non-interactive", "--recreate-missing"})
+	var runErr error
+	stderr := captureStderr(t, func() { runErr = rootCmd.Execute() })
+	if runErr == nil || !strings.Contains(stderr, "failed to open Dolt store") {
+		t.Fatalf("precondition: the init must pass the guard and fail at the store open, got %v:\n%s", runErr, stderr)
+	}
+	if _, err := os.Lstat(doltDir); err != nil {
+		t.Errorf("a data dir that existed before the run must survive a failed init (GH#8836): %v", err)
+	}
+}
+
+// TestInitServerMarkerRemoveIfFailed pins GH#8836 AC-5: the marker's
+// remove-if-failed contract. A directory the failing run created is removed
+// only while it is still empty and still armed; an entry inside it, a keep()
+// after the clone or store open succeeded, a successful run, a pre-existing
+// directory and a symlink all leave the directory (and its contents) alone.
+func TestInitServerMarkerRemoveIfFailed(t *testing.T) {
+	failure := errors.New("failed to open Dolt store")
+
+	t.Run("created_this_run_failed_empty_removed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dolt")
+		m, err := createInitServerMarker(path)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.removeIfFailed(failure)
+		if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("the empty marker a failed run created must be removed, stat err = %v", statErr)
+		}
+	})
+
+	t.Run("created_this_run_failed_holds_entry_kept", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dolt")
+		m, err := createInitServerMarker(path)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		entry := filepath.Join(path, "clone")
+		if err := os.WriteFile(entry, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.removeIfFailed(failure)
+		if _, statErr := os.Lstat(entry); statErr != nil {
+			t.Errorf("a marker holding an entry must be kept with its contents: %v", statErr)
+		}
+	})
+
+	t.Run("created_this_run_kept_then_failed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dolt")
+		m, err := createInitServerMarker(path)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.keep()
+		m.removeIfFailed(failure)
+		if _, statErr := os.Lstat(path); statErr != nil {
+			t.Errorf("a disarmed marker (clone or store open succeeded) must be kept: %v", statErr)
+		}
+	})
+
+	t.Run("created_this_run_succeeded", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dolt")
+		m, err := createInitServerMarker(path)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.removeIfFailed(nil)
+		if _, statErr := os.Lstat(path); statErr != nil {
+			t.Errorf("a successful run keeps its marker: %v", statErr)
+		}
+	})
+
+	t.Run("preexisting_dir_failed_kept", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "dolt")
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		m, err := createInitServerMarker(path)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.removeIfFailed(failure)
+		if _, statErr := os.Lstat(path); statErr != nil {
+			t.Errorf("a directory that existed before the run must be kept: %v", statErr)
+		}
+	})
+
+	t.Run("symlink_to_dir_kept_with_target", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "real")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		m, err := createInitServerMarker(link)
+		if err != nil {
+			t.Fatalf("createInitServerMarker: %v", err)
+		}
+		m.removeIfFailed(failure)
+		if _, statErr := os.Lstat(link); statErr != nil {
+			t.Errorf("a symlink marker must be kept: %v", statErr)
+		}
+		if _, statErr := os.Lstat(target); statErr != nil {
+			t.Errorf("a symlink marker's target must be kept: %v", statErr)
+		}
+	})
+
+	t.Run("nil_marker_no_op", func(t *testing.T) {
+		var m *initServerMarker
+		m.keep()
+		m.removeIfFailed(failure) // must not panic
+	})
 }
