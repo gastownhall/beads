@@ -149,29 +149,54 @@ var live = struct {
 	mu   sync.Mutex
 	next uint64
 	m    map[uint64]func() error
+	// starting counts helpers between the killed check and registration:
+	// their Start (fork/exec) runs outside mu, so a hung exec can never
+	// block KillAll.
+	starting int
 	// killed is set by KillAll: bd is going down, so no helper starts after
-	// it (startRegistered).
+	// it, and one whose Start was already under way is killed as soon as it
+	// registers (startRegistered).
 	killed bool
 }{m: map[uint64]func() error{}}
 
 // errInterrupted refuses a helper start after KillAll: bd is going down.
 var errInterrupted = errors.New("bd is being interrupted; the helper was not started")
 
-// startRegistered starts cmd and records it in live under one hold of
-// live.mu, the lock KillAll takes, so no helper can start between a KillAll
-// and its registration, and none starts at all once KillAll has run.
+// startCmd is cmd.Start, a variable so a test can hold a start.
+var startCmd = (*exec.Cmd).Start
+
+// killAllStartWait bounds how long KillAll waits for starts under way.
+var killAllStartWait = time.Second
+
+// startRegistered starts cmd and records it in live. The start itself runs
+// outside live.mu, counted in live.starting; if KillAll ran meanwhile, the
+// new helper is killed as it registers.
 func startRegistered(cmd *exec.Cmd, kill func() error) (uint64, error) {
 	live.mu.Lock()
-	defer live.mu.Unlock()
 	if live.killed {
+		live.mu.Unlock()
 		return 0, errInterrupted
 	}
-	if err := cmd.Start(); err != nil {
+	live.starting++
+	live.mu.Unlock()
+
+	err := startCmd(cmd)
+
+	live.mu.Lock()
+	live.starting--
+	if err != nil {
+		live.mu.Unlock()
 		return 0, err
 	}
 	live.next++
-	live.m[live.next] = kill
-	return live.next, nil
+	id := live.next
+	live.m[id] = kill
+	killed := live.killed
+	live.mu.Unlock()
+	if killed {
+		_ = kill()
+	}
+	return id, nil
 }
 
 func unregister(id uint64) {
@@ -184,7 +209,9 @@ func unregister(id uint64) {
 // group of a get or logout. bd's signal handler calls it on the first
 // interrupt and again before a second interrupt exits, so no helper (or
 // anything a helper started) outlives an interrupted bd. After it, no new
-// helper starts in this process.
+// helper starts in this process, and one whose start was under way kills
+// itself as it registers; KillAll waits up to killAllStartWait for those,
+// so a hung exec (a stalled network filesystem) never holds up the exit.
 func KillAll() {
 	live.mu.Lock()
 	live.killed = true
@@ -195,6 +222,16 @@ func KillAll() {
 	live.mu.Unlock()
 	for _, k := range kills {
 		_ = k()
+	}
+	deadline := time.Now().Add(killAllStartWait)
+	for {
+		live.mu.Lock()
+		n := live.starting
+		live.mu.Unlock()
+		if n == 0 || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

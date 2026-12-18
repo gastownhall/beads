@@ -1084,3 +1084,58 @@ func liveCount() int {
 	defer live.mu.Unlock()
 	return len(live.m)
 }
+
+// TestKillAllDoesNotWaitOnAHungStart: a helper whose fork/exec hangs never
+// blocks KillAll past its bound, and is killed once its start completes.
+func TestKillAllDoesNotWaitOnAHungStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups are unix")
+	}
+	t.Cleanup(func() {
+		live.mu.Lock()
+		live.killed = false
+		live.mu.Unlock()
+	})
+	release := make(chan struct{})
+	pids := make(chan int, 1)
+	prevStart, prevWait := startCmd, killAllStartWait
+	startCmd = func(c *exec.Cmd) error {
+		<-release
+		err := c.Start()
+		if err == nil {
+			pids <- c.Process.Pid
+		}
+		return err
+	}
+	killAllStartWait = 300 * time.Millisecond
+	t.Cleanup(func() { startCmd, killAllStartWait = prevStart, prevWait })
+
+	cfg, _ := setup(t, map[string]string{"sleep_ms": "20000"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := Resolve(context.Background(), cfg, target)
+		done <- err
+	}()
+	waitFor(t, func() bool {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		return live.starting == 1
+	})
+	start := time.Now()
+	KillAll()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("KillAll waited %s behind a hung start", d)
+	}
+	close(release)
+	pid := <-pids
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a helper started during KillAll answered")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the late starter was not killed")
+	}
+	waitFor(t, func() bool { return !processAlive(pid) })
+	waitFor(t, func() bool { return liveCount() == 0 })
+}
