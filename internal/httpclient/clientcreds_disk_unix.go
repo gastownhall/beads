@@ -3,6 +3,7 @@
 package httpclient
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -30,3 +31,18 @@ func ccOwnerProblem(info os.FileInfo) string {
 // ccPlatformProblem: every unix private dir may hold the disk cache; the
 // owner and mode checks above guard it.
 func ccPlatformProblem(string) string { return "" }
+
+// ccDirWritable reports whether bd could create files in dir (bd auth
+// status, which creates nothing, predicting what a request would do).
+func ccDirWritable(dir string) bool {
+	const wOK, xOK = 0x2, 0x1
+	return syscall.Access(dir, wOK|xOK) == nil
+}
+
+// ccLinkUnsupported reports a hard-link failure that means the filesystem
+// has no hard links (FAT, some network and FUSE filesystems), where
+// ccLoadHMACKey falls back to creating hmac.key directly.
+func ccLinkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
+}

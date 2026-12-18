@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -437,33 +439,258 @@ func TestClientCredentialsHMACKeyCreationRace(t *testing.T) {
 	}
 }
 
-// A loser that finds the winner's hmac.key still empty retries until the
-// winner has written it.
-func TestClientCredentialsHMACKeyShortReadRetries(t *testing.T) {
+// hmac.key is published by a hard link, so it never exists short: a short or
+// long key is corruption, refused at once without waiting.
+func TestClientCredentialsHMACKeyShortOrLongIsRefusedAtOnce(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hmac.key")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		content, want string
+	}{
+		{"", "shorter than 32 bytes"},
+		{"short", "shorter than 32 bytes"},
+		{strings.Repeat("k", 33), "longer than 32 bytes"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		key, problem := ccLoadHMACKey(dir)
+		if key != nil || !strings.Contains(problem, tc.want) {
+			t.Errorf("%d bytes: key %d bytes, problem %q; want %q", len(tc.content), len(key), problem, tc.want)
+		}
+		if el := time.Since(start); el > 100*time.Millisecond {
+			t.Errorf("%d bytes: took %v, want no wait", len(tc.content), el)
+		}
 	}
-	want := []byte(strings.Repeat("k", 32))
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = os.WriteFile(path, want, 0o600)
-	}()
-	key, problem := ccLoadHMACKey(dir)
-	if problem != "" || string(key) != string(want) {
-		t.Fatalf("got %q, %q; want the winner's key", key, problem)
-	}
+}
 
-	// One that never fills is reported, not waited on forever.
-	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+// A process that publishes second loses: it gets the winner's key, never
+// replaces it, and leaves no temporary file.
+func TestClientCredentialsHMACKeyLoserReadsTheWinnersKey(t *testing.T) {
+	dir := t.TempDir()
+	var started atomic.Bool
+	var winner []byte
+	prev := ccHMACKeyBeforePublish
+	ccHMACKeyBeforePublish = func() {
+		// The first loader pauses with its key written but not published
+		// while a second one runs to completion.
+		if started.CompareAndSwap(false, true) {
+			winner, _ = ccLoadHMACKey(dir)
+		}
+	}
+	t.Cleanup(func() { ccHMACKeyBeforePublish = prev })
+	loser, problem := ccLoadHMACKey(dir)
+	if problem != "" || len(winner) != 32 || string(loser) != string(winner) {
+		t.Fatalf("loser got %d bytes (%q), want the winner's key", len(loser), problem)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "hmac.key"))
+	if err != nil || string(b) != string(winner) {
+		t.Fatalf("hmac.key is not the winner's key: %v", err)
+	}
+	assertOnlyHMACKey(t, dir)
+}
+
+func assertOnlyHMACKey(t *testing.T, dir string) {
+	t.Helper()
+	des, err := os.ReadDir(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	prev := ccHMACKeyRetries
-	ccHMACKeyRetries = 2
-	t.Cleanup(func() { ccHMACKeyRetries = prev })
-	if _, problem := ccLoadHMACKey(dir); !strings.Contains(problem, "shorter than 32 bytes") {
-		t.Fatalf("problem = %q", problem)
+	for _, de := range des {
+		if de.Name() != "hmac.key" {
+			t.Errorf("left behind %s", de.Name())
+		}
+	}
+}
+
+// A 401 for a token this process read from an entry another process has
+// since replaced leaves the replacement alone: only the compare in
+// invalidateEntry guards it.
+func TestClientCredentialsDisk401LeavesAReplacedEntry(t *testing.T) {
+	f := newCCFixture(t, nil)
+	first := strings.TrimPrefix(mustAuthorize(t, f), "Bearer ")
+	path := filepath.Join(ccDiskDir(f), ccEntries(t, f)[0])
+	e := readCCEntry(t, path)
+	e.AccessToken = ccTokenPre + "replaced-by-another-process"
+	writeEntry(t, path, e)
+	ccInvalidateIf(first)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("a 401 for the old token deleted another process's replacement: %v", err)
+	}
+	if got := mustAuthorize(t, f); got != "Bearer "+e.AccessToken || f.as.mints.Load() != 1 {
+		t.Fatalf("after the 401 bd sent %s after %d mints, want the replacement and no mint", redact(got), f.as.mints.Load())
+	}
+}
+
+func writeEntry(t *testing.T, path string, e ccEntry) {
+	t.Helper()
+	b, _ := json.Marshal(e)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An entry is reused only if its issue time is not in the future and its
+// lifetime is in range; a new process mints instead.
+func TestClientCredentialsDiskEntryBoundsAreChecked(t *testing.T) {
+	for name, edit := range map[string]func(*ccEntry){
+		"issued two hours ahead": func(e *ccEntry) {
+			e.IssuedAt = e.IssuedAt.Add(2 * time.Hour)
+			e.ExpiresIn = 4 * 3600
+		},
+		"expires_in over the maximum": func(e *ccEntry) { e.ExpiresIn = 31536000 + 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCCFixture(t, nil)
+			mustAuthorize(t, f)
+			path := filepath.Join(ccDiskDir(f), ccEntries(t, f)[0])
+			e := readCCEntry(t, path)
+			edit(&e)
+			writeEntry(t, path, e)
+			newProcess(t)
+			mustAuthorize(t, f)
+			if m := f.as.mints.Load(); m != 2 {
+				t.Fatalf("mints = %d: the out-of-bounds entry was reused", m)
+			}
+		})
+	}
+}
+
+// A relative BEADS_CREDENTIALS_FILE keeps tokens in the process, with one
+// warning, and creates nothing.
+func TestClientCredentialsDiskRelativeCredentialsPathFallsBack(t *testing.T) {
+	f := newCCFixture(t, nil)
+	t.Chdir(filepath.Dir(f.path))
+	t.Setenv("BEADS_CREDENTIALS_FILE", filepath.Base(f.path))
+	warns := captureSectionWarnings(t)
+	mustAuthorize(t, f)
+	mustAuthorize(t, f)
+	if m := f.as.mints.Load(); m != 1 {
+		t.Errorf("mints = %d, want 1", m)
+	}
+	if !strings.Contains(warns.String(), "is relative") || strings.Count(warns.String(), "Warning:") != 1 {
+		t.Errorf("warnings = %q", warns.String())
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(f.path), "auth")); !os.IsNotExist(err) {
+		t.Errorf("a relative path created auth/: %v", err)
+	}
+}
+
+// Logout deletes an entry only under its lock.
+func TestClientCredentialsLogoutWaitsForTheEntryLock(t *testing.T) {
+	f := newCCFixture(t, nil)
+	mustAuthorize(t, f)
+	name := ccEntries(t, f)[0]
+	path := filepath.Join(ccDiskDir(f), name)
+	sec, err := configfile.ReadCredentialsSection(mustParseURL(t, f.data.srv.URL).Hostname(), portOf(t, f.data.srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := holdCCLock(t, filepath.Join(ccDiskDir(f), ccLockFileName(name)))
+	done := make(chan int)
+	go func() {
+		n, _ := clientCredentialsMethod{}.Logout(SectionRequest{Section: sec})
+		done <- n
+	}()
+	select {
+	case <-done:
+		t.Fatal("logout did not wait for the entry's lock")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the entry went while another process held its lock: %v", err)
+	}
+	ccUnlock(lock)
+	if n := <-done; n != 1 {
+		t.Fatalf("logout removed %d", n)
+	}
+}
+
+// Cleanup re-reads an entry under its lock: one another process refreshed
+// meanwhile is kept.
+func TestClientCredentialsDiskCleanupRereadsUnderTheLock(t *testing.T) {
+	f := newCCFixture(t, nil)
+	clock := fakeClock(t)
+	mustAuthorize(t, f)
+	dir := ccDiskDir(f)
+	clock.Add(int64(3 * time.Hour))
+	other := writeCCEntryFile(t, dir, "refreshed", ccNow().Add(-3*time.Hour), time.Hour)
+	prev := ccCleanupLocked
+	ccCleanupLocked = func(name string) {
+		if name == filepath.Base(other) {
+			e := readCCEntry(t, other)
+			e.IssuedAt, e.ExpiresAt = ccNow(), ccNow().Add(time.Hour)
+			writeEntry(t, other, e)
+		}
+	}
+	t.Cleanup(func() { ccCleanupLocked = prev })
+	newProcess(t)
+	mustAuthorize(t, f)
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("cleanup deleted an entry refreshed before it took the lock: %v", err)
+	}
+}
+
+// Cleanup deletes temporary files a crashed writer left, once they are an
+// hour old.
+func TestClientCredentialsDiskCleanupRemovesOldTempFiles(t *testing.T) {
+	f := newCCFixture(t, nil)
+	clock := fakeClock(t)
+	mustAuthorize(t, f)
+	dir := ccDiskDir(f)
+	hex64 := strings.Repeat("ab", 32)
+	oldEntry := filepath.Join(dir, ".~"+hex64+".json.123")
+	oldKey := filepath.Join(dir, ".~hmac.key.456")
+	fresh := filepath.Join(dir, ".~"+hex64+".json.789")
+	for _, p := range []string{oldEntry, oldKey, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	for _, p := range []string{oldEntry, oldKey} {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.Add(int64(2 * time.Hour))
+	newProcess(t)
+	mustAuthorize(t, f)
+	for _, p := range []string{oldEntry, oldKey} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s survived: %v", filepath.Base(p), err)
+		}
+	}
+	if _, err := os.Lstat(fresh); err != nil {
+		t.Errorf("a fresh temporary file was deleted: %v", err)
+	}
+}
+
+// A refused token whose entry cannot be deleted (Windows refuses a delete
+// while another process reads the file) is never sent again by this process.
+func TestClientCredentialsDisk401WithAFailedDeleteMarksTheTokenStale(t *testing.T) {
+	f := newCCFixture(t, newDataServer(t, ccTokenPre+"1"))
+	mustAuthorize(t, f)
+	newProcess(t)
+	prev := ccRemove
+	ccRemove = func(string) error { return &os.PathError{Op: "remove", Err: errNoLinks} }
+	t.Cleanup(func() { ccRemove = prev })
+	if err := f.client(t).Do(context.Background(), listIssuesRequest(), &struct{}{}); err != nil {
+		t.Fatalf("the 401 retry re-sent the refused token: %v", err)
+	}
+	if sent := f.data.sent(); len(sent) != 2 || sent[1] != "Bearer "+ccTokenPre+"2" {
+		t.Fatalf("server saw %v", redactAll(sent))
+	}
+}
+
+// bd creates auth/.gitignore with "*" alongside auth/.
+func TestClientCredentialsDiskWritesAGitignore(t *testing.T) {
+	f := newCCFixture(t, nil)
+	mustAuthorize(t, f)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(f.path), "auth", ".gitignore"))
+	if err != nil || string(b) != "*\n" {
+		t.Fatalf(".gitignore = %q, %v", b, err)
 	}
 }
 
@@ -486,3 +713,5 @@ func TestClientCredentialsDiskEntryMustMatchEveryKeyField(t *testing.T) {
 		t.Fatalf("mints = %d: an entry with another scope was reused", m)
 	}
 }
+
+var errNoLinks = errors.New("operation not supported (test)")

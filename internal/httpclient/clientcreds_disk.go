@@ -33,7 +33,8 @@ import (
 //
 //	auth/                 0700
 //	auth/cc/              0700
-//	auth/cc/hmac.key      0600, 32 random bytes, created O_CREAT|O_EXCL
+//	auth/.gitignore       "*", written when bd creates auth/
+//	auth/cc/hmac.key      0600, 32 random bytes, published whole (link)
 //	auth/cc/<k>.json      0600, one entry, k = sha256 of the cache key
 //	auth/cc/<k>.lock      the entry's advisory mint lock; never deleted
 //
@@ -60,17 +61,33 @@ const ccDiskCleanupAge = time.Hour
 const ccDiskMaxEntry = 64 << 10
 
 // ccHMACKeyRetries and ccHMACKeyRetryWait bound how long a process that lost
-// the hmac.key creation race waits for the winner to finish writing it.
+// the hmac.key creation race waits for the winner to finish writing it. Only
+// the fallback for a filesystem without hard links needs them: a linked key
+// is whole the moment it exists.
 var (
 	ccHMACKeyRetries   = 50
 	ccHMACKeyRetryWait = 10 * time.Millisecond
 )
 
-// ccFstat stats an opened cache file; a test replaces it to fake an owner.
-var ccFstat = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+// Test seams: ccFstat stats an opened cache file (a test fakes an owner);
+// ccLink publishes hmac.key (a test fakes a filesystem without hard links);
+// ccRemove deletes an entry (a test fakes a delete Windows refuses);
+// ccHMACKeyBeforePublish and ccCleanupLocked let a test interleave another
+// process at the step that matters.
+var (
+	ccFstat                = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+	ccLink                 = os.Link
+	ccRemove               = os.Remove
+	ccHMACKeyBeforePublish = func() {}
+	ccCleanupLocked        = func(string) {}
+)
 
-// ccEntryName matches an entry's file name.
-var ccEntryName = regexp.MustCompile(`^[0-9a-f]{64}\.json$`)
+// ccEntryName matches an entry's file name; ccTempName a temporary file
+// atomicfile (an entry) or ccLoadHMACKey (a key) left behind by a crash.
+var (
+	ccEntryName = regexp.MustCompile(`^[0-9a-f]{64}\.json$`)
+	ccTempName  = regexp.MustCompile(`^\.~([0-9a-f]{64}\.json|hmac\.key)\.`)
+)
 
 // ccDiskRef names one entry of one disk store.
 type ccDiskRef struct {
@@ -200,18 +217,23 @@ type ccDiskStore struct {
 	failed atomic.Bool
 }
 
-// open creates auth/ and auth/cc/ (0700) if missing, checks both, and loads
-// or creates hmac.key.
+// open creates auth/ (with a .gitignore of "*") and auth/cc/ (0700) if
+// missing, checks both, and loads or creates hmac.key.
 func (d *ccDiskStore) open() {
 	auth := filepath.Dir(d.dir)
 	for _, p := range []string{auth, d.dir} {
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		err := os.Mkdir(p, 0o700)
+		if err != nil && !errors.Is(err, os.ErrExist) {
 			d.fail(fmt.Sprintf("cannot be created (%s)", ccErrText(err)))
 			return
 		}
 		if problem := ccCheckDir(p); problem != "" {
 			d.fail(problem)
 			return
+		}
+		if err == nil && p == auth {
+			// Keep tokens out of a repository the private dir sits in.
+			_ = atomicfile.WriteFile(filepath.Join(auth, ".gitignore"), []byte("*\n"), 0o600)
 		}
 	}
 	key, problem := ccLoadHMACKey(d.dir)
@@ -259,9 +281,9 @@ func (d *ccDiskStore) lock(ctx context.Context, key ccKey) (func(), error) {
 
 // lockFile opens name (creating it) and takes its exclusive advisory lock,
 // retrying a busy lock until wait passes. It returns nil, nil when the lock
-// was not taken (busy past wait, or the file cannot be opened); report turns
-// an unusable lock file into the store's failure. Only ctx's end is an
-// error.
+// was not taken: busy past wait, or a lock file that cannot be opened or
+// locked, which with report set turns the store off with one warning (busy
+// never does). Only ctx's end is an error.
 func (d *ccDiskStore) lockFile(ctx context.Context, name string, wait time.Duration, report bool) (*os.File, error) {
 	path := d.path(name)
 	f, err := ccOpen(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -277,7 +299,14 @@ func (d *ccDiskStore) lockFile(ctx context.Context, name string, wait time.Durat
 		if err == nil {
 			return f, nil
 		}
-		if !lockfile.IsLocked(err) || !time.Now().Before(deadline) {
+		if !lockfile.IsLocked(err) {
+			_ = f.Close()
+			if report {
+				d.fail(fmt.Sprintf("cannot be used: the lock file %s cannot be locked (%s)", name, ccErrText(err)))
+			}
+			return nil, nil
+		}
+		if !time.Now().Before(deadline) {
 			_ = f.Close()
 			return nil, nil
 		}
@@ -298,7 +327,8 @@ func ccUnlock(f *os.File) {
 }
 
 // load returns key's token from this process, else from its disk entry when
-// that entry is trusted, matches key and is inside its reuse window.
+// that entry is trusted, matches key, is inside its reuse window and does
+// not hold a token this process saw refused.
 func (d *ccDiskStore) load(key ccKey, now time.Time) (ccToken, bool) {
 	if tok, ok := d.mem.load(key, now); ok {
 		return tok, true
@@ -312,7 +342,7 @@ func (d *ccDiskStore) load(key ccKey, now time.Time) (ccToken, bool) {
 	case problem != "":
 		d.fail(problem)
 		return ccToken{}, false
-	case err != nil || e.key() != key || !e.usable(now):
+	case err != nil || e.key() != key || !e.usable(now) || d.mem.isStale(e.AccessToken):
 		return ccToken{}, false
 	}
 	tok := e.token()
@@ -323,7 +353,7 @@ func (d *ccDiskStore) load(key ccKey, now time.Time) (ccToken, bool) {
 
 // save keeps tok in this process and writes its entry atomically (0600, a
 // temporary file in auth/cc renamed over the entry), then deletes long-expired
-// entries.
+// entries and leftovers.
 func (d *ccDiskStore) save(key ccKey, tok ccToken) {
 	d.mem.save(key, tok)
 	if d.failed.Load() {
@@ -357,10 +387,13 @@ func (d *ccDiskStore) save(key ccKey, tok ccToken) {
 }
 
 // cleanup deletes entries that expired more than ccDiskCleanupAge ago, each
-// only while holding that entry's own lock (skipping it if busy), and never
-// a .lock file: a lock file removed while another process holds or waits on
-// it would let two processes lock different files for the same key. own is
-// the entry the caller just wrote, under its lock.
+// only while holding that entry's own lock (skipping it if busy) and only if
+// a re-read under the lock still finds it long expired; and temporary files
+// a crash left behind, once they are as old. It never deletes a .lock file:
+// one removed while another process holds or waits on it would let two
+// processes lock different files for the same key. Untrusted or unreadable
+// entries are skipped, as bd auth status skips them. own is the entry the
+// caller just wrote, under its lock.
 func (d *ccDiskStore) cleanup(own string, now time.Time) {
 	entries, err := os.ReadDir(d.dir)
 	if err != nil {
@@ -368,6 +401,10 @@ func (d *ccDiskStore) cleanup(own string, now time.Time) {
 	}
 	for _, de := range entries {
 		name := de.Name()
+		if ccTempName.MatchString(name) {
+			d.cleanupTemp(name)
+			continue
+		}
 		if name == own || !ccEntryName.MatchString(name) {
 			continue
 		}
@@ -378,11 +415,23 @@ func (d *ccDiskStore) cleanup(own string, now time.Time) {
 		if f == nil {
 			continue
 		}
+		ccCleanupLocked(name)
 		if e, problem, err := d.readEntry(name); problem == "" && err == nil && ccLongExpired(e, now) {
-			_ = os.Remove(d.path(name))
+			_ = ccRemove(d.path(name))
 		}
 		ccUnlock(f)
 	}
+}
+
+// cleanupTemp deletes a temporary file left by a crashed writer: a regular
+// file of ours, last written more than ccDiskCleanupAge ago (by the wall
+// clock: a live writer renames or removes its file within seconds).
+func (d *ccDiskStore) cleanupTemp(name string) {
+	fi, err := os.Lstat(d.path(name))
+	if err != nil || !fi.Mode().IsRegular() || ccOwnerProblem(fi) != "" || time.Since(fi.ModTime()) <= ccDiskCleanupAge {
+		return
+	}
+	_ = os.Remove(d.path(name))
 }
 
 func ccLongExpired(e ccEntry, now time.Time) bool {
@@ -393,17 +442,21 @@ func ccLongExpired(e ccEntry, now time.Time) bool {
 // the entry's lock, delete it only if it still holds refused. A process that
 // already replaced it is left alone, so a burst of 401s for one token mints
 // once. If the lock stays busy past ccDiskLockWait the compare runs without
-// it, as a mint would.
+// it, as a mint would. A delete that fails (Windows refuses one while another
+// process reads the file) marks the token stale in this process, so it is
+// never loaded from disk again here.
 func (d *ccDiskStore) invalidateEntry(name, refused string) {
 	if d.failed.Load() {
 		return
 	}
-	f, _ := d.lockFile(context.Background(), ccLockFileName(name), ccDiskLockWait, false)
+	f, _ := d.lockFile(context.Background(), ccLockFileName(name), ccDiskLockWait, true)
 	if f != nil {
 		defer ccUnlock(f)
 	}
 	if e, problem, err := d.readEntry(name); problem == "" && err == nil && e.AccessToken == refused {
-		_ = os.Remove(d.path(name))
+		if err := ccRemove(d.path(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			d.mem.markStale(refused)
+		}
 	}
 }
 
@@ -479,6 +532,9 @@ func ccOpenProblem(path string, err error) string {
 	if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return "is a symbolic link"
 	}
+	if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeIrregular != 0 {
+		return "is a junction or another reparse point"
+	}
 	return "cannot be opened (" + ccErrText(err) + ")"
 }
 
@@ -495,50 +551,114 @@ func ccErrText(err error) string {
 	return err.Error()
 }
 
-// ccLoadHMACKey reads auth/cc/hmac.key, creating it with O_CREAT|O_EXCL when
-// it is missing. A process that loses the creation race reads the winner's
-// key, retrying briefly while the winner is still writing it.
+// ccLoadHMACKey reads auth/cc/hmac.key, creating it when it is missing.
+//
+// The key is published whole: 32 random bytes go to a fresh O_EXCL
+// temporary file in auth/cc, are synced, and the file is hard-linked to
+// hmac.key, which fails with EEXIST if another process published first; the
+// loser then reads the winner's key. The temporary file is always removed.
+// So hmac.key never exists short, and a short one is corruption, reported at
+// once. Only where the filesystem has no hard links does bd create hmac.key
+// directly with O_CREAT|O_EXCL, removing it again if the write fails, and
+// there a race loser retries briefly on a short read.
 func ccLoadHMACKey(dir string) ([]byte, string) {
 	path := filepath.Join(dir, "hmac.key")
-	for attempt := 0; attempt <= ccHMACKeyRetries; attempt++ {
-		f, err := ccOpen(path, os.O_RDONLY, 0)
-		if err == nil {
-			key, problem, short := ccReadHMACKey(f)
-			_ = f.Close()
-			if !short {
-				return key, problem
-			}
-			time.Sleep(ccHMACKeyRetryWait)
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, "cannot be used: hmac.key " + ccOpenProblem(path, err)
-		}
-		f, err = ccOpen(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, os.ErrExist) {
-			continue // lost the race: read the winner's key
-		}
-		if err != nil {
-			return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
-		}
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			_ = f.Close()
-			return nil, "cannot be used: no random source"
-		}
-		_, werr := f.Write(key)
-		serr := f.Sync()
-		cerr := f.Close()
-		if err := errors.Join(werr, serr, cerr); err != nil {
-			return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
-		}
-		return key, ""
+	if key, problem, found := ccReadHMACKeyAt(path); found {
+		return key, problem
 	}
-	return nil, "cannot be used: " + path + " is shorter than 32 bytes; delete it so bd can create a new one"
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, "cannot be used: no random source"
+	}
+	tmp, err := os.CreateTemp(dir, ".~hmac.key.")
+	if err != nil {
+		return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := ccWriteKey(tmp, key); err != nil {
+		return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
+	}
+	ccHMACKeyBeforePublish()
+	err = ccLink(tmp.Name(), path)
+	switch {
+	case err == nil:
+		return key, ""
+	case errors.Is(err, os.ErrExist):
+		if key, problem, found := ccReadHMACKeyAt(path); found {
+			return key, problem
+		}
+		return nil, "cannot be used: hmac.key vanished while it was read"
+	case ccLinkUnsupported(err):
+		return ccCreateHMACKeyDirect(path, key)
+	default:
+		return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
+	}
 }
 
-// ccReadHMACKey reads an opened hmac.key. short reports a key still being
-// written (fewer than 32 bytes), which the caller retries.
+// ccWriteKey writes key to f, syncs and closes it.
+func ccWriteKey(f *os.File, key []byte) error {
+	_, werr := f.Write(key)
+	serr := f.Sync()
+	cerr := f.Close()
+	return errors.Join(werr, serr, cerr)
+}
+
+// ccReadHMACKeyAt reads an existing hmac.key. found is false only when it
+// does not exist; a short or long key is a problem, never waited on.
+func ccReadHMACKeyAt(path string) (key []byte, problem string, found bool) {
+	f, err := ccOpen(path, os.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", false
+	}
+	if err != nil {
+		return nil, "cannot be used: hmac.key " + ccOpenProblem(path, err), true
+	}
+	defer func() { _ = f.Close() }()
+	key, problem, short := ccReadHMACKey(f)
+	if short {
+		return nil, ccShortKeyProblem(path), true
+	}
+	return key, problem, true
+}
+
+func ccShortKeyProblem(path string) string {
+	return "cannot be used: " + path + " is shorter than 32 bytes; delete it so bd can create a new one"
+}
+
+// ccCreateHMACKeyDirect is the fallback for a filesystem without hard
+// links: O_CREAT|O_EXCL on hmac.key itself. A failed write removes the file,
+// so it cannot stick; a race loser retries briefly while the winner writes.
+func ccCreateHMACKeyDirect(path string, key []byte) ([]byte, string) {
+	for attempt := 0; attempt <= ccHMACKeyRetries; attempt++ {
+		f, err := ccOpen(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			if err := ccWriteKey(f, key); err != nil {
+				_ = os.Remove(path)
+				return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
+			}
+			return key, ""
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, "cannot be written (hmac.key: " + ccErrText(err) + ")"
+		}
+		f, err = ccOpen(path, os.O_RDONLY, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // the winner's write failed and it removed the file
+		}
+		if err != nil {
+			return nil, "cannot be used: hmac.key " + ccOpenProblem(path, err)
+		}
+		winner, problem, short := ccReadHMACKey(f)
+		_ = f.Close()
+		if !short {
+			return winner, problem
+		}
+		time.Sleep(ccHMACKeyRetryWait)
+	}
+	return nil, ccShortKeyProblem(path)
+}
+
+// ccReadHMACKey reads an opened hmac.key. short reports fewer than 32 bytes.
 func ccReadHMACKey(f *os.File) (key []byte, problem string, short bool) {
 	if problem := ccCheckFile(f, "hmac.key"); problem != "" {
 		return nil, problem, false
@@ -555,11 +675,18 @@ func ccReadHMACKey(f *os.File) (key []byte, problem string, short bool) {
 	return b, "", false
 }
 
-// ccDescribeCache is the cache line of bd auth status. It never reads the
-// secret, so it cannot compute the secret's HMAC and name the exact entry a
-// request would use: it reports the entries whose configuration (issuer,
-// token endpoint, client id, scope, audience, resource) matches the section,
-// whatever secret they were minted with. It creates nothing.
+// ccDescribeCache is the cache line of bd auth status. It answers what a
+// request would do, without creating anything:
+//   - the directories and hmac.key get the checks a request gives them, and a
+//     key a request would refuse (short, long) refuses here too;
+//   - where a request would have to create auth/, auth/cc/ or hmac.key, the
+//     deepest existing directory must be writable;
+//   - it never reads the secret, so it cannot compute the secret's HMAC and
+//     name the exact entry a request would use. It reports the entries whose
+//     configuration (issuer, token endpoint, client id, scope, audience,
+//     resource) matches the section, whatever secret they were minted with.
+//     An untrusted entry is skipped and counted, not a refusal: it may be
+//     another configuration's, which a request never reads.
 func ccDescribeCache(cfg ccConfig, sec *configfile.CredentialsSection) *CacheStatus {
 	if cfg.cache != CacheDisk {
 		return &CacheStatus{Mode: CacheProcess, Detail: "token_cache = process: each bd process mints its own token and reuses it until shortly before it expires"}
@@ -571,32 +698,41 @@ func ccDescribeCache(cfg ccConfig, sec *configfile.CredentialsSection) *CacheSta
 	if problem != "" {
 		return refused(dir + " " + problem)
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return &CacheStatus{Mode: CacheDisk, State: "miss", Detail: dir + ", created on first use"}
-	}
-	for _, p := range []string{filepath.Dir(dir), dir} {
+	auth := filepath.Dir(dir)
+	deepest := filepath.Dir(auth)
+	for _, p := range []string{auth, dir} {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			break
+		}
 		if problem := ccCheckDir(p); problem != "" {
 			return refused(problem)
 		}
+		deepest = p
 	}
-	if f, err := ccOpen(filepath.Join(dir, "hmac.key"), os.O_RDONLY, 0); err == nil {
-		problem := ccCheckFile(f, "hmac.key")
-		_ = f.Close()
-		if problem != "" {
-			return refused(dir + " " + problem)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return refused(dir + " cannot be used: hmac.key " + ccOpenProblem(filepath.Join(dir, "hmac.key"), err))
+	keyPath := filepath.Join(dir, "hmac.key")
+	_, problem, keyFound := ccReadHMACKeyAt(keyPath)
+	if keyFound && problem != "" {
+		return refused(dir + " " + problem)
+	}
+	if !keyFound && !ccDirWritable(deepest) {
+		return refused(dir + " cannot be created (" + deepest + " is not writable)")
+	}
+	if deepest != dir {
+		return &CacheStatus{Mode: CacheDisk, State: "miss", Detail: dir + ", created on first use"}
+	}
+	if !ccDirWritable(dir) {
+		return refused(dir + " cannot be written")
 	}
 	d := &ccDiskStore{dir: dir}
 	want := cfg.sectionKey()
 	now := ccNow()
-	var found int
+	var found, untrusted int
 	var best *time.Time
 	for _, name := range d.entryNames() {
 		e, problem, err := d.readEntry(name)
 		if problem != "" {
-			return refused(dir + " " + problem)
+			untrusted++
+			continue
 		}
 		if err != nil || !e.key().sameSection(want) {
 			continue
@@ -610,6 +746,9 @@ func ccDescribeCache(cfg ccConfig, sec *configfile.CredentialsSection) *CacheSta
 		}
 	}
 	st := &CacheStatus{Mode: CacheDisk, Detail: dir + ", shared by bd processes; entries are matched on the section's configuration, not on its secret, which bd auth status never reads"}
+	if untrusted > 0 {
+		st.Detail += fmt.Sprintf("; %d untrusted entr%s skipped (a request that needs one keeps its token in the process)", untrusted, map[bool]string{true: "y", false: "ies"}[untrusted == 1])
+	}
 	switch {
 	case best != nil:
 		st.State, st.Expires = "fresh", best
@@ -651,9 +790,9 @@ func ccLogoutDisk(cfg ccConfig, sec *configfile.CredentialsSection) int {
 		if e, problem, err := d.readEntry(name); problem != "" || err != nil || !e.key().sameSection(want) {
 			continue
 		}
-		f, _ := d.lockFile(context.Background(), ccLockFileName(name), ccDiskLockWait, false)
+		f, _ := d.lockFile(context.Background(), ccLockFileName(name), ccDiskLockWait, true)
 		if e, problem, err := d.readEntry(name); problem == "" && err == nil && e.key().sameSection(want) {
-			if os.Remove(d.path(name)) == nil {
+			if ccRemove(d.path(name)) == nil {
 				removed++
 			}
 		}

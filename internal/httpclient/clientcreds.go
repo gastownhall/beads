@@ -535,6 +535,9 @@ type ccProcessStore struct {
 	// fromDisk maps a disk entry to the token this process last read from
 	// or wrote to it, for the 401 compare-and-invalidate.
 	fromDisk map[ccDiskRef]string
+	// stale holds refused tokens whose disk entry could not be deleted, so
+	// this process never loads them from disk again.
+	stale map[string]bool
 }
 
 type ccSlot struct {
@@ -544,7 +547,7 @@ type ccSlot struct {
 }
 
 func newCCProcessStore() *ccProcessStore {
-	return &ccProcessStore{slots: map[ccKey]*ccSlot{}, disks: map[string]*ccDiskStore{}, fromDisk: map[ccDiskRef]string{}}
+	return &ccProcessStore{slots: map[ccKey]*ccSlot{}, disks: map[string]*ccDiskStore{}, fromDisk: map[ccDiskRef]string{}, stale: map[string]bool{}}
 }
 
 func (s *ccProcessStore) hmacKey() []byte { return ccProcessHMACKey }
@@ -621,6 +624,19 @@ func (s *ccProcessStore) dropSection(key ccKey) {
 			sl.tok, sl.ok = ccToken{}, false
 		}
 	}
+}
+
+// markStale records a refused token whose disk entry survived the 401.
+func (s *ccProcessStore) markStale(tok string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stale[tok] = true
+}
+
+func (s *ccProcessStore) isStale(tok string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stale[tok]
 }
 
 // noteDisk records that tok is the token in the disk entry ref.

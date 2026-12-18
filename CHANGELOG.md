@@ -248,13 +248,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only if it still holds the refused token, under the same lock, so a burst
   of 401s across processes mints once. The directories are `0700`, the
   entries `0600`, written atomically; the client secret is never written, only
-  its HMAC under a per-directory random key (`auth/cc/hmac.key`), so a rotated
-  secret never reuses an old token. bd uses the cache only if `auth/`,
+  its HMAC under a per-directory random key (`auth/cc/hmac.key`, published
+  whole through a hard link, so a failed or interrupted first write never
+  leaves a short key behind), so a rotated secret never reuses an old token.
+  `auth/` gets a `.gitignore` of `*`. bd uses the cache only if `auth/`,
   `auth/cc/`, `hmac.key` and each entry are owned by you, grant nothing to
   group or other and are not symbolic links; otherwise, or when the directory
   cannot be written, it warns once and keeps tokens in the process, never
   failing the command or changing a mode. Entries that expired more than an
-  hour ago are deleted, each under its own lock. On Windows the cache is used
+  hour ago are deleted, each under its own lock, as are temporary files a
+  crash left behind. On Windows the cache is used
   only inside the user profile. `token_cache = process` opts out.
   `bd auth status` reports the cache mode, its directory and the freshest
   matching entry's expiry; it matches entries on the section's configuration,
