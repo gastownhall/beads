@@ -235,7 +235,7 @@ func (w *workspace) env() []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"BEADS_TEST_MODE=1",
 		// Metrics off. Two reasons, one of them a test-stability bug: bd spawns a
-		// DETACHED `bd send-metrics` child that writes $HOME/.beads/eventsData
+		// DETACHED `bd send-metrics` child that writes $HOME/.config/bd/eventsData
 		// after the parent exits, and HOME here is the t.TempDir() workspace — so
 		// the child races Go's RemoveAll and the test fails its own cleanup with
 		// "unlinkat …: directory not empty". (The other reason: a test suite

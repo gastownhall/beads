@@ -271,7 +271,7 @@ func testMainInner(m *testing.M) int {
 	// Keep telemetry out of the test suite entirely (wy-12x1p).
 	//
 	// Every `bd` run with metrics enabled ends in metrics.CloseAndFlush, which
-	// (a) writes an eventkit queue under $HOME/.beads/eventsData and (b) spawns
+	// (a) writes an eventkit queue under $HOME/.config/bd/eventsData and (b) spawns
 	// a DETACHED `bd send-metrics` child (cmd.Process.Release — no Wait) that
 	// outlives its parent. The e2e tests here run the bd binary with
 	// HOME=t.TempDir(), so those orphans keep creating/removing .evtq files and
