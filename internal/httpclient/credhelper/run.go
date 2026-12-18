@@ -97,8 +97,13 @@ func runHelper(ctx context.Context, exe, action string, env []string) runResult 
 	if interactive {
 		cmd.Stdin = os.Stdin
 		cmd.Stderr = os.Stderr
-		kill = func() error { return stopProcess(cmd, loginInterruptGrace) }
-		cmd.Cancel = kill
+		stop := &loginStop{cmd: cmd, grace: loginInterruptGrace}
+		// KillAll: SIGINT with a grace on the first interrupt, SIGKILL at
+		// once on the next (bd's second signal exits right after it).
+		kill = stop.killAll
+		// A canceled context (bd's first interrupt, after KillAll) asks
+		// once; it never escalates by itself.
+		cmd.Cancel = stop.interrupt
 		if restore := saveTerminal(os.Stdin); restore != nil {
 			defer restore()
 		}

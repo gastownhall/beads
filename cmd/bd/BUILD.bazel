@@ -968,6 +968,7 @@ go_test(
         "hooks_timeout_process_test.go",
         "hooks_worktree_test.go",
         "http_auth_login_test.go",
+        "http_auth_login_tty_linux_test.go",
         "http_auth_login_unix_test.go",
         "http_client_credentials_test.go",
         "http_holder_guard_test.go",
@@ -1640,6 +1641,8 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//internal/tracker/conformance",
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//internal/tracker/conformance",
@@ -1658,6 +1661,8 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//internal/tracker/conformance",
+            "@com_github_creack_pty//:pty",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
             "//internal/tracker/conformance",

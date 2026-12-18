@@ -2933,9 +2933,12 @@ func setupGracefulShutdown() (context.Context, context.CancelFunc) {
 			credhelper.KillAll()
 			flushBatchCommitOnShutdown()
 			cancel()
-			// On second signal, force exit
+			// On second signal, force exit: kill a login helper still in
+			// its grace and restore the terminal it may have left with
+			// echo off, since os.Exit skips the deferred restore.
 			<-sigCh
 			credhelper.KillAll()
+			credhelper.RestoreTerminals()
 			os.Exit(1)
 		case <-ctx.Done():
 			signal.Stop(sigCh)
