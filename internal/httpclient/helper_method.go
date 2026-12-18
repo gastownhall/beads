@@ -56,8 +56,10 @@ func (helperMethod) Resolve(ctx context.Context, req SectionRequest) (creds.Cred
 	return creds.Credential{Value: tok.Value, Kind: creds.KindIdentity}, true, nil
 }
 
-// holds reports whether a helper's cached token is refused
-// (sectionTokenHolder): only then can InvalidateIf drop anything.
+// holds reports whether a helper's cached token is refused: only then can
+// InvalidateIf drop anything. It is the sectionTokenHolder side that #8851's
+// file rung consults before reading the credentials file after a 401; without
+// it a registered helper would make every env-token 401 read the file.
 func (helperMethod) holds(refused string) bool { return credhelper.Holds(refused) }
 
 func (helperMethod) InvalidateIf(req SectionRequest, refused string) {

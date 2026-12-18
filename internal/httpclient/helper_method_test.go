@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/testutil/bazeltest"
 )
@@ -293,9 +294,10 @@ func TestHelperMethodHandedBackBurstThroughProvider(t *testing.T) {
 	}
 }
 
-// The helper method says whether it holds a token (sectionTokenHolder), so a
-// 401 on an env rung's token never reads the credentials file because a
-// helper is registered.
+// The helper method says whether it holds a token (holds, the
+// sectionTokenHolder side #8851's file rung consults), so once both are
+// merged a 401 on an env rung's token never reads the credentials file just
+// because a helper is registered. A dropped token is not held.
 func TestHelperMethodHoldsOnlyItsCachedToken(t *testing.T) {
 	helperSection(t, "helper.token = canary-held-token\n")
 	if (helperMethod{}).holds("canary-held-token") {
@@ -309,5 +311,14 @@ func TestHelperMethodHoldsOnlyItsCachedToken(t *testing.T) {
 	}
 	if (helperMethod{}).holds("canary-other") || (helperMethod{}).holds("") {
 		t.Error("holds is true for a value no helper caches")
+	}
+	src := newCredentialsFileTokenSource(mustParseURL(t, "https://api.example.com"), nil)
+	sec, err := configfile.ReadCredentialsSection(src.Host, src.Port)
+	if err != nil || sec == nil {
+		t.Fatalf("section: %v", err)
+	}
+	helperMethod{}.InvalidateIf(src.request(sec), "canary-held-token")
+	if (helperMethod{}).holds("canary-held-token") {
+		t.Error("holds is true for a token the 401 dropped")
 	}
 }
