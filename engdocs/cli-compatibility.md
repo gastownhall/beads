@@ -208,9 +208,22 @@ must name the server they are for (a pattern without a port matches that
 host on any port); a bare value is refused, because it would be sent to
 whatever server the workspace's `http_target.json` names. Connecting to a
 non-loopback server over plain `http://` is refused by default (a bearer
-credential would cross the network unencrypted) — pass `--allow-plaintext` to
-override, or use `https://`. Switching a workspace that already selects a
-different backend needs `--force`.
+credential would cross the network unencrypted); use `https://`. Loopback
+means `localhost`, `127.0.0.0/8` and `::1`: `0.0.0.0` and `[::]` are bind
+addresses and count as non-loopback, and the http backend never sends a
+loopback request through `HTTP_PROXY`. `--allow-plaintext` lets `bd connect`'s
+own handshake through and is not recorded; every later command sends a
+credential over plain http only with `BEADS_HTTP_ALLOW_INSECURE` set in your
+shell environment, scoped to the server (`=host:port`, or `=host` for any
+port) or `=1` for every server. Nothing in `http_target.json` can grant it:
+the sidecar lives in the workspace, so a repository can ship one. For the same
+reason bd trusts a `ca_file` in the sidecar (`bd connect --ca-file`) only
+when the file it opens is outside the workspace and every git checkout
+enclosing it, is not under `/proc` or `/dev`, and passes the usual CA file
+ownership and permission checks; otherwise the command refuses with the fixes
+(`bd connect <url> --ca-file <file>`, `BEADS_HTTP_CA_FILE` in the shell
+environment, or `bd connect --clear`). Switching a workspace that already
+selects a different backend needs `--force`.
 
 ### Retries and timeouts
 

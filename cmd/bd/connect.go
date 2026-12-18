@@ -56,12 +56,18 @@ variables name the server they are for, host[:port]=value (for example
 BEADS_HTTP_TOKEN=bd.example.com=<token>); a bare value is refused, since it
 would be sent to whatever server the workspace's http_target.json names.
 
---allow-plaintext IS recorded on disk, in the sidecar alongside the server
-url: once granted here, a credential may cross this one server in the clear
-on every later command too, not only this one, without re-passing the flag
-or setting BEADS_HTTP_ALLOW_INSECURE=1 yourself. A later connect to a
-DIFFERENT url starts that grant over; it is never carried forward to a
-server it was not given for.
+--allow-plaintext lets THIS command's handshake send a credential to a
+non-loopback server over plain http. It is not recorded: the sidecar lives in
+the workspace, where a repository can ship one, so nothing in it can waive
+transport security. Every later command against that server needs
+BEADS_HTTP_ALLOW_INSECURE from your shell environment, either scoped to the
+server (BEADS_HTTP_ALLOW_INSECURE=bd.example.com:8080, or a bare host for any
+port) or =1 for every server. Loopback means localhost, 127.0.0.0/8 and ::1;
+0.0.0.0 and [::] are bind addresses, not loopback.
+
+--ca-file must name a file you own outside this workspace and its
+repository (and not under /proc or /dev); a CA that cannot meet that is
+configured with BEADS_HTTP_CA_FILE instead.
 
 With no url, bd connect changes nothing and reports what this workspace is
 connected to: the url, the protocol, and for bdp the BDP version and spec
@@ -87,7 +93,7 @@ protocol on the same url keeps the project pin. --bdp and --v0 are short for
 Examples:
   bd connect http://127.0.0.1:8080                         # loopback, no TLS needed
   bd connect https://bd.example.com --expect-project-id p1 # pin workspace identity
-  bd connect https://bd.example.com --ca-file ./ca.pem     # trust only this CA
+  bd connect https://bd.example.com --ca-file ~/bd-ca.pem  # trust only this CA
   bd connect https://bdp.example.com                       # a BDP service: bdp is detected
   bd connect http://127.0.0.1:12345 --protocol bdp          # speak BDP call to a bdp serve
   bd connect                                               # show what this workspace is connected to
@@ -224,10 +230,14 @@ Examples:
 		// network hop between here and the server. Refuse by default; require
 		// an explicit opt-in rather than a warning nobody reads at connect
 		// time, since connect time is the one moment a human is looking.
-		if parsed.Scheme == "http" && !configfile.IsLocalHostString(parsed.Hostname()) && !connectAllowPlaintext {
+		plaintext := parsed.Scheme == "http" && !httpclient.IsStrictLoopbackHost(parsed.Hostname())
+		if advice := httpclient.UnspecifiedHostAdvice(parsed.Hostname()); plaintext && !connectAllowPlaintext && advice != "" {
+			return HandleError("refusing to connect to %s over plain http: %s", redactedURL, advice)
+		}
+		if plaintext && !connectAllowPlaintext {
 			return HandleError(
-				"refusing to connect to %s over plain http: %s is not loopback, and any bearer credential this workspace sends would cross the network unencrypted; use https://, or pass --allow-plaintext to connect anyway",
-				redactedURL, parsed.Hostname())
+				"refusing to connect to %s over plain http: %s is not loopback, and any bearer credential this workspace sends would cross the network unencrypted; use https://, or pass --allow-plaintext to connect anyway (later commands then need %s=%s in your shell environment)",
+				redactedURL, parsed.Hostname(), httpclient.AllowInsecureCredentialEnv, parsed.Host)
 		}
 
 		existing, err := configfile.Load(beadsDir)
@@ -292,6 +302,9 @@ Examples:
 				return HandleError("resolving --ca-file %q: %v", connectCAFile, err)
 			}
 			caFile = abs
+			if err := httpclient.CheckSidecarCAFile(beadsDir, caFile); err != nil {
+				return HandleError("--ca-file %q: %v", connectCAFile, err)
+			}
 			// Verify against EXACTLY this file, bypassing BEADS_HTTP_CA_FILE
 			// entirely: a connect run with the env var set to a different CA
 			// must not verify against the env's CA while writing the flag's
@@ -310,7 +323,9 @@ Examples:
 				return HandleError("--protocol: %v", err)
 			}
 		}
-		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile, AllowInsecureCredential: connectAllowPlaintext}
+		// No AllowInsecureCredential: --allow-plaintext reaches connect's own
+		// probe through dialOpts and is never recorded in the sidecar.
+		target := httpclient.Target{BaseURL: parsed, ExpectProjectID: effectiveExpectedProjectID, CAFile: caFile}
 		if protocol == wire.ProtocolBDP {
 			target.Protocol = string(protocol)
 		}
@@ -422,6 +437,9 @@ Examples:
 				out["wire_revision"] = snapshot.WireRevision
 				out["capabilities"] = snapshot.Capabilities
 			}
+			if plaintext && httpclient.UnspecifiedHostAdvice(parsed.Hostname()) == "" {
+				out["plaintext_grant_env"] = httpclient.AllowInsecureCredentialEnv + "=" + parsed.Host
+			}
 			report.addJSON(out)
 			return outputJSON(out)
 		}
@@ -434,6 +452,13 @@ Examples:
 		if caFile != "" {
 			fmt.Printf("  ca_file:        %s\n", caFile)
 		}
+		if plaintext {
+			if advice := httpclient.UnspecifiedHostAdvice(parsed.Hostname()); advice != "" {
+				fmt.Printf("  plain http:     --allow-plaintext covered this connect only; %s\n", advice)
+			} else {
+				fmt.Printf("  plain http:     --allow-plaintext covered this connect only; later commands send a credential here only with %s=%s (or =1) set in your shell environment\n", httpclient.AllowInsecureCredentialEnv, parsed.Host)
+			}
+		}
 		return nil
 	},
 }
@@ -442,7 +467,7 @@ func init() {
 	connectCmd.Flags().StringVar(&connectExpectProjectID, "expect-project-id", "", "pin the workspace identity the server must present at every handshake")
 	connectCmd.Flags().StringVar(&connectCAFile, "ca-file", "", "trust ONLY this PEM file for this server (resolved and recorded as an absolute path)")
 	connectCmd.Flags().BoolVar(&connectForce, "force", false, "allow switching a workspace that already selects a different backend")
-	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow a plain http connection to a non-loopback host; remembered in the sidecar for every later command against this server")
+	connectCmd.Flags().BoolVar(&connectAllowPlaintext, "allow-plaintext", false, "allow this connect's handshake over plain http to a non-loopback host; not recorded — later commands need BEADS_HTTP_ALLOW_INSECURE")
 	connectCmd.Flags().StringVar(&connectProtocol, "protocol", "", "the wire to speak: v0 (the bd serve HTTP routes) or bdp (every operation as a BDP call); default: detected")
 	connectCmd.Flags().BoolVar(&connectBDP, "bdp", false, "same as --protocol bdp")
 	connectCmd.Flags().BoolVar(&connectV0, "v0", false, "same as --protocol v0")
