@@ -401,7 +401,9 @@ func resolveCredentialEnvelope(ctx context.Context, command string) (credentialE
 		return c.envelope(), nil
 	}
 	call, joined := credInflight[command]
-	if !joined {
+	if joined {
+		call.waiters++
+	} else {
 		call = &credCall{done: make(chan struct{}), err: errCredentialRunIncomplete}
 		credInflight[command] = call
 	}
@@ -439,6 +441,9 @@ type credCall struct {
 	cred     cachedCred
 	err      error
 	panicked any
+	// waiters counts the resolves that joined the run (under credCacheMu);
+	// tests use it to know a waiter has joined.
+	waiters int
 }
 
 // run runs the helper once and publishes the result. The cache store, the
