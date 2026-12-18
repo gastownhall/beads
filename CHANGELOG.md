@@ -249,6 +249,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`method = helper` in the credentials file runs a
+  `bd-credential-<name>` helper.** A `[host:port]` section with
+  `method = helper` and `helper = <name>` (looked up on `PATH`; a result
+  relative to the working directory is refused) or `helper = /absolute/path`
+  runs a `beads.credential/v1` helper (engdocs/design/credential-helper-v1.md)
+  with argv `[<helper>, get]` and the request in `BEADS_CREDENTIAL_REQUEST`.
+  bd removes every `BEADS_*`/`BD_*` variable, every variable a `.beads/.env`
+  may set or did set, and every `client_secret_env` variable from the
+  helper's environment; kills the helper's process group after 30s; caps
+  stdout at 64 KiB and keeps 4 KiB of stderr; refuses a response that breaks
+  the protocol's framing, carries a reserved `token`/`username` member or is
+  not the kind the action expects; negotiates the protocol version once per
+  helper; and caches the token per helper, server, resource and
+  `helper.<key>` configuration for the process. After a 401 bd asks the
+  helper for a new token with `refresh: true`, the refused token's SHA-256
+  and the server's filtered challenge, at most once per refused token.
+  `bd auth status` names the helper, its path and its `helper.<key>` keys
+  without running it. A section selecting the helper refuses unknown,
+  repeated and mixed-case keys.
+
 - **A refused credential on a `bd connect` workspace says what was refused and
   how to fix it.** The http client now parses the `WWW-Authenticate`
   challenge on every 401 (RFC 9110 §11.6.1, bounded). The final error names

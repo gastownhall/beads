@@ -1,6 +1,7 @@
 # Credential helper protocol `beads.credential/v1`
 
-Status: proposed for bd 1.5. Nothing on this page is implemented yet. The
+Status: bd 1.5 implements `method = helper` (`internal/httpclient/credhelper`;
+`bd auth login` and `bd auth logout` are still to come). The
 conformance fixtures in `internal/creds/testdata/credhelper/` and the test that
 reads them (`internal/creds/credhelper_fixtures_test.go`) are the executable
 part of the contract; where this page and the fixtures disagree, fix one of

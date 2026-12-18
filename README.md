@@ -309,6 +309,19 @@ credential would cross the network unencrypted) — pass `--allow-plaintext` to
 override, or use `https://`. Switching a workspace that already selects a
 different backend needs `--force`.
 
+A credentials-file section can also run a credential helper instead of
+holding a token: `method = helper` with `helper = <name>` runs
+`bd-credential-<name>` from `PATH` (an absolute `helper = /path` binds one
+file), and every `helper.<key> = value` goes to the helper as configuration.
+The helper speaks `beads.credential/v1`
+([engdocs/design/credential-helper-v1.md](engdocs/design/credential-helper-v1.md)):
+bd passes the request in `BEADS_CREDENTIAL_REQUEST`, strips `BEADS_*`,
+`BD_*`, `.beads/.env` and `client_secret_env` variables from its
+environment, gives it 30s, reuses its token in the process until it
+expires, and after a 401 asks it once for a new one. Such a section may hold
+only `method`, `helper`, `helper.<key>` and `password` (ignored, kept for
+older bd); any other key is an error.
+
 `bd auth status` shows which of those rungs would supply the credential for
 the workspace's server (or a `<url>`), without printing it or sending
 anything; `bd auth status --check` also asks the server whether it accepts
