@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **`BEADS_HTTP_TOKEN_COMMAND` refuses a DPoP-bound token, and
+  `.beads/.env` refuses `BEADS_CREDENTIAL_*` and `*_SECRET` keys.** A token
+  command whose JSON says `"token_type": "DPoP"` (any case, surrounding
+  space trimmed; a type with a control character is refused too) now fails
+  with an error naming the command's variable, since bd cannot sign DPoP
+  proofs; `Bearer`, `N_A` and an absent type are accepted, and a non-string
+  `token_type` is ignored. The Dolt credential command is unaffected. A
+  project `.beads/.env` can no longer set a `BEADS_CREDENTIAL_*` variable or
+  a `BEADS_*`/`BD_*` key ending in `_SECRET` (the documented
+  `BD_LINEAR_OAUTH_CLIENT_SECRET` stays admitted), so a cloned repository
+  cannot supply a credential a credentials-file section might name.
+
 - **Release binaries are built with Go 1.27.5 and `golang.org/x/net`
   v0.64.0.** Go 1.27.5 (and 1.26.12) fixes six standard-library advisories:
   an `https://` proxy's HTTP/2 connection could be pooled under the target's
@@ -236,6 +248,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version and that `secure_file_priv` is not set.
 
 ### Added
+
+- **`method = helper` in the credentials file runs a
+  `bd-credential-<name>` helper.** A `[host:port]` section with
+  `method = helper` and `helper = <name>` (looked up on `PATH`; a result
+  relative to the working directory is refused) or `helper = /absolute/path`
+  runs a `beads.credential/v1` helper (engdocs/design/credential-helper-v1.md)
+  with argv `[<helper>, get]` and the request in `BEADS_CREDENTIAL_REQUEST`.
+  bd removes every `BEADS_*`/`BD_*` variable, every variable a `.beads/.env`
+  may set or did set, and every `client_secret_env` variable from the
+  helper's environment; kills the helper's process group after 30s; caps
+  stdout at 64 KiB and keeps 4 KiB of stderr; refuses a response that breaks
+  the protocol's framing, carries a reserved `token`/`username` member or is
+  not the kind the action expects; negotiates the protocol version once per
+  helper; and caches the token per helper, server, resource and
+  `helper.<key>` configuration for the process. After a 401 bd asks the
+  helper for a new token with `refresh: true`, the refused token's SHA-256
+  and the server's filtered challenge, at most once per refused token.
+  `bd auth status` names the helper, its path and its `helper.<key>` keys
+  without running it. A section selecting the helper refuses unknown,
+  repeated and mixed-case keys.
+
+- **A refused credential on a `bd connect` workspace says what was refused and
+  how to fix it.** The http client now parses the `WWW-Authenticate`
+  challenge on every 401 (RFC 9110 §11.6.1, bounded). The final error names
+  the rung the refused credential came from, or says no credential was
+  configured for the server's origin. It adds the server's sanitized `error`
+  and `realm`, and, for the default credential ladder, which settings to
+  check. Credential providers can implement the new optional
+  `RefreshChallenge`, which is told the exact `Authorization` value the
+  server refused.
+
+- **`bd auth status` and `bd auth token` show the credential bd sends to an
+  HTTP server.** `bd auth status [<url>] [--check] [--json]` walks the
+  credential ladder for the workspace's server (or `<url>`) without sending
+  anything or running the token command, and reports the rung that would be
+  used: `BEADS_HTTP_TOKEN`, `BEADS_HTTP_TOKEN_COMMAND`, or the credentials
+  file (which file, which section spelling, and whether it holds a password
+  or a `method`), each rung's state, and what is known about a cached token.
+  An unsupported `method`, or a `password` a method makes bd ignore, is a
+  warning. It never prints a token or a secret. `--check` makes one
+  authenticated handshake and reports accepted, or the refusal with the
+  server's challenge; the exit status is 0, 1 (a broken rung, or the check
+  could not complete) or 2 (refused). `--json` has a versioned schema.
+  `bd auth token [<url>]` prints the token the ladder resolves, for scripts;
+  it refuses a terminal unless `--force`, and without `<url>` (the workspace
+  target, which a cloned repository can supply) it prints only to a
+  terminal. A 401's hint now points at `bd auth status --check`.
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
@@ -1740,6 +1799,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer colored.
 
 ### Fixed
+
+- **A 401 re-runs `BEADS_HTTP_TOKEN_COMMAND` instead of resending its cached
+  token.** The command's token was cached for the process until near expiry
+  (about 50 s when the helper reports none), so a refused token was never
+  re-minted and the one retry was skipped. Now a 401 drops the cached token
+  if it is still the refused one, runs the command once more, and retries
+  once with the new token. A burst of 401s on one token runs the command
+  once, also across clients in one process. A command that prints the same
+  token again is not retried; one that fails stops the refused token from
+  being sent again. A revoked credential therefore costs one extra command
+  run per refused request.
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire

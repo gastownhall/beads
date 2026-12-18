@@ -1,0 +1,6 @@
+{
+  "apiVersion": "beads.credential/v1",
+  "kind": "CredentialError",
+  "error": "interaction_required",
+  "error_description": "session expired"
+}
