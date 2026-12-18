@@ -262,7 +262,7 @@ integration (hooks, repo discovery, identity) is optional.
 export BEADS_DIR=/path/to/your/project/.beads
 bd init --quiet --stealth
 
-# Replace bd-a1b2 with the ID printed by bd create
+# All core commands work without a Git repository
 bd create "Fix auth bug" -p 1 -t bug
 bd ready --json
 bd update bd-a1b2 --claim
@@ -270,10 +270,11 @@ bd prime
 bd close bd-a1b2 --reason "Fixed"
 ```
 
-`BEADS_DIR` tells bd where to put the `.beads/` database directory,
-bypassing git repo discovery. `--stealth` sets `no-git-ops: true` in
-config, disabling bd's own git hook installation and git commands. It
-does not stop Dolt network sync; set `dolt.local-only: true` for that.
+`BEADS_DIR` tells bd where to put the `.beads/` database directory.
+`--stealth` skips Git hook installation and sets `no-git-ops: true` so
+`bd prime` omits Git steps from its session-close instructions. bd may
+still call Git to check for a repository or user identity. To stop Dolt
+network sync, set `dolt.local-only: true`.
 
 This is useful for:
 - **Non-git VCS** (Sapling, Jujutsu, Piper) — no `.git/` directory needed
