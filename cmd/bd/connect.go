@@ -313,7 +313,7 @@ Examples:
 		// writes the workspace, rather than silently overwritten.
 		serverPrefix, prefixNote := connectServerPrefix(ctx, target, dialOpts)
 		localPrefix := strings.TrimSpace(config.GetStringFromDir(beadsDir, "issue-prefix"))
-		if serverPrefix != "" && localPrefix != "" && localPrefix != serverPrefix {
+		if serverPrefix != "" && localPrefix != "" && !connectPrefixesMatch(localPrefix, serverPrefix) {
 			return HandleError("%s sets issue-prefix %q, but project %q at %s uses %q; edit or remove issue-prefix there, then connect again",
 				filepath.Join(beadsDir, "config.yaml"), localPrefix, target.ExpectProjectID, redactedURL, serverPrefix)
 		}
@@ -433,4 +433,12 @@ func recordConnectPrefix(beadsDir, prefix string) error {
 		return err
 	}
 	return config.SetYamlConfigInDir(beadsDir, "issue-prefix", prefix)
+}
+
+// connectPrefixesMatch reports whether a local issue-prefix and the server's
+// name the same prefix. bd mints ids as <prefix>-<hash> and accepts a prefix
+// written with or without its trailing hyphen ("bd" and "bd-" are one
+// prefix), so the comparison ignores one trailing "-" on either side.
+func connectPrefixesMatch(local, server string) bool {
+	return strings.TrimSuffix(local, "-") == strings.TrimSuffix(server, "-")
 }
