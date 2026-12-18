@@ -48,6 +48,7 @@ const doltHostClassifierFile = "internal/configfile/dolt_host.go"
 // host is this machine, not whether bd runs a Dolt server there.
 var isLocalHostStringCallers = map[string]string{
 	"internal/configfile/configfile.go:HostImpliesServerMode":                  "GH#3545 mode inference: a host on another machine implies server mode",
+	"internal/httpclient/clientcreds.go:parseClientCredentials":                "OAuth token-endpoint plaintext guard (not a Dolt host)",
 	"internal/httpclient/credential.go:NewBearerProvider":                      "HTTP plaintext-credential guard (not a Dolt host)",
 	"internal/httpclient/insecure_credential_guard.go:guardInsecureCredential": "HTTP plaintext-credential guard (not a Dolt host)",
 	"cmd/bd/connect.go:connectCmd":                                             "bd connect plaintext guard (not a Dolt host)",

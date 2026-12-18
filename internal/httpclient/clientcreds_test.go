@@ -346,7 +346,7 @@ func TestClientCredentialsTokenGoesOnlyToTheSectionOrigin(t *testing.T) {
 		t.Fatalf("Authorize to the origin: header set=%v err=%v", got != "", err)
 	}
 	for _, target := range []string{
-		other.srv.URL + "/v0/issues",                                  // same host, other port
+		other.srv.URL + "/v0/issues",                                    // same host, other port
 		strings.Replace(f.data.srv.URL, "http://", "https://", 1) + "/", // other scheme
 		"http://api.example.com/v0/issues",
 	} {
