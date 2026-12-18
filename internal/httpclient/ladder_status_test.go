@@ -3,13 +3,17 @@ package httpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 const statusCanary = "canary-7f3e-never-print-me"
@@ -93,8 +97,8 @@ func TestLadderStatusEnvTokenForAnotherServerFallsThrough(t *testing.T) {
 	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
 	assertNoCanary(t, st)
 	r := rungOf(t, st, RungEnvToken)
-	if r.State != StateOtherServer || r.HostPattern != "other.example.com" {
-		t.Errorf("env rung = %+v, want other_server for other.example.com", r)
+	if r.State != StateOtherServer || r.HostPattern != "" || len(r.Warnings) != 0 {
+		t.Errorf("env rung = %+v, want other_server, no pattern shown, no warning", r)
 	}
 	if st.Active != RungNone {
 		t.Errorf("active = %q, want none", st.Active)
@@ -222,13 +226,13 @@ func TestLadderStatusSplitMethodSectionIsAnError(t *testing.T) {
 // to pin the seam bd auth status reads per-method detail through.
 type fakeMethod struct{}
 
-func (fakeMethod) Resolve(context.Context, *configfile.CredentialsSection) (creds.Credential, bool, error) {
+func (fakeMethod) Resolve(context.Context, SectionRequest) (creds.Credential, bool, error) {
 	return creds.Credential{Value: "minted-" + statusCanary, Kind: creds.KindIdentity}, true, nil
 }
 
-func (fakeMethod) Describe(sec *configfile.CredentialsSection) MethodStatus {
+func (fakeMethod) Describe(req SectionRequest) MethodStatus {
 	return MethodStatus{
-		Details: []MethodDetail{{Name: "client_id", Value: sec.Keys["client_id"]}},
+		Details: []MethodDetail{{Name: "client_id", Value: req.Section.Keys["client_id"]}},
 		Cache:   &CacheStatus{Mode: CacheDisk, State: "miss"},
 	}
 }
@@ -268,9 +272,16 @@ func TestLadderStatusKnownMethodReportsItsDetailAndIgnoresPassword(t *testing.T)
 	}
 
 	// And the ladder itself dispatches to the method, not the password.
-	tok, err := NewBearerProvider(mustParseURL(t, "https://api.example.com")).Token(context.Background())
+	var tok string
+	var err error
+	p := NewBearerProvider(mustParseURL(t, "https://api.example.com"))
+	tok, err = p.Token(context.Background())
 	if err != nil || tok != "minted-"+statusCanary {
 		t.Errorf("Token = %q, %v; want the method's credential", redact(tok), err)
+	}
+	// A method that leaves Source empty is named as the file's section.
+	if src := p.Source(); !strings.Contains(src, "credentials file") {
+		t.Errorf("Source = %q, want the credentials file's section", src)
 	}
 }
 
@@ -291,5 +302,149 @@ func TestBearerProviderTokenWalksTheLadder(t *testing.T) {
 	_, err = NewBearerProvider(mustParseURL(t, "https://api.example.com")).Token(context.Background())
 	if err == nil || strings.Contains(err.Error(), statusCanary) {
 		t.Errorf("a malformed rung: err %v", err)
+	}
+}
+
+// recordingMethod records what it is handed and can fail or yield nothing.
+type recordingMethod struct {
+	mu          sync.Mutex
+	reqs        []SectionRequest
+	invalidated []string
+	describeErr error
+	none        bool
+}
+
+func (m *recordingMethod) Resolve(_ context.Context, req SectionRequest) (creds.Credential, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reqs = append(m.reqs, req)
+	if m.none {
+		return creds.Credential{}, false, nil
+	}
+	return creds.Credential{Value: fmt.Sprintf("tok-%d", len(m.reqs)), Kind: creds.KindIdentity}, true, nil
+}
+
+func (m *recordingMethod) Describe(SectionRequest) MethodStatus {
+	return MethodStatus{Err: m.describeErr}
+}
+
+func (m *recordingMethod) InvalidateIf(_ SectionRequest, refused string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.invalidated = append(m.invalidated, refused)
+}
+
+func TestLadderStatusMethodDescribeErrIsABrokenRung(t *testing.T) {
+	clearCredentialEnvironment(t)
+	withSectionMethod(t, "rec", &recordingMethod{describeErr: errors.New("client_secret_file is not absolute")})
+	writeSection(t, "[api.example.com:443]\nmethod = rec\n")
+	st := LadderStatusFor(mustParseURL(t, "https://api.example.com"))
+	r := rungOf(t, st, RungCredentialsFile)
+	if r.State != StateError || r.Error != "client_secret_file is not absolute" || st.Err == nil || st.Active != RungCredentialsFile {
+		t.Errorf("rung = %+v, err %v", r, st.Err)
+	}
+}
+
+func TestASelectedMethodThatYieldsNothingFailsClosed(t *testing.T) {
+	clearCredentialEnvironment(t)
+	withSectionMethod(t, "rec", &recordingMethod{none: true})
+	writeSection(t, "[api.example.com:443]\nmethod = rec\n")
+	_, err := NewBearerProvider(mustParseURL(t, "https://api.example.com")).Token(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `method "rec" supplied no credential`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestTheMethodIsHandedTheServerAndAfterA401ItsChallenge(t *testing.T) {
+	clearCredentialEnvironment(t)
+	m := &recordingMethod{}
+	withSectionMethod(t, "rec", m)
+	writeSection(t, "[api.example.com:443]\nmethod = rec\n")
+	p := NewBearerProvider(mustParseURL(t, "https://user:pw@api.example.com/beads"))
+	if _, err := p.Token(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ch := &wire.Challenge{Scheme: "Bearer", Error: "insufficient_scope", Scope: "beads:write"}
+	retry, err := p.RefreshChallenge(context.Background(), wire.RefreshInfo{Challenge: ch, Refused: "Bearer tok-1"})
+	if err != nil || !retry {
+		t.Fatalf("RefreshChallenge = %v, %v", retry, err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.reqs) != 2 {
+		t.Fatalf("resolved %d times", len(m.reqs))
+	}
+	first, second := m.reqs[0], m.reqs[1]
+	if first.Origin != "https://api.example.com:443" || first.Resource == nil || first.Resource.User != nil || first.Resource.Path != "/beads" || first.Challenge != nil {
+		t.Errorf("first request = %+v", first)
+	}
+	if !strings.Contains(first.Where, "[api.example.com:443]") || first.Section == nil {
+		t.Errorf("first request = %+v", first)
+	}
+	if second.Challenge != ch {
+		t.Errorf("the challenge did not reach the method: %+v", second.Challenge)
+	}
+	if strings.Join(m.invalidated, ",") != "tok-1" {
+		t.Errorf("InvalidateIf saw %v, want [tok-1]", m.invalidated)
+	}
+}
+
+func TestLadderStatusSectionWithKeysButNoPasswordIsThere(t *testing.T) {
+	clearCredentialEnvironment(t)
+	writeSection(t, "[api.example.com:443]\nuser = bob\n")
+	r := rungOf(t, LadderStatusFor(mustParseURL(t, "https://api.example.com")), RungCredentialsFile)
+	if r.State != StateNoCredential || r.File.Section != "api.example.com:443" {
+		t.Errorf("rung = %+v file %+v", r, r.File)
+	}
+}
+
+func TestLadderStatusReportsAnOpenCredentialsFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no mode bits")
+	}
+	clearCredentialEnvironment(t)
+	path := writeSection(t, "[api.example.com:443]\npassword = x\n")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := rungOf(t, LadderStatusFor(mustParseURL(t, "https://api.example.com")), RungCredentialsFile)
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "permissive") {
+		t.Errorf("warnings = %q", r.Warnings)
+	}
+}
+
+func TestLadderStatusWarnsWhenAPatternIsNotAHost(t *testing.T) {
+	clearCredentialEnvironment(t)
+	t.Setenv(TokenCommandEnv, "abcdef=echo x")
+	r := rungOf(t, LadderStatusFor(mustParseURL(t, "https://api.example.com")), RungEnvCommand)
+	if r.State != StateOtherServer || len(r.Warnings) != 1 || strings.Contains(r.Warnings[0], "abcdef") {
+		t.Errorf("rung = %+v", r)
+	}
+	for _, host := range []string{"localhost", "10.0.0.1", "[::1]:8443", "bd.example.com:443"} {
+		if !hostnameLike(host) {
+			t.Errorf("hostnameLike(%q) = false", host)
+		}
+	}
+}
+
+func TestPlaintextRefused(t *testing.T) {
+	t.Setenv(AllowInsecureCredentialEnv, "")
+	for _, tc := range []struct {
+		url   string
+		allow bool
+		want  bool
+	}{
+		{"http://bd.example.com", false, true},
+		{"http://bd.example.com", true, false},
+		{"https://bd.example.com", false, false},
+		{"http://127.0.0.1:8080", false, false},
+	} {
+		if got := PlaintextRefused(Target{BaseURL: mustParseURL(t, tc.url), AllowInsecureCredential: tc.allow}); got != tc.want {
+			t.Errorf("%s allow=%v: %v", tc.url, tc.allow, got)
+		}
+	}
+	t.Setenv(AllowInsecureCredentialEnv, "1")
+	if PlaintextRefused(Target{BaseURL: mustParseURL(t, "http://bd.example.com")}) {
+		t.Error("BEADS_HTTP_ALLOW_INSECURE=1 still refused")
 	}
 }

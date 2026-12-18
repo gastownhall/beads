@@ -8,8 +8,7 @@
     {
       "rung": "env_token",
       "state": "other_server",
-      "variable": "BEADS_HTTP_TOKEN",
-      "host_pattern": "other.example.com"
+      "variable": "BEADS_HTTP_TOKEN"
     },
     {
       "rung": "env_command",

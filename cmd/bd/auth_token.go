@@ -94,7 +94,7 @@ func runAuthToken(ctx context.Context, stdout, stderr io.Writer, opts authTokenO
 		return fail("refusing to print a token to a terminal; pipe or redirect stdout, or pass --force")
 	}
 	p := httpclient.NewBearerProvider(target.BaseURL)
-	origin := httpclient.LadderStatusFor(target.BaseURL).Origin
+	origin := httpclient.Origin(target.BaseURL)
 	token, err := p.Token(ctx)
 	if err != nil {
 		return fail("resolving the credential for %s: %v", origin, err)
@@ -107,14 +107,21 @@ func runAuthToken(ctx context.Context, stdout, stderr io.Writer, opts authTokenO
 	if opts.StdoutIsTerminal {
 		fmt.Fprintln(stderr, "Warning: printing a bearer token to a terminal; it stays in scrollback and is visible to anyone watching the screen.")
 	}
+	var werr error
 	if opts.JSON {
-		_ = json.NewEncoder(stdout).Encode(struct {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		werr = enc.Encode(struct {
 			Origin string `json:"origin"`
 			Source string `json:"source"`
 			Token  string `json:"token"`
 		}{origin, source, token})
-		return authExitOK
+	} else {
+		_, werr = io.WriteString(stdout, token+"\n")
 	}
-	_, _ = io.WriteString(stdout, token+"\n")
+	if werr != nil {
+		// A write error names the stream, never what was being written.
+		return fail("writing the token to stdout failed: %v", werr)
+	}
 	return authExitOK
 }

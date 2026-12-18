@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/httpclient/wire"
@@ -72,10 +75,12 @@ func fakeServe(t *testing.T, want string) (*httptest.Server, *[]string) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
 		mu.Unlock()
 		if want != "" && r.Header.Get("Authorization") != "Bearer "+want {
+			// A careless server echoes the refused bearer back.
+			sent := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="beads", error="invalid_token", error_description="`+authCanary+`"`)
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated","detail":"missing or invalid bearer token","request_id":"r1"}`)
+			_, _ = io.WriteString(w, `{"status":401,"code":"unauthenticated","detail":"invalid bearer token `+sent+`","request_id":"r1"}`)
 			return
 		}
 		if r.URL.Path != wire.PathContext {
@@ -216,10 +221,14 @@ func TestAuthStatusCheck(t *testing.T) {
 		if r.code != 2 {
 			t.Fatalf("exit = %d, want 2\nstdout %s\nstderr %s", r.code, r.stdout, r.stderr)
 		}
-		for _, want := range []string{"refused", "BEADS_HTTP_TOKEN", `error="invalid_token"`} {
+		for _, want := range []string{"refused", "BEADS_HTTP_TOKEN", `error="invalid_token"`, "[credential removed]"} {
 			if !strings.Contains(r.stdout, want) {
 				t.Errorf("refusal lacks %q:\n%s", want, r.stdout)
 			}
+		}
+		// The 401 hint would point at --check itself.
+		if strings.Contains(r.stdout, "bd auth status --check") {
+			t.Errorf("--check repeats the hint to run --check:\n%s", r.stdout)
 		}
 		js := runStatus(t, authStatusOptions{URL: srv.URL, Check: true, JSON: true})
 		js.mustNotLeak(t)
@@ -366,4 +375,203 @@ func TestUnauthenticatedHintPointsAtAuthStatus(t *testing.T) {
 	if !strings.Contains(wire.UnauthenticatedHint, "bd auth status") {
 		t.Errorf("hint = %q", wire.UnauthenticatedHint)
 	}
+}
+
+func writeTarget(t *testing.T, body string) string {
+	t.Helper()
+	beadsDir := filepath.Join(t.TempDir(), ".beads")
+	if err := os.MkdirAll(beadsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, httpclient.TargetFileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return beadsDir
+}
+
+func TestAuthStatusPlaintextRefusalIsAnError(t *testing.T) {
+	authEnv(t, "")
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "")
+	t.Setenv(httpclient.TokenEnv, "bd.example.com="+authCanary)
+	r := runStatus(t, authStatusOptions{URL: "http://bd.example.com", Check: true})
+	r.mustNotLeak(t)
+	if r.code != 1 || !strings.Contains(r.stdout, "plain http") || strings.Contains(r.stdout, "Check:") {
+		t.Errorf("exit %d\n%s", r.code, r.stdout)
+	}
+	js := runStatus(t, authStatusOptions{URL: "http://bd.example.com", JSON: true})
+	var got struct {
+		PlaintextRefused bool `json:"plaintext_refused"`
+	}
+	if err := json.Unmarshal([]byte(js.stdout), &got); err != nil || !got.PlaintextRefused || js.code != 1 {
+		t.Errorf("--json = %s (exit %d)", js.stdout, js.code)
+	}
+	// Granted: no refusal. No credential: nothing to refuse.
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "1")
+	if r := runStatus(t, authStatusOptions{URL: "http://bd.example.com"}); r.code != 0 {
+		t.Errorf("granted: exit %d\n%s", r.code, r.stdout)
+	}
+	t.Setenv(httpclient.AllowInsecureCredentialEnv, "")
+	t.Setenv(httpclient.TokenEnv, "")
+	if r := runStatus(t, authStatusOptions{URL: "http://bd.example.com"}); r.code != 0 {
+		t.Errorf("no credential: exit %d\n%s", r.code, r.stdout)
+	}
+}
+
+func TestAuthStatusCheckIsNotSentForABrokenRung(t *testing.T) {
+	srv, seen := fakeServe(t, "")
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, authCanary) // bare: broken
+	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
+	r.mustNotLeak(t)
+	if r.code != 1 || len(*seen) != 0 {
+		t.Errorf("exit %d, sent %v", r.code, *seen)
+	}
+}
+
+func TestAuthStatusCheckOverBDPWithoutV0UsesDiscovery(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"version":"0.2.3"}`)
+	}))
+	t.Cleanup(srv.Close)
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, "127.0.0.1="+authCanary)
+	beadsDir := writeTarget(t, `{"url":"`+srv.URL+`","protocol":"bdp","v0_not_offered":true}`)
+	r := runStatus(t, authStatusOptions{BeadsDir: beadsDir, Check: true})
+	r.mustNotLeak(t)
+	if r.code != 0 || !strings.Contains(r.stdout, "accepted (BDP discovery") {
+		t.Fatalf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "GET / Bearer "+authCanary {
+		t.Errorf("check sent %d requests: %q", len(seen), seen)
+	}
+}
+
+func TestAuthStatusCheckNamesTheBDPCall(t *testing.T) {
+	if got := authCheckRequest(httpclient.Target{Protocol: "bdp"}); got != "BDP call getContext" {
+		t.Errorf("bdp request = %q", got)
+	}
+	if got := authCheckRequest(httpclient.Target{}); got != "GET "+wire.PathContext {
+		t.Errorf("v0 request = %q", got)
+	}
+}
+
+func TestAuthStatusCheckSanitizesTheChallenge(t *testing.T) {
+	// The values come from the server: control runes (C0 and C1) are dropped
+	// and any sent credential is removed before they are shown.
+	res := authCheckResultFor(&wire.ProblemError{Status: 401, Challenge: &wire.Challenge{Scheme: "Bearer", Realm: "be\x1b]0;x\x07ads " + authCanary, Error: "invalid\u009btoken"}}, []string{authCanary})
+	if res.Challenge == nil || res.Challenge.Realm != "be]0;xads [credential removed]" || res.Challenge.Error != "invalidtoken" {
+		t.Errorf("challenge = %+v", res.Challenge)
+	}
+}
+
+func TestAuthStatusCheckIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	authEnv(t, "")
+	prev := authCheckTimeout
+	authCheckTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { authCheckTimeout = prev })
+	start := time.Now()
+	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true})
+	if elapsed := time.Since(start); elapsed > 5*time.Second || r.code != 1 {
+		t.Errorf("exit %d after %s, want 1 within the check timeout", r.code, elapsed)
+	}
+}
+
+func TestAuthStatusURLForTheWorkspaceServerKeepsItsCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"api_version":"v0","backend":"dolt","bd_version":"1.1.0","beads_dir":"/srv/repo/.beads","capabilities":["issues.list"],"database":"beads","dolt_mode":"embedded","project_id":"p1","repo_root":"/srv/repo","schema_version":7}`)
+	}))
+	t.Cleanup(srv.Close)
+	authEnv(t, "")
+	t.Setenv(httpclient.CAFileEnv, "")
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beadsDir := writeTarget(t, `{"url":"`+srv.URL+`","ca_file":"`+ca+`"}`)
+	r := runStatus(t, authStatusOptions{URL: srv.URL + "/", BeadsDir: beadsDir, Check: true})
+	if r.code != 0 {
+		t.Errorf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	// Another server named by url does not borrow the workspace's CA.
+	other, _, _ := authTarget("https://other.example.com", beadsDir)
+	if other.CAFile != "" {
+		t.Errorf("CAFile = %q for another server", other.CAFile)
+	}
+}
+
+type authFailingWriter struct{}
+
+func (authFailingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: broken pipe")
+}
+
+func TestAuthTokenReportsAFailedWrite(t *testing.T) {
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, "api.example.com="+authCanary)
+	for _, asJSON := range []bool{false, true} {
+		var errb bytes.Buffer
+		code := runAuthToken(context.Background(), authFailingWriter{}, &errb, authTokenOptions{URL: "https://api.example.com", JSON: asJSON})
+		if code != 1 || !strings.Contains(errb.String(), "broken pipe") || strings.Contains(errb.String(), authCanary) {
+			t.Errorf("json=%v: exit %d stderr %q", asJSON, code, errb.String())
+		}
+	}
+}
+
+func TestAuthStatusEnvRungForAnotherServerHidesItsPattern(t *testing.T) {
+	authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, "other.example.com="+authCanary)
+	r := runStatus(t, authStatusOptions{URL: "https://api.example.com"})
+	if !strings.Contains(r.stdout, "scoped to another server (pattern not shown)") || strings.Contains(r.stdout, "other.example.com") {
+		t.Errorf("%s", r.stdout)
+	}
+}
+
+// authGolden compares got with testdata/auth_status/<name>, printing got in
+// full on a mismatch.
+func authGolden(t *testing.T, name, got string) {
+	t.Helper()
+	goldenPath := filepath.Join("testdata", "auth_status", name)
+	want, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("%v; got:\n%s", err, got)
+	}
+	if got != string(want) {
+		t.Errorf("drifted from %s:\n--- got\n%s\n--- want\n%s", goldenPath, got, want)
+	}
+}
+
+func TestAuthStatusJSONGoldenCheckCacheShadowed(t *testing.T) {
+	srv, _ := fakeServe(t, "the-right-one")
+	path := authEnv(t, "[127.0.0.1:"+srv.URL[strings.LastIndex(srv.URL, ":")+1:]+"]\npassword = "+authCanary+"\n")
+	t.Setenv(httpclient.TokenCommandEnv, "127.0.0.1=echo "+authCanary)
+	r := runStatus(t, authStatusOptions{URL: srv.URL, Check: true, JSON: true})
+	r.mustNotLeak(t)
+	got := strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@")
+	got = strings.ReplaceAll(got, srv.URL[len("http://"):], "@SERVER@")
+	authGolden(t, "status_check.json.golden", got)
+}
+
+func TestAuthStatusJSONGoldenError(t *testing.T) {
+	path := authEnv(t, "")
+	t.Setenv(httpclient.TokenEnv, authCanary)
+	r := runStatus(t, authStatusOptions{URL: "https://api.example.com", JSON: true})
+	r.mustNotLeak(t)
+	authGolden(t, "status_error.json.golden", strings.ReplaceAll(r.stdout, path, "@CREDENTIALS_FILE@"))
 }

@@ -118,6 +118,31 @@ func ReadCredentialsSection(host string, port int) (*CredentialsSection, error) 
 	return readCredentialsSection(credFile, CredentialsSectionKeys(host, port)...)
 }
 
+// CredentialsSectionPresent returns the first spelling of the server's
+// section that appears in the credentials file with at least one key, or ""
+// when none does. ReadCredentialsSection reports a section without a
+// password or method key as absent (today's reading); bd auth status uses
+// this to say the section is there but supplies nothing.
+func CredentialsSectionPresent(host string, port int) string {
+	credFile := CredentialsFilePath()
+	if credFile == "" {
+		return ""
+	}
+	keys := CredentialsSectionKeys(host, port)
+	blocks, ok, _ := readCredentialsBlocks(credFile, keys...)
+	if !ok {
+		return ""
+	}
+	for _, want := range keys {
+		for _, b := range blocks {
+			if b.name == want && len(b.keys) > 0 {
+				return b.name
+			}
+		}
+	}
+	return ""
+}
+
 // CredentialsSectionKeys returns the [host:port] section names that hold the
 // password for the server at host and port, in the order
 // LookupCredentialsPassword tries them, most canonical first. An IPv6 literal

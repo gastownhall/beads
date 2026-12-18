@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,8 +29,8 @@ const (
 // it.
 const authStatusSchemaVersion = 1
 
-// authCheckTimeout bounds the --check request.
-const authCheckTimeout = 30 * time.Second
+// authCheckTimeout bounds the --check request. A variable for a test.
+var authCheckTimeout = 30 * time.Second
 
 var authStatusCheck bool
 
@@ -48,24 +50,33 @@ or an unsupported method, is reported as a warning. What is known about a
 cached token is shown too.
 
 It never prints a token or a secret, never runs BEADS_HTTP_TOKEN_COMMAND or a
-method, and sends nothing, unless --check is given.
+method, and sends nothing, unless --check is given. A bearer bound for a
+plain-http server that is not loopback, which bd refuses to send without
+--allow-plaintext (bd connect) or BEADS_HTTP_ALLOW_INSECURE=1, is reported
+as an error.
 
---check makes one authenticated request (the server's context handshake,
-GET /v0/beads/context) with the credential the ladder resolves, which runs
-the token command or method if that is the rung in use, and reports whether
-the server accepted it or, if it refused it, which credential was refused
-and the server's challenge.
+--check makes one authenticated request with the credential the ladder
+resolves (running the token command or method if that is the rung in use),
+retried at most once after a 401 if the ladder then yields a different
+credential, and reports whether the server accepted it or, if it refused
+it, which credential was refused and the server's challenge. The request is
+the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
+getContext call, or BDP discovery (GET of the service url) for a BDP
+service that offers no v0 operations. Text the server sends back is shown
+with any credential bd sent removed.
 
 --json prints one object with a stable schema (schema_version 1): url,
-origin, target_source, active, rungs[] (rung, state, shadowed, variable,
-host_pattern, file, cache, error, warnings), error, and with --check a check
-object (accepted, status, detail, challenge).
+origin, target_source, target_file, active, rungs[] (rung, state, shadowed,
+variable, host_pattern, file, cache, error, warnings), plaintext_refused,
+error, and with --check a check object (request, accepted, status, detail,
+challenge). An env rung scoped to another server does not show its pattern.
 
 Exit status:
   0  the ladder resolves (a credential, or none), and with --check the server
      accepted the request
-  1  the server could not be resolved, a configured rung is broken (bd would
-     fail every request), or --check could not complete
+  1  the server could not be resolved, a configured rung is broken or the
+     credential would be refused as plaintext (bd would fail every
+     request), or --check could not complete
   2  --check: the server refused the credential (401)
 
 Examples:
@@ -108,12 +119,17 @@ type authStatusReport struct {
 	TargetSource  string `json:"target_source"` // "argument" or "workspace"
 	TargetFile    string `json:"target_file,omitempty"`
 	httpclient.LadderStatus
-	Error string           `json:"error,omitempty"`
-	Check *authCheckResult `json:"check,omitempty"`
+	// PlaintextRefused: the credential would be refused before it is sent
+	// (plain http, not loopback, no grant).
+	PlaintextRefused bool             `json:"plaintext_refused,omitempty"`
+	Error            string           `json:"error,omitempty"`
+	Check            *authCheckResult `json:"check,omitempty"`
 }
 
 type authCheckResult struct {
-	Accepted bool `json:"accepted"`
+	// Request names what --check sent.
+	Request  string `json:"request"`
+	Accepted bool   `json:"accepted"`
 	// Status is the HTTP status of a refusal.
 	Status int `json:"status,omitempty"`
 	// Detail is the refusal or failure, as bd reports it on any command.
@@ -127,17 +143,80 @@ type authChallenge struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// authCheck performs the --check request. A variable so the wiring stays
-// one line; tests drive it through an httptest server.
-var authCheck = func(ctx context.Context, target httpclient.Target) error {
-	conn, err := httpclient.Dial(target, httpclient.DialOptions{
+// authCheckRequest names the request --check sends for target.
+func authCheckRequest(target httpclient.Target) string {
+	switch {
+	case wire.Protocol(target.Protocol) != wire.ProtocolBDP:
+		return "GET " + wire.PathContext
+	case target.V0NotOffered:
+		return "BDP discovery (GET " + target.String() + ")"
+	default:
+		return "BDP call " + wire.OpGetContext
+	}
+}
+
+// authCheck performs the --check request through the default ladder, the
+// same dial every command makes. It returns the bearer values it sent, so
+// the caller can remove them from anything the server echoes.
+func authCheck(ctx context.Context, target httpclient.Target) (sent []string, err error) {
+	rec := &recordingProvider{inner: httpclient.NewBearerProvider(target.BaseURL)}
+	conn, err := httpclient.DialWith(target, rec, httpclient.DialOptions{
 		UserAgent: "bd/" + Version + " " + httpclient.WireUserAgentSuffix,
 	})
 	if err != nil {
-		return err
+		return rec.values(), err
 	}
-	_, err = conn.ServerContext(ctx)
+	if wire.Protocol(target.Protocol) == wire.ProtocolBDP && target.V0NotOffered {
+		_, err = conn.Discover(ctx)
+	} else {
+		_, err = conn.ServerContext(ctx)
+	}
+	return rec.values(), err
+}
+
+// recordingProvider is the default ladder, recording each bearer it sets.
+// It forwards the ladder's refresh and source reporting, but not its
+// UnauthenticatedHint: inside --check that hint would point at --check.
+type recordingProvider struct {
+	inner *httpclient.BearerProvider
+	mu    sync.Mutex
+	sent  []string
+}
+
+func (r *recordingProvider) Authorize(ctx context.Context, req *http.Request) error {
+	err := r.inner.Authorize(ctx, req)
+	if v := req.Header.Get("Authorization"); v != "" {
+		r.mu.Lock()
+		r.sent = append(r.sent, strings.TrimPrefix(v, "Bearer "))
+		r.mu.Unlock()
+	}
 	return err
+}
+
+func (r *recordingProvider) Refresh(ctx context.Context) (bool, error) {
+	return r.inner.Refresh(ctx)
+}
+
+func (r *recordingProvider) RefreshChallenge(ctx context.Context, info wire.RefreshInfo) (bool, error) {
+	return r.inner.RefreshChallenge(ctx, info)
+}
+
+func (r *recordingProvider) Source() string { return r.inner.Source() }
+
+func (r *recordingProvider) values() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...)
+}
+
+// authScrub removes every sent credential from server-provided text.
+func authScrub(s string, sent []string) string {
+	for _, v := range sent {
+		if v != "" {
+			s = strings.ReplaceAll(s, v, "[credential removed]")
+		}
+	}
+	return s
 }
 
 func runAuthStatus(ctx context.Context, stdout, stderr io.Writer, opts authStatusOptions) int {
@@ -161,11 +240,17 @@ func runAuthStatus(ctx context.Context, stdout, stderr io.Writer, opts authStatu
 	if rep.Err != nil {
 		rep.Error = rep.Err.Error()
 		code = authExitError
+	} else if rep.Active != httpclient.RungNone && httpclient.PlaintextRefused(target) {
+		rep.PlaintextRefused = true
+		rep.Error = fmt.Sprintf("%s is plain http and not loopback, so bd refuses to send this credential to it: use https://, or grant it knowingly with bd connect --allow-plaintext or %s=1", rep.Origin, httpclient.AllowInsecureCredentialEnv)
+		code = authExitError
 	}
-	if opts.Check && rep.Err == nil {
+	if opts.Check && rep.Error == "" {
 		cctx, cancel := context.WithTimeout(ctx, authCheckTimeout)
-		rep.Check = authCheckResultFor(authCheck(cctx, target))
+		sent, err := authCheck(cctx, target)
 		cancel()
+		rep.Check = authCheckResultFor(err, sent)
+		rep.Check.Request = authCheckRequest(target)
 		switch {
 		case rep.Check.Accepted:
 		case rep.Check.Status == 401:
@@ -175,25 +260,27 @@ func runAuthStatus(ctx context.Context, stdout, stderr io.Writer, opts authStatu
 		}
 	}
 	if opts.JSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
+		authEncodeJSON(stdout, rep)
 		return code
 	}
 	printAuthStatus(stdout, rep)
 	return code
 }
 
-func authCheckResultFor(err error) *authCheckResult {
+func authCheckResultFor(err error, sent []string) *authCheckResult {
 	if err == nil {
 		return &authCheckResult{Accepted: true}
 	}
-	res := &authCheckResult{Detail: err.Error()}
+	res := &authCheckResult{Detail: authScrub(err.Error(), sent)}
 	var prob *wire.ProblemError
 	if errors.As(err, &prob) {
 		res.Status = prob.Status
 		if c := prob.Challenge; c != nil {
-			res.Challenge = &authChallenge{Scheme: authSanitize(c.Scheme), Realm: authSanitize(c.Realm), Error: authSanitize(c.Error)}
+			res.Challenge = &authChallenge{
+				Scheme: authSanitize(authScrub(c.Scheme, sent)),
+				Realm:  authSanitize(authScrub(c.Realm, sent)),
+				Error:  authSanitize(authScrub(c.Error, sent)),
+			}
 		}
 	}
 	if res.Status == 0 && errors.Is(err, wire.ErrUnauthenticated) {
@@ -202,11 +289,18 @@ func authCheckResultFor(err error) *authCheckResult {
 	return res
 }
 
+// authEncodeJSON writes v indented, without HTML escaping (the output is
+// for terminals and programs, and "<url>" should read as itself).
+func authEncodeJSON(w io.Writer, v any) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
 func authFail(stdout, stderr io.Writer, asJSON bool, msg string) int {
 	if asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{"schema_version": authStatusSchemaVersion, "error": msg})
+		authEncodeJSON(stdout, map[string]any{"schema_version": authStatusSchemaVersion, "error": msg})
 		return authExitError
 	}
 	fmt.Fprintf(stderr, "Error: %s\n", msg)
@@ -244,13 +338,16 @@ func printAuthStatus(w io.Writer, rep authStatusReport) {
 	for _, warn := range warnings {
 		fmt.Fprintf(w, "Warning: %s\n", warn)
 	}
-	if rep.Error != "" {
+	switch {
+	case rep.PlaintextRefused:
+		fmt.Fprintf(w, "Error: %s\n", rep.Error)
+	case rep.Error != "":
 		fmt.Fprintf(w, "Error: bd fails every request to this server until the %s rung is fixed.\n", authRungName(authActiveRung(rep.LadderStatus)))
 	}
 	if c := rep.Check; c != nil {
 		switch {
 		case c.Accepted:
-			fmt.Fprintf(w, "Check:       accepted (GET %s)\n", wire.PathContext)
+			fmt.Fprintf(w, "Check:       accepted (%s)\n", c.Request)
 		case c.Status == 401:
 			fmt.Fprintf(w, "Check:       refused: %s\n", c.Detail)
 		default:
@@ -312,7 +409,7 @@ func authRungLine(r httpclient.RungStatus) string {
 	case httpclient.StateUnset:
 		return "unset"
 	case httpclient.StateOtherServer:
-		return fmt.Sprintf("scoped to %s, not this server", r.HostPattern)
+		return "scoped to another server (pattern not shown)"
 	case httpclient.StateError:
 		return "error: " + r.Error
 	}
@@ -326,7 +423,7 @@ func authRungLine(r httpclient.RungStatus) string {
 	case r.State == httpclient.StateNotFound:
 		return fmt.Sprintf("no [%s] section in %s", strings.Join(f.Spellings, "] or ["), f.Path)
 	case r.State == httpclient.StateNoCredential:
-		return fmt.Sprintf("[%s] in %s has an empty password and no method", f.Section, f.Path)
+		return fmt.Sprintf("[%s] in %s has no password and no method", f.Section, f.Path)
 	}
 	return fmt.Sprintf("[%s] in %s: %s", f.Section, f.Path, authMechanism(f))
 }

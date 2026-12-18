@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/beads"
@@ -49,6 +50,12 @@ func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string,
 	if rawURL != "" {
 		parsed, perr := url.Parse(rawURL)
 		if perr != nil {
+			// The parse error is not wrapped: url.Error repeats the input,
+			// userinfo and all. An "@" may introduce a credential, so such
+			// an argument is not repeated at all.
+			if strings.Contains(rawURL, "@") {
+				return httpclient.Target{}, "", errors.New("invalid url (not shown: it contains \"@\", which may carry a credential)")
+			}
 			return httpclient.Target{}, "", fmt.Errorf("invalid url %q", rawURL)
 		}
 		if parsed.User != nil {
@@ -62,11 +69,17 @@ func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string,
 		if parsed.Host == "" || parsed.Hostname() == "" {
 			return httpclient.Target{}, "", fmt.Errorf("url %q names no host", parsed.Redacted())
 		}
-		return httpclient.Target{BaseURL: parsed}, "the argument", nil
+		target := httpclient.Target{BaseURL: parsed}
+		// The workspace's own server, named by url, keeps the CA the
+		// workspace trusts it with.
+		if dir := authBeadsDir(beadsDir); dir != "" {
+			if ws, err := httpclient.LoadTarget(dir); err == nil && httpclient.Origin(ws.BaseURL) == httpclient.Origin(parsed) {
+				target.CAFile = ws.CAFile
+			}
+		}
+		return target, "the argument", nil
 	}
-	if beadsDir == "" {
-		beadsDir = beads.FindBeadsDir()
-	}
+	beadsDir = authBeadsDir(beadsDir)
 	if beadsDir == "" {
 		return httpclient.Target{}, "", errors.New("no beads workspace found here; pass the server's <url>")
 	}
@@ -80,12 +93,21 @@ func authTarget(rawURL, beadsDir string) (target httpclient.Target, from string,
 	return target, httpclient.TargetPath(beadsDir), nil
 }
 
+// authBeadsDir is beadsDir, or the workspace found from the working
+// directory when it is "".
+func authBeadsDir(beadsDir string) string {
+	if beadsDir != "" {
+		return beadsDir
+	}
+	return beads.FindBeadsDir()
+}
+
 // authSanitize renders a server-controlled value for output: control runes
 // dropped, bounded.
 func authSanitize(s string) string {
 	const maxLen = 128
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == utf8.RuneError {
 			return -1
 		}
 		return r

@@ -433,24 +433,33 @@ bd auth status
     | cached token is shown too.
     |
     | It never prints a token or a secret, never runs BEADS_HTTP_TOKEN_COMMAND or a
-    | method, and sends nothing, unless --check is given.
+    | method, and sends nothing, unless --check is given. A bearer bound for a
+    | plain-http server that is not loopback, which bd refuses to send without
+    | --allow-plaintext (bd connect) or BEADS_HTTP_ALLOW_INSECURE=1, is reported
+    | as an error.
     |
-    | --check makes one authenticated request (the server's context handshake,
-    | GET /v0/beads/context) with the credential the ladder resolves, which runs
-    | the token command or method if that is the rung in use, and reports whether
-    | the server accepted it or, if it refused it, which credential was refused
-    | and the server's challenge.
+    | --check makes one authenticated request with the credential the ladder
+    | resolves (running the token command or method if that is the rung in use),
+    | retried at most once after a 401 if the ladder then yields a different
+    | credential, and reports whether the server accepted it or, if it refused
+    | it, which credential was refused and the server's challenge. The request is
+    | the workspace's handshake: GET /v0/beads/context over v0; over bdp, the
+    | getContext call, or BDP discovery (GET of the service url) for a BDP
+    | service that offers no v0 operations. Text the server sends back is shown
+    | with any credential bd sent removed.
     |
     | --json prints one object with a stable schema (schema_version 1): url,
-    | origin, target_source, active, rungs[] (rung, state, shadowed, variable,
-    | host_pattern, file, cache, error, warnings), error, and with --check a check
-    | object (accepted, status, detail, challenge).
+    | origin, target_source, target_file, active, rungs[] (rung, state, shadowed,
+    | variable, host_pattern, file, cache, error, warnings), plaintext_refused,
+    | error, and with --check a check object (request, accepted, status, detail,
+    | challenge). An env rung scoped to another server does not show its pattern.
     |
     | Exit status:
     |   0  the ladder resolves (a credential, or none), and with --check the server
     |      accepted the request
-    |   1  the server could not be resolved, a configured rung is broken (bd would
-    |      fail every request), or --check could not complete
+    |   1  the server could not be resolved, a configured rung is broken or the
+    |      credential would be refused as plaintext (bd would fail every
+    |      request), or --check could not complete
     |   2  --check: the server refused the credential (401)
     |
     | Examples:

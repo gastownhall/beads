@@ -3,6 +3,7 @@ package httpclient
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/creds"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 )
 
 // The rungs of the default bearer ladder, as bd auth status names them. The
@@ -144,15 +146,41 @@ type MethodStatus struct {
 	Err error
 }
 
+// SectionRequest is what a credentials-file method is handed: the section
+// that selected it and the server the credential is for.
+type SectionRequest struct {
+	// Section is the server's section (its keys, the file, the spelling).
+	Section *configfile.CredentialsSection
+	// Where names the file and the section spellings for an error or a
+	// warning ("the credentials file /p [host:443]"); never a value.
+	Where string
+	// Origin is the server's origin, scheme://host:port with the port
+	// spelled out (the key the section is matched by).
+	Origin string
+	// Resource is the server's base URL, without userinfo.
+	Resource *url.URL
+	// Challenge is the server's parsed challenge when the method runs after
+	// a 401 (BearerProvider.RefreshChallenge); nil otherwise.
+	Challenge *wire.Challenge
+}
+
 // SectionMethod is a built-in credentials-file method, selected by the
-// section's method key (design R1). Resolve supplies the credential;
-// Describe reports, without network IO, minting or running anything, the
-// configuration and cache state bd auth status shows. Neither ever returns
-// a secret in text. No method is built in yet: method = helper and method =
-// client_credentials register here when they land.
+// section's method key (design R1). Resolve supplies the credential: a
+// method that is selected must either return one or an error (ok false with
+// no error is reported as an error). Describe reports, without network IO,
+// minting or running anything, the configuration and cache state bd auth
+// status shows. Neither ever puts a secret in text. No method is built in
+// yet: method = helper and method = client_credentials register here.
 type SectionMethod interface {
-	Resolve(ctx context.Context, sec *configfile.CredentialsSection) (creds.Credential, bool, error)
-	Describe(sec *configfile.CredentialsSection) MethodStatus
+	Resolve(ctx context.Context, req SectionRequest) (creds.Credential, bool, error)
+	Describe(req SectionRequest) MethodStatus
+}
+
+// SectionInvalidator is the optional half of a SectionMethod that caches
+// what it resolves: after a 401, InvalidateIf drops the cached credential
+// only if it is still refused (compare and invalidate, as creds.Invalidator).
+type SectionInvalidator interface {
+	InvalidateIf(req SectionRequest, refused string)
 }
 
 // sectionMethods maps a method name to its implementation.
@@ -163,16 +191,11 @@ var sectionMethods = map[string]SectionMethod{}
 // afresh; unlike it, it never runs the token command or a method.
 func LadderStatusFor(base *url.URL) LadderStatus {
 	st := LadderStatus{Active: RungNone}
-	var host string
-	var port int
-	if base != nil {
-		host, port = base.Hostname(), endpointPort(base)
-		st.Origin = base.Scheme + "://" + joinHostPort(host, port)
-	}
+	st.Origin = Origin(base)
 	st.Rungs = []RungStatus{
 		envRungStatus(RungEnvToken, TokenEnv, "token", base),
 		envRungStatus(RungEnvCommand, TokenCommandEnv, "command", base),
-		fileRungStatus(host, port),
+		fileRungStatus(base),
 	}
 	for i := range st.Rungs {
 		r := &st.Rungs[i]
@@ -189,6 +212,15 @@ func LadderStatusFor(base *url.URL) LadderStatus {
 		}
 	}
 	return st
+}
+
+// Origin is base's origin as the ladder keys it: scheme://host:port, the
+// port spelled out. "" for a nil base.
+func Origin(base *url.URL) string {
+	if base == nil {
+		return ""
+	}
+	return base.Scheme + "://" + joinHostPort(base.Hostname(), endpointPort(base))
 }
 
 func joinHostPort(host string, port int) string {
@@ -209,14 +241,20 @@ func envRungStatus(rung, name, what string, base *url.URL) RungStatus {
 		r.State, r.Error = StateError, name+": "+err.Error()
 		return r
 	}
-	r.HostPattern = pattern
 	matches, err := caHostMatches(pattern, Target{BaseURL: base})
 	switch {
 	case err != nil:
 		r.State, r.Error = StateError, name+": "+err.Error()
 	case !matches:
+		// The pattern is not shown: a bare token containing "=" (base64
+		// padding) parses as pattern=value, so the "pattern" can be most of
+		// the token. Only a pattern that names this server is shown.
 		r.State = StateOtherServer
+		if !hostnameLike(pattern) {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: the text before the first \"=\" is not a host name; if it holds a bare token, prefix it with the server: host[:port]=<%s> (the value is not shown)", name, what))
+		}
 	default:
+		r.HostPattern = pattern
 		r.State = StateConfigured
 		if rung == RungEnvCommand {
 			r.Cache = &CacheStatus{
@@ -229,27 +267,49 @@ func envRungStatus(rung, name, what string, base *url.URL) RungStatus {
 	return r
 }
 
-func fileRungStatus(host string, port int) RungStatus {
+// hostnameLike reports whether a host pattern looks like a host: it has a
+// dot, is an IP literal, or is localhost. Anything else is more likely the
+// front of a bare token that contains "=".
+func hostnameLike(pattern string) bool {
+	host, _, err := splitCAHostPort(pattern, "")
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	return strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.EqualFold(host, "localhost")
+}
+
+func fileRungStatus(base *url.URL) RungStatus {
 	r := RungStatus{Rung: RungCredentialsFile, State: StateNotFound}
-	if host == "" || port <= 0 {
+	src := newCredentialsFileTokenSource(base, nil)
+	if src.Host == "" || src.Port <= 0 {
 		return r
 	}
 	path := configfile.CredentialsFilePath()
-	f := &FileSectionStatus{Path: path, Spellings: configfile.CredentialsSectionKeys(host, port)}
+	f := &FileSectionStatus{Path: path, Spellings: configfile.CredentialsSectionKeys(src.Host, src.Port)}
 	r.File = f
 	if path == "" {
 		return r
 	}
-	sec, err := configfile.ReadCredentialsSection(host, port)
+	if w := configfile.CredentialsFilePermissionWarning(path); w != "" {
+		r.Warnings = append(r.Warnings, w)
+	}
+	sec, err := configfile.ReadCredentialsSection(src.Host, src.Port)
 	if err != nil {
 		r.State, r.Error = StateError, err.Error()
 		return r
 	}
 	if sec == nil {
+		// A section with keys but no password (and no method) supplies
+		// nothing, but it is there.
+		if name := configfile.CredentialsSectionPresent(src.Host, src.Port); name != "" {
+			f.Section, r.State = name, StateNoCredential
+		}
 		return r
 	}
 	f.Section = sec.Name
-	plan := planSection(sec, credentialsFileTokenSource{Host: host, Port: port}.sectionLabel())
+	req := src.request(sec)
+	plan := planSection(sec, req.Where)
 	f.Method, f.MethodSupported, f.Mechanism = plan.method, plan.impl != nil, plan.mechanism
 	f.PasswordPresent = plan.password != ""
 	f.PasswordIgnored = plan.impl != nil && f.PasswordPresent
@@ -260,7 +320,7 @@ func fileRungStatus(host string, port int) RungStatus {
 	case plan.err != nil:
 		r.State, r.Error = StateError, plan.err.Error()
 	case plan.impl != nil:
-		ms := plan.impl.Describe(sec)
+		ms := plan.impl.Describe(req)
 		f.Details, r.Cache = ms.Details, ms.Cache
 		r.Warnings = append(r.Warnings, ms.Warnings...)
 		r.State = StateConfigured
@@ -313,6 +373,18 @@ func planSection(sec *configfile.CredentialsSection, where string) sectionPlan {
 	p.mechanism = MechanismPassword
 	p.warning = fmt.Sprintf("%s: method %s is not supported by this bd; using the section's password instead.", where, methodLabel(method))
 	return p
+}
+
+// PlaintextRefused reports whether a credential would be refused for target
+// before it is sent: target is plain http to a host that is not loopback,
+// and neither the workspace's --allow-plaintext grant nor
+// BEADS_HTTP_ALLOW_INSECURE allows it (guardInsecureCredential).
+func PlaintextRefused(target Target) bool {
+	base := target.BaseURL
+	if base == nil || base.Scheme != "http" || configfile.IsLocalHostString(base.Hostname()) {
+		return false
+	}
+	return !target.AllowInsecureCredential && !allowInsecureCredentialFromEnv()
 }
 
 // Token returns the credential the ladder resolves for this provider's
