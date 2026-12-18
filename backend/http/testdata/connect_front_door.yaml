@@ -1168,10 +1168,21 @@ commands:
   - command: bd history
     cases:
       - id: history
-        class: refuses
+        class: works
+        note: 'listIssueHistory; commit hashes, committers and dates are each side''s own, so the exit and the shape are compared'
         args: [history, e2e-fdalpha, '--json']
-        exit: 1
-        words: 'operation "History" not supported by the http backend'
+        compare: exit
+        expect_stdout: '"CommitHash"'
+      - id: history-events
+        class: works
+        note: 'listIssueEvents; event ids are content digests that include the write instant, so ids and same-second order are each side''s own and the exit and the shape are compared'
+        args: [history, e2e-fdalpha, '--events', '--json']
+        compare: exit
+        expect_stdout: '"event_type": "created"'
+      - id: history-events-missing
+        class: works
+        note: 'an id that names nothing has no audit trail: null on both sides, as locally'
+        args: [history, e2e-fdnope, '--events', '--json']
   - command: bd hooks install
     class: local-only
     reason: 'manages the local git checkout''s hooks; no issue-store state'

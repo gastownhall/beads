@@ -237,6 +237,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd history <id>` and `bd history <id> --events` work on a `bd connect`
+  workspace.** Both refused before (`operation "History"` / `"IterEvents"
+  not supported by the http backend`). `bd serve` publishes two new reads
+  behind the new `issueops.IssueHistory` role, which every backend serves:
+  - `GET /v0/beads/issues/{id}/events` (`listIssueEvents`, capability
+    `issues.events`) pages the issue's audit trail, the same `events` /
+    `wisp_events` rows a local `--events` reads, newest first, with an
+    opaque cursor (`limit` 1..1000, default 100). An element is the pinned
+    `types.Event`, so `--events --json` prints the same objects on both
+    routes, and an id that names nothing prints `null` on both.
+  - `GET /v0/beads/issues/{id}/history` (`listIssueHistory`, capability
+    `issues.history`) returns the issue's committed snapshots, newest first.
+    A server whose storage engine keeps no commit history answers
+    `409 history_unavailable`. The client then says "this workspace's server
+    keeps no commit history; bd history <id> --events shows its audit
+    trail". `--json` keeps the local PascalCase keys.
+  - Against an older `bd serve` that does not advertise these tokens, the
+    client refuses before sending any request and names the capability.
+  - The audit trail is read from the table, not from the events journal, so
+    it needs no `events-journal` setting and has no retention window.
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
@@ -1008,6 +1029,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--claim-next`).
 
 ### Changed
+
+- **`bd history <id> --events` orders same-second events by id.** The audit
+  read was ordered by `created_at` alone. That column holds whole seconds,
+  and one mutation often writes several events in the same second, so the
+  order among them was whatever the engine returned. Events are now ordered
+  `created_at DESC, id DESC` locally and over `bd serve`. Ids are content
+  digests, so within one second the order is deterministic but not
+  chronological.
 
 - **A bead assigned only by name closes for anyone (names are labels).**
   `bd close` refused every actor but the assignee, without `--force`, whatever

@@ -940,6 +940,7 @@ go_test(
         "helpers_test.go",
         "history_embedded_test.go",
         "history_full_hash_test.go",
+        "history_http_refusal_test.go",
         "history_proxied_integration_test.go",
         "history_remote_frontdoor_matrix_test.go",
         "hook_binary_test.go",
