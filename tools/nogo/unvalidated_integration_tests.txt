@@ -62,6 +62,7 @@ internal/storage/dolt/multistore_multiprocess_test.go
 internal/storage/dolt/post_migration_pool_heal_integration_test.go
 internal/storage/dolt/route_logging_integration_test.go
 internal/storage/dolt/schema_cli_parity_integration_test.go
+internal/storage/dolt/unrelated_history_cli_route_test.go
 internal/storage/dolt/wisp_delete_cascade_integration_test.go
 internal/storage/dolt/wisp_delete_cascade_tx_integration_test.go
 internal/testutil/fixtures/fixtures_test.go

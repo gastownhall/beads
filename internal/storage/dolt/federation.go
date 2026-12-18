@@ -44,25 +44,53 @@ func (s *DoltStore) pushRefToPeer(ctx context.Context, peer string, refspec stri
 		return err
 	} else if useCLI {
 		return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
-			return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, creds, os.Environ(), s.doltCLIPushRefToPeer(ctx, peer, refspec, creds))
+			return s.pushRefToPeerOnRoute(ctx, peer, refspec, true, creds)
 		})
 	}
 	return s.withPeerCredentials(ctx, peer, func(creds *remoteCredentials) error {
-		if useCLI, err := s.prepareCLIRouteForPeerCredentials(ctx, peer, creds); err != nil {
+		useCLI, err := s.prepareCLIRouteForPeerCredentials(ctx, peer, creds)
+		if err != nil {
 			return err
-		} else if useCLI {
-			return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, creds, os.Environ(), s.doltCLIPushRefToPeer(ctx, peer, refspec, creds))
 		}
-		// Snapshot bd's environment before withEnvCredentials sets the
-		// credential pair process-wide, so the note names what bd holds.
-		env := os.Environ()
-		return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, nil, env, withEnvCredentials(creds, func() error {
-			if err := s.execWithLongTimeout(ctx, "CALL DOLT_PUSH(?, ?)", peer, refspec); err != nil {
-				return fmt.Errorf("failed to push to peer %s: %w", peer, err)
-			}
-			return nil
-		}))
+		return s.pushRefToPeerOnRoute(ctx, peer, refspec, useCLI, creds)
 	})
+}
+
+// pushRefToPeerOnRoute pushes refspec to peer through the dolt CLI or CALL
+// DOLT_PUSH, as pushRefToPeer chose. First, as pushToRemote, it never
+// publishes a merge of two unrelated histories (GH#8733): a "src:dst"
+// refspec publishes src as the peer's dst, so the check fetches the peer's
+// dst over the same route and checks the commits in src it lacks. A failed
+// push gets the DOLT_PUSH server-environment note (withServerEnvNote); the
+// check's fetch never fails the push, so it gets none.
+func (s *DoltStore) pushRefToPeerOnRoute(ctx context.Context, peer, refspec string, useCLI bool, creds *remoteCredentials) error {
+	// Snapshot bd's environment before withEnvCredentials sets the
+	// credential pair process-wide (the check's fetch, then the push), so
+	// the note names what bd holds.
+	env := os.Environ()
+	src, dst := refspec, refspec
+	if i := strings.Index(refspec, ":"); i >= 0 {
+		src, dst = refspec[:i], refspec[i+1:]
+	}
+	if err := versioncontrolops.CheckOutgoing(ctx, s.db, src, peer+"/"+dst, func() error {
+		if useCLI {
+			return s.doltCLIFetchRef(ctx, "fetch from peer "+peer, peer, dst, creds)
+		}
+		return withEnvCredentials(creds, func() error {
+			return s.execWithLongTimeout(ctx, "CALL DOLT_FETCH(?, ?)", peer, dst)
+		})
+	}); err != nil {
+		return err
+	}
+	if useCLI {
+		return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, creds, env, s.doltCLIPushRefToPeer(ctx, peer, refspec, creds))
+	}
+	return s.withServerEnvNote(ctx, "DOLT_PUSH", peer, nil, env, withEnvCredentials(creds, func() error {
+		if err := s.execWithLongTimeout(ctx, "CALL DOLT_PUSH(?, ?)", peer, refspec); err != nil {
+			return fmt.Errorf("failed to push to peer %s: %w", peer, err)
+		}
+		return nil
+	}))
 }
 
 // PullFrom pulls changes from a specific peer remote.
@@ -433,7 +461,7 @@ func (s *DoltStore) Sync(ctx context.Context, peer string, strategy string) (*Sy
 
 	// Step 3: Merge peer's branch
 	remoteBranch := fmt.Sprintf("%s/%s", peer, s.branch)
-	conflicts, err := s.Merge(ctx, remoteBranch)
+	conflicts, err := s.mergeFetchedPeer(ctx, remoteBranch)
 	if err != nil {
 		result.Error = fmt.Errorf("merge failed: %w", err)
 		return result, result.Error
@@ -498,6 +526,19 @@ func (s *DoltStore) Sync(ctx context.Context, peer string, strategy string) (*Sy
 
 	result.EndTime = time.Now()
 	return result, nil
+}
+
+// mergeFetchedPeer is Sync's merge of the fetched remoteBranch
+// (<peer>/<branch>), behind the GH#8733 check every pull route runs: a peer
+// whose history is unrelated to this clone's (a squashed remote seen from a
+// stale clone, or the reverse) is refused before anything merges, with
+// *versioncontrolops.UnrelatedHistoryError. Like Merge, the check runs on the
+// pool, whose sessions sit on the branch the merge targets.
+func (s *DoltStore) mergeFetchedPeer(ctx context.Context, remoteBranch string) ([]storage.Conflict, error) {
+	if err := versioncontrolops.CheckIncoming(ctx, s.db, remoteBranch); err != nil {
+		return nil, err
+	}
+	return s.Merge(ctx, remoteBranch)
 }
 
 // filteredPushToPeer pushes to a peer after filtering out excluded issue types.

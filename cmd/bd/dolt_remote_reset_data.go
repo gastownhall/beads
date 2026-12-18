@@ -267,9 +267,13 @@ only live chunks:
       bd dolt push --force
 
 This rewrites the remote's data plane. Every other clone must re-clone from
-the reset remote (that is already true after the squash itself). Refuses to
-run with uncommitted working-set changes: the rebuilt remote holds exactly
-HEAD, and anything uncommitted would not be part of it.
+the reset remote (that is already true after the squash itself). bd refuses
+to pull the squashed history into a clone that still holds the old one, and
+a plain push of a merge of the two, which it checks against the remote as a
+fetch finds it. 'bd dolt push --force' is not checked, and clones running an
+older bd are not protected: they can still re-publish the old history.
+Refuses to run with uncommitted working-set changes: the rebuilt remote holds
+exactly HEAD, and anything uncommitted would not be part of it.
 
 Examples:
   bd dolt remote reset-data origin          # prompts for confirmation
@@ -641,7 +645,7 @@ func reportResetData(name, url string, deletedRefs []string, clearedStore bool, 
 		if refresh != nil && refresh.warning() != "" && !restartNeeded {
 			fmt.Printf("  Warning: %s.\n", refresh.warning())
 		}
-		fmt.Println("  Other clones of this database must re-clone from the remote.")
+		printSquashedHistoryCloneNotice(os.Stdout)
 	}
 	switch {
 	case !restartNeeded:

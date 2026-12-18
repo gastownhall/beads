@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -144,6 +145,10 @@ Examples:
 				"Use --force to confirm or --dry-run to preview.")
 		}
 
+		// Read before the flatten: the notice below is for a store whose
+		// squash other clones will see (GH#8733). Best effort.
+		hasRemote, _ := hasConfiguredRemote(ctx, store)
+
 		if !jsonOutput {
 			fmt.Printf("Flattening %d commits...\n", commitCount)
 		}
@@ -186,6 +191,10 @@ Examples:
 			fmt.Printf("  Store: %s\n", line)
 		}
 		fmt.Printf("  Time: %v\n", elapsed.Round(time.Millisecond))
+		if hasRemote {
+			fmt.Println("  Publish the squash with 'bd dolt push --force' (then 'bd dolt remote reset-data <remote>').")
+			printSquashedHistoryCloneNotice(os.Stdout)
+		}
 		return nil
 	},
 }
