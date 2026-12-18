@@ -216,10 +216,12 @@ func (p *challengeScanner) authParam(c *Challenge) bool {
 			return false
 		}
 	}
+	// The bound applies to the value as it is kept: cleaning can grow it (an
+	// invalid byte becomes a 3-byte U+FFFD).
+	value = sanitizeChallengeValue(value)
 	if len(value) > maxChallengeValueBytes {
 		return false
 	}
-	value = sanitizeChallengeValue(value)
 	key := strings.ToLower(name)
 	if _, dup := c.Params[key]; dup {
 		return false
