@@ -204,6 +204,9 @@ func Dial(target Target, opts DialOptions) (*Conn, error) {
 func DialWith(target Target, creds CredentialProvider, opts DialOptions) (*Conn, error) {
 	var resolved resolvedCA
 	if opts.caOverride != nil {
+		if opts.caOverride.refusal != nil {
+			return nil, opts.caOverride.refusal
+		}
 		resolved = *opts.caOverride
 	} else {
 		var err error
@@ -458,11 +461,12 @@ func DialOptionsForFile(caFile string, base DialOptions) (DialOptions, error) {
 // Transport the caller already built via TransportFor(target)), and DialWith
 // resolves and injects, or recognizes and accepts, from this override alone.
 func DialOptionsForTarget(target Target, base DialOptions) DialOptions {
+	// A ca_file LoadTarget read from the sidecar gets the CLI's checks: the
+	// spelling check here (DialWith returns the refusal), the workspace
+	// check in readCAFile.
 	resolved, err := sidecarCAFor(target)
 	if err != nil {
-		// Not in clean form: point the dial at the refused spelling, which
-		// readCAFile then vets (and refuses) on the path it opens.
-		resolved = resolvedCA{path: target.CAFile, label: "ca_file", sidecarDir: target.sidecarDir, target: target.String()}
+		resolved = resolvedCA{refusal: err}
 	}
 	base.caOverride = &resolved
 	return base
