@@ -69,8 +69,12 @@ func TestRunMigrationsRestoresIgnored0007UpdatedAtBeforeItsCursorRow(t *testing.
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
 	mock.ExpectQuery(guardIndexQuery).WithArgs("wisps", "idx_wisps_is_blocked").
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(1))
-	// 3. The frozen body.
-	mock.ExpectExec(`UPDATE wisps SET is_blocked = 0`).WillReturnResult(sqlmock.NewResult(0, 1))
+	// 3. The frozen body, on the drained apply path (#8818).
+	ignoredBody, err := ignoredSource.plannedMigrationSQL("0007_recompute_wisp_is_blocked.up.sql")
+	if err != nil {
+		t.Fatalf("planning ignored/0007: %v", err)
+	}
+	expectDrainedBody(mock, ignoredBody)
 	// 4. Restore: only w-1 was rewritten (now blocked) and stamped; w-2 is
 	// unchanged and not rewritten.
 	guardExpectColumns(mock, "wisps", "id", "updated_at", "is_blocked")
@@ -131,7 +135,7 @@ func TestRunMigrationsFailsGuardedStepOnUpdatedAtGuardError(t *testing.T) {
 		{
 			name: "post-body reread fails",
 			expect: func(mock sqlmock.Sqlmock) {
-				guardPrimeThroughBody(mock, false, false, oneGuardRow(guardOldStamp))
+				guardPrimeThroughBody(t, mock, false, false, oneGuardRow(guardOldStamp))
 				mock.ExpectQuery(guardIssuesFlagSelect).WillReturnError(injected)
 			},
 			want: "restoring updated_at after migration 0046_",
@@ -139,7 +143,7 @@ func TestRunMigrationsFailsGuardedStepOnUpdatedAtGuardError(t *testing.T) {
 		{
 			name: "restore write fails",
 			expect: func(mock sqlmock.Sqlmock) {
-				guardPrimeThroughBody(mock, false, false, oneGuardRow(guardOldStamp))
+				guardPrimeThroughBody(t, mock, false, false, oneGuardRow(guardOldStamp))
 				mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(oneGuardFlagRow(guardNewStamp, 1))
 				mock.ExpectExec(`UPDATE issues SET updated_at = CASE id`).WillReturnError(injected)
 			},
@@ -235,7 +239,7 @@ func TestRunMigrationsRunsUnregisteredStepWithoutGuardQueries(t *testing.T) {
 	}
 	defer db.Close()
 
-	mock.ExpectExec(`ALTER TABLE events MODIFY old_value LONGTEXT`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectDrainedBody(mock, migrationBody(t, "0048_widen_event_value_columns.up.sql"))
 	mock.ExpectExec(`INSERT IGNORE INTO schema_migrations`).WithArgs(48, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -350,7 +354,7 @@ func oneGuardFlagRow(stamp string, blocked int) *sqlmock.Rows {
 // flagBefore, as on a store that already has the column), and the frozen
 // body (0046 has no pre-repair). The caller primes the post-body reread
 // (guardIssuesFlagSelect) and what follows.
-func guardPrimeThroughBody(mock sqlmock.Sqlmock, commitEachStep, flagBefore bool, snapshotRows *sqlmock.Rows) {
+func guardPrimeThroughBody(t *testing.T, mock sqlmock.Sqlmock, commitEachStep, flagBefore bool, snapshotRows *sqlmock.Rows) {
 	if commitEachStep {
 		mock.ExpectQuery(guardDirtyStatusQuery).
 			WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}))
@@ -365,7 +369,7 @@ func guardPrimeThroughBody(mock sqlmock.Sqlmock, commitEachStep, flagBefore bool
 	} else {
 		mock.ExpectQuery(guardIssuesSelect).WillReturnRows(snapshotRows)
 	}
-	mock.ExpectExec(`SET @needs_add`).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectDrainedBody(mock, migrationBody(t, "0046_add_is_blocked.up.sql"))
 	guardExpectColumns(mock, "issues", "id", "updated_at", "is_blocked")
 }
 
@@ -426,7 +430,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			run(t, commitEachStep, func(mock sqlmock.Sqlmock) {
-				guardPrimeThroughBody(mock, commitEachStep, false, oneGuardRow(guardOldStamp))
+				guardPrimeThroughBody(t, mock, commitEachStep, false, oneGuardRow(guardOldStamp))
 				mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(oneGuardFlagRow(guardNewStamp, 1))
 				mock.ExpectExec(guardRestoreSQL("issues", 1)).
 					WithArgs(guardRestoreArgs(guardRestoreRow{"bd-1", guardOldStamp, guardNewStamp})...).
@@ -438,7 +442,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 
 	t.Run("rows the body left alone are not rewritten", func(t *testing.T) {
 		run(t, false, func(mock sqlmock.Sqlmock) {
-			guardPrimeThroughBody(mock, false, false, oneGuardRow(guardOldStamp))
+			guardPrimeThroughBody(t, mock, false, false, oneGuardRow(guardOldStamp))
 			// No restore is primed: an issued UPDATE fails as unexpected.
 			mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(oneGuardFlagRow(guardOldStamp, 0))
 			guardPrimeTail(mock, false)
@@ -447,7 +451,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 
 	t.Run("a row whose flag the body never set keeps another writer's updated_at", func(t *testing.T) {
 		run(t, false, func(mock sqlmock.Sqlmock) {
-			guardPrimeThroughBody(mock, false, true, oneGuardFlagRow(guardOldStamp, 0))
+			guardPrimeThroughBody(t, mock, false, true, oneGuardFlagRow(guardOldStamp, 0))
 			// Another session edited bd-1 during the step; the recompute
 			// left it unblocked, so the body never wrote it. No restore is
 			// primed: an issued UPDATE fails as unexpected.
@@ -461,7 +465,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 			// bd-1 stays blocked: the body cleared it and set it again, so
 			// its flag reads the same before and after. bd-2 is unblocked
 			// for good. The clear stamped both.
-			guardPrimeThroughBody(mock, false, true, sqlmock.NewRows([]string{"id", "updated_at", "is_blocked"}).
+			guardPrimeThroughBody(t, mock, false, true, sqlmock.NewRows([]string{"id", "updated_at", "is_blocked"}).
 				AddRow("bd-1", guardOldStamp, 1).
 				AddRow("bd-2", "2025-03-02 10:00:00", 1))
 			mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(sqlmock.NewRows([]string{"id", "updated_at", "is_blocked"}).
@@ -479,7 +483,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 
 	t.Run("a compare-and-swap miss is not an error", func(t *testing.T) {
 		run(t, false, func(mock sqlmock.Sqlmock) {
-			guardPrimeThroughBody(mock, false, false, oneGuardRow(guardOldStamp))
+			guardPrimeThroughBody(t, mock, false, false, oneGuardRow(guardOldStamp))
 			mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(oneGuardFlagRow(guardNewStamp, 1))
 			// Another writer moved the row after the reread: the predicate
 			// matches nothing and the step still records.
@@ -504,7 +508,7 @@ func TestUpdatedAtGuardRestoresTimestampsAroundRegisteredStep(t *testing.T) {
 			}
 		}
 		run(t, false, func(mock sqlmock.Sqlmock) {
-			guardPrimeThroughBody(mock, false, false, before)
+			guardPrimeThroughBody(t, mock, false, false, before)
 			mock.ExpectQuery(guardIssuesFlagSelect).WillReturnRows(after)
 			mock.ExpectExec(guardRestoreSQL("issues", restoreBatchSize)).WithArgs(guardRestoreArgs(full...)...).
 				WillReturnResult(sqlmock.NewResult(0, int64(restoreBatchSize)))
@@ -547,8 +551,8 @@ func TestUpdatedAtGuardRowMovesPreferDestinationHistory(t *testing.T) {
 			AddRow("doomed", "2025-01-02 00:00:00", 0).
 			AddRow("legacy", "2025-01-04 00:00:00", nil).
 			AddRow("native", "2025-02-10 08:00:00", 0))
-	// 0035's body (no pre-repair at 35).
-	mock.ExpectExec(`SET @shared_cols`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// 0035's body (no pre-repair at 35), on the drained apply path (#8818).
+	expectDrainedBody(mock, migrationBody(t, "0035_migrate_infra_to_wisps.up.sql"))
 	// Reread: fresh is new, mover arrived stamped, legacy and native
 	// (collision) got flipped and stamped, bystander was edited by another
 	// writer with its flag already set, doomed is gone. Only mover, legacy
