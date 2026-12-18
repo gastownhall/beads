@@ -42,20 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-<<<<<<< HEAD
-- **`bd connect` ignores the workspace gate file in the project root.** Every
-  command on a workspace takes the gate at `<project>/.beads.gate.lock`, beside
-  `.beads` rather than inside it, so a rename of `.beads` cannot split the
-  lock, and `.beads/.gitignore` cannot reach it. `bd init` already adds
-  `*.gate.lock*` to the project `.gitignore`; `bd connect` did not, so on a
-  connected workspace the lock showed up in `git status` and was easy to
-  commit (#6493). `bd connect` now adds the same project-root patterns as
-  `bd init`, inside a git work tree only, and a failure to write them is a
-  warning, not a failed connect. The lock keeps its path, so bd versions that
-  share a workspace still fence each other. An existing connected workspace
-  gets the pattern from the next `bd connect` to the same server, or by
-  adding `*.gate.lock*` to the project `.gitignore` by hand.
-=======
 - **The `linux_amd64` release binary runs on baseline x86-64 CPUs again
   ([#8779](https://github.com/gastownhall/beads/issues/8779)).** Since 1.4.0
   it needed an x86-64-v3 (AVX2) CPU and exited at startup with `bd: CPU ISA
@@ -68,7 +54,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built with `GOAMD64=v1`, carries no ELF ISA note above x86-64-baseline, and
   has no AVX, AVX2, FMA or AVX-512 instruction in its C code. The other
   release binaries are unchanged.
->>>>>>> origin/hotfix/1.4.1
+
+- **`bd connect` ignores the workspace gate file in the project root.** Every
+  command on a workspace takes the gate at `<project>/.beads.gate.lock`, beside
+  `.beads` rather than inside it, so a rename of `.beads` cannot split the
+  lock, and `.beads/.gitignore` cannot reach it. `bd init` already adds
+  `*.gate.lock*` to the project `.gitignore`; `bd connect` did not, so on a
+  connected workspace the lock showed up in `git status` and was easy to
+  commit (#6493). `bd connect` now adds the same project-root patterns as
+  `bd init`, inside a git work tree only, and a failure to write them is a
+  warning, not a failed connect. The lock keeps its path, so bd versions that
+  share a workspace still fence each other. An existing connected workspace
+  gets the pattern from the next `bd connect` to the same server, or by
+  adding `*.gate.lock*` to the project `.gitignore` by hand.
 
 ## [1.4.1-rc.1] - 2026-12-18
 
