@@ -78,13 +78,12 @@ type DialOptions struct {
 	// AllowInsecureCredential opts THIS dial into sending a credential over
 	// plain http to a non-loopback target (MED-4, S6 review); see
 	// guardInsecureCredential for every grant DialWith honors. connect.go sets
-	// this from --allow-plaintext so its own Handshake probe honors the same
-	// opt-in the CLI flag already granted, before the sidecar recording it
-	// (Target.AllowInsecureCredential) exists. Every other caller leaves it
-	// false: a later dial takes the grant from Target.AllowInsecureCredential,
-	// and an ambient-ladder dial also from the process-wide
-	// BEADS_HTTP_ALLOW_INSECURE=1 escape hatch, which the explicit-credential
-	// door (DialWithCredential) never reads.
+	// this from --allow-plaintext so its own Handshake probe honors the
+	// opt-in the CLI flag granted for that one command; nothing records it.
+	// Every other caller leaves it false: an embedder's grant is
+	// Target.AllowInsecureCredential (set in code, never from the sidecar),
+	// and an ambient-ladder dial also takes BEADS_HTTP_ALLOW_INSECURE, which
+	// the explicit-credential door (DialWithCredential) never reads.
 	AllowInsecureCredential bool
 
 	// explicitCredential is set by DialWithCredential alone: the caller
@@ -269,15 +268,11 @@ func DialWith(target Target, creds CredentialProvider, opts DialOptions) (*Conn,
 		// refuse.
 	}
 
-	// target.AllowInsecureCredential (bee-ghosttrack CHANGES_REQUESTED on
-	// #7288, should-fix 2) is `bd connect --allow-plaintext`'s grant,
-	// persisted to the sidecar and scoped to the target it names: it is
-	// loaded back from there on every ordinary command's dial, not only
-	// connect's own Handshake probe, so a workspace that connected with the
-	// flag does not also need BEADS_HTTP_ALLOW_INSECURE=1 set for every
-	// later `bd` invocation. opts.AllowInsecureCredential stays OR'd in
-	// alongside it: connect.go sets that field for its own probe from the
-	// SAME flag before the sidecar carrying it even exists yet.
+	// target.AllowInsecureCredential is an embedder's in-code grant; it is
+	// never loaded from the sidecar (a workspace file cannot waive the
+	// guard), so for the CLI it is always false here. opts.AllowInsecureCredential
+	// is `bd connect --allow-plaintext`'s grant for connect's own probe only;
+	// a later command needs BEADS_HTTP_ALLOW_INSECURE.
 	creds = guardInsecureCredential(target, creds, opts.AllowInsecureCredential || target.AllowInsecureCredential, !opts.explicitCredential)
 
 	headerTimeout, err := responseHeaderTimeout(opts.ResponseHeaderTimeout)
@@ -363,6 +358,10 @@ func baselineTransport() http.RoundTripper {
 	baselineTransportOnce.Do(func() {
 		transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck // http.DefaultTransport is always *http.Transport
 		transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
+		// The environment's proxy, read fresh per request (see
+		// caAwareProxy for why not http.ProxyFromEnvironment), never for a
+		// host the plaintext guard treats as loopback.
+		transport.Proxy = directForLoopback(envProxy)
 		baselineTransportRT = transport
 	})
 	return baselineTransportRT

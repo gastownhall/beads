@@ -39,21 +39,23 @@ type Target struct {
 	// nothing to restore (a workspace's first-ever connect, or a value
 	// Attach deliberately left alone — see Attach's own doc).
 	PreviousBackend string
-	// AllowInsecureCredential records `bd connect --allow-plaintext`'s grant
-	// for THIS target (bee-ghosttrack CHANGES_REQUESTED on #7288,
-	// should-fix 2): once connected with the flag, every later dial for this
-	// workspace — not only connect's own Handshake probe — carries the same
-	// opt-in, so an operator who accepted the risk once at connect time does
-	// not also need BEADS_HTTP_ALLOW_INSECURE=1 set for every ordinary `bd`
-	// command afterward. It is scoped to the sidecar it is saved beside: a
-	// `bd connect` to a DIFFERENT url without the flag writes a fresh
-	// sidecar with this false, so the grant never silently carries over to a
-	// server it was never given for. See guardInsecureCredential.
+	// AllowInsecureCredential is an embedder's in-code grant to send a
+	// credential to THIS target over plain http when it is not loopback. See
+	// guardInsecureCredential.
+	//
+	// It is never read from or written to http_target.json: the sidecar sits
+	// in the workspace, where a repository can ship one, so a grant recorded
+	// there would let a checkout waive the guard. LoadTarget leaves it false
+	// whatever the file says (an older bd wrote "allow_plaintext"), and
+	// SaveTarget does not persist it. The CLI's grant for a later command is
+	// BEADS_HTTP_ALLOW_INSECURE, from the shell or the user's own config.
 	AllowInsecureCredential bool
 	// CAFile names a PEM file that becomes the ENTIRE trusted root pool for
 	// this target — not an addition to the system store — set by
 	// `bd connect --ca-file <path>`. "" leaves this target on the system
-	// roots. MUST BE ABSOLUTE: `bd connect` resolves the flag's path with
+	// roots. Read from the sidecar, it must also pass CheckSidecarCAFile (the
+	// user's own file, outside the workspace and its repository, not under
+	// /proc or /dev). MUST BE ABSOLUTE: `bd connect` resolves the flag's path with
 	// filepath.Abs before writing it, and SaveTarget and LoadTarget both
 	// refuse a relative one rather than resolving it against whatever
 	// directory bd happens to run in. BEADS_HTTP_CA_FILE (see TransportFor / CAFileEnv), when its
@@ -103,11 +105,9 @@ type targetFile struct {
 	CAFile string `json:"ca_file,omitempty"`
 	// PreviousBackend mirrors Target.PreviousBackend; see that field's doc.
 	PreviousBackend string `json:"previous_backend,omitempty"`
-	// AllowPlaintext mirrors Target.AllowInsecureCredential; see that field's
-	// doc. Named differently on the wire (matching the CLI flag's own
-	// spelling) than the Go field (matching DialOptions.AllowInsecureCredential),
-	// deliberately: this is the one record of what a human typed, and the
-	// JSON key should read that way on disk.
+	// AllowPlaintext is what an older `bd connect --allow-plaintext` wrote.
+	// It is still parsed, so such a sidecar loads, but it grants nothing and
+	// is never written: see Target.AllowInsecureCredential.
 	AllowPlaintext bool `json:"allow_plaintext,omitempty"`
 }
 
@@ -147,15 +147,16 @@ func LoadTarget(beadsDir string) (Target, error) {
 	if err := checkNoUserinfo(u); err != nil {
 		return Target{}, err
 	}
-	if err := checkCAFileAbsolute(f.CAFile); err != nil {
+	if err := CheckSidecarCAFile(beadsDir, f.CAFile); err != nil {
 		return Target{}, err
 	}
+	// f.AllowPlaintext is deliberately not mapped: a file in the workspace
+	// cannot grant a plaintext credential (Target.AllowInsecureCredential).
 	return Target{
-		BaseURL:                 u,
-		ExpectProjectID:         f.ExpectProjectID,
-		CAFile:                  f.CAFile,
-		PreviousBackend:         f.PreviousBackend,
-		AllowInsecureCredential: f.AllowPlaintext,
+		BaseURL:         u,
+		ExpectProjectID: f.ExpectProjectID,
+		CAFile:          f.CAFile,
+		PreviousBackend: f.PreviousBackend,
 	}, nil
 }
 
@@ -174,8 +175,8 @@ func checkNoUserinfo(u *url.URL) error {
 }
 
 // checkCAFileAbsolute refuses a relative ca_file (see Target.CAFile). LoadTarget
-// and SaveTarget share it, so a sidecar can never be written holding a value
-// every later load would refuse.
+// and SaveTarget reach it through CheckSidecarCAFile, so a sidecar can never be
+// written holding a value every later load would refuse.
 func checkCAFileAbsolute(caFile string) error {
 	if caFile != "" && !filepath.IsAbs(caFile) {
 		return fmt.Errorf(
@@ -188,8 +189,9 @@ func checkCAFileAbsolute(caFile string) error {
 // SaveTarget writes the sidecar 0600, beside metadata.json. It exists so tests
 // and the connect command share one encoder; the connect UX itself (gitignore
 // coverage, identity verification, conversion consent) is not here. It refuses
-// a url carrying userinfo and a relative CAFile before writing anything, with
-// LoadTarget's own messages. The write is atomic (temp file in the same
+// a url carrying userinfo and a CAFile CheckSidecarCAFile refuses before
+// writing anything, with LoadTarget's own messages. It never writes
+// AllowInsecureCredential (see that field). The write is atomic (temp file in the same
 // directory, then rename): a reader racing this write — LoadTarget, or
 // another process entirely — must never observe a truncated or partial
 // sidecar.
@@ -197,7 +199,7 @@ func SaveTarget(beadsDir string, t Target) error {
 	if err := checkNoUserinfo(t.BaseURL); err != nil {
 		return err
 	}
-	if err := checkCAFileAbsolute(t.CAFile); err != nil {
+	if err := CheckSidecarCAFile(beadsDir, t.CAFile); err != nil {
 		return err
 	}
 	f := targetFile{
@@ -205,7 +207,6 @@ func SaveTarget(beadsDir string, t Target) error {
 		API:             "v0",
 		CAFile:          t.CAFile,
 		PreviousBackend: t.PreviousBackend,
-		AllowPlaintext:  t.AllowInsecureCredential,
 	}
 	if t.BaseURL != nil {
 		f.URL = t.BaseURL.String()
