@@ -49,6 +49,21 @@ func TestLabelEditorContract(t *testing.T) {
 	t.Run("PropagateRefusesAnUnusableRequest", func(t *testing.T) {
 		conformance.RunLabelEditorPropagateRefusesAnUnusableRequest(t, ctx, fixture)
 	})
+	t.Run("PropagateJournalsOnlyTheLabeledChild", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateJournalsOnlyTheLabeledChild(t, ctx, fixture)
+	})
+	t.Run("PropagateFromAWispParent", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateFromAWispParent(t, ctx, fixture)
+	})
+	t.Run("LabelIdentityIsCaseSensitive", func(t *testing.T) {
+		conformance.RunLabelEditorLabelIdentityIsCaseSensitive(t, ctx, fixture)
+	})
+	t.Run("RenameFaultLeavesNothing", func(t *testing.T) {
+		conformance.RunLabelEditorRenameFaultLeavesNothing(t, ctx, fixture)
+	})
+	t.Run("PropagateFaultLeavesNothing", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateFaultLeavesNothing(t, ctx, fixture)
+	})
 }
 
 // newDoltLabelEditorFixture composes the frozen role kit with this backend's
@@ -76,5 +91,10 @@ func newDoltLabelEditorFixture(t *testing.T, prefix string) (conformance.LabelEd
 		QueryScalar:   kit.QueryScalar,
 		CountHistory:  kit.CountHistory,
 		CommitPending: doltCommitPending(store),
+		Exec: func(ctx context.Context, stmt string) error {
+			_, err := store.db.ExecContext(ctx, stmt)
+			return err
+		},
+		SetJournalEnabled: store.SetEventsJournalEnabled,
 	}, ctx, stop
 }

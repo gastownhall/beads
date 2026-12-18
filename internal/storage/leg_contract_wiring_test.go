@@ -137,6 +137,11 @@ func init() {
 		"RunLabelEditorPropagateRecordsOneHistoryEntry":              labelEditorNoWireYetWaiverReason,
 		"RunLabelEditorPropagateRefusesAMissingParent":               labelEditorNoWireYetWaiverReason,
 		"RunLabelEditorPropagateRefusesAnUnusableRequest":            labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateJournalsOnlyTheLabeledChild":         labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateFromAWispParent":                     labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorLabelIdentityIsCaseSensitive":                 labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorRenameFaultLeavesNothing":                     labelEditorNoWireYetWaiverReason,
+		"RunLabelEditorPropagateFaultLeavesNothing":                  labelEditorNoWireYetWaiverReason,
 
 		"RunAsOfReadIsCompleteOnlyForTheAnsweringStoresHoldings":              asOfReadNoHTTPWireWaiverReason,
 		"RunAsOfReadRefusesAsGoneOrUnknownNeverSubstitutingAnotherVersion":    asOfReadNoHTTPWireWaiverReason,

@@ -3,9 +3,11 @@
 package embeddeddolt_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
+	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 )
 
 // TestLabelEditorContract runs the LabelEditor contract against the embedded
@@ -48,6 +50,21 @@ func TestLabelEditorContract(t *testing.T) {
 	t.Run("PropagateRefusesAnUnusableRequest", func(t *testing.T) {
 		conformance.RunLabelEditorPropagateRefusesAnUnusableRequest(t, ctx, fixture)
 	})
+	t.Run("PropagateJournalsOnlyTheLabeledChild", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateJournalsOnlyTheLabeledChild(t, ctx, fixture)
+	})
+	t.Run("PropagateFromAWispParent", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateFromAWispParent(t, ctx, fixture)
+	})
+	t.Run("LabelIdentityIsCaseSensitive", func(t *testing.T) {
+		conformance.RunLabelEditorLabelIdentityIsCaseSensitive(t, ctx, fixture)
+	})
+	t.Run("RenameFaultLeavesNothing", func(t *testing.T) {
+		conformance.RunLabelEditorRenameFaultLeavesNothing(t, ctx, fixture)
+	})
+	t.Run("PropagateFaultLeavesNothing", func(t *testing.T) {
+		conformance.RunLabelEditorPropagateFaultLeavesNothing(t, ctx, fixture)
+	})
 }
 
 func newEmbeddedLabelEditorFixture(t *testing.T, te *testEnv, prefix string) conformance.LabelEditorFixture {
@@ -66,5 +83,18 @@ func newEmbeddedLabelEditorFixture(t *testing.T, te *testEnv, prefix string) con
 		QueryScalar:   kit.QueryScalar,
 		CountHistory:  kit.CountHistory,
 		CommitPending: embeddedCommitPending(te),
+		// A second connection on the same database, out of band: the store
+		// publishes no raw-statement seam, and a trigger is schema, so it is
+		// visible to the store's next transaction.
+		Exec: func(ctx context.Context, stmt string) error {
+			db, cleanup, err := embeddeddolt.OpenSQL(ctx, te.dataDir, te.database, "main")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cleanup() }()
+			_, err = db.ExecContext(ctx, stmt)
+			return err
+		},
+		SetJournalEnabled: te.store.SetEventsJournalEnabled,
 	}
 }
