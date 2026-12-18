@@ -430,6 +430,307 @@ func TestMaybeAutoExportFallsBackToHeadCommit(t *testing.T) {
 	}
 }
 
+type fakeRewindDiffStateStore struct {
+	fakeHeadOnlyStore
+	stateHash            string
+	changedIssueIDsCalls int
+	changedResult        storage.ChangedIssueIDs
+}
+
+func (f *fakeRewindDiffStateStore) GetStateHash(_ context.Context) (string, error) {
+	return f.stateHash, nil
+}
+
+func (f *fakeRewindDiffStateStore) CommitExists(_ context.Context, hash string) (bool, error) {
+	return hash == "head-commit-hash", nil
+}
+
+func (f *fakeRewindDiffStateStore) HistoricalIssueIDs(_ context.Context, _ []string) (map[string]struct{}, error) {
+	return nil, nil
+}
+
+func (f *fakeRewindDiffStateStore) ChangedIssueIDs(_ context.Context, _, _ string) (storage.ChangedIssueIDs, error) {
+	f.changedIssueIDsCalls++
+	return f.changedResult, nil
+}
+
+func (f *fakeRewindDiffStateStore) GetIssuesByIDs(_ context.Context, ids []string) ([]*types.Issue, error) {
+	want := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		want[id] = struct{}{}
+	}
+	var out []*types.Issue
+	for _, iss := range f.issues {
+		if _, ok := want[iss.ID]; ok {
+			out = append(out, iss)
+		}
+	}
+	return out, nil
+}
+
+func TestMaybeAutoExportRebuildsRewoundJSONLWhenStoreUnchanged(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "rw-1", Title: "Baseline issue", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+				{ID: "rw-2", Title: "Newer issue", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash: "state-hash-1",
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("initial maybeAutoExport: %v", err)
+	}
+	initialState := loadExportAutoState(beadsDir)
+	if initialState.LastExportSHA256 == "" {
+		t.Fatal("initial auto-export did not record LastExportSHA256")
+	}
+
+	// Steady state: unchanged store and unchanged JSONL stays a no-op.
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("steady-state maybeAutoExport: %v", err)
+	}
+	if fake.changedIssueIDsCalls != 0 {
+		t.Fatalf("steady-state run called ChangedIssueIDs %d times, want 0", fake.changedIssueIDsCalls)
+	}
+
+	// Simulate `git stash` rewinding issues.jsonl to an older tracked snapshot
+	// while leaving export-state.json untouched inside the throttle window.
+	writeJSONLLines(t, exportPath,
+		map[string]any{"_type": "issue", "id": "rw-1", "issue_type": "task", "title": "Baseline issue"},
+	)
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("repair maybeAutoExport: %v", err)
+	}
+
+	titles := loadIssueTitles(t, exportPath)
+	if titles["rw-1"] != "Baseline issue" || titles["rw-2"] != "Newer issue" {
+		t.Fatalf("rewound JSONL was not repaired: got titles=%v", titles)
+	}
+	if fake.changedIssueIDsCalls != 0 {
+		t.Fatalf("drifted file must bypass incremental patch and force full export, got ChangedIssueIDs calls=%d", fake.changedIssueIDsCalls)
+	}
+	// Both rw-1 and rw-2 are exported again, so the digest matches the initial export.
+	repairedState := loadExportAutoState(beadsDir)
+	if repairedState.LastExportSHA256 != initialState.LastExportSHA256 {
+		t.Fatalf("repaired LastExportSHA256 = %q, want %q", repairedState.LastExportSHA256, initialState.LastExportSHA256)
+	}
+}
+
+func TestMaybeAutoExportRebuildsDeletedJSONLWhenStoreUnchanged(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "del-1", Title: "Issue one", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash: "state-hash-del",
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("initial maybeAutoExport: %v", err)
+	}
+	if err := os.Remove(exportPath); err != nil {
+		t.Fatalf("remove issues.jsonl: %v", err)
+	}
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("repair maybeAutoExport: %v", err)
+	}
+	titles := loadIssueTitles(t, exportPath)
+	if titles["del-1"] != "Issue one" {
+		t.Fatalf("deleted JSONL was not recreated, got %v", titles)
+	}
+}
+
+func TestMaybeAutoExportPreservesJSONLOnlyRecordOnRewoundJSONL(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "rw-1", Title: "Store issue", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash: "state-hash-only",
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("initial maybeAutoExport: %v", err)
+	}
+	savedState := loadExportAutoState(beadsDir)
+
+	// Rewind to a file carrying a record absent from the store.
+	writeJSONLLines(t, exportPath,
+		map[string]any{"_type": "issue", "id": "rw-1", "issue_type": "task", "title": "Store issue"},
+		map[string]any{"_type": "issue", "id": "foreign-only", "issue_type": "task", "title": "Only in rewound JSONL"},
+	)
+
+	stderr := captureStderr(t, func() {
+		if err := maybeAutoExport(context.Background(), false); err != nil {
+			t.Fatalf("maybeAutoExport: %v", err)
+		}
+	})
+	if !strings.Contains(stderr, "refusing to overwrite") || !strings.Contains(stderr, "foreign-only") {
+		t.Fatalf("expected refusal warning naming foreign-only, got %q", stderr)
+	}
+	titles := loadIssueTitles(t, exportPath)
+	if titles["foreign-only"] != "Only in rewound JSONL" {
+		t.Fatalf("JSONL-only record was lost: %v", titles)
+	}
+	if after := loadExportAutoState(beadsDir); after.LastExportSHA256 != savedState.LastExportSHA256 {
+		t.Fatalf("refusal must not advance LastExportSHA256: got %q, want %q", after.LastExportSHA256, savedState.LastExportSHA256)
+	}
+}
+
+func TestMaybeAutoExportForcesFullExportWhenDiffStoreFileRewound(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "inc-1", Title: "One", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+				{ID: "inc-2", Title: "Two", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash: "hash-1",
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("initial maybeAutoExport: %v", err)
+	}
+
+	// Rewind JSONL on disk so inc-2 is missing, while a new write inc-3 lands in Dolt.
+	writeJSONLLines(t, exportPath,
+		map[string]any{"_type": "issue", "id": "inc-1", "issue_type": "task", "title": "One"},
+	)
+	fake.issues = append(fake.issues, &types.Issue{
+		ID: "inc-3", Title: "Three", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask,
+	})
+	fake.stateHash = "hash-2"
+	fake.changedResult = storage.ChangedIssueIDs{Upserted: []string{"inc-3"}}
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("repair maybeAutoExport: %v", err)
+	}
+	if fake.changedIssueIDsCalls != 0 {
+		t.Fatalf("incremental diff must not run over a drifted JSONL (calls=%d)", fake.changedIssueIDsCalls)
+	}
+	titles := loadIssueTitles(t, exportPath)
+	for _, id := range []string{"inc-1", "inc-2", "inc-3"} {
+		if _, ok := titles[id]; !ok {
+			t.Fatalf("expected %s in repaired export, got %v", id, titles)
+		}
+	}
+}
+
+// TestMaybeAutoExportLegacyStateWithoutDigestKeepsIncrementalPath pins the
+// upgrade case: a state file written before LastExportSHA256 existed has no
+// digest, and a missing digest is not evidence that the file drifted. The run
+// must take the normal incremental path, which keeps a JSONL-only memory line
+// the full export's shrink guard would refuse to overwrite, and then record
+// the digest so the rewound-file protection starts from this export.
+func TestMaybeAutoExportLegacyStateWithoutDigestKeepsIncrementalPath(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+	config.Set("export.interval", "1h")
+
+	saveAndRestoreGlobals(t)
+	fake := &fakeRewindDiffStateStore{
+		fakeHeadOnlyStore: fakeHeadOnlyStore{
+			issues: []*types.Issue{
+				{ID: "lg-1", Title: "One", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+				{ID: "lg-2", Title: "Two", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask},
+			},
+		},
+		stateHash:     "hash-2",
+		changedResult: storage.ChangedIssueIDs{Upserted: []string{"lg-2"}},
+	}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	exportPath := filepath.Join(beadsDir, "issues.jsonl")
+
+	// Export written by the previous release: one issue plus a memory line that
+	// auto-export never produces but the incremental patch preserves.
+	writeJSONLLines(t, exportPath,
+		map[string]any{"_type": "issue", "id": "lg-1", "issue_type": "task", "title": "One"},
+		map[string]any{"_type": "memory", "key": "keep-me", "value": "private context"},
+	)
+	saveExportAutoState(beadsDir, &exportAutoState{
+		LastDoltCommit: "hash-1",
+		LastDiffAnchor: "head-commit-hash",
+		Timestamp:      time.Now().Add(-2 * time.Hour),
+		Issues:         1,
+	})
+	if got := loadExportAutoState(beadsDir); got.LastExportSHA256 != "" {
+		t.Fatalf("fixture must be a legacy state without a digest, got %q", got.LastExportSHA256)
+	}
+
+	for run := 1; run <= 2; run++ {
+		stderr := captureStderr(t, func() {
+			if err := maybeAutoExport(context.Background(), false); err != nil {
+				t.Fatalf("run %d maybeAutoExport: %v", run, err)
+			}
+		})
+		if strings.Contains(stderr, "refusing to overwrite") {
+			t.Fatalf("run %d: legacy state must not trip the shrink guard: %q", run, stderr)
+		}
+		titles := loadIssueTitles(t, exportPath)
+		if titles["lg-2"] != "Two" {
+			t.Fatalf("run %d: new record lg-2 missing from export: %v", run, titles)
+		}
+		if !strings.Contains(readFile(t, exportPath), "private context") {
+			t.Fatalf("run %d: JSONL-only memory line was lost", run)
+		}
+	}
+	if fake.changedIssueIDsCalls == 0 {
+		t.Fatal("legacy state must take the incremental path, ChangedIssueIDs was never called")
+	}
+	if got := loadExportAutoState(beadsDir); got.LastExportSHA256 == "" {
+		t.Fatal("upgrade run did not record LastExportSHA256")
+	}
+}
+
 func TestGuardAutoExportOverwriteAllowsViewerScopedJSONL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "issues.jsonl")
 	writeJSONLLines(t, path,
