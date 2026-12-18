@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -361,10 +363,11 @@ func TestOnlyAHelpersOwnCleanExitIsSuccess(t *testing.T) {
 	}
 }
 
-// TestAStoppedHelperGetsSIGTERMFirst: on POSIX an abandoned or timed-out
-// helper is asked to stop with SIGTERM, so a helper interrupted mid-prompt
+// TestAStoppedHelperGetsSIGTERMFirst: on POSIX a helper that runs past the
+// timeout is asked to stop with SIGTERM, so a helper interrupted mid-prompt
 // can restore the terminal before it goes; one that ignores it is killed
-// WaitDelay later.
+// WaitDelay later. (An abandoned helper is killed at once instead; see
+// TestAnAbandonedHelperIgnoringTERMIsKilledAtOnce.)
 func TestAStoppedHelperGetsSIGTERMFirst(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
@@ -390,5 +393,106 @@ func TestAStoppedHelperGetsSIGTERMFirst(t *testing.T) {
 	}
 	if el := time.Since(start); el > credCommandTimeout+credCommandWaitDelay+3*time.Second {
 		t.Errorf("a helper ignoring SIGTERM held the run %v", el)
+	}
+}
+
+// procAlive reports whether pid is a live (not zombie) process.
+func procAlive(pid int) bool {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	s := string(raw)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 || i+2 >= len(s) {
+		return false
+	}
+	return s[i+2] != 'Z' && s[i+2] != 'X'
+}
+
+// helperPid reads the pid a fixture helper wrote, waiting briefly for it.
+func helperPid(t *testing.T, pidfile string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, _ := os.ReadFile(pidfile)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+			return pid
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the helper never wrote its pid")
+	return 0
+}
+
+// TestAnAbandonedHelperIgnoringTERMIsKilledAtOnce: abandonment kills the
+// helper with SIGKILL before the last caller returns, so a helper that
+// ignores SIGTERM is gone well before WaitDelay, with no help from a later
+// timer inside bd.
+func TestAnAbandonedHelperIgnoringTERMIsKilledAtOnce(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	resetCache(t)
+	origDelay := credCommandWaitDelay
+	credCommandWaitDelay = 10 * time.Second // a WaitDelay kill would come far too late
+	t.Cleanup(func() { credCommandWaitDelay = origDelay })
+	pidfile := filepath.Join(t.TempDir(), "pid")
+	cmd := "trap '' TERM; echo $$ > '" + pidfile + "'; sleep 8; echo canary-tok"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, _, err := CommandSource{Command: cmd}.Resolve(ctx); done <- err }()
+	pid := helperPid(t, pidfile)
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("an abandoned resolve returned no error")
+	}
+	deadline := time.Now().Add(time.Second)
+	for procAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if procAlive(pid) {
+		killPid(pid)
+		t.Fatal("the abandoned helper (ignoring SIGTERM) is still running a second after its last caller left")
+	}
+}
+
+// TestAHelperDoesNotOutliveBdExitingAfterAbandonment: bd gives up on a
+// helper that ignores SIGTERM and exits at once (the Ctrl-C path). The
+// helper must not survive it: the kill happens before Resolve returns, not
+// from a WaitDelay timer that dies with bd.
+func TestAHelperDoesNotOutliveBdExitingAfterAbandonment(t *testing.T) {
+	if c := os.Getenv("BD_TEST_ABANDON_EXIT_CMD"); c != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, _, _ = CommandSource{Command: c}.Resolve(ctx)
+		os.Exit(0) // bd returns and exits right after the abandonment
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	pidfile := filepath.Join(t.TempDir(), "pid")
+	helper := "trap '' TERM; echo $$ > '" + pidfile + "'; sleep 8; echo canary-tok"
+	child := exec.Command(os.Args[0], "-test.run=^TestAHelperDoesNotOutliveBdExitingAfterAbandonment$")
+	child.Env = append(os.Environ(), "BD_TEST_ABANDON_EXIT_CMD="+helper)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child bd: %v\n%s", err, out)
+	}
+	pid := helperPid(t, pidfile)
+	deadline := time.Now().Add(time.Second)
+	for procAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if procAlive(pid) {
+		killPid(pid)
+		t.Fatal("the helper outlived the bd process that abandoned it")
+	}
+}
+
+// killPid cleans up a helper a failing test left running.
+func killPid(pid int) {
+	if p, err := os.FindProcess(pid); err == nil {
+		_ = p.Kill()
 	}
 }

@@ -1766,14 +1766,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves holding its output no longer holds the run.** When every caller
   waiting on a shared run of `BEADS_HTTP_TOKEN_COMMAND` or
   `BEADS_DOLT_CREDENTIAL_COMMAND` gives up (bd interrupted by a signal, a
-  request deadline), the run is canceled, which kills the helper, and the next
-  resolve starts a fresh one. A helper that exits but leaves a background child
-  holding stdout or stderr is now released 2 s after it exits, keeping what it
-  printed, instead of when the child exits; a hung one ends within the 30 s
-  timeout plus those 2 s. On POSIX a stopped helper gets SIGTERM first, so
-  one interrupted mid-prompt can restore the terminal, and is killed 2 s
-  later if it ignores it. Only the helper process itself is signalled, not
-  its process group, so a helper that prompts on the terminal keeps working.
+  request deadline), the helper is killed (SIGKILL) before the last caller
+  returns, so it does not outlive a bd that exits right after, even if it
+  ignores SIGTERM; the next resolve starts a fresh run. A helper that exits
+  but leaves a background child holding stdout or stderr is now released 2 s
+  after it exits, keeping what it printed, instead of when the child exits. A
+  helper that hangs past the 30 s timeout gets SIGTERM on POSIX, so one
+  interrupted mid-prompt can restore the terminal, and is killed 2 s later if
+  it ignores it. Only the helper process itself is signalled, not its process
+  group, so a helper that prompts on the terminal keeps working (on an
+  interactive Ctrl-C the terminal already sends it SIGINT).
 
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
