@@ -575,3 +575,36 @@ func TestRenderSectionUserLevelAppliesOnlyInBeadsRepositories(t *testing.T) {
 		}
 	}
 }
+
+// A connected (http) workspace has no local Dolt database and no Dolt sync,
+// so its section must not say issues live in one (gascity#10101 bd4). The
+// Dolt rendering is unchanged: its goldens pin it byte for byte.
+func TestRenderSectionConnectedDescribesTheServer(t *testing.T) {
+	for _, profile := range []Profile{ProfileMinimal, ProfileFull} {
+		section := RenderSectionWithOpts(profile, RenderOpts{HasRemote: true, Connected: true})
+		for _, unwanted := range []string{"local Dolt DB", "refs/dolt/data", "bd dolt push", "Dolt history"} {
+			if strings.Contains(section, unwanted) {
+				t.Errorf("%s connected section mentions %q:\n%s", profile, unwanted, section)
+			}
+		}
+		if !strings.Contains(section, connectedArchitectureLine) {
+			t.Errorf("%s connected section lacks the server architecture line:\n%s", profile, section)
+		}
+		if RenderSectionWithOpts(profile, RenderOpts{HasRemote: true}) == section {
+			t.Errorf("%s connected section renders the same as the Dolt one", profile)
+		}
+	}
+}
+
+func TestCodexSectionBodyConnectedDescribesTheServer(t *testing.T) {
+	body := CodexSectionBodyWithOpts(RenderOpts{Connected: true})
+	if strings.Contains(body, "local Dolt DB") || strings.Contains(body, "refs/dolt/data") {
+		t.Errorf("connected Codex body still describes a local Dolt DB:\n%s", body)
+	}
+	if !strings.Contains(body, connectedArchitectureLine) {
+		t.Errorf("connected Codex body lacks the server architecture line:\n%s", body)
+	}
+	if CodexSectionBodyWithOpts(RenderOpts{}) != CodexSectionBody() {
+		t.Error("a Dolt Codex body must match CodexSectionBody byte for byte")
+	}
+}
